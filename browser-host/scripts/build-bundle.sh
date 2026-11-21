@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Build this machine's omnigent-browser-host bundle and its checksum manifest.
+#
+# Usage: build-bundle.sh [--out DIR] [--cef-root DIR] [--jobs N]
+#   --out DIR       where the bundle, its .sha256 and manifest.json go (default browser-host/dist)
+#   --cef-root DIR  an extracted CEF minimal distribution (default: fetch and verify the pin)
+#   --jobs N        parallel build jobs (default: CPU count)
+#
+# Platforms: linux-x86_64, linux-arm64, darwin-arm64. Linux fetches CEF with fetch-cef-linux.sh;
+# macOS reuses the Mac app's apps/apple/scripts/fetch-cef.sh. libjpeg-turbo is linked
+# statically. The archive is deterministic for a given build: sorted entries, fixed owner and
+# mtime. manifest.json has the shape of omnigent/runner/browser_provisioning/host_release.json;
+# runners take it through OMNIGENT_BROWSER_HOST_MANIFEST. Prints the manifest path.
+#
+# Build dependencies: CMake 3.21+, a C++20 compiler, static libjpeg-turbo (libjpeg-turbo8-dev,
+# or Homebrew jpeg-turbo), and a Python with the zstandard module (the repository's .venv, or
+# OMNIGENT_BUNDLE_PYTHON).
+set -euo pipefail
+
+die() { echo "build-bundle: error: $*" >&2; exit 1; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_DIR="$(cd "$HOST_DIR/.." && pwd)"
+OUT="$HOST_DIR/dist"
+CEF_ROOT=""
+JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) OUT="${2:-}"; shift 2 ;;
+    --cef-root) CEF_ROOT="${2:-}"; shift 2 ;;
+    --jobs) JOBS="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    *) die "unknown argument '$1'" ;;
+  esac
+done
+
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64|Linux-amd64) PLATFORM=linux-x86_64 ;;
+  Linux-aarch64|Linux-arm64) PLATFORM=linux-arm64 ;;
+  Darwin-arm64) PLATFORM=darwin-arm64 ;;
+  *) die "unsupported platform $(uname -s) $(uname -m)" ;;
+esac
+
+PYTHON="${OMNIGENT_BUNDLE_PYTHON:-}"
+if [[ -z "$PYTHON" ]]; then
+  if [[ -x "$REPO_DIR/.venv/bin/python" ]]; then PYTHON="$REPO_DIR/.venv/bin/python"; else PYTHON=python3; fi
+fi
+"$PYTHON" -c 'import zstandard' 2>/dev/null \
+  || die "$PYTHON has no zstandard module; set OMNIGENT_BUNDLE_PYTHON to one that does"
+for tool in cmake c++; do
+  command -v "$tool" >/dev/null 2>&1 || die "required tool '$tool' not found on PATH"
+done
+
+if [[ -z "$CEF_ROOT" ]]; then
+  if [[ "$PLATFORM" == linux-* ]]; then
+    CEF_ROOT="$("$SCRIPT_DIR/fetch-cef-linux.sh")"
+  else
+    "$REPO_DIR/apps/apple/scripts/fetch-cef.sh" --arch arm64 >&2
+    CEF_ROOT="$(find "$REPO_DIR/apps/apple/Vendor/cef/dist" -maxdepth 1 -type d \
+      -name 'cef_binary_*_macosarm64_minimal' | sort | head -n 1)"
+  fi
+fi
+[[ -d "$CEF_ROOT/include" ]] || die "no CEF distribution at '$CEF_ROOT'"
+CEF_NAME="$(basename "$CEF_ROOT")"
+CEF_VERSION="${CEF_NAME#cef_binary_}"
+CEF_VERSION="${CEF_VERSION%_*_minimal}"
+VERSION="$(sed -n 's/^project(omnigent_browser_host VERSION \([0-9.]*\).*/\1/p' "$HOST_DIR/CMakeLists.txt")"
+[[ -n "$VERSION" ]] || die "cannot read the host version from CMakeLists.txt"
+COMMIT="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+
+BUILD="$HOST_DIR/build/bundle-$PLATFORM"
+echo "build-bundle: building $PLATFORM $VERSION with CEF $CEF_VERSION in $BUILD" >&2
+cmake -S "$HOST_DIR" -B "$BUILD" -DCEF_ROOT="$CEF_ROOT" -DCMAKE_BUILD_TYPE=Release \
+  -DRB_STATIC_JPEG=ON >&2
+cmake --build "$BUILD" -j "$JOBS" --target omnigent-browser-host >&2
+
+if [[ "$PLATFORM" == linux-* ]]; then
+  # Nothing but CEF's own libraries may be missing; libjpeg is linked in.
+  if ldd "$BUILD/host/omnigent-browser-host" | grep -i 'libjpeg' >&2; then
+    die "the host still links libjpeg dynamically"
+  fi
+else
+  if otool -L "$BUILD/host/omnigent-browser-host.app/Contents/MacOS/omnigent-browser-host" \
+      | grep -i 'jpeg' >&2; then
+    die "the host still links libjpeg dynamically"
+  fi
+fi
+
+mkdir -p "$OUT"
+"$PYTHON" "$SCRIPT_DIR/package_bundle.py" \
+  --host-dir "$BUILD/host" --platform "$PLATFORM" --version "$VERSION" \
+  --cef-version "$CEF_VERSION" --commit "$COMMIT" --out "$OUT"
