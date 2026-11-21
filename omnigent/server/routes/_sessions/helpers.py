@@ -11535,6 +11535,30 @@ def _reject_server_reserved_label_seed(
         )
 
 
+def has_bound_runner_proof(
+    tunnel_token: str | None,
+    bound_runner_id: str | None,
+    allowed_tunnel_tokens: frozenset[str] | None,
+) -> bool:
+    """
+    Whether a request's runner tunnel token proves it comes from the session's runner.
+
+    The token proves it when it is on the server's allow-list, or when the session's
+    ``runner_id`` is the one the token binds (the tunnel route's trust model).
+
+    :param tunnel_token: Value of the ``X-Omnigent-Runner-Tunnel-Token`` header, or ``None``.
+    :param bound_runner_id: The session's ``runner_id``, or ``None`` when none is bound.
+    :param allowed_tunnel_tokens: The server's tunnel-token allow-list, or ``None``.
+    :returns: ``True`` for the bound runner (or an allow-listed one).
+    """
+    token = (tunnel_token or "").strip()
+    if not token:
+        return False
+    if allowed_tunnel_tokens is not None and token in allowed_tunnel_tokens:
+        return True
+    return bound_runner_id is not None and token_bound_runner_id(token) == bound_runner_id
+
+
 def _require_cost_control_label_authority(
     *,
     reserved_keys: Sequence[str],
@@ -11569,13 +11593,9 @@ def _require_cost_control_label_authority(
     """
     if not multi_user:
         return
+    if has_bound_runner_proof(tunnel_token, bound_runner_id, allowed_tunnel_tokens):
+        return
     keys = ", ".join(repr(key) for key in reserved_keys)
-    token = (tunnel_token or "").strip()
-    if token:
-        if allowed_tunnel_tokens is not None and token in allowed_tunnel_tokens:
-            return
-        if bound_runner_id is not None and token_bound_runner_id(token) == bound_runner_id:
-            return
     raise OmnigentError(
         f"labels {keys} are in the policy-owned "
         f"{COST_CONTROL_LABEL_NAMESPACE}* namespace; only the session's "

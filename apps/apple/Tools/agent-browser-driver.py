@@ -1,19 +1,22 @@
 """Plays a session's agent against the Mac app's own Chromium, for the agent browser UI flow.
 
-The real ``chrome-devtools-mcp`` connects to the runner's scoped CDP proxy, which reaches
-the app through the owner-only ``browser.devtools_request`` relay and the app's gated
-DevTools endpoint, exactly as a runner on the same Mac does. ``MacAgentBrowserFlowUITests``
-starts this script and drives it one command per stdin line; each answer is one JSON line
-on stdout:
+The driver is the session's runner: it runs Omnigent's runner in this process, connected to the
+server through its tunnel, and binds a new session of the mock-model agent to it. The real
+``chrome-devtools-mcp`` connects to that runner's scoped CDP proxy, which asks the app through
+the owner-only ``browser.devtools_request`` relay (with the runner's tunnel token) and connects
+to the app's gated DevTools endpoint, exactly as a runner on the same Mac does.
+``MacAgentBrowserFlowUITests`` starts this script and drives it one command per stdin line;
+each answer is one JSON line on stdout. The first is ``ready``, with the session's id.
 
 - ``act``: lists the session's pages, opens a page of a local site in a new tab, fills a
   field, clicks a button, reads the result with a script and takes a screenshot.
 - ``click``: clicks the button again; while the user holds the tab it answers ``ok: false``
   and ``user_in_control: true`` with chrome-devtools-mcp's text.
-- ``quit``: disconnects the agent and exits.
+- ``release``: disconnects the agent; its tabs stay open.
+- ``quit``: deletes the session, stops the runner and exits.
 
-Usage: agent-browser-driver.py --server http://127.0.0.1:6767 --session SESSION_ID
-       --data-dir DIR (where the pinned chrome-devtools-mcp is installed)
+Usage: agent-browser-driver.py --server http://127.0.0.1:6767 --data-dir DIR
+       (where the pinned chrome-devtools-mcp is installed) --work-dir DIR
 """
 
 from __future__ import annotations
@@ -25,17 +28,28 @@ import functools
 import http.server
 import json
 import logging
+import os
+import secrets
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
-from omnigent.runner.browser_devtools.resolver import RunnerBrowserResolver
 from omnigent.runner.browser_devtools.server import BrowserDevtoolsService
-from omnigent.runner.browser_host import BrowserHostManager, BrowserHostSettings
+from omnigent.runner.identity import (
+    RUNNER_HOST_OWNS_GLOBAL_CLEANUP_ENV_VAR,
+    RUNNER_ID_ENV_VAR,
+    RUNNER_TUNNEL_BINDING_TOKEN_ENV_VAR,
+    RUNNER_WORKSPACE_ENV_VAR,
+    token_bound_runner_id,
+)
+from omnigent.runner.transports.ws_tunnel.serve import serve_tunnel
+from omnigent.runtime.harnesses.paths import HARNESS_TMP_PARENT_ENV_VAR
+from omnigent.version import VERSION
 from tests._helpers.chrome_devtools_mcp import (
     McpClient,
     page_ids,
@@ -46,6 +60,9 @@ from tests._helpers.chrome_devtools_mcp import (
 from tests._helpers.live_server import terminate_process
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+RUNNER_ONLINE_TIMEOUT_S = 60.0
+AGENT_NAME = "mock-model"
+SESSION_TITLE = "Agent browser flow"
 FORM_PAGE = (
     "<!doctype html><title>Agent form</title>"
     '<label for="name">Name</label><input id="name">'
@@ -128,60 +145,160 @@ class Agent:
         }
 
 
-async def run(server: str, session_id: str, data_dir: Path, work: Path) -> int:
-    manager = BrowserHostManager(BrowserHostSettings(enabled=False, data_dir=work / "hosts"))
-    async with httpx.AsyncClient(base_url=server, timeout=60.0) as client:
-        service = BrowserDevtoolsService(
-            RunnerBrowserResolver(manager, lambda _session, _event: None, client)
-        )
-        await service.ensure_started()
-        log_path = work / "chrome-devtools-mcp.log"
-        with _site(work) as form_url, log_path.open("w") as log:
-            process = start_chrome_devtools_mcp(
-                service.endpoint_for(session_id),
-                repo_root=REPO_ROOT,
-                data_dir=data_dir,
-                stderr=log,
-            )
-            try:
-                mcp = McpClient(process, log_path)
-                tools = await mcp.initialize()
-                _answer({"ok": True, "ready": True, "tools": len(tools)})
-                return await _serve(Agent(mcp, form_url))
-            finally:
-                terminate_process(process, timeout_s=10)
-                await service.stop()
+async def _mock_agent_id(client: httpx.AsyncClient) -> str:
+    response = await client.get("/v1/agents", params={"scope": "user"})
+    response.raise_for_status()
+    for agent in response.json()["data"]:
+        if agent["name"] == AGENT_NAME:
+            return str(agent["id"])
+    raise RuntimeError(f"Install the {AGENT_NAME} agent first (mock-model.py install-agent).")
 
 
-async def _serve(agent: Agent) -> int:
+async def _bound_session(client: httpx.AsyncClient, runner_id: str) -> str:
+    """A new session of the mock agent, bound to this process's runner."""
+    created = await client.post("/v1/sessions", json={"agent_id": await _mock_agent_id(client)})
+    created.raise_for_status()
+    session_id = str(created.json()["id"])
+    titled = await client.patch(f"/v1/sessions/{session_id}", json={"title": SESSION_TITLE})
+    titled.raise_for_status()
+    bound = await client.patch(f"/v1/sessions/{session_id}", json={"runner_id": runner_id})
+    bound.raise_for_status()
+    return session_id
+
+
+async def _wait_online(
+    client: httpx.AsyncClient, runner_id: str, tunnel_task: asyncio.Task[None]
+) -> None:
+    """Wait until the server sees this process's runner tunnel."""
+    deadline = asyncio.get_running_loop().time() + RUNNER_ONLINE_TIMEOUT_S
     while True:
-        line = await asyncio.to_thread(sys.stdin.readline)
-        command = line.strip()
-        if not line or command == "quit":
-            return 0
+        response = await client.get(f"/v1/runners/{runner_id}/status")
+        response.raise_for_status()
+        if response.json()["online"] is True:
+            return
+        if tunnel_task.done():
+            tunnel_task.result()
+            raise RuntimeError("the runner tunnel ended before it came online")
+        if asyncio.get_running_loop().time() > deadline:
+            raise RuntimeError(f"the runner was not online within {RUNNER_ONLINE_TIMEOUT_S:g} s")
+        await asyncio.sleep(0.2)
+
+
+async def run(server: str, data_dir: Path, work: Path) -> int:
+    token = secrets.token_urlsafe(32)
+    runner_id = token_bound_runner_id(token)
+    workspace = work / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    # The UI test runner's sandbox lets this process write only in its container, and harness
+    # sockets need a short path: the runner keeps its state in the work folder, the sockets
+    # under a relative one.
+    os.chdir(work)
+    os.environ.update(
+        {
+            "RUNNER_SERVER_URL": server,
+            RUNNER_ID_ENV_VAR: runner_id,
+            RUNNER_TUNNEL_BINDING_TOKEN_ENV_VAR: token,
+            RUNNER_WORKSPACE_ENV_VAR: str(workspace),
+            # The VM's host owns machine-wide cleanup; this runner must not reap its runners.
+            RUNNER_HOST_OWNS_GLOBAL_CLEANUP_ENV_VAR: "1",
+            HARNESS_TMP_PARENT_ENV_VAR: "h",
+            "OMNIGENT_DATA_DIR": str(work / "data"),
+            "OMNIGENT_CONFIG_HOME": str(work / "config"),
+        }
+    )
+    from omnigent.runner._entry import create_app
+
+    app = create_app(auth_resolved=True)
+    async with app.router.lifespan_context(app):
+        tunnel_task = asyncio.create_task(
+            serve_tunnel(
+                app,
+                server_url=server,
+                runner_id=runner_id,
+                runner_version=VERSION,
+                tunnel_token=token,
+            ),
+            name="agent-browser-driver-tunnel",
+        )
         try:
-            if command == "act":
-                _answer(await agent.act())
-            elif command == "click":
-                _answer(await agent.click())
-            else:
-                _answer({"ok": False, "error": f"unknown command {command!r}"})
-        except (AssertionError, KeyError) as exc:
-            # The UI flow reports the agent's failure with the MCP server's own words.
-            _answer({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[-2000:]}"})
+            async with httpx.AsyncClient(base_url=server, timeout=60.0) as client:
+                await _wait_online(client, runner_id, tunnel_task)
+                session_id = await _bound_session(client, runner_id)
+                try:
+                    service = cast(BrowserDevtoolsService, app.state.browser_devtools)
+                    await service.ensure_started()
+                    with _site(work) as form_url:
+                        return await _drive(service, session_id, form_url, data_dir, work)
+                finally:
+                    deleted = await client.delete(f"/v1/sessions/{session_id}")
+                    deleted.raise_for_status()
+        finally:
+            tunnel_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await tunnel_task
+
+
+async def _drive(
+    service: BrowserDevtoolsService,
+    session_id: str,
+    form_url: str,
+    data_dir: Path,
+    work: Path,
+) -> int:
+    log_path = work / "chrome-devtools-mcp.log"
+    with contextlib.ExitStack() as stack:
+        log = stack.enter_context(log_path.open("w"))
+        process: subprocess.Popen[str] | None = start_chrome_devtools_mcp(
+            service.endpoint_for(session_id), repo_root=REPO_ROOT, data_dir=data_dir, stderr=log
+        )
+        try:
+            mcp = McpClient(process, log_path)
+            tools = await mcp.initialize()
+            _answer({"ok": True, "ready": True, "session": session_id, "tools": len(tools)})
+            agent = Agent(mcp, form_url)
+            while True:
+                line = await asyncio.to_thread(sys.stdin.readline)
+                command = line.strip()
+                if not line or command == "quit":
+                    return 0
+                if command == "release" and process is not None:
+                    terminate_process(process, timeout_s=10)
+                    process = None
+                    _answer({"ok": True})
+                    continue
+                _answer(await _command(agent, command))
+        finally:
+            if process is not None:
+                terminate_process(process, timeout_s=10)
+
+
+async def _command(agent: Agent, command: str) -> dict[str, Any]:
+    try:
+        if command == "act":
+            return await agent.act()
+        if command == "click":
+            return await agent.click()
+        return {"ok": False, "error": f"unknown command {command!r}"}
+    except (AssertionError, KeyError) as exc:
+        # The UI flow reports the agent's failure with the MCP server's own words.
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[-2000:]}"}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--server", required=True)
-    parser.add_argument("--session", required=True)
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--work-dir", required=True, type=Path)
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    # The proxy's own log, on stderr, for the flow's failure report.
+    # The runner's and the proxy's log, on stderr, for the flow's failure report.
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
-    return asyncio.run(run(args.server, args.session, args.data_dir, args.work_dir))
+    try:
+        return asyncio.run(run(args.server, args.data_dir, args.work_dir))
+    except Exception as exc:
+        # The flow quotes this at once instead of waiting for an answer that never comes.
+        _answer({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[-2000:]}"})
+        raise
 
 
 if __name__ == "__main__":

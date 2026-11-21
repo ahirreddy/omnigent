@@ -27,16 +27,19 @@ Uses the shared ``client`` fixture (real stores + mock LLM); the
 from __future__ import annotations
 
 import asyncio
+import secrets
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
 from omnigent.runtime import session_stream
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.server.feature_flags import FEATURES_ENV_VAR, resolve_feature_flags
 from omnigent.server.routes import sessions as sessions_routes
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests.server.helpers import create_test_agent
 
@@ -602,6 +605,15 @@ async def test_browser_screenshot_reaches_adapters_and_replay_as_image(
 # ── DevTools directory requests: the owner's own browser ─────────
 
 
+def _bind_runner(db_uri: str, session_id: str) -> dict[str, str]:
+    """Bind a token-bound runner to *session_id*; returns the header that proves it."""
+    token = secrets.token_urlsafe(16)
+    assert SqlAlchemyConversationStore(db_uri).set_runner_id(
+        session_id, token_bound_runner_id(token)
+    )
+    return {RUNNER_TUNNEL_TOKEN_HEADER: token}
+
+
 async def _park_devtools_request(
     client: httpx.AsyncClient, session_id: str, headers: dict[str, str]
 ) -> tuple[asyncio.Task[httpx.Response], dict[str, Any]]:
@@ -644,8 +656,17 @@ async def test_devtools_requests_reach_only_the_owners_client(
     permissions.ensure_user("bob@example.com")
     # A viewer cannot add input, so the session stays the owner's own.
     permissions.grant("bob@example.com", session_id, LEVEL_READ)
+    runner = _bind_runner(db_uri, session_id)
+    # The owner's own client is not the session's runner, so it never gets the secret.
+    owner_alone = await auth_client.post(
+        f"/v1/sessions/{session_id}/browser/devtools_request",
+        json={"op": "attach", "args": {}},
+        headers=alice,
+    )
 
-    request_task, event = await _park_devtools_request(auth_client, session_id, alice)
+    request_task, event = await _park_devtools_request(
+        auth_client, session_id, {**alice, **runner}
+    )
     action_id = event["action_id"]
     viewer_claim = await auth_client.post(
         f"/v1/sessions/{session_id}/browser/action_claim/{action_id}", headers=bob
@@ -663,6 +684,7 @@ async def test_devtools_requests_reach_only_the_owners_client(
     )
     response = await request_task
 
+    assert owner_alone.status_code == 403, owner_alone.text
     assert action_id.startswith("bdevtools_") and event["action"] == "tabs.list"
     assert viewer_claim.status_code in (403, 404), viewer_claim.text
     assert owner_claim.json()["claimed"] is True
@@ -682,6 +704,7 @@ async def test_a_session_shared_with_an_editor_never_reaches_the_owners_browser(
     permissions = SqlAlchemyPermissionStore(db_uri)
     permissions.ensure_user("bob@example.com")
     permissions.grant("bob@example.com", session_id, LEVEL_EDIT)
+    runner = _bind_runner(db_uri, session_id)
     published: list[dict[str, Any]] = []
 
     async def watch() -> None:
@@ -693,7 +716,7 @@ async def test_a_session_shared_with_an_editor_never_reaches_the_owners_browser(
         response = await auth_client.post(
             f"/v1/sessions/{session_id}/browser/devtools_request",
             json={"op": "attach", "args": {}},
-            headers=alice,
+            headers={**alice, **runner},
         )
     finally:
         watcher.cancel()
@@ -704,11 +727,12 @@ async def test_a_session_shared_with_an_editor_never_reaches_the_owners_browser(
 
 
 async def test_with_the_feature_off_nothing_asks_the_owners_browser(
-    auth_client: httpx.AsyncClient,
+    auth_client: httpx.AsyncClient, db_uri: str
 ) -> None:
     alice = {"X-Forwarded-Email": "alice@example.com"}
     agent = await create_test_agent(auth_client, user="alice@example.com")
     session_id = await _create_session(auth_client, agent["id"], user="alice@example.com")
+    runner = _bind_runner(db_uri, session_id)
     published: list[dict[str, Any]] = []
 
     async def watch() -> None:
@@ -720,13 +744,37 @@ async def test_with_the_feature_off_nothing_asks_the_owners_browser(
         response = await auth_client.post(
             f"/v1/sessions/{session_id}/browser/devtools_request",
             json={"op": "attach", "args": {}},
-            headers=alice,
+            headers={**alice, **runner},
         )
     finally:
         watcher.cancel()
 
     assert response.json()["error"] == "feature_off"
     assert not [event for event in published if event.get("type") == "browser.devtools_request"]
+
+
+async def test_on_a_single_user_server_only_the_sessions_runner_gets_the_secret(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    app.state.feature_flags = resolve_feature_flags({FEATURES_ENV_VAR: "agent_browser_devtools"})
+    agent = await create_test_agent(client)
+    session_id = await _create_session(client, agent["id"])
+    runner = _bind_runner(db_uri, session_id)
+    path = f"/v1/sessions/{session_id}/browser/devtools_request"
+    attach = {"op": "attach", "args": {}}
+
+    # Any local process reaches this server; without the runner's token it is refused.
+    anyone = await client.post(path, json=attach)
+    other_runner = await client.post(
+        path, json=attach, headers={RUNNER_TUNNEL_TOKEN_HEADER: secrets.token_urlsafe(16)}
+    )
+    bound_runner = await client.post(path, json=attach, headers=runner)
+
+    assert anyone.status_code == 403, anyone.text
+    assert other_runner.status_code == 403, other_runner.text
+    # The bound runner's request is relayed; no app is subscribed here to answer it.
+    assert bound_runner.status_code == 200, bound_runner.text
+    assert bound_runner.json() == {"error": "no browser renderer is connected"}
 
 
 async def test_only_the_owner_of_an_unshared_session_picks_the_mac_browser(

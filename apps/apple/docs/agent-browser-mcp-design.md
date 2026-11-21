@@ -324,8 +324,9 @@ window, or the app may be inactive. Requirements and mechanism:
 
 - Local browser: owner-only relay claims, owner-only `local` label, never `auto`-selected for a
   shared session, refused for viewers. The app double-checks the owner before answering.
-- Local CDP: no raw DevTools port in the app (see 3.4). The server refuses
-  `browser.devtools_request` while `agent_browser_devtools` is off, so no request ever
+- Local CDP: no raw DevTools port in the app (see 3.4). Only the session's bound runner (its
+  tunnel token) may send `browser.devtools_request`, whose `attach` answers with the gate's
+  secret. The server refuses it while `agent_browser_devtools` is off, so no request ever
   reaches the app then. The remote host's loopback port stays unauthenticated to local
   processes on the agent's machine, as remote design §10 records.
 - Proxy tokens: per-runner-process secret, HMAC per session, loopback only, compared in

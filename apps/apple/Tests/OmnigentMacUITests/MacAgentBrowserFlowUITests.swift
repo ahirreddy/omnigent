@@ -3,13 +3,14 @@ import XCTest
 
 /// A session's agent drives the app's own Chromium over Chrome DevTools while the window is in
 /// the background and another session's tabs are shown: the real `chrome-devtools-mcp`, through
-/// the runner's scoped proxy, the owner-only relay and the app's gated endpoint
-/// (`Tools/agent-browser-driver.py`). Then the page's agent strip, Take Over refusing the agent,
-/// Hand Back, and the tab staying once the agent lets go. The tab's accessibility label carries
-/// its badge.
+/// the scoped proxy of the session's runner, the owner-only relay and the app's gated endpoint
+/// (`Tools/agent-browser-driver.py`, which runs the runner and binds a new session to it). Then
+/// the page's agent strip, Take Over refusing the agent, Hand Back, and the tab staying once the
+/// agent lets go. The tab's accessibility label carries its badge.
 ///
-/// Needs a server with `agent_browser_devtools` on and the pinned chrome-devtools-mcp installed
-/// in `TEST_RUNNER_OMNIGENT_AGENT_BROWSER_DATA` (the agent browser VM job prepares both).
+/// Needs a server with `agent_browser_devtools` on, the mock-model agent and the pinned
+/// chrome-devtools-mcp installed in `TEST_RUNNER_OMNIGENT_AGENT_BROWSER_DATA` (the agent browser
+/// VM job prepares them).
 final class MacAgentBrowserFlowUITests: XCTestCase {
   override func setUp() {
     super.setUp()
@@ -24,15 +25,11 @@ final class MacAgentBrowserFlowUITests: XCTestCase {
   @MainActor
   func testAnAgentDrivesTheMacBrowserInTheBackground() async throws {
     let live = MacLiveUITestSupport(self)
-    guard let data = MacLiveUITestSupport.environment["OMNIGENT_AGENT_BROWSER_DATA"], !data.isEmpty
-    else { throw XCTSkip("Run by the agent browser job, which installs chrome-devtools-mcp.") }
-    let info = try await live.serverJSON("GET", "/v1/info")
-    let features = info["features"] as? [String: Any] ?? [:]
-    try XCTSkipUnless(
-      features["agent_browser_devtools"] as? Bool == true,
-      "the server does not offer agent_browser_devtools")
-    let agentSession = try live.fixtureSession()
+    let data = try await Self.prerequisites(live)
     let otherSession = try live.longSession()
+    let driver = try AgentBrowserDriver(server: live.server, data: data)
+    defer { driver.stop() }
+    let agentSession = try driver.ready()
     let app = live.launch()
     defer { app.terminate() }
     live.open(agentSession, in: app)
@@ -42,8 +39,6 @@ final class MacAgentBrowserFlowUITests: XCTestCase {
     // No process of the app listens for DevTools before an agent asks.
     XCTAssertEqual(try Self.appListeners(), [], "a listener before any agent asked")
 
-    let driver = try AgentBrowserDriver(server: live.server, session: agentSession, data: data)
-    defer { driver.stop() }
     try actInTheBackground(driver, app: app)
 
     app.activate()
@@ -60,21 +55,33 @@ final class MacAgentBrowserFlowUITests: XCTestCase {
     try await takeOverAndHandBack(driver, live: live, app: app)
 
     // The agent lets go: the badge and strip leave, the tab stays.
-    driver.quit()
+    try driver.release()
     XCTAssertTrue(
       live.element("browser.agent.control", in: app).disappears(within: 30), "the strip stayed")
     let releasedTab = live.tabs("browser", in: app).matching(
       NSPredicate(format: "label == %@", "Greeted Ada")
     ).firstMatch
     XCTAssertTrue(releasedTab.appears(within: 10), "the agent's tab closed or kept its badge")
+    driver.quit()
+  }
+
+  /// The pinned chrome-devtools-mcp's data folder, or a skip when the run cannot drive an agent.
+  @MainActor
+  private static func prerequisites(_ live: MacLiveUITestSupport) async throws -> String {
+    guard let data = MacLiveUITestSupport.environment["OMNIGENT_AGENT_BROWSER_DATA"], !data.isEmpty
+    else { throw XCTSkip("Run by the agent browser job, which installs chrome-devtools-mcp.") }
+    let info = try await live.serverJSON("GET", "/v1/info")
+    let features = info["features"] as? [String: Any] ?? [:]
+    try XCTSkipUnless(
+      features["agent_browser_devtools"] as? Bool == true,
+      "the server does not offer agent_browser_devtools")
+    return data
   }
 
   /// The agent fills and clicks a page in a new tab, reads it and takes a screenshot, while the
   /// app stays in the background and Chromium opens no port.
   @MainActor
   private func actInTheBackground(_ driver: AgentBrowserDriver, app: XCUIApplication) throws {
-    let ready = try driver.answer(timeout: 300)
-    XCTAssertEqual(ready["ok"] as? Bool, true, "\(ready)")
     let acted = try driver.send("act", timeout: 180)
     XCTAssertEqual(acted["ok"] as? Bool, true, "\(acted)")
     // Fill and click reached the page, which stayed visible and focused for the agent.
@@ -165,8 +172,9 @@ final class AgentBrowserDriver {
     return String(text.suffix(4_000))
   }
 
-  /// Starts the driver for `session` on `server`, with chrome-devtools-mcp installed in `data`.
-  init(server: String, session: String, data: String) throws {
+  /// Starts the driver, the runner of a new session on `server`, with chrome-devtools-mcp
+  /// installed in `data`.
+  init(server: String, data: String) throws {
     // apps/apple/Tests/OmnigentMacUITests/<file> -> the checkout.
     let repo = (0..<5).reduce(URL(filePath: #filePath)) { url, _ in
       url.deletingLastPathComponent()
@@ -176,7 +184,7 @@ final class AgentBrowserDriver {
     process.executableURL = repo.appending(path: ".venv/bin/python")
     process.arguments = [
       repo.appending(path: "apps/apple/Tools/agent-browser-driver.py").path, "--server", server,
-      "--session", session, "--data-dir", data, "--work-dir", work.path,
+      "--data-dir", data, "--work-dir", work.path,
     ]
     process.currentDirectoryURL = repo
     var environment = ProcessInfo.processInfo.environment
@@ -198,6 +206,19 @@ final class AgentBrowserDriver {
     try process.run()
   }
 
+  /// Waits for the runner and the agent to be ready; returns the session the runner serves.
+  func ready() throws -> String {
+    let ready = try answer(timeout: 300)
+    XCTAssertEqual(ready["ok"] as? Bool, true, "\(ready)\n\(logTail)")
+    return try XCTUnwrap(ready["session"] as? String, "\(ready)")
+  }
+
+  /// Disconnects the agent; its tabs stay.
+  func release() throws {
+    let released = try send("release", timeout: 30)
+    XCTAssertEqual(released["ok"] as? Bool, true, "\(released)")
+  }
+
   /// The next answer.
   func answer(timeout: TimeInterval) throws -> [String: Any] {
     guard let line = lines.next(timeout: timeout) else {
@@ -213,7 +234,7 @@ final class AgentBrowserDriver {
     return try answer(timeout: timeout)
   }
 
-  /// Disconnects the agent and waits for the driver to exit.
+  /// Deletes the session, stops the runner and waits for the driver to exit.
   func quit() {
     do {
       try input.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8))

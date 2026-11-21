@@ -65,9 +65,10 @@ Apple process" and "Recommendation and plan" (phase 1b).
 
 Details: [agent-browser-mcp-design.md](agent-browser-mcp-design.md).
 
-- [ ] Only the runner bound to a session should get the gate's secret: today any client with
-  edit access to a non-shared session can ask for `attach` (and on a local single-user
-  server, any local process). The gate limits the secret to that session's tabs.
+- [ ] The gate's secret goes only to the runner bound to the session: `devtools_request`
+  requires that runner's tunnel token, on single-user servers too. Residual risk: on a local
+  single-user server, a local process that holds a valid runner token can still get a secret
+  scoped to that session's tabs.
 
 ## Remote browser
 
