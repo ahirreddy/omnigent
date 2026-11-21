@@ -14,7 +14,8 @@
 #
 # Build dependencies: CMake 3.21+, a C++20 compiler, static libjpeg-turbo (libjpeg-turbo8-dev,
 # or Homebrew jpeg-turbo), and a Python with the zstandard module (the repository's .venv, or
-# OMNIGENT_BUNDLE_PYTHON).
+# OMNIGENT_BUNDLE_PYTHON). On Linux the linker also needs the libraries libcef.so loads
+# (`omnigent browser install --system-packages` names and installs them).
 set -euo pipefail
 
 die() { echo "build-bundle: error: $*" >&2; exit 1; }
@@ -35,10 +36,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# CEF's CMake guesses x86_64 on Linux aarch64 (it checks for "arm64"), so the arch is explicit.
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64|Linux-amd64) PLATFORM=linux-x86_64 ;;
-  Linux-aarch64|Linux-arm64) PLATFORM=linux-arm64 ;;
-  Darwin-arm64) PLATFORM=darwin-arm64 ;;
+  Linux-x86_64|Linux-amd64) PLATFORM=linux-x86_64; CEF_ARCH=x86_64 ;;
+  Linux-aarch64|Linux-arm64) PLATFORM=linux-arm64; CEF_ARCH=arm64 ;;
+  Darwin-arm64) PLATFORM=darwin-arm64; CEF_ARCH=arm64 ;;
   *) die "unsupported platform $(uname -s) $(uname -m)" ;;
 esac
 
@@ -67,12 +69,13 @@ CEF_VERSION="${CEF_NAME#cef_binary_}"
 CEF_VERSION="${CEF_VERSION%_*_minimal}"
 VERSION="$(sed -n 's/^project(omnigent_browser_host VERSION \([0-9.]*\).*/\1/p' "$HOST_DIR/CMakeLists.txt")"
 [[ -n "$VERSION" ]] || die "cannot read the host version from CMakeLists.txt"
-COMMIT="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+# A copy of the tree without .git (a build VM) names its commit in OMNIGENT_BUNDLE_COMMIT.
+COMMIT="${OMNIGENT_BUNDLE_COMMIT:-$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)}"
 
 BUILD="$HOST_DIR/build/bundle-$PLATFORM"
 echo "build-bundle: building $PLATFORM $VERSION with CEF $CEF_VERSION in $BUILD" >&2
 cmake -S "$HOST_DIR" -B "$BUILD" -DCEF_ROOT="$CEF_ROOT" -DCMAKE_BUILD_TYPE=Release \
-  -DRB_STATIC_JPEG=ON >&2
+  -DPROJECT_ARCH="$CEF_ARCH" -DRB_STATIC_JPEG=ON >&2
 cmake --build "$BUILD" -j "$JOBS" --target omnigent-browser-host >&2
 
 if [[ "$PLATFORM" == linux-* ]]; then
@@ -80,6 +83,10 @@ if [[ "$PLATFORM" == linux-* ]]; then
   if ldd "$BUILD/host/omnigent-browser-host" | grep -i 'libjpeg' >&2; then
     die "the host still links libjpeg dynamically"
   fi
+  # CEF's Linux libcef.so carries debug info (2.4 GB on arm64); runners need none of it.
+  command -v strip >/dev/null 2>&1 || die "required tool 'strip' not found on PATH"
+  find "$BUILD/host" -maxdepth 1 -type f \( -name '*.so' -o -name '*.so.*' \
+    -o -name omnigent-browser-host \) -exec strip --strip-unneeded {} +
 else
   if otool -L "$BUILD/host/omnigent-browser-host.app/Contents/MacOS/omnigent-browser-host" \
       | grep -i 'jpeg' >&2; then

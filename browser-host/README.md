@@ -6,7 +6,8 @@ the agent's machine, one process per browser profile. The runner talks to it ove
 contract are in `apps/apple/docs/remote-browser-design.md` (section 5 is normative), and the
 shared protocol fixtures are in `client-core/fixtures/remote_browser/`.
 
-Platforms: Linux x86_64 (headless Ozone, or Xvfb) and macOS arm64 (the local test loop).
+Platforms: Linux x86_64 and arm64 (headless Ozone, or Xvfb) and macOS arm64 (a "This Mac"
+runner, and the local test loop).
 
 ## Build
 
@@ -42,6 +43,32 @@ Build dependencies: CMake 3.21+, a C++20 compiler, libjpeg-turbo headers (`libjp
 or Homebrew `jpeg-turbo`). Runtime: the usual headless-Chrome libraries (nss, atk-bridge, gbm,
 xkbcommon, asound, pango, cups) and an H.264 encoder (below).
 
+## Bundles
+
+Runners install the host on demand from a bundle; nobody builds it on a runner. To make one for
+this machine's platform (`linux-x86_64`, `linux-arm64` or `darwin-arm64`):
+
+```sh
+browser-host/scripts/build-bundle.sh --out browser-host/dist
+# -> dist/omnigent-browser-host-<version>-<platform>.tar.zst, its .sha256, and manifest.json
+```
+
+It links libjpeg-turbo statically (`-DRB_STATIC_JPEG=ON`; it fails if the host still loads
+libjpeg), strips CEF's debug info on Linux (libcef.so is 2.4 GB with it), and packs a
+deterministic archive: sorted entries, uid 0, fixed mtime. On Linux the linker also needs the
+libraries `libcef.so` loads. The Python that packs it needs `zstandard` (the repository's
+`.venv`, or `OMNIGENT_BUNDLE_PYTHON`); a tree copied without `.git` names its commit in
+`OMNIGENT_BUNDLE_COMMIT`.
+
+`manifest.json` has the shape of `omnigent/runner/browser_provisioning/host_release.json`, the
+pins a release ships (empty until bundles are published). A runner pointed at a manifest with
+`OMNIGENT_BROWSER_HOST_MANIFEST` (a local file: its checksums are what is trusted) downloads the
+bundle from `release_url` (or `OMNIGENT_BROWSER_HOST_RELEASE_URL`, or beside the manifest),
+verifies its SHA-256 and installs it under `<data>/browser/runtime/`. `omnigent browser install
+--from-source` runs this script from a checkout instead. Runners never install system packages
+(x264, the libraries above, fonts): they name the command, and `omnigent browser install
+--system-packages` runs it.
+
 ## Running
 
 ```
@@ -61,7 +88,7 @@ omnigent-browser-host [--profile NAME] [--data-dir D] [--profile-dir P] [--socke
 | `--encoder PATH` | `x264`, then `ffmpeg` on `PATH` | The external H.264 encoder |
 | `--headless-mode` | `ozone` | Linux: `ozone` (`--ozone-platform=headless`) or `xvfb` (starts its own Xvfb, `--ozone-platform=x11`) |
 | `--idle-exit-seconds N` | `600` | Exit after N s with no tabs and no connections; `0` disables |
-| `--no-sandbox` | off | Disable the Chromium sandbox. On Linux the host also turns it off (with a warning) when user namespaces are unavailable |
+| `--no-sandbox` | off | Disable the Chromium sandbox. On Linux the host also turns it off (with a warning) when user namespaces are unavailable, or usable only without capabilities (Ubuntu 24.04's default AppArmor policy) |
 | `--encoder-threads N` | `1` | Encoder threads per stream |
 | `--idle-frame-rate N` | `30` | CEF frame rate (1-60) of tabs nobody watches. At 1 fps Playwright actions wait for animation frames (click plus fill took 2 s instead of 82 ms); idle CPU is the same (M0 doc) |
 | `--record-dir DIR` | unset | Enables the `tabs.record` benchmark op, which writes BGRA recordings under DIR |
