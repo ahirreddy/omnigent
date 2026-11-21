@@ -7,37 +7,58 @@ import OmnigentUIComponents
 import SwiftUI
 import os
 
-/// Which remote browser connector this build uses. Remote browser tabs are off until the server
-/// advertises remote browsers; until then they are turned on with a user default (also a launch
-/// argument such as `-OmnigentRemoteBrowser YES`):
-/// - `OmnigentRemoteBrowser`: the core's driver and REST calls against the connected server.
+/// Which remote browser connector this build uses, and whether the new-tab menus offer remote
+/// tabs. The server offers them (`/v1/info.remote_browser`, on with its `agent_browser_devtools`
+/// feature); a session's runner installs the browser on first use. Two user defaults (also launch
+/// arguments such as `-OmnigentRemoteBrowser YES`) remain for development:
+/// - `OmnigentRemoteBrowser`: offer remote tabs whatever the server says.
 /// - `OmnigentRemoteBrowserFixture`: the in-process fixture host that plays recorded video, for
 ///   development, screenshots and UI tests.
 public enum RemoteBrowserAvailability {
-  /// The user default that turns on remote browser tabs against the server.
+  /// The user default that offers remote browser tabs whatever the server says.
   public static let enabledDefault = "OmnigentRemoteBrowser"
   /// The user default that turns on the fixture host.
   public static let fixtureDefault = "OmnigentRemoteBrowserFixture"
 
-  /// The connector for a connection, or `nil` when remote browser tabs are off.
+  /// The connector for a connection: the fixture host when its default is on, else the core's.
   /// - Parameters:
   ///   - core: The connection's core.
   ///   - defaults: Where the switches are read.
-  /// - Returns: The connector.
+  /// - Returns: The connector, or `nil` without a core.
   public static func connector(core: ClientCore?, defaults: UserDefaults = .standard)
     -> (any RemoteBrowserConnecting)?
   {
     if defaults.bool(forKey: fixtureDefault) { return FixtureRemoteBrowser.shared }
-    guard defaults.bool(forKey: enabledDefault), let core else { return nil }
+    guard let core else { return nil }
     return CoreRemoteBrowserConnector(core: core)
+  }
+
+  /// Whether a development default offers remote tabs without asking the server.
+  /// - Parameter defaults: Where the switches are read.
+  /// - Returns: `true` when either default is on.
+  public static func forced(defaults: UserDefaults = .standard) -> Bool {
+    defaults.bool(forKey: enabledDefault) || defaults.bool(forKey: fixtureDefault)
   }
 }
 
 extension ServerSession {
-  /// Reads the remote browser profiles of a session's machine for the new-tab menus.
+  /// Asks the server whether it offers remote tabs, then reads the remote browser profiles of a
+  /// session's machine for the new-tab menus.
   /// - Parameter sessionID: The session, or `nil` for none.
   func loadRemoteBrowserProfiles(_ sessionID: String?) async {
-    guard let sessionID, let remoteBrowsers else { return }
+    guard let remoteBrowsers else { return }
+    if !RemoteBrowserAvailability.forced(), let core = connection.core {
+      do {
+        remoteBrowsers.offered = try await core.remoteBrowsersOffered()
+      } catch {
+        // Keep the last answer: a failed read says nothing about the feature.
+        Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
+          .error(
+            "Reading remote browser availability failed: \(String(describing: error), privacy: .public)"
+          )
+      }
+    }
+    guard let sessionID, remoteBrowsers.offered else { return }
     await remoteBrowsers.loadProfiles(sessionID: sessionID)
   }
 }

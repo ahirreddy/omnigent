@@ -29,14 +29,16 @@ struct RemoteBrowserTabTests {
     #expect(RemoteBrowserTabContainer.record(AppTab(content: .newTab)) == nil)
   }
 
-  @Test("Remote tabs are off by default; a default turns on the fixture host")
+  @Test("The server offers remote tabs; a default forces them or turns on the fixture host")
   func availability() throws {
     let name = "RemoteBrowserTabTests-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     #expect(RemoteBrowserAvailability.connector(core: nil, defaults: defaults) == nil)
+    #expect(!RemoteBrowserAvailability.forced(defaults: defaults))
     defaults.set(true, forKey: RemoteBrowserAvailability.enabledDefault)
     #expect(RemoteBrowserAvailability.connector(core: nil, defaults: defaults) == nil)
+    #expect(RemoteBrowserAvailability.forced(defaults: defaults))
     defaults.set(true, forKey: RemoteBrowserAvailability.fixtureDefault)
     let connector = RemoteBrowserAvailability.connector(core: nil, defaults: defaults)
     #expect(connector === FixtureRemoteBrowser.shared)

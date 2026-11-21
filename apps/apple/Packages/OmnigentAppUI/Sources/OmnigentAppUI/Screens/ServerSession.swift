@@ -65,8 +65,10 @@ public final class ServerSession {
     // Before the first connect, so the open folders load beside the list's first page.
     connection.sessionList.paging.setOpenFolders(SidebarNavigationOrder.expandedProjects())
     signIn = SignInController(store: connection, opener: opener)
+    // Remote tabs are offered once the server says so, unless a connector or default forces them.
+    let offered = remoteBrowser != nil || RemoteBrowserAvailability.forced()
     remoteBrowsers = (remoteBrowser ?? RemoteBrowserAvailability.connector(core: connection.core))
-      .map { RemoteBrowserTabs(connector: $0) }
+      .map { RemoteBrowserTabs(connector: $0, offered: offered) }
   }
 
   /// A session over the live host services, with this build's Keychain (see

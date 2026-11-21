@@ -44,13 +44,19 @@ public final class RemoteBrowserTabs {
   public private(set) var profiles: [String: [RemoteBrowserProfile]] = [:]
   /// The last failure of a create or profile read.
   public private(set) var lastError: String?
+  /// Whether the new-tab menus offer remote tabs: the server says so (`/v1/info.remote_browser`)
+  /// or a development switch forces it. Open remote tabs keep working either way.
+  public var offered: Bool
   // Observed, so tab titles update once a restored tab's store exists.
   private var stores: [String: RemoteBrowserStore] = [:]
 
   /// Creates the registry.
-  /// - Parameter connector: The server's remote browsers.
-  public init(connector: any RemoteBrowserConnecting) {
+  /// - Parameters:
+  ///   - connector: The server's remote browsers.
+  ///   - offered: Whether the new-tab menus offer remote tabs until the server is asked.
+  public init(connector: any RemoteBrowserConnecting, offered: Bool = true) {
     self.connector = connector
+    self.offered = offered
   }
 
   /// The live store for a tab, created on first use; attach it with ``attach(_:mode:hostID:)``.

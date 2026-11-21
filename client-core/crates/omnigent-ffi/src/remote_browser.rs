@@ -1402,6 +1402,19 @@ impl ClientCore {
             .map_err(remote_browser_error)
     }
 
+    /// Whether the server offers remote browser tabs (`/v1/info.remote_browser`, on while its
+    /// `agent_browser_devtools` feature is). Servers without the field offer none.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
+    pub async fn remote_browsers_offered(&self) -> Result<bool, CoreError> {
+        self.sessions()
+            .remote_browsers_offered()
+            .await
+            .map_err(CoreError::from)
+    }
+
     /// An attach driver for `tab_id` of `session_id`, idle until `start`. `host_id` routes the
     /// socket on sharded deployments.
     pub fn remote_browser_attach(

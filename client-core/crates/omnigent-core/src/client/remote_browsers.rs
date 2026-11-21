@@ -7,8 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use super::ClientCore;
+use super::json::{as_object, opt_bool};
 use super::terminals::Credentialed;
+use super::{ClientCore, SessionError};
 use crate::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::remote_browser::AttachOptions;
 use crate::remote_browser::rest::{
@@ -151,6 +152,27 @@ impl<T: HttpTransport> ClientCore<T> {
         self.send_browser(prepared, profiles_response).await
     }
 
+    /// Whether the server offers remote browser tabs: `/v1/info.remote_browser`, on while its
+    /// `agent_browser_devtools` feature is. Servers without the field offer none.
+    ///
+    /// # Errors
+    ///
+    /// The read errors and [`SessionError::MalformedResponse`] for a non-boolean field.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn remote_browsers_offered(&self) -> Result<bool, SessionError> {
+        let value = self.get_json("/v1/info", &[]).await;
+        self.dispatch();
+        let value = value?;
+        let malformed = |detail| SessionError::MalformedResponse { detail };
+        let object = as_object(&value, "/v1/info").map_err(malformed)?;
+        Ok(opt_bool(object, "remote_browser")
+            .map_err(malformed)?
+            .unwrap_or(false))
+    }
+
     /// The attach WebSocket upgrade for `tab_id`, with the connection's current bearer and org
     /// header (a rotated bearer is used from the next attempt on).
     ///
@@ -177,7 +199,7 @@ mod tests {
 
     use super::*;
     use crate::client::test_support::{
-        MOUNT, Reply, RouteTransport, connected_hosted, header, still_pending,
+        MOUNT, Reply, RouteTransport, connected, connected_hosted, header, still_pending,
     };
 
     const BROWSERS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/browsers";
@@ -319,5 +341,29 @@ mod tests {
             block_on(core.list_remote_browsers("conv_a")),
             Err(RemoteBrowserError::NotConnected)
         );
+    }
+
+    #[test]
+    fn the_server_says_whether_it_offers_remote_tabs() {
+        let core = connected(RouteTransport::local());
+        core.transport().enqueue(
+            "GET",
+            "/v1/info",
+            vec![
+                Reply::json(200, r#"{"remote_browser":true}"#),
+                Reply::json(200, r#"{"single_user":true}"#),
+                Reply::json(200, r#"{"remote_browser":"yes"}"#),
+            ],
+        );
+        assert_eq!(block_on(core.remote_browsers_offered()), Ok(true));
+        assert_eq!(
+            block_on(core.remote_browsers_offered()),
+            Ok(false),
+            "an older server sends no field"
+        );
+        assert!(matches!(
+            block_on(core.remote_browsers_offered()),
+            Err(SessionError::MalformedResponse { .. })
+        ));
     }
 }
