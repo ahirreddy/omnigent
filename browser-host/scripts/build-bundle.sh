@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Build this machine's omnigent-browser-host bundle and its checksum manifest.
 #
-# Usage: build-bundle.sh [--out DIR] [--cef-root DIR] [--jobs N]
+# Usage: build-bundle.sh [--out DIR] [--cef-root DIR] [--jobs N] [--container]
 #   --out DIR       where the bundle, its .sha256 and manifest.json go (default browser-host/dist)
 #   --cef-root DIR  an extracted CEF minimal distribution (default: fetch and verify the pin)
 #   --jobs N        parallel build jobs (default: CPU count)
+#   --container     Linux: build in linux-bundle.Dockerfile's Debian 11 image (glibc 2.31), as
+#                   releases do; PIP_INDEX_URL may name a PyPI mirror for the image's CMake
 #
 # Platforms: linux-x86_64, linux-arm64, darwin-arm64. Linux fetches CEF with fetch-cef-linux.sh;
 # macOS reuses the Mac app's apps/apple/scripts/fetch-cef.sh. libjpeg-turbo is linked
 # statically. The archive is deterministic for a given build: sorted entries, fixed owner and
 # mtime. It carries license notices under licenses/: Omnigent's, CEF's, Chromium's
-# CREDITS.html and libjpeg-turbo's; packing fails without one. manifest.json has the shape of
+# CREDITS.html and libjpeg-turbo's; packing fails without one, or when a Linux file needs a
+# glibc newer than 2.31 (package_bundle.py --max-glibc). manifest.json has the shape of
 # omnigent/runner/browser_provisioning/host_release.json; runners take it through
 # OMNIGENT_BROWSER_HOST_MANIFEST. Prints the manifest path.
 #
@@ -28,12 +31,14 @@ REPO_DIR="$(cd "$HOST_DIR/.." && pwd)"
 OUT="$HOST_DIR/dist"
 CEF_ROOT=""
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+CONTAINER=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="${2:-}"; shift 2 ;;
     --cef-root) CEF_ROOT="${2:-}"; shift 2 ;;
     --jobs) JOBS="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --container) CONTAINER=1; shift ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) die "unknown argument '$1'" ;;
   esac
 done
@@ -45,6 +50,25 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) PLATFORM=darwin-arm64; CEF_ARCH=arm64 ;;
   *) die "unsupported platform $(uname -s) $(uname -m)" ;;
 esac
+# A copy of the tree without .git (a build VM) names its commit in OMNIGENT_BUNDLE_COMMIT.
+COMMIT="${OMNIGENT_BUNDLE_COMMIT:-$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)}"
+
+if [[ "$CONTAINER" == 1 ]]; then
+  [[ "$PLATFORM" == linux-* ]] || die "--container builds Linux bundles only"
+  command -v docker >/dev/null 2>&1 || die "--container needs docker"
+  # The image may not reach CEF's CDN; fetch and verify the pin here.
+  [[ -n "$CEF_ROOT" ]] || CEF_ROOT="$("$SCRIPT_DIR/fetch-cef-linux.sh")"
+  mkdir -p "$OUT"
+  OUT="$(cd "$OUT" && pwd)"
+  CEF_ROOT="$(cd "$CEF_ROOT" && pwd)"
+  IMAGE=omnigent-browser-host-build:bullseye
+  docker build -q -t "$IMAGE" --build-arg "PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.org/simple}" \
+    -f "$SCRIPT_DIR/linux-bundle.Dockerfile" "$SCRIPT_DIR" >&2
+  exec docker run --rm --user "$(id -u):$(id -g)" \
+    -e "OMNIGENT_BUNDLE_COMMIT=$COMMIT" -e OMNIGENT_BUNDLE_CONTAINER=1 \
+    -v "$REPO_DIR:$REPO_DIR" -v "$CEF_ROOT:$CEF_ROOT:ro" -v "$OUT:$OUT" -w "$REPO_DIR" "$IMAGE" \
+    bash "$SCRIPT_DIR/build-bundle.sh" --out "$OUT" --cef-root "$CEF_ROOT" --jobs "$JOBS"
+fi
 
 PYTHON="${OMNIGENT_BUNDLE_PYTHON:-}"
 if [[ -z "$PYTHON" ]]; then
@@ -71,10 +95,9 @@ CEF_VERSION="${CEF_NAME#cef_binary_}"
 CEF_VERSION="${CEF_VERSION%_*_minimal}"
 VERSION="$(sed -n 's/^project(omnigent_browser_host VERSION \([0-9.]*\).*/\1/p' "$HOST_DIR/CMakeLists.txt")"
 [[ -n "$VERSION" ]] || die "cannot read the host version from CMakeLists.txt"
-# A copy of the tree without .git (a build VM) names its commit in OMNIGENT_BUNDLE_COMMIT.
-COMMIT="${OMNIGENT_BUNDLE_COMMIT:-$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)}"
 
-BUILD="$HOST_DIR/build/bundle-$PLATFORM"
+# The image's compiler gets its own build tree.
+BUILD="$HOST_DIR/build/bundle-$PLATFORM${OMNIGENT_BUNDLE_CONTAINER:+-container}"
 echo "build-bundle: building $PLATFORM $VERSION with CEF $CEF_VERSION in $BUILD" >&2
 cmake -S "$HOST_DIR" -B "$BUILD" -DCEF_ROOT="$CEF_ROOT" -DCMAKE_BUILD_TYPE=Release \
   -DPROJECT_ARCH="$CEF_ARCH" -DRB_STATIC_JPEG=ON >&2

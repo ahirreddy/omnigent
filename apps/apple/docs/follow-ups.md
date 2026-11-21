@@ -98,9 +98,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Re-run the M0 render and live bench on a 2-4 vCPU cloud VM** before fixing the CPU
   budget and the Linux display default (headless Ozone vs Xvfb).
 - [ ] **Package the host** (G1): done: static libjpeg-turbo, `browser-host/scripts/build-bundle.sh`,
-  on-demand install in the runner, `omnigent browser install|status`. Left:
+  on-demand install in the runner, `omnigent browser install|status`, license notices in every
+  bundle, Linux bundles built on Debian 11 (`--container`, glibc 2.31 floor checked). Clean
+  runners passed on linux-x86_64 (Ubuntu 22.04 and 24.04, Debian 12), linux-arm64 and
+  darwin-arm64. Left:
   - Publish the bundles and pin them in `host_release.json` (none pinned yet).
-  - A linux-x86_64 build and run (only linux-arm64 and darwin-arm64 ran, on the M4's VMs).
   - The darwin bundle links Homebrew's `libjpeg.a`, built for macOS 26; build libjpeg-turbo
     for the deployment target.
   - CI that builds the bundles.

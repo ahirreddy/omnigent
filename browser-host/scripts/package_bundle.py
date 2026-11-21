@@ -7,7 +7,9 @@ uid 0, and dated ``SOURCE_DATE_EPOCH`` (default 0), so equal inputs give equal b
 
 Every bundle carries the license notices in :data:`REQUIRED_NOTICES` under ``licenses/``
 (``--notice NAME=PATH``); packing fails without one. No member may be an x264 build: the
-encoder is a system package the bundle never ships.
+encoder is a system package the bundle never ships. A Linux bundle's ELF files may need no
+glibc newer than ``--max-glibc`` (default :data:`DEFAULT_MAX_GLIBC`, CEF's own floor is lower),
+so runners on older distributions can start the host.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 from collections.abc import Iterator
@@ -40,6 +43,10 @@ REQUIRED_NOTICES = (
     "libjpeg-turbo-LICENSE.txt",
 )
 _X264 = re.compile(r"x264", re.IGNORECASE)
+# Debian 11 and Ubuntu 20.04; Ubuntu 22.04, Debian 12 and RHEL 9 runners have newer.
+DEFAULT_MAX_GLIBC = "2.31"
+# ``objdump -T`` marks what a file imports *UND*, with the version it needs: (GLIBC_2.34).
+_GLIBC_IMPORT = re.compile(r"\*UND\*.*?\bGLIBC_(\d+(?:\.\d+)+)")
 
 
 def notices_from_args(values: list[str]) -> dict[str, Path]:
@@ -64,6 +71,47 @@ def notices_from_args(values: list[str]) -> dict[str, Path]:
         if not path.is_file() or path.stat().st_size == 0:
             raise SystemExit(f"package_bundle: notice {name} ({path}) is missing or empty")
     return notices
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _dynamic_symbols(path: Path) -> str:
+    """``objdump -T`` of *path*."""
+    try:
+        completed = subprocess.run(
+            ["objdump", "-T", str(path)], capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"package_bundle: objdump -T {path} failed: {exc}") from exc
+    return completed.stdout
+
+
+def check_glibc_floor(host_dir: Path, platform: str, max_glibc: str) -> None:
+    """Fail when an ELF file of a Linux bundle needs a glibc newer than *max_glibc*.
+
+    :raises SystemExit: Naming each file and the newest ``GLIBC_`` version it needs.
+    """
+    if not platform.startswith("linux"):
+        return
+    too_new: list[str] = []
+    for relative in _members(host_dir, platform):
+        path = host_dir / relative
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as handle:
+            if handle.read(4) != b"\x7fELF":
+                continue
+        needed = [_version(found) for found in _GLIBC_IMPORT.findall(_dynamic_symbols(path))]
+        newest = max(needed, default=None)
+        if newest is not None and newest > _version(max_glibc):
+            too_new.append(f"{relative} needs GLIBC_{'.'.join(map(str, newest))}")
+    if too_new:
+        raise SystemExit(
+            f"package_bundle: above the glibc floor {max_glibc}: {', '.join(too_new)}. Build on "
+            "an older base: build-bundle.sh --container"
+        )
 
 
 def _members(host_dir: Path, platform: str) -> Iterator[Path]:
@@ -179,8 +227,14 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME=PATH",
         help=f"a license notice to ship; all of {', '.join(REQUIRED_NOTICES)} are required",
     )
+    parser.add_argument(
+        "--max-glibc",
+        default=DEFAULT_MAX_GLIBC,
+        help="the newest glibc a Linux bundle may need (default %(default)s)",
+    )
     args = parser.parse_args(argv)
     notices = notices_from_args(args.notice)
+    check_glibc_floor(args.host_dir, args.platform, args.max_glibc)
 
     file_name = f"{_HOST}-{args.version}-{args.platform}.tar.zst"
     archive = args.out / file_name

@@ -315,6 +315,37 @@ def test_packing_needs_every_license_notice_and_never_ships_x264(tmp_path: Path)
     assert not list(tmp_path.glob("*.tar.zst*"))
 
 
+def test_a_linux_bundle_needing_a_newer_glibc_than_the_floor_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packer = load_bundle_packer()
+    built = tmp_path / "built"
+    built.mkdir()
+    (built / "omnigent-browser-host").write_bytes(b"\x7fELF host")
+    (built / "icudtl.dat").write_bytes(b"data")
+    # What objdump -T prints: what the file defines carries versions too; only *UND* counts.
+    symbols = (
+        "0000000000000000      DF *UND*  0000000000000000 (GLIBC_2.34) __libc_start_main\n"
+        "0000000000000000      DF *UND*  0000000000000000 (GLIBC_2.38) __isoc23_strtol\n"
+        "0000000000001000 g    DF .text  0000000000000010 (GLIBC_2.40) exported\n"
+    )
+    monkeypatch.setattr(packer, "_dynamic_symbols", lambda path: symbols)
+    notices = tmp_path / "notices"
+    notices.mkdir()
+    args = ["--host-dir", str(built), "--platform", "linux-x86_64", "--version", "1"]
+    args += ["--cef-version", "test", "--commit", "test", "--out", str(tmp_path)]
+    for name in packer.REQUIRED_NOTICES:
+        (notices / name).write_text(name)
+        args += ["--notice", f"{name}={notices / name}"]
+
+    with pytest.raises(
+        SystemExit, match=r"glibc floor 2\.31: omnigent-browser-host needs GLIBC_2\.38\."
+    ):
+        packer.main(args)
+    assert not list(tmp_path.glob("*.tar.zst*"))
+    assert packer.main([*args, "--max-glibc", "2.38"]) == 0
+
+
 def test_a_tampered_bundle_is_never_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

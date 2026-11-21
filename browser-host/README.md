@@ -53,6 +53,11 @@ browser-host/scripts/build-bundle.sh --out browser-host/dist
 # -> dist/omnigent-browser-host-<version>-<platform>.tar.zst, its .sha256, and manifest.json
 ```
 
+Release Linux bundles build with `--container`, in `scripts/linux-bundle.Dockerfile`'s Debian 11
+image (glibc 2.31, `PIP_INDEX_URL` may name a PyPI mirror for its CMake), so the host runs on
+Debian 11+, Ubuntu 20.04+ and RHEL 9 runners. Packing fails when a Linux file needs a newer glibc
+than 2.31 (`package_bundle.py --max-glibc`): a host built on Ubuntu 24.04 needs 2.38.
+
 It links libjpeg-turbo statically (`-DRB_STATIC_JPEG=ON`; it fails if the host still loads
 libjpeg), strips CEF's debug info on Linux (libcef.so is 2.4 GB with it), and packs a
 deterministic archive: sorted entries, uid 0, fixed mtime. Each bundle carries `licenses/`:

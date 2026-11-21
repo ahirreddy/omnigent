@@ -925,6 +925,9 @@ Browser tabs are session resources (`ResourceType "browser"` in
   - `browser-host/scripts/build-bundle.sh` packs `omnigent-browser-host-<ver>-<platform>.tar.zst`
     for linux-x86_64, linux-arm64 and darwin-arm64: libjpeg-turbo static, CEF stripped on Linux,
     deterministic, with a SHA-256 manifest. No OpenH264: the encoder is the system x264.
+  - Each bundle carries `licenses/` (Omnigent, CEF, Chromium's `CREDITS.html`, libjpeg-turbo).
+    Linux bundles build in a Debian 11 image and may need no glibc newer than 2.31, so the host
+    runs on Debian 11+, Ubuntu 20.04+ and RHEL 9.
   - A runner downloads the pinned bundle when a session needs it, verifies it and installs it
     under `$OMNIGENT_DATA_DIR/browser/runtime/`. The pins are
     `omnigent/runner/browser_provisioning/host_release.json` (GitHub Releases on the fork, once
