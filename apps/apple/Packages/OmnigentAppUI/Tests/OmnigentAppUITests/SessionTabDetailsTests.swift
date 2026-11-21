@@ -125,8 +125,9 @@ struct SessionTabDetailsTests {
     }
   }
 
-  @Test("A remote tab's page: off in this build, then waiting for its session, then the page")
+  @Test("A remote tab's page: off until offered, then waiting for its session, then the page")
   func remotePage() async throws {
+    // The server isn't asked here, so remote tabs aren't offered.
     let off = try await session()
     let tab = AppTab(content: .remoteBrowser(sessionID: "conv_a", tabID: "tab_1"))
     let build = OffscreenWindow(

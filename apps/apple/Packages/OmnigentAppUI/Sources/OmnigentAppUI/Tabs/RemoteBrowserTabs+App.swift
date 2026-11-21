@@ -47,7 +47,7 @@ extension ServerSession {
   /// - Parameter sessionID: The session, or `nil` for none.
   func loadRemoteBrowserProfiles(_ sessionID: String?) async {
     guard let remoteBrowsers else { return }
-    if !RemoteBrowserAvailability.forced(), let core = connection.core {
+    if !remoteBrowsersForced, let core = connection.core {
       do {
         remoteBrowsers.offered = try await core.remoteBrowsersOffered()
       } catch {
@@ -63,8 +63,9 @@ extension ServerSession {
   }
 }
 
-/// A remote browser tab: its live store once the session's header gives the attach mode and
-/// host, or why there is none.
+/// A remote browser tab: its live store once the server offers remote tabs and the session's
+/// header gives the attach mode and host, or why there is none. An attached tab keeps working
+/// whatever the server says later.
 struct RemoteBrowserTabContainer: View {
   let session: ServerSession
   let tab: AppTab
@@ -94,6 +95,10 @@ struct RemoteBrowserTabContainer: View {
           store: store,
           reopen: { url in reopen(url, RemoteBrowserTabRecord(url: url, profile: store.profile)) },
           showSessions: showSessions, tabsButton: tabsButton)
+      } else if session.remoteBrowsers?.offered != true {
+        ContentUnavailableView(
+          "Remote Browser Unavailable", systemImage: TabKind.remoteBrowser.systemImage,
+          description: Text("This server doesn't offer remote browser tabs."))
       } else {
         LoadingCaption(title: "Opening the remote browser\u{2026}")
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -101,13 +106,20 @@ struct RemoteBrowserTabContainer: View {
     }
     // The header's arrival, not its level: a header may report no level at all.
     .onChange(of: header != nil, initial: true) { attach() }
+    .onChange(of: session.remoteBrowsers?.offered == true) { attach() }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("remote-browser-tab")
   }
 
-  /// Attaches once the session's header is known: owners attach for control, others to view.
+  /// Attaches once the server offers remote tabs and the session's header is known: owners
+  /// attach for control, others to view. A store that already exists is reused either way.
   private func attach() {
-    guard store == nil, let remote = session.remoteBrowsers, let header else { return }
+    guard store == nil, let remote = session.remoteBrowsers else { return }
+    if let existing = remote.existingStore(sessionID: sessionID, tabID: tabID) {
+      store = existing
+      return
+    }
+    guard remote.offered, let header else { return }
     let store = remote.store(sessionID: sessionID, tabID: tabID, record: Self.record(tab))
     remote.attach(
       store, mode: remoteBrowserMode(permissionLevel: header.permissionLevel),
