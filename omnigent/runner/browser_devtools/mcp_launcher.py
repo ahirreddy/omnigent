@@ -2,8 +2,9 @@
 
 The runner's MCP manager runs this module as the session's ``chrome_devtools``
 stdio server. It finds Node.js the way Omnigent finds other CLIs (``PATH``,
-Homebrew, mise, nvm, ``~/.local/bin``, or ``OMNIGENT_NODE_PATH``), installs the
-pinned package into Omnigent's data dir on first use with the machine's own npm
+Homebrew, mise, nvm, ``~/.local/bin``, or ``OMNIGENT_NODE_PATH``), or else
+installs the pinned official Node.js build into Omnigent's data dir. It
+installs the pinned package there on first use with the machine's own npm
 configuration (``~/.npmrc``, ``npm_config_registry``), and then replaces itself
 with the real server. When a step fails it serves a one-tool MCP server whose
 tool says what to fix, so the agent can tell the user instead of silently
@@ -31,6 +32,12 @@ from omnigent.browser_devtools_availability import (
     CHROME_DEVTOOLS_MCP_VERSION,
 )
 from omnigent.process_logging import data_dir
+from omnigent.runner.browser_provisioning.installs import (
+    Progress,
+    ProgressCallback,
+    ProvisionError,
+)
+from omnigent.runner.browser_provisioning.node import NODE_VERSION, ensure_node, installed_node
 
 NODE_PATH_ENV: Final[str] = "OMNIGENT_NODE_PATH"
 # chrome-devtools-mcp's own ``engines`` floor.
@@ -48,14 +55,18 @@ class LaunchError(Exception):
 
 def node_candidates() -> list[str]:
     """Where node may be, in order: ``OMNIGENT_NODE_PATH``, ``PATH`` and the usual install
-    dirs, then the versions mise and nvm installed (their shims fail where no version is
-    selected, so each candidate is run before it is trusted)."""
+    dirs, the versions mise and nvm installed (their shims fail where no version is
+    selected, so each candidate is run before it is trusted), then the Node.js
+    Omnigent installed."""
     candidates: list[str] = []
     resolved = resolve_cli_binary("node", env_var=NODE_PATH_ENV)
     if resolved is not None:
         candidates.append(resolved)
-    for directory in node_install_dirs():
-        node = directory / "node"
+    provisioned = installed_node(data_dir())
+    for node in [
+        *(directory / "node" for directory in node_install_dirs()),
+        *([provisioned] if provisioned is not None else []),
+    ]:
         if node.is_file() and os.access(node, os.X_OK) and str(node) not in candidates:
             candidates.append(str(node))
     return candidates
@@ -81,6 +92,62 @@ def resolve_node() -> str:
         f"found on PATH or in Homebrew, mise, nvm or ~/.local/bin{found}. Install Node.js, or "
         f"set {NODE_PATH_ENV} to its node binary, then start a new session."
     )
+
+
+def resolve_or_install_node(progress: ProgressCallback) -> str:
+    """A usable Node.js: the machine's own, else the pinned official build installed now.
+
+    :raises LaunchError: When none is usable and the install fails.
+    """
+    try:
+        return resolve_node()
+    except LaunchError as missing:
+        progress(Progress("Node.js", f"none usable here; installing Node.js {NODE_VERSION}"))
+        try:
+            node = str(ensure_node(data_dir(), progress=progress))
+        except ProvisionError as exc:
+            raise LaunchError(
+                f"{missing} Omnigent tried to install Node.js {NODE_VERSION} and could not: "
+                f"{exc.message}"
+            ) from exc
+    version = node_version(node)
+    if version is None or version < MIN_NODE_VERSION:
+        raise LaunchError(
+            f"The Node.js Omnigent installed at {node} does not run on this machine."
+        )
+    return node
+
+
+def ensure_toolchain(progress: ProgressCallback) -> tuple[str, Path]:
+    """Node.js and the pinned chrome-devtools-mcp, installing either when missing.
+
+    Shared by this launcher, the runner (which installs ahead of the first tool
+    call) and ``omnigent browser install``; file locks keep them from racing.
+
+    :returns: ``(node, server script)``.
+    :raises LaunchError: When either cannot be installed; the message says what to fix.
+    """
+    node = resolve_or_install_node(progress)
+    progress(Progress(CHROME_DEVTOOLS_MCP_NAME, f"installing {CHROME_DEVTOOLS_MCP_VERSION}"))
+    return node, ensure_installed(node, root=install_root())
+
+
+def toolchain_ready() -> bool:
+    """Whether a usable Node.js and the pinned chrome-devtools-mcp are both installed."""
+    script = (
+        install_root()
+        / CHROME_DEVTOOLS_MCP_VERSION
+        / "node_modules"
+        / CHROME_DEVTOOLS_MCP_NAME
+        / Path(*_BIN_PATH)
+    )
+    if not script.is_file():
+        return False
+    try:
+        resolve_node()
+    except LaunchError:
+        return False
+    return True
 
 
 def node_version(node: str) -> tuple[int, ...] | None:
@@ -242,14 +309,18 @@ def server_args(ws_endpoint: str) -> list[str]:
     return ["--wsEndpoint", ws_endpoint, "--no-usage-statistics", "--no-performance-crux"]
 
 
+def _report_to_stderr(progress: Progress) -> None:
+    # The MCP manager keeps a stdio server's stderr in the runner log.
+    print(f"chrome_devtools: {progress.describe()}", file=sys.stderr, flush=True)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Install if needed, then become chrome-devtools-mcp; on failure, explain over MCP."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--ws-endpoint", required=True)
     args = parser.parse_args(argv)
     try:
-        node = resolve_node()
-        script = ensure_installed(node, root=install_root())
+        node, script = ensure_toolchain(_report_to_stderr)
     except (LaunchError, OSError) as exc:
         print(f"chrome_devtools: {exc}", file=sys.stderr, flush=True)
         with contextlib.suppress(BrokenPipeError):

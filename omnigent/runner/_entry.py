@@ -31,6 +31,7 @@ import httpx
 from fastapi import FastAPI
 
 from omnigent._platform import IS_WINDOWS, normalize_interactive_shells
+from omnigent.browser_devtools_availability import has_browser_devtools
 from omnigent.debug_logging import debug_event, runner_primary_session_id
 from omnigent.inner import _proc
 from omnigent.runner.busy_check import RunnerBusyCheck
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from omnigent.inner.databricks_executor import _ReusedDatabricksTokenSource
     from omnigent.inner.datamodel import OSEnvSandboxSpec
     from omnigent.runner.browser_devtools.server import BrowserDevtoolsService
+    from omnigent.runner.browser_provisioning.session_prep import SessionBrowserPreparer
     from omnigent.runner.native import ResolvedSpec
     from omnigent.runner.transports.ws_tunnel.serve import _ASGIApp
     from omnigent.spec.types import AgentSpec
@@ -1880,6 +1882,7 @@ def create_app(
     _session_spec_workdirs = _SessionSpecWorkdirs()
     # Filled once the runner app exists; it owns the scoped CDP proxy.
     _browser_devtools_service: dict[str, BrowserDevtoolsService | None] = {}
+    _browser_preparer: dict[str, SessionBrowserPreparer | None] = {}
 
     async def spec_resolver(agent_id: str, session_id: str | None = None) -> ResolvedSpec | None:
         """
@@ -1931,6 +1934,14 @@ def create_app(
         ):
             if not await _session_spec_workdirs.retain(session_id, lease, resolved.workdir):
                 return None
+        preparer = _browser_preparer.get("preparer")
+        if (
+            preparer is not None
+            and resolved is not None
+            and session_id is not None
+            and has_browser_devtools(resolved.spec)
+        ):
+            preparer.prepare(session_id)
         return resolved
 
     host_owns_global_cleanup = _runner_host_owns_global_cleanup_from_env()
@@ -1984,6 +1995,7 @@ def create_app(
         ),
     )
     _browser_devtools_service["service"] = getattr(app.state, "browser_devtools", None)
+    _browser_preparer["preparer"] = getattr(app.state, "browser_preparer", None)
 
     async def _start_pm() -> None:
         """Start harness process manager; register MCP prewarm metadata if requested."""

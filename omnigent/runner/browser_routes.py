@@ -145,7 +145,7 @@ def register_browser_routes(
     ) -> JSONResponse:
         availability = await manager.availability()
         tabs: list[dict[str, object]] = []
-        if availability.status == "available":
+        if availability.status != "disabled":
             try:
                 tabs = await manager.list_tabs(session_id)
             except BrowserHostError as exc:
@@ -250,7 +250,7 @@ def register_browser_routes(
             availability = await manager.availability()
             resolved = (
                 await manager.resolve_tab(session_id, tab_id)
-                if availability.status == "available" and is_valid_browser_tab_id(tab_id)
+                if availability.status != "disabled" and is_valid_browser_tab_id(tab_id)
                 else None
             )
             if resolved is None:
@@ -283,7 +283,7 @@ def register_browser_routes(
         :raises BrowserCleanupError: When a host failed; tabs closed on the
             other hosts are still announced first.
         """
-        if (await manager.availability()).status != "available":
+        if (await manager.availability()).status == "disabled":
             return []
         try:
             closed = await manager.close_session_tabs(session_id)

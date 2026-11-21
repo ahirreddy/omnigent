@@ -3217,6 +3217,10 @@ def register_events_routes(
                     ),
                     error=record_error if isinstance(record_error, str) and record_error else None,
                 )
+            # The runner reports its own servers (the agent browser's install) without
+            # replacing the harness's map.
+            if body.data.get("merge") is True:
+                mcp_servers = {**(_session_mcp_startup_cache.get(session_id) or {}), **mcp_servers}
             _publish_mcp_startup(session_id, mcp_servers)
             return {"queued": False}
         if body.type == _EXTERNAL_PULL_REQUESTS_TYPE:

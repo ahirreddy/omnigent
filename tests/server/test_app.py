@@ -501,6 +501,26 @@ def _build_branding_app(
 
 
 @pytest.mark.asyncio
+async def test_info_offers_remote_browser_tabs_with_the_devtools_feature(
+    db_uri: str,
+    runtime_init: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """agent_browser_devtools is the master switch clients gate remote tabs on."""
+    monkeypatch.setenv("OMNIGENT_FEATURES", "agent_browser_devtools")
+    on_app = _build_branding_app(db_uri, tmp_path, "remote-browser-on")
+    monkeypatch.setenv("OMNIGENT_FEATURES", "")
+    off_app = _build_branding_app(db_uri, tmp_path, "remote-browser-off")
+    for app, expected in ((on_app, True), (off_app, False)):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            info = (await client.get("/v1/info")).json()
+        assert info["remote_browser"] is expected
+
+
+@pytest.mark.asyncio
 async def test_info_harness_install_gate_overrides_feature_snapshot(
     db_uri: str,
     runtime_init: None,

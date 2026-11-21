@@ -117,6 +117,7 @@ from omnigent.runner.browser_host import (
     BrowserHostManager,
     BrowserHostSettings,
 )
+from omnigent.runner.browser_provisioning.session_prep import SessionBrowserPreparer
 from omnigent.runner.browser_routes import (
     browser_cleanup_failed_response,
     register_browser_routes,
@@ -9024,6 +9025,12 @@ def create_runner_app(
     )
     app.state.browser_devtools = _create_browser_devtools_service(
         _browser_hosts, _publish_event, server_client
+    )
+    # Installs the agent browser's pieces when a session gets Chrome DevTools.
+    app.state.browser_preparer = SessionBrowserPreparer(
+        _browser_hosts,
+        server_client,
+        labels=RunnerBrowserResolver(_browser_hosts, _publish_event, server_client).labels,
     )
 
     _resource_routes = register_resource_routes(

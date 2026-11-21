@@ -10495,6 +10495,38 @@ async def test_post_external_mcp_startup_all_ready_evicts_snapshot_cache(
         sessions_module._session_mcp_startup_cache.pop(session["id"], None)
 
 
+async def test_post_external_mcp_startup_merge_keeps_the_harness_servers(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runner's own entry (the agent browser's install) joins the harness's map."""
+    published: list[tuple[str, dict[str, Any]]] = []
+    _capture_published(monkeypatch, published)
+    agent = await create_test_agent(client)
+    session = await _create_session(client, agent["id"])
+
+    from omnigent.server.routes import sessions as sessions_module
+
+    try:
+        harness = {"safe": {"status": "starting", "error": None}}
+        resp = await client.post(
+            f"/v1/sessions/{session['id']}/events",
+            json={"type": "external_mcp_startup", "data": {"servers": harness}},
+        )
+        assert resp.status_code == 202, resp.text
+        browser = {"chrome_devtools": {"status": "failed", "error": "Install x264."}}
+        resp = await client.post(
+            f"/v1/sessions/{session['id']}/events",
+            json={"type": "external_mcp_startup", "data": {"servers": browser, "merge": True}},
+        )
+        assert resp.status_code == 202, resp.text
+        assert published[-1][1]["servers"] == {**harness, **browser}
+        snapshot = (await client.get(f"/v1/sessions/{session['id']}")).json()
+        assert snapshot["mcp_startup"] == {**harness, **browser}
+    finally:
+        sessions_module._session_mcp_startup_cache.pop(session["id"], None)
+
+
 async def test_delete_session_evicts_mcp_startup_cache(
     client: httpx.AsyncClient,
 ) -> None:
