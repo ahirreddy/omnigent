@@ -70,6 +70,15 @@ def _no_linux_system_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runtime, "has_fonts", lambda run=None: True)
 
 
+def test_platform_names_cover_the_three_bundles() -> None:
+    assert runtime_platform("Linux", "x86_64") == "linux-x86_64"
+    assert runtime_platform("Linux", "amd64") == "linux-x86_64"
+    assert runtime_platform("Linux", "aarch64") == "linux-arm64"
+    assert runtime_platform("Darwin", "arm64") == "darwin-arm64"
+    with pytest.raises(ProvisionError, match="this machine is darwin x86_64"):
+        runtime_platform("Darwin", "x86_64")
+
+
 # ---- downloads ---------------------------------------------------------------------------
 
 
@@ -444,6 +453,33 @@ def test_a_runner_installs_the_host_and_names_the_x264_command(
     )
     assert ready.ready and ready.encoder is not None
     assert ready.encoder.path == tmp_path / "encoders" / "x264"
+
+
+@pytest.mark.parametrize("has_x264", [True, False])
+async def test_the_runner_hello_offers_a_browser_it_can_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_x264: bool
+) -> None:
+    """A missing host installs on demand; a missing x264 needs a person, so nothing is offered."""
+    from omnigent.runner import browser_host
+    from omnigent.runner.transports.ws_tunnel.serve import _send_hello
+
+    monkeypatch.setenv(ENV_MANIFEST, str(_build_fake_bundle(tmp_path / "release")))
+    monkeypatch.setenv("OMNIGENT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    if has_x264:
+        (tools / "x264").write_text("#!/bin/sh\nexit 0\n")
+        (tools / "x264").chmod(0o755)
+    monkeypatch.setenv("OMNIGENT_BROWSER_ENCODER", str(tools / "x264"))
+    monkeypatch.setattr(browser_host, "_hello_capabilities_cache", None)
+    sent: list[str] = []
+
+    async def send_text(text: str) -> None:
+        sent.append(text)
+
+    await _send_hello(send_text, "0.0.0")
+    assert ("remote_browser" in json.loads(sent[0])["capabilities"]) is has_x264
 
 
 def test_without_a_pinned_bundle_the_runner_says_how_to_get_one(
