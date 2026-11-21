@@ -6,11 +6,14 @@ secret for one session; the gate shows that session only its own tabs. The
 runner asks for the gate, and for the session's tabs, through the owner-only
 ``/v1/sessions/{id}/browser/devtools_request`` relay, then connects straight to
 ``127.0.0.1``. Only a runner on the same Mac reaches the gate, which proves the
-runner shares the Mac. The secret is never logged.
+runner shares the Mac. A runner elsewhere asks the app to dial it through the
+server instead (:mod:`~omnigent.runner.browser_devtools.app_tunnel`). The secret
+is never logged.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Mapping
@@ -19,6 +22,7 @@ from typing import Final, cast
 import httpx
 from websockets.exceptions import InvalidHandshake, InvalidStatus
 
+from omnigent.runner.browser_devtools.app_tunnel import TUNNEL_PATH, AppTunnelChannel, AppTunnels
 from omnigent.runner.browser_devtools.directory import (
     AgentTabState,
     ScopedTab,
@@ -40,6 +44,8 @@ _APP_REFRESH_INTERVAL_S: Final[float] = 2.0
 _RELAY_TIMEOUT = httpx.Timeout(40.0, connect=10.0)
 # The gate's path: a fixed prefix and the session's 256-bit secret in hex.
 _GATE_PATH: Final[re.Pattern[str]] = re.compile(r"/devtools/browser/[0-9a-f]{64}")
+# How long the app may take to dial this runner through the server.
+TUNNEL_WAIT_S: Final[float] = 20.0
 
 
 def _scoped_tab(record: Mapping[str, object]) -> ScopedTab:
@@ -131,14 +137,25 @@ class AppTabDirectory:
         )
 
 
-async def app_backend(server_client: httpx.AsyncClient, session_id: str) -> BrowserBackend:
-    """The owner's Mac app browser, when it runs on this machine.
+async def app_backend(
+    server_client: httpx.AsyncClient,
+    session_id: str,
+    tunnels: AppTunnels | None = None,
+    *,
+    tunnel_wait_s: float = TUNNEL_WAIT_S,
+) -> BrowserBackend:
+    """The owner's Mac app browser: on this machine, or through the server.
 
-    Asks the app to open its gate and connects to it, so a runner on another
-    machine finds out here and the resolver can try the next browser.
+    Asks the app to open its gate and connects to it. When the gate is not on
+    this machine and *tunnels* is given, asks the app to dial this runner
+    through the server instead. Any failure lets the resolver try the next
+    browser.
 
+    :param tunnels: Where this runner receives the app's dial-ins; ``None``
+        allows only a gate on this machine.
+    :param tunnel_wait_s: How long the app may take to dial in.
     :raises BrowserUnavailableError: When no app answered, the owner turned agent
-        browsing off, or the app runs on another machine.
+        browsing off, or the app is elsewhere and its tunnel did not open.
     """
     try:
         data = await devtools_request(server_client, session_id, "attach")
@@ -158,18 +175,58 @@ async def app_backend(server_client: httpx.AsyncClient, session_id: str) -> Brow
     try:
         upstream = await connect_upstream(url)
     except InvalidStatus as exc:
-        raise BrowserUnavailableError(
-            "The Mac app's browser is not on this machine: the listener on port "
-            f"{port} here refused the session (HTTP {exc.response.status_code})."
-        ) from exc
+        elsewhere = (
+            f"the listener on port {port} here refused the session "
+            f"(HTTP {exc.response.status_code})"
+        )
     except (OSError, InvalidHandshake, TimeoutError) as exc:
+        elsewhere = f"nothing here answered on port {port} ({type(exc).__name__})"
+    else:
+        return BrowserBackend(
+            upstream_url=url,
+            directory=AppTabDirectory(server_client, session_id),
+            kind="local",
+            upstream=upstream,
+        )
+    if tunnels is None:
         raise BrowserUnavailableError(
-            "The Mac app's browser is not on this machine: nothing here answered on "
-            f"port {port} ({type(exc).__name__})."
+            f"The Mac app's browser is not on this machine: {elsewhere}."
+        )
+    try:
+        channel = await _open_tunnel(server_client, session_id, tunnels, tunnel_wait_s)
+    except BrowserUnavailableError as exc:
+        raise BrowserUnavailableError(
+            f"The Mac app's browser is not on this machine ({elsewhere}), and its tunnel "
+            f"through the server did not open: {exc}"
         ) from exc
+    _logger.info(
+        "agent browser reaches the Mac app through the server", extra={"session_id": session_id}
+    )
     return BrowserBackend(
-        upstream_url=url,
+        upstream_url=f"{server_client.base_url}{TUNNEL_PATH.format(session_id=session_id)}",
         directory=AppTabDirectory(server_client, session_id),
         kind="local",
-        upstream=upstream,
+        upstream=channel,
     )
+
+
+async def _open_tunnel(
+    server_client: httpx.AsyncClient, session_id: str, tunnels: AppTunnels, wait_s: float
+) -> AppTunnelChannel:
+    """Ask the app to dial this runner through the server, and wait for it.
+
+    :raises BrowserUnavailableError: When the app refused or did not dial in time.
+    """
+    with tunnels.expect(session_id) as (ticket, arrived):
+        try:
+            await devtools_request(server_client, session_id, "tunnel", {"ticket": ticket})
+            return await asyncio.wait_for(arrived, timeout=wait_s)
+        except TabDirectoryError as exc:
+            # The app may have dialed in before it reported a failure.
+            if arrived.done() and not arrived.cancelled():
+                await arrived.result().close()
+            raise BrowserUnavailableError(str(exc)) from exc
+        except TimeoutError as exc:
+            raise BrowserUnavailableError(
+                f"the app did not dial this runner within {wait_s:g} s."
+            ) from exc

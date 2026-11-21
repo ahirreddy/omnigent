@@ -14,7 +14,9 @@ import OmnigentStores
 /// Chromium never opens a DevTools port. `attach` opens the app's loopback gate in front of a
 /// DevTools pipe only the app holds, and answers with a path that carries this session's
 /// secret; the gate shows the session only its own tabs. It opens only while the server offers
-/// `agent_browser_devtools` and the user's setting is on.
+/// `agent_browser_devtools` and the user's setting is on. A runner on another machine cannot
+/// reach the gate, so `tunnel` dials it through the server and splices that to the gate
+/// (`BrowserDevToolsTunnel`).
 final class BrowserDevToolsPerformer: BrowserActionPerforming {
   private static let logger = Logger(subsystem: "ai.omnigent.mac", category: "agent-devtools")
   private let tabs: BrowserTabHost
@@ -56,6 +58,8 @@ final class BrowserDevToolsPerformer: BrowserActionPerforming {
       switch operation {
       case "attach":
         reply = try await attach(sessionID)
+      case "tunnel":
+        reply = try await tunnel(sessionID, ticket: args["ticket"] as? String ?? "")
       case "tabs.list":
         let listing = await tabs.devToolsTabs(sessionID: sessionID)
         try gate()?.setAgentDevToolsScope(sessionID, targets: Set(listing.map(\.targetID)))
@@ -87,28 +91,69 @@ final class BrowserDevToolsPerformer: BrowserActionPerforming {
   /// Opens the gate for `sessionID` once the server offers agent browsing, scoped to the
   /// session's current tabs.
   private func attach(_ sessionID: String) async throws(BrowserError) -> any Encodable {
+    switch try await openGate(sessionID) {
+    case .refused(let refusal):
+      return refusal
+    case .open(_, let endpoint):
+      return DevToolsReply(data: DevToolsAttach(port: endpoint.port, path: endpoint.path))
+    }
+  }
+
+  /// Dials the session's runner through the server with the runner's one-time `ticket` and
+  /// splices it to the gate, for a runner on another machine. Answers once both ends are open.
+  private func tunnel(_ sessionID: String, ticket: String) async throws(BrowserError)
+    -> any Encodable
+  {
+    switch try await openGate(sessionID) {
+    case .refused(let refusal):
+      return refusal
+    case .open(let core, let endpoint):
+      do {
+        let request = try core.browserDevtoolsTunnelRequest(sessionId: sessionID, ticket: ticket)
+        try await BrowserDevToolsTunnel.open(server: request, gate: endpoint)
+      } catch {
+        return DevToolsRefusal(
+          error: "tunnel_failed",
+          message: "This Mac could not open its browser tunnel: \(error.localizedDescription)")
+      }
+      return DevToolsReply(data: DevToolsEmpty())
+    }
+  }
+
+  private enum GateOpening {
+    case open(ClientCore, BrowserAgentDevToolsEndpoint)
+    case refused(DevToolsRefusal)
+  }
+
+  /// Opens the gate for `sessionID`, scoped to its current tabs, once the server offers agent
+  /// browsing.
+  private func openGate(_ sessionID: String) async throws(BrowserError) -> GateOpening {
     guard let core = connection?.core else {
-      return DevToolsRefusal(
-        error: "not_connected", message: "The app has no server connection.")
+      return .refused(
+        DevToolsRefusal(error: "not_connected", message: "The app has no server connection."))
     }
     do {
       guard try await core.panelFeatures().agentBrowserDevtools else {
-        return DevToolsRefusal(
-          error: "feature_off", message: "The server does not offer agent browsing.")
+        return .refused(
+          DevToolsRefusal(
+            error: "feature_off", message: "The server does not offer agent browsing."))
       }
     } catch {
-      return DevToolsRefusal(
-        error: "server_error",
-        message: "The app could not read the server's features: \(error.localizedDescription)")
+      return .refused(
+        DevToolsRefusal(
+          error: "server_error",
+          message: "The app could not read the server's features: \(error.localizedDescription)"
+        ))
     }
     guard let gate = try gate() else {
-      return DevToolsRefusal(
-        error: "endpoint_unavailable", message: "This Mac's browser has no agent DevTools.")
+      return .refused(
+        DevToolsRefusal(
+          error: "endpoint_unavailable", message: "This Mac's browser has no agent DevTools."))
     }
     let listing = await tabs.devToolsTabs(sessionID: sessionID)
     gate.setAgentDevToolsScope(sessionID, targets: Set(listing.map(\.targetID)))
     let endpoint = try await gate.agentDevToolsEndpoint(scope: sessionID)
-    return DevToolsReply(data: DevToolsAttach(port: endpoint.port, path: endpoint.path))
+    return .open(core, endpoint)
   }
 
   /// Closes the gate once the user turned agent browsing off.

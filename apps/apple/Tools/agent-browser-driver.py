@@ -4,7 +4,9 @@ The driver is the session's runner: it runs Omnigent's runner in this process, c
 server through its tunnel, and binds a new session of the mock-model agent to it. The real
 ``chrome-devtools-mcp`` connects to that runner's scoped CDP proxy, which asks the app through
 the owner-only ``browser.devtools_request`` relay (with the runner's tunnel token) and connects
-to the app's gated DevTools endpoint, exactly as a runner on the same Mac does.
+to the app's gated DevTools endpoint, exactly as a runner on the same Mac does. With
+``--tunnel`` the runner behaves as if it ran on another machine: nothing answers it on the
+gate's loopback port, so the app dials it through the server instead.
 ``MacAgentBrowserFlowUITests`` starts this script and drives it one command per stdin line;
 each answer is one JSON line on stdout. The first is ``ready``, with the session's id.
 
@@ -16,7 +18,7 @@ each answer is one JSON line on stdout. The first is ``ready``, with the session
 - ``quit``: deletes the session, stops the runner and exits.
 
 Usage: agent-browser-driver.py --server http://127.0.0.1:6767 --data-dir DIR
-       (where the pinned chrome-devtools-mcp is installed) --work-dir DIR
+       (where the pinned chrome-devtools-mcp is installed) --work-dir DIR [--tunnel]
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import asyncio
 import contextlib
 import functools
 import http.server
+import importlib
 import json
 import logging
 import os
@@ -38,6 +41,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import httpx
+from websockets.asyncio.client import ClientConnection
 
 from omnigent.runner.browser_devtools.server import BrowserDevtoolsService
 from omnigent.runner.identity import (
@@ -88,6 +92,12 @@ def _site(root: Path) -> Iterator[str]:
 
 def _answer(payload: dict[str, Any]) -> None:
     print(json.dumps(payload), flush=True)
+
+
+async def _gate_elsewhere(url: str) -> ClientConnection:
+    """The loopback connect of a runner on another machine: nothing answers there."""
+    del url
+    raise ConnectionRefusedError("the Mac app's gate is on another machine")
 
 
 class Agent:
@@ -184,7 +194,7 @@ async def _wait_online(
         await asyncio.sleep(0.2)
 
 
-async def run(server: str, data_dir: Path, work: Path) -> int:
+async def run(server: str, data_dir: Path, work: Path, *, tunnel: bool) -> int:
     token = secrets.token_urlsafe(32)
     runner_id = token_bound_runner_id(token)
     workspace = work / "workspace"
@@ -228,7 +238,7 @@ async def run(server: str, data_dir: Path, work: Path) -> int:
                     service = cast(BrowserDevtoolsService, app.state.browser_devtools)
                     await service.ensure_started()
                     with _site(work) as form_url:
-                        return await _drive(service, session_id, form_url, data_dir, work)
+                        return await _drive(service, session_id, form_url, data_dir, work, tunnel)
                 finally:
                     deleted = await client.delete(f"/v1/sessions/{session_id}")
                     deleted.raise_for_status()
@@ -244,9 +254,16 @@ async def _drive(
     form_url: str,
     data_dir: Path,
     work: Path,
+    tunnel: bool,
 ) -> int:
     log_path = work / "chrome-devtools-mcp.log"
     with contextlib.ExitStack() as stack:
+        if tunnel:
+            # The same-Mac check fails, so the proxy asks the app to dial it through the server.
+            backend_module = importlib.import_module(
+                "omnigent.runner.browser_devtools.app_backend"
+            )
+            stack.enter_context(_patched(backend_module, "connect_upstream", _gate_elsewhere))
         log = stack.enter_context(log_path.open("w"))
         process: subprocess.Popen[str] | None = start_chrome_devtools_mcp(
             service.endpoint_for(session_id), repo_root=REPO_ROOT, data_dir=data_dir, stderr=log
@@ -272,6 +289,16 @@ async def _drive(
                 terminate_process(process, timeout_s=10)
 
 
+@contextlib.contextmanager
+def _patched(module: object, name: str, value: object) -> Iterator[None]:
+    original = getattr(module, name)
+    setattr(module, name, value)
+    try:
+        yield
+    finally:
+        setattr(module, name, original)
+
+
 async def _command(agent: Agent, command: str) -> dict[str, Any]:
     try:
         if command == "act":
@@ -289,12 +316,13 @@ def main() -> int:
     parser.add_argument("--server", required=True)
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument("--tunnel", action="store_true", help="act as a runner on another machine")
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=True)
     # The runner's and the proxy's log, on stderr, for the flow's failure report.
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     try:
-        return asyncio.run(run(args.server, args.data_dir, args.work_dir))
+        return asyncio.run(run(args.server, args.data_dir, args.work_dir, tunnel=args.tunnel))
     except Exception as exc:
         # The flow quotes this at once instead of waiting for an answer that never comes.
         _answer({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[-2000:]}"})

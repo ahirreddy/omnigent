@@ -245,7 +245,7 @@ def register_browser_routes(
         if not flags.enabled(Feature.AGENT_BROWSER_DEVTOOLS):
             return DEVTOOLS_FEATURE_OFF_RESULT
         if permission_store is not None and await asyncio.to_thread(
-            _shared_session, session_id, conversation_store, permission_store
+            shared_session, session_id, conversation_store, permission_store
         ):
             return DEVTOOLS_SHARED_SESSION_RESULT
         action_id = f"{DEVTOOLS_ACTION_PREFIX}{secrets.token_hex(16)}"
@@ -395,7 +395,7 @@ async def require_browser_target_write(
             "Only the session owner can give its agent this Mac's browser.",
             code=ErrorCode.FORBIDDEN,
         )
-    if await asyncio.to_thread(_shared_session, session_id, conversation_store, permission_store):
+    if await asyncio.to_thread(shared_session, session_id, conversation_store, permission_store):
         raise OmnigentError(
             "A shared session's agent cannot use the owner's Mac browser.",
             code=ErrorCode.FORBIDDEN,
@@ -423,7 +423,7 @@ async def _require_bound_runner(
         )
 
 
-def _shared_session(
+def shared_session(
     session_id: str, conversations: ConversationStore, permissions: PermissionStore
 ) -> bool:
     """Whether anyone besides the owner can add input to *session_id*'s session tree."""

@@ -168,6 +168,24 @@ impl<T: HttpTransport> ClientCore<T> {
         })
         .map(|(request, _, _)| request)
     }
+
+    /// The upgrade the Mac app dials so `session_id`'s runner on another machine reaches the
+    /// app's agent `DevTools` gate through the server, with the connection's bearer and org
+    /// header. `ticket` comes from the runner's `tunnel` request.
+    ///
+    /// # Errors
+    ///
+    /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
+    pub fn browser_devtools_tunnel_request(
+        &self,
+        session_id: &str,
+        ticket: &str,
+    ) -> Result<HttpRequest, RemoteBrowserError> {
+        self.browser_request(session_id, |endpoint| {
+            endpoint.devtools_tunnel_request(ticket)
+        })
+        .map(|(request, _, _)| request)
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +332,17 @@ mod tests {
                 .ends_with("/browsers/btab_1/attach?mode=view&v=1")
         );
         assert!(header(&attach, "Authorization").is_some());
+        let tunnel = core
+            .browser_devtools_tunnel_request("conv_a", "t1")
+            .unwrap();
+        assert!(
+            tunnel
+                .url
+                .ends_with("/conv_a/resources/browser-devtools/attach?ticket=t1"),
+            "{}",
+            tunnel.url
+        );
+        assert!(header(&tunnel, "Authorization").is_some());
         core.disconnect();
         assert_eq!(
             block_on(core.list_remote_browsers("conv_a")),

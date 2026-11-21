@@ -6,7 +6,8 @@ import XCTest
 /// the scoped proxy of the session's runner, the owner-only relay and the app's gated endpoint
 /// (`Tools/agent-browser-driver.py`, which runs the runner and binds a new session to it). Then
 /// the page's agent strip, Take Over refusing the agent, Hand Back, and the tab staying once the
-/// agent lets go. The tab's accessibility label carries its badge.
+/// agent lets go. The tab's accessibility label carries its badge. A runner on another machine
+/// reaches the same tab through the server, which the app dials.
 ///
 /// Needs a server with `agent_browser_devtools` on, the mock-model agent and the pinned
 /// chrome-devtools-mcp installed in `TEST_RUNNER_OMNIGENT_AGENT_BROWSER_DATA` (the agent browser
@@ -27,7 +28,7 @@ final class MacAgentBrowserFlowUITests: XCTestCase {
     let live = MacLiveUITestSupport(self)
     let data = try await Self.prerequisites(live)
     let otherSession = try live.longSession()
-    let driver = try AgentBrowserDriver(server: live.server, data: data)
+    let driver = try AgentBrowserDriver(server: live.server, data: data, tunnel: false)
     defer { driver.stop() }
     let agentSession = try driver.ready()
     let app = live.launch()
@@ -62,6 +63,38 @@ final class MacAgentBrowserFlowUITests: XCTestCase {
       NSPredicate(format: "label == %@", "Greeted Ada")
     ).firstMatch
     XCTAssertTrue(releasedTab.appears(within: 10), "the agent's tab closed or kept its badge")
+    driver.quit()
+  }
+
+  /// A runner on another machine (its loopback check for the app's gate fails) drives the same
+  /// background tab: the app dials the runner through the server and splices it to the gate.
+  @MainActor
+  func testAnAgentOnAnotherMachineDrivesTheMacBrowserThroughTheServer() async throws {
+    let live = MacLiveUITestSupport(self)
+    let data = try await Self.prerequisites(live)
+    let otherSession = try live.longSession()
+    let driver = try AgentBrowserDriver(server: live.server, data: data, tunnel: true)
+    defer { driver.stop() }
+    let agentSession = try driver.ready()
+    let app = live.launch()
+    defer { app.terminate() }
+    live.open(agentSession, in: app)
+    live.open(otherSession, in: app)
+    XCUIApplication(bundleIdentifier: "com.apple.finder").activate()
+
+    try actInTheBackground(driver, app: app)
+
+    app.activate()
+    live.open(agentSession, in: app)
+    let agentTab = live.tabs("browser", in: app).matching(
+      NSPredicate(format: "label == %@", "Greeted Ada, Agent is controlling this tab")
+    ).firstMatch
+    XCTAssertTrue(agentTab.appears(within: 20), "no agent tab\n\(app.debugDescription)")
+    try driver.release()
+    let releasedTab = live.tabs("browser", in: app).matching(
+      NSPredicate(format: "label == %@", "Greeted Ada")
+    ).firstMatch
+    XCTAssertTrue(releasedTab.appears(within: 30), "the agent's tab closed or kept its badge")
     driver.quit()
   }
 
@@ -173,8 +206,8 @@ final class AgentBrowserDriver {
   }
 
   /// Starts the driver, the runner of a new session on `server`, with chrome-devtools-mcp
-  /// installed in `data`.
-  init(server: String, data: String) throws {
+  /// installed in `data`; with `tunnel`, as a runner on another machine.
+  init(server: String, data: String, tunnel: Bool) throws {
     // apps/apple/Tests/OmnigentMacUITests/<file> -> the checkout.
     let repo = (0..<5).reduce(URL(filePath: #filePath)) { url, _ in
       url.deletingLastPathComponent()
@@ -182,10 +215,11 @@ final class AgentBrowserDriver {
     let work = FileManager.default.temporaryDirectory.appending(
       path: "agent-browser-\(UUID().uuidString)")
     process.executableURL = repo.appending(path: ".venv/bin/python")
-    process.arguments = [
-      repo.appending(path: "apps/apple/Tools/agent-browser-driver.py").path, "--server", server,
-      "--data-dir", data, "--work-dir", work.path,
-    ]
+    process.arguments =
+      [
+        repo.appending(path: "apps/apple/Tools/agent-browser-driver.py").path, "--server", server,
+        "--data-dir", data, "--work-dir", work.path,
+      ] + (tunnel ? ["--tunnel"] : [])
     process.currentDirectoryURL = repo
     var environment = ProcessInfo.processInfo.environment
     environment["PYTHONPATH"] = [

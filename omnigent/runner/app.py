@@ -110,6 +110,7 @@ from omnigent.runner.background_titles import (
 )
 from omnigent.runner.background_titles.service import BACKGROUND_TITLE_MAX_PROMPT_CHARS
 from omnigent.runner.background_work_reports import BackgroundWorkReporter
+from omnigent.runner.browser_devtools.app_tunnel import AppTunnels, register_app_tunnel_route
 from omnigent.runner.browser_devtools.resolver import RunnerBrowserResolver
 from omnigent.runner.browser_devtools.server import BrowserDevtoolsService
 from omnigent.runner.browser_host import (
@@ -1362,15 +1363,21 @@ _SESSION_INIT_ENVELOPE_TTL_SECONDS = 60.0
 
 
 def _create_browser_devtools_service(
+    app: FastAPI,
     manager: BrowserHostManager,
     publish_event: Callable[[str, Mapping[str, object]], None],
     server_client: httpx.AsyncClient | None,
 ) -> BrowserDevtoolsService:
     """The scoped CDP proxy session agents reach Chrome DevTools MCP through.
 
-    It binds its loopback port on first use, from the spec resolver.
+    It binds its loopback port on first use, from the spec resolver. The Mac app on
+    another machine dials in on the route registered here, through the server.
     """
-    return BrowserDevtoolsService(RunnerBrowserResolver(manager, publish_event, server_client))
+    tunnels = AppTunnels()
+    register_app_tunnel_route(app, tunnels)
+    return BrowserDevtoolsService(
+        RunnerBrowserResolver(manager, publish_event, server_client, tunnels)
+    )
 
 
 def create_runner_app(
@@ -9023,7 +9030,7 @@ def create_runner_app(
         publish_event=_publish_event,
     )
     app.state.browser_devtools = _create_browser_devtools_service(
-        _browser_hosts, _publish_event, server_client
+        app, _browser_hosts, _publish_event, server_client
     )
 
     _resource_routes = register_resource_routes(
