@@ -51,7 +51,11 @@ from omnigent.runner.browser_provisioning.system_packages import (
     install_permission,
     library_packages,
 )
-from tests._helpers.fake_browser_host import build_fake_host_bundle, stop_fake_browser_hosts
+from tests._helpers.fake_browser_host import (
+    build_fake_host_bundle,
+    load_bundle_packer,
+    stop_fake_browser_hosts,
+)
 
 
 def _quiet(_progress: Progress) -> None:
@@ -279,9 +283,36 @@ def test_a_bundle_installs_once_from_a_local_manifest(
     assert (current / "omnigent-browser-host").resolve() == binary.resolve()
     bundle = json.loads((binary.parent / "bundle.json").read_text())
     assert bundle["version"] == "0.0.1" and bundle["platform"] == runtime_platform()
+    notices = sorted(path.name for path in (binary.parent / "licenses").iterdir())
+    assert notices == sorted(load_bundle_packer().REQUIRED_NOTICES)
     # The archive is deleted once unpacked; a second call reuses the install.
     assert not any((data_dir / "browser" / "runtime" / "downloads").iterdir())
     assert ensure_host_bundle(data_dir, progress=_quiet, release=release) == binary
+
+
+def test_packing_needs_every_license_notice_and_never_ships_x264(tmp_path: Path) -> None:
+    packer = load_bundle_packer()
+    built = tmp_path / "built"
+    built.mkdir()
+    (built / "omnigent-browser-host").write_text("host")
+    notices = tmp_path / "notices"
+    notices.mkdir()
+    args = ["--host-dir", str(built), "--platform", "linux-x86_64", "--version", "1"]
+    args += ["--cef-version", "test", "--commit", "test", "--out", str(tmp_path)]
+    for name in packer.REQUIRED_NOTICES:
+        (notices / name).write_text(name)
+        args += ["--notice", f"{name}={notices / name}"]
+
+    with pytest.raises(SystemExit, match=r"missing license notices: libjpeg-turbo-LICENSE\.txt$"):
+        packer.main(args[:-2])
+    (notices / "cef-LICENSE.txt").write_text("")
+    with pytest.raises(SystemExit, match=r"notice cef-LICENSE\.txt \(.*\) is missing or empty"):
+        packer.main(args)
+    (notices / "cef-LICENSE.txt").write_text("cef")
+    (built / "libx264.so.164").write_text("encoder")
+    with pytest.raises(SystemExit, match=r"refusing to ship x264: libx264\.so\.164$"):
+        packer.main(args)
+    assert not list(tmp_path.glob("*.tar.zst*"))
 
 
 def test_a_tampered_bundle_is_never_installed(

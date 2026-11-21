@@ -9,8 +9,10 @@
 # Platforms: linux-x86_64, linux-arm64, darwin-arm64. Linux fetches CEF with fetch-cef-linux.sh;
 # macOS reuses the Mac app's apps/apple/scripts/fetch-cef.sh. libjpeg-turbo is linked
 # statically. The archive is deterministic for a given build: sorted entries, fixed owner and
-# mtime. manifest.json has the shape of omnigent/runner/browser_provisioning/host_release.json;
-# runners take it through OMNIGENT_BROWSER_HOST_MANIFEST. Prints the manifest path.
+# mtime. It carries license notices under licenses/: Omnigent's, CEF's, Chromium's
+# CREDITS.html and libjpeg-turbo's; packing fails without one. manifest.json has the shape of
+# omnigent/runner/browser_provisioning/host_release.json; runners take it through
+# OMNIGENT_BROWSER_HOST_MANIFEST. Prints the manifest path.
 #
 # Build dependencies: CMake 3.21+, a C++20 compiler, static libjpeg-turbo (libjpeg-turbo8-dev,
 # or Homebrew jpeg-turbo), and a Python with the zstandard module (the repository's .venv, or
@@ -31,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUT="${2:-}"; shift 2 ;;
     --cef-root) CEF_ROOT="${2:-}"; shift 2 ;;
     --jobs) JOBS="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "unknown argument '$1'" ;;
   esac
 done
@@ -94,7 +96,28 @@ else
   fi
 fi
 
+# libjpeg-turbo is linked in, so its license ships, from the installation the build linked.
+NOTICES="$BUILD/notices"
+rm -rf "$NOTICES"
+mkdir -p "$NOTICES"
+JPEG_LIBRARY="$(sed -n 's/^JPEG_LIBRARY_RELEASE:FILEPATH=//p' "$BUILD/CMakeCache.txt")"
+[[ -f "$JPEG_LIBRARY" ]] || die "CMakeCache.txt names no linked libjpeg (got '$JPEG_LIBRARY')"
+JPEG_DOCS="$(cd "$(dirname "$JPEG_LIBRARY")/.." && pwd -P)/share/doc/libjpeg-turbo"
+if [[ -f "$JPEG_DOCS/LICENSE.md" && -f "$JPEG_DOCS/README.ijg" ]]; then
+  cat "$JPEG_DOCS/LICENSE.md" "$JPEG_DOCS/README.ijg" >"$NOTICES/libjpeg-turbo-LICENSE.txt"
+elif JPEG_PACKAGE="$(dpkg-query -S "$JPEG_LIBRARY" 2>/dev/null)"; then
+  # Debian and Ubuntu: the package's copyright file holds all of libjpeg-turbo's licenses.
+  cp "/usr/share/doc/${JPEG_PACKAGE%%:*}/copyright" "$NOTICES/libjpeg-turbo-LICENSE.txt"
+else
+  die "no libjpeg-turbo license for $JPEG_LIBRARY: neither $JPEG_DOCS nor a dpkg package has one"
+fi
+
 mkdir -p "$OUT"
 "$PYTHON" "$SCRIPT_DIR/package_bundle.py" \
   --host-dir "$BUILD/host" --platform "$PLATFORM" --version "$VERSION" \
-  --cef-version "$CEF_VERSION" --commit "$COMMIT" --out "$OUT"
+  --cef-version "$CEF_VERSION" --commit "$COMMIT" --out "$OUT" \
+  --notice "omnigent-LICENSE.txt=$REPO_DIR/LICENSE" \
+  --notice "omnigent-NOTICE.txt=$REPO_DIR/NOTICE" \
+  --notice "cef-LICENSE.txt=$CEF_ROOT/LICENSE.txt" \
+  --notice "chromium-CREDITS.html=$CEF_ROOT/CREDITS.html" \
+  --notice "libjpeg-turbo-LICENSE.txt=$NOTICES/libjpeg-turbo-LICENSE.txt"

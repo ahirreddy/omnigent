@@ -27,6 +27,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "client-core" / "fixtures" / "remote_browser"
 HOST_VERSION = "0.0.0-fake"
@@ -353,18 +354,29 @@ def install_fake_browser_host(root: Path) -> tuple[Path, Path]:
     return binary, encoder
 
 
+def load_bundle_packer() -> ModuleType:
+    """``browser-host/scripts/package_bundle.py``, the real packer, imported as a module."""
+    import importlib.util
+
+    packer_path = Path(__file__).resolve().parents[2] / "browser-host/scripts/package_bundle.py"
+    spec = importlib.util.spec_from_file_location("package_bundle", packer_path)
+    assert spec is not None and spec.loader is not None
+    packer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packer)
+    return packer
+
+
 def build_fake_host_bundle(root: Path, *, platform_name: str, version: str = "0.0.1") -> Path:
     """Pack this fake as *platform_name*'s host bundle with the real packer.
 
     Lays the fake out like a built host (the files a complete install must have)
-    and runs ``browser-host/scripts/package_bundle.py`` into ``root/dist``.
+    and runs ``browser-host/scripts/package_bundle.py`` into ``root/dist``, with a
+    placeholder for each license notice.
 
     :param root: Empty directory.
     :param platform_name: e.g. ``"darwin-arm64"``; ``runtime_platform()`` in tests.
     :returns: The ``manifest.json`` to name in ``OMNIGENT_BROWSER_HOST_MANIFEST``.
     """
-    import importlib.util
-
     built = root / "built"
     launcher, encoder = install_fake_browser_host(built)
     encoder.unlink()
@@ -378,15 +390,16 @@ def build_fake_host_bundle(root: Path, *, platform_name: str, version: str = "0.
     else:
         for name in ("libcef.so", "icudtl.dat", "libomnigent_unbuffered_stdout.so"):
             (built / name).write_bytes(b"")
-    packer_path = Path(__file__).resolve().parents[2] / "browser-host/scripts/package_bundle.py"
-    spec = importlib.util.spec_from_file_location("package_bundle", packer_path)
-    assert spec is not None and spec.loader is not None
-    packer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(packer)
+    packer = load_bundle_packer()
     dist = root / "dist"
     dist.mkdir()
+    notices = root / "notices"
+    notices.mkdir()
     args = ["--host-dir", str(built), "--platform", platform_name, "--version", version]
     args += ["--cef-version", "test", "--commit", "test", "--out", str(dist)]
+    for name in packer.REQUIRED_NOTICES:
+        (notices / name).write_text(f"{name} for the fake host\n")
+        args += ["--notice", f"{name}={notices / name}"]
     if packer.main(args) != 0:
         raise RuntimeError("package_bundle failed")
     return dist / "manifest.json"

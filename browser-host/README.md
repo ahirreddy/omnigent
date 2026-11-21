@@ -55,7 +55,10 @@ browser-host/scripts/build-bundle.sh --out browser-host/dist
 
 It links libjpeg-turbo statically (`-DRB_STATIC_JPEG=ON`; it fails if the host still loads
 libjpeg), strips CEF's debug info on Linux (libcef.so is 2.4 GB with it), and packs a
-deterministic archive: sorted entries, uid 0, fixed mtime. On Linux the linker also needs the
+deterministic archive: sorted entries, uid 0, fixed mtime. Each bundle carries `licenses/`:
+Omnigent's LICENSE and NOTICE, CEF's `LICENSE.txt`, Chromium's third-party `CREDITS.html` (from
+the CEF distribution) and libjpeg-turbo's license (from the installation it linked); packing
+fails if one is missing, and refuses any x264 file. On Linux the linker also needs the
 libraries `libcef.so` loads. The Python that packs it needs `zstandard` (the repository's
 `.venv`, or `OMNIGENT_BUNDLE_PYTHON`); a tree copied without `.git` names its commit in
 `OMNIGENT_BUNDLE_COMMIT`.

@@ -4,6 +4,10 @@ Called by ``build-bundle.sh``. Writes ``omnigent-browser-host-<version>-<platfor
 a ``.sha256`` beside it, and merges the bundle into ``manifest.json`` (the shape of
 ``omnigent/runner/browser_provisioning/host_release.json``). Entries are sorted, owned by
 uid 0, and dated ``SOURCE_DATE_EPOCH`` (default 0), so equal inputs give equal bytes.
+
+Every bundle carries the license notices in :data:`REQUIRED_NOTICES` under ``licenses/``
+(``--notice NAME=PATH``); packing fails without one. No member may be an x264 build: the
+encoder is a system package the bundle never ships.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tarfile
@@ -25,6 +30,40 @@ _HOST = "omnigent-browser-host"
 # On macOS the helper apps are already inside the main app; only these ship.
 _MAC_TOP_LEVEL = (_HOST, f"{_HOST}.app")
 _ZSTD_LEVEL = 19
+_NOTICES_DIR = "licenses"
+# Omnigent's license, CEF's, Chromium's third-party credits, and libjpeg-turbo's (linked in).
+REQUIRED_NOTICES = (
+    "omnigent-LICENSE.txt",
+    "omnigent-NOTICE.txt",
+    "cef-LICENSE.txt",
+    "chromium-CREDITS.html",
+    "libjpeg-turbo-LICENSE.txt",
+)
+_X264 = re.compile(r"x264", re.IGNORECASE)
+
+
+def notices_from_args(values: list[str]) -> dict[str, Path]:
+    """``NAME=PATH`` arguments as a name-to-file map holding exactly :data:`REQUIRED_NOTICES`.
+
+    :raises SystemExit: When a notice is missing, unknown, repeated, or not a non-empty file.
+    """
+    notices: dict[str, Path] = {}
+    for value in values:
+        name, separator, path = value.partition("=")
+        if not separator or not name or not path:
+            raise SystemExit(f"package_bundle: --notice {value!r} is not NAME=PATH")
+        if name not in REQUIRED_NOTICES:
+            raise SystemExit(f"package_bundle: unknown notice {name!r}")
+        if name in notices:
+            raise SystemExit(f"package_bundle: notice {name!r} is given twice")
+        notices[name] = Path(path)
+    missing = [name for name in REQUIRED_NOTICES if name not in notices]
+    if missing:
+        raise SystemExit(f"package_bundle: missing license notices: {', '.join(missing)}")
+    for name, path in notices.items():
+        if not path.is_file() or path.stat().st_size == 0:
+            raise SystemExit(f"package_bundle: notice {name} ({path}) is missing or empty")
+    return notices
 
 
 def _members(host_dir: Path, platform: str) -> Iterator[Path]:
@@ -64,8 +103,34 @@ def _tar_info(path: Path, name: str, mtime: int) -> tarfile.TarInfo:
     return info
 
 
-def pack(host_dir: Path, platform: str, bundle_json: bytes, archive: Path) -> None:
-    """Write the bundle archive for *host_dir* with *bundle_json* at its root."""
+def _added_entry(name: str, mtime: int, size: int | None = None) -> tarfile.TarInfo:
+    """A root-owned regular file of *size* bytes, or a directory when *size* is ``None``."""
+    info = tarfile.TarInfo(name)
+    info.mtime = mtime
+    if size is None:
+        info.type, info.mode = tarfile.DIRTYPE, 0o755
+    else:
+        info.size, info.mode = size, 0o644
+    return info
+
+
+def pack(
+    host_dir: Path,
+    platform: str,
+    bundle_json: bytes,
+    archive: Path,
+    notices: dict[str, Path],
+) -> None:
+    """Write the bundle archive for *host_dir* with *bundle_json* and *notices* at its root.
+
+    :raises SystemExit: When *host_dir* holds a file named for x264, or its own ``licenses``.
+    """
+    members = list(_members(host_dir, platform))
+    if any(member.parts[0] == _NOTICES_DIR for member in members):
+        raise SystemExit(f"package_bundle: {host_dir} already has a {_NOTICES_DIR} entry")
+    shipped_encoders = [str(member) for member in members if _X264.search(member.name)]
+    if shipped_encoders:
+        raise SystemExit(f"package_bundle: refusing to ship x264: {', '.join(shipped_encoders)}")
     mtime = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
     compressor = zstandard.ZstdCompressor(level=_ZSTD_LEVEL, threads=-1)
     partial = archive.with_name(archive.name + ".partial")
@@ -74,10 +139,12 @@ def pack(host_dir: Path, platform: str, bundle_json: bytes, archive: Path) -> No
         compressor.stream_writer(raw) as stream,
         tarfile.open(fileobj=stream, mode="w|", format=tarfile.PAX_FORMAT) as tar,
     ):
-        manifest = tarfile.TarInfo("bundle.json")
-        manifest.size, manifest.mtime, manifest.mode = len(bundle_json), mtime, 0o644
-        tar.addfile(manifest, io.BytesIO(bundle_json))
-        for relative in _members(host_dir, platform):
+        tar.addfile(_added_entry("bundle.json", mtime, len(bundle_json)), io.BytesIO(bundle_json))
+        tar.addfile(_added_entry(_NOTICES_DIR, mtime))
+        for name in sorted(notices):
+            text = notices[name].read_bytes()
+            tar.addfile(_added_entry(f"{_NOTICES_DIR}/{name}", mtime, len(text)), io.BytesIO(text))
+        for relative in members:
             path = host_dir / relative
             info = _tar_info(path, relative.as_posix(), mtime)
             if info.isreg():
@@ -105,7 +172,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cef-version", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--notice",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help=f"a license notice to ship; all of {', '.join(REQUIRED_NOTICES)} are required",
+    )
     args = parser.parse_args(argv)
+    notices = notices_from_args(args.notice)
 
     file_name = f"{_HOST}-{args.version}-{args.platform}.tar.zst"
     archive = args.out / file_name
@@ -123,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         + "\n"
     ).encode()
-    pack(args.host_dir, args.platform, bundle_json, archive)
+    pack(args.host_dir, args.platform, bundle_json, archive, notices)
     sha256 = _sha256(archive)
     (args.out / f"{file_name}.sha256").write_text(f"{sha256}  {file_name}\n", encoding="utf-8")
 
