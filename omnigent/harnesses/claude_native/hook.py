@@ -144,7 +144,10 @@ def _env_float(name: str, default: float) -> float:
 # legitimately-parked approval behind a severing proxy is never capped, while a
 # down server can no longer re-POST for a day. Overridable for operators who
 # want more slack against a flaky upstream.
-_PERMISSION_MAX_CONSECUTIVE_FAILURES = max(1, _env_int("OMNIGENT_HOOK_MAX_RETRIES", 8))
+#
+# 40 failures ride out a brief outage, so the web card returns once the server
+# is back: about 17 minutes of 30s backoff, up to 40 when every connect times out.
+_PERMISSION_MAX_CONSECUTIVE_FAILURES = max(1, _env_int("OMNIGENT_HOOK_MAX_RETRIES", 40))
 
 
 def _never_connected_errors() -> tuple[type[Exception], ...]:
@@ -1058,6 +1061,50 @@ def _post_hook_with_reattach(
             backoff_s = min(backoff_s * 2, _PERMISSION_RETRY_MAX_BACKOFF_S)
 
 
+def _permission_hook_reauth(
+    bridge_dir: Path, server_url: str, headers: dict[str, str], started_from: object
+) -> Callable[[], dict[str, str] | None]:
+    """
+    Renew the permission hook's auth from the runner's refreshed header snapshot.
+
+    The hook cannot mint a token itself (the runner keeps its credential from
+    child processes), so a prompt parked past its token's lifetime takes the
+    headers the runner last wrote to ``permission_hook.json``. It mints instead
+    when the hook did not start from that snapshot, the snapshot is for another
+    server, or it has not changed.
+
+    :param bridge_dir: Bridge directory holding ``permission_hook.json``.
+    :param server_url: Omnigent server URL the hook POSTs to.
+    :param headers: Headers the hook started with.
+    :param started_from: The snapshot those headers came from, or ``None`` when
+        they did not come from ``permission_hook.json``; ``None`` always mints.
+    :returns: A reauth callable for :func:`_post_hook_with_reattach`.
+    """
+    from omnigent.native.native_policy_hook import policy_hook_reauth
+
+    mint = policy_hook_reauth(server_url, headers)
+    seen = [started_from]
+
+    def reauth() -> dict[str, str] | None:
+        if started_from is None:
+            return mint()
+        config = read_permission_hook_config(bridge_dir)
+        snapshot = config.get("ap_auth_headers")
+        if (
+            config.get("ap_server_url") == server_url
+            and isinstance(snapshot, dict)
+            and snapshot
+            and snapshot != seen[0]
+        ):
+            seen[0] = snapshot
+            fresh = {str(key): str(value) for key, value in snapshot.items()}
+            _merge_identity_headers(fresh, server_url)
+            return fresh
+        return mint()
+
+    return reauth
+
+
 class _HookTarget(NamedTuple):
     """Where one forwarded hook payload goes: the active session's hook route."""
 
@@ -1067,6 +1114,8 @@ class _HookTarget(NamedTuple):
     server_url: str
     session_id: str
     bridge_dir: Path
+    # The permission_hook.json headers the target started from; None when passed on argv.
+    started_from: object
 
 
 def _read_hook_target(argv: list[str], hook_label: str, route: str) -> _HookTarget | None:
@@ -1100,10 +1149,12 @@ def _read_hook_target(argv: list[str], hook_label: str, route: str) -> _HookTarg
         print(f"omnigent {hook_label} hook: Omnigent server URL missing", file=sys.stderr)
         return None
     headers = _parse_headers(args.omnigent_auth_headers_json)
+    started_from: object = None
     if not headers:
         raw_headers = config.get("ap_auth_headers")
         if isinstance(raw_headers, dict):
             headers = {str(key): str(value) for key, value in raw_headers.items()}
+            started_from = raw_headers
     # A hook request raises a web elicitation that parks in the pod-local
     # registry on the replica holding this session's runner tunnel; an unkeyed
     # POST lands elsewhere and the answer is silently lost. Key from the
@@ -1117,6 +1168,7 @@ def _read_hook_target(argv: list[str], hook_label: str, route: str) -> _HookTarg
         server_url=ap_server_url,
         session_id=session_id,
         bridge_dir=bridge_dir,
+        started_from=started_from,
     )
 
 
@@ -1130,8 +1182,6 @@ def _main_elicitation(argv: list[str]) -> int:
         the app; without output (nobody watching, unreachable, timed out)
         Claude shows its own dialog.
     """
-    from omnigent.native.native_policy_hook import policy_hook_reauth
-
     target = _read_hook_target(argv, "claude elicitation", "claude-elicitation")
     if target is None:
         return 0
@@ -1140,7 +1190,9 @@ def _main_elicitation(argv: list[str]) -> int:
         target.headers,
         target.payload,
         "claude elicitation",
-        reauth=policy_hook_reauth(target.server_url, target.headers),
+        reauth=_permission_hook_reauth(
+            target.bridge_dir, target.server_url, target.headers, target.started_from
+        ),
         wait_marker=approval_wait_marker_path(target.session_id, bridge_dir=target.bridge_dir),
     )
     if resp is not None and resp.content:
@@ -1161,8 +1213,6 @@ def _main_permission_request(argv: list[str]) -> int:
         to its terminal prompt; an ``AskUserQuestion`` is denied instead so
         Claude asks it in chat text.
     """
-    from omnigent.native.native_policy_hook import policy_hook_reauth
-
     target = _read_hook_target(argv, "claude permission", "permission-request")
     if target is None:
         return 0
@@ -1172,7 +1222,9 @@ def _main_permission_request(argv: list[str]) -> int:
         target.headers,
         target.payload,
         "claude permission",
-        reauth=policy_hook_reauth(target.server_url, target.headers),
+        reauth=_permission_hook_reauth(
+            target.bridge_dir, target.server_url, target.headers, target.started_from
+        ),
         wait_marker=approval_wait_marker_path(target.session_id, bridge_dir=target.bridge_dir),
         answer_window_s=(
             PRE_RESOLVED_ELICITATION_TTL_S - _QUESTION_ANSWER_WINDOW_MARGIN_S
