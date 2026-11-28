@@ -17,9 +17,10 @@ final class BrowserTabHarness {
   @ObservationIgnored private let suiteName =
     "ai.omnigent.weblayer-example.tabs.\(UUID().uuidString)"
 
-  init(kind: BrowserEngineKind, provider: any BrowserEngineProvider, directory: URL, title: String)
-    throws
-  {
+  init(
+    kind: BrowserEngineKind, provider: any BrowserEngineProvider, directory: URL, title: String,
+    extensions: BrowserExtensionStore? = nil
+  ) throws {
     guard let defaults = UserDefaults(suiteName: suiteName) else {
       throw ProofFailure("Cannot create a defaults suite for the tab harness.")
     }
@@ -32,7 +33,7 @@ final class BrowserTabHarness {
     environment = BrowserEnvironment(
       directory: directory, provider: provider,
       preferences: BrowserPreferences(defaults: defaults, defaultEngine: kind),
-      presenter: presenter, defaults: defaults)
+      presenter: presenter, defaults: defaults, extensions: extensions)
     window = NSWindow(
       contentRect: NSRect(x: 60, y: 60, width: 1100, height: 760),
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)

@@ -11,10 +11,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "OWLBrowserClient.hpp"
 #include "OWLFreezeWatch.hpp"
+#include "OWLJSON.hpp"
 #include "OWLPresenter.hpp"
 #include "include/cef_app.h"
 #include "include/cef_application_mac.h"
@@ -131,8 +133,10 @@ bool DevToolsPipeOpen() {
 
 class HostApp : public CefApp, public CefBrowserProcessHandler {
  public:
-  HostApp(bool use_mock_keychain, bool devtools_pipe)
-      : use_mock_keychain_(use_mock_keychain), devtools_pipe_(devtools_pipe) {}
+  HostApp(bool use_mock_keychain, bool devtools_pipe, std::string load_extension)
+      : use_mock_keychain_(use_mock_keychain),
+        devtools_pipe_(devtools_pipe),
+        load_extension_(std::move(load_extension)) {}
 
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
 
@@ -151,6 +155,10 @@ class HostApp : public CefApp, public CefBrowserProcessHandler {
       if (devtools_pipe_) {
         command_line->AppendSwitch("remote-debugging-pipe");
       }
+      // Unpacked extensions load into every persistent profile; off-the-record ones get none.
+      if (!load_extension_.empty()) {
+        command_line->AppendSwitchWithValue("load-extension", load_extension_);
+      }
     }
   }
 
@@ -159,6 +167,7 @@ class HostApp : public CefApp, public CefBrowserProcessHandler {
  private:
   bool use_mock_keychain_;
   bool devtools_pipe_;
+  std::string load_extension_;
   IMPLEMENT_REFCOUNTING(HostApp);
 };
 
@@ -175,6 +184,31 @@ OWLHostApplication* HostApplication() {
 }
 
 }  // namespace
+
+std::string LoadExtensionSwitch(const std::vector<std::string>& paths,
+                                std::vector<std::string>* rejected) {
+  std::string joined;
+  for (const std::string& path : paths) {
+    BOOL directory = NO;
+    NSString* manifest = [[NSString stringWithUTF8String:path.c_str()]
+        stringByAppendingPathComponent:@"manifest.json"];
+    if (path.empty() || path[0] != '/') {
+      rejected->push_back(path + ": not an absolute path");
+    } else if (path.find(',') != std::string::npos) {
+      rejected->push_back(path + ": Chromium splits the switch on commas");
+    } else if (![NSFileManager.defaultManager
+                   fileExistsAtPath:[NSString stringWithUTF8String:path.c_str()]
+                        isDirectory:&directory] ||
+               !directory) {
+      rejected->push_back(path + ": not a folder");
+    } else if (![NSFileManager.defaultManager fileExistsAtPath:manifest]) {
+      rejected->push_back(path + ": no manifest.json");
+    } else {
+      joined += (joined.empty() ? "" : ",") + path;
+    }
+  }
+  return joined;
+}
 
 int DisplayFrameRate() {
   NSInteger rate = 60;
@@ -299,6 +333,7 @@ void Host::HandleHelloAck(const Decoder& fields) {
   config_.render_mode =
       mode == OWLRenderModeIOSurface ? OWLRenderModeIOSurface : OWLRenderModeRemoteLayer;
   config_.client_minor = fields.U64(OWLFieldProtocolMinor).value_or(0);
+  config_.extension_paths_json = fields.String(OWLFieldExtensionPaths).value_or("");
   ack_accepted_ = true;
 }
 
@@ -352,7 +387,20 @@ bool Host::InitializeCef(int argc, char* argv[]) {
   if (options_.devtools_pipe && !devtools_pipe) {
     Log("--owl-devtools-pipe without fds 3 and 4; DevTools stays closed");
   }
-  CefRefPtr<HostApp> app(new HostApp(config_.use_mock_keychain, devtools_pipe));
+  std::string load_extension;
+  if (!config_.extension_paths_json.empty()) {
+    std::vector<std::string> paths;
+    std::vector<std::string> rejected;
+    if (!ParseStringList(config_.extension_paths_json, &paths)) {
+      rejected.push_back("ExtensionPaths is not a JSON list of strings");
+    }
+    load_extension = LoadExtensionSwitch(paths, &rejected);
+    for (const std::string& reason : rejected) {
+      ReportError(0, OWLHostErrorMalformedMessage, "Extension not loaded: " + reason + ".");
+    }
+  }
+  CefRefPtr<HostApp> app(
+      new HostApp(config_.use_mock_keychain, devtools_pipe, std::move(load_extension)));
   if (!CefInitialize(main_args, settings, app.get(), nullptr)) {
     std::string reason = "CefInitialize failed with exit code " + std::to_string(CefGetExitCode()) +
                          ". Another process may be using " + config_.root_cache_path + ".";

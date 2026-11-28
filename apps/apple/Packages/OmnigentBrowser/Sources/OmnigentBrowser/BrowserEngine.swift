@@ -37,11 +37,16 @@ public protocol BrowserEngineProvider: AnyObject {
   func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability
   /// Returns the engine, starting it on first use.
   func engine(for kind: BrowserEngineKind) throws(BrowserError) -> any BrowserEngine
+  /// The engine of `kind` if it has started; never starts one.
+  func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)?
 }
 
 extension BrowserEngineProvider {
   /// Every engine this platform supports. Providers that ship fewer engines override this.
   public var offeredEngines: [BrowserEngineKind] { BrowserEngineKind.supportedOnThisPlatform }
+
+  /// The engine of `kind` if it has started; providers that track engines override this.
+  public func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)? { nil }
 }
 
 /// An engine that is not part of the core package, such as Chromium from
@@ -97,6 +102,11 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
       return .unavailable(startError)
     }
     return factory.availability()
+  }
+
+  /// The engine of `kind` if it has started; never starts one.
+  public func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)? {
+    kind == .system ? systemEngine : startedEngines[kind]
   }
 
   /// See `BrowserEngineProvider.engine(for:)`.

@@ -55,6 +55,9 @@ nonisolated public struct SessionConfiguration: Sendable, Hashable {
   public var shutdownGrace: Duration
   /// Time a request (evaluate, snapshot, DevTools call) may take before it fails.
   public var requestTimeout: Duration
+  /// Unpacked Chrome extension folders the host loads at start-up into every persistent
+  /// profile. Ephemeral profiles get none. Changing it takes effect at the next start.
+  public var extensionDirectories: [URL] = []
 
   /// Creates a configuration.
   public init(

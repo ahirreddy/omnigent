@@ -50,6 +50,12 @@ final class ExampleModel {
     self.options = options
     var configuration = SessionConfiguration.standard()
     configuration.renderMode = options.renderMode
+    if options.proofs.contains("extensions") {
+      // The extensions proof loads the bundled test extension and dispatches its commands
+      // over the DevTools pipe.
+      configuration.extensionDirectories = Proofs.testExtensionFolder.map { [$0] } ?? []
+      configuration.agentDevTools = true
+    }
     session = Session(configuration: configuration)
     profile = session.profile(identifier: "example", persistence: .persistent)
     webView = profile.makeWebView(initialURL: options.url)

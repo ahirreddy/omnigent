@@ -35,6 +35,8 @@ public final class BrowserEnvironment {
   public let profiles: BrowserProfileStore
   /// Closed tabs for "Reopen Closed Tab".
   public let recentlyClosed: BrowserRecentlyClosedStore
+  /// Chrome extensions, in editions whose engines run them; nil elsewhere.
+  public let extensions: BrowserExtensionStore?
   /// Opens a tab the browser asks for (popups, links, view source). The model is created;
   /// insert it into the tab strip. Without a handler, page popups open in their own window.
   @ObservationIgnored public var onOpenTab: ((BrowserTabModel, BrowserTabOpenContext) -> Void)?
@@ -62,14 +64,17 @@ public final class BrowserEnvironment {
   ///   - presenter: The prompt presenter; a new one by default, sharing the app's downloads list
   ///     and permission store.
   ///   - defaults: Where settings live.
+  ///   - extensions: The Chrome extensions, when an engine runs them.
   public init(
     directory: URL?, provider: any BrowserEngineProvider, preferences: BrowserPreferences,
-    presenter: BrowserPromptPresenter = BrowserPromptPresenter(), defaults: UserDefaults = .standard
+    presenter: BrowserPromptPresenter = BrowserPromptPresenter(),
+    defaults: UserDefaults = .standard, extensions: BrowserExtensionStore? = nil
   ) {
     self.directory = directory
     self.provider = provider
     self.preferences = preferences
     self.presenter = presenter
+    self.extensions = extensions
     settings = BrowserSettings(defaults: defaults)
     profiles = BrowserProfileStore(
       fileURL: (directory
@@ -168,13 +173,14 @@ public final class BrowserEnvironment {
     recentlyClosed.popLast().map(restoreTab)
   }
 
-  /// Opens `url` (the new-tab page when nil) in a new tab of `profileID` through `onOpenTab`.
+  /// Opens `url` (the new-tab page when nil) in a new tab of `profileID` through `onOpenTab`,
+  /// in `engine` when given (an extension's page needs Chromium).
   @discardableResult
   public func openTab(
     url: URL?, profileID: UUID, opener: BrowserTabModel?,
-    disposition: BrowserPopupDisposition = .foregroundTab
+    disposition: BrowserPopupDisposition = .foregroundTab, engine: BrowserEngineKind? = nil
   ) -> BrowserTabModel {
-    let model = makeTab(profileID: profileID, url: url)
+    let model = makeTab(profileID: profileID, url: url, engine: engine)
     if let onOpenTab {
       onOpenTab(
         model, BrowserTabOpenContext(disposition: disposition, opener: opener, requestedSize: nil))
@@ -293,6 +299,7 @@ public final class BrowserEnvironment {
     for store in historyStores.values { try store.flush() }
     for store in zoomStores.values { try store.flush() }
     try recentlyClosed.flush()
+    try extensions?.flush()
   }
 
   private func flushLogging() {

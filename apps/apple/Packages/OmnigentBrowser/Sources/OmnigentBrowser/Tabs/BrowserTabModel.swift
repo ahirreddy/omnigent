@@ -74,6 +74,8 @@ public final class BrowserTabModel: Identifiable {
   public internal(set) var lastError: BrowserError?
   /// Increments when the omnibox should take focus (new tab, ⌘L).
   public internal(set) var omniboxFocusRequest = 0
+  /// The extension whose toolbar popup a keyboard command asked to open.
+  public internal(set) var extensionPopupRequest: BrowserExtensionPopupRequest?
   /// Why the page icon could not be loaded, if it could not.
   public internal(set) var faviconError: BrowserError?
   /// What an agent driving the page over DevTools is doing; `nil` while none holds it. Set with

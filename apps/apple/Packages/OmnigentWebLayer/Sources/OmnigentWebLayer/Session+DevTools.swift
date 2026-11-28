@@ -59,6 +59,7 @@ extension Session {
     guard let pipe else { return }
     pipe.closeChildEnds()
     let bridge = DevToolsBridge(pipe: pipe, idleTimeout: configuration.agentDevToolsIdleTimeout)
+    bridge.multiplexer.setAllowsExtensions(agentsMayUseExtensions)
     bridge.startReading()
     devTools = bridge
   }

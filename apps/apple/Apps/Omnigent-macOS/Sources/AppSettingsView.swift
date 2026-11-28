@@ -55,6 +55,7 @@ struct AppSettingsView: View {
       BrowserEngineSettingsView(
         preferences: services.browserPreferences, provider: services.browserProvider)
       BrowserSettingsView(environment: services.browser)
+      BrowserExtensionsSettingsView(environment: services.browser)
       Section("Downloads") {
         BrowserDownloadSettingsView(settings: BrowserPromptPresenter.shared.downloadSettings)
       }

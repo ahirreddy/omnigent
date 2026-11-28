@@ -274,6 +274,7 @@ extension Session {
     if let keychain = configuration.keychainServiceName {
       ack = ack.string(.keychainService, keychain)
     }
+    if let paths = extensionPathsJSON() { ack = ack.string(.extensionPaths, paths) }
     return ack
   }
 

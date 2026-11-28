@@ -80,7 +80,7 @@ Legend: **Yes** (verified in our build), yes (documented, not verified here), pa
 | **4. Background throttling** | yes: hidden views get `WasHidden`, so Blink throttles them | yes | yes | yes |
 | 4. Memory-pressure handling | yes: Chromium's process-wide monitor is not CEF-specific (unverified) | yes | yes | yes |
 | 4. Tab discarding and freezing | partial: our client can close hidden views and restore them lazily; no freeze API | partial: TabManager acts on Chrome `Browser` tab strips only | yes, with a freeze/discard patch | yes, `TabManager` and `PerformanceManager` |
-| **5. Extensions** | partial: request-context-level extensions only; no Web Store (CEF #3859) | partial: Chrome UI extensions; Web Store unconfirmed | partial | yes, Web Store with our install UI |
+| **5. Extensions** | partial, **verified**: unpacked extensions run (content scripts, service workers, popups and options as pages); no `chrome.tabs` queries, omnibox, context menus or Web Store (`OmnigentWebLayer/DESIGN.md`, "Extensions") | partial: Chrome UI extensions; Web Store unconfirmed | partial | yes, Web Store with our install UI |
 | Fits OWL `CALayerHost` model | **Yes** | **no**: Views windows only, crashed in our host | **Yes** | yes, with an Atlas-style `CAContext` export |
 | Prebuilt binaries only for developers | **Yes** (CEF CDN) | yes | yes, CI + GitHub Releases | yes, same pipeline |
 | Engineering cost | done | high, and loses the layer model | medium: CI plus a few patches per Chromium bump | high: a new embedder |

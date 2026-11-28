@@ -30,11 +30,14 @@ nonisolated final class DevToolsMultiplexer: Sendable {
     let client: ClientID?
     let originalID: Int
     let attachTarget: String?
+    var method: String?
+    var session: String?
   }
 
   struct TargetInfo: Sendable {
     let openerID: String?
     let json: Data
+    var url: String?
   }
 
   struct State: Sendable {
@@ -46,6 +49,15 @@ nonisolated final class DevToolsMultiplexer: Sendable {
     var pendingAttaches: [String: [ClientID]] = [:]
     var targets: [String: TargetInfo] = [:]
     var scopes: [String: Set<String>] = [:]
+    /// Whether agents may reach extension pages, frames and content-script worlds.
+    var allowsExtensions = false
+    /// Each session's target, where known.
+    var sessionTargets: [String: String] = [:]
+    /// The execution contexts each session may name: page worlds it was shown or created.
+    var knownContexts: [String: Set<Int>] = [:]
+    var knownUniqueContexts: Set<String> = []
+    /// Targets the app itself is attaching to (`appRequest`); their sessions have no client.
+    var appAttaches: Set<String> = []
   }
 
   /// One request from a connection.
@@ -63,7 +75,9 @@ nonisolated final class DevToolsMultiplexer: Sendable {
   static let openerDepth = 8
 
   let sendUpstream: @Sendable (Data) -> Void
-  private let state = Mutex(State())
+  let state = Mutex(State())
+  /// The app's own requests (`appRequest`) waiting for their replies, by upstream id.
+  let appWaiters = Mutex<[Int: CheckedContinuation<Data, any Error>]>([:])
 
   /// Creates a multiplexer.
   /// - Parameter sendUpstream: Writes one message to Chromium's pipe.
@@ -107,6 +121,7 @@ nonisolated final class DevToolsMultiplexer: Sendable {
         internalCommand(&state, "Target.detachFromTarget", ["sessionId": session])
       }
       state.sessionOwners = state.sessionOwners.filter { $0.value != id }
+      forgetSessions(&state, keeping: Set(state.sessionOwners.keys))
       for (target, waiting) in state.pendingAttaches {
         state.pendingAttaches[target] = waiting.filter { $0 != id }
       }
@@ -176,10 +191,15 @@ nonisolated final class DevToolsMultiplexer: Sendable {
   /// Closes every connection: the browser is gone.
   func upstreamClosed() {
     let clients = state.withLock { state in
-      defer { state = State() }
+      defer {
+        let allowsExtensions = state.allowsExtensions
+        state = State()
+        state.allowsExtensions = allowsExtensions
+      }
       return Array(state.clients.values)
     }
     for client in clients { client.close() }
+    failAppRequests()
   }
 }
 
@@ -259,6 +279,7 @@ nonisolated extension DevToolsMultiplexer {
       return "\(request.method) is not available to agents: it reaches beyond this session's tabs."
     }
     if let refusal = checkPageTargetMethod(state, request, client.scope) { return refusal }
+    if let refusal = extensionRefusal(state, request) { return refusal }
     forward(&state, request)
     return nil
   }
@@ -308,17 +329,8 @@ nonisolated extension DevToolsMultiplexer {
     renumbered["id"] = upstreamID
     guard let data = Self.data(renumbered) else { return }
     state.pending[upstreamID] = Pending(
-      client: request.client, originalID: request.id, attachTarget: attachTarget)
-    sendUpstream(data)
-  }
-
-  func internalCommand(_ state: inout State, _ method: String, _ params: [String: Any]) {
-    let upstreamID = state.nextUpstreamID
-    state.nextUpstreamID += 1
-    guard let data = Self.data(["id": upstreamID, "method": method, "params": params]) else {
-      return
-    }
-    state.pending[upstreamID] = Pending(client: nil, originalID: 0, attachTarget: nil)
+      client: request.client, originalID: request.id, attachTarget: attachTarget,
+      method: request.method, session: request.session)
     sendUpstream(data)
   }
 }
@@ -328,6 +340,7 @@ nonisolated extension DevToolsMultiplexer {
 nonisolated extension DevToolsMultiplexer {
   /// Whether `target` is in `scope`, or a popup opened (directly or not) by one that is.
   func allowed(_ state: State, _ target: String, _ scope: String) -> Bool {
+    if !state.allowsExtensions, Self.isExtensionURL(state.targets[target]?.url) { return false }
     let inScope = state.scopes[scope] ?? []
     var current: String? = target
     for _ in 0..<Self.openerDepth {

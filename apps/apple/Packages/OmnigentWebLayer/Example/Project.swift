@@ -18,6 +18,8 @@ let app = Target.target(
   deploymentTargets: .macOS("26.0"),
   infoPlist: .extendingDefault(with: ["NSPrincipalClass": "NSApplication"]),
   sources: ["Sources/**"],
+  // The extensions proof's generic MV3 extension, kept as a folder.
+  resources: [.folderReference(path: "TestExtension")],
   scripts: BrowserTargets.appScripts(webHost),
   dependencies: [
     .package(product: "OmnigentWebLayer"), .package(product: "OmnigentBrowser"),
