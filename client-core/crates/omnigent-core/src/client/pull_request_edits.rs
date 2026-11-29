@@ -304,7 +304,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = github_path(session_id, "labels")?;
         let body = json!({ "pr_url": pr_url, "add": add, "remove": remove });
         let result = self
-            .write_json("POST", &path, &body)
+            .write_pull_request_resource(&path, &body)
             .await
             .and_then(|value| {
                 let object = as_object(&value, "labels").map_err(malformed(&path))?;
@@ -357,7 +357,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = github_path(session_id, "reviewers")?;
         let body = json!({ "pr_url": pr_url, "add": targets(add), "remove": targets(remove) });
         let result = self
-            .write_json("POST", &path, &body)
+            .write_pull_request_resource(&path, &body)
             .await
             .and_then(|value| {
                 let object = as_object(&value, "reviewers").map_err(malformed(&path))?;
@@ -465,7 +465,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let body = Value::Object(body);
         let path = github_path(session_id, route)?;
         let result = self
-            .write_json("POST", &path, &body)
+            .write_pull_request_resource(&path, &body)
             .await
             .map(|_| ())
             .map_err(|error| match error {
@@ -508,7 +508,7 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         let body = Value::Object(body);
         let result = self
-            .write_json("POST", &path, &body)
+            .write_pull_request_resource(&path, &body)
             .await
             .and_then(|value| PullRequestInfo::from_value(&value).map_err(malformed(&path)));
         self.dispatch();
@@ -531,7 +531,7 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<(), SessionError> {
         let path = github_path(session_id, "disable-auto-merge")?;
         let result = self
-            .write_json("POST", &path, &json!({ "pr_url": pr_url }))
+            .write_pull_request_resource(&path, &json!({ "pr_url": pr_url }))
             .await
             .map(|_| ());
         self.dispatch();
@@ -561,7 +561,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = github_path(session_id, "comments")?;
         let request = json!({ "pr_url": pr_url, "body": body });
         let result = self
-            .write_json("POST", &path, &request)
+            .write_pull_request_resource(&path, &request)
             .await
             .and_then(|value| {
                 let object = as_object(&value, "comment").map_err(malformed(&path))?;
@@ -616,7 +616,7 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         let request = Value::Object(fields);
         let result = self
-            .write_json("POST", &path, &request)
+            .write_pull_request_resource(&path, &request)
             .await
             .and_then(|value| {
                 let object = as_object(&value, "details").map_err(malformed(&path))?;

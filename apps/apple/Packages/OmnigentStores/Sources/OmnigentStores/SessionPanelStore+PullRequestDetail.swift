@@ -84,9 +84,11 @@ extension SessionPanelStore {
   /// Shows `url` in detail and reads it from the session's host.
   /// - Parameter url: The linked PR.
   public func showPullRequest(_ url: String) async {
+    await loadFeatures()
     if openPullRequest != url {
       openPullRequest = url
       detail = .loading
+      detailRefreshError = nil
       files = .idle
       repositoryLabels = .idle
       reviewCandidates = .idle
@@ -104,6 +106,7 @@ extension SessionPanelStore {
     guard openPullRequest != nil else { return }
     openPullRequest = nil
     detail = .idle
+    detailRefreshError = nil
     editError = nil
     clearChanges()
     clearReviewThreads()
@@ -147,7 +150,15 @@ extension SessionPanelStore {
       result = .failed(coreError(error))
     }
     guard current == detailGeneration, openPullRequest == url else { return }
+    if let failure = result.error, usesHostPullRequests, detail.value != nil,
+      failure.isHostOffline || failure.isConnectivityProblem
+    {
+      detailRefreshError = failure
+      return
+    }
+    detailRefreshError = nil
     if detail != result { detail = result }
+    if let info = result.value { reconcilePullRequestWrite(with: info, url: url) }
     if let pullRequest = result.value?.pullRequest {
       setLive(pullRequest, for: url)
       let moved = files == .idle || filesHead != pullRequest.headSha

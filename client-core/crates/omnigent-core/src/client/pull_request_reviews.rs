@@ -321,7 +321,7 @@ impl<T: HttpTransport> ClientCore<T> {
             let thread = thread_segment(thread_id)?;
             let path = github_resource(session_id, &format!("review-threads/{thread}/replies"))?;
             let value = self
-                .write_json("POST", &path, &json!({ "pr_url": pr_url, "body": body }))
+                .write_pull_request_resource(&path, &json!({ "pr_url": pr_url, "body": body }))
                 .await?;
             let object = as_object(&value, "reply").map_err(malformed(&path))?;
             let comment = opt_object(object, "comment")
@@ -367,7 +367,7 @@ impl<T: HttpTransport> ClientCore<T> {
                     "base_sha": anchor.base_sha,
                 },
             });
-            let value = self.write_json("POST", &path, &request).await?;
+            let value = self.write_pull_request_resource(&path, &request).await?;
             let object = as_object(&value, "thread").map_err(malformed(&path))?;
             let thread = opt_object(object, "thread")
                 .map_err(malformed(&path))?

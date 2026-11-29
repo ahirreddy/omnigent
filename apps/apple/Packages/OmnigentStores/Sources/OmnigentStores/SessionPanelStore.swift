@@ -14,7 +14,11 @@ public final class SessionPanelStore {
   /// (``featuresError``).
   public private(set) var features: PanelFeatures?
   /// Why the features could not be read.
-  public private(set) var featuresError: CoreError?
+  public internal(set) var featuresError: CoreError?
+  /// The signed-in user’s granted methods on a host that serves the pull request page.
+  public internal(set) var hostPullRequestMethods: CreationLoad<Set<String>> = .idle
+  /// The last host read failed while an earlier detail is still on screen.
+  public internal(set) var detailRefreshError: CoreError?
   /// The linked pull requests.
   public private(set) var pullRequests: CreationLoad<SessionPullRequests> = .idle
   /// The pull request the panel shows in detail; `nil` shows the list.
@@ -111,18 +115,21 @@ public final class SessionPanelStore {
   /// Takes a deleted local review comment off the session's composer.
   @ObservationIgnored public var detachReviewComment: (@MainActor (String) -> Void)?
   /// Where the new-thread card's destination choice is remembered.
+  let writeHolds: PullRequestWriteHolds
   let preferences: UserDefaults
 
   init(
     sessionID: String, core: ClientCore,
     pollTimer: any PullRequestPollTimer = SystemPullRequestPollTimer(),
-    viewedMarks: PullRequestViewedMarks = .shared, preferences: UserDefaults = .standard
+    viewedMarks: PullRequestViewedMarks = .shared, preferences: UserDefaults = .standard,
+    writeHolds: PullRequestWriteHolds = .shared
   ) {
     self.sessionID = sessionID
     self.core = core
     self.pollTimer = pollTimer
     self.viewedMarks = viewedMarks
     self.preferences = preferences
+    self.writeHolds = writeHolds
     diffLayout =
       preferences.string(forKey: Self.diffLayoutKey).flatMap(DiffLayoutMode.init) ?? .unified
   }
@@ -135,9 +142,12 @@ public final class SessionPanelStore {
 
   /// Reads the panel features once; a failure is kept and retried on the next call.
   public func loadFeatures() async {
-    guard features == nil else { return }
     do {
-      features = try await core.panelFeatures()
+      if features == nil { features = try await core.panelFeatures() }
+      if features?.hostPullRequests == true, hostPullRequestMethods.value == nil {
+        hostPullRequestMethods = .loaded(
+          Set(try await core.pullRequestHostMethods(sessionId: sessionID)))
+      }
       featuresError = nil
     } catch {
       featuresError = coreError(error)
@@ -147,6 +157,7 @@ public final class SessionPanelStore {
   /// Reads the linked pull requests when the server stores them. The previous list stays on
   /// screen while it reloads; a read started later wins over one still in flight.
   public func reloadPullRequests() async {
+    await loadHostPullRequestMethods()
     await readPullRequests()
     resumePollingIfRested()
   }

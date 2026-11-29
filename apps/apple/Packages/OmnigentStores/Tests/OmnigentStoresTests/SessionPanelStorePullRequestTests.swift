@@ -41,8 +41,11 @@ nonisolated private struct Recorded: Sendable {
 nonisolated private final class PullRequestServer: Sendable {
   let requests = Mutex<[Recorded]>([])
   let mergeAnswer: HttpResponse
+  let hostPage: Bool
+  let workspaceDetail = Mutex<HttpResponse?>(nil)
 
-  init(mergeAnswer: HttpResponse = .json("{}")) {
+  init(mergeAnswer: HttpResponse = .json("{}"), hostPage: Bool = false) {
+    self.hostPage = hostPage
     self.mergeAnswer = mergeAnswer
   }
 
@@ -50,7 +53,35 @@ nonisolated private final class PullRequestServer: Sendable {
     let path = URLComponents(string: request.url)?.path ?? ""
     let body = request.body.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
     requests.withLock { $0.append(Recorded(method: request.method, path: path, body: body)) }
-    switch (request.method, path) {
+    if hostPage, let reply = workspaceReply(path: path) { return reply }
+    return legacyReply(request.method, path: path)
+  }
+
+  private func workspaceReply(path: String) -> HttpResponse? {
+    if path == "/v1/info" {
+      return .json(
+        #"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true,"features":{"workspace_sidebar_v2":true,"pull_requests_v2":true,"workspace_api_server_access":true}}"#
+      )
+    }
+    if path.contains("/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/") {
+      switch path.split(separator: "/").last {
+      case "GetCapabilities":
+        return .json(
+          #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","UpdateLabels"]}"#
+        )
+      case "GetPullRequest":
+        return workspaceDetail.withLock { $0 } ?? .json("{\"payload\":\(info)}")
+      case "ListPullRequestFiles": return .json(#"{"payload":{"files":[]}}"#)
+      case "GetPullRequestDiff": return .json("{\"payload\":\(patch)}")
+      case "UpdateLabels": return .json(#"{"code":"internal"}"#, status: 500)
+      default: return .json("{}", status: 404)
+      }
+    }
+    return nil
+  }
+
+  private func legacyReply(_ method: String, path: String) -> HttpResponse {
+    switch (method, path) {
     case (_, "/.well-known/omnigent.json"): return .json(ManifestFixtures.localNoAuth)
     case (_, "/v1/info"):
       return .json(#"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true}"#)
@@ -151,4 +182,66 @@ struct SessionPanelStorePullRequestTests {
     let body = try #require(server.bodies("POST", "\(githubPath)/merge").first)
     #expect(body.contains(#""expected_head":"abc""#))
   }
+  @Test func uncertainHostWriteSurvivesReopeningAndReconcilesWithoutSendingAgain() async throws {
+    let server = PullRequestServer(hostPage: true)
+    let initial = try await connectedStore(server)
+    let suite = "Review-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let scope = PullRequestViewedScope(server: "http://127.0.0.1", user: "reader")
+    func reopened() -> SessionPanelStore {
+      let store = SessionPanelStore(
+        sessionID: "conv_a", core: initial.core,
+        writeHolds: PullRequestWriteHolds(defaults: defaults))
+      store.viewedScope = { scope }
+      return store
+    }
+    let first = reopened()
+    await first.showPullRequest(prURL)
+    #expect(first.usesHostPullRequests)
+    #expect(!first.servesPullRequestMethod("MergePullRequest"))
+    await first.setLabel("bug", added: true)
+    #expect(first.hasUnconfirmedPullRequestWrite)
+    let next = reopened()
+    await next.showPullRequest(prURL)
+    #expect(next.hasUnconfirmedPullRequestWrite)
+    await next.setLabel("bug", added: true)
+    let writePath =
+      "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/UpdateLabels"
+    #expect(server.bodies("POST", writePath).count == 1)
+    server.workspaceDetail.withLock { $0 = .json("{}", status: 503) }
+    await next.reloadDetail()
+    #expect(next.detail.value?.pullRequest?.title == "Fix")
+    #expect(next.detailRefreshError?.isHostOffline == true)
+    #expect(next.hasUnconfirmedPullRequestWrite)
+    let applied = info.replacingOccurrences(
+      of: #""labels":[]"#, with: #""labels":[{"name":"bug"}]"#)
+    server.workspaceDetail.withLock { $0 = .json("{\"payload\":\(applied)}") }
+    await next.reloadDetail()
+    #expect(!next.hasUnconfirmedPullRequestWrite)
+    #expect(next.detailRefreshError == nil)
+    #expect(server.bodies("POST", writePath).count == 1)
+  }
+
+  @Test func anUnconfirmedCommentRequiresCheckingTheProviderAndStaysScoped() throws {
+    let suite = "Review-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let holds = PullRequestWriteHolds(defaults: defaults)
+    let scope = PullRequestViewedScope(server: "https://example.org", user: "reader")
+    let key = PullRequestWriteHolds.key(scope: scope, sessionID: "s", url: prURL)
+    let token = try holds.begin(key, evidence: .checkProvider)
+    #expect(!holds.canReview(key))
+    holds.acknowledge(key)
+    #expect(holds.held(key))
+    holds.finish(key, token: token, uncertain: true)
+    let restored = PullRequestWriteHolds(defaults: defaults)
+    #expect(restored.canReview(key))
+    let other = PullRequestViewedScope(server: scope.server, user: "another")
+    #expect(!restored.held(PullRequestWriteHolds.key(scope: other, sessionID: "s", url: prURL)))
+    #expect(!restored.held(PullRequestWriteHolds.key(scope: scope, sessionID: "other", url: prURL)))
+    restored.acknowledge(key)
+    #expect(!restored.held(key))
+  }
+
 }

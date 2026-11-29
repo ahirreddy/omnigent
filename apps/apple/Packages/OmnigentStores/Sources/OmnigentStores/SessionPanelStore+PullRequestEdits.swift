@@ -55,7 +55,7 @@ extension SessionPanelStore {
   ///   - add: Add it, or remove it.
   public func setLabel(_ name: String, added add: Bool) async {
     guard let url = openPullRequest else { return }
-    let labels = await edit(.labels) { core, session in
+    let labels = await edit(.labels, evidence: .label(name: name, added: add)) { core, session in
       try await core.updatePullRequestLabels(
         sessionId: session, prUrl: url, add: add ? [name] : [], remove: add ? [] : [name])
     }
@@ -83,7 +83,10 @@ extension SessionPanelStore {
   ///   - request: Request it, or withdraw it.
   public func setReviewer(_ reviewer: ReviewerTarget, requested request: Bool) async {
     guard let url = openPullRequest else { return }
-    let reviewers = await edit(.reviewers) { core, session in
+    let reviewers = await edit(
+      .reviewers,
+      evidence: .reviewer(login: reviewer.login, team: reviewer.kind == .team, requested: request)
+    ) { core, session in
       try await core.updatePullRequestReviewers(
         sessionId: session, prUrl: url, add: request ? [reviewer] : [],
         remove: request ? [] : [reviewer])
@@ -117,7 +120,7 @@ extension SessionPanelStore {
     guard let url = openPullRequest, let head = detail.value?.pullRequest?.headSha else {
       return false
     }
-    let merged: Void? = await edit(.merge) { core, session in
+    let merged: Void? = await edit(.merge, evidence: .merged) { core, session in
       if let account {
         try await core.mergePullRequestAs(
           sessionId: session, prUrl: url, method: method, expectedHead: head, account: account)
@@ -137,7 +140,7 @@ extension SessionPanelStore {
   /// - Parameter account: The login.
   public func setAccount(_ account: String) async {
     let url = openPullRequest
-    let info = await edit(.account) { core, session in
+    let info = await edit(.account, evidence: .account(account)) { core, session in
       try await core.setPullRequestAccount(sessionId: session, prUrl: url, account: account)
     }
     guard info != nil, openPullRequest == url else { return }
@@ -149,7 +152,7 @@ extension SessionPanelStore {
   /// Turns off the open PR's auto-merge.
   public func disableAutoMerge() async {
     guard let url = openPullRequest else { return }
-    let disabled: Void? = await edit(.autoMerge) { core, session in
+    let disabled: Void? = await edit(.autoMerge, evidence: .autoMergeDisabled) { core, session in
       try await core.disablePullRequestAutoMerge(sessionId: session, prUrl: url)
     }
     if disabled != nil { await reloadDetail() }
@@ -161,7 +164,7 @@ extension SessionPanelStore {
   @discardableResult
   public func postComment(_ body: String) async -> Bool {
     guard let url = openPullRequest else { return false }
-    let comment = await edit(.comment) { core, session in
+    let comment = await edit(.comment, evidence: .checkProvider) { core, session in
       try await core.postPullRequestComment(sessionId: session, prUrl: url, body: body)
     }
     guard let comment else { return false }
@@ -180,7 +183,12 @@ extension SessionPanelStore {
   @discardableResult
   public func updateDetails(title: String?, body: String?) async -> Bool {
     guard let url = openPullRequest else { return false }
-    let text = await edit(.details) { core, session in
+    let text = await edit(
+      .details,
+      evidence: .details(
+        titleDigest: title.map(PullRequestWriteEvidence.digest),
+        bodyDigest: body.map(PullRequestWriteEvidence.digest))
+    ) { core, session in
       try await core.updatePullRequestDetails(
         sessionId: session, prUrl: url, title: title, body: body)
     }
@@ -219,17 +227,38 @@ extension SessionPanelStore {
   /// Runs one change, keeping its failure in ``editError``; `nil` when it failed or another
   /// change is in flight.
   func edit<Value>(
-    _ kind: PullRequestEdit,
+    _ kind: PullRequestEdit, evidence: PullRequestWriteEvidence? = nil,
     _ operation: (ClientCore, String) async throws -> Value
   ) async -> Value? {
     guard pendingEdit == nil else { return nil }
     pendingEdit = kind
     if editError != nil { editError = nil }
     defer { pendingEdit = nil }
+    let originalURL = openPullRequest
+    let key = originalURL.flatMap(writeKey)
+    var token: UUID?
     do {
-      return try await operation(core, sessionID)
+      if evidence != nil { try await checkWriteRoute(originalURL: originalURL, key: key) }
+      if let key, writeHolds.held(key) {
+        throw CoreError.InvalidState(message: "Check the earlier change before making another.")
+      }
+      if let evidence, usesHostPullRequests {
+        guard let key else {
+          throw CoreError.InvalidState(message: "Reconnect before making this change.")
+        }
+        token = try writeHolds.begin(key, evidence: evidence)
+      }
+      let result = try await operation(core, sessionID)
+      if let key, let token { writeHolds.finish(key, token: token, uncertain: false) }
+      return result
     } catch {
-      editError = coreError(error)
+      let failure = coreError(error)
+      if let key, let token {
+        let unreadable: Bool =
+          if case .Session(.malformedResponse, _, _, _, _) = failure { true } else { false }
+        writeHolds.finish(key, token: token, uncertain: failure.isDeliveryUncertain || unreadable)
+      }
+      editError = failure
       return nil
     }
   }

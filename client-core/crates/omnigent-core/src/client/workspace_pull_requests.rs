@@ -8,7 +8,7 @@ use super::requests::validate_identifier;
 use super::{ClientCore, SessionError, lock};
 use crate::http::{HttpHeader, HttpTransport};
 
-const SERVICE: &str = "omnigent.api.workspace.v1alpha1.WorkspaceService";
+pub(super) const SERVICE: &str = "omnigent.api.workspace.v1alpha1.WorkspaceService";
 const PAGE_READS: [&str; 6] = [
     "GetPullRequest",
     "ListPullRequestFiles",
@@ -24,7 +24,7 @@ pub(super) struct PageRoutes {
     by_session: BTreeMap<String, BTreeSet<String>>,
 }
 
-fn github_path(path: &str) -> Option<(&str, &str)> {
+pub(super) fn github_path(path: &str) -> Option<(&str, &str)> {
     let (session, resource) = path
         .strip_prefix("/v1/sessions/")?
         .split_once("/resources/github")?;
@@ -141,7 +141,11 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
-    async fn served_pr_method(&self, session: &str, method: &str) -> Result<bool, SessionError> {
+    pub(super) async fn served_pr_method(
+        &self,
+        session: &str,
+        method: &str,
+    ) -> Result<bool, SessionError> {
         {
             let state = lock(&self.state);
             let routes = &state.workspace_pull_requests;

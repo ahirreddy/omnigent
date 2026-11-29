@@ -41,7 +41,11 @@ enum PullRequestPanelSlots {
       }
     }
     extras.mergeMethods = choices(panel.mergeOptions, mergeMethods)
-    extras.isBusy = panel.pendingEdit != nil
+    extras.isBusy = panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite
+    if panel.hasUnconfirmedPullRequestWrite {
+      extras.acknowledgeWrite = { panel.acknowledgePullRequestWrite() }
+    }
+    extras.showsLastLoadedDetail = panel.detailRefreshError != nil
     extras.error = panel.editError?.message
     extras.actions = actions(panel, canEdit: canEdit)
     return extras

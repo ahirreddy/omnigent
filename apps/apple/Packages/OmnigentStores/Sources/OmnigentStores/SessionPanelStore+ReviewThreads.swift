@@ -140,7 +140,7 @@ extension SessionPanelStore {
   @discardableResult
   public func replyToReviewThread(_ threadID: String) async -> Bool {
     guard let url = openPullRequest, let body = reviewReplies[threadID] else { return false }
-    let comment = await edit(.reviewComment) { core, session in
+    let comment = await edit(.reviewComment, evidence: .checkProvider) { core, session in
       try await core.replyToReviewThread(
         sessionId: session, prUrl: url, threadId: threadID, body: body)
     }
@@ -230,7 +230,7 @@ extension SessionPanelStore {
     let anchor = ReviewAnchor(
       path: draft.path, side: draft.side, line: draft.end,
       startLine: draft.start == draft.end ? nil : draft.start, headSha: head, baseSha: base)
-    let thread = await edit(.reviewComment) { core, session in
+    let thread = await edit(.reviewComment, evidence: .checkProvider) { core, session in
       try await core.createReviewThread(
         sessionId: session, prUrl: url, body: draft.body, anchor: anchor)
     }

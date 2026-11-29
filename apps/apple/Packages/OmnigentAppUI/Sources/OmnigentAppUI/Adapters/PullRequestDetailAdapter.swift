@@ -18,12 +18,26 @@ enum PullRequestDetailAdapter {
     guard panel.openPullRequest != nil else { return nil }
     if let stored = stored(panel, sandbox: sandbox) { return stored }
     let content = content(detail: panel.detail, files: panel.files.value, canEdit: canEdit)
-    // The tab counts the provider's list, as the web's does.
-    if case .ready(var state) = content, let listed = panel.changes.value, listed.available {
-      state.fileCount = listed.files.count
-      return .ready(state)
+    guard case .ready(var state) = content else { return content }
+    if let listed = panel.changes.value, listed.available { state.fileCount = listed.files.count }
+    state.canEditDetails =
+      state.canEditDetails && panel.servesPullRequestMethod("UpdatePullRequestDetails")
+    state.canEditLabels =
+      state.canEditLabels && panel.servesPullRequestMethod("ListLabels")
+      && panel.servesPullRequestMethod("UpdateLabels")
+    state.canEditReviewers =
+      state.canEditReviewers && panel.servesPullRequestMethod("ListReviewerCandidates")
+      && panel.servesPullRequestMethod("UpdateReviewers")
+    state.canComment = state.canComment && panel.servesPullRequestMethod("CreateComment")
+    if !panel.servesPullRequestMethod("MergePullRequestAsAccount") { state.mergeAccounts = [] }
+    if case .autoMerge = state.merge {
+      if !panel.servesPullRequestMethod("DisableAutoMerge") { state.merge = nil }
+    } else if !panel.servesPullRequestMethod("GetMergeOptions")
+      || !panel.servesPullRequestMethod("MergePullRequest")
+    {
+      state.merge = nil
     }
-    return content
+    return .ready(state)
   }
 
   /// The content from the store's values.

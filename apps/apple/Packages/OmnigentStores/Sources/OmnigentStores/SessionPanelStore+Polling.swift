@@ -57,7 +57,8 @@ extension SessionPanelStore {
     guard !watchers.isEmpty else { return }
     let timer = pollTimer
     // A detail that already found the host offline starts with the backoff.
-    let offline = detailPollInterval != nil && detail.error?.isHostOffline == true
+    let offline =
+      detailPollInterval != nil && (detailRefreshError ?? detail.error)?.isHostOffline == true
     pollTask = Task { [weak self] in
       var progress = PullRequestPollProgress(offlineRetries: offline ? 1 : 0)
       while let delay = self?.nextPollDelay(progress) {
@@ -123,7 +124,7 @@ extension SessionPanelStore {
     if let interval = detailPollInterval, retrying || next.sinceDetail >= interval {
       await reloadDetail(refreshingFiles: false)
       next.sinceDetail = .zero
-      offline = offline || detail.error?.isHostOffline == true
+      offline = offline || (detailRefreshError ?? detail.error)?.isHostOffline == true
     }
     if let interval = listPollInterval, retrying || next.sinceList >= interval {
       offline = await readPullRequests() || offline

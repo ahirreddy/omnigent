@@ -170,3 +170,106 @@ fn unavailable_or_malformed_host_reads_preserve_the_route_and_fail_explicitly() 
         json!({"path":"src/lib.rs","previous_path":"old.rs"})
     );
 }
+
+#[test]
+fn host_merge_keeps_the_confirmed_head_and_account_and_does_not_replay() {
+    use super::pull_request_edits::MergeMethod;
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut served = READS.to_vec();
+    served.push("MergePullRequestAsAccount");
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(200, json!({"capabilities":served}).to_string())],
+    );
+    let merge_method = format!("{PREFIX}MergePullRequestAsAccount");
+    core.transport().enqueue(
+        "POST",
+        &merge_method,
+        vec![
+            Reply::json(200, r#"{"payload":{}}"#),
+            Reply::json(200, json!({"payload":{"pr_url":URL}}).to_string()),
+        ],
+    );
+    let merge = || {
+        block_on(core.merge_pull_request_as(
+            "conv_a",
+            URL,
+            MergeMethod::Squash,
+            "head-a",
+            Some("reviewer"),
+        ))
+    };
+    assert!(matches!(
+        merge(),
+        Err(SessionError::DeliveryUncertain { .. })
+    ));
+    let ambiguous = core.transport().taken();
+    let writes = ambiguous
+        .iter()
+        .filter(|r| r.url.contains(&merge_method))
+        .collect::<Vec<_>>();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        body_json(writes[0]),
+        json!({"pr_url":URL,"merge_method":"squash","expected_head_oid":"head-a","account":"reviewer"})
+    );
+    assert_eq!(merge(), Ok(()));
+    assert!(matches!(
+        block_on(core.merge_pull_request("conv_a", URL, MergeMethod::Squash, "head-a")),
+        Err(SessionError::Rejected { status: 501, .. })
+    ));
+    assert!(
+        !core
+            .transport()
+            .taken()
+            .iter()
+            .any(|r| r.url.contains(LEGACY))
+    );
+}
+
+#[test]
+fn host_comment_edits_require_a_recognized_answer_and_never_switch_to_classic() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut methods = READS.to_vec();
+    methods.push("ReplyToReviewThread");
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    let send = format!("{PREFIX}ReplyToReviewThread");
+    core.transport().enqueue(
+        "POST",
+        &send,
+        vec![
+            Reply::json(500, r#"{"code":"internal"}"#),
+            Reply::json(200, r#"{"payload":{"comment":null}}"#),
+        ],
+    );
+    let comment =
+        || block_on(core.reply_to_review_thread("conv_a", URL, "thread-a", "Looks good."));
+    for _ in 0..2 {
+        assert!(matches!(
+            comment(),
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+    }
+    let calls = core.transport().taken();
+    let sends: Vec<_> = calls.iter().filter(|r| r.url.contains(&send)).collect();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(
+        body_json(sends[0]),
+        json!({"pr_url":URL,"thread_id":"thread-a","body":"Looks good."})
+    );
+    assert!(!calls.iter().any(|r| r.url.contains(LEGACY)));
+}

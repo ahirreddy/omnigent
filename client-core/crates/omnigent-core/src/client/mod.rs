@@ -94,6 +94,7 @@ pub mod usage;
 pub mod user_settings;
 mod workflows;
 pub mod workspace_file_link;
+mod workspace_pull_request_writes;
 mod workspace_pull_requests;
 
 use std::collections::{BTreeMap, BTreeSet};

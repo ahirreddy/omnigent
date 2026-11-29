@@ -258,6 +258,10 @@ public struct WorkspaceSlots {
 
 /// The panel's on-demand choices and the state of its changes.
 public struct PullRequestPanelExtras {
+  /// The user checked an uncertain change on its provider.
+  public var acknowledgeWrite: (@MainActor () -> Void)?
+  /// The host could not refresh previously loaded detail.
+  public var showsLastLoadedDetail = false
   /// The PR shown in detail; `nil` shows the list.
   public var detail: PullRequestDetailContent?
   /// The Changes tab: the PR's files as a stacked diff.

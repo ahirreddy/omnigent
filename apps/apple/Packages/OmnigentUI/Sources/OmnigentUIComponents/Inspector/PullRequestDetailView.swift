@@ -27,7 +27,13 @@ struct PullRequestDetailView: View {
           placeholder: extras.provider.linkPlaceholder)
         Divider()
       }
-      if let error = extras.error {
+      if let acknowledge = extras.acknowledgeWrite {
+        PullRequestWriteNotice(checkAgain: actions.refresh, acknowledge: acknowledge)
+      } else if extras.showsLastLoadedDetail {
+        PullRequestErrorBar(
+          message: "Showing the last detail from this session’s host.", dismiss: nil)
+      }
+      if let error = extras.error, extras.acknowledgeWrite == nil {
         PullRequestErrorBar(message: error, dismiss: actions.dismissError)
       }
       switch content {
