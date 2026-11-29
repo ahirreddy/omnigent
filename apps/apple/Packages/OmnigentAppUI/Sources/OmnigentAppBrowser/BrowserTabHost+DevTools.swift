@@ -68,6 +68,11 @@ extension BrowserTabHost {
   public func openDevToolsTab(
     sessionID: String, url: URL?, stopTurn: @escaping @MainActor () -> Void
   ) async throws(BrowserError) -> BrowserDevToolsTab {
+    if url?.scheme?.lowercased() == "chrome-extension",
+      environment.extensions?.agentsMayUseExtensions != true
+    {
+      throw .notAllowed("Agents may not open browser extension pages.")
+    }
     guard
       let tabs = windows.values.first(where: { $0.groups[sessionID] != nil })
         ?? windows.values.first

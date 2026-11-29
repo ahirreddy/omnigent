@@ -88,11 +88,13 @@ class _Session:
     :param target_id: The session's own target (a page, frame or worker).
     :param root_target_id: The allowed page the session belongs to.
     :param parent: The parent session id for a child session, else ``None``.
+    :param scope: The frames and worlds exposed on this session.
     """
 
     target_id: str
     root_target_id: str
     parent: str | None
+    scope: policy.PageScope = dataclasses.field(default_factory=policy.PageScope)
 
 
 @dataclasses.dataclass
@@ -102,11 +104,13 @@ class _ClientRequest:
     :param client_id: The id the client used.
     :param session_id: The client's ``sessionId``, echoed on the response.
     :param method: The client's method, for result rewriting.
+    :param target_id: The explicitly requested target when a reply must recheck its scope.
     """
 
     client_id: int
     session_id: str | None
     method: str
+    target_id: str | None
 
 
 class ScopedCdpSession:
@@ -117,6 +121,7 @@ class ScopedCdpSession:
     :param directory: The session's tab directory on that browser.
     :param label: Text for logs, e.g. ``"conv_abc123/remote"``.
     :param clock: Monotonic clock, injectable for tests.
+    :param native_extension_gate: The local Mac gate enforces the owner's extension preference.
     """
 
     def __init__(
@@ -128,6 +133,7 @@ class ScopedCdpSession:
         label: str,
         clock: Callable[[], float] = time.monotonic,
         handoff_pending: Callable[[str], bool] = lambda _: False,
+        native_extension_gate: bool = False,
     ) -> None:
         self._client = client
         self._upstream = upstream
@@ -135,6 +141,7 @@ class ScopedCdpSession:
         self._label = label
         self._clock = clock
         self._handoff_pending = handoff_pending
+        self._native_extension_gate = native_extension_gate
         self._next_upstream_id = 1
         self._internal: dict[int, tuple[str, asyncio.Future[JsonObject]]] = {}
         self._client_requests: dict[int, _ClientRequest] = {}
@@ -165,7 +172,14 @@ class ScopedCdpSession:
     @property
     def allowed_targets(self) -> frozenset[str]:
         """Page targets the client may see: the session's tabs and their popups."""
-        return frozenset((self._listed | self._popups) & set(self._targets))
+        return frozenset(
+            target
+            for target in self._listed | self._popups
+            if target in self._targets and not self._extension_target(self._targets[target])
+        )
+
+    def _extension_target(self, info: JsonObject) -> bool:
+        return not self._native_extension_gate and policy.is_extension_url(info.get("url"))
 
     async def run(self) -> None:
         """Serve the client until either side closes; release the agent's tabs after."""
@@ -264,7 +278,17 @@ class ScopedCdpSession:
             raise ClientRequestError(f"No session with given id: {session_id}")
         if policy.is_refused(method):
             raise ClientRequestError(policy.refused_message(method))
+        if not self._native_extension_gate:
+            if method == "Page.navigate" and policy.is_extension_url(params.get("url")):
+                raise ClientRequestError("Agents may not open browser extension pages.")
+            frame = params.get("frameId")
+            if isinstance(frame, str) and self._extension_target(self._targets.get(frame, {})):
+                raise ClientRequestError("Agents may not use browser extension frames.")
+            if not session.scope.permits(params, method):
+                raise ClientRequestError("The execution context is not one of this page's worlds.")
         root = session.root_target_id
+        if root not in self.allowed_targets:
+            raise ClientRequestError("The page is no longer in this session.")
         if self._handoff_pending(root):
             # Even a Runtime evaluation that looks like a read can change the page.
             raise ClientRequestError(policy.USER_IN_CONTROL_MESSAGE)
@@ -275,6 +299,8 @@ class ScopedCdpSession:
             # Answering a real dialog races the client's own dialog bookkeeping; no reminder.
             remind = method != "Page.handleJavaScriptDialog"
             await self._require_agent_holds(root, remind=remind)
+            if session is not self._sessions.get(session_id) or root not in self.allowed_targets:
+                raise ClientRequestError("The page is no longer in this session.")
             self._note_actuation(root)
         if method == "Page.bringToFront":
             self._note_actuation(root)
@@ -367,6 +393,8 @@ class ScopedCdpSession:
                 "browser profile."
             )
         url = params.get("url")
+        if not self._native_extension_gate and policy.is_extension_url(url):
+            raise ClientRequestError("Agents may not open browser extension pages.")
         tab = await self._directory.create_tab(
             url if isinstance(url, str) and url else "about:blank"
         )
@@ -375,6 +403,7 @@ class ScopedCdpSession:
         self._owners[target_id] = tab.owner
         self._note_actuation(target_id)
         if target_id in self._targets:
+            self._require_allowed(target_id)
             await self._admit(target_id)
         return {"targetId": target_id}
 
@@ -477,12 +506,37 @@ class ScopedCdpSession:
         reply: JsonObject = {"id": request.client_id}
         if request.session_id is not None:
             reply["sessionId"] = request.session_id
+        result = message.get("result")
+        refusal = self._response_refusal(request, result)
+        if refusal:
+            await self._reply_error(request.client_id, request.session_id, refusal)
+            return
         if "error" in message:
             reply["error"] = message["error"]
         else:
-            result = message.get("result")
             reply["result"] = {} if request.method == "Browser.setContentsSize" else result or {}
         await self._send_client(reply)
+
+    def _response_refusal(self, request: _ClientRequest, result: object) -> str | None:
+        """Check the scope again before exposing an in-flight result and its returned worlds."""
+        session = self._sessions.get(request.session_id) if request.session_id else None
+        if request.session_id is not None and session is None:
+            return "The page session ended."
+        if request.target_id is not None and request.target_id not in self.allowed_targets:
+            return "The target left this session."
+        if self._native_extension_gate or not isinstance(result, dict):
+            return None
+        info = result.get("targetInfo")
+        if isinstance(info, dict) and self._extension_target(info):
+            return "The target is an extension page."
+        if session and request.method == "Page.createIsolatedWorld":
+            if not session.scope.created_isolated_world(result.get("executionContextId")):
+                return "The execution context is not available."
+        if session and request.method in {"Page.getFrameTree", "Page.getResourceTree"}:
+            tree = result.get("frameTree")
+            if isinstance(tree, dict) and not session.scope.filter_frame_tree(tree):
+                return "The frame is not available."
+        return None
 
     async def _on_browser_event(self, method: str, params: JsonObject) -> None:
         if method in {"Target.targetCreated", "Target.targetInfoChanged"}:
@@ -509,20 +563,43 @@ class ScopedCdpSession:
     async def _on_session_event(
         self, session_id: str, method: str, params: JsonObject, message: JsonObject
     ) -> None:
-        if session_id not in self._sessions:
+        session = self._sessions.get(session_id)
+        if session is None:
             return
         if method == "Target.attachedToTarget":
             await self._on_attached(session_id, params)
             return
         if method == "Target.detachedFromTarget":
             child = params.get("sessionId")
-            if isinstance(child, str):
-                self._drop_session(child)
+            if not isinstance(child, str) or child not in self._sessions:
+                return
+            self._drop_session(child)
+        if method in {"Target.targetInfoChanged", "Target.targetCreated"}:
+            info = params.get("targetInfo")
+            if isinstance(info, dict) and self._extension_target(info):
+                if isinstance(info.get("targetId"), str):
+                    await self._on_target_info(info, created=method == "Target.targetCreated")
+                return
+        if not self._native_extension_gate and not session.scope.exposes_event(method, params):
+            frame = params.get("frame")
+            if (
+                method == "Page.frameNavigated"
+                and isinstance(frame, dict)
+                and not frame.get("parentId")
+                and policy.is_extension_url(frame.get("url"))
+            ):
+                await self._on_target_info(
+                    {"targetId": session.target_id, "url": frame["url"]}, created=False
+                )
+            return
         await self._send_client(message)
 
     async def _on_target_info(self, info: JsonObject, *, created: bool) -> None:
         target_id = info["targetId"]
         self._targets[target_id] = info
+        if self._extension_target(info):
+            await self._evict(target_id)
+            return
         opener = info.get("openerId")
         if (
             info.get("type") == "page"
@@ -545,7 +622,7 @@ class ScopedCdpSession:
         self._popups.discard(target_id)
         self._auto_attached.discard(target_id)
         for session_id, session in list(self._sessions.items()):
-            if session.root_target_id == target_id:
+            if target_id in (session.target_id, session.root_target_id):
                 self._drop_session(session_id)
         if target_id in self._announced:
             self._announced.discard(target_id)
@@ -560,6 +637,11 @@ class ScopedCdpSession:
             return
         target_id = info.get("targetId")
         if not isinstance(target_id, str):
+            return
+        if self._extension_target(info):
+            await self._on_target_info(info, created=False)
+        if self._extension_target(self._targets.get(target_id, {})):
+            self._spawn(self._detach_quietly(session_id, parent))
             return
         if parent is None:
             if target_id not in self.allowed_targets:
@@ -592,12 +674,18 @@ class ScopedCdpSession:
         self._apply_tabs(tabs)
         for target_id in sorted(self.allowed_targets):
             await self._admit(target_id)
-        for target_id in sorted(self._announced - self.allowed_targets):
+        attached = {session.root_target_id for session in self._sessions.values()}
+        for target_id in sorted((self._announced | attached) - self.allowed_targets):
             await self._evict(target_id)
         await self._show_user_control()
 
     def _apply_tabs(self, tabs: list[ScopedTab]) -> None:
-        self._listed = {tab.target_id for tab in tabs if tab.target_id}
+        self._listed = {
+            tab.target_id
+            for tab in tabs
+            if tab.target_id
+            and (self._native_extension_gate or not policy.is_extension_url(tab.url))
+        }
         self._owners = {tab.target_id: tab.owner for tab in tabs if tab.target_id}
         self._owners_at = self._clock()
         self._popups &= set(self._targets)
@@ -612,13 +700,23 @@ class ScopedCdpSession:
     async def _evict(self, target_id: str) -> None:
         """Hide a target that left the session (it moved to another session's tabs)."""
         for session_id, session in list(self._sessions.items()):
-            if session.target_id == target_id and session.parent is None:
-                self._spawn(self._detach_quietly(session_id))
+            if session.target_id != target_id or session_id not in self._sessions:
+                continue
+            self._drop_session(session_id)
+            self._spawn(self._detach_quietly(session_id, session.parent))
+            event: JsonObject = {
+                "method": "Target.detachedFromTarget",
+                "params": {"targetId": target_id, "sessionId": session_id},
+            }
+            if session.parent is not None:
+                event["sessionId"] = session.parent
+            await self._send_client(event)
         self._auto_attached.discard(target_id)
-        self._announced.discard(target_id)
-        await self._send_client(
-            {"method": "Target.targetDestroyed", "params": {"targetId": target_id}}
-        )
+        if target_id in self._announced:
+            self._announced.remove(target_id)
+            await self._send_client(
+                {"method": "Target.targetDestroyed", "params": {"targetId": target_id}}
+            )
 
     async def _wait_for_target_id(self, tab_id: str) -> str:
         deadline = self._clock() + _TARGET_ID_WAIT_S
@@ -766,7 +864,8 @@ class ScopedCdpSession:
         self._attaching.add(target_id)
         try:
             await self._command("Target.attachToTarget", {"targetId": target_id, "flatten": True})
-            self._auto_attached.add(target_id)
+            if target_id in self.allowed_targets:
+                self._auto_attached.add(target_id)
         finally:
             self._attaching.discard(target_id)
 
@@ -777,9 +876,11 @@ class ScopedCdpSession:
             # The page may close while the attach is in flight.
             _logger.info("cdp proxy %s: attach to %s failed: %s", self._label, target_id, exc)
 
-    async def _detach_quietly(self, session_id: str) -> None:
+    async def _detach_quietly(self, session_id: str, parent: str | None = None) -> None:
         try:
-            await self._command("Target.detachFromTarget", {"sessionId": session_id})
+            await self._command(
+                "Target.detachFromTarget", {"sessionId": session_id}, session_id=parent
+            )
         except CdpCommandError as exc:
             _logger.info("cdp proxy %s: detach of %s failed: %s", self._label, session_id, exc)
 
@@ -860,7 +961,12 @@ class ScopedCdpSession:
     ) -> None:
         upstream_id = self._take_upstream_id()
         self._client_requests[upstream_id] = _ClientRequest(
-            request_id, session_id, client_method or method
+            request_id,
+            session_id,
+            client_method or method,
+            params.get("targetId")
+            if method in {"Target.attachToTarget", "Target.getTargetInfo"}
+            else None,
         )
         message: JsonObject = {"id": upstream_id, "method": method, "params": params}
         if session_id is not None:

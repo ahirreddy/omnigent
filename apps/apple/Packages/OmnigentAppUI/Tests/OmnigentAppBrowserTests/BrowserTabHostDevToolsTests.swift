@@ -119,6 +119,10 @@ struct BrowserTabHostDevToolsTests {
     let tabs = fixture.window().tabs
     let before = tabs.tabs.map(\.id)
 
+    let extensionURL = try #require(URL(string: "chrome-extension://example/options.html"))
+    await #expect(throws: BrowserError.notAllowed("Agents may not open browser extension pages.")) {
+      try await fixture.host.openDevToolsTab(sessionID: "s", url: extensionURL, stopTurn: {})
+    }
     await #expect(throws: BrowserError.self) {
       try await fixture.host.openDevToolsTab(sessionID: "s", url: nil, stopTurn: {})
     }

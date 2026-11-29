@@ -140,6 +140,8 @@ class _Browser:
                     session_id,
                 )
             return {}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 42}
         if method == "Browser.getVersion":
             return {"product": "Chrome/156.0.0.0"}
         return {"echo": method}
@@ -654,3 +656,163 @@ async def test_unavailable_browser_answers_every_request_with_the_reason() -> No
     assert reply["error"]["message"] == "This runner has no agent browser."
     assert paged["sessionId"] == "S1"
     task.cancel()
+
+
+async def test_extension_targets_are_hidden_and_navigation_revokes_a_page_session() -> None:
+    extension_url = "chrome-extension://fixture/page.html"
+    private = _page("PRIVATE", extension_url)
+    async with _proxy([_MINE, private], [_session_tab("MINE"), _session_tab("PRIVATE")]) as stack:
+        await stack.agent.request("Target.setDiscoverTargets", {"discover": True})
+        assert stack.agent.event_targets("Target.targetCreated") == ["MINE"]
+        assert [
+            item["targetId"]
+            for item in (await stack.agent.request("Target.getTargets"))["result"]["targetInfos"]
+        ] == ["MINE"]
+        for method in ("Target.attachToTarget", "Target.getTargetInfo"):
+            result = await stack.agent.request(method, {"targetId": "PRIVATE", "flatten": True})
+            assert "error" in result
+        assert "error" in await stack.agent.request("Target.createTarget", {"url": extension_url})
+        assert not stack.directory.created
+
+        attached = await stack.agent.request(
+            "Target.attachToTarget", {"targetId": "MINE", "flatten": True}
+        )
+        session = attached["result"]["sessionId"]
+        assert "error" in await stack.agent.request(
+            "Page.navigate", {"url": extension_url}, session
+        )
+        assert "Page.navigate" not in stack.browser.methods(session)
+        assert "result" in await stack.agent.request(
+            "Page.navigate", {"url": _MINE["url"]}, session
+        )
+        await stack.browser.emit(
+            "Target.targetInfoChanged", {"targetInfo": _page("MINE", extension_url)}
+        )
+        await stack.browser.emit("Page.loadEventFired", {}, session)
+        await stack.agent.wait_for_event("Target.targetDestroyed", targetId="MINE")
+        assert "error" in await stack.agent.request("Runtime.enable", session_id=session)
+        assert not any(event["method"] == "Page.loadEventFired" for event in stack.agent.events)
+        assert (await stack.agent.request("Target.getTargets"))["result"]["targetInfos"] == []
+
+
+async def test_extension_child_sessions_are_detached_at_the_parent_and_never_disclosed() -> None:
+    async with _proxy([_MINE], [_session_tab("MINE")]) as stack:
+        attached = await stack.agent.request(
+            "Target.attachToTarget", {"targetId": "MINE", "flatten": True}
+        )
+        session = attached["result"]["sessionId"]
+        private = {"targetId": "PRIVATE", "type": "iframe", "url": "chrome-extension://fixture/"}
+        await stack.browser.emit(
+            "Target.attachedToTarget", {"sessionId": "hidden", "targetInfo": private}, session
+        )
+        await stack.browser.emit("Runtime.consoleAPICalled", {"type": "log"}, "hidden")
+        await poll_until_async(
+            lambda: (
+                ("Target.detachFromTarget", {"sessionId": "hidden"}, session)
+                in stack.browser.calls
+            ),
+            timeout_s=2,
+        )
+        assert "error" in await stack.agent.request("Runtime.enable", session_id="hidden")
+        assert not any("hidden" in json.dumps(event) for event in stack.agent.events)
+
+
+async def test_runtime_requests_and_events_share_the_same_session_worlds() -> None:
+    async with _proxy([_MINE], [_session_tab("MINE")]) as stack:
+        attached = await stack.agent.request(
+            "Target.attachToTarget", {"targetId": "MINE", "flatten": True}
+        )
+        session = attached["result"]["sessionId"]
+        for context, origin in [(1, _MINE["url"]), (2, "chrome-extension://fixture")]:
+            await stack.browser.emit(
+                "Runtime.executionContextCreated",
+                {"context": {"id": context, "origin": origin, "uniqueId": f"world-{context}"}},
+                session,
+            )
+            await stack.browser.emit(
+                "Runtime.consoleAPICalled", {"executionContextId": context}, session
+            )
+        for context in (2, 99):
+            assert "error" in await stack.agent.request(
+                "Runtime.evaluate", {"contextId": context, "expression": "1"}, session
+            )
+        assert "error" in await stack.agent.request(
+            "Runtime.evaluate", {"uniqueContextId": "world-2", "expression": "1"}, session
+        )
+        assert "result" in await stack.agent.request(
+            "Runtime.evaluate", {"contextId": 1, "expression": "1"}, session
+        )
+        assert stack.browser.methods(session).count("Runtime.evaluate") == 1
+        assert [
+            event["params"]["executionContextId"]
+            for event in stack.agent.events
+            if event["method"] == "Runtime.consoleAPICalled"
+        ] == [1]
+        assert [
+            event["params"]["context"]["id"]
+            for event in stack.agent.events
+            if event["method"] == "Runtime.executionContextCreated"
+        ] == [1]
+
+
+async def test_context_permissions_follow_one_page_session_and_its_world_lifetime() -> None:
+    async with _proxy([_MINE], [_session_tab("MINE")]) as stack:
+        attach = {"targetId": "MINE", "flatten": True}
+        first = (await stack.agent.request("Target.attachToTarget", attach))["result"]["sessionId"]
+        second = (await stack.agent.request("Target.attachToTarget", attach))["result"][
+            "sessionId"
+        ]
+        world = {"id": 1, "origin": "https://example.com", "uniqueId": "page-world"}
+        await stack.browser.emit("Runtime.executionContextCreated", {"context": world}, first)
+        allowed = {"uniqueContextId": "page-world", "expression": "1"}
+        assert "result" in await stack.agent.request("Runtime.evaluate", allowed, first)
+        assert "error" in await stack.agent.request("Runtime.evaluate", allowed, second)
+        await stack.browser.emit(
+            "Runtime.executionContextDestroyed", {"executionContextId": 1}, first
+        )
+        assert "error" in await stack.agent.request("Runtime.evaluate", allowed, first)
+
+        await stack.agent.request("Page.createIsolatedWorld", {"frameId": "MAIN"}, first)
+        isolated = {"executionContextId": 42}
+        assert "result" in await stack.agent.request(
+            "Runtime.globalLexicalScopeNames", isolated, first
+        )
+        await stack.browser.emit("Runtime.executionContextsCleared", {}, first)
+        assert "error" in await stack.agent.request(
+            "Runtime.globalLexicalScopeNames", isolated, first
+        )
+
+
+def test_page_scope_hides_extension_frame_trees_and_their_worlds() -> None:
+    from omnigent.runner.browser_devtools.policy import PageScope
+
+    scope = PageScope()
+    page = {"id": "top", "url": "https://example.com/"}
+    visible = {"frame": {"id": "child", "url": "about:blank", "parentId": "top"}}
+    hidden = {"id": "private", "url": "chrome-extension://fixture/frame", "parentId": "top"}
+    descendant = {"frame": {"id": "grandchild", "url": "about:blank"}}
+    tree = {
+        "frame": page,
+        "childFrames": [visible, {"frame": hidden, "childFrames": [descendant]}],
+    }
+    assert scope.permits({"contextId": "audio-graph"}, "WebAudio.getRealtimeData")
+    assert not scope.permits({"contextId": "audio-graph"}, "Runtime.evaluate")
+    assert scope.filter_frame_tree(tree)
+    assert tree["childFrames"] == [visible]
+    assert not scope.permits({"frameId": "grandchild"})
+    assert not scope.exposes_event("Page.frameNavigated", {"frame": hidden})
+    assert not scope.permits({"frameId": "private"})
+    assert not scope.exposes_event(
+        "Page.frameAttached", {"frameId": "nested", "parentFrameId": "private"}
+    )
+    assert not scope.permits({"frameId": "nested"})
+    assert not scope.exposes_event(
+        "Runtime.executionContextCreated",
+        {"context": {"id": 7, "origin": "", "auxData": {"frameId": "private"}}},
+    )
+    assert not scope.created_isolated_world(7)
+    assert not scope.exposes_event(
+        "Runtime.exceptionThrown", {"exceptionDetails": {"executionContextId": 7}}
+    )
+    assert scope.exposes_event("Page.frameNavigated", {"frame": {**hidden, "url": "about:blank"}})
+    assert scope.permits({"frameId": "private"})

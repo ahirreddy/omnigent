@@ -84,14 +84,9 @@ phase 3); none is worked around.
 
 Details: [agent-browser-mcp-design.md](agent-browser-mcp-design.md).
 
-- [ ] The runner's proxy (`omnigent/runner/browser_devtools/policy.py`) should keep agents out of
-  extensions the way the app's gate does (`DevToolsMultiplexer+Extensions.swift`): extension
-  targets, `chrome-extension:` navigations, content-script worlds and unknown context ids.
-
-- [ ] The gate's secret goes only to the runner bound to the session: `devtools_request`
-  requires that runner's tunnel token, on single-user servers too. Residual risk: on a local
-  single-user server, a local process that holds a valid runner token can still get a secret
-  scoped to that session's tabs.
+- [ ] The DevTools request route accepts a server-wide allow-listed runner tunnel token as
+  an alternative to the session's bound runner credential. Strict per-runner binding when a
+  server configures shared tunnel credentials remains open.
 
 ## Remote browser
 
@@ -645,6 +640,13 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   in `rb_core_tests` ran against x264 r3222 in in-stream mode and FFmpeg 7.1.2 in restart
   mode. Each emitted 26 timestamp-matched access units and checked SPS, PPS and the
   Constrained Baseline profile on keyframes.
+
+- [x] The runner filters remote Chromium extension targets, navigations, child target sessions
+  and execution contexts. The local Mac gate follows the owner’s extension preference, including
+  when the agent creates a tab through the app’s directory.
+- [x] With the default tunnel-token configuration, DevTools requests require the session’s bound
+  runner credential even on single-user servers. Its holder can request the gate for that
+  session. The configured shared-credential exception is tracked above.
 
 - [x] The headless remote browser gate exercises a server restart and an abrupt socket drop, timed backoff,
   reattachment and resumed H.264 frames on one driver. The live package and touch UI suites

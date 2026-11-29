@@ -315,6 +315,7 @@ class BrowserDevtoolsService:
                 upstream=upstream,
                 directory=backend.directory,
                 label=f"{session_id}/{backend.kind}",
+                native_extension_gate=backend.kind == "local",
                 handoff_pending=lambda target: (
                     (session_id, backend.kind, target) in self._handoffs
                 ),
