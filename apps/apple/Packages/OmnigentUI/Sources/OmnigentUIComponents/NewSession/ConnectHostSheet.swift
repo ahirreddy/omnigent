@@ -5,6 +5,8 @@ public import SwiftUI
 public struct ConnectHostSheet: View {
   private let serverURL: String
   private let useThisMachine: (@MainActor () async -> String?)?
+  private let sshConnected: ((String) -> Void)?
+  @Environment(\.sshHostConnector) private var ssh
   private let close: @MainActor () -> Void
   @Environment(\.remoteHostProviderSource) private var source
   @State private var provider: RemoteHostProvider?
@@ -17,10 +19,11 @@ public struct ConnectHostSheet: View {
   /// Creates a sheet for this server. Supplying a local action enables “Use This Mac”.
   public init(
     serverURL: String, useThisMachine: (@MainActor () async -> String?)? = nil,
-    close: @escaping @MainActor () -> Void
+    sshConnected: ((String) -> Void)? = nil, close: @escaping @MainActor () -> Void
   ) {
     self.serverURL = serverURL
     self.useThisMachine = useThisMachine
+    self.sshConnected = sshConnected
     self.close = close
   }
 
@@ -58,6 +61,10 @@ public struct ConnectHostSheet: View {
           Form {
             if let provider {
               RemoteHostSection(provider: provider, records: records, run: run)
+            }
+            if let ssh, let server = URL(string: serverURL) {
+              SSHHostSection(server: server, connector: ssh, connected: sshConnected)
+              ssh.management(server)
             }
             if let providerError { Text(providerError).foregroundStyle(.secondary) }
             if let error = source?.history.storageError { Text(error) }

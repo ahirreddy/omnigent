@@ -141,7 +141,7 @@ let macApp = Target.target(
   infoPlist: Omnigent.infoPlist(
     extra: macInfoPlistShared.merging(sparkleInfoPlist) { _, new in new }),
   sources: ["Apps/Omnigent-macOS/Sources/**"],
-  resources: [Omnigent.appIcon],
+  resources: [Omnigent.appIcon, "../../scripts/install_oss.sh"],
   entitlements: .file(path: "Apps/Omnigent-macOS/OmnigentMac.entitlements"),
   scripts: BrowserTargets.appScripts(macBrowser) + [Acknowledgements.script],
   dependencies: appDependencies + [

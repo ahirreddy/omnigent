@@ -37,6 +37,7 @@ let package = Package(
     .target(name: "OmnigentDeepLinks", swiftSettings: mainActorSwiftSettings),
     .target(
       name: "OmnigentDesktop", dependencies: ["OmnigentDeepLinks"], exclude: ["Update"],
+      resources: [.copy("SSH/Resources/connect-ssh.sh")],
       swiftSettings: mainActorSwiftSettings),
     .target(
       name: "OmnigentDesktopUpdate",

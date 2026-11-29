@@ -159,11 +159,7 @@ struct NewSessionContainer: View {
     .sheet(
       isPresented: $isConnectingHost,
       onDismiss: { Task { await form.reloadCatalog(creation) } },
-      content: {
-        ConnectHostSheet(
-          serverURL: serverURLText, useThisMachine: useThisMachineHere,
-          close: { isConnectingHost = false })
-      }
+      content: { connectHostSheet(form, creation, useThisMachineHere) { isConnectingHost = false } }
     )
     .agentBundleImporter(
       isPresented: $isImportingBundle, store: customAgents,

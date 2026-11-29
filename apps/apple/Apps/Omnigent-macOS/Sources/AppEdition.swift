@@ -122,7 +122,49 @@ extension View {
             return AnyView(
               HostOperationTerminal(surface: surface, browser: browser))
           }
-        } : nil)
+        } : nil
+    )
+    .environment(\.sshHostConnector, available ? Self.sshConnector(browser: browser) : nil)
+  }
+
+  private static func sshConnector(browser: BrowserEnvironment) -> SSHHostConnector {
+    SSHHostConnector(
+      management: { server in
+        AnyView(TrustedSSHHostsView(hosts: .shared, browser: browser, server: server))
+      },
+      connect: { name, server, completion in
+        let connection = try SSHHostConnection(
+          destination: name, server: server,
+          installer: Bundle.main.url(forResource: "install_oss", withExtension: "sh"))
+        do {
+          let command = try connection.terminalCommand()
+          let surface = try TerminalSurfaceController(localScript: command) { event in
+            guard case .exited(let code) = event else { return }
+            if code == 0 {
+              let host = connection.confirmedHost()
+              if let host {
+                TrustedSSHHosts.shared.record(
+                  server: server, hostID: host, destination: connection.destination)
+              }
+              completion(.connected(host))
+            } else {
+              completion(
+                .failure(
+                  "SSH setup ended before the host was confirmed. See the terminal for details."))
+            }
+            Task { await connection.finish() }
+          }
+          return SSHHostTerminal(
+            content: AnyView(
+              HostOperationTerminal(surface: surface, browser: browser, ssh: connection))
+          ) {
+            Task { await connection.finish() }
+          }
+        } catch {
+          Task { await connection.finish() }
+          throw error
+        }
+      })
   }
 }
 
@@ -132,17 +174,35 @@ private struct HostOperationTerminal: View {
   let browser: BrowserEnvironment
   @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
   @State private var page: BrowserTabModel?
+  var ssh: SSHHostConnection?
+  @State private var linkError: String?
 
   var body: some View {
     SessionTerminalView(controller: surface)
       .terminalKeyboardFocus(surface, isShown: true, isActive: page == nil)
       .environment(
         \.openTerminalURL,
-        TerminalLinkOpener(
-          ExternalURLOpener.system.preferringInApp(openLinksInApp) { url in
+        TerminalLinkOpener { url in
+          let opener = ExternalURLOpener.system.preferringInApp(openLinksInApp) { url in
             page = browser.makeTab(url: url)
-          }.open)
+          }
+          do {
+            try await ssh?.prepareSignIn(url)
+            return await opener.open(url)
+          } catch {
+            linkError = error.localizedDescription
+            return false
+          }
+        }
       )
+      .alert(
+        "Sign-in link couldn’t open",
+        isPresented: Binding(get: { linkError != nil }, set: { if !$0 { linkError = nil } })
+      ) {
+        Button("OK") { linkError = nil }
+      } message: {
+        Text(linkError ?? "")
+      }
       .sheet(item: $page) { model in
         VStack(alignment: .trailing) {
           Button("Done") { page = nil }

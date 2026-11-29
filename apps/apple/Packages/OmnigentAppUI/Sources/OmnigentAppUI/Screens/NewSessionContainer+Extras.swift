@@ -44,6 +44,25 @@ extension NewSessionContainer {
     return { openURL(url) }
   }
 
+  func connectHostSheet(
+    _ form: NewSessionForm, _ creation: CreationStore,
+    _ local: (@MainActor () async -> String?)?, close: @escaping @MainActor () -> Void
+  ) -> some View {
+    ConnectHostSheet(
+      serverURL: serverURLText, useThisMachine: local,
+      sshConnected: { id in
+        Task {
+          await form.reloadCatalog(creation)
+          guard
+            creation.catalog.value?.hosts.contains(where: { $0.hostId == id && $0.isAvailable })
+              == true
+          else { return }
+          form.chooseHost(id, creation)
+          close()
+        }
+      }, close: close)
+  }
+
   /// The server URL a new host connects to.
   var serverURLText: String {
     connection.connectedServer?.baseUrl ?? ""
