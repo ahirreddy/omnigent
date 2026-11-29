@@ -43,6 +43,10 @@ pub struct PullRequestStackMember {
     pub status: PullRequestStatus,
     /// The head branch.
     pub head: Option<String>,
+    /// The immutable head of this stack member.
+    pub head_sha: Option<String>,
+    /// Repository owning this member’s source branch.
+    pub head_repository: Option<String>,
     /// The target branch.
     pub base: Option<String>,
 }
@@ -71,6 +75,8 @@ impl From<core::Stack> for PullRequestStack {
                     status: member.status.into(),
                     base: member.base,
                     head: member.head,
+                    head_sha: member.head_sha,
+                    head_repository: member.head_repository,
                 })
                 .collect(),
             partial: stack.partial,

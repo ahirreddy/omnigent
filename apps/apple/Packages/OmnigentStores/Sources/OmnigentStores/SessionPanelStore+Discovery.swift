@@ -36,21 +36,23 @@ extension SessionPanelStore {
     return discoveredPulls
   }
 
-  private var choiceKey: String? {
+  /// The session, account and branch for which a choice was offered.
+  public var branchChoiceScope: String? {
     guard let key = listScope, let branch = currentBranch else { return nil }
     return [key, branch, branchReader ?? ""].map { "\($0.utf8.count):\($0)" }.joined()
   }
 
   /// An explicit choice of none is retained until the user changes their mind.
   public var declinedBranchCandidates: Bool {
-    guard let key = choiceKey, case .some(.none) = BranchPullRequestChoices.shared.values[key]
+    guard let key = branchChoiceScope,
+      case .some(.none) = BranchPullRequestChoices.shared.values[key]
     else { return false }
     return true
   }
 
   /// The unique authoritative match, or the candidate selected by the user for this branch.
   public var chosenBranchPullRequest: DiscoveredPullRequest? {
-    guard let result = branchCandidates.value, let key = choiceKey else { return nil }
+    guard let result = branchCandidates.value, let key = branchChoiceScope else { return nil }
     if let choice = BranchPullRequestChoices.shared.values[key] {
       switch choice {
       case .none: return nil
@@ -63,7 +65,7 @@ extension SessionPanelStore {
 
   /// Selects a visible candidate or explicitly says this branch has none of them.
   public func chooseBranchPullRequest(_ url: String?) {
-    guard let key = choiceKey else { return }
+    guard let key = branchChoiceScope else { return }
     if let url {
       guard branchCandidates.value?.candidates.contains(where: { $0.url == url }) == true else {
         return
@@ -76,7 +78,9 @@ extension SessionPanelStore {
 
   /// Removes the temporary choice so the branch candidates can be chosen again.
   public func forgetBranchChoice() {
-    if let key = choiceKey { BranchPullRequestChoices.shared.values.removeValue(forKey: key) }
+    if let key = branchChoiceScope {
+      BranchPullRequestChoices.shared.values.removeValue(forKey: key)
+    }
   }
 
   /// The stored list, with the host's confirmed branch in place of any inferred association.

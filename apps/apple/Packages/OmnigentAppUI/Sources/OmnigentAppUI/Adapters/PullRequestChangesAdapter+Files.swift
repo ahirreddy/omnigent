@@ -70,19 +70,30 @@ extension PullRequestChangesAdapter {
       provider: info?.provider, pullRequest: panel.openPullRequest ?? "")
     let head: String? =
       if case .commit(let sha) = panel.changesMode { sha } else { panel.changes.value?.headSha }
+    let basis = panel.activeStackPatch == nil ? nil : panel.desiredStackDiff
+    let parentRepository = basis.flatMap { basis -> String? in
+      guard let name = basis.parentRepository, let repository = baseRepository,
+        var parts = URLComponents(string: repository),
+        name.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/) != nil,
+        name.split(separator: "/").allSatisfy({ $0 != "." && $0 != ".." })
+      else { return nil }
+      parts.path = "/" + name
+      return parts.url?.absoluteString
+    }
     let links = FileLinks(
       provider: info?.provider, headRepository: info?.pullRequest?.headRepositoryUrl,
-      baseRepository: baseRepository, head: head,
-      base: panel.showsPatchView ? nil : panel.changes.value?.baseSha)
+      baseRepository: basis == nil ? baseRepository : parentRepository,
+      head: basis == nil ? head : info?.pullRequest?.headSha,
+      base: basis?.parentHead ?? (panel.showsPatchView ? nil : panel.changes.value?.baseSha))
     let reason: String
-    if panel.showsPatchView, file.kind == .deleted {
+    if basis == nil, panel.showsPatchView, file.kind == .deleted {
       if case .commit = panel.changesMode {
         reason = "Deleted in this commit"
       } else {
         reason = "Deleted since that commit"
       }
     } else {
-      let source = file.kind == .deleted ? baseRepository : links.headRepository
+      let source = file.kind == .deleted ? links.baseRepository : links.headRepository
       reason = openUnavailable(
         provider: providerName, supported: baseRepository != nil, source: source)
     }

@@ -6,6 +6,7 @@ import SwiftUI
 struct PullRequestDiscoveryControl: View {
   let panel: SessionPanelStore
   let open: @MainActor (String) -> Void
+  @Environment(\.reviewTabID) private var tabID
   @State private var finding = false
   @State private var input = ""
   @State private var found: DiscoveredPullRequest?
@@ -50,6 +51,12 @@ struct PullRequestDiscoveryControl: View {
       default: EmptyView()
       }
     }.controlSize(.small)
+      .preference(key: PullRequestTabCommandsPreference.self, value: branchCommands)
+  }
+
+  private var branchCommands: [String: PullRequestTabCommands] {
+    guard let tabID, let command = BranchPullRequestMenuCommand(panel) else { return [:] }
+    return [tabID: .branch(command)]
   }
 
   private var lookup: some View {

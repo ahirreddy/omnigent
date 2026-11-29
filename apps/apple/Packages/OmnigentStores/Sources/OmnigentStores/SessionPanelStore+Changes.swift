@@ -103,11 +103,13 @@ extension SessionPanelStore {
   /// Whether a commit's patch or the changes since one stand in for the PR's patch.
   public var showsPatchView: Bool {
     if case .commit = changesMode { return true }
-    return sinceSha != nil
+    return sinceSha != nil || activeStackPatch != nil
   }
 
   /// Review tools (threads, viewed marks, line comments) belong to the whole PR diff.
-  public var isReviewing: Bool { changesMode == .changes && sinceSha == nil }
+  public var isReviewing: Bool {
+    changesMode == .changes && sinceSha == nil && activeStackPatch == nil
+  }
 
   /// The head both the list and the patch were read at; viewed marks need it.
   public var renderedHead: String? {
@@ -119,7 +121,7 @@ extension SessionPanelStore {
   /// files a commit's patch changes.
   public var listedFiles: [StackedDiffFile] {
     if showsPatchView {
-      return commitPatch.value?.files.map(StackedDiffFile.init(diff:)) ?? []
+      return (activeStackPatch ?? commitPatch).value?.files.map(StackedDiffFile.init(diff:)) ?? []
     }
     let patch = files.value
     return (changes.value?.files ?? []).map { file in
@@ -236,6 +238,9 @@ extension SessionPanelStore {
   /// The key a commit view's own collapses belong to.
   var patchKey: String? {
     if case .commit(let sha) = changesMode { return sha }
+    if activeStackPatch != nil, let basis = desiredStackDiff {
+      return "stack:\(basis.parentHead)..\(basis.head)"
+    }
     return sinceSha.map { "since:\($0)" }
   }
 

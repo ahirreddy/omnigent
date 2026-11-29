@@ -25,7 +25,8 @@ extension PlaygroundModel {
       switch target {
       case .recentSessions, .pickSession, .sessionCommand, .pageCommand, .focusedCommand,
         .sidebarView,
-        .pullRequests, .finishReview, .discardReview, .featureOverrides, .enableQuickPick:
+        .pullRequests, .finishReview, .discardReview, .pullRequestCommand, .featureOverrides,
+        .enableQuickPick:
         break
       case .newSession: selection = .newSession
       case .session(let id): selection = .session(id)

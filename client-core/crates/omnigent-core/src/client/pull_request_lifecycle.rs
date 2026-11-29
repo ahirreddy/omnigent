@@ -49,6 +49,10 @@ pub struct Member {
     pub status: PullRequestStatus,
     /// Head branch where available.
     pub head: Option<String>,
+    /// The immutable head used to compare stack members.
+    pub head_sha: Option<String>,
+    /// Repository owning the head, including forks.
+    pub head_repository: Option<String>,
     /// Base branch where available.
     pub base: Option<String>,
 }
@@ -73,6 +77,8 @@ struct WireMember {
     state: String,
     is_draft: bool,
     head_ref: Option<String>,
+    head_sha: Option<String>,
+    head_repository: Option<String>,
     base_ref: Option<String>,
 }
 
@@ -98,6 +104,10 @@ impl WireMember {
             title: self.title,
             status: PullRequestStatus::of(Some(&self.state), self.is_draft),
             head: self.head_ref,
+            head_sha: self
+                .head_sha
+                .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
+            head_repository: self.head_repository,
             base: self.base_ref,
         })
     }
@@ -226,6 +236,10 @@ fn native_stack(value: &Value, url: &str) -> Result<Option<Stack>, SessionError>
     {
         return Err(malformed());
     }
+    let gaps = entries
+        .nodes
+        .windows(2)
+        .any(|pair| matches!(pair,[first,second] if second.position.checked_sub(first.position) != Some(1)));
     let members = entries
         .nodes
         .into_iter()
@@ -236,7 +250,8 @@ fn native_stack(value: &Value, url: &str) -> Result<Option<Stack>, SessionError>
     if numbers.len() != members.len() {
         return Err(malformed());
     }
-    let partial = entries.has_next_page
+    let partial = gaps
+        || entries.has_next_page
         || usize::try_from(size) != Ok(members.len())
         || !members.iter().any(|m| m.url == url);
     Ok(Some(Stack {
@@ -332,6 +347,16 @@ mod tests {
             [10, 7]
         );
         assert!(stack.native && stack.partial);
+        let nodes = &mut wire["native_stack"]["stack"]["entries"]["nodes"];
+        nodes.as_array_mut().unwrap().remove(2);
+        nodes[0]["pullRequest"]["head_sha"] = "a".repeat(40).into();
+        nodes[0]["pullRequest"]["head_repository"] = "o/r".into();
+        wire["native_stack"]["stack"]["size"] = 2.into();
+        let gap = native_stack(&wire, URL).unwrap().unwrap();
+        assert!(gap.partial);
+        assert_eq!(gap.members[1].head_sha, Some("a".repeat(40)));
+        assert_eq!(gap.members[1].head_repository.as_deref(), Some("o/r"));
+        assert_eq!(gap.members[0].head_sha, None);
         wire["native_stack"]["stack"]["entries"]["nodes"][0]["position"] = 1.into();
         assert!(native_stack(&wire, URL).is_err());
         wire["native_stack"]["stack"] = Value::Null;

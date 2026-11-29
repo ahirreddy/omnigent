@@ -93,6 +93,7 @@ enum PaletteCatalog {
           id: "all-pull-requests", title: "Show all pull requests",
           detail: "This session", symbol: TabKind.pullRequest.systemImage, target: .pullRequests))
     }
+    pages.append(contentsOf: state.pullRequestCommands)
     if state.canFinishReview {
       pages.append(
         PaletteEntry(

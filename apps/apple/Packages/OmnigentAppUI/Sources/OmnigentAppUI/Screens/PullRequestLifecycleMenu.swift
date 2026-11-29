@@ -15,6 +15,8 @@ struct PullRequestLifecycleMenu: View {
     let number: UInt64
   }
 
+  @Environment(\.reviewTabID) private var tabID
+
   var body: some View {
     if canEdit, !panel.offeredLifecycleChanges.isEmpty,
       let pullRequest = panel.detail.value?.pullRequest
@@ -49,8 +51,20 @@ struct PullRequestLifecycleMenu: View {
       } label: {
         Label("Pull request stack", systemImage: "square.stack.3d.up")
       }
-      .task(id: panel.stackScope) { await panel.refreshPullRequestStack() }
+      .task(id: [
+        panel.stackScope, panel.detail.value?.pullRequest?.headSha,
+        panel.detail.value?.pullRequest?.baseSha, panel.detail.value?.pullRequest?.body,
+      ]) { await panel.refreshPullRequestStack() }
+      .preference(key: PullRequestTabCommandsPreference.self, value: stackCommands)
     }
+  }
+
+  private var stackCommands: [String: PullRequestTabCommands] {
+    guard let tabID, let basis = panel.stackDiffBasis else { return [:] }
+    return [
+      tabID: .stack(
+        StackDiffMenuCommand(panel: panel, basis: basis, selected: panel.stackDiffChoice))
+    ]
   }
 
   @ViewBuilder private var stackContents: some View {

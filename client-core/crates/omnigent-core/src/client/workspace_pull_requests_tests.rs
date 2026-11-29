@@ -1045,3 +1045,48 @@ fn hosted_attachment_and_markdown_completion_use_the_gated_provider() {
             .any(|r| r.url.contains(LEGACY))
     );
 }
+
+#[test]
+fn stack_range_requires_a_patch_for_the_same_child_revision() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let methods: Vec<_> = READS
+        .into_iter()
+        .chain(["ComparePullRequestRange"])
+        .collect();
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    let method = format!("{PREFIX}ComparePullRequestRange");
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let replies = [
+        json!({}),
+        json!({"patch":"","head_sha":base}),
+        json!({"patch":"","pr_url":"https://example.org/o/r/pull/9"}),
+        json!({"patch":"","head_sha":head,"pr_url":URL}),
+    ];
+    core.transport().enqueue(
+        "POST",
+        &method,
+        replies
+            .into_iter()
+            .map(|payload| Reply::json(200, json!({"payload":payload}).to_string()))
+            .collect(),
+    );
+    let compare = || block_on(core.pull_request_compare_diff("conv_a", URL, &base, &head));
+    for _ in 0..3 {
+        assert!(matches!(
+            compare(),
+            Err(SessionError::MalformedResponse { .. })
+        ));
+    }
+    assert_eq!(compare().unwrap().patch, "");
+}

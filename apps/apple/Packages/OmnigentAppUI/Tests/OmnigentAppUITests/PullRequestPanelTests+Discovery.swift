@@ -62,7 +62,12 @@ extension PullRequestPanelTests {
   private func checkBranchChoice(_ panel: SessionPanelStore, first: String, second: String) {
     #expect(panel.branchCandidates.value?.candidates.map(\.number) == [7, 8])
     #expect(panel.chosenBranchPullRequest == nil && panel.listStats[first]?.additions == 14)
-    panel.chooseBranchPullRequest(second)
+    let choices = BranchPullRequestMenuCommand(panel)
+    #expect(
+      choices?.entries.map(\.target) == [
+        .pullRequestCommand(first), .pullRequestCommand(second), .pullRequestCommand("none"),
+      ])
+    choices?.perform(second)
     #expect(panel.displayedPullRequests.value?.pullRequests.map(\.url) == [second, first])
     panel.listOrder = .diff
     #expect(panel.displayedPullRequests.value?.pullRequests.map(\.url) == [first, second])
@@ -70,7 +75,9 @@ extension PullRequestPanelTests {
     #expect(
       panel.declinedBranchCandidates
         && panel.displayedPullRequests.value?.pullRequests.map(\.url) == [first])
-    panel.forgetBranchChoice()
+    choices?.perform(first)
+    #expect(panel.declinedBranchCandidates)
+    BranchPullRequestMenuCommand(panel)?.perform("again")
     #expect(!panel.declinedBranchCandidates && panel.chosenBranchPullRequest == nil)
   }
 

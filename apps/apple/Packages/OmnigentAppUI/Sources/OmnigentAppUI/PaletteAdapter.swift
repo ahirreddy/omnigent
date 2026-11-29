@@ -19,6 +19,10 @@ struct PaletteAdapter: ViewModifier {
   var windowTabs: WindowTabs?
   @State private var showsFeatureOverrides = false
   @State private var reviewCommands: [String: ReviewMenuCommand] = [:]
+  @State private var pullRequestMenus: [String: PullRequestTabCommands] = [:]
+  private var selectedPullRequestMenu: PullRequestTabCommands? {
+    session.tabs.selected.flatMap { pullRequestMenus[$0.id] }
+  }
   private var selectedReview: ReviewMenuCommand? {
     session.tabs.selected.flatMap { reviewCommands[$0.id] }
   }
@@ -44,6 +48,7 @@ struct PaletteAdapter: ViewModifier {
     .onChange(of: session.connection.pages?.quickPickEnabled) { _, enabled in
       if enabled != true { showsFeatureOverrides = false }
     }
+    .onPreferenceChange(PullRequestTabCommandsPreference.self) { pullRequestMenus = $0 }
     .onPreferenceChange(ReviewMenuPreference.self) { reviewCommands = $0 }
   }
 
@@ -77,6 +82,7 @@ struct PaletteAdapter: ViewModifier {
     state.quickPickAvailable = connection.pages?.featureDefault(.quickPick) != nil
     state.usesFuzzySearch = !state.quickPickAvailable || connection.pages?.quickPickEnabled == true
     state.showsPullRequests = windowTabs?.pullRequestLauncher() != nil
+    state.pullRequestCommands = selectedPullRequestMenu?.entries ?? []
     state.canFinishReview = selectedReview?.canFinish == true
     state.canDiscardReview = selectedReview?.canDiscard == true
     state.showsAutomations = connection.pages?.offered?.automations == true
@@ -216,6 +222,14 @@ struct PaletteAdapter: ViewModifier {
     }
   }
 
+  private func pullRequestCommand(_ target: PaletteTarget) {
+    if case .pullRequestCommand(let choice) = target {
+      selectedPullRequestMenu?.perform(choice)
+    } else {
+      selectedReview?.perform(target)
+    }
+  }
+
   func perform(_ target: PaletteTarget) {
     if let destination = Self.destination(target) {
       selection = destination
@@ -223,7 +237,7 @@ struct PaletteAdapter: ViewModifier {
     }
     switch target {
     case .featureOverrides, .enableQuickPick: featureCommand(target)
-    case .finishReview, .discardReview: selectedReview?.perform(target)
+    case .pullRequestCommand, .finishReview, .discardReview: pullRequestCommand(target)
     case .sidebarView(let command): savedViewActions?.perform(command)
     case .pullRequests: windowTabs?.pullRequestLauncher()?()
     case .nextRequest: nextRequest()

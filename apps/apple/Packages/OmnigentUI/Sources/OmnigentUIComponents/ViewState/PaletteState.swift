@@ -16,6 +16,8 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case sessionCommand(source: UUID, session: String, id: String)
   /// Finish or discard the pending review in the selected tab.
   case finishReview, discardReview
+  /// Change the selected pull request’s stack comparison base.
+  case pullRequestCommand(String)
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
   /// Configure device-local UI features advertised by this server.
@@ -144,6 +146,8 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var showsPullRequests = false
   /// Which pending-review actions the selected tab offers.
   public var canFinishReview = false
+  /// Changes of diff base offered by the active pull request.
+  public var pullRequestCommands: [PaletteEntry] = []
   /// The selected review has a known draft count and its host serves discarding.
   public var canDiscardReview = false
   /// Current server's display name.

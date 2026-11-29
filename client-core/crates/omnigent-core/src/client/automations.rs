@@ -12,8 +12,9 @@ use crate::http::HttpTransport;
 use crate::schedule::{describe_schedule_in, parse_iso8601};
 use crate::session_families::{SiblingDestinations, sibling_sessions_enabled};
 
-const UI_FEATURE_NAMES: [&str; 10] = [
+const UI_FEATURE_NAMES: [&str; 11] = [
     "quick_pick_palette",
+    "pull-request-stacks",
     "sidebar_grouping_ui",
     "grid_sessions_display_ui",
     "splittable_terminal_view_ui",

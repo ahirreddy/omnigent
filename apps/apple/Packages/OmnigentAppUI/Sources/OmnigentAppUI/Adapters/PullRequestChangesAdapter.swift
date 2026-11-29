@@ -20,9 +20,13 @@ enum PullRequestChangesAdapter {
     var changesActions = actions(panel, canEdit: canEdit)
     if changesActions.openCommit != nil { changesActions.openCommitInTab = openCommitInTab }
     return AnyView(
-      PullRequestChangesView(
-        state: state(panel, canEdit: canEdit), actions: changesActions
-      )
+      VStack(alignment: .leading, spacing: 0) {
+        if panel.changesMode == .changes, let basis = panel.stackDiffBasis {
+          PullRequestStackBaseControl(panel: panel, basis: basis)
+        }
+        PullRequestChangesView(state: state(panel, canEdit: canEdit), actions: changesActions)
+      }
+      .task(id: panel.desiredStackDiff) { await panel.loadStackDiff() }
       .whileVisible { _ in await watch(panel) })
   }
 
@@ -136,10 +140,11 @@ enum PullRequestChangesAdapter {
 
     init(_ panel: SessionPanelStore) {
       if panel.showsPatchView {
-        isLoading = panel.commitPatch.isLoading
-        error = panel.commitPatch.error?.message
-        patchUnavailable = panel.commitPatch.value?.unavailable
-        patchReady = panel.commitPatch.value != nil
+        let patch = panel.activeStackPatch ?? panel.commitPatch
+        isLoading = patch.isLoading
+        error = panel.staleStackDiff ? panel.stackDiffNotice : patch.error?.message
+        patchUnavailable = patch.value?.unavailable
+        patchReady = patch.value != nil
         return
       }
       let list = panel.changes
@@ -160,6 +165,7 @@ enum PullRequestChangesAdapter {
     let commit: Bool
     if case .commit = panel.changesMode { commit = true } else { commit = false }
     let since = panel.sinceSha != nil
+    if panel.activeStackPatch != nil { return "This pull request has no changes since its parent." }
     if commit || since, panel.commitPatch == .idle {
       return "This commit's diff can't be read here."
     }

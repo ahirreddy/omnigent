@@ -6,6 +6,8 @@ public import OmnigentCoreFFI
 nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Sendable {
   /// Fuzzy command and session search.
   case quickPick = "quick_pick_palette"
+  /// Use the previous stack member as the automatic PR diff base.
+  case stackDiff = "pull-request-stacks"
   /// Grouping controls for the session list.
   case sidebarGrouping = "sidebar_grouping_ui"
   /// Named grids of live sessions.
@@ -32,6 +34,7 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
   public var title: String {
     switch self {
     case .quickPick: "QuickPick command palette"
+    case .stackDiff: "Show only the current stacked pull request’s changes"
     case .sidebarGrouping: "Sidebar grouping"
     case .grids: "Session grids"
     case .terminalSplit: "Split terminal view"
@@ -46,7 +49,7 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
 
   func apply(_ enabled: Bool, to pages: inout ServerPages) {
     switch self {
-    case .quickPick, .sidebarGrouping: break
+    case .quickPick, .sidebarGrouping, .stackDiff: break
     case .grids: pages.sessionGrids = enabled
     case .terminalSplit: pages.splittableTerminalView = enabled
     case .canvas: pages.canvas = enabled

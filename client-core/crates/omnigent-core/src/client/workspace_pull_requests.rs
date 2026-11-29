@@ -217,6 +217,20 @@ impl<T: HttpTransport> ClientCore<T> {
             .ok_or_else(|| SessionError::MalformedResponse {
                 detail: format!("{method}: missing payload"),
             })?;
+        if method == "ComparePullRequestRange"
+            && ((!payload["patch"].is_string() && !payload["unavailable_reason"].is_string())
+                || payload
+                    .get("head_sha")
+                    .is_some_and(|sha| sha != &body["head_sha"])
+                || payload
+                    .get("pr_url")
+                    .is_some_and(|url| url != &body["pr_url"]))
+        {
+            return Err(SessionError::MalformedResponse {
+                detail: "The comparison didn't match the selected pull request and revision."
+                    .into(),
+            });
+        }
         Ok(Some(payload.clone()))
     }
 }

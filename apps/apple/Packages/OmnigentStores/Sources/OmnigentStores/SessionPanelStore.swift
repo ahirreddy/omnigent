@@ -99,6 +99,11 @@ public final class SessionPanelStore {
   /// The pull requests in the current provider or branch-derived stack.
   var readStack: CreationLoad<PullRequestStack?> = .idle
   var readStackScope: String?
+  var comparedStackBasis: PullRequestStackDiffBasis?
+  var comparedStackPatch: CreationLoad<PullRequestFiles> = .idle
+  var comparingStackGeneration = 0
+  var stackChoiceRevision = 0
+  var automaticStackDiff: @MainActor () -> Bool = { false }
   var stackReadGeneration = 0
   var confirmedStackScope: String?
   var stackMergesOnProvider = false
@@ -237,6 +242,12 @@ extension ConnectionStore {
         return .unknown
       }
       return online ? .online : .offline
+    }
+    store.automaticStackDiff = { [weak self] in
+      guard let pages = self?.pages, let flag = pages.featureDefault(.stackDiff) else {
+        return false
+      }
+      return pages.override(for: .stackDiff).resolved(flag.enabled)
     }
     store.viewedScope = { [weak self] in
       self?.connectedServer.map {
