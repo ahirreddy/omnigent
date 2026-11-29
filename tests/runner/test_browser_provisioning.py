@@ -376,7 +376,10 @@ def test_manifests_must_be_local_and_the_release_url_can_be_replaced(
     with pytest.raises(ProvisionError, match="must be a local file"):
         HostRelease.load()
     monkeypatch.delenv(ENV_MANIFEST)
-    assert HostRelease.load().source == "pinned"
+    pinned = HostRelease.load()
+    assert pinned.source == "pinned"
+    assert {"darwin-arm64", "linux-arm64", "linux-x86_64"} <= pinned.bundles.keys()
+    assert all(pinned.url_for(entry).startswith("https://") for entry in pinned.bundles.values())
     release = HostRelease.from_json(
         {"version": "1", "bundles": {"x": {"file": "b+1.tar.zst", "sha256": "a" * 64}}},
         source="pinned",
@@ -547,7 +550,9 @@ async def test_the_runner_hello_offers_a_browser_it_can_install(
 def test_without_a_pinned_bundle_the_runner_says_how_to_get_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(ENV_MANIFEST, raising=False)
+    manifest = tmp_path / "empty-release.json"
+    manifest.write_text('{"bundles": {}}')
+    monkeypatch.setenv(ENV_MANIFEST, str(manifest))
     monkeypatch.delenv("OMNIGENT_BROWSER_HOST_BUILD", raising=False)
     encoder = tmp_path / "encoders" / "x264"
     encoder.parent.mkdir()

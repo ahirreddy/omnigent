@@ -69,7 +69,7 @@ libraries `libcef.so` loads. The Python that packs it needs `zstandard` (the rep
 `OMNIGENT_BUNDLE_COMMIT`.
 
 `manifest.json` has the shape of `omnigent/runner/browser_provisioning/host_release.json`, the
-pins a release ships (empty until bundles are published). A runner pointed at a manifest with
+pins shipped with the runner. A runner pointed at a manifest with
 `OMNIGENT_BROWSER_HOST_MANIFEST` (a local file: its checksums are what is trusted) downloads the
 bundle from `release_url` (or `OMNIGENT_BROWSER_HOST_RELEASE_URL`, or beside the manifest),
 verifies its SHA-256 and installs it under `<data>/browser/runtime/`. `omnigent browser install

@@ -26,16 +26,10 @@ Read `apps/apple/AGENTS.md` and `apps/apple/README.md` first, then `follow-ups.m
     so the permission and elicitation hooks both renew a parked prompt's token through
     upstream's `_permission_hook_reauth`;
   - merge migration `b86f915dfc75` joins the two Alembic heads.
-- `browser-tunnel` (`abe76e4edb`, 2 commits): a runner on another machine drives the Mac app's
-  browser through the server, and only the session's bound runner gets the DevTools secret. Its
-  last fast tier failed on an offline crate download in the test VM, not in a test; rerun, then
-  merge.
-- `remote-browser-provision-2` (`dc1bb7cb42`, 8 commits): the runner installs the remote CEF
-  browser host on demand: a checksummed bundle with license notices, Linux bundles built on
-  Debian 11 and refused if they need a newer glibc. The server advertises remote tabs only when it
-  can offer them. Tests passed at `c7a28ef57f`; `dc1bb7cb42` adds one commit after that. The
-  `browser-host-0.1.0` release upload waits for the owner's approval; after the upload, pin
-  `host_release.json`.
+- `browser-tunnel` and `remote-browser-provision-2` merged in `2095b2525f`. The remote runner
+  can reach the Mac browser through the session tunnel or install a browser host on demand.
+  Browser host 0.1.0 is published for Linux x86-64, Linux arm64 and macOS arm64. The runner
+  pins each asset's SHA-256 and size in `omnigent/runner/browser_provisioning/host_release.json`.
 - `chromium-extensions` (`092dd93b2c`): an unbuilt WIP snapshot of phase 2, which loads Chrome
   extensions in the embedded browser. The owner's constraint: no patched Chromium. If an
   extension needs one, drop it.
@@ -112,8 +106,6 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
    - the workspace tab context menu;
    - saved-workflow automation runs.
 4. **Browser:**
-   - merge `browser-tunnel` and `remote-browser-provision-2`;
-   - release the host bundles;
    - finish extensions phase 2, or drop it;
    - the `browser_request_human` hand-off, where the agent asks a person to take over the
      browser; not started.

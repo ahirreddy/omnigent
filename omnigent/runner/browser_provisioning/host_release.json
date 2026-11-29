@@ -1,7 +1,22 @@
 {
-  "comment": "Pinned omnigent-browser-host bundles that runners download on demand. browser-host/scripts/build-bundle.sh writes a manifest of this shape; paste its bundles here with the release_url they are published at. Empty until the first publish.",
-  "version": "",
-  "cef_version": "",
-  "release_url": "",
-  "bundles": {}
+  "version": "0.1.0",
+  "cef_version": "156.0.15+gcf671c0+chromium-156.0.8078.80",
+  "release_url": "https://github.com/ahirreddy/omnigent/releases/download/browser-host-0.1.0",
+  "bundles": {
+    "darwin-arm64": {
+      "file": "omnigent-browser-host-0.1.0-darwin-arm64.tar.zst",
+      "sha256": "2e559baf7210ef804d2373fa4135bdb1ac3c23d34bd4581dc354c6df943898d1",
+      "size": 116631918
+    },
+    "linux-arm64": {
+      "file": "omnigent-browser-host-0.1.0-linux-arm64.tar.zst",
+      "sha256": "ac3d4964f398f4c6ab6414995c056875ec8b1e7af3fa1b7965b0ba5afdd2045f",
+      "size": 120941753
+    },
+    "linux-x86_64": {
+      "file": "omnigent-browser-host-0.1.0-linux-x86_64.tar.zst",
+      "sha256": "d412f234a0082d534904e72cb46a79254f64ef15b684b6eb1b136f9056745a1a",
+      "size": 122487652
+    }
+  }
 }
