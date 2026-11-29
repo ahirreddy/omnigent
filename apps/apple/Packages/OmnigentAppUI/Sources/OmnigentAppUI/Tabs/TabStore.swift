@@ -189,6 +189,13 @@ public final class TabStore {
     return tab
   }
 
+  /// Uses the requested tab when it is still open; otherwise adds a tab.
+  @discardableResult
+  func open(_ content: AppTabContent, replacing id: String?, browserState: Data?) -> AppTab {
+    if let id, let tab = replace(id, with: content, browserState: browserState) { return tab }
+    return open(content, browserState: browserState)
+  }
+
   /// Shows `content` in the selected tab when it is the new-tab page or `replaceable` allows its
   /// kind, focuses an existing tab for one-per-window content, and otherwise opens a tab. A
   /// primary chat is never replaced, so another session's chat opens beside it.

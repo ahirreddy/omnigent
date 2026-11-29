@@ -244,7 +244,12 @@ struct WindowTabsLogicTests {
     #expect(window.newTabState.remoteBrowserProfiles.isEmpty, "b's machine isn't read yet")
     session.tabs.show(.session("a"))
     #expect(window.newTabState.remoteBrowserProfiles == ["default", "work"])
+    let group = session.tabs.group("a")
+    let initial = group.tabs
+    await window.openRemoteBrowser(in: "a", profile: "work", replacing: "ghost", requiring: .newTab)
+    #expect(group.tabs == initial, "a launcher whose page disappeared does not open a new tab")
     await window.openRemoteBrowser(in: "a", profile: "exploded", replacing: "ghost")
+    #expect(group.tabs.count == initial.count + 1, "a direct launch can open a new tab")
     #expect(
       session.tabs.group("a").tabs.contains {
         if case .remoteBrowser = $0.content { true } else { false }

@@ -191,7 +191,8 @@ extension ConnectedServerView {
     { url, record in
       Task {
         await routes.openRemoteBrowser(
-          in: sessionID, profile: record.profile, url: url, replacing: tab.id)
+          in: sessionID, profile: record.profile, url: url, replacing: tab.id,
+          requiring: tab.content)
       }
     }
   }
