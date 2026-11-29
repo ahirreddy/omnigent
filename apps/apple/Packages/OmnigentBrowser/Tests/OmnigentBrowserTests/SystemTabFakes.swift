@@ -185,7 +185,9 @@ struct SystemTabFixture {
   let tab: SystemBrowserTab
 
   init() throws {
-    SystemSideEffects.install()
+    #if os(macOS)
+      SystemSideEffects.install()
+    #endif
     let made = try engine.makeTab(
       profile: .ephemeral("system-\(UUID().uuidString)"), initialURL: nil)
     tab = try #require(made as? SystemBrowserTab)

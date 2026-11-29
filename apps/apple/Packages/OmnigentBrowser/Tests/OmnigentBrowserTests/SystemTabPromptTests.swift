@@ -74,43 +74,45 @@ struct SystemTabPromptTests {
     #expect(fixture.tab.state.pendingPrompts.isEmpty)
   }
 
-  @Test("a file input asks for the right kind of choice and gets back what was chosen")
-  func openPanel() async throws {
-    let fixture = try SystemTabFixture()
-    defer { fixture.tab.close() }
-    let (frame, keepAlive) = try await FrameCatcher.frameOfPage(at: "https://a.example/")
-    defer { withExtendedLifetime(keepAlive) {} }
-    let cases: [(FakeOpenPanelParameters, BrowserFileChooserMode)] = [
-      (FakeOpenPanelParameters(), .open),
-      (FakeOpenPanelParameters(multiple: true), .openMultiple),
-      (FakeOpenPanelParameters(directories: true, multiple: true), .openFolder),
-    ]
-    let chosen = [URL(filePath: "/tmp/a.txt")]
-    for (parameters, mode) in cases {
-      var answered: [URL] = []
+  #if os(macOS)
+    @Test("a file input asks for the right kind of choice and gets back what was chosen")
+    func openPanel() async throws {
+      let fixture = try SystemTabFixture()
+      defer { fixture.tab.close() }
+      let (frame, keepAlive) = try await FrameCatcher.frameOfPage(at: "https://a.example/")
+      defer { withExtendedLifetime(keepAlive) {} }
+      let cases: [(FakeOpenPanelParameters, BrowserFileChooserMode)] = [
+        (FakeOpenPanelParameters(), .open),
+        (FakeOpenPanelParameters(multiple: true), .openMultiple),
+        (FakeOpenPanelParameters(directories: true, multiple: true), .openFolder),
+      ]
+      let chosen = [URL(filePath: "/tmp/a.txt")]
+      for (parameters, mode) in cases {
+        var answered: [URL] = []
+        fixture.tab.webView(
+          fixture.tab.webView, runOpenPanelWith: parameters, initiatedByFrame: frame
+        ) { answered = $0 ?? [] }
+        guard case .fileChooser(let chooser)? = fixture.delegate.requested.last else {
+          Issue.record("expected a file chooser")
+          return
+        }
+        #expect(chooser.mode == mode)
+        chooser.choose(chosen)
+        #expect(answered == chosen)
+      }
+      var cancelled = false
       fixture.tab.webView(
-        fixture.tab.webView, runOpenPanelWith: parameters, initiatedByFrame: frame
-      ) { answered = $0 ?? [] }
+        fixture.tab.webView, runOpenPanelWith: FakeOpenPanelParameters(), initiatedByFrame: frame
+      ) { cancelled = $0 == nil }
       guard case .fileChooser(let chooser)? = fixture.delegate.requested.last else {
         Issue.record("expected a file chooser")
         return
       }
-      #expect(chooser.mode == mode)
-      chooser.choose(chosen)
-      #expect(answered == chosen)
+      chooser.cancel()
+      #expect(cancelled)
+      #expect(fixture.tab.state.pendingPrompts.isEmpty)
     }
-    var cancelled = false
-    fixture.tab.webView(
-      fixture.tab.webView, runOpenPanelWith: FakeOpenPanelParameters(), initiatedByFrame: frame
-    ) { cancelled = $0 == nil }
-    guard case .fileChooser(let chooser)? = fixture.delegate.requested.last else {
-      Issue.record("expected a file chooser")
-      return
-    }
-    chooser.cancel()
-    #expect(cancelled)
-    #expect(fixture.tab.state.pendingPrompts.isEmpty)
-  }
+  #endif
 
   @Test("camera and microphone requests name what's asked for and pass on the answer")
   func mediaCapture() async throws {

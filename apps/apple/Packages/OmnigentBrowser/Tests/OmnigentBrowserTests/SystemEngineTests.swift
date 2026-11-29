@@ -22,7 +22,9 @@ func waitUntil(
 @MainActor
 @Suite("System engine (WebKit)", .serialized)
 struct SystemEngineTests {
-  init() { SystemSideEffects.install() }
+  #if os(macOS)
+    init() { SystemSideEffects.install() }
+  #endif
 
   private func writePage(_ name: String, title: String, body: String) throws -> URL {
     let directory = FileManager.default.temporaryDirectory

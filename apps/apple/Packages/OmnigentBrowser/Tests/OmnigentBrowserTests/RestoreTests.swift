@@ -9,7 +9,9 @@ func makeEnvironment(
   directory: URL? = nil, provider: FakeProvider = FakeProvider(),
   engine: BrowserEngineKind = .chromium
 ) throws -> (BrowserEnvironment, FakeProvider) {
-  SystemSideEffects.install()
+  #if os(macOS)
+    SystemSideEffects.install()
+  #endif
   let defaults = try isolatedDefaults()
   let presenter = BrowserPromptPresenter(
     permissionStore: BrowserPermissionStore(defaults: defaults),

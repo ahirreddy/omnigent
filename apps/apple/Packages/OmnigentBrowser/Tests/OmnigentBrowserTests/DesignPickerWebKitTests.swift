@@ -15,7 +15,9 @@ import Testing
 @MainActor
 @Suite("Design tools on WebKit", .serialized)
 struct DesignPickerWebKitTests {
-  init() { SystemSideEffects.install() }
+  #if os(macOS)
+    init() { SystemSideEffects.install() }
+  #endif
 
   @Test("the picker reads the element at a point, where the page's scripts can't reach it")
   func pickerRunsInItsOwnWorld() async throws {

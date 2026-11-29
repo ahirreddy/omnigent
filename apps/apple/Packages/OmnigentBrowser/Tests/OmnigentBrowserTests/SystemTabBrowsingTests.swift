@@ -230,7 +230,9 @@ struct SystemEngineDataTests {
   @Test("clearing a profile's data ends with its cookies gone and its store forgotten")
   func clearsEphemeralData() async throws {
     let engine = SystemBrowserEngine()
-    SystemSideEffects.install()
+    #if os(macOS)
+      SystemSideEffects.install()
+    #endif
     let profile = BrowserProfile.ephemeral("system-data-\(UUID().uuidString)")
     let store = engine.dataStore(for: profile)
     #expect(engine.dataStore(for: profile) === store)

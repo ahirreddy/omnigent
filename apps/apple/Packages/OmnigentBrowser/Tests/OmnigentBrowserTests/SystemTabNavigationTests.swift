@@ -31,21 +31,23 @@ struct SystemTabNavigationTests {
     #expect(decide(fixture.tab, FakeNavigationAction(url: page)) == .allow)
   }
 
-  @Test("a link to another app is cancelled here and confirmed before it opens")
-  func externalLink() async throws {
-    let fixture = try SystemTabFixture()
-    SystemSideEffects.reset()
-    let link = try testURL("mailto:a@example.com")
-    #expect(decide(fixture.tab, FakeNavigationAction(url: link)) == .cancel)
-    guard case .dialog(let dialog)? = fixture.delegate.requested.first else {
-      Issue.record("expected a confirmation")
-      return
+  #if os(macOS)
+    @Test("a link to another app is cancelled here and confirmed before it opens")
+    func externalLink() async throws {
+      let fixture = try SystemTabFixture()
+      SystemSideEffects.reset()
+      let link = try testURL("mailto:a@example.com")
+      #expect(decide(fixture.tab, FakeNavigationAction(url: link)) == .cancel)
+      guard case .dialog(let dialog)? = fixture.delegate.requested.first else {
+        Issue.record("expected a confirmation")
+        return
+      }
+      #expect(dialog.message.contains("mailto:"))
+      #expect(SystemSideEffects.record.openedURLs.isEmpty)
+      dialog.accept()
+      #expect(try await waitUntil { SystemSideEffects.record.openedURLs == [link] })
     }
-    #expect(dialog.message.contains("mailto:"))
-    #expect(SystemSideEffects.record.openedURLs.isEmpty)
-    dialog.accept()
-    #expect(try await waitUntil { SystemSideEffects.record.openedURLs == [link] })
-  }
+  #endif
 
   @Test("a page the browser can't show, or marked as an attachment, downloads; others show")
   func responsePolicy() throws {
@@ -239,25 +241,27 @@ struct SystemTabOddsTests {
     #expect(fixture.delegate.requested.isEmpty)
   }
 
-  @Test("a link with nobody to ask is reported and doesn't open")
-  func externalLinkWithoutADelegate() throws {
-    let fixture = try SystemTabFixture()
-    defer { fixture.tab.close() }
-    SystemSideEffects.reset()
-    fixture.tab.delegate = nil
-    var decided: WKNavigationActionPolicy?
-    fixture.tab.webView(
-      fixture.tab.webView,
-      decidePolicyFor: FakeNavigationAction(url: try testURL("mailto:a@example.com"))
-    ) { decided = $0 }
-    #expect(decided == .cancel)
-    guard case .featureUnsupported(let feature, .system)? = fixture.tab.state.lastError else {
-      Issue.record("expected the refusal to be reported")
-      return
+  #if os(macOS)
+    @Test("a link with nobody to ask is reported and doesn't open")
+    func externalLinkWithoutADelegate() throws {
+      let fixture = try SystemTabFixture()
+      defer { fixture.tab.close() }
+      SystemSideEffects.reset()
+      fixture.tab.delegate = nil
+      var decided: WKNavigationActionPolicy?
+      fixture.tab.webView(
+        fixture.tab.webView,
+        decidePolicyFor: FakeNavigationAction(url: try testURL("mailto:a@example.com"))
+      ) { decided = $0 }
+      #expect(decided == .cancel)
+      guard case .featureUnsupported(let feature, .system)? = fixture.tab.state.lastError else {
+        Issue.record("expected the refusal to be reported")
+        return
+      }
+      #expect(feature.contains("no tab delegate"))
+      #expect(SystemSideEffects.record.openedURLs.isEmpty)
     }
-    #expect(feature.contains("no tab delegate"))
-    #expect(SystemSideEffects.record.openedURLs.isEmpty)
-  }
+  #endif
 
   @Test("a plain reload loads the page again; a message that isn't an object is dropped")
   func reloadAndBadMessage() async throws {
@@ -284,7 +288,9 @@ struct SystemTabOddsTests {
 
   @Test("a saved store with no data is removed; deleting a saved profile clears its store")
   func persistentStores() async throws {
-    SystemSideEffects.install()
+    #if os(macOS)
+      SystemSideEffects.install()
+    #endif
     let defaults = try isolatedDefaults()
     let identifier = UUID()
     SystemBrowserEngine.queueStoreRemoval(identifier, defaults: defaults)
