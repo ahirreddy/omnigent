@@ -76,8 +76,8 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 
 - All 130 named Mac UI workflows passed across the full run and focused reruns. These included
   attaching a photo from the system picker, opening a conversation from its notification, and
-  creating a saved-workflow automation. All 1,208 cases in the Mac application UI package
-  passed together on the integrated checkout at `63a69e6ad9`.
+  creating a saved-workflow automation. All 1,213 cases in the Mac application UI package
+  passed together on the integrated checkout at `0db4d49840`.
 - The affected Python suites passed 2,521 tests with 13 skips. The combined Rust suite passed
   3,192 tests with one ignored. Newer changes also have focused host, rendering and editor tests.
 - Reloading restores answered questions and plan cards. Projects can be muted, Inbox can mark
@@ -88,6 +88,9 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   latest three tool rows retain their positions as tools finish.
 - On the Mac, right-click a tab for Split Right or Split Down, or drag a tab to any pane edge.
   Terminal links follow the pane’s link-opening preference. Control-0 resets text size.
+- Native pull requests cover the 50 operations served by the public workspace host. Changing
+  the comparison base restores the corresponding discussions and viewed marks. Protected
+  images follow the active viewer’s grants and share a bounded cache across open PR pages.
 - A new named compute host joined a selected development server, accepted a prompt and returned
   the fixture model’s reply. The same host identity and a directory under its home survived
   stop/start. Live resource readings, extension of the lease, restart and port forwarding in
@@ -95,8 +98,10 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 - Agent control of the Mac browser passed with the real Chrome DevTools MCP, both locally and
   via the session tunnel. A signed Mac app displayed an H.264 stream from a remote Chromium
   host, accepted input while the user held control, and returned that exact tab to the agent.
-- A local Chromium run presented 1,310 frames with zero compositor drops on a 60 Hz virtual
-  display. Sustained 120 Hz on a physical display and hardware decode on a physical mobile
+- Local Chromium presented 2,502 frames on a 120 Hz virtual display with zero compositor
+  drops. Active animation ran at 117–119 fps. Input reached a frame in 6 ms median and
+  10 ms at the 95th percentile. A separate 60 Hz run presented 1,310 frames with zero
+  drops. Sustained cadence on a physical display and hardware decode on a physical mobile
   device still require hardware verification. Platform entitlements and provider-specific
   checks are tracked in [the follow-up list](follow-ups.md).
 

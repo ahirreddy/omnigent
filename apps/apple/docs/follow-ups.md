@@ -104,16 +104,15 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   restart fallback works, but find out why the in-stream IDR path is skipped.
 - [ ] Confirm hardware H.264 decode on a physical iPhone/iPad (simulators have no hardware decoder;
   the renderer logs the VideoToolbox probe at launch).
-- [ ] M2 to M5 from the design doc: agent CDP and tab mapping, handoff and takeover, profiles,
-  settings and hardware encoders.
+- [x] Remote agent CDP and tab mapping, handoff and takeover. The Mac client displayed the
+  remote tab, accepted native input under user control and returned it to the waiting agent.
+- [ ] Remaining remote-browser design work covers profiles, settings and hardware encoders.
 - [ ] **Share the CEF core between the OWL host and `browser-host/`.** M1 copied and adapted the
   portable parts of `WebHost/Sources` (popups, JS dialogs, IME, cursor mapping) instead of
   extracting them, to leave the Mac host untouched. Extract them into `browser-host/core` with
   both hosts building it.
-- [ ] **Agent-created tabs over CDP (M2).** Playwright `newPage()` fails and raw
-  `Target.createTarget` makes a non-windowless browser that never paints
-  ([remote-browser-m0.md](remote-browser-m0.md)). Add `browser_tabs open`, or a CDP proxy that
-  turns `Target.createTarget` into a host tab.
+- [x] **Agent-created tabs over CDP.** The runner maps `Target.createTarget` to the session’s
+  browser tab directory. A real MCP-created Chromium tab painted on the Mac over H.264.
 - [ ] **macOS host: `CefShutdown` stalls** while Chromium releases a Keychain handle (seen when
   launched from an agent shell). The host bounds it to 5 s and kills its helpers; find the cause.
 - [ ] **Re-run the M0 render and live bench on a 2-4 vCPU cloud VM** before fixing the CPU
@@ -122,8 +121,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   on-demand install in the runner, `omnigent browser install|status`, license notices in every
   bundle, Linux bundles built on Debian 11 (`--container`, glibc 2.31 floor checked). Clean
   runners passed on linux-x86_64 (Ubuntu 22.04 and 24.04, Debian 12), linux-arm64 and
-  darwin-arm64. Left:
-  - Publish the bundles and pin them in `host_release.json` (none pinned yet).
+  darwin-arm64. Bundles for all three platforms are published and pinned by size and SHA-256
+  in `host_release.json`. Remaining work:
   - The darwin bundle links Homebrew's `libjpeg.a`, built for macOS 26; build libjpeg-turbo
     for the deployment target.
   - CI that builds the bundles.
