@@ -137,7 +137,7 @@ nonisolated struct DesignRequest: Hashable, Sendable {
 nonisolated extension String {
   fileprivate var nonEmpty: String? { isEmpty ? nil : self }
 
-  fileprivate func trimmingSuffix(while drops: (Character) -> Bool) -> String {
+  func trimmingSuffix(while drops: (Character) -> Bool) -> String {
     var end = endIndex
     while end > startIndex, drops(self[index(before: end)]) { end = index(before: end) }
     return String(self[..<end])

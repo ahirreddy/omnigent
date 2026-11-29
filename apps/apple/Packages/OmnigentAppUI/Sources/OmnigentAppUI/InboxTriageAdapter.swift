@@ -134,6 +134,7 @@ struct InboxTriageAdapter: View {
     }
     let paging = connection.sessionList.paging
     actions.loadMoreSessions = { paging.loadMore() }
+    actions.openTaggedSession = { id in open(id) }
     feedActions(&actions)
     return actions
   }

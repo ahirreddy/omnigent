@@ -65,7 +65,7 @@ struct DecisionFooter: View {
         ProgressView().controlSize(.small)
         Text("Sending your response").font(.caption).foregroundStyle(.secondary)
       }
-    case .answered(let summary):
+    case .answered(let summary, _):
       Label("\(summary). Waiting for the server to confirm.", systemImage: "checkmark.circle.fill")
         .font(Theme.Typography.section)
         .foregroundStyle(.secondary)

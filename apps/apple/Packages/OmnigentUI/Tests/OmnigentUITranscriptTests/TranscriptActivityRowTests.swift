@@ -260,4 +260,70 @@
       #expect(try screen.shows("\u{2212}1"))
     }
   }
+
+  extension TranscriptActivityRowTests {
+    @Test("Only session tags with their final transport hint become navigable answer pills")
+    func submittedSessionMentions() {
+      let child = AnswerSession(id: "child-17", title: "Check tests", isSubagent: true)
+      #expect(AnswerSessionTag.splitSubmitted(child.marker) == [.text(child.marker)])
+      for literal in [
+        "Just a note [Tagged sessions: tools]", child.marker + " [Tagged sessions: tools] extra",
+        "[Session: bad] [Tagged sessions: tools]",
+      ] {
+        #expect(AnswerSessionTag.splitSubmitted(literal) == [.text(literal)])
+      }
+      let normal = AnswerSession(id: "helper:1", title: "Other")
+      #expect(
+        AnswerSessionTag.splitSubmitted(
+          "  " + normal.marker + " " + child.marker + "\n[Tagged sessions: older wording]  ") == [
+            .text("  "), .session(id: normal.id, title: normal.title, subagent: false), .text(" "),
+            .session(id: child.id, title: child.title, subagent: true),
+          ])
+
+    }
+
+    @Test("The submitted and restored question cards both open the tagged session")
+    func openSubmittedSession() throws {
+      let child = AnswerSession(id: "child-17", title: "Check tests", isSubagent: true)
+      let tag = AnswerSessionTag(session: child, existing: [])
+      let encoded = AnswerSessionTag.expand(
+        "Ask @Check tests, then keep [Attached file: notes.txt].", tags: [tag])
+      var opened: [String] = []
+      let actions = ConversationActions(openSession: { opened.append($0) })
+      let detail = detail("question-0", encoded)
+      let row = Fixture.activityRow(
+        .answeredDecision, title: "Questions answered", details: [detail])
+      let historical = transcriptScreen(
+        ActivityRowView(row: row).environment(\.conversationActions, actions))
+      defer { historical.close() }
+      #expect(try historical.shows("@Check tests"))
+      #expect(try historical.shows("[Attached file: notes.txt]"))
+      #expect(try !historical.shows("sys_session_get_history"))
+      try historical.clickControl(at: 0)
+      #expect(opened == [child.id])
+
+      let choice = FormField(key: "next", title: "Next steps", kind: .multipleChoice)
+      let secret = FormField(key: "secret", title: "Private", kind: .text, isSecret: true)
+      let card = DecisionCard(
+        id: "question", carryingSessionId: "current", title: "Questions", detail: "",
+        kind: .form(fields: [choice, secret]),
+        phase: "claude_question")
+      let response = DecisionResponse.formWithNotes(
+        values: [
+          "next": .textList(values: ["Test", encoded]), "secret": .text(value: "private answer"),
+        ],
+        notes: [:])
+      let live = transcriptScreen(
+        DecisionCardView(card: card, phase: response.answeredPhase, isReadOnly: false, respond: nil)
+          .environment(\.conversationActions, actions))
+      defer { live.close() }
+      #expect(try live.shows("Test"))
+      #expect(try live.shows("@Check tests"))
+      #expect(try !live.shows("sys_session_get_history"))
+      #expect(try !live.shows("private answer"))
+      try live.clickControl(at: 0)
+      #expect(opened == [child.id, child.id])
+    }
+
+  }
 #endif

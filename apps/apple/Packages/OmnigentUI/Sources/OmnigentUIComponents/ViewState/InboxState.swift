@@ -273,6 +273,8 @@ nonisolated public struct InboxViewState: Hashable, Sendable {
 public struct InboxActions {
   /// Open the item's session.
   public var open: (@MainActor (InboxItem) -> Void)?
+  /// Opens a session mentioned in a question answer on this server.
+  public var openTaggedSession: (@MainActor (String) -> Void)?
   /// Mark as read.
   public var markRead: (@MainActor (InboxItem) -> Void)?
   /// Read eligible rows in the current filter, including additional suggestion pages when requested.

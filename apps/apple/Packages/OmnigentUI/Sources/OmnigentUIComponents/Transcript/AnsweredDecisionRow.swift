@@ -26,7 +26,11 @@ struct AnsweredDecisionRow: View {
         } else {
           VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
             Text(verbatim: detail.title).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: detail.text).font(.callout)
+            if detail.id.hasPrefix("question-") {
+              SubmittedAnswerText(values: [detail.text])
+            } else {
+              Text(verbatim: detail.text).font(.callout)
+            }
           }
           .textSelection(.enabled)
         }

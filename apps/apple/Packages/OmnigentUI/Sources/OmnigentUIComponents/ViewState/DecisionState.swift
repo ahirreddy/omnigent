@@ -392,7 +392,7 @@ nonisolated public enum DecisionPhase: Hashable, Sendable {
   /// A response is being sent.
   case resolving
   /// The response was sent; the server has not confirmed yet.
-  case answered(summary: String)
+  case answered(summary: String, values: [String: ElicitationValue] = [:])
   /// Sending failed. Nothing was resolved; the card stays answerable.
   case failed(message: String)
 }

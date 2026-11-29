@@ -151,6 +151,8 @@ struct InboxRow: View {
       )
       .decisionApproveShortcut(ownsApproveShortcut ? decision.id : nil)
       .environment(\.decisionIDPrefix, "inbox-")
+      .environment(
+        \.conversationActions, ConversationActions(openSession: actions.openTaggedSession))
     } else if item.isUnresolved {
       Text("Open the session to review this request. Details are not available yet.")
         .font(.callout).foregroundStyle(.secondary)

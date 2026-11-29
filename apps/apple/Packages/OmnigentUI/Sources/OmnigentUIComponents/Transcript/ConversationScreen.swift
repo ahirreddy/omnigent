@@ -118,6 +118,7 @@ public struct ConversationScreen<Terminal: View>: View {
       VStack(spacing: 0) {
         // Under the terminal no card is on screen, so every request answers in the dock.
         DecisionDock(state: state, actions: actions)
+          .environment(\.conversationActions, actions)
           .environment(showsTerminal ? nil : decisionSurfaces)
         if !showsTerminal {
           TranscriptComposer(

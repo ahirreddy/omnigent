@@ -80,7 +80,7 @@ struct DecisionSummaryRow: View {
     switch phase {
     case .resolving:
       ProgressView().controlSize(.small).accessibilityLabel("Sending your response")
-    case .answered(let text):
+    case .answered(let text, _):
       Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
     case .pending, .failed:
       if showsActions {

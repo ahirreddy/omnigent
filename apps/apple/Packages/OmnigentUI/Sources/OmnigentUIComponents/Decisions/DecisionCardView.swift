@@ -93,7 +93,9 @@ public struct DecisionCardView: View {
   /// The card.
   public var body: some View {
     Group {
-      if style == .compact, !isExpanded {
+      if let receipt = SubmittedQuestionReceipt(card: card, phase: phase) {
+        receipt
+      } else if style == .compact, !isExpanded {
         DecisionSummaryRow(
           card: card, phase: phase, context: context, canRespond: canRespond,
           showsActions: true, act: act(_:), open: { isExpanded = true }
@@ -146,7 +148,7 @@ public struct DecisionCardView: View {
   private var answeredLine: some View {
     HStack(spacing: Theme.Spacing.small) {
       DecisionStateGlyph(card: card, phase: phase)
-      if case .answered(let summary) = phase {
+      if case .answered(let summary, _) = phase {
         Text("\(summary) \u{00B7} \(DecisionSummary(card).plain)")
           .font(.callout)
           .lineLimit(1)

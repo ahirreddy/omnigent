@@ -199,7 +199,7 @@ enum ConversationAdapter {
       phases[id] = .failed(message: error.message)
     }
     for (id, answer) in decisions.answers {
-      phases[id] = .answered(summary: OmnigentUIComponents.DecisionResponse(answer).summary)
+      phases[id] = OmnigentUIComponents.DecisionResponse(answer).answeredPhase
     }
     return phases
   }

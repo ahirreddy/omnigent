@@ -174,7 +174,7 @@ enum InboxTriageMapping {
   {
     if let failure = store?.errors[card.id] { return .failed(message: failure.message) }
     if let answer = store?.answers[card.id] {
-      return .answered(summary: OmnigentUIComponents.DecisionResponse(answer).summary)
+      return OmnigentUIComponents.DecisionResponse(answer).answeredPhase
     }
     return card.answered ? .answered(summary: "Answered") : .pending
   }

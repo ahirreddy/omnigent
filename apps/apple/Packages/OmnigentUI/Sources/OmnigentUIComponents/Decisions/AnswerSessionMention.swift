@@ -82,6 +82,34 @@ nonisolated struct AnswerSessionTag: Hashable {
     "[Tagged sessions: read with sys_session_get_history; if asked to message one, use "
     + "sys_session_send if it is your own subagent and that tool is available, otherwise sys_session_message]"
 
+  enum Part: Equatable {
+    case text(String)
+    case session(id: String, title: String, subagent: Bool)
+  }
+
+  /// Only an actual tagged answer carries the tool hint at the very end.
+  static func splitSubmitted(_ text: String) -> [Part] {
+    let end = text.trimmingSuffix(while: \.isWhitespace)
+    guard let hint = end.range(of: "[Tagged sessions:", options: .backwards),
+      end.last == "]", !end[hint.upperBound...].dropLast().contains("]")
+    else { return [.text(text)] }
+    let body = String(end[..<hint.lowerBound]).trimmingSuffix(while: \.isWhitespace)
+    let marker = #/\[Session: "([^"\]]*)" id=([A-Za-z0-9_:-]+) subagent=(yes|no)\]/#
+    var parts: [Part] = []
+    var start = body.startIndex
+    for match in body.matches(of: marker) {
+      if start < match.range.lowerBound {
+        parts.append(.text(String(body[start..<match.range.lowerBound])))
+      }
+      let (_, title, id, subagent) = match.output
+      parts.append(.session(id: String(id), title: String(title), subagent: subagent == "yes"))
+      start = match.range.upperBound
+    }
+    guard !parts.isEmpty else { return [.text(text)] }
+    if start < body.endIndex { parts.append(.text(String(body[start...]))) }
+    return parts
+  }
+
   static func expand(_ text: String, tags: [Self]) -> String {
     let tags = tags.filter(\.session.hasValidID)
     let ranges = ComposerTokens.mentions(in: text, paths: tags.map(\.label))
