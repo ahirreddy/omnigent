@@ -6,6 +6,7 @@ import Testing
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  import OmnigentViewTextReading
   import SwiftUI
 
   @testable import OmnigentUITestSupport
@@ -94,7 +95,7 @@ import Testing
       }
     }
 
-    @Test("Code blocks get a surface and a header with Copy; quotes a bar; tables their rules")
+    @Test("Code blocks and quotes share a text run beside the selectable table")
     func layersAndControls() throws {
       let markdown = """
         Intro.
@@ -133,14 +134,15 @@ import Testing
         return nil
       }
       #expect(fills.filter { $0 == .quoteBar }.count == 1)
-      #expect(fills.filter { $0 == .border }.count == 1, "under the header row")
-      #expect(fills.filter { $0 == .hover }.count == 1, "between the body rows")
+      #expect(!fills.contains(.border) && !fills.contains(.hover))
+      #expect(try screen.shows("A"))
+      #expect(try screen.shows("4"))
       let header = try #require(content.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
       #expect(abs(header.frame.minY - code.minY) < 0.5)
       try screen.click(header.copyButton)
       #expect(copiedText() == "let a = 1\nlet b = 2")
       #expect(header.copyButton.title == "Copied")
-      #expect(content.subviews.contains { $0 is MessageTableControlsView })
+      #expect(!content.subviews.contains { $0 is MessageTableControlsView })
       #expect(content.frame.height >= code.maxY)
     }
 

@@ -92,15 +92,16 @@ public final class DecisionSurfaces {
     awaitsLayoutEnd = false
     guard reported != visibility else { return }
     #if DEBUG
-      LoopProbe.record("decision visibility \(probeTag)", "on screen \(reported.onScreen.sorted())")
+      LoopProbe.record(
+        "decision visibility", tag: probeTag, "on screen \(reported.onScreen.sorted())")
     #endif
     visibility = reported
   }
 
   #if DEBUG
     /// A short tag for this conversation in loop reports.
-    private var probeTag: String {
-      String(UInt(bitPattern: ObjectIdentifier(self).hashValue) % 10_000)
+    private var probeTag: Int {
+      Int(UInt(bitPattern: ObjectIdentifier(self).hashValue) % 10_000)
     }
   #endif
 }

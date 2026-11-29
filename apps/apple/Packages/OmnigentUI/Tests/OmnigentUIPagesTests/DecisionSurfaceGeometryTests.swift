@@ -82,11 +82,6 @@
       }
     }
 
-    /// Lines the decision surfaces have logged and the trace still holds.
-    private func decisionChanges() -> Int {
-      HangTrace.report(since: [:]).components(separatedBy: "\n").count { $0.contains("decision ") }
-    }
-
     @Test("Two requests above the dock of a window sized right after its first layout come to rest")
     func requestsAboveTheDockSettle() {
       HangTrace.isEnabled = true
@@ -109,10 +104,11 @@
       host.layoutSubtreeIfNeeded()
       screen.settle(2)
       #expect(!host.gaveUp, "layout was still running after \(host.layoutPasses) passes")
-      // Pushes what settling logged out of the trace, which keeps only the latest changes.
-      for _ in 0..<(HangTrace.keptChanges * 2) { HangTrace.change("settled") }
+      let settled = HangTrace.tallies()
       screen.settle(0.5)
-      #expect(decisionChanges() == 0, "the requests still change surface")
+      #expect(
+        HangTrace.tallies().count("decision visibility", since: settled) == 0,
+        "the requests still change surface")
     }
 
     @Test("A card under the bar isn't on screen, and one above it is")
@@ -144,15 +140,14 @@
       let screen = OffscreenWindow(Conversation(), width: 800, height: 600)
       defer { screen.close() }
       screen.settle()
-      // Pushes what settling logged out of the trace, which keeps only the latest changes.
-      for _ in 0..<(HangTrace.keptChanges * 2) { HangTrace.change("settled") }
+      let settled = HangTrace.tallies()
       for height: CGFloat in [601, 600, 601, 600, 601] {
         var frame = screen.window.frame
         frame.size.height = height
         screen.window.setFrame(frame, display: true)
         screen.settle(0.02)
       }
-      #expect(decisionChanges() == 0)
+      #expect(HangTrace.tallies().count("decision visibility", since: settled) == 0)
     }
   }
 #endif
