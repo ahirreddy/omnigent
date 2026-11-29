@@ -65,8 +65,10 @@ class Feature(StrEnum):
     WORKSPACE_SIDEBAR_V2 = "workspace_sidebar_v2"
     SIDEBAR_SAVED_VIEWS = "sidebar_saved_views"
     FLOATING_PANES = "floating_panes"
+    GADGETS = "gadgets"
     SHARED_SESSION_UPDATES_SOCKET = "shared_session_updates_socket"
     AGENT_BROWSER_DEVTOOLS = "agent_browser_devtools"
+    PULL_REQUESTS_V2 = "pull_requests_v2"
 
 
 class FeatureIntent(StrEnum):
@@ -352,6 +354,12 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         frontend_visible=False,
     ),
     FeatureDefinition(
+        feature=Feature.GADGETS,
+        description="Gadgets: agent-built web apps beside sessions, their routes and agent tools",
+        owner="server",
+        review_by_release="0.27.0",
+    ),
+    FeatureDefinition(
         feature=Feature.QUICK_PICK_PALETTE,
         description="Run the ⌘K command palette on the fuzzy-matching QuickPick list",
         owner="web",
@@ -396,6 +404,12 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         ),
         owner="server",
         review_by_release="0.30.0",
+    ),
+    FeatureDefinition(
+        feature=Feature.PULL_REQUESTS_V2,
+        description="Show pull requests on the new page and list in the tabs sidebar",
+        owner="web",
+        review_by_release="0.29.0",
     ),
 )
 
