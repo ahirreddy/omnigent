@@ -182,6 +182,62 @@ fn lost_ack_needs_an_exact_receipt_in_its_own_session() {
 }
 
 #[test]
+fn identical_shell_commands_across_reconnect_settle_only_the_matching_draft() {
+    let snapshot = json!({"id":"conv_a","status":"idle","created_at":1,"permission_level":4});
+    let earlier = json!({"kind":"input","input":"pwd","submission":{"stable_id":"earlier-send"}});
+    let external = json!({"kind":"input","input":"pwd","submission":{}});
+    let legacy = json!({"kind":"input","input":"pwd"});
+    let matched = json!({"kind":"input","input":"pwd","submission":{"stable_id":FIRST_SEND_ID}});
+    for during_reconnect in [true, false] {
+        let command = |id: &str, data: &serde_json::Value| json!({"id":id,"type":"terminal_command","data":data});
+        let mut history = vec![
+            command("previous", &earlier),
+            command("manual", &external),
+            command("legacy", &legacy),
+        ];
+        if during_reconnect {
+            history.push(command("current", &matched));
+        }
+        let transport = RouteTransport::local();
+        transport
+            .ok("/v1/sessions/conv_a/events", "truncated")
+            .ok("/v1/sessions/conv_a", snapshot.to_string())
+            .ok(
+                "/v1/sessions/conv_a/items",
+                json!({"data":history,"has_more":false}).to_string(),
+            );
+        let core = live(transport).with_submission_seed(0xab);
+        let result = block_on(core.send_message("conv_a", "!pwd"));
+        if during_reconnect {
+            assert_eq!(
+                result.unwrap().submission.item_id.as_deref(),
+                Some("current")
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(SessionError::DeliveryUncertain { .. })
+            ));
+            for (id, data) in [
+                ("previous", &earlier),
+                ("manual", &external),
+                ("current", &matched),
+            ] {
+                let event = omnigent_protocol::events::ServerStreamEvent::from_value(json!({
+                    "type":"session.input.consumed",
+                    "data":{"type":"terminal_command","item_id":id,"data":data}
+                }))
+                .unwrap();
+                core.record_stream_event("conv_a", &event);
+                assert_eq!(core.confirm_received_send("conv_a"), id == "current");
+            }
+        }
+        assert!(!core.is_send_blocked("conv_a").unwrap());
+        assert_eq!(core.transport().writes().len(), 1);
+    }
+}
+
+#[test]
 fn native_modes_and_explicit_message_preserve_ordering_intent() {
     const MODES: &str = "/v1/sessions/conv_a/native_submission_modes";
     let old = transport();
