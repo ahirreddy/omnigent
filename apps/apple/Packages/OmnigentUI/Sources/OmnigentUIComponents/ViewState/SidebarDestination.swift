@@ -18,6 +18,8 @@ nonisolated public enum SidebarDestination: Hashable, Sendable {
   case extensionPage(extensionID: String, route: String)
   /// A project's board, by its folder id (``SessionProject/id``).
   case project(String)
+  /// A saved desktop session grid.
+  case grid(String)
   /// A session.
   case session(String)
   /// The new-session page adding a nested agent beside a session ("Add nested agent").

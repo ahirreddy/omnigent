@@ -63,14 +63,21 @@ public final class SessionTabGroups {
     didSet { for group in groups.values { group.willClose = willClose } }
   }
 
+  var gridLibrary = SessionGridLibrary.shared
+  var gridAccount: String?
+  var gridFocus: String?
+
   /// Creates an empty window.
   public init() {}
 
   /// The shown session's tabs; `nil` on a session-less page.
-  public var current: TabStore? { page?.sessionID.flatMap { groups[$0] } }
+  public var current: TabStore? { currentSessionID.flatMap { groups[$0] } }
 
   /// The shown session.
-  public var currentSessionID: String? { page?.sessionID }
+  public var currentSessionID: String? {
+    guard let grid = currentGrid else { return page?.sessionID }
+    return gridFocus.flatMap { grid.sessions.contains($0) ? $0 : nil } ?? grid.lastActive
+  }
 
   /// The tabs of the session shown last: the shown session's, and still that session's under a
   /// session-less page, so the titlebar's strip has nothing to read when a page covers it.
@@ -87,7 +94,7 @@ public final class SessionTabGroups {
       live.formUnion(groups[sessionID]?.liveSessionIDs ?? [])
     }
     if let quickViewSessionID { live.insert(quickViewSessionID) }
-    return live.union(agentHeldSessions)
+    return live.union(agentHeldSessions).union(currentGrid?.sessions ?? [])
   }
 
   /// A tab of any session, with its session.
@@ -126,6 +133,8 @@ public final class SessionTabGroups {
     // A quick view belongs to the board it opened on.
     quickViewSessionID = nil
     page = destination
+    gridFocus = currentGrid?.lastActive
+    restoreGridCells()
     if let sessionID = destination?.sessionID { noteShown(sessionID) }
     onChange?(nil)
   }
@@ -220,6 +229,7 @@ public final class SessionTabGroups {
   /// A removed shown session gives way to the most recently shown other one.
   /// - Parameter sessionIDs: The sessions.
   public func removeSessions(_ sessionIDs: Set<String>) {
+    trimGrids(removing: sessionIDs)
     for sessionID in sessionIDs {
       if let group = groups.removeValue(forKey: sessionID) { retire(group) }
     }
@@ -234,6 +244,11 @@ public final class SessionTabGroups {
     onRemove?(sessionIDs)
   }
 
+  func forgetGrid(_ id: String, from account: String) {
+    gridLibrary.remove(id, from: account)
+    history.remove(sessions: [], grids: [id])
+  }
+
   /// Drops every group and the page, closing their pages, when the window moves to another
   /// server. Sessions keep their saved tabs.
   public func reset() {
@@ -244,6 +259,7 @@ public final class SessionTabGroups {
     recentTabs = []
     viewChoices = [:]
     chromes = [:]
+    gridFocus = nil
     if page != nil { page = nil }
   }
 
@@ -294,6 +310,7 @@ extension SessionTabGroups {
   nonisolated static func belongsInGroup(_ content: AppTabContent) -> Bool {
     switch content {
     case .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage, .project,
+      .grid,
       .extensionPage, .harness:
       false
     case .newTab, .chat, .terminal, .sideChat, .sideChatSession, .subagent, .browser,

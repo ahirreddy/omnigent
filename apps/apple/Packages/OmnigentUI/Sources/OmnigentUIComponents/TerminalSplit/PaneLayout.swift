@@ -57,6 +57,19 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     }
   }
 
+  /// Exchanges two panes without moving any divider.
+  public func swapping(_ leading: Key, _ trailing: Key) -> Self {
+    switch self {
+    case .pane(let key):
+      if key == leading { return .pane(trailing) }
+      return .pane(key == trailing ? leading : key)
+    case .split(let axis, let ratio, let first, let second):
+      return .split(
+        axis: axis, ratio: ratio, first: first.swapping(leading, trailing),
+        second: second.swapping(leading, trailing))
+    }
+  }
+
   /// Drops `key`'s pane; its sibling takes the freed space. `nil` when nothing is left.
   public func removing(_ key: Key) -> Self? {
     switch self {

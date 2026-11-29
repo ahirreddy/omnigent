@@ -23,6 +23,8 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   case extensionPage(extensionID: String, route: String)
   /// A project's board, by its folder id.
   case project(folderID: String)
+  /// A saved desktop session grid.
+  case grid(id: String)
   /// A session's conversation.
   case chat(sessionID: String)
   /// A user shell of a session.
@@ -51,7 +53,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .terminal(let id, _), .sideChat(let id, _), .remoteBrowser(let id, _): id
     case .sideChatSession(let id, _), .subagent(let id, _): id
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .extensionPage, .project, .browser:
+      .extensionPage, .project, .grid, .browser:
       nil
     }
   }
@@ -63,7 +65,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .sideChatSession(_, let childID): childID
     case .subagent(_, let childID): childID
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .extensionPage, .project, .terminal, .harness, .sideChat, .browser, .agentBrowser,
+      .extensionPage, .project, .grid, .terminal, .harness, .sideChat, .browser, .agentBrowser,
       .remoteBrowser:
       nil
     }
@@ -87,6 +89,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .workflows: .workflows
     case .usage: .usage
     case .extensionPage: .extensionPage
+    case .grid: .grid
     case .project: .project
     case .chat, .subagent: .chat
     case .terminal: .terminal
@@ -103,7 +106,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   public var focusesExisting: Bool {
     switch self {
     case .newTab, .newSession, .nestedSession, .browser: false
-    case .inbox, .canvas, .automations, .workflows, .usage, .extensionPage, .project, .chat,
+    case .inbox, .canvas, .automations, .workflows, .usage, .extensionPage, .project, .grid, .chat,
       .terminal, .harness, .sideChat, .subagent, .agentBrowser, .remoteBrowser:
       true
     // Every new side chat is a tab of its own until it has a session.
@@ -136,6 +139,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .usage: .usage
     case .extensionPage(let extensionID, let route):
       .extensionPage(extensionID: extensionID, route: route)
+    case .grid(let id): .grid(id)
     case .project(let id): .project(id)
     case .newTab, .terminal, .harness, .sideChat, .sideChatSession, .subagent, .browser,
       .agentBrowser, .remoteBrowser:
@@ -146,18 +150,25 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   /// The content a sidebar row opens.
   /// - Parameter destination: The row.
   public init(_ destination: SidebarDestination) {
-    switch destination {
-    case .session(let id): self = .chat(sessionID: id)
-    case .newSession: self = .newSession
-    case .nestedSession(let sourceID): self = .nestedSession(sourceID: sourceID)
-    case .inbox: self = .inbox
-    case .canvas: self = .canvas
-    case .automations: self = .automations
-    case .workflows: self = .workflows
-    case .usage: self = .usage
+    self = destination.tabContent
+  }
+}
+
+extension SidebarDestination {
+  fileprivate nonisolated var tabContent: AppTabContent {
+    switch self {
+    case .session(let id): .chat(sessionID: id)
+    case .grid(let id): .grid(id: id)
+    case .newSession: .newSession
+    case .nestedSession(let sourceID): .nestedSession(sourceID: sourceID)
+    case .inbox: .inbox
+    case .canvas: .canvas
+    case .automations: .automations
+    case .workflows: .workflows
+    case .usage: .usage
     case .extensionPage(let extensionID, let route):
-      self = .extensionPage(extensionID: extensionID, route: route)
-    case .project(let id): self = .project(folderID: id)
+      .extensionPage(extensionID: extensionID, route: route)
+    case .project(let id): .project(folderID: id)
     }
   }
 }

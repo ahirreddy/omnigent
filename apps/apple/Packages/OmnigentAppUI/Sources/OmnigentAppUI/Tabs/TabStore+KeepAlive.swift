@@ -73,7 +73,7 @@ struct KeptPlaces {
       conversations -= 1
       return true
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .extensionPage, .project, .terminal, .harness, .browser, .agentBrowser, .remoteBrowser:
+      .extensionPage, .project, .grid, .terminal, .harness, .browser, .agentBrowser, .remoteBrowser:
       return false
     }
   }

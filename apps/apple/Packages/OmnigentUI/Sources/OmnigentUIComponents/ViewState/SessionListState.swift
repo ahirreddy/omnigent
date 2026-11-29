@@ -253,6 +253,10 @@ public struct SessionListActions {
   /// Leave a shared session (after confirmation).
   public var leave: (@MainActor (SessionSummary) -> Void)?
   /// Open in a new window or tab.
+  public var gridTargets: [SidebarGrid] = []
+  /// Split a chosen session beside one of the visible grid cells.
+  public var openInGrid: (@MainActor (String, String, TabPaneEdge) -> Void)?
+  /// Opens a session in its own window.
   public var openInNewWindow: (@MainActor (SessionSummary) -> Void)?
   /// Open beside the selected tab, splitting the window (where it can split).
   public var openInSplit: (@MainActor (SessionSummary) -> Void)?

@@ -1,0 +1,115 @@
+import Foundation
+import OmnigentCoreFFI
+import OmnigentTestSupport
+import OmnigentUIComponents
+import OmnigentViewTesting
+import SwiftUI
+import Testing
+
+@testable import OmnigentAppUI
+
+@MainActor
+@Suite("Independent session grids")
+struct SessionGridTests {
+  @Test("A named grid connects both sessions, follows focus and reopens only for its account")
+  func restoreAndFocus() throws {
+    let defaults = try scratchDefaults()
+    let tabs = SessionTabGroups()
+    tabs.gridLibrary = SessionGridLibrary(defaults: defaults)
+    tabs.show(.session("a"))
+    tabs.gridSplit("b", beside: "a", edge: .right)
+    #expect(tabs.savedGrids.isEmpty)
+    tabs.useGrids(account: "viewer-one")
+    tabs.setViewMode(.terminal, for: "a")
+    tabs.gridSplit("b", beside: "a", edge: .right)
+    let id = try #require(tabs.currentGrid?.id)
+    #expect(tabs.currentGrid?.sessions == ["a", "b"])
+    #expect(tabs.liveSessionIDs.isSuperset(of: ["a", "b"]))
+    #expect(tabs.currentSessionID == "b")
+    tabs.shownPanel.wrappedValue = true
+    tabs.focusGridCell("a")
+    #expect(tabs.currentSessionID == "a")
+    #expect(tabs.shownPanel.wrappedValue)
+    tabs.renameGrid(id, to: "  Investigation  ")
+    let restored = SessionTabGroups()
+    restored.gridLibrary = SessionGridLibrary(defaults: defaults)
+    restored.useGrids(account: "viewer-two")
+    #expect(restored.savedGrids.isEmpty)
+    restored.useGrids(account: "viewer-one")
+    restored.show(.grid(id))
+    #expect(restored.currentGrid?.name == "Investigation")
+    #expect(restored.currentSessionID == "a")
+    #expect(restored.viewMode("a") == .terminal)
+    restored.stepGridCell(1)
+    #expect(restored.currentSessionID == "b")
+  }
+
+  @Test("Splits, swaps and closure operate on the grid without closing its sessions")
+  func arrangeAndClose() throws {
+    let tabs = SessionTabGroups()
+    tabs.gridLibrary = SessionGridLibrary(defaults: try scratchDefaults())
+    tabs.useGrids(account: "viewer")
+    tabs.show(.session("a"))
+    tabs.gridSplit("b", beside: "a", edge: .left)
+    tabs.gridSplit("c", beside: "a", edge: .above)
+    tabs.gridSplit("d", beside: "c", edge: .below)
+    tabs.gridSplit("e", beside: "a", edge: .right)
+    #expect(tabs.currentGrid?.sessions == ["b", "c", "d", "a"])
+    tabs.moveGridCell("a", beside: "b", edge: nil)
+    #expect(tabs.currentGrid?.sessions == ["a", "c", "d", "b"])
+    tabs.removeSessions(["d"])
+    #expect(tabs.currentGrid?.sessions == ["a", "c", "b"])
+    tabs.removeGridCell("c")
+    tabs.moveGridCell("a", beside: "b", edge: .below)
+    #expect(
+      tabs.currentGrid?.layout
+        == .split(axis: .rows, ratio: 0.5, first: .pane("b"), second: .pane("a")))
+    tabs.removeGridCell("b")
+    #expect(tabs.page == .session("a"))
+    #expect(tabs.savedGrids.isEmpty)
+    #expect(!tabs.history.back.contains { if case .grid = $0 { true } else { false } })
+    #expect(tabs.group("b").tabs.first?.content == .chat(sessionID: "b"))
+  }
+}
+
+#if os(macOS)
+  extension ConnectedWindowFlowTests {
+    @Test(
+      "The sidebar opens two live sessions in a named grid and the workspace follows its active chat"
+    )
+    func openIndependentGrid() async throws {
+      let server = threeSessionServer()
+      server.route(
+        "/v1/info",
+        .json(
+          #"{"single_user":true,"accounts_enabled":false,"features":{"grid_sessions_display_ui":true}}"#
+        ))
+      let mounted = try await mounted(server)
+      defer { mounted.screen.close() }
+      let tabs = mounted.session.tabs
+      try await settle(mounted.screen, until: "the grid menu") {
+        mounted.view.sessionListActions.openInGrid != nil
+      }
+      let split = try #require(mounted.view.sessionListActions.openInGrid)
+      split("conv_b", "conv_a", .right)
+      let grid = try #require(tabs.currentGrid)
+      defer { tabs.deleteGrid(grid.id) }
+      try await settle(mounted.screen, until: "both live chats") {
+        mounted.session.openSessionIDs.isSuperset(of: ["conv_a", "conv_b"])
+          && mounted.selection.page == .grid(grid.id)
+      }
+      tabs.renameGrid(grid.id, to: "Workspace comparison")
+      try await settle(mounted.screen, untilShowing: "Workspace comparison")
+      tabs.focusGridCell("conv_a")
+      #expect(tabs.currentSessionID == "conv_a")
+      tabs.shownPanel.wrappedValue = true
+      tabs.focusGridCell("conv_b")
+      #expect(tabs.shownPanel.wrappedValue)
+      #expect(tabs.currentSessionID == "conv_b")
+      #expect(mounted.view.sidebarState.gridSessions == ["conv_a", "conv_b"])
+      tabs.showChat("conv_a")
+      tabs.show(.grid(grid.id))
+      #expect(tabs.currentGrid?.name == "Workspace comparison")
+    }
+  }
+#endif

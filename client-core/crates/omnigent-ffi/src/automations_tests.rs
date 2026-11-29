@@ -450,6 +450,7 @@ fn server_pages_map_each_flag_to_its_own_field() {
         session_create_workflow_id: false,
         session_mute: false,
         project_mute: false,
+        session_grids: false,
     };
     assert_eq!(read(&mut harness, r#"{"single_user":true}"#), none);
     for (body, expected) in [

@@ -8,6 +8,7 @@ extension ConnectedServerView {
   /// Usage, or an extension's page.
   @ViewBuilder func pageOfItsOwn(_ destination: SidebarDestination?) -> some View {
     switch destination {
+    case .grid(let id): gridPage(id)
     case .extensionPage(let extensionID, let route):
       extensionPage(extensionID, route: route)
     default:

@@ -122,6 +122,7 @@ public struct ConnectedServerView: View {
     .modifier(TabCommandsPublishing(tabs: tabs, relay: tabCommandRelay))
     .modifier(TabRestoration(session: session, context: tabContext) { restore($0) })
     .modifier(SessionTabsLifecycle(session: session))
+    .modifier(GridAvailability(connection: connection, tabs: session.tabs))
     .modifier(NewTabOptionsLoading(session: session))
     .modifier(CloseShellConfirmation(session: session) { tabFailure = $0 })
     .modifier(SelectedPageShown(selection: selectionBinding, tabs: session.tabs))
@@ -166,6 +167,7 @@ public struct ConnectedServerView: View {
       list: connection.sessionList, display: sidebar.display,
       sorts: sidebar.groupSorts.sorts(for: groupSortAccount), server: connection.connectedServer,
       servers: serverSwitching?.choices ?? [])
+    applyGrids(to: &state)
     state.undo = sidebar.undo?.banner
     state.collapsedFamilies = sidebar.collapsedFamilies
     state = SidebarNestedDraftRows.applied(
@@ -206,7 +208,7 @@ public struct ConnectedServerView: View {
     switch destination {
     case .session(let id):
       if let chat = chat(id, in: ownerID, sideChatOf: source) {
-        chat.id(id)
+        normalGridDrop(chat.id(id), for: id)
       } else {
         LoadingCaption(title: "Opening the session\u{2026}")
       }
@@ -224,7 +226,7 @@ public struct ConnectedServerView: View {
       automationsPage
     case .workflows:
       workflowsPage
-    case .usage, .extensionPage:
+    case .usage, .extensionPage, .grid:
       pageOfItsOwn(destination)
     case .project(let id):
       projectBoard(id)
@@ -293,14 +295,6 @@ extension ConnectedServerView {
       openInNewWindow: openInNewWindow)
   }
 
-  /// Tells the core which session's chat is on screen, for notifications and the badge.
-  private var viewedSessionReport: ViewedSessionReport {
-    let connection = connection
-    return ViewedSessionReport(tabs: session.tabs, isWindowFocused: isWindowFocused) {
-      connection.setView(sessionID: $0, focused: $1)
-    }
-  }
-
   /// The shown session's tabs, or a session-less page over them. The tabs stay mounted under a
   /// page, and a split session's panes are tabs of the same stack, so recently shown chats
   /// (``KeptAliveTabs``) are still built when a session comes back, split or not.
@@ -315,16 +309,16 @@ extension ConnectedServerView {
     let kept = keptAlive(page: page, isCompact: sizeClass == .compact)
     let shownID = store?.selectedID ?? page?.id ?? ""
     ZStack {
-      // Each tab reads its own session, so one session's change leaves the other tabs alone.
-      TabSplitView(
-        kept, shownID: shownID, split: store?.splitState, layout: store?.layout,
-        actions: store.map(routes.actions) ?? TabActions()
-      ) { tab in
-        ObservationScope("tab") { tabContent(tab, routes: routes) }
-      }
-      if store == nil, page == nil {
-        detail(tabs.page)
-          .zIndex(1)
+      if case .grid(let id) = tabs.page {
+        gridPage(id)
+      } else {
+        TabSplitView(
+          kept, shownID: shownID, split: store?.splitState, layout: store?.layout,
+          actions: store.map(routes.actions) ?? TabActions()
+        ) { tab in
+          ObservationScope("tab") { tabContent(tab, routes: routes) }
+        }
+        if store == nil, page == nil { detail(tabs.page).zIndex(1) }
       }
     }
     #if os(macOS)
@@ -339,6 +333,7 @@ extension ConnectedServerView {
     return Group {
       switch tab.content {
       case .chat, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
+        .grid,
         .extensionPage, .project:
         detail(tab.content.destination)
       case .newTab:

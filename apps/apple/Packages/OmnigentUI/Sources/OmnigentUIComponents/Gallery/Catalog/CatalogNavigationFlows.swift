@@ -294,6 +294,7 @@ private struct CatalogTabContent: View {
         case .remoteBrowser:
           if let remoteBrowser { remoteBrowser } else { BrowserSample(tab: tab) }
         case .newTab, .newSession, .inbox, .canvas, .automations, .workflows, .usage, .project,
+          .grid,
           .extensionPage:
           NewTabPage(
             state: TabsPlaygroundModel.newTabState,

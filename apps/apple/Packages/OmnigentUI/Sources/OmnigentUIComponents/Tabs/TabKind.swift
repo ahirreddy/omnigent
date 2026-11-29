@@ -32,6 +32,8 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
   case usage
   /// An extension's page.
   case extensionPage
+  /// A saved grid of sessions.
+  case grid
   /// A project's board.
   case project
 
@@ -53,6 +55,7 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     case .workflows: "flowchart"
     case .usage: "creditcard"
     case .extensionPage: "puzzlepiece.extension"
+    case .grid: "square.grid.2x2"
     case .project: "rectangle.split.3x1"
     }
   }
@@ -75,6 +78,7 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     case .workflows: "Workflows"
     case .usage: "Usage"
     case .extensionPage: "Extension"
+    case .grid: "Grid"
     case .project: "Project"
     }
   }

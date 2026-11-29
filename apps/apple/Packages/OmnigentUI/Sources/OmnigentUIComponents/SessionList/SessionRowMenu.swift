@@ -253,7 +253,19 @@ struct SessionRowMenu {
     if let open = actions.openInNewWindow {
       Button("Open in New Window", systemImage: "macwindow.badge.plus") { open(session) }
     }
-    // The web's "Open in grid"; archived sessions don't offer it.
+    if let open = actions.openInGrid, !session.isArchived, !actions.gridTargets.isEmpty,
+      !actions.gridTargets.contains(where: { $0.id == session.id })
+    {
+      Menu("Open in Grid", systemImage: "square.grid.2x2") {
+        ForEach(actions.gridTargets) { target in
+          Menu(target.title) {
+            ForEach(TabPaneEdge.allCases, id: \.self) { edge in
+              Button("Split \(edge.label)") { open(session.id, target.id, edge) }
+            }
+          }
+        }
+      }
+    }
     if let split = actions.openInSplit, !session.isArchived {
       Button("Open in Split View", systemImage: "rectangle.split.2x1") { split(session) }
     }

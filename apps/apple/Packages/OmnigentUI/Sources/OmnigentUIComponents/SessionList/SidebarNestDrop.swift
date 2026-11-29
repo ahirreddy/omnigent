@@ -20,6 +20,7 @@ struct SidebarRowDrag {
   let payload: String?
   /// A drop on the row's middle joins its nest.
   let joinsNest: Bool
+  var gridAccount: String?
 }
 
 extension SidebarDropHandler {
@@ -37,7 +38,8 @@ extension SidebarDropHandler {
     return SidebarRowDrag(
       id: session.id,
       payload: movesWithFamily && !moves ? nil : SidebarDragItem.session(session.id).payload,
-      joinsNest: moves && session.family != nil && actions.sessions.canJoinNests)
+      joinsNest: moves && session.family != nil && actions.sessions.canJoinNests,
+      gridAccount: state.gridAccount)
   }
 
   /// Whether the dragged session `id` is a nested member, which leaves its nest when dropped
@@ -111,7 +113,11 @@ private struct SidebarRowDragDropModifier: ViewModifier {
 
   @ViewBuilder private func draggable(_ content: Content) -> some View {
     if let payload = drag.payload {
-      content.draggable(payload)
+      if let account = drag.gridAccount {
+        content.draggable(GridSessionDrag(id: drag.id, account: account))
+      } else {
+        content.draggable(payload)
+      }
     } else {
       content
     }

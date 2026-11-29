@@ -225,7 +225,8 @@ extension AppTabContent {
     case .chat, .harness, .subagent: true
     case .sideChatSession(_, let childID): childID != nil
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .extensionPage, .project, .terminal, .sideChat, .browser, .agentBrowser, .remoteBrowser:
+      .extensionPage, .project, .grid, .terminal, .sideChat, .browser, .agentBrowser,
+      .remoteBrowser:
       false
     }
   }

@@ -27,6 +27,7 @@ public struct ConversationScreen<Terminal: View>: View {
   private let terminal: Terminal
 
   @State private var scrollRequest = 0
+  @Environment(\.gridComposerFocusRequest) private var gridFocusRequest
   @State private var focusRequest = 0
   @State private var draftPresence = DraftPresence()
   @State private var modelPickerRequest = 0
@@ -134,6 +135,7 @@ public struct ConversationScreen<Terminal: View>: View {
       .background { BarHitShield() }
     }
     .scrollEdgeEffectStyle(.soft, for: .bottom)
+    .onChange(of: gridFocusRequest) { _, request in if request > 0 { focusRequest += 1 } }
     .safeAreaInset(edge: .top, spacing: 0) {
       if let read = extras.tasksPreview, let show = extras.showTasks, !showsTerminal {
         ChatTasksPreviewBar(read: read, open: show)

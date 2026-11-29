@@ -48,10 +48,13 @@ public struct PageHistory: Hashable, Sendable {
 
   /// Forgets pages of sessions that left (archived or deleted), and the repeats that leaves
   /// side by side.
-  /// - Parameter sessionIDs: The sessions.
-  public mutating func remove(sessions sessionIDs: Set<String>) {
+  /// - Parameters:
+  ///   - sessionIDs: The sessions.
+  ///   - grids: Saved grids that were removed.
+  public mutating func remove(sessions sessionIDs: Set<String>, grids: Set<String> = []) {
     let gone = { (page: SidebarDestination) in
-      page.sessionID.map(sessionIDs.contains) ?? false
+      if case .grid(let id) = page { return grids.contains(id) }
+      return page.sessionID.map(sessionIDs.contains) ?? false
     }
     back = Self.collapsed(back.filter { !gone($0) })
     forward = Self.collapsed(forward.filter { !gone($0) })

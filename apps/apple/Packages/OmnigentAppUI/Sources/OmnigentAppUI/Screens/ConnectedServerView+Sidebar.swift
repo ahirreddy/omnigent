@@ -211,6 +211,7 @@ extension ConnectedServerView {
     actions.loadMoreSessions = { paging.loadMore() }
     actions.loadProjectPage = { project in paging.loadProject(ProjectSummary(project)) }
     actions.setOpenProjects = { folderIDs in paging.setOpenFolders(folderIDs) }
+    actions.deleteGrid = { [tabs = session.tabs] in tabs.deleteGrid($0) }
     return withGroupSortActions(withProjectActions(actions))
   }
 
@@ -283,6 +284,7 @@ extension ConnectedServerView {
     actions.forkUnavailableReason = { summary in
       list.sessionWithoutActivity(summary.id).flatMap { forkUnavailableReason(source: $0) }
     }
+    configureGridMenu(&actions)
     return actions
   }
 

@@ -94,6 +94,8 @@ public struct PlaygroundView: View {
     case .extensionPage:
       ExtensionPageView(
         state: PreviewData.extensionPage, channel: ExtensionFrameChannel(), actions: .inert)
+    case .grid:
+      ContentUnavailableView("Session Grid", systemImage: "square.grid.2x2")
     case .project:
       PreviewData.projectBoard { id in model.selection = .session(id) }
     case .session:
@@ -162,6 +164,7 @@ extension PlaygroundModel {
     case .usage: tab = TabItemState(id: "shell", kind: .usage, title: "Usage")
     case .extensionPage:
       tab = TabItemState(id: "shell", kind: .extensionPage, title: PreviewData.extensionPage.title)
+    case .grid: tab = TabItemState(id: "shell", kind: .grid, title: "Grid")
     case .project:
       tab = TabItemState(id: "shell", kind: .project, title: PreviewData.boardProject.name)
     case .newSession, .nestedSession, nil:

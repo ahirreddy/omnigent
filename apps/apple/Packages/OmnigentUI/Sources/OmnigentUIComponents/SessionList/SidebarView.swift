@@ -6,7 +6,7 @@ public import SwiftUI
 /// navigation, context menus, hover pin, swipe actions and Delete-to-archive.
 public struct SidebarView: View {
   let state: SidebarViewState
-  @Binding private var selection: SidebarDestination?
+  @Binding var selection: SidebarDestination?
   @Binding private var searchText: String
   let actions: SidebarActions
 
@@ -56,6 +56,7 @@ public struct SidebarView: View {
     let groups = drawnGroups.shown(sections, projects: state.projects, selection: selection)
     List(selection: listSelection(in: groups.selected)) {
       SidebarNavigationRows(state: state, selection: selection, actions: actions)
+      gridSection
       ForEach(sections) { section in
         sessionSection(section)
       }
@@ -315,7 +316,7 @@ extension SidebarView {
     _ session: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil
   ) -> some View {
     let destination = state.destination(of: session)
-    let isOpen = selection == destination
+    let isOpen = selection == destination || state.gridSessions.contains(session.id)
     let (family, target) = (place.family, place.target)
     return SidebarLiveRow(
       snapshot: state.rowContent(session), live: actions.live, showsDraft: !isOpen

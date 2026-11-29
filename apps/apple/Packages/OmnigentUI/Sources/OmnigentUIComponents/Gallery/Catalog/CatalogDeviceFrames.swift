@@ -368,6 +368,7 @@ extension PlaygroundModel {
     case .workflows: "Workflows"
     case .usage: "Usage"
     case .extensionPage: PreviewData.extensionPage.title
+    case .grid: "Grid"
     case .project: PreviewData.boardProject.name
     case .newSession, .nestedSession, nil: ""
     }

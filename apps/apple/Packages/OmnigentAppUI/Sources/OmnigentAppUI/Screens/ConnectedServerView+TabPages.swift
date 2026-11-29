@@ -37,6 +37,14 @@ extension ConnectedServerView {
     }
   }
 
+  /// Tells the core which session's chat is on screen, for notifications and the badge.
+  var viewedSessionReport: ViewedSessionReport {
+    let connection = connection
+    return ViewedSessionReport(tabs: session.tabs, isWindowFocused: isWindowFocused) {
+      connection.setView(sessionID: $0, focused: $1)
+    }
+  }
+
   /// The new-session page, or beside a source session its Add nested agent composer, which opens
   /// a created session whose setup didn't finish under `notify`'s notice.
   @ViewBuilder func newSessionPage(
@@ -95,7 +103,7 @@ extension ConnectedServerView {
   /// takes the strip away without rendering it first.
   func strip(of tabs: WindowTabs) -> ShellTabs {
     ShellTabs(
-      isShown: { tabs.groups.currentSessionID != nil },
+      isShown: { tabs.groups.currentSessionID != nil && tabs.groups.currentGrid == nil },
       content: {
         guard let store = tabs.groups.lastShown else { return (TabsState(), TabActions()) }
         return (tabs.state(store), renamable(tabs.actions(store)))

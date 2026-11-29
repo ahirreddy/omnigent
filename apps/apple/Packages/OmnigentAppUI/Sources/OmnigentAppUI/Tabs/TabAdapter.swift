@@ -49,7 +49,7 @@ enum TabAdapter {
       id: tab.id, kind: tab.content.kind, title: tab.title ?? "", isPinned: tab.isPinned)
     switch tab.content {
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
-      .project:
+      .project, .grid:
       item.title = tab.content.kind == .newTab ? "New Tab" : tab.content.kind.label.capitalized
       item.canDuplicate = false
     case .extensionPage(let extensionID, let route):
@@ -231,6 +231,7 @@ enum TabAdapter {
     _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?
   ) -> String? {
     switch tab.content {
+    case .grid: tab.title
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
       .project,
       .agentBrowser:

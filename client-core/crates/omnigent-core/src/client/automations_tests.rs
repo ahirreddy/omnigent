@@ -475,6 +475,15 @@ fn the_terminal_split_follows_its_feature() {
 }
 
 #[test]
+fn session_grids_follow_the_server_feature() {
+    assert!(
+        ServerPages::from_value(&json!({"features": {"grid_sessions_display_ui": true}}))
+            .is_ok_and(|p| p.session_grids)
+    );
+    assert!(ServerPages::from_value(&json!({})).is_ok_and(|p| !p.session_grids));
+}
+
+#[test]
 fn pages_follow_what_the_server_advertises() {
     let current = json!({"automations_enabled": true, "scheduled_task_session_modes": true,
         "features": {"usage_page": true, "canvas": true}, "archive_worktree_cleanup": true,

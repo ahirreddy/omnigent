@@ -96,6 +96,10 @@ extension SessionTabGroups {
   /// Brings a session's chat on screen unless a pane already shows it.
   /// - Parameter sessionID: The session.
   func revealChat(_ sessionID: String) {
+    if currentGrid?.sessions.contains(sessionID) == true {
+      focusGridCell(sessionID)
+      return
+    }
     let chat = AppTabContent.chat(sessionID: sessionID)
     let isShown = groups[sessionID]?.shownTabs.contains { $0.content == chat } ?? false
     if !isShown { showChat(sessionID) }

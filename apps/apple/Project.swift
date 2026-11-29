@@ -112,6 +112,10 @@ let iOSApp = Target.target(
 
 let macInfoPlistShared: [String: Plist.Value] = [
   "LSApplicationCategoryType": "public.app-category.developer-tools",
+  "UTExportedTypeDeclarations": [
+    ["UTTypeIdentifier": "ai.omnigent.session-grid-row", "UTTypeConformsTo": ["public.data"]],
+    ["UTTypeIdentifier": "ai.omnigent.session-grid-cell", "UTTypeConformsTo": ["public.data"]],
+  ],
   "NSHumanReadableCopyright": "Copyright Omnigent contributors.",
 ]
 

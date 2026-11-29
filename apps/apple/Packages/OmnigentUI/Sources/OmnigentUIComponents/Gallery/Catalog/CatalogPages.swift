@@ -224,6 +224,8 @@ private struct CatalogDetail: View {
     case .extensionPage:
       ExtensionPageView(
         state: PreviewData.extensionPage, channel: ExtensionFrameChannel(), actions: .inert)
+    case .grid:
+      ContentUnavailableView("Session Grid", systemImage: "square.grid.2x2")
     case .project:
       PreviewData.projectBoard { model.selection = .session($0) }
     case .session:

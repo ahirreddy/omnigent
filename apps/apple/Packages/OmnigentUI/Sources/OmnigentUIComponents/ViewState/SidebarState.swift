@@ -180,6 +180,12 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var rowInfo: [String: SessionRowInfo]
   /// Projects.
   public var projects: [SessionProject]
+  /// Saved grids for this desktop account, in creation order.
+  public var grids: [SidebarGrid] = []
+  /// The server/account a session-row drag belongs to.
+  public var gridAccount: String?
+  /// The sessions visible in the selected grid.
+  public var gridSessions: Set<String> = []
   /// The projects a session can be filed into: every folder but a placeholder.
   public var filingProjects: [SessionProject] { projects.filter { !$0.isPlaceholder } }
   /// A listed folder's New session page is open, so the global New session row isn't drawn
@@ -291,6 +297,8 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
 public struct SidebarActions {
   /// Session row and title-menu actions.
   public var sessions: SessionListActions
+  /// Forget a saved grid; its sessions stay available.
+  public var deleteGrid: (@MainActor (String) -> Void)?
   /// Reads the creator when an agent-created session’s tooltip opens.
   public var creatorLookup: SessionCreatorLookup?
   /// Change the display options.

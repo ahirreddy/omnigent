@@ -124,6 +124,8 @@ pub struct ServerPages {
     pub session_mute: bool,
     /// The server reports which projects the viewer muted.
     pub project_mute: bool,
+    /// Desktop grids of independent sessions are offered.
+    pub session_grids: bool,
 }
 
 impl ServerPages {
@@ -204,6 +206,7 @@ impl ServerPages {
             import_review: feature("import_review")?,
             session_mute: flag("session_mute")?,
             project_mute: flag("project_mute")?,
+            session_grids: feature("grid_sessions_display_ui")?,
             floating_composer: feature("floating_composer")?,
             splittable_terminal_view: feature("splittable_terminal_view_ui")?,
         })

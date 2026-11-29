@@ -153,6 +153,9 @@ pub struct ServerPages {
     /// The server reports which projects the viewer muted.
     #[uniffi(default)]
     pub project_mute: bool,
+    /// Desktop grids of independent sessions are offered.
+    #[uniffi(default)]
+    pub session_grids: bool,
 }
 
 /// Whether an automation fires.
@@ -1052,6 +1055,7 @@ impl ClientCore {
             session_create_workflow_id: pages.session_create_workflow_id,
             session_mute: pages.session_mute,
             project_mute: pages.project_mute,
+            session_grids: pages.session_grids,
         })
     }
 
