@@ -199,7 +199,15 @@ public final class WorkspaceBrowserModel {
   public internal(set) var comments: [String: LoadState<[FileCommentLine]>] = [:]
   /// A tab whose close waits for its unsaved edits to be saved or discarded.
   public var pendingClose: WorkspaceDocument?
+  var fileVisits: [String: WorkspaceFileVisits] = [:]
+  var pendingFileVisit: WorkspaceFileVisit?
   private var generation = 0
+
+  func replaceTab(_ previous: WorkspaceDocument, with next: WorkspaceDocument) {
+    if let index = openDocuments.firstIndex(where: { $0.tabID == previous.tabID }) {
+      openDocuments[index] = next
+    }
+  }
 
   /// A browser over `source`.
   /// - Parameter source: Where everything is read from.
@@ -272,7 +280,10 @@ public final class WorkspaceBrowserModel {
 
   /// Closes the shown document's tab and shows the panel.
   public func close() {
-    if let document { openDocuments.removeAll { $0.tabID == document.tabID } }
+    if let document {
+      openDocuments.removeAll { $0.tabID == document.tabID }
+      fileVisits[document.tabID] = nil
+    }
     tree.activePath = openDocuments.last?.path
     hideDocument()
   }
@@ -289,6 +300,7 @@ public final class WorkspaceBrowserModel {
       return
     }
     openDocuments.remove(at: index)
+    fileVisits[document.tabID] = nil
     if tree.activePath == document.path { tree.activePath = openDocuments.last?.path }
     guard self.document?.tabID == document.tabID else { return }
     if let next = openDocuments.indices.contains(index) ? openDocuments[index] : openDocuments.last

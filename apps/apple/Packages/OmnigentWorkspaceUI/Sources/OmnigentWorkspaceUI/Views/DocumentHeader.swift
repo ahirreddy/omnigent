@@ -7,6 +7,7 @@ struct DocumentHeader<Controls: View>: View {
   let name: String
   let path: String
   @ViewBuilder let controls: Controls
+  @Environment(WorkspaceBrowserModel.self) private var browser: WorkspaceBrowserModel?
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
@@ -36,12 +37,16 @@ struct DocumentHeader<Controls: View>: View {
         Text(name)
           .font(.headline)
           .lineLimit(1)
-        Text(path)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.head)
-          .textSelection(.enabled)
+        if let browser, case .file(let filePath, _) = browser.document, filePath == path {
+          WorkspaceFileBreadcrumbs(browser: browser, path: path)
+        } else {
+          Text(path)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .textSelection(.enabled)
+        }
       }
     }
   }

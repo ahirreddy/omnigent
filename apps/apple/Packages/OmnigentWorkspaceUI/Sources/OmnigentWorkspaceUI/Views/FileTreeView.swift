@@ -7,6 +7,7 @@ public struct FileTreeView: View {
   @Bindable private var model: FileTreeModel
   private let source: any WorkspaceDataSource
   private let actions: WorkspaceActions
+  private let openFile: ((WorkspaceEntry) -> Void)?
   @FocusState private var focused: Bool
 
   /// A tree.
@@ -14,10 +15,15 @@ public struct FileTreeView: View {
   ///   - model: The tree state.
   ///   - source: Used for absolute paths in the context menu.
   ///   - actions: Host hooks for reveal, open and mention.
-  public init(model: FileTreeModel, source: any WorkspaceDataSource, actions: WorkspaceActions) {
+  ///   - openFile: Chooses a file in the current tab, when browsing beside a document.
+  public init(
+    model: FileTreeModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
+    openFile: ((WorkspaceEntry) -> Void)? = nil
+  ) {
     self.model = model
     self.source = source
     self.actions = actions
+    self.openFile = openFile
   }
 
   /// The view.
@@ -56,7 +62,7 @@ public struct FileTreeView: View {
               guard let entry = row.entry else { return }
               model.selection = entry.path
               focused = true
-              Task { await model.activateSelection() }
+              Task { await model.activateSelection(openFile: openFile) }
             }
             .contextMenu {
               if let entry = row.entry {
@@ -94,7 +100,7 @@ public struct FileTreeView: View {
         return .handled
       }
       .onKeyPress(.return) {
-        Task { await model.activateSelection() }
+        Task { await model.activateSelection(openFile: openFile) }
         return .handled
       }
       .onChange(of: model.selection) { _, selection in

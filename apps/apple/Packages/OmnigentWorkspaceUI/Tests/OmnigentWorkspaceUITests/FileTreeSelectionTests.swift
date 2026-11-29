@@ -60,6 +60,34 @@ struct FileTreeSelectionTests {
     #expect(tree.rows.contains { $0.id == "z.txt" })
   }
 
+  @Test("A file tab browses siblings and returns to its citation, guarding unsaved edits")
+  func fileVisits() async throws {
+    let browser = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
+    let first = WorkspaceDocument.file(path: "README.md", line: 4)
+    let other = WorkspaceDocument.file(path: "src/main.rs", line: nil)
+    #expect(
+      WorkspaceFileBreadcrumbs.segments("src/util/mod.rs") == [
+        "src", "src/util", "src/util/mod.rs",
+      ])
+    await browser.open(first)
+    let editor = try #require(browser.editors[first.path])
+    editor.autosaveDelay = nil
+    editor.text += " changed"
+    await browser.chooseFile(other.path)
+    #expect(browser.document == first && browser.openDocuments == [first])
+    let visit = try #require(browser.pendingFileVisit)
+    await browser.finishVisit(visit, save: false)
+    #expect(!editor.isDirty && browser.openDocuments == [other])
+    await browser.moveFileHistory(forward: false)
+    #expect(browser.openDocuments == [first])
+    await browser.moveFileHistory(forward: true)
+    #expect(browser.openDocuments == [other])
+    await browser.open(.diff(path: other.path))
+    #expect(browser.openDocuments.count == 2 && browser.diff.value?.newPath == other.path)
+    await browser.open(other)
+    #expect(browser.currentFileVisits?.canGoBack == true)
+  }
+
   @Test("a browser opens the file its tree activates")
   func browserOpensFile() async throws {
     let browser = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())

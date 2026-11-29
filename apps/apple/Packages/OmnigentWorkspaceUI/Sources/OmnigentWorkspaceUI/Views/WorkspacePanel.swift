@@ -77,7 +77,7 @@ public struct WorkspaceDocumentView: View {
 
   /// The view.
   public var body: some View {
-    document
+    WorkspaceDocumentBrowser(model: model, actions: actions) { document }
       .alert(
         closeTitle, isPresented: closeConfirmation, presenting: model.pendingClose
       ) { document in

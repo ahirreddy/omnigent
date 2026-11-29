@@ -103,8 +103,11 @@ public final class FileTreeModel {
   public var searchDelay: Duration = .milliseconds(250)
 
   /// A tree over `source`. Call `loadRoot()` to read the first page.
-  /// - Parameter source: Where entries come from.
-  public init(source: any WorkspaceDataSource) {
+  /// - Parameters:
+  ///   - source: Where entries come from.
+  ///   - root: The folder to start in, relative to the workspace.
+  public init(source: any WorkspaceDataSource, root: String = "") {
+    self.root = root
     self.source = source
     rebuild()
   }
@@ -231,7 +234,7 @@ public final class FileTreeModel {
 
   /// Return: opens a file or toggles a directory; a folder found by a search is shown in the
   /// tree.
-  public func activateSelection() async {
+  public func activateSelection(openFile: ((WorkspaceEntry) -> Void)? = nil) async {
     guard let entry = selectedEntry else { return }
     if entry.kind.isDirectory, isSearching {
       filter = ""
@@ -240,7 +243,7 @@ public final class FileTreeModel {
     } else if entry.kind.isDirectory {
       await toggle(entry.path)
     } else {
-      onOpen?(entry)
+      (openFile ?? onOpen)?(entry)
     }
   }
 
