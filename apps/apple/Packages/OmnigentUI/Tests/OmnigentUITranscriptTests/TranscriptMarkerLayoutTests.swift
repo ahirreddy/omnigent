@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import OmnigentUIComponents
@@ -39,15 +40,53 @@ struct TranscriptMarkerLayoutTests {
     #expect(blocks.filter { if case .footer = $0 { true } else { false } }.count == 2)
   }
 
-  @Test("A marker folds with the work beside it; a run of markers joins the earlier work")
+  @Test("Sub-agent notices fold with adjacent work and task markers stay visible")
   func markersFoldWithWork() {
     let rows = [
       Fixture.user("u"), marker("m1"), Fixture.toolCall("c1"), Fixture.answer("a1"),
       marker("m2", .taskMarker), Fixture.answer("a2"),
     ]
     let shown = segments(rows)
-    #expect(shown.map(\.id) == ["u", "worked:m1", "a1", "a2"])
-    #expect(shown[1].items.map(\.id) == ["m1", "tools:c1", "m2"])
+    #expect(shown.map(\.id) == ["u", "worked:m1", "a1", "m2", "a2"])
+    #expect(shown[1].items.map(\.id) == ["m1", "tools:c1"])
+  }
+
+  @Test("Work on each side of a task folds independently, and intervening notices stay with it")
+  func taskStretches() {
+    let rows = [
+      Fixture.user("u"), Fixture.toolCall("c1"), marker("started", .taskMarker),
+      marker("notice"), marker("completed", .taskMarker),
+      Fixture.toolCall("c2"), Fixture.answer("answer"),
+    ]
+    let shown = segments(rows)
+    #expect(
+      shown.map(\.id) == [
+        "u", "worked:tools:c1", "started", "notice", "completed", "worked:tools:c2", "answer",
+      ])
+    let cli = CLILayout.blocks(shown, durations: [:], timestamps: [:], isRunning: false)
+    #expect(
+      cli.compactMap { block -> String? in
+        if case .segment(let segment) = block { return segment.id }
+        return nil
+      } == shown.map(\.id))
+  }
+
+  @Test("Task times use the markers on the turn’s clock, and unknown endpoints stay untimed")
+  func taskTiming() {
+    var rows = [
+      Fixture.toolCall("first"), marker("task", .taskMarker),
+      Fixture.toolCall("second"), Fixture.answer("answer"),
+    ]
+    for (index, time) in [0.0, 4.0, 5.0, 10.0].enumerated() {
+      rows[index].createdAt = Date(timeIntervalSince1970: time)
+    }
+    let local = ["task": Date(timeIntervalSince1970: 50)]
+    func durations() -> [String: TimeInterval] {
+      TurnLayout.workDurations(segments(rows), byResponse: ["resp-1": 10], timestamps: local)
+    }
+    #expect(durations() == ["tools:first": 4, "tools:second": 6])
+    rows[1].createdAt = nil
+    #expect(durations().isEmpty)
   }
 
   @Test("With no work to fold into, markers stay visible")

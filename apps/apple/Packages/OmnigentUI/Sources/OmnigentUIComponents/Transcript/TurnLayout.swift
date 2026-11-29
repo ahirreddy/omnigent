@@ -54,7 +54,22 @@ nonisolated enum TurnLayout {
   private static func fold(_ turn: [TranscriptItem], isLive: Bool) -> [TurnSegment] {
     let hasMessage = turn.contains(where: \.isVisibleMessage)
     guard isLive || hasMessage else { return turn.map(TurnSegment.item) }
-    let latest = latestNewsStart(turn)
+    guard turn.contains(where: \.isTaskMarker) else { return foldStretch(turn, isLive: isLive) }
+    var result: [TurnSegment] = []
+    var start = turn.startIndex
+    for index in turn.indices where turn[index].isTaskMarker {
+      result += foldStretch(Array(turn[start..<index]), isLive: false, showsLatest: false)
+      result.append(.item(turn[index]))
+      start = index + 1
+    }
+    return result + foldStretch(Array(turn[start...]), isLive: isLive)
+  }
+
+  /// Notices and trailing bookkeeping stay in the same stretch of work as their task.
+  private static func foldStretch(
+    _ turn: [TranscriptItem], isLive: Bool, showsLatest: Bool = true
+  ) -> [TurnSegment] {
+    let latest = showsLatest ? latestNewsStart(turn) : turn.count
     var pieces: [Piece] = []
     for item in turn[..<latest] {
       if item.isVisibleMessage || item.staysVisible {
@@ -265,7 +280,13 @@ extension TranscriptItem {
     return isUserMessage || isSystemNotice
   }
 
-  /// A sub-agent's or a task's start or end, or a plan change: it folds with the turn's work.
+  /// A visible task marker stays in the transcript between its adjacent work runs.
+  nonisolated var isTaskMarker: Bool {
+    if case .activity(let row) = self { return row.activity?.kind == .taskMarker }
+    return false
+  }
+
+  /// A task or sub-agent status row.
   nonisolated var isActivityMarker: Bool {
     if case .activity(let row) = self {
       return row.activity?.kind == .subagentMarker || row.activity?.kind == .taskMarker

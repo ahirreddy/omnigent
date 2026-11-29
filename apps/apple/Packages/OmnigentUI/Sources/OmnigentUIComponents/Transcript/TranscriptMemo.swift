@@ -264,11 +264,11 @@ final class TranscriptLayoutMemo {
     _ segments: [TurnSegment], _ state: ConversationViewState, _ inputs: DecorationInputs
   ) -> [SegmentEntry] {
     let turnAnswers = lastAnswerIDs(segments)
+    let workDurations = TurnLayout.workDurations(
+      segments, byResponse: inputs.turnDurations, timestamps: inputs.timestamps)
     return segments.map { segment in
       var duration: TimeInterval?
-      if case .worked(_, let responseID?, _, _) = segment {
-        duration = inputs.turnDurations[responseID]
-      }
+      if case .worked(let id, _, _, _) = segment { duration = workDurations[id] }
       var decorations = Self.decorations(
         for: segment.items, state: state, lastAnswerID: inputs.lastAnswerID)
       // A turn's last settled answer carries its "Worked for".
