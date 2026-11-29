@@ -435,6 +435,7 @@ class PreparedClaudeTerminal:
     cold_resumed: bool = False
     tmux_socket: Path | None = None
     tmux_target: str | None = None
+    runner_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -4351,6 +4352,7 @@ async def _attach_with_transcript_forwarder(
                 bridge_dir=prepared.bridge_dir,
                 agent_name=agent_name,
                 start_at_end=skip_existing_transcript,
+                runner_id=prepared.runner_id,
                 auth=auth,
             ),
             name="claude-native-transcript-forwarder",
@@ -5502,6 +5504,7 @@ async def _prepare_claude_terminal(
                     startup_progress=startup_progress,
                 )
                 return PreparedClaudeTerminal(
+                    runner_id=runner_id,
                     session_id=session_id,
                     terminal_id=existing_terminal_id,
                     bridge_dir=bridge_dir_for_bridge_id(bridge_id),
@@ -5588,6 +5591,7 @@ async def _prepare_claude_terminal(
             startup_progress=startup_progress,
         )
     return PreparedClaudeTerminal(
+        runner_id=runner_id,
         session_id=session_id,
         terminal_id=terminal_id,
         bridge_dir=bridge_dir,

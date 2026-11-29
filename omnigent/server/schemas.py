@@ -43,6 +43,7 @@ from omnigent.entities import (
 )
 from omnigent.entities.conversation import StartupInputOptions
 from omnigent.inner.native_attachments import reject_authored_framework_notices
+from omnigent.native.goals import NativeGoalSnapshot
 from omnigent.onboarding.sandboxes.profiles import SandboxProfileSummary
 
 # ── Shared ──────────────────────────────────────────────────────
@@ -2688,6 +2689,7 @@ class SessionResponse(BaseModel):
     workspace: str | None = None
     git_branch: str | None = None
     archived: bool = False
+    native_goal: NativeGoalSnapshot | None = None
     todos: list[dict[str, Any]] = Field(default_factory=list)
     model_options: list[NativeModelOption] = Field(default_factory=list)
     inference_configured: bool = False
@@ -3958,6 +3960,7 @@ class SessionListItem(BaseModel):
     owner: str | None = None
     external_session_id: str | None = None
     shared_with_others: bool | None = None
+    native_goal: NativeGoalSnapshot | None = None
     pending_elicitations_count: int = 0
     background_work_running: bool = False
     blocked_on: str | None = None

@@ -422,6 +422,7 @@ class PreparedCodexTerminal:
     app_server: CodexNativeAppServer | None
     event_client: CodexAppServerClient | None
     reattached: bool
+    runner_id: str | None = None
 
 
 def _require_codex_app_server_url(prepared: PreparedCodexTerminal) -> str:
@@ -1184,6 +1185,7 @@ async def _prepare_codex_terminal(
                 )
                 _update_startup_progress(startup_progress, "Codex terminal ready.")
                 return PreparedCodexTerminal(
+                    runner_id=runner_id,
                     session_id=session_id,
                     terminal_id=existing_terminal.terminal_id,
                     tmux_socket=existing_terminal.tmux_socket,
@@ -1322,6 +1324,7 @@ async def _prepare_codex_terminal(
     if launched_terminal is None:
         raise click.ClickException("Codex terminal was not launched.")
     return PreparedCodexTerminal(
+        runner_id=runner_id,
         session_id=session_id,
         terminal_id=launched_terminal.terminal_id,
         tmux_socket=launched_terminal.tmux_socket,
@@ -1464,6 +1467,7 @@ def _start_codex_forwarder(
             headers=headers,
             session_id=prepared.session_id,
             bridge_dir=prepared.bridge_dir,
+            runner_id=prepared.runner_id,
             app_server_url=app_server_url,
             thread_id=prepared.thread_id,
             client=prepared.event_client,

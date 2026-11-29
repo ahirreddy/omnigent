@@ -544,8 +544,8 @@ async def test_goal_session_guard() -> None:
         await codex._require_codex_native_goal_session(SESSION, _Store(_conv(labels={})))
     assert wrong.value.code == ErrorCode.INVALID_INPUT
 
-    conv = _conv()
-    assert await codex._require_codex_native_goal_session(SESSION, _Store(conv)) is conv
+    for conv in (_conv(), _conv(labels={}, harness_override="codex-native")):
+        assert await codex._require_codex_native_goal_session(SESSION, _Store(conv)) is conv
 
 
 # ── The HTTP routes on the real server app ─────────────────────────────────
@@ -892,3 +892,83 @@ async def test_goal_routes_refuse_non_codex_and_missing_sessions(
     resp = await client.delete("/v1/sessions/conv_does_not_exist/codex_goal")
     assert resp.status_code == 404
     assert staged.events == []
+
+
+async def test_native_goal_snapshots_preserve_clear_and_reject_replaced_process(
+    client: httpx.AsyncClient, codex_session: str, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
+
+    store = SqlAlchemyConversationStore(db_uri)
+    token = "goal-runner-fixture"
+    runner = token_bound_runner_id(token)
+    store.set_runner_id(codex_session, runner)
+    store.set_external_session_id(codex_session, "thread-current")
+    published = []
+    monkeypatch.setattr(
+        session_routes.session_stream, "publish", lambda _, event: published.append(event)
+    )
+    path = f"/v1/sessions/{codex_session}"
+    objective = "example " * 499 + "complete"
+
+    async def report(stamp, goal, **overrides):
+        payload = {
+            "source": "codex-native",
+            "external_session_id": "thread-current",
+            "runner_id": runner,
+            "reported_at": stamp,
+            "goal": goal,
+            **overrides,
+        }
+        return await client.post(
+            path + "/events",
+            headers={RUNNER_TUNNEL_TOKEN_HEADER: token},
+            json={"type": "external_native_goal", "data": payload},
+        )
+
+    accepted = await report(15, {"objective": objective, "status": "paused"})
+    assert accepted.is_success, accepted.text
+    snapshot = (await client.get(path)).json()["native_goal"]
+    assert snapshot["goal"]["objective"] == objective
+    assert snapshot["goal"]["status"] == "paused"
+    assert (await report(18, None)).is_success
+    assert (await report(16, {"objective": "late message", "status": "active"})).is_success
+    assert (await report(19, None, source="claude-native")).status_code == 400
+    assert (await report(20, None, external_session_id="thread-superseded")).status_code == 403
+    assert (await report(21, None, runner_id="other")).status_code == 403
+    store.update_conversation(codex_session, harness_override="claude-native")
+    assert (await report(22, None)).status_code == 400
+    store.update_conversation(codex_session, harness_override="codex-native")
+    store.replace_runner_id(codex_session, "replacement-runner", expected_runner_id=runner)
+    assert (await report(22, {"objective": "stale", "status": "active"})).status_code == 403
+    cleared = {"source": "codex-native", "reported_at": 18, "goal": None}
+    assert (await client.get(path)).json()["native_goal"] == cleared
+    rows = (await client.get("/v1/sessions")).json()["data"]
+    assert next(row for row in rows if row["id"] == codex_session)["native_goal"] == cleared
+    assert [
+        event["reported_at"] for event in published if event.get("type") == "session.goal.updated"
+    ] == [15, 18]
+
+    # A replacement runner's clock can lag its predecessor without letting old reports win.
+    new_token = "replacement-goal-fixture"
+    new_runner = token_bound_runner_id(new_token)
+    store.replace_runner_id(codex_session, new_runner, expected_runner_id="replacement-runner")
+    for stamp, status in ((3, "active"), (5, "paused"), (4, "active")):
+        response = await client.post(
+            path + "/events",
+            headers={RUNNER_TUNNEL_TOKEN_HEADER: new_token},
+            json={
+                "type": "external_native_goal",
+                "data": {
+                    "source": "codex-native",
+                    "runner_id": new_runner,
+                    "external_session_id": "thread-current",
+                    "reported_at": stamp,
+                    "goal": {"objective": "Resumed work", "status": status},
+                },
+            },
+        )
+        assert response.is_success, response.text
+    new_snapshot = (await client.get(path)).json()["native_goal"]
+    assert new_snapshot["goal"]["status"] == "paused"
+    assert new_snapshot["reported_at"] == cleared["reported_at"] + 2

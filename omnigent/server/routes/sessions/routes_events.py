@@ -62,6 +62,7 @@ from omnigent.host.frames import (
 )
 from omnigent.inner.native_attachments import parse_data_uri
 from omnigent.mcp_selection import mcp_selection_revision, selected_mcp_spec
+from omnigent.native.goals import GOAL_REPORT, NativeGoalReport
 from omnigent.native.input_diagnostics import input_attributes
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
@@ -222,6 +223,7 @@ from omnigent.server.routes._sessions.helpers import (
     _is_devin_native_subagent,
     _launch_runner_on_host,
     _native_coding_agent_for_session,
+    _native_goal_harness,
     _owns_host_runner,
     _parse_background_tasks,
     _persist_external_acp_subagent_start,
@@ -1001,6 +1003,7 @@ class _RunnerEventContext:
 
 _RUNNER_EVENT_TYPES = frozenset(
     {
+        GOAL_REPORT,
         _EXTERNAL_CONVERSATION_ITEM_TYPE,
         _EXTERNAL_OUTPUT_TEXT_DELTA_TYPE,
         _EXTERNAL_SESSION_STATUS_TYPE,
@@ -1536,6 +1539,7 @@ def register_events_routes(
             session_id,
             external_transcript=body.type
             in (
+                GOAL_REPORT,
                 _EXTERNAL_CONVERSATION_ITEM_TYPE,
                 _EXTERNAL_ASSISTANT_MESSAGE_TYPE,
             ),
@@ -1765,6 +1769,7 @@ def register_events_routes(
             _EXTERNAL_ELICITATION_RESOLVED_TYPE,
             _EXTERNAL_SESSION_STATUS_TYPE,
             _EXTERNAL_BACKGROUND_WORK_TYPE,
+            GOAL_REPORT,
             _SUBAGENT_STATUS_TYPE,
             _EXTERNAL_SESSION_USAGE_TYPE,
             _EXTERNAL_PULL_REQUESTS_TYPE,
@@ -3155,6 +3160,41 @@ def register_events_routes(
                     session_id,
                     status,
                     runner_result,
+                )
+            return {"queued": False}
+        if body.type == GOAL_REPORT:
+            reporter = _reporting_runner_id(request)
+            # A CLI-owned forwarder authenticates as the owner via external_transcript access.
+            if reporter is not None and not _has_bound_runner_authority(request, conv):
+                raise OmnigentError(
+                    "A goal report requires the bound runner", code=ErrorCode.FORBIDDEN
+                )
+            try:
+                report = NativeGoalReport.model_validate(body.data)
+            except ValueError as exc:
+                raise OmnigentError(
+                    "Invalid native goal report", code=ErrorCode.INVALID_INPUT
+                ) from exc
+            harness = await asyncio.to_thread(_native_goal_harness, conv)
+            if reporter is not None and reporter != report.runner_id:
+                raise OmnigentError(
+                    "Goal report came from a different runner", code=ErrorCode.FORBIDDEN
+                )
+            if harness != report.source:
+                raise OmnigentError(
+                    "Goal source differs from the session harness", code=ErrorCode.INVALID_INPUT
+                )
+            snapshot = await asyncio.to_thread(
+                conversation_store.set_native_goal, session_id, report
+            )
+            if snapshot is not None:
+                session_stream.publish(
+                    session_id,
+                    {
+                        "type": "session.goal.updated",
+                        "conversation_id": session_id,
+                        **snapshot.model_dump(),
+                    },
                 )
             return {"queued": False}
         if body.type == _EXTERNAL_BACKGROUND_WORK_TYPE:

@@ -14,6 +14,7 @@ from omnigent.inner.native_attachments import (
     reject_authored_framework_notices,
 )
 from omnigent.llms.adapters._content import redact_binary_payloads
+from omnigent.native.goals import NativeGoalSnapshot
 
 # Attachment markers the native executors prepend to prompt text
 # ("[Attached: /tmp/.../x.png]" from claude-native's _content_to_text,
@@ -302,6 +303,7 @@ class Conversation:
     session_state: dict[str, Any] = field(default_factory=dict)
     session_usage: dict[str, Any] = field(default_factory=dict)
     session_todos: list[dict[str, Any]] = field(default_factory=list)
+    native_goal: NativeGoalSnapshot | None = None
     reasoning_effort: str | None = None
     model_override: str | None = None
     inference_snapshot: dict[str, Any] | None = None

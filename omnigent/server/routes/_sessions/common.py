@@ -46,6 +46,7 @@ from omnigent.harness_plugins import (
     harness_capabilities,
 )
 from omnigent.native.elicitation_reattach import PRE_RESOLVED_ELICITATION_TTL_S
+from omnigent.native.goals import GOAL_REPORT
 from omnigent.runner.routing import RunnerRouter
 from omnigent.server.host_registry import HostRegistry
 from omnigent.server.schemas import (
@@ -614,6 +615,7 @@ _RUNNER_SESSION_EVENT_TYPES: frozenset[str] = frozenset(
         _EXTERNAL_ELICITATION_RESOLVED_TYPE,
         _EXTERNAL_SESSION_STATUS_TYPE,
         _EXTERNAL_BACKGROUND_WORK_TYPE,
+        GOAL_REPORT,
         _SUBAGENT_STATUS_TYPE,
         _EXTERNAL_SESSION_USAGE_TYPE,
         _EXTERNAL_PULL_REQUESTS_TYPE,

@@ -278,7 +278,10 @@ async def test_goal_cleared_during_a_resync_post_ends_not_working(tmp_path: Path
     client.release_true_post.set()
     await asyncio.gather(resync, cleared)
 
-    assert client.posts == [_background_work_post(True, []), _background_work_post(False)]
+    assert [entry for entry in client.posts if entry[1]["type"] != "external_native_goal"] == [
+        _background_work_post(True, []),
+        _background_work_post(False),
+    ]
     assert state.posted_background_work_running is False
 
 
@@ -1220,7 +1223,7 @@ async def test_goal_and_terminal_share_one_flag(
     await poll
     await _deliver_to_parent(client, tmp_path, state, _goal_updated("complete"))
 
-    assert client.posts == [
+    assert [entry for entry in client.posts if entry[1]["type"] != "external_native_goal"] == [
         _background_work_post(True),
         _status_post({"status": "idle", "response_id": "codex_turn_1"}),
         _background_work_post(None, _terminal_tasks("npm run dev")),
@@ -1399,7 +1402,7 @@ async def test_reconnect_after_a_settled_turn_reports_running_terminals(
     assert poll is not None
     await poll
 
-    assert client.posts == [
+    assert [entry for entry in client.posts if entry[1]["type"] != "external_native_goal"] == [
         _background_work_post(True, _terminal_tasks("npm run dev")),
         _background_work_post(False, []),
     ]
@@ -1433,3 +1436,46 @@ async def test_rotation_stops_the_terminal_poll_of_the_old_thread(
     assert poll is not None
     with pytest.raises(asyncio.CancelledError):
         await poll
+
+
+async def test_goal_snapshot_follows_app_server_status_clear_and_reconnect(tmp_path: Path) -> None:
+    import json
+
+    from tests._helpers.polling import poll_until_async
+
+    reports = []
+
+    def collect(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("type") == "external_native_goal":
+            reports.append(body["data"])
+        return httpx.Response(200)
+
+    state = fwd._CodexForwarderState()
+    async with httpx.AsyncClient(
+        base_url="http://example.test", transport=httpx.MockTransport(collect)
+    ) as client:
+        for status in ("active", "paused", "complete"):
+            await _deliver_to_parent(client, tmp_path, state, _goal_updated(status))
+            await poll_until_async(
+                lambda expected=status: reports and reports[-1]["goal"]["status"] == expected,
+                timeout_s=2,
+            )
+        await _deliver_to_parent(client, tmp_path, state, _goal_cleared("other"))
+        await _deliver_to_parent(client, tmp_path, state, _goal_cleared())
+        await poll_until_async(lambda: reports and reports[-1]["goal"] is None, timeout_s=2)
+        goal = _goal_updated("active")["params"]["goal"]
+        await fwd._read_thread_goal(
+            _AppServerStub(goal_response={"result": {"goal": goal}}),
+            thread_id="thread_123",
+            forwarder_state=state,
+            ap_client=client,
+            session_id="conv_x",
+        )
+        await poll_until_async(lambda: len(reports) == 5, timeout_s=2)
+        assert reports[-1]["goal"]["objective"] == "ship the change"
+        assert all(
+            report["source"] == "codex-native" and report["external_session_id"] == "thread_123"
+            for report in reports
+        )
+        assert [r["reported_at"] for r in reports] == sorted({r["reported_at"] for r in reports})

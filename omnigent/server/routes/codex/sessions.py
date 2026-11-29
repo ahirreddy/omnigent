@@ -24,8 +24,8 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.host_registry import RunnerExitReports
 from omnigent.server.routes._auth_helpers import get_user_id as _get_user_id
 from omnigent.server.routes._auth_helpers import require_access as _require_access
+from omnigent.server.routes._sessions.helpers import _native_goal_harness
 from omnigent.server.routes.sessions import (
-    _CLAUDE_NATIVE_WRAPPER_LABEL_KEY,
     _HOST_BOUND_RUNNER_CONNECT_GRACE_S,
     _HOST_RELAUNCH_RUNNER_CONNECT_TIMEOUT_S,
     _ensure_runner_session_initialized,
@@ -479,10 +479,7 @@ async def _require_codex_native_goal_session(
             "Session not found",
             code=ErrorCode.NOT_FOUND,
         )
-    if (
-        conv.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY)
-        != CODEX_NATIVE_CODING_AGENT.wrapper_label
-    ):
+    if await asyncio.to_thread(_native_goal_harness, conv) != CODEX_NATIVE_CODING_AGENT.harness:
         raise OmnigentError(
             "codex_goal is only supported for codex-native sessions",
             code=ErrorCode.INVALID_INPUT,

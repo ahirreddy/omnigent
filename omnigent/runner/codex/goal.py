@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 from fastapi.responses import JSONResponse, Response
 
 from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
+from omnigent.harnesses.codex_native.goals import codex_goal_to_api
 
 
 class BridgeStateForSession(Protocol):
@@ -54,55 +55,6 @@ class CodexGoalRunner:
         self._client_safe_error_detail = client_safe_error_detail
         self._logger = logger
         self._bridge_is_inactive = bridge_is_inactive
-
-    @staticmethod
-    def _goal_to_api(goal: dict[str, object]) -> dict[str, object]:
-        """
-        Convert a Codex app-server goal object to Omnigent API field names.
-
-        Codex app-server speaks camelCase JSON-RPC fields. The AP/UI session
-        API uses snake_case, so normalize the goal at the runner boundary
-        before returning it through ``/events``.
-        """
-
-        def required_str(name: str) -> str:
-            value = goal.get(name)
-            if not isinstance(value, str):
-                raise ValueError(f"malformed upstream goal: missing string {name!r}")
-            return value
-
-        def required_non_negative_int(name: str) -> int:
-            value = goal.get(name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"malformed upstream goal: missing non-negative integer {name!r}")
-            return value
-
-        def optional_int(name: str) -> int | None:
-            value = goal.get(name)
-            if value is None:
-                return None
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise ValueError(f"malformed upstream goal: invalid integer {name!r}")
-            return value
-
-        token_budget = goal.get("tokenBudget")
-        if token_budget is not None and (
-            isinstance(token_budget, bool)
-            or not isinstance(token_budget, int)
-            or token_budget <= 0
-        ):
-            raise ValueError("malformed upstream goal: invalid integer 'tokenBudget'")
-
-        return {
-            "thread_id": required_str("threadId"),
-            "objective": required_str("objective"),
-            "status": required_str("status"),
-            "token_budget": token_budget,
-            "tokens_used": required_non_negative_int("tokensUsed"),
-            "time_used_seconds": required_non_negative_int("timeUsedSeconds"),
-            "created_at": optional_int("createdAt"),
-            "updated_at": optional_int("updatedAt"),
-        }
 
     @staticmethod
     def _goal_result(response: dict[str, object], *, action: str) -> dict[str, object]:
@@ -219,7 +171,7 @@ class CodexGoalRunner:
         if "goal" not in result or (goal is not None and not isinstance(goal, dict)):
             return self._malformed_response("read", "invalid goal object")
         try:
-            api_goal = None if goal is None else self._goal_to_api(goal)
+            api_goal = None if goal is None else codex_goal_to_api(goal)
         except ValueError as exc:
             return self._malformed_response("read", str(exc))
         return JSONResponse({"goal": api_goal, "available": available})
@@ -253,7 +205,7 @@ class CodexGoalRunner:
         if not isinstance(goal, dict):
             return self._malformed_response("set", "invalid goal object")
         try:
-            api_goal = self._goal_to_api(goal)
+            api_goal = codex_goal_to_api(goal)
         except ValueError as exc:
             return self._malformed_response("set", str(exc))
         return JSONResponse({"goal": api_goal})
@@ -281,7 +233,7 @@ class CodexGoalRunner:
                 "invalid goal object",
             )
         try:
-            api_goal = self._goal_to_api(goal)
+            api_goal = codex_goal_to_api(goal)
         except ValueError as exc:
             return self._malformed_response("update status", str(exc))
         return JSONResponse({"goal": api_goal})

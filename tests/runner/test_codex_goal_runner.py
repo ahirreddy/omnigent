@@ -14,6 +14,7 @@ import pytest
 from fastapi.responses import JSONResponse
 
 from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
+from omnigent.harnesses.codex_native.goals import codex_goal_to_api
 from omnigent.runner.codex.goal import CodexGoalRunner
 
 
@@ -92,7 +93,7 @@ def upstream_goal() -> dict[str, object]:
 
 
 def test_goal_to_api_maps_camel_case_fields(upstream_goal: dict[str, object]) -> None:
-    assert CodexGoalRunner._goal_to_api(upstream_goal) == {
+    assert codex_goal_to_api(upstream_goal) == {
         "thread_id": "thread_1",
         "objective": "Finish parity",
         "status": "active",
@@ -112,9 +113,9 @@ def test_goal_to_api_allows_missing_optional_timestamps(
     goal.pop("createdAt")
     goal.pop("updatedAt")
 
-    assert CodexGoalRunner._goal_to_api(goal)["created_at"] is None
-    assert CodexGoalRunner._goal_to_api(goal)["updated_at"] is None
-    assert CodexGoalRunner._goal_to_api(goal)["token_budget"] is None
+    assert codex_goal_to_api(goal)["created_at"] is None
+    assert codex_goal_to_api(goal)["updated_at"] is None
+    assert codex_goal_to_api(goal)["token_budget"] is None
 
 
 @pytest.mark.parametrize(
@@ -137,7 +138,7 @@ def test_goal_to_api_rejects_malformed_fields(
     goal[field] = value
 
     with pytest.raises(ValueError, match=match):
-        CodexGoalRunner._goal_to_api(goal)
+        codex_goal_to_api(goal)
 
 
 def test_goal_result_requires_result_object() -> None:
@@ -352,7 +353,7 @@ async def test_get_marks_a_native_goal_available(upstream_goal: dict[str, object
     response = await runner.get("conv_1")
 
     assert _json_response(response) == {
-        "goal": CodexGoalRunner._goal_to_api(upstream_goal),
+        "goal": codex_goal_to_api(upstream_goal),
         "available": True,
     }
 

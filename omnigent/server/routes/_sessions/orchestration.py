@@ -1531,6 +1531,7 @@ def _build_session_list_item(
             else pending_count
         ),
         background_work_running=conv.background_work_running is True,
+        native_goal=conv.native_goal,
         blocked_on=_blocked_on_for(conv.id, conv.blocked_on),
         turns_started=conv.turns_started or 0,
         workspace=conv.workspace,
@@ -1937,6 +1938,7 @@ def _build_session_response(
         archived=conv.archived,
         # Replay the last native Plan after a Server restart.
         todos=conv.session_todos,
+        native_goal=conv.native_goal,
         model_options=[
             NativeModelOption.model_validate(option) for option in (model_options or [])
         ],

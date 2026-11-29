@@ -15,6 +15,7 @@ from omnigent.entities import (
     NewConversationItem,
     PagedList,
 )
+from omnigent.native.goals import NativeGoalReport, NativeGoalSnapshot
 from omnigent.session_import import IMPORT_PROVENANCE_LABEL_KEYS
 from omnigent.session_recovery import SessionRecovery
 from omnigent.stores.conversation_store.activity_error import (
@@ -1633,6 +1634,14 @@ class ConversationStore(ABC):
             sub-dict (per-model token/cost buckets), hence ``Any``.
         """
         ...
+
+    def set_native_goal(
+        self,
+        conversation_id: str,
+        report: NativeGoalReport,
+    ) -> NativeGoalSnapshot | None:
+        """Store a newer goal report only while the reporting runner owns the session."""
+        raise NotImplementedError
 
     def set_session_todos(
         self,

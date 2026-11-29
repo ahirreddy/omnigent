@@ -99,6 +99,7 @@ class _RecordingClient:
         *,
         json: dict,
         timeout: float | None = None,
+        headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         """
         Record ``(url, json)`` and return a 200 response.

@@ -7855,6 +7855,14 @@ def _native_coding_agent_for_session(conv: Conversation) -> NativeCodingAgent | 
     return native_coding_agent_for_harness(_resolve_harness(conv))
 
 
+def _native_goal_harness(conv: Conversation) -> str | None:
+    """An explicit runtime override supersedes the terminal's original presentation label."""
+    if conv.harness_override and conv.harness_override != "auto":
+        return conv.harness_override
+    native = _native_coding_agent_for_session(conv)
+    return native.harness if native is not None else None
+
+
 def _native_terminal_name_for_harness(harness: str) -> str:
     """
     Return the runner terminal resource name for a native harness.

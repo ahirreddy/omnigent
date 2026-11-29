@@ -5950,6 +5950,33 @@ def _confirm_tui_dialog(
     return False
 
 
+def _goal_status_from_pane(pane: str) -> str | None:
+    """Read the goal badge in the footer or right-aligned above the composer frame."""
+    lines = pane.splitlines()
+    badge = re.compile(r"(?:^|\s)◎\s+/goal (active|paused)(?=\s|$)")
+    for index in range(len(lines) - 1, -1, -1):
+        if not _is_box_rule(lines[index]):
+            continue
+        for line in lines[index + 1 :]:
+            if match := badge.search(line):
+                return match.group(1)
+        # Current Claude versions put the badge just above the opening rule.
+        for opening in range(index - 1, 0, -1):
+            if not _is_box_rule(lines[opening]):
+                continue
+            chrome = lines[opening - 1]
+            if (
+                lines[opening + 1].lstrip().startswith(_CLAUDE_PROMPT_GLYPH)
+                and chrome.startswith("  ")
+                and abs(len(chrome.rstrip()) - len(lines[opening].rstrip())) <= 4
+                and (match := badge.search(chrome))
+            ):
+                return match.group(1)
+            break
+        break
+    return None
+
+
 def _permission_mode_from_pane(pane: str) -> str | None:
     """
     Read Claude Code's current permission mode off a captured pane.
@@ -6104,6 +6131,7 @@ class PaneSignals:
     permission_mode: str | None = None
     btw_overlay: BtwOverlay | None = None
     api_retry: ApiRetry | None = None
+    goal_status: str | None = None
 
 
 def _btw_overlay_parts(pane: str) -> tuple[list[str], str] | None:
@@ -10129,6 +10157,7 @@ def read_pane_signals(bridge_dir: Path) -> PaneSignals:
         permission_mode=_permission_mode_from_pane(pane),
         btw_overlay=_btw_overlay_from_pane(pane),
         api_retry=_api_retry_from_pane(pane),
+        goal_status=_goal_status_from_pane(pane),
     )
 
 

@@ -97,6 +97,7 @@ from omnigent.entities import (
     parse_item_data,
 )
 from omnigent.errors import ErrorCode, OmnigentError, StaleCursorError
+from omnigent.native.goals import NativeGoalReport, NativeGoalSnapshot, StoredNativeGoal
 from omnigent.native.native_coding_agents import native_coding_agent_for_wrapper_label
 from omnigent.native.session_todos import validate_session_todos
 from omnigent.session_import.models import IMPORT_SOURCE_LABEL_KEY
@@ -187,6 +188,7 @@ _RECOVERY_LABEL_KEYS = tuple(
     RECOVERY_LABEL_PREFIX + field.name for field in fields(SessionRecovery)
 )
 
+_NATIVE_GOAL_STATE_KEY = "_omnigent_native_goal_snapshot_v1"
 _SESSION_TODOS_STATE_KEY = "_omnigent_native_plan_snapshot_v1"
 _RUNNER_BINDING_LIMIT = 200
 _RUNNER_HOST_LOOKUP_LIMIT = 10_000
@@ -194,8 +196,8 @@ _RUNNER_HOST_LOOKUP_LIMIT = 10_000
 
 def _decode_session_state(
     value: str | None,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Split policy state from the reserved native Plan snapshot."""
+) -> tuple[dict[str, Any], list[dict[str, Any]], StoredNativeGoal | None]:
+    """Separate policy state from the native plan and goal snapshots."""
     state = json.loads(value) if value else {}
     if not isinstance(state, dict):
         raise TypeError("session_state must decode to an object")
@@ -204,16 +206,25 @@ def _decode_session_state(
     if raw_todos is not None:
         with suppress(TypeError, ValueError):
             todos = validate_session_todos(raw_todos)
-    return state, todos
+    goal = state.pop(_NATIVE_GOAL_STATE_KEY, None)
+    native_goal = None
+    if goal is not None:
+        with suppress(ValueError):
+            native_goal = StoredNativeGoal.model_validate(goal)
+    return state, todos, native_goal
 
 
 def _encode_session_state(
     state: dict[str, Any],
     todos: list[dict[str, Any]] | None,
+    goal: StoredNativeGoal | None,
 ) -> str:
     """Serialize policy state while preserving an optional Plan snapshot."""
     payload = dict(state)
     payload.pop(_SESSION_TODOS_STATE_KEY, None)
+    payload.pop(_NATIVE_GOAL_STATE_KEY, None)
+    if goal is not None:
+        payload[_NATIVE_GOAL_STATE_KEY] = goal.model_dump()
     if todos:
         payload[_SESSION_TODOS_STATE_KEY] = todos
     return json.dumps(payload, separators=(",", ":"))
@@ -345,7 +356,9 @@ def _to_conversation(
         callers pass the JOINed ``{key: value}`` map.
     :returns: A :class:`Conversation` dataclass instance.
     """
-    session_state, session_todos = _decode_session_state(meta.session_state if meta else None)
+    session_state, session_todos, native_goal = _decode_session_state(
+        meta.session_state if meta else None
+    )
     session_usage: dict[str, Any] = {}
     if meta and meta.session_usage:
         session_usage = json.loads(meta.session_usage)
@@ -369,6 +382,7 @@ def _to_conversation(
         session_state=session_state,
         session_usage=session_usage,
         session_todos=session_todos,
+        native_goal=native_goal.public_snapshot() if native_goal is not None else None,
         reasoning_effort=overrides["reasoning_effort"],
         model_override=overrides["model_override"],
         inference_snapshot=(
@@ -1912,8 +1926,8 @@ class SqlAlchemyConversationStore(ConversationStore):
                 q = q.with_for_update()
             meta = session.scalars(q).first()
             if meta is not None:
-                _, todos = _decode_session_state(meta.session_state)
-                meta.session_state = _encode_session_state(state, todos)
+                _, todos, goal = _decode_session_state(meta.session_state)
+                meta.session_state = _encode_session_state(state, todos, goal)
 
         run_write_transaction(self._session_immediate, "set_session_state", write)
 
@@ -1951,6 +1965,50 @@ class SqlAlchemyConversationStore(ConversationStore):
 
         run_write_transaction(self._session_immediate, "set_session_usage", write)
 
+    def set_native_goal(
+        self,
+        conversation_id: str,
+        report: NativeGoalReport,
+    ) -> NativeGoalSnapshot | None:
+        """Atomically accept a newer observation from the session's current runner."""
+
+        def write(session: Session) -> NativeGoalSnapshot | None:
+            query = select(SqlConversationMetadata).where(
+                SqlConversationMetadata.workspace_id == current_workspace_id(),
+                SqlConversationMetadata.id == conversation_id,
+            )
+            if self._meta_supports_for_update:
+                query = query.with_for_update()
+            meta = session.scalars(query).first()
+            if meta is None or meta.runner_id != report.runner_id:
+                raise OmnigentError(
+                    "Session is not bound to this runner", code=ErrorCode.FORBIDDEN
+                )
+            if meta.external_session_id is None:
+                raise OmnigentError(
+                    "Native session binding is pending", code=ErrorCode.RUNNER_UNAVAILABLE
+                )
+            if meta.external_session_id != report.external_session_id:
+                raise OmnigentError(
+                    "Goal belongs to another native session", code=ErrorCode.FORBIDDEN
+                )
+            state, todos, previous = _decode_session_state(meta.session_state)
+            published_at = report.reported_at
+            if previous is not None:
+                if (
+                    previous.report.runner_id == report.runner_id
+                    and previous.report.source == report.source
+                    and previous.report.external_session_id == report.external_session_id
+                    and previous.report.reported_at >= report.reported_at
+                ):
+                    return None
+                published_at = max(published_at, previous.published_at + 1)
+            stored = StoredNativeGoal(report=report, published_at=published_at)
+            meta.session_state = _encode_session_state(state, todos, stored)
+            return stored.public_snapshot()
+
+        return run_write_transaction(self._session_immediate, "set_native_goal", write)
+
     def set_session_todos(
         self,
         conversation_id: str,
@@ -1972,8 +2030,8 @@ class SqlAlchemyConversationStore(ConversationStore):
             meta = session.scalars(q).first()
             if meta is None:
                 return None
-            state, previous = _decode_session_state(meta.session_state)
-            meta.session_state = _encode_session_state(state, validated)
+            state, previous, goal = _decode_session_state(meta.session_state)
+            meta.session_state = _encode_session_state(state, validated, goal)
             return SessionTodosUpdate(id=uuid.uuid4().hex, previous=previous)
 
         return run_write_transaction(self._session_immediate, "set_session_todos", write)

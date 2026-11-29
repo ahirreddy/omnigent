@@ -71,6 +71,7 @@ from omnigent.harnesses.codex_native.elicitation import (
 from omnigent.harnesses.codex_native.elicitation import (
     is_codex_request_id as _is_codex_request_id,
 )
+from omnigent.harnesses.codex_native.goals import codex_goal_to_api
 from omnigent.inner.databricks_executor import DatabricksAuthError
 from omnigent.native._native_forwarder_health import (
     note_post_success as note_native_post_success,
@@ -89,6 +90,8 @@ from omnigent.native._native_supersession import (
     post_clear_supersession,
     unfiled_clear_replacement_body,
 )
+from omnigent.native.goal_reports import NativeGoalReports
+from omnigent.native.goals import NativeGoal
 from omnigent.process_logging import log_info_once
 from omnigent.runner.launch_failure import is_codex_provider_auth_failure
 from omnigent.runtime.tool_output import cap_tool_output
@@ -815,6 +818,9 @@ class _CodexForwarderState:
     child_usage_baselines: dict[str, _UsageTotals] = field(default_factory=dict)
     child_usage_baseline_dir: Path | None = None
     goal_status: str | None = None
+    goal_reports: NativeGoalReports = field(
+        default_factory=lambda: NativeGoalReports("codex-native")
+    )
     posted_background_work_running: bool | None = None
     background_work_unsupported: bool = False
     goal_updates: int = 0
@@ -1118,6 +1124,8 @@ class _CodexForwarderState:
         # subscribed. Its sidebar flag is unknown until that sync posts it, and
         # a read still in flight for the old thread must not land on the new one.
         self.cancel_background_terminal_poll()
+        self.goal_reports.cancel()
+        self.goal_reports = NativeGoalReports("codex-native", self.goal_reports.runner_id)
         self.goal_status = None
         self.goal_updates += 1
         self.goal_unknown = False
@@ -2887,6 +2895,7 @@ async def supervise_forwarder(
     client: CodexAppServerClient | None = None,
     auth: httpx.Auth | None = None,
     ap_transport: httpx.AsyncBaseTransport | None = None,
+    runner_id: str | None = None,
     relaunch_terminal: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> None:
     """
@@ -2950,6 +2959,7 @@ async def supervise_forwarder(
         )
         forwarder_state = _CodexForwarderState(
             parent_session_id=session_id,
+            goal_reports=NativeGoalReports("codex-native", runner_id),
             codex_client=client,
             child_usage_baseline_dir=bridge_dir,
         )
@@ -3091,6 +3101,7 @@ async def supervise_forwarder(
             stream_error = exc
             raise
         finally:
+            forwarder_state.goal_reports.cancel()
             side_chat.unregister_side_chat_forwarder(bridge_dir, client)
             # Stop producers before draining their output while the HTTP client is open.
             background_tasks = [subscribe_task, side_chat_task]
@@ -4876,10 +4887,33 @@ async def _sync_background_work_running(
                 forwarder_state.posted_background_tasks = tasks
 
 
+def _observe_codex_goal(
+    reports: NativeGoalReports,
+    client: httpx.AsyncClient,
+    session_id: str,
+    thread_id: str,
+    payload: dict[str, object],
+) -> None:
+    """Only a matching, complete goal or an explicit null may change the durable snapshot."""
+    if "goal" not in payload:
+        return
+    goal = payload["goal"]
+    if goal is None:
+        reports.observe(client, session_id, thread_id, None)
+    elif isinstance(goal, dict) and goal.get("threadId") == thread_id:
+        try:
+            normalized = NativeGoal.model_validate(codex_goal_to_api(goal))
+        except ValueError:
+            return
+        reports.observe(client, session_id, thread_id, normalized)
+
+
 async def _read_thread_goal(
     codex_client: CodexAppServerClient,
     *,
     thread_id: str,
+    ap_client: httpx.AsyncClient,
+    session_id: str,
     forwarder_state: _CodexForwarderState,
 ) -> None:
     """
@@ -4919,6 +4953,8 @@ async def _read_thread_goal(
         return
     forwarder_state.goal_unknown = False
     result = response.get("result")
+    if isinstance(result, dict):
+        _observe_codex_goal(forwarder_state.goal_reports, ap_client, session_id, thread_id, result)
     goal = result.get("goal") if isinstance(result, dict) else None
     status = goal.get("status") if isinstance(goal, dict) else None
     forwarder_state.goal_status = status if isinstance(status, str) else None
@@ -4949,7 +4985,13 @@ async def _resync_background_work(
     :param forwarder_state: Mutable forwarder state for the connection.
     :returns: None.
     """
-    await _read_thread_goal(codex_client, thread_id=thread_id, forwarder_state=forwarder_state)
+    await _read_thread_goal(
+        codex_client,
+        thread_id=thread_id,
+        forwarder_state=forwarder_state,
+        ap_client=ap_client,
+        session_id=session_id,
+    )
     if _bridge_turn_is_active(bridge_dir):
         await _sync_background_work_running(
             ap_client, session_id=session_id, forwarder_state=forwarder_state
@@ -5167,6 +5209,14 @@ async def _handle_thread_goal_notification(
     :param forwarder_state: Mutable forwarder state holding the goal status.
     :returns: None.
     """
+    event_thread = _thread_id_from_params(params)
+    if event_thread is not None:
+        if method == _CODEX_THREAD_GOAL_CLEARED_METHOD:
+            forwarder_state.goal_reports.observe(client, session_id, event_thread, None)
+        elif isinstance(params.get("goal"), dict):
+            _observe_codex_goal(
+                forwarder_state.goal_reports, client, session_id, event_thread, params
+            )
     status: str | None = None
     if method != _CODEX_THREAD_GOAL_CLEARED_METHOD:
         goal = params.get("goal")

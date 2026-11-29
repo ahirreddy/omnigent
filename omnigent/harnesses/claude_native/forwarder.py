@@ -61,6 +61,7 @@ from omnigent.harnesses.claude_native.bridge import (
     write_resume_cost_baseline,
 )
 from omnigent.harnesses.claude_native.diagnostics import ClaudeDebugLogFollower
+from omnigent.harnesses.claude_native.goals import ClaudeGoalTranscript
 from omnigent.harnesses.claude_native.message_display_hook import MESSAGE_DELTAS_FILE
 from omnigent.harnesses.claude_native.status import sync_raw_status_context
 from omnigent.inner.hook_scripts.subagent_router import AGENT_TOOL_NAMES
@@ -83,6 +84,7 @@ from omnigent.native.failure_telemetry import (
     native_failure_id,
     normalize_failure_context,
 )
+from omnigent.native.goal_reports import NativeGoalReports
 from omnigent.process_logging import harness_stderr_capture_enabled
 from omnigent.runner.transports.ws_tunnel.event_delivery import RunnerEventDispatcher
 from omnigent.runtime.tool_output import cap_tool_output
@@ -997,6 +999,10 @@ class _ForwardDedupeState:
     # single ``capture-pane`` subprocess (feeding both the permission-mode and
     # /btw signals) spawns at _PANE_POLL_INTERVAL_S, not every poll.
     pane_next_read: float = 0.0
+    goal_transcript: ClaudeGoalTranscript = field(default_factory=ClaudeGoalTranscript)
+    goal_reports: NativeGoalReports = field(
+        default_factory=lambda: NativeGoalReports("claude-native")
+    )
     # Turn-settle latch driving the scheduled-wake boundary. The Stop edge
     # records the ended turn's id as PENDING; it activates (moves to
     # ``settled_response_id``) only once a fully-consumed transcript batch
@@ -1378,6 +1384,7 @@ async def forward_claude_transcript_to_session(
     bridge_dir: Path,
     agent_name: str,
     start_at_end: bool,
+    runner_id: str | None = None,
     poll_interval_s: float = _DEFAULT_POLL_INTERVAL_S,
     auth: httpx.Auth | None = None,
     skip_user_messages: bool = False,
@@ -1441,7 +1448,7 @@ async def forward_claude_transcript_to_session(
     # Dedupe: Claude rewrites the same usage block every poll until
     # the next assistant entry; only POST on real change. Mutated in
     # place by ``_forward_available_items`` and carried across polls.
-    dedupe = _ForwardDedupeState()
+    dedupe = _ForwardDedupeState(goal_reports=NativeGoalReports("claude-native", runner_id))
     # Size-keyed transcript cost cache for ``_forward_session_cost`` — keeps
     # the per-poll cost reconciliation from re-parsing unchanged transcripts.
     # Reset on /clear and /fork rotations alongside ``dedupe``.
@@ -1487,7 +1494,9 @@ async def forward_claude_transcript_to_session(
             timeout=subagent_timeout,
             event_dispatcher=event_dispatcher,
         ) as subagent_client,
+        contextlib.AsyncExitStack() as cleanup,
     ):
+        cleanup.callback(lambda: dedupe.goal_reports.cancel())
         loop_failures = 0
         loop_failure_logged_at = 0.0
         while True:
@@ -1573,7 +1582,10 @@ async def forward_claude_transcript_to_session(
                         # A rotated session is a fresh dedupe context — reseed
                         # so the new session's first model observation doesn't
                         # post against the prior session's baseline.
-                        dedupe = _ForwardDedupeState()
+                        dedupe.goal_reports.cancel()
+                        dedupe = _ForwardDedupeState(
+                            goal_reports=NativeGoalReports("claude-native", runner_id)
+                        )
                         # The rotated session resolves to a new transcript +
                         # subagents/ dir, so prior cost entries are dead; drop
                         # them so cost is recomputed fresh for the new session.
@@ -1617,7 +1629,10 @@ async def forward_claude_transcript_to_session(
                         # A rotated session is a fresh dedupe context — reseed
                         # so the new session's first model observation doesn't
                         # post against the prior session's baseline.
-                        dedupe = _ForwardDedupeState()
+                        dedupe.goal_reports.cancel()
+                        dedupe = _ForwardDedupeState(
+                            goal_reports=NativeGoalReports("claude-native", runner_id)
+                        )
                         # The rotated session resolves to a new transcript +
                         # subagents/ dir, so prior cost entries are dead; drop
                         # them so cost is recomputed fresh for the new session.
@@ -1675,6 +1690,20 @@ async def forward_claude_transcript_to_session(
                             hooks_cutoff_byte_offset=None,
                         )
                     elif transcript_path is not None:
+                        native_id = read_claude_session_id(bridge_dir)
+                        if native_id:
+                            previous_goal = dedupe.goal_transcript.observation
+                            observed_goal = await asyncio.to_thread(
+                                dedupe.goal_transcript.read, transcript_path, native_id
+                            )
+                            if observed_goal is not None and (
+                                observed_goal != previous_goal
+                                or native_id != dedupe.goal_reports.native_id
+                            ):
+                                stamp, goal = observed_goal
+                                dedupe.goal_reports.observe(
+                                    client, current_session_id, native_id, goal, reported_at=stamp
+                                )
                         state = await _ensure_state_for_transcript(
                             bridge_dir=bridge_dir,
                             state=state,
@@ -3725,6 +3754,7 @@ async def supervise_forwarder(
     bridge_dir: Path,
     agent_name: str,
     start_at_end: bool,
+    runner_id: str | None = None,
     poll_interval_s: float = _DEFAULT_POLL_INTERVAL_S,
     auth: httpx.Auth | None = None,
     skip_user_messages: bool = False,
@@ -3788,6 +3818,7 @@ async def supervise_forwarder(
                 bridge_dir=bridge_dir,
                 agent_name=agent_name,
                 start_at_end=start_at_end,
+                runner_id=runner_id,
                 poll_interval_s=poll_interval_s,
                 auth=auth,
                 skip_user_messages=skip_user_messages,
@@ -6634,6 +6665,20 @@ async def _forward_pane_signals(
     signals, observed_hooks = await asyncio.to_thread(
         _read_pane_observation, bridge_dir, session_id=session_id
     )
+    goal_reports = dedupe.goal_reports
+    current = goal_reports.latest
+    if (
+        signals.goal_status
+        and current is not None
+        and current.goal is not None
+        and goal_reports.native_id
+    ):
+        goal_reports.observe(
+            client,
+            session_id,
+            goal_reports.native_id,
+            current.goal.model_copy(update={"status": signals.goal_status}),
+        )
     await _relay_permission_mode(
         client, session_id=session_id, mode=signals.permission_mode, dedupe=dedupe
     )

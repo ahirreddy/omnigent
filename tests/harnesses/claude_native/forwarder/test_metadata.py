@@ -1417,3 +1417,102 @@ async def test_forward_pane_signals_interrupts_a_rejected_api_retry_only_after_r
         *(["escape"] * escape_count),
     ]
     assert len(sent_keys) == int(should_interrupt)
+
+
+def test_goal_restores_from_native_attachment_and_respects_terminal_boundaries(
+    tmp_path: Path,
+) -> None:
+    from omnigent.harnesses.claude_native.bridge import _goal_status_from_pane
+    from omnigent.harnesses.claude_native.goals import ClaudeGoalTranscript
+
+    path = tmp_path / "main.jsonl"
+    reader = ClaudeGoalTranscript()
+
+    def frame(attachment, **envelope):
+        return (
+            json.dumps(
+                {
+                    "type": "attachment",
+                    "sessionId": "native-id",
+                    "timestamp": "2026-01-01T12:00:00Z",
+                    "attachment": attachment,
+                    **envelope,
+                }
+            )
+            + "\n"
+        )
+
+    active = {
+        "type": "goal_status",
+        "met": False,
+        "sentinel": True,
+        "condition": "repair the fixture",
+    }
+    path.write_text(
+        frame(active, isSidechain=True)
+        + frame(active, sessionId="other")
+        + frame(active, type="assistant")
+    )
+    assert reader.read(path, "native-id") is None
+    with path.open("a") as stream:
+        stream.write(frame(active).rstrip("\n"))
+    assert reader.read(path, "native-id") is None
+    with path.open("a") as stream:
+        stream.write("\n")
+    observation = reader.read(path, "native-id")
+    assert observation and observation[1] and observation[1].objective == "repair the fixture"
+    assert ClaudeGoalTranscript().read(path, "native-id") == observation
+    with path.open("a") as stream:
+        stream.write(frame({**active, "met": True, "condition": None}))
+        stream.write(frame({**active, "failed": "false"}))
+    assert reader.read(path, "native-id") == observation
+    for terminal in (
+        {"met": True, "sentinel": True},
+        {"met": True},
+        {"met": False, "failed": True},
+    ):
+        with path.open("a") as stream:
+            stream.write(frame({**active, **terminal}))
+        assert reader.read(path, "native-id") == (observation[0], None)
+    rule = "─" * 60
+    assert _goal_status_from_pane("◎ /goal paused\n" + rule + "\n❯ /goal active\n" + rule) is None
+    chrome = "● high · /effort · ◎ /goal paused".rjust(len(rule) - 2)
+    assert _goal_status_from_pane(f"{chrome}\n{rule}\n❯ \n{rule}") == "paused"
+    assert _goal_status_from_pane(f"Chat mentions ◎ /goal paused\n{rule}\n❯ \n{rule}") is None
+    assert _goal_status_from_pane(rule + "\n◎ /goal paused") == "paused"
+    assert _goal_status_from_pane(rule + "\n⏵⏵ auto mode on · ◎ /goal active (5m)") == "active"
+
+
+async def test_goal_retry_delivers_newest_observation_and_keeps_clear(tmp_path: Path) -> None:
+    from omnigent.native.goal_reports import NativeGoalReports
+    from omnigent.native.goals import NativeGoal
+
+    started, release, cleared = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    reports = []
+
+    async def receive(request: httpx.Request) -> httpx.Response:
+        snapshot = json.loads(request.content)["data"]
+        reports.append(snapshot)
+        if len(reports) == 1:
+            started.set()
+            await release.wait()
+            return httpx.Response(503)
+        cleared.set()
+        return httpx.Response(202)
+
+    sender = NativeGoalReports("claude-native", "fixture-runner")
+    async with httpx.AsyncClient(
+        base_url="http://example.test", transport=httpx.MockTransport(receive)
+    ) as client:
+        sender.observe(
+            client,
+            "ap-session",
+            "native-id",
+            NativeGoal(objective="Make the sample pass", status="active"),
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        sender.observe(client, "ap-session", "native-id", None)
+        release.set()
+        await asyncio.wait_for(cleared.wait(), 3)
+        assert [r["external_session_id"] for r in reports] == ["native-id", "native-id"]
+        assert reports[1]["goal"] is None and reports[1]["reported_at"] > reports[0]["reported_at"]

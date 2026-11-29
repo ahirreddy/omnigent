@@ -457,3 +457,36 @@ def test_create_session_with_ordinary_labels_succeeds(
     conv = conversation_store.get_conversation(resp.json()["id"])
     assert conv is not None
     assert conv.labels["team"] == "ml"
+
+
+def test_only_owner_or_bound_runner_can_mirror_native_goals(stores) -> None:
+    from omnigent._wrapper_labels import CLAUDE_NATIVE_WRAPPER_VALUE, WRAPPER_LABEL_KEY
+
+    runner = token_bound_runner_id(_RUNNER_TOKEN)
+    session_id = _seed_session(stores, owner=ALICE, editor=BOB, runner_id=runner)
+    store = stores[0]
+    store.set_labels(session_id, {WRAPPER_LABEL_KEY: CLAUDE_NATIVE_WRAPPER_VALUE})
+    store.set_external_session_id(session_id, "native-goal-fixture")
+    event = {
+        "type": "external_native_goal",
+        "data": {
+            "source": "claude-native",
+            "runner_id": runner,
+            "external_session_id": "native-goal-fixture",
+            "reported_at": 123456,
+            "goal": {"objective": "Finish verification", "status": "active"},
+        },
+    }
+    with TestClient(_multi_user_app(stores)) as client:
+        path = f"/v1/sessions/{session_id}/events"
+        assert client.post(path, json=event, headers={"X-Forwarded-Email": BOB}).status_code == 403
+        assert not store.get_conversation(session_id).native_goal
+        assert client.post(path, json=event, headers={"X-Forwarded-Email": ALICE}).is_success
+        event["data"].update(reported_at=123457, goal=None)
+        response = client.post(
+            path,
+            json=event,
+            headers={"X-Forwarded-Email": BOB, RUNNER_TUNNEL_TOKEN_HEADER: _RUNNER_TOKEN},
+        )
+        assert response.is_success, response.text
+        assert store.get_conversation(session_id).native_goal.goal is None
