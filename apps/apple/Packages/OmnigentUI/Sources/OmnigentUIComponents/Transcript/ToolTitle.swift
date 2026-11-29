@@ -14,15 +14,18 @@ nonisolated enum ToolTitle {
     let (server, name) = split(tool)
     var values = object(arguments)
     if server == nil, let arguments {
-      let fields = CLIToolArguments(arguments)
-      if ToolRunSummary.category(of: name) == .shell,
-        let command = fields.value(["command", "cmd", "script"])
-          ?? (fields.bare.isEmpty || fields.bare == "{}" ? nil : fields.bare)
-      {
-        return commandTitle(command)
-      }
       if values.isEmpty {
-        for field in fields.fields { values[field.key] = field.value }
+        let source = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        if source.first != "{", source.first != "[" {
+          for field in CLIToolArguments(source).fields { values[field.key] = field.value }
+        }
+      }
+      if ToolRunSummary.category(of: name) == .shell {
+        for key in ["command", "cmd", "script"] {
+          let command =
+            values[key] as? String ?? (values[key] as? [String])?.joined(separator: "\n")
+          if let command, !command.isEmpty { return commandTitle(command) }
+        }
       }
     }
     let formatted = server == nil ? format(name, arguments: values) : nil
