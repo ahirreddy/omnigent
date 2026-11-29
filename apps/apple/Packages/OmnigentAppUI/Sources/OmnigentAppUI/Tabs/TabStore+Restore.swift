@@ -6,6 +6,7 @@ extension TabStore {
     var seen = Set<String>()
     let unique = snapshot.tabs.filter { seen.insert($0.id).inserted }
     // A primary chat is never reopened: it leaves only with its session.
+    dismissedSideChats = snapshot.dismissedSideChats
     closed = Array(snapshot.closed.filter { !$0.content.isPrimaryChat }.suffix(Self.closedLimit))
     split = nil
     layout = nil

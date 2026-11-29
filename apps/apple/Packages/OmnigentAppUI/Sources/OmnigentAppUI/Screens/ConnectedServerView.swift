@@ -219,7 +219,7 @@ public struct ConnectedServerView: View {
     switch destination {
     case .session(let id):
       if let chat = chat(id, in: ownerID, sideChatOf: source) {
-        normalGridDrop(chat.id(id), for: id)
+        sessionChat(chat, ownerID: ownerID ?? id, sideChatOf: source)
       } else {
         LoadingCaption(title: "Opening the session\u{2026}")
       }

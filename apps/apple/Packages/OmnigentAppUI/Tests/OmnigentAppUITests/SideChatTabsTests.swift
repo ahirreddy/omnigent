@@ -7,6 +7,55 @@ import Testing
 @MainActor
 @Suite("Side chat tabs")
 struct SideChatTabsTests {
+  @Test(
+    "New server-side side chats open behind the parent; dismissed ones stay closed across launches")
+  func discovery() throws {
+    let store = TabStore()
+    let parent = store.open(.chat(sessionID: "p"))
+    store.open(.subagent(parentID: "p", childID: "worker"), select: false)
+    store.restoreSideChats(["new", "worker", "new", "later"], ownerID: "p")
+    #expect(store.tabs.compactMap(\.content.conversationID) == ["p", "worker", "new", "later"])
+    #expect(store.selectedID == parent.id)
+    let side = try #require(store.tabs.first { $0.content.conversationID == "new" })
+    store.close(side.id)
+    for id in 0...TabStore.closedLimit {
+      store.close(store.open(.sideChat(sessionID: "p", rowID: "row-\(id)")).id)
+    }
+    #expect(!store.closed.contains(side))
+    let data = try JSONEncoder().encode(store.snapshot)
+    let decoder = JSONDecoder()
+    let restored = TabStore(try decoder.decode(TabWindowSnapshot.self, from: data))
+    restored.restoreSideChats(["new", "later"] + (0..<30).map { "discovered-\($0)" }, ownerID: "p")
+    #expect(!restored.tabs.contains { $0.content.conversationID == "new" })
+    #expect(restored.tabs.filter { $0.content.kind == .sideChat }.count == 20)
+  }
+
+  @Test("A failed stop keeps its chat open; only a real side chat is stopped")
+  func closingStopsOnlySideChats() async throws {
+    let store = TabStore()
+    store.open(.chat(sessionID: "p"))
+    var stopped = [String]()
+    store.stopSideChat = { child in
+      stopped.append(child)
+      return stopped.count > 1
+    }
+    let side = store.open(.sideChatSession(parentID: "p", childID: "side"))
+    let worker = store.open(.subagent(parentID: "p", childID: "worker"))
+    let pending = store.open(.sideChatSession(parentID: "p", childID: nil))
+    store.requestClose(worker.id)
+    store.requestClose(pending.id)
+    store.requestClose(side.id)
+    store.requestClose(side.id)
+    try await eventually("the refused stop") {
+      stopped.count == 1 && store.stoppingSideChats.isEmpty
+    }
+    #expect(store.tab(side.id) != nil)
+    #expect(stopped == ["side"])
+    store.closeOthers(store.tabs[0].id)
+    try await eventually("the confirmed stop") { store.tab(side.id) == nil }
+    #expect(stopped == ["side", "side"])
+  }
+
   @Test("Each new side chat is its own tab with its draft, grouped under its session")
   func pendingTabs() throws {
     let session = try ServerSession.demo()

@@ -113,7 +113,7 @@ nonisolated struct LegacyWindowRecord: Decodable, Sendable {
 /// reason instead of losing the rest.
 nonisolated enum LenientSnapshot {
   private enum CodingKeys: String, CodingKey {
-    case selectedID, tabs, closed, split, layout
+    case selectedID, tabs, closed, split, layout, dismissedSideChats
   }
 
   static func decode(from decoder: any Decoder) throws -> (TabWindowSnapshot, [String]) {
@@ -125,7 +125,10 @@ nonisolated enum LenientSnapshot {
       tabs: tabs.compactMap(\.tab),
       selectedID: try container.decodeIfPresent(String.self, forKey: .selectedID),
       closed: closed.compactMap(\.tab), split: split?.split,
-      layout: try? container.decode(PaneLayout<String>.self, forKey: .layout))
+      layout: try? container.decode(PaneLayout<String>.self, forKey: .layout),
+      dismissedSideChats: try container.decodeIfPresent(
+        Set<String>.self, forKey: .dismissedSideChats)
+        ?? Set(closed.compactMap { $0.tab?.content.discoverableChildID }))
     return (snapshot, (tabs + closed).compactMap(\.problem) + [split?.problem].compactMap { $0 })
   }
 
@@ -134,6 +137,9 @@ nonisolated enum LenientSnapshot {
     try container.encode(snapshot.tabs, forKey: .tabs)
     try container.encodeIfPresent(snapshot.selectedID, forKey: .selectedID)
     try container.encode(snapshot.closed, forKey: .closed)
+    if !snapshot.dismissedSideChats.isEmpty {
+      try container.encode(snapshot.dismissedSideChats, forKey: .dismissedSideChats)
+    }
     try container.encodeIfPresent(snapshot.layout, forKey: .layout)
     try container.encodeIfPresent(snapshot.split, forKey: .split)
   }

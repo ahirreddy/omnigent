@@ -10,6 +10,7 @@ extension TabStore {
   /// - Parameter id: The tab.
   public func close(_ id: String) {
     guard canClose(id), let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+    if let child = tabs[index].content.discoverableChildID { dismissedSideChats.insert(child) }
     remove(at: index, remember: tabs[index].content != .newTab)
   }
 
@@ -19,6 +20,15 @@ extension TabStore {
   public func requestClose(_ id: String) {
     if case .terminal = tab(id)?.content {
       if closingShell == nil { closingShell = id }
+    } else if case .sideChatSession(_, let childID?) = tab(id)?.content, let stopSideChat {
+      guard stoppingSideChats.insert(id).inserted else { return }
+      Task {
+        defer { stoppingSideChats.remove(id) }
+        guard await stopSideChat(childID),
+          tab(id)?.content.conversationID == childID
+        else { return }
+        close(id)
+      }
     } else {
       close(id)
     }
@@ -60,7 +70,7 @@ extension TabStore {
       pendingCloseTabs = closable.map(\.id)
       closingShell = firstShell.id
     } else {
-      for tab in closable { close(tab.id) }
+      for tab in closable { requestClose(tab.id) }
     }
   }
 

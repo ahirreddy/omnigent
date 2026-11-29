@@ -169,8 +169,12 @@ struct ChildTabsTests {
     #expect(window.strip.last?.title == "Side chat 1")
     #expect(window.strip.last?.kind == .sideChat)
 
+    let sideEvents = "/v1/sessions/conv_side/events"
+    window.server.route(sideEvents, method: "POST", .json("{}", status: 202))
     group.requestClose(tab.id)
-    #expect(group.selectedID == chat.id)
+    try await eventually("the stop of the side chat") { group.selectedID == chat.id }
+    #expect(
+      try window.server.posted(sideEvents).compactMap { $0["type"] as? String } == ["stop_session"])
     routes.openSession("conv_side")
     let reopened = try #require(group.selected)
     #expect(reopened.content == .sideChatSession(parentID: "conv_a", childID: "conv_side"))

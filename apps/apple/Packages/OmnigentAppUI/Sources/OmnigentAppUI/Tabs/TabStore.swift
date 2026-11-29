@@ -54,6 +54,10 @@ public final class TabStore {
     didSet { if closingShell == nil { pendingCloseTabs = [] } }
   }
   var pendingCloseTabs: [String] = []
+  var dismissedSideChats: Set<String> = []
+  @ObservationIgnored var stoppingSideChats: Set<String> = []
+  @ObservationIgnored var stopSideChat: (@MainActor (String) async -> Bool)?
+
   /// The tabs that were busy at the last ``noteBusy(_:)``.
   @ObservationIgnored private var busy: Set<String> = []
 
@@ -104,7 +108,7 @@ public final class TabStore {
         TabSplitSnapshot(
           trailingIDs: tabs.map(\.id).filter($0.trailing.contains), focused: $0.focused,
           otherSelectedID: $0.otherSelectedID, fraction: $0.fraction)
-      }, layout: layout)
+      }, layout: layout, dismissedSideChats: dismissedSideChats)
   }
 
   /// The split view's state for the strip and the panes.
@@ -324,6 +328,7 @@ public final class TabStore {
   // MARK: Internals
 
   func insert(_ tab: AppTab, placement: Placement) {
+    if let id = tab.content.discoverableChildID { dismissedSideChats.remove(id) }
     if split?.focused == .trailing { split?.trailing.insert(tab.id) }
     let bounds = segment(of: tab, in: tabs)
     var index: Int

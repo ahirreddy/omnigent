@@ -74,6 +74,21 @@ public final class ServerSession {
     remoteBrowsersForced = forced
     remoteBrowsers = (remoteBrowser ?? RemoteBrowserAvailability.connector(core: connection.core))
       .map { RemoteBrowserTabs(connector: $0, offered: forced) }
+    tabs.stopSideChat = { [weak connection, weak tabs] childID in
+      guard let connection else { return false }
+      let stop: @MainActor () async -> Bool = {
+        let stopped = await connection.sessionList.stop(childID)
+        if !stopped {
+          tabs?.sideChatStopFailure =
+            connection.sessionList.lastError?.message ?? "Could not close the side chat."
+        }
+        return stopped
+      }
+      if let composer = connection.openConversation(childID)?.composer {
+        return await composer.stopSideChat(using: stop)
+      }
+      return await stop()
+    }
   }
 
   /// A session over the live host services, with this build's Keychain (see

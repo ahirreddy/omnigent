@@ -61,6 +61,14 @@ extension ServerSession {
 
   /// `sessionID`'s place from what the open conversations and the session list know of it.
   func knownPlacement(of sessionID: String) -> ChildPlacement? {
+    for (ownerID, group) in tabs.groups {
+      if let tab = group.tabs.first(where: { $0.content.discoverableChildID == sessionID }) {
+        if case .sideChatSession = tab.content {
+          return ChildPlacement(ownerID: ownerID, isSideChat: true, name: nil)
+        }
+        return ChildPlacement(ownerID: ownerID, isSideChat: false, name: tab.title)
+      }
+    }
     let known = KnownChildren(openSessionIDs.compactMap(connection.openConversation))
     let list = connection.sessionList
     let connection = connection

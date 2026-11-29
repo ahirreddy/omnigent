@@ -119,6 +119,14 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     }
   }
 
+  var discoverableChildID: String? {
+    switch self {
+    case .sideChatSession(_, let id): id
+    case .subagent(_, let id): id
+    default: nil
+    }
+  }
+
   /// The sessions a built tab keeps open: its session's, and a side chat's or sub-agent's own.
   public var openSessionIDs: [String] {
     switch self {
@@ -221,10 +229,19 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
   public var selectedID: String?
   /// Closed tabs, oldest first; Reopen Closed Tab takes the last.
   public var closed: [AppTab]
+  /// Side chats explicitly dismissed here, including those no longer in the reopen history.
+  public var dismissedSideChats: Set<String>
   /// The split view, when the window has two panes.
   public var split: TabSplitSnapshot?
   /// Visible tabs in a recursively divided workspace.
   public var layout: PaneLayout<String>?
+
+  /// Restores saved tabs, including snapshots written before dismissed side chats were recorded.
+  /// - Parameter decoder: The saved tab state.
+  /// - Throws: A decoding error if the snapshot cannot be read.
+  public init(from decoder: any Decoder) throws {
+    self = try LenientSnapshot.decode(from: decoder).0
+  }
 
   /// Creates a snapshot.
   /// - Parameters:
@@ -233,13 +250,16 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
   ///   - closed: Closed tabs.
   ///   - split: The two-pane view.
   ///   - layout: Visible tabs in a recursively divided workspace.
+  ///   - dismissedSideChats: Side chats closed on this device.
   public init(
     tabs: [AppTab] = [], selectedID: String? = nil, closed: [AppTab] = [],
-    split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil
+    split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil,
+    dismissedSideChats: Set<String> = []
   ) {
     self.tabs = tabs
     self.selectedID = selectedID
     self.closed = closed
+    self.dismissedSideChats = dismissedSideChats
     self.split = split
     self.layout = layout
   }

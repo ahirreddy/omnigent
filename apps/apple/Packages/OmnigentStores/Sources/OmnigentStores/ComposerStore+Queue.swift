@@ -141,6 +141,19 @@ extension ComposerStore {
     }
   }
 
+  /// A stop can deliver an idle event before it returns. Keep queued work from draining until
+  /// the host answers, preserving the draft and follow-ups when the stop fails.
+  public func stopSideChat(using stop: @MainActor () async -> Bool) async -> Bool {
+    guard !isStoppingSideChat else { return false }
+    isStoppingSideChat = true
+    defer { isStoppingSideChat = false }
+    guard await stop() else { return false }
+    for item in queue.items where item.state != .sending { removeQueued(item.id) }
+    for file in attachments.items { removeAttachment(file.id) }
+    clearDraft()
+    return true
+  }
+
   /// Sends the oldest queued message when no turn runs and nothing else is sending. Call it
   /// whenever the turn ends.
   /// - Parameter isRunning: A turn is running.
@@ -188,6 +201,7 @@ extension ComposerStore {
   /// - Returns: Whether the server accepted it.
   @discardableResult
   private func deliver(_ id: Int, nativeTiming: NativeTiming? = nil) async -> Bool {
+    guard !isStoppingSideChat else { return false }
     guard !isSending, !isBlocked else {
       lastError = .InvalidState(message: "Wait for the current send to finish.")
       return false

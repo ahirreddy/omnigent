@@ -29,6 +29,7 @@ public final class ComposerStore {
   public internal(set) var isSending = false
   /// A send is in flight or its outcome is uncertain and unreviewed.
   public internal(set) var isBlocked = false
+  @ObservationIgnored var isStoppingSideChat = false
   /// A closed tab releases its composer when the active send has a definite outcome.
   @ObservationIgnored var sendFinished: (() -> Void)?
   var needsSendReceipt: Bool { isSending || onSendConfirmed != nil }

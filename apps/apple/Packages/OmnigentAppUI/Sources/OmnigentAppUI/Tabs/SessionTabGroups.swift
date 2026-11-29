@@ -56,6 +56,8 @@ public final class SessionTabGroups {
   /// Each session's toolbar and right-panel state, by session (see ``chrome(_:)``).
   @ObservationIgnored var chromes: [String: SessionChromeState] = [:]
 
+  var sideChatStopFailure: String?
+  @ObservationIgnored var stopSideChat: (@MainActor (String) async -> Bool)?
   /// Reads a session's saved tabs when its group is made.
   @ObservationIgnored public var loadSaved: (@MainActor (String) -> TabWindowSnapshot?)?
   /// Whether a browser page is already shown by another window, so a group made from saved tabs
@@ -225,6 +227,7 @@ public final class SessionTabGroups {
     if let pageInUse { saved = Self.reassigningPages(saved, inUse: pageInUse) }
     let group = TabStore(saved)
     group.willClose = willClose
+    group.stopSideChat = stopSideChat
     group.onChange = { [weak self] in self?.groupChanged(sessionID) }
     groups[sessionID] = group
     return group
@@ -360,7 +363,8 @@ extension SessionTabGroups {
     return TabWindowSnapshot(
       tabs: tabs, selectedID: selected ?? tabs.first { $0.content == chat }?.id,
       closed: snapshot.closed.filter { fits($0.content) && !$0.content.isPrimaryChat },
-      split: snapshot.split, layout: snapshot.layout)
+      split: snapshot.split, layout: snapshot.layout,
+      dismissedSideChats: snapshot.dismissedSideChats)
   }
 
   /// Gives browser tabs whose page another window shows a new page id, restored from the saved
@@ -382,5 +386,6 @@ extension SessionTabGroups {
   nonisolated static func isDefault(_ snapshot: TabWindowSnapshot) -> Bool {
     snapshot.tabs.count == 1 && snapshot.tabs[0].content.isPrimaryChat
       && !snapshot.tabs[0].isPinned && snapshot.closed.isEmpty && snapshot.split == nil
+      && snapshot.dismissedSideChats.isEmpty
   }
 }

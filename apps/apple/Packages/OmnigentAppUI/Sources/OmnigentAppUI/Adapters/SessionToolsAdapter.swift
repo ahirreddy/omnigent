@@ -97,7 +97,8 @@ enum SessionToolsAdapter {
   /// the server's answer, read by the core (web `supportsSideChat`, `useCanStartSideChat`).
   static func offersSideChat(_ store: ConversationStore) -> Bool {
     let settings = store.header?.settings
-    return !ComposerAdapter.isReadOnly(store) && settings?.sideChatSourceId == nil
+    return !ComposerAdapter.isReadOnly(store) && settings?.isSideChat != true
+      && settings?.sideChatSourceId == nil
       && OmnigentCoreFFI.offersSideChat(
         harness: settings?.harness, sideChatAllowed: settings?.sideChatAllowed,
         permissionLevel: store.header?.permissionLevel)
@@ -155,7 +156,9 @@ enum SessionToolsAdapter {
     actions.replyWithSelection = { text in composer.quote(text) }
     if sideChat(store, routes: routes) != nil {
       actions.askInSideChat = { text in startSideChat(store, routes: routes, quote: text) }
-    } else if store.header?.settings?.sideChatSourceId != nil {
+    } else if let settings = store.header?.settings,
+      settings.isSideChat || settings.sideChatSourceId != nil
+    {
       // In a side chat, asking quotes into its own composer (web `sideChatSelectionTarget`).
       actions.askInSideChat = { text in
         composer.text = replyQuote(draft: composer.text, selection: text)
