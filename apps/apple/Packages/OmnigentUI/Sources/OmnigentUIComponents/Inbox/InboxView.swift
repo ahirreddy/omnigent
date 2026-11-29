@@ -12,6 +12,7 @@ public struct InboxView: View {
   @State private var markingAll = false
   @State private var selection: String?
   @State private var expanded: Set<String> = []
+  @State private var requestedReply: String?
   @State private var replies: [String: String] = [:]
   @FocusState private var focus: Focus?
 
@@ -120,6 +121,7 @@ public struct InboxView: View {
       if let selection { expanded.insert(selection) }
     }
     .modifier(StoredPreference($filter, stored: AppStorage(wrappedValue: .all, Self.filterKey)))
+    .pagePaletteActions { paletteActions }
     .countsRenders("inbox")
   }
 
@@ -246,7 +248,8 @@ public struct InboxView: View {
       isExpanded: Binding(
         get: { expanded.contains(item.id) },
         set: { if $0 { expanded.insert(item.id) } else { expanded.remove(item.id) } }),
-      reply: Binding(get: { replies[item.id, default: ""] }, set: { replies[item.id] = $0 }))
+      reply: Binding(get: { replies[item.id, default: ""] }, set: { replies[item.id] = $0 }),
+      requestedReply: $requestedReply)
   }
 }
 
@@ -270,29 +273,59 @@ extension InboxView {
           .accessibilityLabel(summary)
           .accessibilityIdentifier("inbox-count")
       }
-      if let markAll = actions.markAllRead, shownFilter != .awaiting {
-        let targets = filtered.filter(\.canMarkInBulk)
-        let includePages = state.hasMoreSuggestions && search.isEmpty
-        let unreadBeyondPage =
-          includePages && shownFilter != .advisor && state.unreadSuggestionCount > 0
-        if !targets.isEmpty || unreadBeyondPage || markingAll {
-          Spacer()
-          Button(search.isEmpty ? "Mark All as Read" : "Mark Matches as Read") {
-            let filter = shownFilter
-            for item in targets where item.kind == .unread {
-              expanded.remove(item.id)
-              replies.removeValue(forKey: item.id)
-            }
-            markingAll = true
-            Task {
-              await markAll(targets, filter, includePages)
-              markingAll = false
-            }
-          }
+      if let markAll {
+        Spacer()
+        Button(markAllTitle, action: markAll)
           .disabled(markingAll)
           .accessibilityIdentifier("inbox-mark-all-read")
-        }
       }
     }
+  }
+
+  private var markAllTitle: String { search.isEmpty ? "Mark All as Read" : "Mark Matches as Read" }
+
+  private var markAll: (@MainActor () -> Void)? {
+    guard let mark = actions.markAllRead, shownFilter != .awaiting else { return nil }
+    let targets = filtered.filter(\.canMarkInBulk)
+    let includePages = state.hasMoreSuggestions && search.isEmpty
+    let unreadBeyondPage =
+      includePages && shownFilter != .advisor && state.unreadSuggestionCount > 0
+    guard !targets.isEmpty || unreadBeyondPage || markingAll else { return nil }
+    let filter = shownFilter
+    return {
+      for item in targets where item.kind == .unread {
+        expanded.remove(item.id)
+        replies.removeValue(forKey: item.id)
+      }
+      markingAll = true
+      Task {
+        await mark(targets, filter, includePages)
+        markingAll = false
+      }
+    }
+  }
+
+  private var paletteActions: [PagePaletteAction] {
+    var commands = InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter).map { choice in
+      PagePaletteAction(
+        "filter-\(choice.id)", "Inbox filter: \(choice.title)",
+        symbol: "line.3.horizontal.decrease",
+        detail: choice == shownFilter ? "Current filter" : "Inbox"
+      ) { filter = choice }
+    }
+    if let markAll {
+      commands.append(
+        PagePaletteAction(
+          "mark-all", markAllTitle, symbol: "envelope.open", detail: "Inbox", enabled: !markingAll,
+          run: markAll))
+    }
+    return commands
+      + filtered.flatMap { item in
+        InboxPaletteActions.commands(for: item, actions: actions) {
+          selection = item.id
+          expanded.insert(item.id)
+          requestedReply = item.id
+        }
+      }
   }
 }

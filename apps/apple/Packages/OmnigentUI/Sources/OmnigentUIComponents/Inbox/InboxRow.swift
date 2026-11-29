@@ -8,6 +8,8 @@ struct InboxRow: View {
   let select: () -> Void
   @Binding var isExpanded: Bool
   @Binding var reply: String
+  var requestedReply: Binding<String?> = .constant(nil)
+  @FocusState private var replyFocused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var commandReturnSends = ComposerPreferences.commandReturnSends
 
@@ -213,6 +215,13 @@ struct InboxRow: View {
         .onKeyPress(.return, phases: .down) { press in returnKey(press, send) }
         .onChange(of: reply) {
           if case .failed = item.reply { actions.editReply?(item) }
+        }
+        .focused($replyFocused)
+        .onChange(of: requestedReply.wrappedValue, initial: true) { _, request in
+          if request == item.id {
+            replyFocused = true
+            requestedReply.wrappedValue = nil
+          }
         }
         .accessibilityIdentifier("inbox-reply-\(item.id)")
       Button {

@@ -55,6 +55,7 @@ public struct AutomationsView: View {
     }
     .themeCanvas()
     .navigationTitle("Automations")
+    .pagePaletteActions { paletteActions }
     .onChange(of: filter) { actions.filter?(filter, search) }
     .onChange(of: search) { actions.filter?(filter, search) }
     .onChange(of: sort) { actions.sort?(sort) }
@@ -255,6 +256,36 @@ public struct AutomationsView: View {
 }
 
 extension AutomationsView {
+  private var paletteActions: [PagePaletteAction] {
+    var commands: [PagePaletteAction] = []
+    if let create = actions.create {
+      commands.append(
+        PagePaletteAction(
+          "new", "New automation…", symbol: "plus", detail: "Automations", run: create))
+    }
+    if tab != .templates, tab == .yours ? state.hasAny : state.shared?.hasAny == true {
+      commands += AutomationsFilter.allCases.map { choice in
+        PagePaletteAction(
+          "filter-\(choice.id)", "Automations filter: \(choice.title)",
+          symbol: "line.3.horizontal.decrease",
+          detail: choice == filter ? "Current filter" : "Automations"
+        ) { filter = choice }
+      }
+    }
+    guard tab == .yours, state.loadError == nil, !state.isLoading else { return commands }
+    for row in state.rows {
+      let callbacks = rowActions(row)
+      commands +=
+        AutomationPaletteActions(
+          id: row.id, name: row.name, paused: row.isPaused, trigger: row.isTrigger,
+          editable: !row.isReadOnly && !row.isBusy, shareable: row.canShare,
+          shareReason: row.shareDisabledReason, edit: callbacks.edit, runNow: callbacks.runNow,
+          togglePaused: callbacks.togglePaused, share: callbacks.share, clone: callbacks.clone
+        ).commands
+    }
+    return commands
+  }
+
   /// The system's search field and, once there is anything to filter, the All / Active /
   /// Paused segments and the Next run / Name order.
   private func controls(hasAny: Bool) -> some View {

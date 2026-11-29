@@ -110,6 +110,7 @@ public struct SidebarView: View {
       }
       .onExitCommand { if bulk.isActive { bulk.end() } }
     #endif
+    .pagePaletteActions { paletteControls.sidebarCommands }
     .onChange(of: state.display.show) { bulk.end() }
     // After the update that drew them, so a selection that waited on a new group is told late.
     .task(id: groups.all) { drawnGroups.settle(groups.all) }
@@ -200,19 +201,22 @@ public struct SidebarView: View {
     }
   }
 
+  private var paletteControls: SidebarPaletteControls {
+    SidebarPaletteControls(
+      state: state, actions: actions, selection: selection, bulk: $bulk,
+      projectName: $projectName, projectPrompt: $projectPrompt,
+      confirmingProjectDelete: $confirmingProjectDelete, visibleSessionIDs: { visibleSessionIDs },
+      expandedProjects: expandedProjects, setExpandedProjects: setExpandedProjects)
+  }
+
   /// New project and the project list's menu, on the Projects header.
   @ViewBuilder private var projectsHeaderButtons: some View {
     if actions.createProject != nil {
-      Button("New project", systemImage: "plus") {
-        projectName = ""
-        projectPrompt = .create(moving: nil)
-      }
-      .help("New project")
-      .accessibilityIdentifier("sidebar-new-project")
+      Button("New project", systemImage: "plus", action: paletteControls.beginNewProject)
+        .help("New project")
+        .accessibilityIdentifier("sidebar-new-project")
     }
-    ProjectsHeaderMenu(
-      state: state, actions: actions, expanded: expandedProjects,
-      setExpanded: { setExpandedProjects($0) }, selectSessions: { bulk.begin() })
+    paletteControls.projectsMenu
   }
 
   /// Collapsed sections: the saved ones, or while searching those collapsed during the search.
@@ -292,14 +296,7 @@ extension SidebarView {
           if !expanded { shownInProject[project.id] = nil }
         }),
       pages: pages,
-      menu: ProjectMenu(
-        project: project, projects: state.filingProjects,
-        sort: state.sort(of: .project(project.id)), actions: actions,
-        rename: {
-          projectName = project.name
-          projectPrompt = .rename(project)
-        },
-        confirmDelete: { confirmingProjectDelete = project }),
+      menu: paletteControls.projectMenu(project),
       drop: { item in drop(item, on: .project(project)) },
       row: { session, box in
         let place = rowPlace(session, in: project, layout: layout)

@@ -65,11 +65,25 @@ public struct AutomationDetailView: View {
     }
     .themeCanvas()
     .navigationTitle(state.name)
+    .pagePaletteActions { paletteActions }
     .confirmationDialog("Delete this automation?", isPresented: $confirmingDelete) {
       Button("Delete", role: .destructive) { actions.delete?() }
     } message: {
       Text("\u{201C}\(state.name)\u{201D} stops running. Sessions it started stay.")
     }
+  }
+
+  private var paletteActions: [PagePaletteAction] {
+    let toggle: (@MainActor () -> Void)?
+    if let set = actions.setPaused { toggle = { set(!state.isPaused) } } else { toggle = nil }
+    let delete: (@MainActor () -> Void)?
+    if actions.delete != nil { delete = { confirmingDelete = true } } else { delete = nil }
+    return AutomationPaletteActions(
+      id: state.id, name: state.name, paused: state.isPaused, trigger: state.isTrigger,
+      editable: !state.isReadOnly && !state.isBusy, shareable: state.canShare,
+      shareReason: state.shareDisabledReason, edit: actions.edit, runNow: actions.runNow,
+      togglePaused: toggle, share: actions.share, delete: delete
+    ).commands
   }
 
   /// The name with its actions beside it; on a phone the actions go under the name, which

@@ -95,6 +95,7 @@ private struct PalettePresentation: ViewModifier {
   @State private var palette: PaletteOpening?
   @State private var showsShortcuts = false
   @State private var focusedCommands = FocusedSessionCommandsBox()
+  @State private var pageCommands = PagePaletteSources()
   @State private var capturedCommands = SessionCommandActions()
   @State private var pendingTarget: PaletteTarget?
   @State private var paletteRelay = FocusedActionsRelay<PaletteCommandActions>()
@@ -108,6 +109,7 @@ private struct PalettePresentation: ViewModifier {
       // Reading the focused session commands here would re-render this modifier whenever it
       // republishes its own focused value, which never settles; a leaf view records them instead.
       .background { FocusedSessionCommandsReader(box: focusedCommands) }
+      .onPreferenceChange(PagePalettePreference.self) { pageCommands.visible = $0 }
       .background { ShortcutAliases(perform: actions.perform) }
       #if DEBUG
         .perfHooks(["palette", "palette.close"]) { hook in
@@ -124,7 +126,9 @@ private struct PalettePresentation: ViewModifier {
       .sheet(item: $palette, onDismiss: executePending) { opening in
         let state = state()
         CommandPalette(
-          state: state, commands: PaletteCatalog.entries(state: state, commands: opening.commands),
+          state: state,
+          commands: PaletteCatalog.entries(state: state, commands: opening.commands)
+            + pageCommands.entries(for: state),
           findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent
         ) { target in
           pendingTarget = target
@@ -149,6 +153,8 @@ private struct PalettePresentation: ViewModifier {
     guard let target = pendingTarget else { return }
     pendingTarget = nil
     switch target {
+    case .pageCommand(let source, let id):
+      pageCommands.perform(source: source, id: id, state: state())
     case .focusedCommand(let id): FocusedPaletteCommand.perform(id, in: capturedCommands)
     case .composer: capturedCommands.focusComposer?()
     case .toggleTerminal: capturedCommands.toggleViewMode?()

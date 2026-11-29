@@ -1,7 +1,11 @@
+public import Foundation
+
 /// A destination or action offered by the command palette.
 nonisolated public enum PaletteTarget: Hashable, Sendable {
   /// Run an action captured from the focused conversation.
   case focusedCommand(String)
+  /// Run an action from the same mounted page or sidebar that offered it.
+  case pageCommand(source: UUID, id: String)
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
   /// Configure device-local UI features advertised by this server.

@@ -98,22 +98,22 @@ struct BulkActionBar: View {
   let confirmDelete: ([SessionSummary]) -> Void
 
   /// The selected rows as they are now: a row read or shared since the list was drawn counts.
-  private var rows: [SidebarRowContent] {
+  var rows: [SidebarRowContent] {
     selected.map { actions.live?.row($0.id, false) ?? state.rowContent($0) }
   }
-  private var owned: [SessionSummary] {
+  var owned: [SessionSummary] {
     rows.filter { !$0.info.isShared }.map(\.session)
   }
   /// The selected rows Mark as read applies to: unread, or muted with unseen activity.
-  private var unread: [SessionSummary] {
+  var unread: [SessionSummary] {
     let mutedUnseen = actions.sessions.hasUnseenWhileMuted
     return rows.filter { row in
       row.isUnread || (row.session.isMuted && mutedUnseen?(row.session.id) == true)
     }
     .map(\.session)
   }
-  private var archived: [SessionSummary] { owned.filter(\.isArchived) }
-  private var active: [SessionSummary] { owned.filter { !$0.isArchived } }
+  var archived: [SessionSummary] { owned.filter(\.isArchived) }
+  var active: [SessionSummary] { owned.filter { !$0.isArchived } }
 
   var body: some View {
     HStack(spacing: Theme.Spacing.small) {
@@ -129,16 +129,14 @@ struct BulkActionBar: View {
       if let setArchived = actions.setArchivedMany {
         if !active.isEmpty, archived.isEmpty {
           Button("Archive", systemImage: "archivebox") {
-            setArchived(active, true)
-            clear()
+            archive(active, true, using: setArchived)
           }
           .help("Archive")
           .accessibilityIdentifier("bulk-archive")
         }
         if !archived.isEmpty, active.isEmpty {
           Button("Unarchive", systemImage: "tray.and.arrow.up") {
-            setArchived(archived, false)
-            clear()
+            archive(archived, false, using: setArchived)
           }
           .help("Unarchive")
           .accessibilityIdentifier("bulk-unarchive")
@@ -160,14 +158,32 @@ struct BulkActionBar: View {
     .padding(Theme.Spacing.small)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("bulk-action-bar")
+    .pagePaletteActions { paletteActions }
+  }
+
+  func archive(
+    _ sessions: [SessionSummary], _ value: Bool, using set: ([SessionSummary], Bool) -> Void
+  ) {
+    set(sessions, value)
+    clear()
+  }
+
+  func mark(_ sessions: [SessionSummary], _ value: Bool, using set: (SessionSummary, Bool) -> Void)
+  {
+    for session in sessions { set(session, value) }
+    exit()
+  }
+
+  func file(in project: SessionProject?, using move: ([SessionSummary], SessionProject?) -> Void) {
+    move(owned, project)
+    exit()
   }
 
   @ViewBuilder private var readButton: some View {
     if let setUnread = actions.sessions.setUnread, !selected.isEmpty {
       if !unread.isEmpty {
         Button("Mark as read", systemImage: "envelope.open") {
-          for session in unread { setUnread(session, false) }
-          exit()
+          mark(unread, false, using: setUnread)
         }
         .help("Mark as read")
         .accessibilityIdentifier("bulk-mark-read")
@@ -175,8 +191,7 @@ struct BulkActionBar: View {
         // A muted session can't be flagged unread, as on the web.
         let flaggable = selected.filter { !$0.isMuted }
         Button("Mark as unread", systemImage: "envelope.badge") {
-          for session in flaggable { setUnread(session, true) }
-          exit()
+          mark(flaggable, true, using: setUnread)
         }
         .disabled(flaggable.isEmpty)
         .help("Mark as unread")
@@ -192,14 +207,12 @@ struct BulkActionBar: View {
       Menu {
         ForEach(state.filingProjects) { project in
           Button(project.name) {
-            move(owned, project)
-            exit()
+            file(in: project, using: move)
           }
         }
         Divider()
         Button("Remove from project") {
-          move(owned, nil)
-          exit()
+          file(in: nil, using: move)
         }
       } label: {
         Label("Move to project", systemImage: "folder")

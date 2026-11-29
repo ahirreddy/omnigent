@@ -259,18 +259,22 @@ struct DisplayMenuItems: View {
       ForEach(SessionRowDetail.allCases, id: \.self) { detail in
         Toggle(
           detail.title,
-          isOn: Binding(
-            get: { options.details.contains(detail) },
-            set: { isOn in
-              var copy = options
-              if isOn { copy.details.insert(detail) } else { copy.details.remove(detail) }
-              set(copy)
-            }))
+          isOn: detailBinding(detail))
       }
     }
   }
 
-  private func binding<Value>(_ keyPath: WritableKeyPath<SessionDisplayOptions, Value>) -> Binding<
+  func detailBinding(_ detail: SessionRowDetail) -> Binding<Bool> {
+    Binding(
+      get: { options.details.contains(detail) },
+      set: { isOn in
+        var copy = options
+        if isOn { copy.details.insert(detail) } else { copy.details.remove(detail) }
+        set(copy)
+      })
+  }
+
+  func binding<Value>(_ keyPath: WritableKeyPath<SessionDisplayOptions, Value>) -> Binding<
     Value
   > {
     Binding(
