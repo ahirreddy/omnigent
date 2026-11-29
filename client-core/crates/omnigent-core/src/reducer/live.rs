@@ -342,6 +342,21 @@ impl LiveReducer {
             return Ok(Effects::default());
         }
         let effects = match event {
+            E::SessionGoalUpdated(event) => {
+                let known = &mut self.snap.header.goal_observation;
+                if known
+                    .as_ref()
+                    .is_some_and(|goal| goal.reported_at >= event.observation.reported_at)
+                {
+                    Ok(Effects::default())
+                } else {
+                    *known = Some(event.observation.clone());
+                    Ok(Effects {
+                        changed: true,
+                        ..Effects::default()
+                    })
+                }
+            }
             E::SessionModel(model) => Ok(self.configuration(&model.model, true)),
             E::SessionReasoningEffort(effort) => {
                 Ok(self.configuration(&effort.reasoning_effort, false))
@@ -1078,6 +1093,7 @@ pub(super) fn event_scope(event: &ServerStreamEvent) -> Option<&str> {
         E::SessionBackgroundTasks(e) => e.conversation_id.as_deref(),
         E::SessionJournalAppended(e) => e.conversation_id.as_deref(),
         E::SessionUsage(e) => e.conversation_id.as_deref(),
+        E::SessionGoalUpdated(e) => Some(e.conversation_id.as_str()),
         E::SessionModel(e) => e.conversation_id.as_deref(),
         E::SessionTitle(e) => e.conversation_id.as_deref(),
         E::SessionReasoningEffort(e) => e.conversation_id.as_deref(),

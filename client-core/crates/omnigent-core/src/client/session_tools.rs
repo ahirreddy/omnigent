@@ -218,34 +218,7 @@ pub enum GoalControl {
     },
 }
 
-/// A session goal as the harness reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionGoal {
-    /// What the agent works toward.
-    pub objective: String,
-    /// The harness's status, for example `active`, `paused` or `budgetLimited`.
-    pub status: String,
-    /// The token cap, when set.
-    pub token_budget: Option<u64>,
-    /// Tokens spent on the goal.
-    pub tokens_used: u64,
-    /// Seconds spent on the goal.
-    pub time_used_seconds: u64,
-}
-
-impl SessionGoal {
-    /// The user can pause it.
-    #[must_use]
-    pub fn can_pause(&self) -> bool {
-        self.status == "active"
-    }
-
-    /// The user can resume it.
-    #[must_use]
-    pub fn can_resume(&self) -> bool {
-        matches!(self.status.as_str(), "paused" | "blocked" | "usageLimited")
-    }
-}
+pub use omnigent_protocol::goal::{SessionGoal, SessionGoalObservation};
 
 /// Whether Codex plan mode applies to a session (`None` when it does not) and whether it is on.
 /// `collaboration_mode` is the mode as reported, in any case.

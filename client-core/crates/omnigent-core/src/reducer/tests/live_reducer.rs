@@ -427,6 +427,73 @@ fn a_title_event_renames_the_session() {
 }
 
 #[test]
+fn goal_reports_preserve_order_scope_and_confirmed_clears() {
+    use omnigent_protocol::sessions::{SessionListItem, SessionSnapshot};
+    use serde_json::Value;
+
+    for source in ["claude-native", "codex-native"] {
+        let mut harness = Harness::new(SESSION);
+        let event = |id: &str, time, goal| {
+            json!({
+                "type": "session.goal.updated", "conversation_id": id,
+                "source": source, "reported_at": time, "goal": goal
+            })
+        };
+        let active = json!({"objective": "Ship a fix", "status": "active"});
+        harness.send(event(SESSION, 10, active.clone()));
+        let header = harness.snapshot().header.clone();
+        let observed = header.goal_observation.as_ref().expect("goal");
+        assert_eq!(observed.source, source);
+        assert_eq!(
+            observed.goal.as_ref().expect("active").objective,
+            "Ship a fix"
+        );
+        assert!(
+            harness
+                .send(event("another", 20, Value::Null))
+                .changes
+                .is_empty()
+        );
+        harness.send(event(SESSION, 11, Value::Null));
+        assert!(
+            harness
+                .send(event(SESSION, 10, active.clone()))
+                .changes
+                .is_empty()
+        );
+        let cleared = harness.snapshot().header.clone();
+        let known = cleared.goal_observation.as_ref().expect("clear");
+        assert_eq!(known.reported_at, 11);
+        assert!(known.goal.is_none());
+
+        // A cached list, a sparse legacy snapshot and an older fetch cannot resurrect a goal.
+        let mut row = json!({"id": SESSION, "status": "idle", "created_at": 1,
+            "native_goal": {"source":source, "reported_at":10, "goal":active}});
+        let listed: SessionListItem = serde_json::from_value(row.clone()).unwrap();
+        let summary = crate::sessions::saved_summaries(&[listed])
+            .unwrap()
+            .remove(0);
+        assert_eq!(summary.goal_observation, header.goal_observation);
+        for incoming in [row["native_goal"].clone(), Value::Null] {
+            row["native_goal"] = incoming;
+            let snapshot: SessionSnapshot = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(
+                crate::reconcile::header_from_snapshot(&snapshot, Some(&cleared))
+                    .unwrap()
+                    .goal_observation
+                    .as_ref(),
+                Some(known)
+            );
+        }
+        let malformed = json!({"source":source,"reported_at":12});
+        assert!(
+            serde_json::from_value::<omnigent_protocol::goal::SessionGoalObservation>(malformed)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn events_for_another_session_or_turn_are_ignored_through_the_typed_entry_point() {
     use omnigent_protocol::{FromWire, ServerStreamEvent};
     let mut harness = Harness::new(SESSION);

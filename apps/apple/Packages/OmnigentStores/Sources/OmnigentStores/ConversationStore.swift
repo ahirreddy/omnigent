@@ -42,8 +42,7 @@ public func applyRowOps(_ ops: [RowOp], to rows: inout [Row]) throws(RowOpMismat
   }
 }
 
-/// One open conversation: rows, header, sections and stream state, patched in place from the
-/// core's transcript events.
+/// One open conversation, updated in place from the core’s transcript events.
 @Observable
 public final class ConversationStore {
   /// The session.
@@ -58,6 +57,7 @@ public final class ConversationStore {
   /// The session header, once known.
   public private(set) var header: SessionHeader? {
     didSet {
+      tools.observeGoal(header?.goalObservation)
       let online = header?.settings?.hostOnline
       if online == true, online != oldValue?.settings?.hostOnline { composer.hostCameOnline() }
       // A running turn or a reported runner means the runner is back.

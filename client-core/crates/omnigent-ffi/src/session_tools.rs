@@ -133,8 +133,45 @@ impl From<core::GoalControl> for GoalControl {
     }
 }
 
+/// A timestamped goal update from the session's own harness.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct SessionGoalObservation {
+    /// Harness that owns this goal.
+    pub source: String,
+    /// Observation time in epoch microseconds.
+    pub reported_at: i64,
+    /// None when the harness explicitly cleared its goal.
+    pub goal: Option<SessionGoal>,
+}
+
+impl From<core::SessionGoalObservation> for SessionGoalObservation {
+    fn from(value: core::SessionGoalObservation) -> Self {
+        Self {
+            source: value.source,
+            reported_at: value.reported_at,
+            goal: value.goal.map(Into::into),
+        }
+    }
+}
+
+impl From<&SessionGoalObservation> for core::SessionGoalObservation {
+    fn from(value: &SessionGoalObservation) -> Self {
+        Self {
+            source: value.source.clone(),
+            reported_at: value.reported_at,
+            goal: value.goal.as_ref().map(|g| core::SessionGoal {
+                objective: g.objective.clone(),
+                status: g.status.clone(),
+                token_budget: g.token_budget,
+                tokens_used: g.tokens_used,
+                time_used_seconds: g.time_used_seconds,
+            }),
+        }
+    }
+}
+
 /// A session goal as the harness reports it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct SessionGoal {
     /// What the agent works toward.
     pub objective: String,

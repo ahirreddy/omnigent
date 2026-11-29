@@ -320,6 +320,9 @@ pub struct SessionSettings {
 /// Session metadata shown with the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SessionHeader {
+    /// Latest confirmed native goal state for this session.
+    #[uniffi(default)]
+    pub goal_observation: Option<crate::session_tools::SessionGoalObservation>,
     /// The session id.
     pub id: String,
     /// Title.
@@ -574,6 +577,7 @@ impl From<core::SessionSettings> for SessionSettings {
 impl From<core::SessionHeader> for SessionHeader {
     fn from(header: core::SessionHeader) -> Self {
         Self {
+            goal_observation: header.goal_observation.map(Into::into),
             id: header.id,
             title: header.title,
             status: header.status.into(),

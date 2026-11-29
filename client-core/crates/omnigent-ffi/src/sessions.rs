@@ -33,6 +33,9 @@ pub enum SessionListStatus {
 /// One session as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct SessionSummary {
+    /// Latest confirmed native goal state for this session.
+    #[uniffi(default)]
+    pub goal_observation: Option<crate::session_tools::SessionGoalObservation>,
     /// Session id.
     pub id: String,
     /// Title, or "Untitled session".
@@ -391,6 +394,7 @@ impl From<CoreSummary> for SessionSummary {
             is_nested_member: summary.is_nested_member(),
             can_archive: summary.can_archive(),
             can_stop: summary.is_stoppable(),
+            goal_observation: summary.goal_observation.map(Into::into),
             id: summary.id,
             title: summary.title,
             preview: summary.preview,
@@ -430,6 +434,7 @@ impl From<CoreSummary> for SessionSummary {
 impl From<&SessionSummary> for CoreSummary {
     fn from(summary: &SessionSummary) -> Self {
         Self {
+            goal_observation: summary.goal_observation.as_ref().map(Into::into),
             status: summary.status.into(),
             pending_requests: summary.pending_requests,
             background_work_running: summary.background_work_running,

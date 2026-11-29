@@ -53,6 +53,7 @@ const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const COLLABORATION_LABEL: &str = "omnigent.codex_native.collaboration_mode";
 /// Setting events a stable configuration read supersedes.
 const SETTING_EVENTS: &[&str] = &[
+    "session.goal.updated",
     "session.model",
     "session.reasoning_effort",
     "session.model_options",
@@ -60,6 +61,7 @@ const SETTING_EVENTS: &[&str] = &[
 ];
 /// Events that may change a session's configuration or status.
 const METADATA_EVENTS: &[&str] = &[
+    "session.goal.updated",
     "session.model",
     "session.reasoning_effort",
     "session.model_options",
@@ -230,6 +232,7 @@ impl SettingsPatch {
 
 /// The header fields common to list rows and snapshots.
 struct HeaderPatch<'a> {
+    goal_observation: Option<&'a omnigent_protocol::goal::SessionGoalObservation>,
     id: &'a str,
     status: &'a SessionStatus,
     pending: bool,
@@ -279,6 +282,11 @@ impl HeaderPatch<'_> {
         };
         let prior_settings = previous.and_then(|p| p.settings.as_ref());
         Ok(SessionHeader {
+            goal_observation: omnigent_protocol::goal::SessionGoalObservation::newest(
+                previous.and_then(|header| header.goal_observation.as_ref()),
+                self.goal_observation,
+            )
+            .cloned(),
             id: self.id.to_owned(),
             title,
             status,
@@ -304,6 +312,7 @@ pub fn header_from_snapshot(
 ) -> Result<SessionHeader, ProjectionError> {
     let previous = previous.filter(|header| header.id == session.id);
     HeaderPatch {
+        goal_observation: session.native_goal.as_ref(),
         id: &session.id,
         status: &session.status,
         pending: !session.pending_elicitations.is_empty(),
@@ -352,6 +361,7 @@ pub fn header_from_list_item(
             .unwrap_or_else(|| DEFAULT_FAILURE_MESSAGE.to_owned())
     });
     HeaderPatch {
+        goal_observation: row.native_goal.as_ref(),
         id: &row.id,
         status: &row.status,
         pending: row

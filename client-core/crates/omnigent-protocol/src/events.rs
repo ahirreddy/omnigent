@@ -189,6 +189,16 @@ pub struct SessionModelEvent {
     pub model: Field<String>,
 }
 
+/// A native harness set, changed or cleared this session's goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionGoalEvent {
+    /// The session whose harness reported this goal.
+    pub conversation_id: String,
+    /// The same timestamped observation served in session snapshots.
+    #[serde(flatten)]
+    pub observation: crate::goal::SessionGoalObservation,
+}
+
 /// `session.title`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTitleEvent {
@@ -986,6 +996,8 @@ stream_events! {
     SessionBackgroundTasks(SessionBackgroundTasksEvent) = "session.background_tasks",
     /// `session.usage`.
     SessionUsage(SessionUsageEvent) = "session.usage",
+    /// The native session goal changed.
+    SessionGoalUpdated(SessionGoalEvent) = "session.goal.updated",
     /// `session.model`.
     SessionModel(SessionModelEvent) = "session.model",
     /// `session.title`.

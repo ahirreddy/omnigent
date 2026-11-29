@@ -7,6 +7,7 @@
 //! difference between "not sent" (keep what is known), `null` (clear it) and a value, so a sparse
 //! list row never clears detail-only configuration, while an explicit `null` still does.
 
+use omnigent_protocol::goal::SessionGoalObservation;
 use std::collections::{BTreeMap, BTreeSet};
 
 use omnigent_protocol::sessions::{
@@ -44,6 +45,8 @@ pub enum SummaryStatus {
     reason = "independent facts a list row shows; mirrored one to one as an FFI record"
 )]
 pub struct SessionSummary {
+    /// Latest confirmed goal for this session, including an explicit clear.
+    pub goal_observation: Option<SessionGoalObservation>,
     /// Session id.
     pub id: String,
     /// Title, or "Untitled session".
@@ -230,6 +233,7 @@ impl SessionSummary {
             status: SummaryStatus::Idle,
             pending_requests: 0,
             background_work_running: false,
+            goal_observation: None,
             blocked_on: None,
             is_read_only: false,
             updated_at: 0,
@@ -442,6 +446,7 @@ pub(crate) struct SessionProjection {
     /// A list row's background work; a snapshot does not carry it.
     background_work_running: Field<bool>,
     /// A list row's terminal prompt; a snapshot does not carry it.
+    goal_observation: Option<SessionGoalObservation>,
     blocked_on: Field<String>,
     search_snippet: Field<String>,
     permission_level: Field<i64>,
@@ -521,6 +526,7 @@ impl SessionProjection {
             pending_elicitations: None,
             // A list row omits them only when unset, or when its server predates them.
             background_work_running: reported_or_null(&row.background_work_running),
+            goal_observation: row.native_goal.clone(),
             blocked_on: reported_or_null(&row.blocked_on),
             search_snippet: row.search_snippet.clone(),
             permission_level: row.permission_level.clone(),
@@ -572,6 +578,7 @@ impl SessionProjection {
             pending_count: Field::Absent,
             pending_elicitations: Some(snapshot.pending_elicitations.len()),
             background_work_running: Field::Absent,
+            goal_observation: snapshot.native_goal.clone(),
             blocked_on: Field::Absent,
             search_snippet: Field::Absent,
             permission_level: snapshot.permission_level.clone(),
@@ -667,6 +674,11 @@ impl SessionProjection {
         let labels = self.labels.value();
         let configuration = self.configuration(previous.and_then(|p| p.configuration.as_ref()));
         Ok(SessionSummary {
+            goal_observation: SessionGoalObservation::newest(
+                previous.and_then(|summary| summary.goal_observation.as_ref()),
+                self.goal_observation.as_ref(),
+            )
+            .cloned(),
             id: self.id.clone(),
             title: self
                 .title

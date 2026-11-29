@@ -10,6 +10,7 @@ pub mod elicitation;
 pub mod error;
 pub mod events;
 pub mod field;
+pub mod goal;
 pub mod items;
 pub mod manifest;
 pub mod native_tools;

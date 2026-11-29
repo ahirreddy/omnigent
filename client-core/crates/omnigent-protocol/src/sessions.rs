@@ -341,6 +341,9 @@ pub const DEFAULT_FAILURE_MESSAGE: &str =
 /// One row of `GET /v1/sessions` or of a `/v1/sessions/updates` frame (`SessionListItem`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionListItem {
+    /// Latest observation from the session's native harness, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_goal: Option<crate::goal::SessionGoalObservation>,
     /// Session id. Never empty.
     pub id: String,
     /// Bound agent id.
@@ -453,6 +456,9 @@ pub type ItemPage = Page<ConversationItem>;
 /// `GET /v1/sessions/{id}` (`SessionResponse`): the snapshot used for hydration and reconnect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
+    /// Latest observation from the session's native harness, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_goal: Option<crate::goal::SessionGoalObservation>,
     /// Session id. Never empty.
     pub id: String,
     /// Bound agent id.

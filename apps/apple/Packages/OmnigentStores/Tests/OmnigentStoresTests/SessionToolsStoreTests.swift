@@ -17,6 +17,40 @@ struct SessionToolsStoreTests {
     return try #require(store.conversation("conv_a")).tools
   }
 
+  @Test("A delayed read cannot revive a goal cleared by its terminal")
+  func terminalClearDuringRead() async throws {
+    let server = RouteServer()
+    server.route(goalPath, method: "GET", .json(goalJSON))
+    let tools = try await tools(server)
+    let gate = server.hold(goalPath)
+    let read = Task { await tools.refreshGoal(quietly: true) }
+    try await eventually("goal read reached the server") { gate.arrivals == 1 }
+    tools.observeGoal(.init(source: "codex-native", reportedAt: 5, goal: nil))
+    gate.release()
+    #expect(await read.value)
+    #expect(tools.isGoalLoaded)
+    #expect(tools.goal == nil)
+  }
+
+  @Test("A failed background refresh preserves the confirmed goal and its retry")
+  func backgroundGoalReadFailure() async throws {
+    let server = RouteServer()
+    server.route(goalPath, method: "GET", .json(goalJSON))
+    let tools = try await tools(server)
+    await tools.loadGoal()
+    let goal = try #require(tools.goal)
+    tools.observeGoal(.init(source: "claude-native", reportedAt: 12, goal: goal))
+    tools.observeGoal(.init(source: "claude-native", reportedAt: 11, goal: nil))
+    tools.observeGoal(nil)
+    server.route(goalPath, method: "GET", .json("{}", status: 503))
+    #expect(!(await tools.refreshGoal(quietly: true)))
+    #expect(tools.lastError == nil)
+    #expect(tools.goal == goal)
+    server.route(goalPath, method: "GET", .json(#"{"goal":null}"#))
+    #expect(await tools.refreshGoal(quietly: true))
+    #expect(tools.goal == nil)
+  }
+
   @Test("Reading the goal marks it loaded, including when there is none")
   func readsTheGoal() async throws {
     let server = RouteServer()

@@ -459,6 +459,8 @@ pub struct SessionSettings {
 /// Session metadata shown with the conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionHeader {
+    /// Latest goal observed in a list row, snapshot or live event.
+    pub goal_observation: Option<omnigent_protocol::goal::SessionGoalObservation>,
     /// The session id.
     pub id: String,
     /// Title.
@@ -496,6 +498,7 @@ impl SessionHeader {
             failure_message: None,
             settings: None,
             sandbox_launch: None,
+            goal_observation: None,
             metadata_revision: None,
         }
     }

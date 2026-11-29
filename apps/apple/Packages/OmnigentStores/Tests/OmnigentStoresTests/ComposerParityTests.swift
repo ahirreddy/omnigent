@@ -66,6 +66,23 @@ struct ComposerParityTests {
     #expect(live.postedTexts.last == "/goal ship it")
   }
 
+  @Test(
+    "Both native harnesses receive the canonical goal command from chat",
+    arguments: ["claude-native", "codex-native"])
+  func nativeGoalCommand(_ harness: String) async throws {
+    let wrapper = harness == "codex-native" ? "codex-native-ui" : "claude-code-native-ui"
+    let live = try await composer(
+      fields: #""harness":"\#(harness)","labels":{"omnigent.wrapper":"\#(wrapper)"}"#)
+    live.acceptMessages()
+    live.composer.offersGoal = true
+    live.composer.text = "/gOaL"
+    #expect(await live.composer.send() == .goal)
+    #expect(live.postedTexts.isEmpty)
+    live.composer.text = "/GOAL\nFinish this task"
+    #expect(await live.composer.send() == .handled)
+    #expect(live.postedTexts == ["/goal Finish this task"])
+  }
+
   @Test("/rewind lists the prompts, then continues from one in a new session")
   func rewind() async throws {
     let live = try await composer(fields: claudeFields("default"))
