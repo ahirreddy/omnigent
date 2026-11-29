@@ -112,7 +112,7 @@
     @Test("A live manager shows provider state, size and shutdown before any operation")
     func liveList() async throws {
       let live = RemoteHostInventory(
-        tools: [], discover: { ["build": "node.example.test"] },
+        tools: [], discover: { ["build": "node.example.test", "other": "spare.example.test"] },
         status: { _ in
           .init(state: "running", region: "east", type: "medium", shutdown: "2026-10-07T01:00:00Z")
         })
@@ -136,6 +136,18 @@
       #expect(try await screen.waitUntil { try screen.shows("Running") })
       #expect(try screen.shows("node.example.test"))
       #expect(try screen.shows("medium · east"))
+      #expect(try screen.shows("spare.example.test"))
+      let searchField = try #require(screen.fields.first)
+      try screen.type("NODE", intoField: 0)
+      #expect(try await screen.waitUntil { try !screen.shows("spare.example.test") })
+      #expect(try screen.shows("node.example.test"))
+      try screen.type("missing")
+      #expect(try await screen.waitUntil { try screen.shows("No matching hosts.") })
+      searchField.currentEditor()?.selectAll(nil)
+      try screen.press(keyCode: 51, characters: "\u{7f}")
+      #expect(try await screen.waitUntil { try screen.shows("spare.example.test") })
+      try screen.type("build", intoField: 0)
+      #expect(try await screen.waitUntil { try !screen.shows("spare.example.test") })
       let actions = try screen.menu(at: 0)
       for title in ["Start", "Connect Omni", "Stop…", "Restart…"] {
         #expect(actions.item(withTitle: title) != nil)

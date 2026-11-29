@@ -8,6 +8,7 @@ struct RemoteHostList: View {
   let records: [RemoteHostRecord]
   let run: (RemoteHostOperation, String) -> Void
   @State private var readings: RemoteHostReadings
+  @State private var search = ""
   @State private var refreshID = 0
   @State private var pending: Confirmation?
   @State private var forwardHost: String?
@@ -36,11 +37,25 @@ struct RemoteHostList: View {
 
   var body: some View {
     let names = historical.union(readings.discovered.keys).sorted()
-    if !names.isEmpty || provider.live != nil {
+    let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    let matches =
+      term.isEmpty
+      ? names
+      : names.filter { name in
+        [displayName(name), hostname(for: name)].compactMap { $0 }
+          .contains { $0.localizedCaseInsensitiveContains(term) }
+      }
+    if !names.isEmpty || provider.live != nil || !search.isEmpty {
       Section {
         if let error = readings.discoveryError { Text(error).foregroundStyle(.secondary) }
-        if names.isEmpty { Text("No hosts found on this Mac.").foregroundStyle(.secondary) }
-        ForEach(names, id: \.self) { name in
+        if !names.isEmpty || !search.isEmpty {
+          TextField("Find hosts by name or hostname", text: $search)
+        }
+        if matches.isEmpty {
+          Text(term.isEmpty ? "No hosts found on this Mac." : "No matching hosts.")
+            .foregroundStyle(.secondary)
+        }
+        ForEach(matches, id: \.self) { name in
           HStack(alignment: .top) {
             VStack(alignment: .leading) {
               details(name)
@@ -104,12 +119,15 @@ struct RemoteHostList: View {
     }
   }
 
+  private func hostname(for name: String) -> String? {
+    if let live = readings.reports[name]?.hostname, !live.isEmpty { return live }
+    if let cached = readings.discovered[name], !cached.isEmpty { return cached }
+    return records.first { $0.name == name && $0.hostname?.isEmpty == false }?.hostname
+  }
+
   private func details(_ name: String) -> some View {
     let report = readings.reports[name]
     let failed = readings.failures[name]
-    let hostname =
-      report?.hostname ?? readings.discovered[name]
-      ?? records.first(where: { $0.name == name && $0.hostname != nil })?.hostname
     return VStack(alignment: .leading, spacing: 3) {
       HStack {
         Text(displayName(name)).fontWeight(.medium)
@@ -118,7 +136,7 @@ struct RemoteHostList: View {
             .font(.caption).foregroundStyle(.secondary)
         }
       }
-      if let hostname, !hostname.isEmpty {
+      if let hostname = hostname(for: name) {
         Text(hostname).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
       }
       if let report {
