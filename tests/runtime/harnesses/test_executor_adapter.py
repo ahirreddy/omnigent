@@ -4501,6 +4501,16 @@ _SDK_PERMISSION_FIXTURES = json.loads(
 )
 
 
+def test_sdk_long_write_approval_keeps_its_path_and_line_count() -> None:
+    from omnigent.runtime.harnesses._executor_adapter import ExecutorAdapter
+
+    adapter = ExecutorAdapter(executor_factory=lambda: None, harness_label="Pi")
+    data = {"content": "sensitive line\n" * 100, "path": "notes.txt"}
+    card = adapter._permission_card("write", data).model_dump()
+    assert "notes.txt" not in card["content_preview"]
+    assert card["file_changes"] == [{"path": "notes.txt", "kind": "write", "lines_added": 100}]
+
+
 @pytest.mark.parametrize("harness", sorted(_SDK_PERMISSION_FIXTURES))
 def test_sdk_permission_card_is_the_shared_fixture(harness: str) -> None:
     """The binary card an SDK harness shows for a tool permission, as the native app reads it."""

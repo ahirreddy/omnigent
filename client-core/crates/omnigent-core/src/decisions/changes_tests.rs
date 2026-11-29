@@ -227,6 +227,28 @@ fn line_counts_match_the_web_line_diff() {
 }
 
 #[test]
+fn summaries_survive_truncated_previews_and_older_hooks_use_the_full_edit() {
+    let long = "common text\n".repeat(200);
+    let legacy = json!({"tool_name":"Edit","tool_input":{
+        "file_path":"src/file", "old_string": format!("{long}old"), "new_string": format!("{long}new")
+    }});
+    let single = vec![change("src/file", Some(Modify), Some(1), Some(1))];
+    assert_eq!(request_changes(&json!({"file_edit": legacy})), single);
+    let params = json!({"content_preview": "Edit({", "file_changes": [
+        {"path": "src/file", "kind": "modify"}, {"path": "other", "kind":"write", "lines_added":3}
+    ]});
+    assert_eq!(
+        request_changes(&params),
+        vec![
+            change("src/file", Some(Modify), None, None),
+            change("other", Some(Write), Some(3), None)
+        ]
+    );
+    let malformed = json!({"file_changes":[{"path":"  ","lines_added":4}], "file_edit":legacy});
+    assert_eq!(request_changes(&malformed), single);
+}
+
+#[test]
 fn other_preview_shapes_never_invent_files() {
     let changes = |params: Value| {
         Decision::from_request(

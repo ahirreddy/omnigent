@@ -140,8 +140,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 
 ## Server (upstream omnigent)
 
-- [ ] **Edit approvals:** send the full tool input, or a structured list of file changes, for edit
-  tools. Previews are capped at 1024 characters, so large edits show no line counts.
+- [x] **Edit approvals:** permission hooks, SDK tools and tool-call policy gates attach bounded
+  path and line summaries before truncating the preview. Whole-file writes have no prior line
+  count. Replace-all operations and comparisons beyond the work budget retain the reported path.
 - [ ] **Codex `item/fileChange/requestApproval`:** attach the `changes` from the matching
   `fileChange` item; today the approval lists no files.
 - [x] **Approval feedback:** harness hook cards advertise `params.accepts_feedback`. Claude and

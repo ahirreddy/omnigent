@@ -52,18 +52,18 @@ pytestmark = pytest.mark.asyncio
 # ── Policy callable used by public /policies/evaluate coverage ─────
 
 
-def _ask_for_bash(event: dict[str, Any]) -> dict[str, Any]:
+def _ask_for_reviewed_tool(event: dict[str, Any]) -> dict[str, Any]:
     """
-    Policy that requires human approval for Bash tool calls.
+    Policy that requires human approval for selected tool calls.
 
     :param event: V0 policy event dict.
-    :returns: ASK for Bash tool calls, ALLOW otherwise.
+    :returns: ASK for Bash or Edit, ALLOW otherwise.
     """
     if event.get("type") != "tool_call":
         return {"result": "ALLOW"}
     data = event.get("data")
     tool = data.get("name", "") if isinstance(data, dict) else ""
-    if tool == "Bash":
+    if tool in ("Bash", "Edit"):
         return {"result": "ASK", "reason": "Approve child tool call"}
     return {"result": "ALLOW"}
 
@@ -130,7 +130,7 @@ def _patch_default_policies(monkeypatch: pytest.MonkeyPatch, fn_path: str) -> No
 
     :param monkeypatch: Pytest monkeypatch fixture.
     :param fn_path: Dotted path to the policy callable, e.g.
-        ``"tests.server.integration.test_sessions_elicitation_resolve_url._ask_for_bash"``.
+        ``"tests.server.integration.test_sessions_elicitation_resolve_url._ask_for_reviewed_tool"``.
     :returns: None.
     """
     original_caps = get_caps()
@@ -536,7 +536,7 @@ async def test_child_policy_elicitation_bubbles_to_parent_stream(
     """
     from omnigent.runtime import pending_elicitations
 
-    _patch_default_policies(monkeypatch, f"{__name__}._ask_for_bash")
+    _patch_default_policies(monkeypatch, f"{__name__}._ask_for_reviewed_tool")
     agent = await create_test_agent(client, "test-child-policy-bubble")
     parent_id = await _create_session(client, agent["id"])
     child_id = _create_child_session(db_uri, parent_id=parent_id, agent_id=agent["id"])
@@ -548,7 +548,9 @@ async def test_child_policy_elicitation_bubbles_to_parent_stream(
     evaluate = asyncio.create_task(
         client.post(
             f"/v1/sessions/{child_id}/policies/evaluate",
-            json=_tool_call_request("Bash", {"command": "date"}),
+            json=_tool_call_request(
+                "Edit", {"old_string": "a" * 2048, "new_string": "b", "file_path": "src/a"}
+            ),
         )
     )
     parent_resolved: asyncio.Task[dict[str, Any]] | None = None
@@ -561,6 +563,10 @@ async def test_child_policy_elicitation_bubbles_to_parent_stream(
         assert event["params"]["target_session_id"] == child_id
         assert event["params"]["message"] == "admin__ask_bash: Approve child tool call"
         assert event["params"]["phase"] == "tool_call"
+        assert "src/a" not in event["params"]["content_preview"]
+        assert event["params"]["file_changes"] == [
+            {"path": "src/a", "kind": "modify", "lines_added": 1, "lines_removed": 1}
+        ]
 
         parent_resolved_subscribed = asyncio.Event()
         parent_resolved = asyncio.create_task(
@@ -620,7 +626,7 @@ async def test_decline_verdict_rides_resolved_events_to_parent(
     """
     from omnigent.runtime import pending_elicitations
 
-    _patch_default_policies(monkeypatch, f"{__name__}._ask_for_bash")
+    _patch_default_policies(monkeypatch, f"{__name__}._ask_for_reviewed_tool")
     agent = await create_test_agent(client, "test-child-decline-verdict")
     parent_id = await _create_session(client, agent["id"])
     child_id = _create_child_session(db_uri, parent_id=parent_id, agent_id=agent["id"])

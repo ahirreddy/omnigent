@@ -24,6 +24,7 @@ from typing import Any
 
 from fastapi import Response
 
+from omnigent.approval_edit_files import approval_edit_files
 from omnigent.debug_logging import phase_scope
 from omnigent.errors import ElicitationDeclinedError, ErrorPhase
 from omnigent.harnesses.codex_native.shell_input import native_shell_authorization
@@ -1098,6 +1099,8 @@ class ExecutorAdapter(HarnessApp):
         extras: dict[str, Any] = (
             {"ask_user_question": ask_user_question} if ask_user_question else {}
         )
+        if files := approval_edit_files(tool_name, tool_input):
+            extras["file_changes"] = files
         if permission_suggestions:
             extras["permission_suggestions"] = permission_suggestions
         return ElicitationRequestParams(

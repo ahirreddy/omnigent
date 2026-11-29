@@ -2098,6 +2098,13 @@ async def test_permission_request_hook_surfaces_file_edit_input(
     pending = await client.get(f"/v1/sessions/{session_id}/elicitations/{event['elicitation_id']}")
     assert pending.status_code == 200, pending.text
     assert pending.json()["file_edit"] == file_edit
+    expected = {
+        "Edit": {"kind": "modify", "lines_added": 400, "lines_removed": 400},
+        "MultiEdit": {"kind": "modify", "lines_added": 1, "lines_removed": 1},
+        "Write": {"kind": "write", "lines_added": 400},
+    }[tool_name]
+    assert params["file_changes"] == [{"path": tool_input["file_path"], **expected}]
+    assert pending.json()["file_changes"] == params["file_changes"]
 
     verdict = await _post_approval(client, session_id, event["elicitation_id"], "accept")
     assert verdict.status_code == 202, verdict.text
@@ -2249,6 +2256,7 @@ async def test_permission_request_hook_omits_structured_extras_for_other_tools(
     assert "ask_user_question" not in params, params
     assert "exit_plan_mode" not in params, params
     assert "file_edit" not in params, params
+    assert "file_changes" not in params, params
 
     verdict = await _post_approval(client, session_id, event["elicitation_id"], "accept")
     assert verdict.status_code == 202

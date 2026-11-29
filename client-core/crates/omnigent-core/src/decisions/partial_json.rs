@@ -28,6 +28,29 @@ pub(super) enum Json {
 }
 
 impl Json {
+    /// A fully received tool input from an older hook's structured `file_edit`.
+    pub(super) fn from_object(object: &serde_json::Map<String, serde_json::Value>) -> Self {
+        Self::Object(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), Self::from_value(value)))
+                .collect(),
+            false,
+        )
+    }
+
+    fn from_value(value: &serde_json::Value) -> Self {
+        use serde_json::Value;
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(flag) => Self::Bool(*flag),
+            Value::Number(number) => Self::Number(number.to_string()),
+            Value::String(text) => Self::String(text.clone()),
+            Value::Array(items) => Self::Array(items.iter().map(Self::from_value).collect(), false),
+            Value::Object(object) => Self::from_object(object),
+        }
+    }
+
     /// The member `key` of an object (the last one, as JSON parsers do).
     pub(super) fn get(&self, key: &str) -> Option<&Self> {
         match self {

@@ -17,6 +17,7 @@ from fastapi import (
 )
 from fastapi.responses import Response
 
+from omnigent.approval_edit_files import approval_edit_files
 from omnigent.debug_logging import add_audit_attrs
 from omnigent.entities import Conversation
 from omnigent.errors import ElicitationDeclinedError, ErrorCode, OmnigentError
@@ -510,6 +511,8 @@ def register_hooks_routes(
             and tool_input
         ):
             extras["file_edit"] = {"tool_name": tool_name, "tool_input": tool_input}
+        if files := approval_edit_files(tool_name, tool_input):
+            extras["file_changes"] = files
         asking_name = native_agent.display_name if native_agent is not None else hook_label
         asking_vendor = (
             _NATIVE_POLICY_VENDORS.get(native_agent.key, native_agent.key)

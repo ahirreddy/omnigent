@@ -27,6 +27,7 @@ from fastapi import (
 from fastapi.responses import Response
 from pydantic import ValidationError
 
+from omnigent.approval_edit_files import approval_edit_files
 from omnigent.cli_invocation import cli_invocation
 from omnigent.db.utils import (
     generate_agent_id,
@@ -3260,6 +3261,9 @@ async def _hold_native_ask_gate_impl(
     """
     tool_name = data.get("name")
     tool_input = data.get("arguments")
+    extras: dict[str, Any] = {}
+    if phase == Phase.TOOL_CALL and (files := approval_edit_files(tool_name, tool_input)):
+        extras["file_changes"] = files
     params = ElicitationRequestParams(
         mode="form",
         message=result.reason or "Approval required",
@@ -3267,6 +3271,7 @@ async def _hold_native_ask_gate_impl(
         phase=phase.value,
         policy_name=result.deciding_policy or "unknown",
         content_preview=json.dumps(data)[:1024],
+        **extras,
     )
     # Per-policy ``ask_timeout`` override wins over the spec-level default.
     timeout_s = float(resolve_ask_timeout(engine, result))
@@ -11690,6 +11695,8 @@ async def _register_policy_elicitation(
     result: PolicyResult,
     arguments_preview: str,
     conversation_store: ConversationStore,
+    *,
+    file_changes: list[dict[str, Any]],
 ) -> str:
     """
     Publish an elicitation request event on the session stream.
@@ -11708,6 +11715,7 @@ async def _register_policy_elicitation(
         the elicitation UI preview (max ~1024 chars).
     :param conversation_store: Store used to mirror child-session
         prompts into ancestor streams.
+    :param file_changes: File summaries from the original tool call.
     :returns: The generated elicitation id,
         e.g. ``"elicit_a1b2c3..."``.
     """
@@ -11728,6 +11736,8 @@ async def _register_policy_elicitation(
     _elicit_event = build_elicitation_request_event(
         elicitation_id, elicitation, session_id=session_id
     )
+    if file_changes:
+        _elicit_event["params"]["file_changes"] = file_changes
     session_stream.publish(session_id, _elicit_event)
     await asyncio.to_thread(
         _publish_elicitation_request_to_ancestors,
@@ -11887,6 +11897,7 @@ async def _evaluate_tool_call_policy(
         result=result,
         arguments_preview=arguments_str,
         conversation_store=conversation_store,
+        file_changes=approval_edit_files(tool_name, args_payload),
     )
     # The deciding policy's writes (e.g. a cost-budget checkpoint via
     # ``state_updates``) must land ONLY on approve. This relay path returns
@@ -14785,6 +14796,7 @@ async def _handle_mcp_tools_call(
                 call_result,
                 json.dumps(arguments)[:1024],
                 conversation_store,
+                file_changes=approval_edit_files(namespaced_name, arguments),
             )
             # Keep the reviewed call and deferred writes together until approval.
             _pending_policy_ask_writes[elicitation_id] = _PendingPolicyAskWrites(

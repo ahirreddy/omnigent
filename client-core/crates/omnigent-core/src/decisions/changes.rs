@@ -10,8 +10,8 @@
 //! - **Codex `applyPatchApproval`** (`phase = codex_apply_patch_approval`): `content_preview` is
 //!   the request params with `fileChanges: {path: FileChange}`, capped at 1024 characters, and
 //!   `files` lists every path, sorted.
-//! - **Codex `item/fileChange/requestApproval`** carries no changes (they arrive on the
-//!   `fileChange` item after the turn), so it lists no files.
+//! - A `file_changes` summary carries paths and counts without the text, including for a
+//!   Codex file approval correlated with its streamed item. Older Claude hooks send `file_edit`.
 //!
 //! The tool shapes follow the web's `toolEditDiff.ts`: Claude `Edit`/`MultiEdit`, Omnigent
 //! `sys_os_edit`, Pi and `OpenCode` `edit` (old/new pairs); `Write`, `sys_os_write`, `write` (whole
@@ -23,12 +23,14 @@
 //! when every input they need arrived whole. A cut list of files whose full set is unknown lists
 //! nothing rather than some of them. File contents never leave this module.
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::partial_json::{self, Json};
 
 /// What happens to a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileChangeKind {
     /// The file is created.
     Create,
@@ -41,7 +43,7 @@ pub enum FileChangeKind {
 }
 
 /// One file an edit approval would change.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 pub struct FileChange {
     /// The path as the agent reported it.
     pub path: String,
@@ -68,6 +70,12 @@ pub(super) fn file_changes(
     preview: Option<&str>,
     extra: &Map<String, Value>,
 ) -> Vec<FileChange> {
+    if let Some(files) = extra.get("file_changes").and_then(summarized_files) {
+        return files;
+    }
+    if let Some(files) = extra.get("file_edit").and_then(legacy_edit_files) {
+        return files;
+    }
     let Some(preview) = preview.map(str::trim).filter(|preview| !preview.is_empty()) else {
         return Vec::new();
     };
@@ -79,13 +87,46 @@ pub(super) fn file_changes(
     let Some((name, input)) = tool_call(preview, extra) else {
         return Vec::new();
     };
-    let tool = name.strip_prefix(OMNIGENT_TOOL_PREFIX).unwrap_or(&name);
+    tool_changes(&name, &input)
+}
+
+fn summarized_files(value: &Value) -> Option<Vec<FileChange>> {
+    let rows = value.as_array()?;
+    if rows.len() > 128 {
+        return None;
+    }
+    rows.iter()
+        .map(|row| {
+            let path = row.get("path")?.as_str()?;
+            if path.trim().is_empty()
+                || path.contains('\0')
+                || path.chars().take(2049).count() > 2048
+            {
+                return None;
+            }
+            FileChange::deserialize(row).ok()
+        })
+        .collect()
+}
+
+fn legacy_edit_files(value: &Value) -> Option<Vec<FileChange>> {
+    let tool = value.get("tool_name")?.as_str()?;
+    if !matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
+        return None;
+    }
+    let input = value.get("tool_input")?.as_object()?;
+    let files = tool_changes(tool, &Json::from_object(input));
+    (!files.is_empty()).then_some(files)
+}
+
+fn tool_changes(name: &str, input: &Json) -> Vec<FileChange> {
+    let tool = name.strip_prefix(OMNIGENT_TOOL_PREFIX).unwrap_or(name);
     if EDIT_PAIR_TOOLS.contains(&tool) {
-        edit_change(&input).into_iter().collect()
+        edit_change(input).into_iter().collect()
     } else if WRITE_TOOLS.contains(&tool) {
-        write_change(&input).into_iter().collect()
+        write_change(input).into_iter().collect()
     } else if tool == "NotebookEdit" {
-        notebook_change(&input).into_iter().collect()
+        notebook_change(input).into_iter().collect()
     } else if tool == "apply_patch" {
         input.get("changes").map(patch_changes).unwrap_or_default()
     } else {
