@@ -141,14 +141,11 @@
         NewTabPageState(remoteBrowserProfiles: ["work", "default", "home"]), spy.newTabActions)
       defer { several.close() }
       #expect(try several.shows("Stream live video from this session’s host"))
-      let picker = try #require(several.allViews.compactMap { $0 as? NSPopUpButton }.first)
-      let control = picker.convert(picker.bounds, to: several.host)
-      let card = try #require(
-        several.controlFrames.first {
-          $0.contains(CGPoint(x: control.midX, y: control.midY)) && $0.width > control.width
-        })
-      try several.click(CGPoint(x: card.midX, y: card.midY))
-      let menu = try several.openMenu(picker)
+      try several.clickElement("newtab-remote-browser")
+      let profile = try several.withAccessibilityTree {
+        try several.accessibilityFrame("newtab-remote-browser-profiles")
+      }
+      let menu = try several.openMenu(CGPoint(x: profile.midX, y: profile.midY))
       #expect(menu.titles == ["work", "home"])
       try several.choose("home", in: menu)
       #expect(spy.calls == ["remote work", "remote default", "remote home"])

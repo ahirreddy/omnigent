@@ -106,6 +106,20 @@ compile-time difference is the `OMNIGENT_CHROMIUM` Swift condition, read in
 - Both editions register the `omnigent://` scheme. With both installed,
   LaunchServices picks one, so use `open -a <app> omnigent://...` to target one.
 
+### Open a remote browser with live video
+
+Open a conversation on the host you want to browse from. Choose **+ → Remote Browser** in
+the tab strip, or press **⌘T** and click **Remote Browser**. The host starts a browser in
+its default profile and streams the tab into the current pane. When the host offers several
+profiles, use **Other Browser Profiles** in the + menu or **Other Profiles** on the New Tab
+page. Closing the loading tab also closes a browser that finishes starting after you leave.
+
+Enter an address in the remote tab. **Video Settings** shows the negotiated codec and frame
+rate. Choose **Take Over** when the agent has control, then **Done** to hand it back.
+If New Tab says remote browsing is unavailable, the connected server must advertise
+`remote_browser` in `/v1/info`. On this branch the server feature is `agent_browser_devtools`.
+The session needs a connected runner that supports the browser host.
+
 ### Manage remote hosts on the Mac
 
 In the Developer ID edition, open **File → Manage Hosts…** in a connected server window.
