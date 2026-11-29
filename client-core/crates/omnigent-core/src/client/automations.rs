@@ -122,6 +122,8 @@ pub struct ServerPages {
     pub session_create_workflow_id: bool,
     /// `session_mute`: the server keeps each viewer's mute to themselves, so Mute is offered.
     pub session_mute: bool,
+    /// The server reports which projects the viewer muted.
+    pub project_mute: bool,
 }
 
 impl ServerPages {
@@ -201,6 +203,7 @@ impl ServerPages {
             session_overview: feature("session_overview")?,
             import_review: feature("import_review")?,
             session_mute: flag("session_mute")?,
+            project_mute: flag("project_mute")?,
             floating_composer: feature("floating_composer")?,
             splittable_terminal_view: feature("splittable_terminal_view_ui")?,
         })

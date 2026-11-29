@@ -139,7 +139,7 @@ extension ConversationContainer {
     let projects = list.projects.map { project in
       SessionProject(
         id: project.id ?? "label:\(project.name)", name: project.name, sessionIds: [],
-        projectID: project.id, icon: project.icon)
+        projectID: project.id, icon: project.icon, isMuted: project.muted)
     }
     let current = zip(projects, groups).first { $0.1.contains(session.id) }?.0
     let creator = session.createdBySessionId.map {

@@ -505,6 +505,7 @@ fn renaming_a_project_refiles_representatives_and_reads_their_families_again() {
         id: Some("p_old".to_owned()),
         name: "Work".to_owned(),
         icon: None,
+        muted: false,
     };
     block_on(core.rename_project(&folder, "Renamed")).unwrap();
     let lines: Vec<String> = lines_after_connect(&core)
@@ -553,6 +554,7 @@ fn deleting_a_project_unfiles_representatives_before_archiving_their_members() {
         id: Some("p_old".to_owned()),
         name: "Work".to_owned(),
         icon: None,
+        muted: false,
     };
     let failure = block_on(core.delete_project(&folder));
     assert!(failure.is_err());

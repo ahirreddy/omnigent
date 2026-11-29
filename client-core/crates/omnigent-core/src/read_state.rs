@@ -28,6 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::client::projects::ProjectSummary;
 use crate::client::sessions::{SessionSummary, SummaryStatus};
 
 /// Why a session is being marked seen.
@@ -59,6 +60,12 @@ struct Pending {
     written: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Mute {
+    session: bool,
+    project: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Entry {
     updated_at: i64,
@@ -72,11 +79,18 @@ struct Entry {
     pending: Option<Pending>,
     /// `updated_at` at first sight, when no baseline existed anywhere.
     first_sight: Option<i64>,
-    /// The caller muted it.
-    muted: bool,
+    mute: Mute,
+    /// A filing can outlive the current page and needs rechecking when a project changes.
+    owner: Option<String>,
+    project_id: Option<String>,
+    project_label: Option<String>,
 }
 
 impl Entry {
+    const fn is_muted(&self) -> bool {
+        self.mute.session || self.mute.project
+    }
+
     fn baseline(&self) -> Option<i64> {
         [self.server_last_seen, self.local_mark, self.first_sight]
             .into_iter()
@@ -101,7 +115,7 @@ impl Entry {
 
     /// Unread as the caller sees it: never while muted.
     fn shows_unread(&self) -> bool {
-        !self.muted && self.is_unread()
+        !self.is_muted() && self.is_unread()
     }
 }
 
@@ -110,6 +124,8 @@ impl Entry {
 pub struct ReadState {
     sessions: BTreeMap<String, Entry>,
     server_tracks_reads: bool,
+    muted_projects: Vec<ProjectSummary>,
+    viewer_id: Option<String>,
 }
 
 impl ReadState {
@@ -121,10 +137,19 @@ impl ReadState {
 
     /// Records the latest summary of a session.
     pub fn observe(&mut self, summary: &SessionSummary) {
+        let project_muted = self.mutes_filing(
+            summary.owner.as_deref(),
+            summary.project_id.as_deref(),
+            summary.project_label.as_deref(),
+        );
         let entry = self.sessions.entry(summary.id.clone()).or_default();
+        entry.mute.project = project_muted;
+        entry.owner.clone_from(&summary.owner);
+        entry.project_id.clone_from(&summary.project_id);
+        entry.project_label.clone_from(&summary.project_label);
         entry.updated_at = summary.updated_at;
         entry.running = summary.status == SummaryStatus::Running;
-        entry.muted = summary.is_muted;
+        entry.mute.session = summary.is_muted;
         if let Some(read) = summary.viewer_read {
             self.server_tracks_reads = true;
             entry.server_last_seen = read.last_seen;
@@ -140,6 +165,43 @@ impl ReadState {
         if entry.baseline().is_none() {
             entry.first_sight = Some(summary.updated_at);
         }
+    }
+
+    /// Applies the viewer's saved project mutes to current and future sessions.
+    pub fn set_projects(&mut self, projects: &[ProjectSummary], viewer_id: Option<&str>) {
+        let muted: Vec<_> = projects
+            .iter()
+            .filter(|project| project.muted && project.id.is_some())
+            .cloned()
+            .collect();
+        if muted == self.muted_projects && viewer_id == self.viewer_id.as_deref() {
+            return;
+        }
+        self.viewer_id = viewer_id.map(str::to_owned);
+        self.muted_projects = muted;
+        for entry in self.sessions.values_mut() {
+            entry.mute.project = self.muted_projects.iter().any(|project| {
+                project.contains_filing(
+                    entry.owner.as_deref(),
+                    entry.project_id.as_deref(),
+                    entry.project_label.as_deref(),
+                    viewer_id,
+                )
+            });
+        }
+    }
+
+    /// Whether a wire row's filing is muted before its full summary arrives.
+    #[must_use]
+    pub fn mutes_filing(
+        &self,
+        owner: Option<&str>,
+        project_id: Option<&str>,
+        label: Option<&str>,
+    ) -> bool {
+        self.muted_projects.iter().any(|project| {
+            project.contains_filing(owner, project_id, label, self.viewer_id.as_deref())
+        })
     }
 
     /// Forgets sessions that were deleted or lost access.
@@ -172,9 +234,7 @@ impl ReadState {
     /// Whether the caller muted `session_id`, as its latest summary says.
     #[must_use]
     pub fn is_muted(&self, session_id: &str) -> bool {
-        self.sessions
-            .get(session_id)
-            .is_some_and(|entry| entry.muted)
+        self.sessions.get(session_id).is_some_and(Entry::is_muted)
     }
 
     /// Every unread session, muted ones left out.
@@ -193,7 +253,7 @@ impl ReadState {
     pub fn muted_unseen_ids(&self) -> BTreeSet<String> {
         self.sessions
             .iter()
-            .filter(|(_, entry)| entry.muted && entry.is_unread())
+            .filter(|(_, entry)| entry.is_muted() && entry.is_unread())
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -254,7 +314,7 @@ impl ReadState {
     /// later "Mark as read" or opening the session clears it.
     pub fn mark_unread(&mut self, session_id: &str) -> Option<ReadMark> {
         let entry = self.sessions.entry(session_id.to_owned()).or_default();
-        if entry.explicitly_unread() || entry.muted {
+        if entry.explicitly_unread() || entry.is_muted() {
             return None;
         }
         // The server needs a baseline; just below the last activity reads as unseen too.

@@ -210,6 +210,15 @@ impl Engine {
         self.list.folders.projects_answered = true;
         match result {
             Ok((projects, mode)) => {
+                let viewer = match &self.phase {
+                    crate::events::ConnectionPhase::Connected { server } => {
+                        Some(server.user_id.as_str())
+                    }
+                    _ => None,
+                };
+                self.read.set_projects(&projects, viewer);
+                self.publish_unread();
+                self.observe_attention();
                 self.emit(CoreEvent::ProjectsLoaded {
                     projects: projects.iter().cloned().map(Into::into).collect(),
                     sort_mode: sort_mode(mode),

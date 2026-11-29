@@ -87,6 +87,7 @@ struct ProjectBoardProjectMenu: View {
           settings(project)
         }
       }
+      ProjectMuteButton(project: project, actions: projectActions)
       if projectActions.renameProject != nil {
         Button("Rename Project\u{2026}", systemImage: "pencil", action: rename)
       }

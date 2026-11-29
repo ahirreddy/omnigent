@@ -180,6 +180,26 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
+    /// Saves the viewer's project mute without changing its other settings.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`]: the promotion's, read and write errors.
+    pub async fn set_project_muted(
+        &self,
+        project: ProjectSummary,
+        muted: bool,
+    ) -> Result<ProjectSummary, CoreError> {
+        let project = self
+            .sessions()
+            .set_project_muted(&project.into(), muted)
+            .await?;
+        self.post(crate::engine::Msg::List(
+            crate::list_driver::ListMsg::RefreshProjects,
+        ));
+        Ok(project.into())
+    }
+
     /// Sets or clears `project`'s emoji icon.
     ///
     /// # Errors

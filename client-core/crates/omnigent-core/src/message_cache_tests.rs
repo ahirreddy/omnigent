@@ -125,11 +125,13 @@ fn a_saved_session_list_comes_back_and_shows_as_the_list_shows_it() {
                 id: Some("prj_1".into()),
                 name: "Alpha".into(),
                 icon: Some("🚀".into()),
+                muted: true,
             },
             ProjectSummary {
                 id: None,
                 name: "label only".into(),
                 icon: None,
+                muted: false,
             },
         ],
         sort: ProjectSortMode::Manual,

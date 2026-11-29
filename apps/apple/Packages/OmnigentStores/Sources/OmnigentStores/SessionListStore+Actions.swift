@@ -4,6 +4,17 @@ public import OmnigentCoreFFI
 /// reports a failure in ``SessionListStore/editError`` and returns whether it succeeded; the
 /// list itself changes through the core's events.
 extension SessionListStore {
+  /// Shows `error` where edit failures show, for a sidebar action that failed elsewhere.
+  /// - Parameter error: The failure.
+  public func reportFailure(_ error: CoreError) {
+    setEditError(error)
+  }
+
+  /// Clears ``editError`` after the user has seen it.
+  public func dismissEditError() {
+    setEditError(nil)
+  }
+
   /// Renames `sessionID` (edit permission). The title is trimmed and must be 1 to 120
   /// characters; the list updates from the core's acknowledgement.
   /// - Parameters:
@@ -177,6 +188,14 @@ extension SessionListStore {
     }
     if succeeded || created != nil { await loadProjects() }
     return created
+  }
+
+  /// Changes whether the project's sessions notify the viewer.
+  @discardableResult
+  public func setProjectMuted(_ project: ProjectSummary, _ muted: Bool) async -> Bool {
+    await perform { core in
+      _ = try await core.setProjectMuted(project: project, muted: muted)
+    }
   }
 
   /// Renames `project` when `name` differs and sets its icon when `icon` differs.

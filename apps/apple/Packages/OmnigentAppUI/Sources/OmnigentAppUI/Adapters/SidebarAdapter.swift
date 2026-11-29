@@ -44,7 +44,7 @@ enum SidebarAdapter {
     let idle = SessionAttention(state: .idle, requests: 0)
     let listState = SessionListViewState(
       sessions: layout.sessions.map {
-        OmnigentUIComponents.SessionSummary($0, attention: contents.attention[$0.id] ?? idle)
+        summary($0, attention: contents.attention[$0.id] ?? idle, list: list)
       },
       filter: filter, unreadIds: contents.unreadIDs, attentionCounts: pending,
       filterCounts: badges.filters, phase: phase(list))
@@ -128,8 +128,25 @@ enum SidebarAdapter {
       session, isOwned: list.isOwned(session), environments: list.hostEnvironments,
       hasDraft: showsDraft && list.hasDraft(id), lookup: list.sessionWithoutActivity)
     return SidebarRowContent(
-      session: OmnigentUIComponents.SessionSummary(session, attention: attention), info: info,
+      session: summary(session, attention: attention, list: list), info: info,
       isUnread: list.isUnread(id), requests: requests(attention))
+  }
+
+  /// A sidebar summary, including a mute inherited from the viewer's project.
+  static func summary(
+    _ record: OmnigentCoreFFI.SessionSummary, attention: SessionAttention, list: SessionListStore
+  ) -> OmnigentUIComponents.SessionSummary {
+    var result = OmnigentUIComponents.SessionSummary(record, attention: attention)
+    let muted = list.mutedProjects
+    if !muted.isEmpty,
+      projectMembers(projects: muted, sessions: [record], viewerId: list.viewerID).contains(where: {
+        !$0.isEmpty
+      })
+    {
+      result.isMuted = true
+      result.isMutedByProject = true
+    }
+    return result
   }
 
   /// Load more and each folder's pages.
@@ -166,7 +183,7 @@ enum SidebarAdapter {
       folders = zip(projects, groups).map { project, ids in
         SessionProject(
           id: projectFolderId(project: project), name: project.name, sessionIds: ids,
-          projectID: project.id, icon: project.icon)
+          projectID: project.id, icon: project.icon, isMuted: project.muted)
       }
       // Filing is the owner's, so the Shared view keeps others' runs among its rows.
       if display.show == .all || display.show == .mine {
@@ -351,6 +368,6 @@ extension ServerChoice {
 extension ProjectSummary {
   /// The core's project for a sidebar folder.
   init(_ project: SessionProject) {
-    self.init(id: project.projectID, name: project.name, icon: project.icon)
+    self.init(id: project.projectID, name: project.name, icon: project.icon, muted: project.isMuted)
   }
 }

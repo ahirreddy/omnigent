@@ -28,6 +28,7 @@ fn project(id: Option<&str>) -> ProjectSummary {
         id: id.map(str::to_owned),
         name: "Alpha".into(),
         icon: None,
+        muted: false,
     }
 }
 

@@ -21,6 +21,7 @@ fn project(id: Option<&str>, name: &str) -> ProjectSummary {
         id: id.map(str::to_owned),
         name: name.to_owned(),
         icon: None,
+        muted: false,
     }
 }
 

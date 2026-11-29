@@ -47,6 +47,8 @@ pub(crate) enum ListMsg {
         generation: u64,
         result: Result<Option<SessionPage>, SessionError>,
     },
+    /// Reload the changed project list without reloading its session pages.
+    RefreshProjects,
     /// The projects and their sort order were read.
     ProjectsLoaded {
         read: u64,
@@ -132,6 +134,7 @@ impl Engine {
             ListMsg::ShowArchived(shown) => self.show_archived(shown),
             ListMsg::MoreLoaded { generation, result } => self.more_loaded(generation, result),
             ListMsg::PinsLoaded { generation, result } => self.pins_loaded(generation, result),
+            ListMsg::RefreshProjects => self.read_projects(),
             ListMsg::ProjectsLoaded { read, result } => self.projects_loaded(read, result),
             ListMsg::OpenFolders(open) => self.set_open_folders(open),
             ListMsg::LoadFolder(project, next) => self.load_folder(project, next),
@@ -351,6 +354,12 @@ impl Engine {
         self.reset_list_window();
         if let Some(saved) = projects {
             self.list.folders.know(&saved.projects);
+            let viewer = self
+                .saved
+                .list
+                .as_ref()
+                .and_then(|list| list.viewer_id.as_deref());
+            self.read.set_projects(&saved.projects, viewer);
             self.emit(CoreEvent::ProjectsLoaded {
                 projects: saved.projects.iter().cloned().map(Into::into).collect(),
                 sort_mode: sort_mode(saved.sort),

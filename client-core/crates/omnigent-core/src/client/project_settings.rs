@@ -173,6 +173,35 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
+    /// Saves the viewer's project mute alongside its existing config.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save_project_settings`].
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn set_project_muted(
+        &self,
+        project: &ProjectSummary,
+        muted: bool,
+    ) -> Result<ProjectSummary, SessionError> {
+        let result = self
+            .update_project_config(project, |config| {
+                let mut config = config.clone();
+                if muted {
+                    config.insert("muted".to_owned(), Value::Bool(true));
+                } else {
+                    config.remove("muted");
+                }
+                Value::Object(config)
+            })
+            .await;
+        self.dispatch();
+        result
+    }
+
     /// Sets or clears `project`'s emoji icon (`config.icon`), promoting a label-only project.
     ///
     /// # Errors

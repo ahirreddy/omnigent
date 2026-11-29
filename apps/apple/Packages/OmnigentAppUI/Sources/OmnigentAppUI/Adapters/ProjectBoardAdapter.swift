@@ -81,7 +81,7 @@ enum ProjectBoardAdapter {
   static func folder(_ project: ProjectSummary) -> SessionProject {
     SessionProject(
       id: projectFolderId(project: project), name: project.name, sessionIds: [],
-      projectID: project.id, icon: project.icon)
+      projectID: project.id, icon: project.icon, isMuted: project.muted)
   }
 
   static func lane(_ lane: BoardLane) -> ProjectBoardLane {

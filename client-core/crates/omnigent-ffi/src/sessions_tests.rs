@@ -49,6 +49,7 @@ fn every_status_filter_and_project_map() {
         id: Some("p1".into()),
         name: "App".into(),
         icon: Some("x".into()),
+        muted: true,
     };
     let on_core = CoreProject::from(project.clone());
     assert_eq!(on_core.id.as_deref(), Some("p1"));
@@ -227,6 +228,7 @@ fn membership_and_ownership_read_the_viewer() {
         id: Some("p1".into()),
         name: "App".into(),
         icon: None,
+        muted: false,
     }];
     assert_eq!(
         project_members(
@@ -402,11 +404,13 @@ fn projects_list_create_rename_and_delete() {
                 id: Some("p1".into()),
                 name: "Alpha".into(),
                 icon: Some("x".into()),
+                muted: false,
             },
             ProjectSummary {
                 id: None,
                 name: "Legacy".into(),
                 icon: None,
+                muted: false,
             },
         ]
     );

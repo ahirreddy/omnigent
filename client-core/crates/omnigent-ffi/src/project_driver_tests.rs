@@ -31,6 +31,7 @@ fn alpha() -> ProjectSummary {
         id: Some("p1".into()),
         name: "Alpha".into(),
         icon: None,
+        muted: false,
     }
 }
 
@@ -335,6 +336,7 @@ fn a_label_only_projects_folder_is_named_by_its_label() {
         id: None,
         name: "Beta".into(),
         icon: None,
+        muted: false,
     };
     assert_eq!(project_folder_id(label), "label:Beta");
 }

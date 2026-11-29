@@ -140,6 +140,7 @@ fn a_launch_shows_the_saved_list_and_folders_before_any_read_answers() {
         id: Some("p1".into()),
         name: "Alpha".into(),
         icon: None,
+        muted: false,
     };
     assert_eq!(projects, Some(vec![alpha]));
     assert_eq!(resets(&shown), [["a", "f1"]]);

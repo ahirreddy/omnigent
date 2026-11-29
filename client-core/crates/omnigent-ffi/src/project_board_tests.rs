@@ -21,6 +21,7 @@ fn project() -> ProjectSummary {
         id: Some("p1".into()),
         name: "Docs".into(),
         icon: None,
+        muted: false,
     }
 }
 

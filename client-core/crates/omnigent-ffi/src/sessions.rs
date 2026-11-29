@@ -219,6 +219,9 @@ pub struct ProjectSummary {
     pub name: String,
     /// An emoji icon, when set.
     pub icon: Option<String>,
+    /// The viewer muted this project.
+    #[uniffi(default)]
+    pub muted: bool,
 }
 
 /// A change to a session's organisation (`PATCH /v1/sessions/{id}`).
@@ -457,6 +460,7 @@ impl From<CoreProject> for ProjectSummary {
             id: project.id,
             name: project.name,
             icon: project.icon,
+            muted: project.muted,
         }
     }
 }
@@ -467,6 +471,7 @@ impl From<ProjectSummary> for CoreProject {
             id: project.id,
             name: project.name,
             icon: project.icon,
+            muted: project.muted,
         }
     }
 }

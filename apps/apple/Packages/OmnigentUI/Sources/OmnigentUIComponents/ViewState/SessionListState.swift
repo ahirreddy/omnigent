@@ -58,6 +58,8 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
   public var automationSourceID: String?
   /// The caller muted it: no unread, badge or notifications for them.
   public var isMuted = false
+  /// This session inherits the mute from its project.
+  public var isMutedByProject = false
 
   /// Creates a summary.
   /// - Parameters:

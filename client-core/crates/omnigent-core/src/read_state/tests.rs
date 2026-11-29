@@ -254,6 +254,40 @@ fn marking_unread_sticks_while_viewing_and_opening_clears_it() {
 }
 
 #[test]
+fn project_mutes_cover_existing_and_later_owned_filings() {
+    let mut state = ReadState::new();
+    let project = ProjectSummary {
+        id: Some("p".into()),
+        name: "Work".into(),
+        icon: None,
+        muted: true,
+    };
+    let mut member = row("member", 2, Some(server(Some(1), true)));
+    member.project_id = project.id.clone();
+    member.owner = Some("viewer".into());
+    state.observe(&member);
+    assert!(state.is_unread("member"));
+    state.set_projects(std::slice::from_ref(&project), Some("viewer"));
+    assert!(!state.is_unread("member"));
+    assert!(state.muted_unseen_ids().contains("member"));
+    assert_eq!(state.mark_unread("member"), None);
+    let mut child = row("child", 2, Some(server(Some(1), true)));
+    child.project_label = Some(project.name.clone());
+    state.observe(&child);
+    assert!(state.is_muted("child"));
+    child.owner = Some("another".into());
+    state.observe(&child);
+    assert!(state.is_unread("child"));
+    member.is_muted = true;
+    state.observe(&member);
+    state.set_projects(&[], Some("viewer"));
+    assert!(state.is_muted("member"));
+    member.is_muted = false;
+    state.observe(&member);
+    assert!(state.is_unread("member"));
+}
+
+#[test]
 fn a_muted_session_is_never_unread_but_can_still_be_read() {
     let mut state = ReadState::new();
     let muted = |updated_at, read| SessionSummary {

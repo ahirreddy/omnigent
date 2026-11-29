@@ -14,6 +14,7 @@ fn project(id: Option<&str>, name: &str) -> ProjectSummary {
         id: id.map(str::to_owned),
         name: name.to_owned(),
         icon: None,
+        muted: false,
     }
 }
 
@@ -157,6 +158,27 @@ fn saving_a_label_project_promotes_it_first() {
         core.transport().write_bodies(),
         vec![json!({"name": "Legacy"}), json!({"config": {"icon": "⭐"}})]
     );
+}
+
+#[test]
+fn project_mute_changes_only_the_muted_config_key() {
+    for muted in [true, false] {
+        let transport = RouteTransport::local();
+        stored(
+            &transport,
+            &json!({"muted": !muted, "icon": "A", "other": 123}),
+        );
+        let core = connected(transport);
+        block_on(core.set_project_muted(&project(Some("p1"), "Alpha"), muted)).unwrap();
+        let mut config = json!({"icon": "A", "other": 123});
+        if muted {
+            config["muted"] = json!(true);
+        }
+        assert_eq!(
+            core.transport().write_bodies(),
+            vec![json!({"config": config})]
+        );
+    }
 }
 
 #[test]

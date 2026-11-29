@@ -727,7 +727,16 @@ impl Engine {
                     .value()
                     .and_then(|labels| labels.get(MUTED_LABEL))
                     .is_some_and(|value| !value.is_empty());
-                !labelled && !self.read.is_muted(&row.id)
+                !labelled
+                    && !self.read.is_muted(&row.id)
+                    && !self.read.mutes_filing(
+                        row.owner.value().map(String::as_str),
+                        row.project_id.value().map(String::as_str),
+                        row.labels
+                            .value()
+                            .and_then(|labels| labels.get(core::sessions::PROJECT_LABEL))
+                            .map(String::as_str),
+                    )
             })
             .cloned()
             .collect()

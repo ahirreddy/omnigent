@@ -103,6 +103,7 @@ fn sidebar_reads_expand_families_and_search_inventory_and_canvas_do_not() {
         id: Some("p_1".to_owned()),
         name: "Work".to_owned(),
         icon: None,
+        muted: false,
     };
     block_on(core.rename_project(&project, "Renamed")).unwrap();
     assert_eq!(expansion(&core), None);

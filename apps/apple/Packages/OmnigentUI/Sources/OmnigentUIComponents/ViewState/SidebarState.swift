@@ -314,6 +314,8 @@ public struct SidebarActions {
   public var createProject: (@MainActor (String, String?, SessionSummary?) -> Void)?
   /// Rename a project and set or clear its emoji icon.
   public var renameProject: (@MainActor (SessionProject, String, String?) -> Void)?
+  /// Mute or unmute the sessions filed in a project.
+  public var setProjectMuted: (@MainActor (SessionProject, Bool) -> Void)?
   /// Delete a project (its sessions are archived, never deleted).
   public var deleteProject: (@MainActor (SessionProject) -> Void)?
   /// New project from a repository.

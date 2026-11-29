@@ -435,6 +435,7 @@ fn a_pin_or_project_edit_answers_after_the_rows_it_changed_are_published() {
         id: Some("p1".into()),
         name: "Alpha".into(),
         icon: None,
+        muted: false,
     };
     let core = harness.core.clone();
     let rows = published_at_the_answer(&mut harness, async move {

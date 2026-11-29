@@ -76,7 +76,14 @@ public final class SessionListStore {
   /// Pages loaded beyond the first ("Load more", project folders).
   public let paging = SessionListPaging()
   /// The caller's projects (sidebar folders), in display order.
-  public internal(set) var projects: [ProjectSummary] = []
+  public internal(set) var projects: [ProjectSummary] = [] {
+    didSet {
+      let muted = projects.filter(\.muted)
+      if muted != mutedProjects { mutedProjects = muted }
+    }
+  }
+  /// The folders that silence their sessions, for the sidebar's per-row reads.
+  public private(set) var mutedProjects: [ProjectSummary] = []
   /// The last project list failure, until the next successful read.
   public internal(set) var projectsError: CoreError?
   /// How projects are sorted; `nil` until read.
@@ -127,17 +134,6 @@ public final class SessionListStore {
   /// Records `error` as the edit failure; `nil` clears it.
   func setEditError(_ error: CoreError?) {
     editError = error
-  }
-
-  /// Shows `error` where edit failures show, for a sidebar action that failed elsewhere.
-  /// - Parameter error: The failure.
-  public func reportFailure(_ error: CoreError) {
-    editError = error
-  }
-
-  /// Clears ``editError`` after the user has seen it.
-  public func dismissEditError() {
-    editError = nil
   }
 
   /// Shows `sessionID` with `status` until its next server row arrives, which confirms or

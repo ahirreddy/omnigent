@@ -22,6 +22,11 @@ extension ConnectedServerView {
     actions.renameProject = { project, name, icon in
       Task { await list.editProject(ProjectSummary(project), name: name, icon: icon) }
     }
+    if connection.pages?.offered?.projectMute == true {
+      actions.setProjectMuted = { project, muted in
+        Task { await list.setProjectMuted(ProjectSummary(project), muted) }
+      }
+    }
     let model = sidebarModel
     actions.deleteProject = { project in
       // As the web, a project whose agents are working asks again before it is deleted.

@@ -150,6 +150,9 @@ pub struct ServerPages {
     /// The server keeps each viewer's mute to themselves, so Mute is offered (`session_mute`).
     #[uniffi(default)]
     pub session_mute: bool,
+    /// The server reports which projects the viewer muted.
+    #[uniffi(default)]
+    pub project_mute: bool,
 }
 
 /// Whether an automation fires.
@@ -1048,6 +1051,7 @@ impl ClientCore {
             workflow_sharing: pages.workflow_sharing,
             session_create_workflow_id: pages.session_create_workflow_id,
             session_mute: pages.session_mute,
+            project_mute: pages.project_mute,
         })
     }
 

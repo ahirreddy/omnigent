@@ -541,7 +541,7 @@ pub fn encode_list(list: &SavedSessionList) -> Result<Vec<u8>, CacheError> {
             .projects
             .iter()
             .map(|project| {
-                serde_json::json!({"id": project.id, "name": project.name, "icon": project.icon})
+                serde_json::json!({"id": project.id, "name": project.name, "icon": project.icon, "muted": project.muted})
             })
             .collect();
         fields.insert("projects".to_owned(), Value::Array(projects));
@@ -598,6 +598,7 @@ fn decode_projects(fields: &mut Map<String, Value>) -> Result<Option<SavedProjec
                 id: text(project, "id"),
                 name,
                 icon: text(project, "icon"),
+                muted: project.get("muted").and_then(Value::as_bool) == Some(true),
             })
         })
         .collect::<Result<Vec<_>, CacheError>>()?;

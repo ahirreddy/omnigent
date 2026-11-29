@@ -44,6 +44,14 @@ struct SessionRowMenu {
     #endif
   }
 
+  private var mutedByProject: Bool {
+    session.isMutedByProject || (!isShared && project?.isMuted == true)
+  }
+  private var isMuted: Bool { session.isMuted || mutedByProject }
+  private var muteTitle: String {
+    mutedByProject ? "Muted with project" : (session.isMuted ? "Unmute" : "Mute")
+  }
+
   /// Pin or Unpin is offered; archived rows omit it, since archive outranks pin (as the web).
   var offersPin: Bool { actions.setPinned != nil && session.canPin && !session.isArchived }
 
@@ -58,11 +66,12 @@ struct SessionRowMenu {
     if offersPin, session.isPinned || !pinLimitReached {
       Button(session.isPinned ? "Unpin" : "Pin") { togglePin() }
     }
-    if let setUnread = actions.setUnread, showsUnread || !session.isMuted {
+    if let setUnread = actions.setUnread, showsUnread || !isMuted {
       Button(showsUnread ? "Mark as read" : "Mark as unread") { setUnread(session, !showsUnread) }
     }
     if let setMuted = actions.setMuted {
-      Button(session.isMuted ? "Unmute" : "Mute") { setMuted(session, !session.isMuted) }
+      Button(muteTitle) { setMuted(session, !session.isMuted) }
+        .disabled(mutedByProject)
     }
     if let setArchived = actions.setArchived, session.canArchive {
       Button(session.isArchived ? "Unarchive" : "Archive") {
@@ -76,7 +85,7 @@ struct SessionRowMenu {
 
   /// Mark as read applies: the row is unread, or muted with activity the user has not seen.
   private var showsUnread: Bool {
-    isUnread || (session.isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
+    isUnread || (isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
   }
 
   /// Add nested agent: the owner's, on a session that is not archived (the web's gate).
@@ -184,15 +193,15 @@ struct SessionRowMenu {
     }
     if let setMuted = actions.setMuted {
       Button(
-        session.isMuted ? "Unmute" : "Mute",
-        systemImage: session.isMuted ? "bell" : "bell.slash"
+        muteTitle, systemImage: isMuted ? "bell" : "bell.slash"
       ) {
         setMuted(session, !session.isMuted)
       }
+      .disabled(mutedByProject)
     }
     // A muted session shows no unread, so it is never flagged unread; unseen activity can
     // still be marked read, as on the web.
-    if let setUnread = actions.setUnread, showsUnread || !session.isMuted {
+    if let setUnread = actions.setUnread, showsUnread || !isMuted {
       Button(
         showsUnread ? "Mark as read" : "Mark as unread",
         systemImage: showsUnread ? "envelope.open" : "envelope.badge"

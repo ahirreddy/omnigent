@@ -15,6 +15,7 @@ fn project(id: Option<&str>, name: &str) -> ProjectSummary {
         id: id.map(str::to_owned),
         name: name.to_owned(),
         icon: None,
+        muted: false,
     }
 }
 
@@ -23,7 +24,7 @@ fn lists_first_class_and_label_projects_with_icons() {
     let transport = RouteTransport::local();
     transport.ok(
         "/v1/sessions/projects",
-        r#"[{"id":"p1","name":"Alpha","icon":"🔥"},{"id":null,"name":"Legacy"}]"#,
+        r#"[{"id":"p1","name":"Alpha","icon":"🔥","muted":true},{"id":null,"name":"Legacy","muted":true}]"#,
     );
     let core = connected(transport);
     let projects = block_on(core.projects()).unwrap();
@@ -32,6 +33,7 @@ fn lists_first_class_and_label_projects_with_icons() {
         vec![
             ProjectSummary {
                 icon: Some("🔥".into()),
+                muted: true,
                 ..project(Some("p1"), "Alpha")
             },
             project(None, "Legacy"),

@@ -27,6 +27,19 @@
       UserDefaults.standard.string(forKey: SidebarNavigationOrder.expandedProjectsKey)
     }
 
+    @Test("The folder menu toggles its project mute", arguments: [false, true])
+    func muteProject(muted: Bool) throws {
+      let spy = spy()
+      spy.state.projects[0].isMuted = muted
+      var actions = spy.actions
+      actions.setProjectMuted = { project, value in spy.calls.append("\(project.id) \(value)") }
+      let screen = OffscreenWindow(SidebarHarness(spy: spy, actions: actions), width: 300, height: 800)
+      defer { screen.close() }
+      let menu = try #require(try screen.menu(ofRow: workRow))
+      try screen.choose(muted ? "Unmute project" : "Mute project", in: menu)
+      #expect(spy.calls == ["p1 \(!muted)"])
+    }
+
     @Test("a folder's context menu lists the web's items and runs them")
     func folderMenu() throws {
       let spy = spy()

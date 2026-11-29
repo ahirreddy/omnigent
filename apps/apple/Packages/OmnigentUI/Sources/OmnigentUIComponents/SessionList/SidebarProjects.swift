@@ -57,6 +57,10 @@ struct ProjectFolder<Row: View>: View {
       HStack(spacing: Theme.Spacing.small) {
         folderIcon.frame(width: SessionFamilyMetrics.markWidth)
         Text(project.name).lineLimit(1)
+        if project.isMuted {
+          Image(systemName: "bell.slash").foregroundStyle(.secondary).accessibilityLabel(
+            "Muted project")
+        }
       }
       Spacer(minLength: 4)
       if isHovered, !project.isPlaceholder {
@@ -270,6 +274,7 @@ struct ProjectMenu {
     if actions.renameProject != nil {
       Button("Rename project\u{2026}", systemImage: "pencil", action: rename)
     }
+    ProjectMuteButton(project: project, actions: actions)
     if let settings = actions.openProjectSettings {
       Button("Project settings\u{2026}", systemImage: "slider.horizontal.3") { settings(project) }
     }
@@ -286,6 +291,23 @@ struct ProjectMenu {
       Divider()
       Button("Delete project\u{2026}", systemImage: "trash", role: .destructive) {
         confirmDelete()
+      }
+    }
+  }
+}
+
+/// The viewer's mute control, shared by the sidebar and the project board.
+struct ProjectMuteButton: View {
+  let project: SessionProject
+  let actions: SidebarActions
+
+  var body: some View {
+    if let setMuted = actions.setProjectMuted {
+      Button(
+        project.isMuted ? "Unmute project" : "Mute project",
+        systemImage: project.isMuted ? "bell" : "bell.slash"
+      ) {
+        setMuted(project, !project.isMuted)
       }
     }
   }

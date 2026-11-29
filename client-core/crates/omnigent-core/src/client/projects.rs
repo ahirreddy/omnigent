@@ -66,18 +66,34 @@ pub struct ProjectSummary {
     pub name: String,
     /// An emoji icon (`config.icon`), when set.
     pub icon: Option<String>,
+    /// This viewer muted the sessions filed in this project.
+    pub muted: bool,
 }
 
 impl ProjectSummary {
     /// Whether `session` is filed here and owned by `viewer_id` (filing is owner-only).
     #[must_use]
     pub fn contains(&self, session: &SessionSummary, viewer_id: Option<&str>) -> bool {
-        session.is_owned_by(viewer_id)
-            && (self
-                .id
-                .as_ref()
-                .is_some_and(|id| session.project_id.as_ref() == Some(id))
-                || session.project_label.as_deref() == Some(self.name.as_str()))
+        self.contains_filing(
+            session.owner.as_deref(),
+            session.project_id.as_deref(),
+            session.project_label.as_deref(),
+            viewer_id,
+        )
+    }
+
+    /// Matches the viewer's first-class folder or its legacy label on a session row.
+    #[must_use]
+    pub fn contains_filing(
+        &self,
+        owner: Option<&str>,
+        project_id: Option<&str>,
+        label: Option<&str>,
+        viewer_id: Option<&str>,
+    ) -> bool {
+        owner.is_none_or(|owner| Some(owner) == viewer_id)
+            && (self.id.as_deref().is_some_and(|id| Some(id) == project_id)
+                || label == Some(self.name.as_str()))
     }
 }
 
@@ -127,7 +143,18 @@ pub(super) fn project_from(value: &Value) -> Result<ProjectSummary, String> {
         .and_then(Value::as_str)
         .filter(|icon| !icon.is_empty())
         .map(str::to_owned);
-    Ok(ProjectSummary { id, name, icon })
+    let muted = id.is_some()
+        && value
+            .get("muted")
+            .or_else(|| value.pointer("/config/muted"))
+            .and_then(Value::as_bool)
+            == Some(true);
+    Ok(ProjectSummary {
+        id,
+        name,
+        icon,
+        muted,
+    })
 }
 
 fn validate_name(name: &str) -> Result<String, SessionError> {
