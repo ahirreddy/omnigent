@@ -201,6 +201,7 @@ final class AgentSession {
 /// off-screen panel that hosts its view. Chromium agent pages render in the web host with no
 /// window at all.
 final class AgentPage {
+  let id = UUID().uuidString
   let tab: any BrowserTab
   #if os(macOS)
     private let panel: NSPanel?

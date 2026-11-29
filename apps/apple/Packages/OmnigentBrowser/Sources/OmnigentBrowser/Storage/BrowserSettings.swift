@@ -66,6 +66,8 @@ public final class BrowserSettings {
   static let customTemplateKey = "ai.omnigent.browser.searchEngine.customTemplate"
   static let bookmarksBarKey = "ai.omnigent.browser.showsBookmarksBar"
   static let newTabURLKey = "ai.omnigent.browser.newTabURL"
+  /// The local preference for advanced legacy relay tools.
+  private static let advancedAgentToolsKey = "ai.omnigent.browser.advancedAgentTools"
   /// Public so start-up code can read it before the settings exist.
   public static let agentDevToolsKey = "ai.omnigent.browser.agentDevTools"
 
@@ -87,8 +89,12 @@ public final class BrowserSettings {
   public var newTabURL: URL? {
     didSet { defaults.set(newTabURL?.absoluteString, forKey: Self.newTabURLKey) }
   }
-  /// Whether agents of the user's own sessions may drive this browser's tabs over Chrome
-  /// DevTools, with the user's logins. On by default; read each time an agent asks.
+  /// Whether the legacy relay may perform advanced page actions.
+  public var advancedAgentTools: Bool {
+    didSet { defaults.set(advancedAgentTools, forKey: Self.advancedAgentToolsKey) }
+  }
+
+  /// Whether the app offers its authenticated DevTools browser to its owner.
   public var agentDevTools: Bool {
     didSet { defaults.set(agentDevTools, forKey: Self.agentDevToolsKey) }
   }
@@ -100,6 +106,7 @@ public final class BrowserSettings {
     customSearchTemplate = defaults.string(forKey: Self.customTemplateKey) ?? ""
     showsBookmarksBar = defaults.object(forKey: Self.bookmarksBarKey) as? Bool ?? true
     newTabURL = defaults.string(forKey: Self.newTabURLKey).flatMap(URL.init(string:))
+    advancedAgentTools = defaults.object(forKey: Self.advancedAgentToolsKey) as? Bool ?? true
     agentDevTools = Self.agentDevToolsEnabled(defaults)
   }
 

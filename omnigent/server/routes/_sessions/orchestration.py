@@ -13260,9 +13260,15 @@ async def _create_session_from_existing_agent(
 
     _reject_reserved_cost_control_label_seed(body.labels)
     _reject_server_reserved_label_seed(body.labels, at_creation=True)
+    from omnigent.server.feature_flags import Feature, FeatureFlags
     from omnigent.tools.browser_agent_tools import apply_browser_agent_tools_creation_labels
 
-    apply_browser_agent_tools_creation_labels(body.labels, request.headers)
+    flags = getattr(request.app.state, "feature_flags", FeatureFlags())
+    apply_browser_agent_tools_creation_labels(
+        body.labels,
+        request.headers,
+        devtools_offered=flags.enabled(Feature.AGENT_BROWSER_DEVTOOLS),
+    )
 
     agent = await validate_session_agent(
         user_id=user_id,

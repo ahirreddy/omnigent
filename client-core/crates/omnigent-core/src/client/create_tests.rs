@@ -147,6 +147,22 @@ fn posts_201_exact_external_host_contract_without_initial_prompt() {
 }
 
 #[test]
+fn only_native_chromium_clients_advertise_their_relay_mode_on_creation() {
+    let core = connected(stub());
+    block_on(core.create_session(&selection(), "")).unwrap();
+    core.set_native_browser_relay(false);
+    block_on(core.create_session(&selection(), "")).unwrap();
+    core.set_native_browser_relay(true);
+    block_on(core.create_session(&selection(), "")).unwrap();
+    let writes = core.transport().writes();
+    let modes: Vec<_> = writes
+        .iter()
+        .map(|request| header(request, "X-Omnigent-Native-Browser-Relay"))
+        .collect();
+    assert_eq!(modes, [None, Some("trusted"), Some("on")]);
+}
+
+#[test]
 fn creates_carry_the_devices_time_zone_once_one_is_set() {
     let core = connected(stub());
     block_on(core.create_session(&selection(), "")).unwrap();

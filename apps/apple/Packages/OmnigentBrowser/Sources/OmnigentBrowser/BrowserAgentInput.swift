@@ -8,6 +8,29 @@ extension BrowserAgentInput {
   public func devToolsTargetID() throws(BrowserError) -> String? { nil }
 }
 
+/// Mouse buttons available to trusted page input.
+nonisolated public enum BrowserAgentButton: String, Hashable, Sendable {
+  case left, middle, right
+}
+
+extension BrowserAgentInput {
+  /// Secondary buttons, hover and drag require a renderer-direct engine.
+  public func click(at point: CGPoint, button: BrowserAgentButton, count: Int)
+    async throws(BrowserError)
+  {
+    guard button == .left else { throw .agentActionFailed("This engine cannot click that button.") }
+    try await click(at: point, clickCount: count)
+  }
+  /// Refuses hover when the engine lacks trusted pointer movement.
+  public func hover(at point: CGPoint) throws(BrowserError) {
+    throw .agentActionFailed("This engine cannot hover with trusted input.")
+  }
+  /// Refuses drag when the engine lacks trusted pointer movement.
+  public func drag(from start: CGPoint, to end: CGPoint) throws(BrowserError) {
+    throw .agentActionFailed("This engine cannot drag with trusted input.")
+  }
+}
+
 /// Input an agent sends to a tab's page. It never reaches the app's menus, responders or
 /// browser UI. On Chromium it goes straight to the page's renderer (`WebContentRenderer`'s
 /// agent path, tagged agent-originated on the wire); on WebKit it is dispatched as DOM events
@@ -30,6 +53,12 @@ public protocol BrowserAgentInput: AnyObject {
   func devToolsTargetID() async throws(BrowserError) -> String?
   /// Clicks at `point` in page coordinates (CSS pixels from the viewport's top-left).
   func click(at point: CGPoint, clickCount: Int) async throws(BrowserError)
+  /// Clicks a page with the requested button and click count.
+  func click(at point: CGPoint, button: BrowserAgentButton, count: Int) async throws(BrowserError)
+  /// Moves the renderer's pointer over a page element.
+  func hover(at point: CGPoint) async throws(BrowserError)
+  /// Drags within one renderer without moving the system pointer.
+  func drag(from start: CGPoint, to end: CGPoint) async throws(BrowserError)
   /// Scrolls by `deltaX`/`deltaY` CSS pixels at `point`; positive `deltaY` scrolls down.
   func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError)
   /// Inserts text into the focused element as one input event.

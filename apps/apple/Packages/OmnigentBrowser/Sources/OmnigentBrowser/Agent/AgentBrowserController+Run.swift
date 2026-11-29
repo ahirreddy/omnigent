@@ -2,12 +2,13 @@ internal import CoreGraphics
 internal import Foundation
 
 /// Where an element is, from `AgentBrowserScripts.locate`.
-private struct ElementLocation: Decodable {
+struct ElementLocation: Decodable {
   let centerX: Double
   let centerY: Double
   let width: Double
   let height: Double
   let editable: Bool
+  let inputType: String?
   let tag: String
 
   enum CodingKeys: String, CodingKey {
@@ -16,6 +17,7 @@ private struct ElementLocation: Decodable {
     case width
     case height
     case editable
+    case inputType
     case tag
   }
 
@@ -72,6 +74,8 @@ extension AgentBrowserController {
     -> AgentBrowserActionResult
   {
     switch action {
+    case .advanced(let action):
+      return try await runAdvanced(action, on: tab)
     case .navigate(let url):
       return try await navigate(url, tab)
     case .snapshot:
@@ -126,7 +130,7 @@ extension AgentBrowserController {
   /// Renderer-direct input reaches the page asynchronously, on another channel than script
   /// evaluation; give it a moment, then wait out any navigation it started, so the next action
   /// sees its effect.
-  private func settleAfterInput(_ tab: any BrowserTab) async throws(BrowserError) {
+  func settleAfterInput(_ tab: any BrowserTab) async throws(BrowserError) {
     do {
       try await Task.sleep(for: .milliseconds(tab.agentInput.isRendererDirect ? 150 : 30))
     } catch {
@@ -137,7 +141,7 @@ extension AgentBrowserController {
     }
   }
 
-  private func navigate(_ url: URL, _ tab: any BrowserTab) async throws(BrowserError)
+  func navigate(_ url: URL, _ tab: any BrowserTab) async throws(BrowserError)
     -> AgentBrowserActionResult
   {
     if case .deny(let reason) = urlPolicy.evaluate(url) {
@@ -152,6 +156,17 @@ extension AgentBrowserController {
     async throws(BrowserError)
   {
     let location = try await locate(target, tab)
+    if location.tag == "select" {
+      _ = try await runAdvanced(.select(target, values: [text]), on: tab)
+      return
+    }
+    if let input = location.inputType,
+      ["date", "datetime-local", "month", "week", "time", "range", "color"].contains(input)
+    {
+      _ = try await evaluateJSON(
+        AgentBrowserScripts.setFieldValue(target, text: text), ValueResult.self, tab)
+      return
+    }
     guard location.editable else {
       throw .agentActionFailed("The <\(location.tag)> element is not a text field.")
     }
@@ -159,7 +174,11 @@ extension AgentBrowserController {
     let focus = try await evaluateJSON(
       AgentBrowserScripts.focusAndSelect(target), FocusResult.self, tab)
     guard focus.focused else { throw .agentActionFailed("The element did not take focus.") }
-    try await tab.agentInput.insertText(text)
+    if text.isEmpty {
+      try await tab.agentInput.press(.backspace, modifiers: [])
+    } else {
+      try await tab.agentInput.insertText(text)
+    }
     var value = try await evaluateJSON(AgentBrowserScripts.value(target), ValueResult.self, tab)
     for _ in 0..<20 where value.hasValue && !value.value.contains(text) {
       // Inserted text lands asynchronously in the renderer; poll briefly before failing.
@@ -171,12 +190,11 @@ extension AgentBrowserController {
       value = try await evaluateJSON(AgentBrowserScripts.value(target), ValueResult.self, tab)
     }
     if value.hasValue, !value.value.contains(text) {
-      throw .agentActionFailed(
-        "The typed text did not reach the element; its value is \"\(value.value.prefix(80))\".")
+      throw .agentActionFailed("The typed text did not reach the element.")
     }
   }
 
-  private func locate(_ target: AgentElementTarget, _ tab: any BrowserTab)
+  func locate(_ target: AgentElementTarget, _ tab: any BrowserTab)
     async throws(BrowserError) -> ElementLocation
   {
     let location = try await evaluateJSON(

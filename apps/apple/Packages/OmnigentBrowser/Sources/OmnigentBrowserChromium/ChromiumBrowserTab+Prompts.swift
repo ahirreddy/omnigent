@@ -319,7 +319,7 @@
       webView.updateGeometry(size: viewport, scale: 2, screenOrigin: .zero)
     }
 
-    private func renderer() throws(BrowserError) -> WebContentRenderer {
+    func renderer() throws(BrowserError) -> WebContentRenderer {
       guard let webView else { throw .tabClosed }
       return webView.renderer
     }

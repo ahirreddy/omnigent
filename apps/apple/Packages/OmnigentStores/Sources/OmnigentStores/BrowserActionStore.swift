@@ -86,6 +86,9 @@ public final class BrowserActionStore {
   /// The action prefix of a DevTools directory request.
   public static let devToolsActionPrefix = "devtools."
 
+  /// Reads the desktop's switch before an action, including one queued before a preference change.
+  @ObservationIgnored public var advancedToolsEnabled: (@MainActor () -> Bool)?
+
   private let core: ClientCore
 
   init(core: ClientCore) {
@@ -146,6 +149,14 @@ public final class BrowserActionStore {
   ) async -> Result<String, CoreError> {
     let result: Data
     do {
+      if !request.action.hasPrefix(Self.devToolsActionPrefix), let advancedToolsEnabled,
+        let refusal = try await core.browserRelayRefusal(
+          sessionId: request.sessionId,
+          action: request.action, argsJson: request.argsJson,
+          advancedEnabled: advancedToolsEnabled())
+      {
+        return Self.failureJSON(FailureResult(error: refusal))
+      }
       result = try await performer.perform(request)
     } catch {
       let message = "The browser could not run \(request.action): \(error)"

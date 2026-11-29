@@ -80,3 +80,33 @@ fn a_refused_choice_reports_the_refusal() {
         Err(SessionError::InvalidIdentifier { .. })
     ));
 }
+
+#[test]
+fn advanced_relay_inputs_require_both_the_local_switch_and_the_session_grant() {
+    let core = connected(RouteTransport::local());
+    let click = serde_json::json!({"button": "right"});
+    let verify =
+        |enabled| block_on(core.browser_relay_refusal("conv_a", "click", &click, enabled)).unwrap();
+    assert!(verify(false).is_some());
+    for (labels, allowed) in [
+        ("{}", false),
+        (r#"{"omnigent.browser_agent_tools":"trusted"}"#, false),
+        (r#"{"omnigent.browser_agent_tools":"on"}"#, true),
+    ] {
+        core.transport().ok(
+            "/v1/sessions/conv_a",
+            format!(r#"{{"id":"conv_a","labels":{labels}}}"#),
+        );
+        assert_eq!(verify(true).is_none(), allowed);
+    }
+    assert_eq!(
+        block_on(core.browser_relay_refusal(
+            "conv_a",
+            "click",
+            &serde_json::json!({"ref":1}),
+            false
+        ))
+        .unwrap(),
+        None
+    );
+}

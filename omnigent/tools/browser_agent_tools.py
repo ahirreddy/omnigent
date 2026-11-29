@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 # Header the web app sends on session creation: "on" (switch on) or "trusted"
 # (switch off), and only from a desktop app that sends trusted input.
 BROWSER_AGENT_TOOLS_HEADER = "x-omnigent-browser-agent-tools"
+NATIVE_BROWSER_RELAY_HEADER = "x-omnigent-native-browser-relay"
 # Session label recording it at creation, e.g. ``{"omnigent.browser_agent_tools": "on"}``.
 BROWSER_AGENT_TOOLS_LABEL = "omnigent.browser_agent_tools"
 # Per-turn runner message keys the server derives from the label.
@@ -84,7 +85,7 @@ def browser_agent_tools_creation_labels(headers: Mapping[str, str]) -> dict[str,
 
 
 def apply_browser_agent_tools_creation_labels(
-    labels: dict[str, str], headers: Mapping[str, str]
+    labels: dict[str, str], headers: Mapping[str, str], *, devtools_offered: bool = False
 ) -> None:
     """
     Set a new session's browser-tool label from its create request.
@@ -100,6 +101,10 @@ def apply_browser_agent_tools_creation_labels(
     if seeded in _LABEL_MODES:
         labels[BROWSER_AGENT_TOOLS_LABEL] = seeded
     labels.update(browser_agent_tools_creation_labels(headers))
+    if not devtools_offered and BROWSER_AGENT_TOOLS_LABEL not in labels:
+        native = headers.get(NATIVE_BROWSER_RELAY_HEADER)
+        if native in ("on", "trusted"):
+            labels[BROWSER_AGENT_TOOLS_LABEL] = native
 
 
 def browser_agent_tools_mode(labels: Mapping[str, str] | None) -> BrowserAgentToolsMode:

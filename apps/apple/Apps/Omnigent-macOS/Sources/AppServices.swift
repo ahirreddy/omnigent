@@ -5,6 +5,7 @@ import OmnigentAppBrowser
 import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentBrowser
+import OmnigentCoreFFI
 import OmnigentDesktop
 import OmnigentStores
 import OmnigentUIComponents
@@ -245,12 +246,28 @@ final class AppServices {
     let session = ServerSession.live(keychain: keychain)
     session.connection.browserActions?.performer = agentBrowser
     if agentBrowser != nil {
+      if let core = session.connection.core {
+        observeBrowserRelaySetting(core)
+      }
+      session.connection.browserActions?.advancedToolsEnabled = { [settings = browser.settings] in
+        settings.advancedAgentTools
+      }
       let provider = browserProvider
       session.connection.browserActions?.devToolsPerformer = BrowserDevToolsPerformer(
         tabs: browserTabs, settings: browser.settings, connection: session.connection,
         gate: { () throws(BrowserError) in try AppEdition.agentDevToolsGate(provider) })
     }
     return session
+  }
+
+  private func observeBrowserRelaySetting(_ core: ClientCore) {
+    withObservationTracking {
+      core.setNativeBrowserRelay(advanced: browser.settings.advancedAgentTools)
+    } onChange: { [weak self, weak core] in
+      Task { @MainActor in
+        if let self, let core { self.observeBrowserRelaySetting(core) }
+      }
+    }
   }
 
   /// Opens a conversation of a server in a window of its own, as Settings' session links do.

@@ -183,6 +183,8 @@ public struct BrowserSettingsView: View {
             + "connect to the browser."
         )
       }
+      Toggle("Advanced browser tools for agents", isOn: $settings.advancedAgentTools)
+        .help("Allow history, tabs and page input in sessions using the legacy browser relay.")
       LabeledContent("Profiles") {
         HStack {
           BrowserProfileChip(profile: environment.profiles.defaultProfile)

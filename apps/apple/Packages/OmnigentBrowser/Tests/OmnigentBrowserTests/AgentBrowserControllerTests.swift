@@ -319,3 +319,51 @@ struct AgentActionWireTests {
     }
   }
 }
+
+extension AgentBrowserControllerTests {
+  @Test func expandedTabsStayWithinTheirConversation() async throws {
+    let engine = AgentFakeEngine()
+    let agent = controller(engine)
+    let opened = await agent.perform(
+      request("tabs", ["action": "new", "url": "https://example.com/"]))
+    let id = try #require(opened.data["tab_id"]?.stringValue)
+    let listing = await agent.perform(request("tabs", ["action": "list"]))
+    #expect(listing.data["current_tab_id"] == .string(id))
+    let foreign = await agent.perform(
+      request("tabs", ["action": "close", "tab_id": .string(id)], conversation: "other"))
+    #expect(!foreign.ok)
+    let closed = await agent.perform(request("tabs", ["action": "close", "tab_id": .string(id)]))
+    #expect(closed.data["closed_tab_id"] == .string(id))
+    #expect(closed.data["current_tab_id"] != .string(id))
+  }
+
+  @Test func expandedArgumentsMatchUpstream() throws {
+    let ref = AgentElementTarget.ref(1, snapshotID: nil)
+    #expect(
+      try AdvancedBrowserAction.parse(
+        action: "click", args: ["ref": .number(1), "button": "right", "double_click": .bool(true)])
+        == .click(ref, .right, count: 2))
+    #expect(
+      try AdvancedBrowserAction.parse(action: "press_key", args: ["key": "Shift+Tab"])
+        == .press(.tab, .shift, nil))
+    #expect(
+      try AdvancedBrowserAction.parse(
+        action: "drag", args: ["start_ref": .number(1), "end_selector": "#destination"])
+        == .drag(ref, .selector("#destination")))
+    #expect(
+      try AdvancedBrowserAction.parse(action: "hover", args: ["ref": .number(1)]) == .hover(ref))
+    #expect(
+      try AdvancedBrowserAction.parse(
+        action: "scroll", args: ["direction": "down", "amount": .number(100)])
+        == .scroll(nil, .down, amount: 100))
+    #expect(
+      try AdvancedBrowserAction.parse(
+        action: "select_option", args: ["ref": .number(1), "values": .array(["one"])])
+        == .select(ref, values: ["one"]))
+    #expect(
+      try AdvancedBrowserAction.parse(action: "check", args: ["ref": .number(1)])
+        == .check(ref, checked: true))
+    #expect(try AdvancedBrowserAction.parse(action: "go_back", args: [:]) == .history(.back))
+  }
+
+}

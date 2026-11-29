@@ -166,7 +166,7 @@ nonisolated enum AgentBrowserScripts {
   }
 
   /// Wraps statements that may throw so the script returns `{"error": message}` instead.
-  private static func guarded(_ body: String) -> String {
+  static func guarded(_ body: String) -> String {
     "(() => { try { \(body) } catch (e) { return JSON.stringify({ error: String(e && "
       + "e.message || e) }); } })()"
   }
@@ -183,7 +183,7 @@ nonisolated enum AgentBrowserScripts {
         + "const editable = el.isContentEditable || tag === 'textarea' || (tag === 'input' && "
         + "!nonText.includes((el.type || 'text').toLowerCase())); "
         + "return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, "
-        + "height: r.height, editable, tag });")
+        + "height: r.height, editable, tag, inputType: el.type || null });")
   }
 
   /// Focuses the target and selects its contents, so typed text replaces them.

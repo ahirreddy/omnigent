@@ -1056,6 +1056,13 @@ impl<T: HttpTransport> ClientCore<T> {
         refusals: Refusals,
     ) -> Result<CreationReceipt, SessionError> {
         let mut request = prepared.request;
+        let relay = *lock(&self.native_browser_relay);
+        if let Some(advanced) = relay {
+            request.headers.push(HttpHeader::new(
+                "X-Omnigent-Native-Browser-Relay",
+                if advanced { "on" } else { "trusted" },
+            ));
+        }
         if let Some(timezone) = self.timezone() {
             request
                 .headers

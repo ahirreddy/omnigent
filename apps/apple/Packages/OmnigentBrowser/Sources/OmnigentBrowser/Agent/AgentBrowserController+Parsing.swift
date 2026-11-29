@@ -4,6 +4,7 @@ internal import Foundation
 /// `web/electron/src/browserActionScript.mjs`: unknown keys are rejected, refs are positive
 /// integers, selectors at most 4096 characters, snapshot IDs 128, text 100 000.
 nonisolated enum AgentAction: Sendable, Hashable {
+  case advanced(AdvancedBrowserAction)
   case navigate(URL)
   case snapshot
   case click(AgentElementTarget)
@@ -14,7 +15,7 @@ nonisolated enum AgentAction: Sendable, Hashable {
   case waitForLoad(timeout: Duration?)
   case screenshot
 
-  private static let targetKeys = ["ref", "snapshot_id", "selector"]
+  static let targetKeys = ["ref", "snapshot_id", "selector"]
 
   typealias Args = [String: AgentJSONValue]
 
@@ -45,6 +46,10 @@ nonisolated enum AgentAction: Sendable, Hashable {
 
   /// Parses `action` and `args`; the error text is what the agent sees.
   init(action: String, args: Args) throws(BrowserError) {
+    if let expanded = try AdvancedBrowserAction.parse(action: action, args: args) {
+      self = .advanced(expanded)
+      return
+    }
     guard let entry = Self.grammar[action] else {
       throw .agentActionFailed("Unknown browser action: \(action)")
     }
@@ -59,7 +64,7 @@ nonisolated enum AgentAction: Sendable, Hashable {
     return .type(try requiredTarget(args), text: text)
   }
 
-  private static func url(_ args: [String: AgentJSONValue]) throws(BrowserError) -> URL {
+  static func url(_ args: [String: AgentJSONValue]) throws(BrowserError) -> URL {
     guard let text = try string(args, "url", maxLength: 8192, required: true), !text.isEmpty,
       let url = URL(string: text), url.scheme != nil
     else {
@@ -68,7 +73,7 @@ nonisolated enum AgentAction: Sendable, Hashable {
     return url
   }
 
-  private static func string(
+  static func string(
     _ args: [String: AgentJSONValue], _ key: String, maxLength: Int, required: Bool
   ) throws(BrowserError) -> String? {
     guard let value = args[key] else {
@@ -109,7 +114,7 @@ nonisolated enum AgentAction: Sendable, Hashable {
     return nil
   }
 
-  private static func requiredTarget(_ args: [String: AgentJSONValue]) throws(BrowserError)
+  static func requiredTarget(_ args: [String: AgentJSONValue]) throws(BrowserError)
     -> AgentElementTarget
   {
     guard let target = try target(args) else {

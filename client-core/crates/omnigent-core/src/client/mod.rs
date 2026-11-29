@@ -396,6 +396,7 @@ pub struct ClientCore<T> {
     listeners: Mutex<Listeners>,
     /// The device's IANA time zone, sent with session creates (see [`TIMEZONE_HEADER`]).
     timezone: Mutex<Option<String>>,
+    native_browser_relay: Mutex<Option<bool>>,
 }
 
 /// The header a session create carries so schedules the server makes for the caller (Omni
@@ -433,6 +434,7 @@ impl<T: HttpTransport> ClientCore<T> {
             state: Mutex::new(State::default()),
             listeners: Mutex::new(Listeners::default()),
             timezone: Mutex::new(None),
+            native_browser_relay: Mutex::new(None),
         }
     }
 

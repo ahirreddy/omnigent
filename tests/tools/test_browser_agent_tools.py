@@ -218,3 +218,21 @@ def test_select_schema_states_the_executors_value_limits() -> None:
 
 def test_snapshot_description_admits_older_apps_lack_viewport_metadata() -> None:
     assert "Older apps return the plain tree" in BrowserSnapshotTool().description()
+
+
+@pytest.mark.parametrize(
+    ("offered", "expected"), [(True, {}), (False, {BROWSER_AGENT_TOOLS_LABEL: "on"})]
+)
+def test_native_relay_grant_keeps_devtools_preferred(
+    offered: bool, expected: dict[str, str]
+) -> None:
+    from omnigent.tools.browser_agent_tools import (
+        NATIVE_BROWSER_RELAY_HEADER,
+        apply_browser_agent_tools_creation_labels,
+    )
+
+    labels: dict[str, str] = {}
+    apply_browser_agent_tools_creation_labels(
+        labels, {NATIVE_BROWSER_RELAY_HEADER: "on"}, devtools_offered=offered
+    )
+    assert labels == expected
