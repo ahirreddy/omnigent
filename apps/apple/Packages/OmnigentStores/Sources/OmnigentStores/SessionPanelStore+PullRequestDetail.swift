@@ -143,6 +143,7 @@ extension SessionPanelStore {
     guard let url = openPullRequest else { return }
     detailGeneration += 1
     let current = detailGeneration
+    let heldWrite = writeToCheck(for: url)
     let result: CreationLoad<PullRequestInfo>
     do {
       result = .loaded(try await core.pullRequestInfo(sessionId: sessionID, prUrl: url))
@@ -158,7 +159,9 @@ extension SessionPanelStore {
     }
     detailRefreshError = nil
     if detail != result { detail = result }
-    if let info = result.value { reconcilePullRequestWrite(with: info, url: url) }
+    if let heldWrite, let info = result.value {
+      reconcilePullRequestWrite(heldWrite, with: info, url: url)
+    }
     if let pullRequest = result.value?.pullRequest {
       setLive(pullRequest, for: url)
       let moved = files == .idle || filesHead != pullRequest.headSha

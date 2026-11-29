@@ -47,7 +47,11 @@ extension SessionPanelStore {
     dismissEditError()
   }
 
-  func reconcilePullRequestWrite(with info: PullRequestInfo, url: String) {
-    if let key = writeKey(url) { writeHolds.reconcile(key, url: url, with: info) }
+  func writeToCheck(for url: String) -> UUID? {
+    writeKey(url).flatMap(writeHolds.readToken)
+  }
+
+  func reconcilePullRequestWrite(_ token: UUID, with info: PullRequestInfo, url: String) {
+    if let key = writeKey(url) { writeHolds.reconcile(key, token: token, url: url, with: info) }
   }
 }

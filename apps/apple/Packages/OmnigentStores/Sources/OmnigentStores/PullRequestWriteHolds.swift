@@ -90,8 +90,12 @@ final class PullRequestWriteHolds {
     if uncertain { revision += 1 } else { clear(key) }
   }
 
-  func reconcile(_ key: String, url: String, with info: PullRequestInfo) {
-    guard canReview(key), read(key)?.evidence.confirmed(by: info, url: url) == true else { return }
+  func readToken(_ key: String) -> UUID? { canReview(key) ? read(key)?.token : nil }
+
+  func reconcile(_ key: String, token: UUID, url: String, with info: PullRequestInfo) {
+    guard canReview(key), let record = read(key), record.token == token,
+      record.evidence.confirmed(by: info, url: url)
+    else { return }
     clear(key)
   }
 
