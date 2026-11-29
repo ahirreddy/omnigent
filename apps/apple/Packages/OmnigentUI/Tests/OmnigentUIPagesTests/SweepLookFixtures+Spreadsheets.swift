@@ -28,7 +28,7 @@ extension SweepLookFixtures {
     var actions = WorkspaceActions.none
     actions.download = { _ in }
     let message =
-      "This file is compressed with ZSTD, which the preview can't read yet. Download it to open it."
+      "This file is compressed with LZO, which the preview can't read yet. Download it to open it."
     return FileViewerView(
       file: WorkspaceFile(
         path: "exports/events.parquet", byteCount: 2_241,

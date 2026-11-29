@@ -211,21 +211,25 @@ nonisolated struct ParquetPageReader {
     -> ArraySlice<UInt8>
   {
     guard let size, size >= 0, size <= Self.maxPageBytes else { throw .malformed }
-    let output: [UInt8]
+    if chunk.codec == 0 { return page }
     do {
-      switch chunk.codec {
-      case 0: return page
-      case 1: output = try Snappy.decompress(page, limit: Int(size))
-      case 2: output = try Decompression.gunzip(page, limit: Int(size))
-      case 4: output = try Decompression.decode(page, size: Int(size), format: .brotli)
-      case 5: output = try Decompression.hadoopLZ4(page, size: Int(size))
-      case 7: output = try Decompression.decode(page, size: Int(size), format: .lz4)
-      default: throw ParquetPageFailure.malformed
-      }
+      let output = try decodeBlock(page, size: Int(size))
+      guard output.count == Int(size) else { throw ParquetPageFailure.malformed }
+      return output[...]
     } catch {
       throw .malformed
     }
-    guard output.count == Int(size) else { throw .malformed }
-    return output[...]
+  }
+
+  private func decodeBlock(_ page: ArraySlice<UInt8>, size: Int) throws -> [UInt8] {
+    switch chunk.codec {
+    case 1: try Snappy.decompress(page, limit: size)
+    case 2: try Decompression.gunzip(page, limit: size)
+    case 4: try Decompression.decode(page, size: size, format: .brotli)
+    case 5: try Decompression.hadoopLZ4(page, size: size)
+    case 6: try Decompression.zstandard(page, size: size)
+    case 7: try Decompression.decode(page, size: size, format: .lz4)
+    default: throw ParquetPageFailure.malformed
+    }
   }
 }

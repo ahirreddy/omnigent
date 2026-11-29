@@ -1,4 +1,5 @@
 import Compression
+import libzstd
 
 /// Why a deflate stream wasn't inflated.
 nonisolated enum DecompressionFailure: Error {
@@ -9,7 +10,7 @@ nonisolated enum DecompressionFailure: Error {
 }
 
 /// The decompressors the spreadsheet readers use: raw deflate (zip parts), gzip, Snappy, LZ4 and
-/// Brotli (Parquet pages).
+/// Brotli, and Zstandard (Parquet pages).
 nonisolated enum Decompression {
   /// A block format whose page declares its decoded size, decoded by the Compression framework.
   enum Block {
@@ -50,6 +51,22 @@ nonisolated enum Decompression {
     }
     guard written == size else { throw .malformed }
     output.removeLast()
+    return output
+  }
+
+  /// Decodes a Zstandard frame into the page's bounded, prevalidated output size.
+  static func zstandard(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
+    -> [UInt8]
+  {
+    guard size >= 0, !input.isEmpty else { throw .malformed }
+    var output = [UInt8](repeating: 0, count: size)
+    let written = output.withUnsafeMutableBytes { destination in
+      input.withUnsafeBytes { source in
+        unsafe ZSTD_decompress(
+          destination.baseAddress, destination.count, source.baseAddress, source.count)
+      }
+    }
+    guard ZSTD_isError(written) == 0, written == size else { throw .malformed }
     return output
   }
 

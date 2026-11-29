@@ -14,17 +14,11 @@ struct SpreadsheetParquetTests {
     try ParquetReader.read(try Fixtures.bytes(name), maxValues: maxValues).flatMap(Fixtures.table)
   }
 
-  private static func message(_ name: String) throws -> String? {
-    let read = SpreadsheetReader.read(
-      Data(try Fixtures.bytes(name)), format: .parquet, truncated: false
-    ) { Fixtures.table($0) }
-    if case .unreadable(let message) = read { return message }
-    return nil
-  }
-
-  @Test("the schema and rows read, each type as text")
-  func sales() throws {
-    let table = try #require(try Self.table("sales.snappy.parquet"))
+  @Test(
+    "Snappy and Zstandard files preserve schema, cells and summary",
+    arguments: ["sales.snappy.parquet", "sales.zstd.parquet"])
+  func sales(filename: String) throws {
+    let table = try #require(try Self.table(filename))
     #expect(
       table.columns.map(\.name) == [
         "region", "units", "revenue", "closed", "seen_at", "won", "tags",
@@ -94,12 +88,16 @@ struct SpreadsheetParquetTests {
       ])
   }
 
-  @Test("a codec the preview can't read is named, and a file that isn't Parquet says so")
-  func unreadable() throws {
-    #expect(
-      try Self.message("sales.zstd.parquet")
-        == "This file is compressed with ZSTD, which the preview can't read yet. "
-        + "Download it to open it.")
+  @Test("damaged Zstandard frames fail without using the declared frame size for allocation")
+  func malformedZstandard() {
+    let partial: [UInt8] = [0x28, 0xB5, 0x2F, 0xFD]
+    #expect(throws: DecompressionFailure.self) {
+      try Decompression.zstandard(partial[...], size: 64)
+    }
+  }
+
+  @Test("a file that isn't Parquet says so")
+  func unreadable() {
     let other = SpreadsheetReader.read(
       Data("not parquet at all".utf8), format: .parquet, truncated: false
     ) { Fixtures.table($0) }

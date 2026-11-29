@@ -24,6 +24,7 @@ let package = Package(
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [.library(name: "OmnigentWorkspaceUI", targets: ["OmnigentWorkspaceUI"])],
   dependencies: [
+    .package(url: "https://github.com/facebook/zstd.git", exact: "1.5.7"),
     .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
     // The shared loading caption.
     .package(path: "../OmnigentPlatform"),
@@ -34,6 +35,7 @@ let package = Package(
       name: "OmnigentWorkspaceUI",
       dependencies: [
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+        .product(name: "libzstd", package: "zstd"),
         .product(name: "cmark-gfm", package: "swift-cmark"),
         .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
       ],
