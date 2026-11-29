@@ -22,8 +22,11 @@ final class PaletteSessionMatches {
     if recent { recents = indexed } else { search = indexed }
   }
 
-  func record(_ id: String, connection: ConnectionStore) -> Record? {
-    if let live = connection.sessionList.session(id) {
+  func record(_ id: String, connection: ConnectionStore, includingActivity: Bool = true) -> Record?
+  {
+    let list = connection.sessionList
+    let live = includingActivity ? list.session(id) : list.sessionWithoutActivity(id)
+    if let live {
       search.removeValue(forKey: id)
       recents.removeValue(forKey: id)
       return live

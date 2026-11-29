@@ -271,10 +271,11 @@ extension ConnectedServerView {
     }
     let matches = sidebarModel.paletteMatches
     actions.offersCreateAutomation = { summary in
-      AutomationsAdapter.offersAutomation(from: matches.record(summary.id, connection: connection))
+      AutomationsAdapter.offersAutomation(
+        from: matches.record(summary.id, connection: connection, includingActivity: false))
     }
     actions.forkUnavailableReason = { summary in
-      matches.record(summary.id, connection: connection).flatMap {
+      matches.record(summary.id, connection: connection, includingActivity: false).flatMap {
         forkUnavailableReason(source: $0)
       }
     }
