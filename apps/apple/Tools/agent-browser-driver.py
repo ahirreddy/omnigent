@@ -195,6 +195,15 @@ async def _wait_online(
 
 
 async def run(server: str, data_dir: Path, work: Path, *, tunnel: bool) -> int:
+    data_dir = data_dir.resolve()
+    work = work.resolve()
+    # Session preparation and the MCP process must see the same preinstalled toolchain.
+    # Keep the runner's other state private to this test.
+    state = work / "data"
+    state.mkdir(parents=True, exist_ok=True)
+    tools = state / "browser"
+    if not tools.exists() and not tools.is_symlink() and state != data_dir:
+        tools.symlink_to(data_dir / "browser", target_is_directory=True)
     token = secrets.token_urlsafe(32)
     runner_id = token_bound_runner_id(token)
     workspace = work / "workspace"
@@ -212,7 +221,7 @@ async def run(server: str, data_dir: Path, work: Path, *, tunnel: bool) -> int:
             # The VM's host owns machine-wide cleanup; this runner must not reap its runners.
             RUNNER_HOST_OWNS_GLOBAL_CLEANUP_ENV_VAR: "1",
             HARNESS_TMP_PARENT_ENV_VAR: "h",
-            "OMNIGENT_DATA_DIR": str(work / "data"),
+            "OMNIGENT_DATA_DIR": str(state),
             "OMNIGENT_CONFIG_HOME": str(work / "config"),
         }
     )
@@ -271,11 +280,18 @@ async def _drive(
         try:
             mcp = McpClient(process, log_path)
             tools = await mcp.initialize()
+            # The runner can make stdin nonblocking. Wait for a readable pipe, so an
+            # idle UI between commands cannot look like the parent disconnected.
+            commands = asyncio.StreamReader()
+            transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(commands), sys.stdin.buffer
+            )
+            stack.callback(transport.close)
             _answer({"ok": True, "ready": True, "session": session_id, "tools": len(tools)})
             agent = Agent(mcp, form_url)
             while True:
-                line = await asyncio.to_thread(sys.stdin.readline)
-                command = line.strip()
+                line = await commands.readline()
+                command = line.decode().strip()
                 if not line or command == "quit":
                     return 0
                 if command == "release" and process is not None:
