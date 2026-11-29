@@ -80,12 +80,41 @@ extension View {
   func remoteHostLaunching(available: Bool) -> some View {
     environment(
       \.remoteHostProviderSource,
-      RemoteHostProviderSource {
-        guard available, let launcher = try RemoteHostLauncher.load() else { return nil }
-        return RemoteHostProvider(name: launcher.name, instanceTypes: launcher.instanceTypes) {
-          let script = try launcher.terminalScript(instanceType: $0, server: $1)
-          try LocalTerminalWindow.open(title: "\(launcher.name) — \($0)", script: script)
-        }
-      })
+      available
+        ? RemoteHostProviderSource {
+          guard let launcher = try RemoteHostLauncher.load() else { return nil }
+          let known = try launcher.instanceNaming?.knownInstances() ?? []
+          return RemoteHostProvider(
+            name: launcher.name, instanceTypes: launcher.instanceTypes,
+            knownInstances: Dictionary(uniqueKeysWithValues: known.map { ($0.name, $0.hostname) }),
+            supportsNames: launcher.instanceNaming != nil,
+            canRestart: launcher.management?.stopArguments.isEmpty == false,
+            extensionModes: launcher.management?.extensionModes ?? []
+          ) { operation, name, server, event in
+            let script: String
+            switch operation {
+            case .launch(let size):
+              script = try launcher.terminalScript(
+                instanceType: size, server: server, instanceName: name)
+            case .restart(let size):
+              script = try launcher.terminalScript(
+                instanceType: size, server: server, instanceName: name, restarting: true)
+            case .extend(let mode):
+              script = try launcher.extendScript(instanceName: name, mode: mode)
+            }
+            let surface = try TerminalSurfaceController(localScript: script) { update in
+              switch update {
+              case .title(let title):
+                if let host = RemoteHostLauncher.hostname(fromTerminalTitle: title) {
+                  event(.hostname(host))
+                }
+              case .exited(let code): event(.exited(code))
+              }
+            }
+            return AnyView(
+              SessionTerminalView(controller: surface)
+                .terminalKeyboardFocus(surface, isShown: true, isActive: true))
+          }
+        } : nil)
   }
 }

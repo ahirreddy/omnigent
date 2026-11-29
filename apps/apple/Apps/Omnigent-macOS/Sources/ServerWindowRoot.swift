@@ -73,6 +73,7 @@ struct ServerWindowRoot: View {
         window: id.instance, persistence: services.tabPersistence, browser: services.browserTabs),
       serverSwitching: serverSwitching(session, openSettingsAt: .settingsPage(settings))
     )
+    .modifier(HostManagerPresentation(server: isReady ? id.serverURL : nil))
     .environment(\.useThisMachine, useThisMachine)
     .remoteHostLaunching(available: desktop.localServer.capability.isAvailable)
     .navigationTitle(Self.title(session, boundTo: id.serverURL))

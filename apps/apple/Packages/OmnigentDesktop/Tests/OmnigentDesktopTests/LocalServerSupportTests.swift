@@ -258,6 +258,11 @@ struct RemoteHostLauncherTests {
     let (status, output) = try run(launcher, server: server, in: root, startStatus: "0")
     #expect(status == 0)
     #expect(try read("size") == "Large\n")
+    #expect(output.contains("omni-host:"))
+    #expect(
+      RemoteHostLauncher.hostname(fromTerminalTitle: "omni-host:node-1.example.test")
+        == "node-1.example.test")
+    #expect(RemoteHostLauncher.hostname(fromTerminalTitle: "omni-host:no\nname") == nil)
     #expect(output.hasSuffix("--no-open\n--background\n--server\n\(server.absoluteString)\n"))
     let local = try #require(URL(string: "http://127.0.0.1:6767"))
     let (localStatus, localOutput) = try run(launcher, server: local, in: root, startStatus: "0")

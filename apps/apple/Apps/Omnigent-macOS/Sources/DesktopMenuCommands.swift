@@ -1,4 +1,6 @@
+import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentUIComponents
 import OmnigentWorkspaceUI
 import SwiftUI
 
@@ -6,10 +8,48 @@ import SwiftUI
 /// focused value is read here rather than in a window's root, so a focus change in the window
 /// redraws the menu bar, not the whole window.
 struct DesktopMenuCommands: Commands {
+  @FocusedValue(\.showHostManager) private var showHostManager
   let actions: DesktopCommandActions
   @FocusedValue(\.dataTableFind) private var tableFind
 
   var body: some Commands {
     OmnigentDesktopCommands(actions: actions, find: tableFind.map(ServerWindowRoot.find))
+    if AppEdition.current == .developerID {
+      CommandGroup(after: .newItem) {
+        Button("Manage Hosts…") { showHostManager?() }.disabled(showHostManager == nil)
+      }
+    }
+  }
+}
+
+extension FocusedValues {
+  @Entry var showHostManager: (@MainActor @Sendable () -> Void)?
+}
+
+struct HostManagerPresentation: ViewModifier {
+  let server: URL?
+  @State private var presented = false
+  @Environment(\.useThisMachine) private var useThisMachine
+
+  func body(content: Content) -> some View {
+    content
+      .sheet(isPresented: $presented) {
+        if let server {
+          ConnectHostSheet(serverURL: server.absoluteString, useThisMachine: connect(server)) {
+            presented = false
+          }
+        }
+      }
+      .focusedSceneValue(\.showHostManager, show)
+  }
+
+  private var show: (@MainActor @Sendable () -> Void)? {
+    guard server != nil else { return nil }
+    return { presented = true }
+  }
+
+  private func connect(_ server: URL) -> (@MainActor () async -> String?)? {
+    guard let useThisMachine else { return nil }
+    return { await useThisMachine(server) }
   }
 }

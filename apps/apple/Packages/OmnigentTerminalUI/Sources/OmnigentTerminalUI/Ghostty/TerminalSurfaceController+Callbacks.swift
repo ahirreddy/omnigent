@@ -9,10 +9,13 @@ extension TerminalSurfaceController {
   func handle(action: ghostty_action_s) -> Bool {
     switch unsafe action.tag {
     case GHOSTTY_ACTION_SET_TITLE:
-      if let pointer = unsafe action.action.set_title.title {
-        title = unsafe lossyUTF8(UnsafeRawBufferPointer(start: pointer, count: strlen(pointer)))
-      }
+      unsafe updateTitle(action.action.set_title.title)
       return true
+    #if os(macOS)
+      case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
+        localEvent?(.exited(nil))
+        return localEvent != nil
+    #endif
     case GHOSTTY_ACTION_START_SEARCH, GHOSTTY_ACTION_END_SEARCH, GHOSTTY_ACTION_SEARCH_TOTAL,
       GHOSTTY_ACTION_SEARCH_SELECTED:
       unsafe handleSearch(action)
@@ -37,6 +40,15 @@ extension TerminalSurfaceController {
     default:
       return false
     }
+  }
+
+  private func updateTitle(_ pointer: UnsafePointer<CChar>?) {
+    guard let pointer = unsafe pointer else { return }
+    let value = unsafe lossyUTF8(UnsafeRawBufferPointer(start: pointer, count: strlen(pointer)))
+    title = value
+    #if os(macOS)
+      localEvent?(.title(value))
+    #endif
   }
 
   private func handleSearch(_ action: ghostty_action_s) {

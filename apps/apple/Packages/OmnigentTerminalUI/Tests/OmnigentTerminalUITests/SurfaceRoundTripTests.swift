@@ -24,25 +24,34 @@ struct SurfaceRoundTripTests {
   #if os(macOS)
     @Test("a local launch owns an interactive PTY and renders answers to its prompts")
     func localLaunchPrompt() async throws {
-      let title = "Launch test \(UUID())"
-      try LocalTerminalWindow.open(
-        title: title,
-        script: """
+      var exitCode: UInt32?
+      var title: String?
+      let controller = try TerminalSurfaceController(
+        localScript: """
           test -t 0 && test -t 1 && test -r /dev/tty || exit 1
           echo 'Select region'
           read -r region </dev/tty
           echo "Selected: $region"
-          """)
-      let window = try #require(NSApplication.shared.windows.first { $0.title == title })
-      defer { window.close() }
-      try #require(await eventually { window.firstResponder is TerminalSurfaceNSView })
-      let view = try #require(window.firstResponder as? TerminalSurfaceNSView)
-      let controller = try #require(view.controller)
+          printf '\\033]2;remote-machine\\007'
+          exit 7
+          """
+      ) { event in
+        switch event {
+        case .title(let value): title = value
+        case .exited(let code): exitCode = code
+        }
+      }
+      let host = try SurfaceHost(controller: controller, width: 640, height: 360)
+      host.window.isReleasedWhenClosed = false
+      defer { host.window.close() }
       let prompted = await eventually { controller.visibleText().contains("Select region") }
       try #require(prompted, "Terminal output: \(controller.visibleText())")
       controller.type("west")
       controller.press(.enter)
       #expect(await eventually { controller.visibleText().contains("Selected: west") })
+      _ = await eventually { exitCode != nil }
+      #expect(title == "remote-machine")
+      #expect(exitCode == 7)
     }
   #endif
 

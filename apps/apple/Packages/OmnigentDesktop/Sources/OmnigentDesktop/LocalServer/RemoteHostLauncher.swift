@@ -10,6 +10,19 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
   private let startArguments: [String]
   private let sshArguments: [String]
   private let hostCommand: [String]
+  /// Optional lifecycle commands supported by this provider.
+  public let management: Management?
+
+  /// Commands that act on the selected instance without changing its identity.
+  nonisolated public struct Management: Decodable, Sendable {
+    /// A graceful stop followed by the provider's regular start restarts the host.
+    public let stopArguments: [String]
+    let extendArguments: [String]
+    /// Supported lifetime extension periods.
+    public let extensionModes: [String]
+  }
+  /// Optional naming and cached hostname conventions of the installed CLI.
+  public let instanceNaming: InstanceNaming?
 
   /// Loads the optional user configuration each time the sheet opens.
   public static func load(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws
@@ -23,7 +36,10 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       return nil
     }
     let launcher = try JSONDecoder().decode(Self.self, from: data)
-    guard !launcher.name.isEmpty, !launcher.instanceTypes.isEmpty,
+    guard launcher.instanceNaming?.isValid != false,
+      launcher.management.map({ $0.extendArguments.isEmpty == $0.extensionModes.isEmpty }) ?? true,
+      !launcher.name.isEmpty,
+      !launcher.instanceTypes.isEmpty,
       launcher.instanceTypes.allSatisfy({ !$0.isEmpty }),
       Set(launcher.instanceTypes).count == launcher.instanceTypes.count,
       launcher.executable.hasPrefix("/"), !launcher.hostCommand.isEmpty,
@@ -35,9 +51,20 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     return launcher
   }
 
-  /// Builds the script for a user-initiated launch in the app's local terminal.
-  public func terminalScript(instanceType: String, server: URL) throws -> String {
-    guard instanceTypes.contains(instanceType) else { throw LauncherError.invalidConfiguration }
+  /// Builds a launch script, optionally stopping an existing machine before restarting it.
+  public func terminalScript(
+    instanceType: String?, server: URL, instanceName: String = "", restarting: Bool = false
+  ) throws -> String {
+    guard instanceType.map(instanceTypes.contains) ?? restarting else {
+      throw LauncherError.invalidConfiguration
+    }
+    var commands = [try scriptHeader(instanceName)]
+    if restarting {
+      guard let stopArguments = management?.stopArguments, !stopArguments.isEmpty else {
+        throw LauncherError.invalidConfiguration
+      }
+      commands.append(Self.shellCommand([executable] + stopArguments))
+    }
     let origin = try ServerOrigin(url: server)
     var ssh = [executable] + sshArguments + ["-t"]
     var host = hostCommand + ["--no-open"]
@@ -52,13 +79,13 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       components.port = remotePort
       guard let forwarded = components.url else { throw URLError(.badURL) }
       target = forwarded.absoluteString
-      // Bind only loopback on the remote machine. Closing Terminal ends both host and tunnel.
+      // Bind only loopback on the remote machine. The foreground host shares the SSH tunnel.
       ssh += [
         "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
         "-R", "\(origin.host):\(remotePort):\(origin.host):\(port)",
       ]
       notice =
-        "Keep this terminal open to forward the instance’s loopback port to the server on this Mac."
+        "Keep Omni running to forward the remote host to the server on this Mac."
     } else {
       ssh += ["-o", "ClearAllForwardings=yes"]
       host.append("--background")
@@ -66,15 +93,49 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     }
     host += ["--server", target]
     // SSH passes the command to a second shell on the remote host.
-    ssh.append(Self.shellCommand(host))
-    return """
-      #!/bin/sh
-      set -e
-      \(Self.shellCommand(["echo", notice]))
-      \(Self.shellCommand([executable] + startArguments + [instanceType]))
-      exec \(Self.shellCommand(ssh))
+    let announce = #"printf '\033]2;omni-host:%s\007' "$(hostname)""#
+    ssh.append(announce + "\nexec " + Self.shellCommand(host))
+    commands += [
+      Self.shellCommand(["echo", notice]),
+      Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 }),
+      "exec " + Self.shellCommand(ssh),
+    ]
+    return commands.joined(separator: "\n")
+  }
 
-      """
+  /// Extends the named instance without starting another host or opening SSH.
+  public func extendScript(instanceName: String, mode: String) throws -> String {
+    guard let management, management.extensionModes.contains(mode) else {
+      throw LauncherError.invalidConfiguration
+    }
+    return try scriptHeader(instanceName) + "\nexec "
+      + Self.shellCommand([executable] + management.extendArguments + [mode])
+  }
+
+  private func scriptHeader(_ instanceName: String) throws -> String {
+    guard instanceName.isEmpty || instanceNaming != nil, InstanceNaming.accepts(instanceName)
+    else { throw LauncherError.invalidName }
+    var header = "#!/bin/sh\nset -e"
+    if let variable = instanceNaming?.environmentVariable {
+      header +=
+        instanceName.isEmpty
+        ? "\nunset " + variable
+        : "\nexport " + variable + "=" + Self.shellCommand([instanceName])
+    }
+    return header
+  }
+
+  /// Reads a remote hostname announced by the launch script.
+  public static func hostname(fromTerminalTitle title: String) -> String? {
+    let prefix = "omni-host:"
+    guard title.hasPrefix(prefix) else { return nil }
+    let name = title.dropFirst(prefix.count)
+    guard !name.isEmpty, name.count <= 253,
+      name.allSatisfy({
+        $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0))
+      })
+    else { return nil }
+    return String(name)
   }
 
   private static func shellCommand(_ arguments: [String]) -> String {
@@ -84,9 +145,11 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
 
   private enum LauncherError: LocalizedError {
     case invalidConfiguration
+    case invalidName
 
     var errorDescription: String? {
       switch self {
+      case .invalidName: "Use letters, numbers, hyphens or underscores for the instance name."
       case .invalidConfiguration:
         "Check the name, instance types, and executable path in ~/.omnigent/host-launcher.json."
       }

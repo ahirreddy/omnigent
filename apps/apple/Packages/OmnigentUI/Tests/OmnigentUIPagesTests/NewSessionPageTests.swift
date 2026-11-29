@@ -340,27 +340,6 @@
       #expect(closes.count == 1)
     }
 
-    @Test("Launching a remote host uses the chosen instance type and this sheet's server")
-    func remoteHostPicker() async throws {
-      let choices = log
-      let sheet = ConnectHostSheet(serverURL: "https://example.test") {}
-        .environment(
-          \.remoteHostProviderSource,
-          RemoteHostProviderSource {
-            RemoteHostProvider(name: "Compute", instanceTypes: ["Small", "Large"]) { size, server in
-              choices.events.append("\(size) \(server.absoluteString)")
-            }
-          })
-      let screen = OffscreenWindow(ComposerSheetHost(sheet: sheet))
-      defer { screen.close() }
-      await screen.drainTasks()
-      let menu = try screen.menu(at: 0)
-      try screen.choose("Large", in: menu)
-      try screen.tapButton(fromEnd: 1)
-      await screen.drainTasks()
-      #expect(choices.events == ["Large https://example.test"])
-    }
-
     @Test("Use This Mac reports how it went; nothing to report leaves no line")
     func useThisMac() async throws {
       let answers = AnswerQueue(["Connected", nil])

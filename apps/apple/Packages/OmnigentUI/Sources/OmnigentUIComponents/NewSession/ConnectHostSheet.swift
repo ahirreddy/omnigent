@@ -1,24 +1,20 @@
 import Foundation
 public import SwiftUI
 
-/// The web's "Connect a host" dialog: the `omni host` command for this server, and on a Mac
-/// that can run hosts, "Use This Mac" to connect it without a terminal.
+/// Connects a host to this server and manages locally provisioned machines.
 public struct ConnectHostSheet: View {
   private let serverURL: String
   private let useThisMachine: (@MainActor () async -> String?)?
   private let close: @MainActor () -> Void
-  @Environment(\.remoteHostProviderSource) private var remoteHostProviderSource
-  @State private var remoteProvider: RemoteHostProvider?
+  @Environment(\.remoteHostProviderSource) private var source
+  @State private var provider: RemoteHostProvider?
   @State private var providerError: String?
   @State private var isConnecting = false
   @State private var status: String?
+  @State private var selected: RemoteHostTerminal?
+  @State private var sheetID = UUID()
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - serverURL: The server the host connects to.
-  ///   - useThisMachine: Connects this Mac as a host; returns a status line, or `nil` when it
-  ///     did not start. `nil` hides the button.
-  ///   - close: Closes the sheet.
+  /// Creates a sheet for this server. Supplying a local action enables “Use This Mac”.
   public init(
     serverURL: String, useThisMachine: (@MainActor () async -> String?)? = nil,
     close: @escaping @MainActor () -> Void
@@ -28,60 +24,150 @@ public struct ConnectHostSheet: View {
     self.close = close
   }
 
-  /// The sheet.
+  /// The host manager and its inline terminal.
   public var body: some View {
     NavigationStack {
-      Form {
-        Section {
-          Text("Run this on the machine the agents should work on:")
-          CopyCommandButton(command: "omni host --server \(Self.shellQuoted(serverURL))")
-        } footer: {
-          Text("The host appears in the Host menu once it connects.")
-        }
-        if let remoteProvider {
-          RemoteHostSection(serverURL: serverURL, provider: remoteProvider)
-        } else if let providerError {
-          Section("Remote host") { Text(providerError) }
-        }
-        if let useThisMachine {
-          Section {
+      Group {
+        if let selected, selected.presentedBy == sheetID,
+          let record = records.first(where: { $0.id == selected.id })
+        {
+          VStack(alignment: .leading, spacing: 8) {
             HStack {
-              Button("Use This Mac") {
-                isConnecting = true
-                Task {
-                  status = await useThisMachine()
-                  isConnecting = false
+              Text(record.displayName).font(.headline)
+              Spacer()
+              Text(record.status(active: source?.history.terminals[record.id] != nil))
+                .foregroundStyle(.secondary)
+            }
+            selected.content.id(record.id)
+          }
+          .padding()
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+              Button("Back", systemImage: "chevron.backward") { leaveTerminal() }
+            }
+            if source?.history.terminals[record.id] != nil {
+              ToolbarItem {
+                Button("End Terminal") {
+                  source?.history.end(record.id)
+                  leaveTerminal()
                 }
               }
-              .disabled(isConnecting)
-              .accessibilityIdentifier("connect-host-this-machine")
-              if isConnecting { ProgressView().controlSize(.small) }
             }
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-          } footer: {
-            Text("Runs the Omnigent host on this Mac for this server.")
           }
+        } else {
+          Form {
+            if let provider {
+              RemoteHostSection(provider: provider, records: records, run: run)
+            }
+            if let providerError { Text(providerError).foregroundStyle(.secondary) }
+            if let error = source?.history.storageError { Text(error) }
+            if !records.isEmpty { historySection }
+            Section {
+              Text("Run this on the machine the agents should work on:")
+              CopyCommandButton(command: "omni host --server \(Self.shellQuoted(serverURL))")
+            } footer: {
+              Text("The host appears in the Host menu once it connects.")
+            }
+            if let useThisMachine {
+              Section {
+                HStack {
+                  Button("Use This Mac") {
+                    isConnecting = true
+                    Task {
+                      status = await useThisMachine()
+                      isConnecting = false
+                    }
+                  }
+                  .disabled(isConnecting)
+                  .accessibilityIdentifier("connect-host-this-machine")
+                  if isConnecting { ProgressView().controlSize(.small) }
+                }
+              } footer: {
+                Text("Runs the Omnigent host on this Mac for this server.")
+              }
+            }
+            if let status { Text(status).font(.callout) }
+          }
+          .formStyle(.grouped)
         }
       }
-      .formStyle(.grouped)
-      .navigationTitle("Connect a Host")
+      .navigationTitle(source == nil ? "Connect a Host" : "Host Manager")
       .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done", action: close)
-        }
+        ToolbarItem(placement: .confirmationAction) { Button("Done", action: close) }
       }
     }
     #if os(macOS)
-      .frame(width: 480)
+      .frame(width: source == nil ? 480 : 640)
+      .frame(minHeight: source == nil ? nil : 460)
     #endif
-    .task {
-      do {
-        remoteProvider = try remoteHostProviderSource?.load()
-      } catch {
-        providerError = "Could not load your remote host launcher. \(error.localizedDescription)"
-      }
+    .task { reloadProvider() }
+    .onChange(of: selected?.presentedBy) { _, owner in
+      if owner != sheetID { selected = nil }
+    }
+    .onDisappear {
+      if selected?.presentedBy == sheetID { selected?.presentedBy = nil }
+      selected = nil
     }
     .accessibilityIdentifier("connect-host-sheet")
+  }
+
+  private var records: [RemoteHostRecord] {
+    guard let server = URL(string: serverURL) else { return [] }
+    return source?.history.records(for: server) ?? []
+  }
+
+  private var historySection: some View {
+    Section("Activity on this server") {
+      ForEach(records) { record in
+        HStack {
+          VStack(alignment: .leading) {
+            Text(record.displayName).fontWeight(.medium)
+            Text(
+              [
+                record.operation.label, record.operation.detail,
+                record.status(active: source?.history.terminals[record.id] != nil),
+              ]
+              .compactMap { $0 }.joined(separator: " · ")
+            )
+            .font(.callout).foregroundStyle(.secondary)
+            Text(record.date.formatted(date: .abbreviated, time: .shortened))
+              .font(.caption).foregroundStyle(.secondary)
+          }
+          Spacer()
+          if let live = source?.history.terminals[record.id] {
+            Button("Open Terminal") { show(live) }
+          }
+        }
+      }
+    }
+  }
+
+  private func reloadProvider() {
+    do {
+      provider = try source?.load()
+      providerError = nil
+    } catch { providerError = "Couldn’t load your host launcher. \(error.localizedDescription)" }
+  }
+
+  private func run(_ operation: RemoteHostOperation, name: String) {
+    guard let source, let provider, let server = URL(string: serverURL) else { return }
+    do {
+      let terminal = try source.history.start(
+        operation, name: name, server: server, provider: provider)
+      status = nil
+      show(terminal)
+    } catch { status = error.localizedDescription }
+  }
+
+  private func show(_ terminal: RemoteHostTerminal) {
+    terminal.presentedBy = sheetID
+    selected = terminal
+  }
+
+  private func leaveTerminal() {
+    if selected?.presentedBy == sheetID { selected?.presentedBy = nil }
+    selected = nil
+    reloadProvider()
   }
 
   /// Single-quotes a shell argument when it needs it.

@@ -65,6 +65,7 @@ struct AddMenu: View {
 /// The Host chip: the selected host's symbol, its name where there is room, a status dot, and
 /// the web's menu sections.
 struct HostChip: View {
+  @Environment(\.remoteHostProviderSource) private var remoteProvider
   let hosts: ComposerHosts
   let actions: ComposerExtraActions
   var showsName = true
@@ -82,7 +83,11 @@ struct HostChip: View {
       }
       if let connect = actions.connectHost {
         Divider()
-        Button("Connect new host\u{2026}", systemImage: "plus", action: connect)
+        if remoteProvider != nil {
+          Button("Manage Hosts…", systemImage: "server.rack", action: connect)
+        } else {
+          Button("Connect new host\u{2026}", systemImage: "plus", action: connect)
+        }
       }
     } label: {
       HStack(spacing: Theme.Spacing.extraSmall) {

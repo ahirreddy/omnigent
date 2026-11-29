@@ -106,17 +106,26 @@ compile-time difference is the `OMNIGENT_CHROMIUM` Swift condition, read in
 - Both editions register the `omnigent://` scheme. With both installed,
   LaunchServices picks one, so use `open -a <app> omnigent://...` to target one.
 
-### Launch a remote host from the Mac
+### Manage remote hosts on the Mac
 
-In the Developer ID edition, open **New Session → Host → Connect new host…**, pick an instance type,
-and choose **Launch Host**. Complete any setup or sign-in prompts in the built-in terminal window. Once Omni
-registers, choose **Done** and select the host. For a loopback server, keep the terminal window open for
-the SSH tunnel. For a remote server, the host runs in the background.
+In the Developer ID edition, open **File → Manage Hosts…** in a connected server window.
+The new-session Host menu also opens the manager. Choose an instance name and type, then
+**Launch Host**. Setup and sign-in appear inside the manager. **Back** or **Done** leaves the
+command running. Reopen its terminal from **Activity on this server**. For a loopback server,
+keep Omni running for the SSH tunnel. Registered hosts appear in the new-session Host picker.
+
+**Known hosts** includes named instances and the default instance remembered by the provider
+on this Mac. Its **Actions** menu can start a host, extend its lifetime or restart it and
+reconnect Omni. Restart interrupts work on that machine. Activity records instance names,
+types, hostnames when available, operation times and command results across app launches.
 
 Configure a locally installed CLI in `~/.omnigent/host-launcher.json`. The first instance
 type is the default. The app appends the chosen type to the start arguments. After a successful
 start, it uses the SSH arguments with OpenSSH options to run the host command on the instance.
 The remote command must be available there and able to sign in to the selected server.
+Naming, stop and extend settings are optional. The instance selector applies to every operation,
+including SSH. An empty name selects the provider’s default. The example reads cached hostnames
+from `~/.compute/hostname` and `~/.compute-<name>/hostname`.
 
 ```json
 {
@@ -125,7 +134,17 @@ The remote command must be available there and able to sign in to the selected s
   "instanceTypes": ["standard", "large"],
   "startArguments": ["start"],
   "sshArguments": ["ssh"],
-  "hostCommand": ["omni", "host"]
+  "hostCommand": ["omni", "host"],
+  "instanceNaming": {
+    "environmentVariable": "COMPUTE_NAME",
+    "directoryPrefix": ".compute",
+    "hostnameFile": "hostname"
+  },
+  "management": {
+    "stopArguments": ["stop"],
+    "extendArguments": ["extend"],
+    "extensionModes": ["default", "overnight", "workweek"]
+  }
 }
 ```
 

@@ -117,6 +117,7 @@ public final class TerminalSurfaceController {
   /// parsed as it is rather than kept growing.
   @ObservationIgnored var heldOutputLimit = 16 << 20
   #if os(macOS)
+    @ObservationIgnored var localEvent: (@MainActor (LocalTerminalEvent) -> Void)?
     /// The view the surface renders into.
     @ObservationIgnored let view: TerminalSurfaceNSView
     /// Output waiting for the frame in flight to reach the layer (``TerminalOutputPacer``).
