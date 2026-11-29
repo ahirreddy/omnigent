@@ -1,6 +1,6 @@
-import Foundation
+public import Foundation
 import OmnigentCoreFFI
-import OmnigentWorkspaceUI
+public import OmnigentWorkspaceUI
 
 /// Read-only previews for transcripts and the workspace viewer.
 extension WorkspaceStore {
