@@ -1,4 +1,4 @@
-# Handoff: native Apple apps (2026-11-28)
+# Native Apple apps handoff (2026-11-29)
 
 State of the `apple-native-scaffold` branch on `ahirreddy/omnigent`, for another agent to continue.
 Read `apps/apple/AGENTS.md` and `apps/apple/README.md` first, then `follow-ups.md`.
@@ -19,20 +19,16 @@ Read `apps/apple/AGENTS.md` and `apps/apple/README.md` first, then `follow-ups.m
 
 ## Branches on the fork
 
-- `apple-native-scaffold` at `25f298fba2`: upstream main merged at `e6b1623412` (261 commits).
-  **Untested.** The last tested tip is `aae350a1db`. The merge kept both sides of four conflicts:
-  - the feature flag lists keep `agent_browser_devtools` next to upstream's new flags;
-  - in the Claude hook, `_read_hook_target` now records which header snapshot it started from,
-    so the permission and elicitation hooks both renew a parked prompt's token through
-    upstream's `_permission_hook_reauth`;
-  - merge migration `b86f915dfc75` joins the two Alembic heads.
+- `apple-native-scaffold` includes upstream main at `61902847de`, merged in `779d0ec256`.
+  The merged Claude hooks, session resources, feature flags and database migrations passed
+  their affected Python suites. The core tests include receipt reconciliation after reconnect.
 - `browser-tunnel` and `remote-browser-provision-2` merged in `2095b2525f`. The remote runner
   can reach the Mac browser through the session tunnel or install a browser host on demand.
   Browser host 0.1.0 is published for Linux x86-64, Linux arm64 and macOS arm64. The runner
   pins each asset's SHA-256 and size in `omnigent/runner/browser_provisioning/host_release.json`.
-- `chromium-extensions` (`092dd93b2c`): an unbuilt WIP snapshot of phase 2, which loads Chrome
-  extensions in the embedded browser. The owner's constraint: no patched Chromium. If an
-  extension needs one, drop it.
+- Native Chromium extension management is on the main branch in `995f9abeb0`. Content
+  scripts, a toolbar action, a popup and an options page ran in the embedded browser. The
+  private profile remained clean.
 
 ## What landed, 2026-11-04 to 2026-11-23
 
@@ -74,43 +70,35 @@ Read `apps/apple/AGENTS.md` and `apps/apple/README.md` first, then `follow-ups.m
 The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) and
 `PermissionOptions` cover every mode of the web's `ApprovalCard`. Producer fixtures live in
 `client-core/crates/omnigent-core/src/decisions/`: `claude_tests.rs`, `codex_tests.rs`,
-`omni_tests.rs`, `harness_tests.rs` and `tests.rs`. They have not been run against the merge yet.
+`omni_tests.rs`, `harness_tests.rs` and `tests.rs`. The merged Rust suite passed.
 
-## Open work, in order
+## Verification on November 29
 
-1. **Test the merge.** Run:
-   - the Rust core tests, every Swift package, and the Mac UI flows;
-   - the Python tests where both sides changed code: the Claude native hook and bridge, Codex
-     discovery and executor, runner dispatch and session resources, the executor adapter, feature
-     flags, the tools registry, and the DB migrations.
-2. **Parity gaps from the round-3 audit** of upstream `2cb6108999..e6b1623412`, all P1:
-   - after a reload, rebuild a Claude `AskUserQuestion` call as an answered question card, and
-     `ExitPlanMode` as an approved or declined plan card. The web does this in
-     `answeredElicitationBlock` in `web/src/lib/itemsToBlocks.ts`; native shows a generic tool
-     row. An answer ends at the next `", "<question>"="` or at the last quote;
-   - mute a whole project (`project_mute` in `/v1/info`);
-   - Inbox "Mark all as read";
-   - "To…" rows for messages sent to other sessions;
-   - link PR references in chat (a bare `#NUMBER` only to a PR the session links);
-   - attachment upload progress with Cancel and Retry;
-   - the creator of an agent-created session on its sidebar card.
-3. **P2 parity:**
-   - @-session mentions in a question's typed answer;
-   - paste large text or files as chips;
-   - undo restores a deleted mention;
-   - save images from chat;
-   - Open in GitHub in the file viewer;
-   - Copy Markdown from the Markdown editor;
-   - archived sessions in the palette's recents;
-   - name a taken global shortcut and propose a free one;
-   - the workspace tab context menu;
-   - saved-workflow automation runs.
-4. **Browser:**
-   - finish extensions phase 2, or drop it;
-   - the `browser_request_human` hand-off, where the agent asks a person to take over the
-     browser; not started.
-5. **Follow-ups** (`follow-ups.md`): legacy Parquet encodings, the docked overview panel, Canvas edge
-   cases, iOS browser-tool tests.
+- All 130 named Mac UI workflows passed across the full run and focused reruns. These included
+  attaching a photo from the system picker, opening a conversation from its notification, and
+  creating a saved-workflow automation. All 1,208 cases in the Mac application UI package
+  passed together on the integrated checkout at `63a69e6ad9`.
+- The affected Python suites passed 2,521 tests with 13 skips. The combined Rust suite passed
+  3,192 tests with one ignored. Newer changes also have focused host, rendering and editor tests.
+- Reloading restores answered questions and plan cards. Projects can be muted, Inbox can mark
+  all read, and session lists preserve nesting and show the creator. Chat shows messages sent
+  to other sessions, linked PR references and attachment upload progress with Cancel and Retry.
+- Accepted sends reconcile by server receipt across reconnects. The composer uses the harness
+  for immediate or queued input. History prefetch and caching preserve scroll position. The
+  latest three tool rows retain their positions as tools finish.
+- On the Mac, right-click a tab for Split Right or Split Down, or drag a tab to any pane edge.
+  Terminal links follow the pane’s link-opening preference. Control-0 resets text size.
+- A new named compute host joined a selected development server, accepted a prompt and returned
+  the fixture model’s reply. The same host identity and a directory under its home survived
+  stop/start. Live resource readings, extension of the lease, restart and port forwarding in
+  both directions were exercised.
+- Agent control of the Mac browser passed with the real Chrome DevTools MCP, both locally and
+  via the session tunnel. A signed Mac app displayed an H.264 stream from a remote Chromium
+  host, accepted input while the user held control, and returned that exact tab to the agent.
+- A local Chromium run presented 1,310 frames with zero compositor drops on a 60 Hz virtual
+  display. Sustained 120 Hz on a physical display and hardware decode on a physical mobile
+  device still require hardware verification. Platform entitlements and provider-specific
+  checks are tracked in [the follow-up list](follow-ups.md).
 
 ## How to build and verify
 
