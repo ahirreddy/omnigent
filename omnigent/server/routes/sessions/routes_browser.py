@@ -13,6 +13,7 @@ from fastapi import (
 
 from omnigent.browser_devtools_availability import BROWSER_TARGET_LABEL, BROWSER_TARGETS
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER
 from omnigent.runtime import (
     session_stream,
 )
@@ -48,6 +49,7 @@ from omnigent.server.routes._sessions.common import (
     get_server_runner_router,
     set_server_runner_router,
 )
+from omnigent.server.routes._sessions.helpers import has_bound_runner_proof
 from omnigent.server.schemas import (
     BrowserActionRequestEvent,
     BrowserDevtoolsRequestEvent,
@@ -211,10 +213,11 @@ def register_browser_routes(
         """
         Ask the session owner's Mac app about its browser for the DevTools proxy.
 
-        Called by the runner's scoped CDP proxy, not the LLM. The request is
-        relayed like ``action_request``, but only the owner's client may claim
-        it, and a session shared with other editors never reaches the owner's
-        browser.
+        Called by the runner's scoped CDP proxy, not the LLM. Only the session's
+        bound runner may ask (its tunnel token), since ``attach`` answers with
+        the app's DevTools secret. The request is relayed like
+        ``action_request``, but only the owner's client may claim it, and a
+        session shared with other editors never reaches the owner's browser.
 
         :param request: The inbound request, used for identity extraction.
         :param session_id: Session/conversation identifier, e.g.
@@ -223,7 +226,8 @@ def register_browser_routes(
             ``{"op": "tabs.create", "args": {"url": "about:blank"}}``.
         :returns: The app's result, ``{"ok": false, "error": "shared_session"}``,
             or the no-renderer or timeout result.
-        :raises OmnigentError: 404 if no session exists, 400 without an ``op``.
+        :raises OmnigentError: 404 if no session exists, 400 without an ``op``,
+            403 for anyone but the session's bound runner.
         """
         user_id = _get_user_id(request, auth_provider)
         await _require_access_and_level(
@@ -236,11 +240,12 @@ def register_browser_routes(
                 "browser devtools_request requires a non-empty 'op'",
                 code=ErrorCode.INVALID_INPUT,
             )
+        await _require_bound_runner(request, session_id, conversation_store)
         flags = getattr(request.app.state, "feature_flags", FeatureFlags())
         if not flags.enabled(Feature.AGENT_BROWSER_DEVTOOLS):
             return DEVTOOLS_FEATURE_OFF_RESULT
         if permission_store is not None and await asyncio.to_thread(
-            _shared_session, session_id, conversation_store, permission_store
+            shared_session, session_id, conversation_store, permission_store
         ):
             return DEVTOOLS_SHARED_SESSION_RESULT
         action_id = f"{DEVTOOLS_ACTION_PREFIX}{secrets.token_hex(16)}"
@@ -390,14 +395,35 @@ async def require_browser_target_write(
             "Only the session owner can give its agent this Mac's browser.",
             code=ErrorCode.FORBIDDEN,
         )
-    if await asyncio.to_thread(_shared_session, session_id, conversation_store, permission_store):
+    if await asyncio.to_thread(shared_session, session_id, conversation_store, permission_store):
         raise OmnigentError(
             "A shared session's agent cannot use the owner's Mac browser.",
             code=ErrorCode.FORBIDDEN,
         )
 
 
-def _shared_session(
+async def _require_bound_runner(
+    request: Request, session_id: str, conversations: ConversationStore
+) -> None:
+    """Refuse a DevTools request that does not carry the session's bound runner's token.
+
+    Applies on single-user servers too: another local process could otherwise get the
+    app's DevTools secret.
+
+    :raises OmnigentError: ``FORBIDDEN`` without the bound runner's tunnel token.
+    """
+    conversation = await asyncio.to_thread(conversations.get_conversation, session_id)
+    allowed = getattr(request.app.state, "runner_tunnel_tokens", None)
+    if conversation is None or not has_bound_runner_proof(
+        request.headers.get(RUNNER_TUNNEL_TOKEN_HEADER), conversation.runner_id, allowed
+    ):
+        raise OmnigentError(
+            "Only the session's runner may ask for the owner's browser.",
+            code=ErrorCode.FORBIDDEN,
+        )
+
+
+def shared_session(
     session_id: str, conversations: ConversationStore, permissions: PermissionStore
 ) -> bool:
     """Whether anyone besides the owner can add input to *session_id*'s session tree."""

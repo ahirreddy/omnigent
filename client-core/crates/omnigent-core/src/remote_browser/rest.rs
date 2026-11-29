@@ -374,12 +374,7 @@ impl BrowserEndpoint {
         options: &AttachOptions,
     ) -> Result<HttpRequest, RemoteBrowserError> {
         identifier(tab_id)?;
-        let mut url = self.url(&["browsers", tab_id, "attach"]);
-        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-        url.set_scheme(scheme)
-            .map_err(|()| RemoteBrowserError::InvalidRequest {
-                detail: format!("cannot use the {scheme} scheme for {url}"),
-            })?;
+        let mut url = websocket_url(self.url(&["browsers", tab_id, "attach"]))?;
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair(
@@ -403,6 +398,35 @@ impl BrowserEndpoint {
             body: None,
         })
     }
+
+    /// The Mac app's agent browser tunnel upgrade:
+    /// `ws(s)://…/resources/browser-devtools/attach?ticket=…`. The app dials it so the
+    /// session's runner on another machine reaches the app's `DevTools` gate through the server.
+    ///
+    /// # Errors
+    ///
+    /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed ticket.
+    pub fn devtools_tunnel_request(&self, ticket: &str) -> Result<HttpRequest, RemoteBrowserError> {
+        identifier(ticket)?;
+        let mut url = websocket_url(self.url(&["browser-devtools", "attach"]))?;
+        url.query_pairs_mut().append_pair("ticket", ticket);
+        Ok(HttpRequest {
+            method: "GET".to_owned(),
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        })
+    }
+}
+
+/// `url` with its `ws`/`wss` scheme in place of `http`/`https`.
+fn websocket_url(mut url: Url) -> Result<Url, RemoteBrowserError> {
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme)
+        .map_err(|()| RemoteBrowserError::InvalidRequest {
+            detail: format!("cannot use the {scheme} scheme for {url}"),
+        })?;
+    Ok(url)
 }
 
 /// The `error.code` of a JSON error body.
@@ -887,6 +911,20 @@ mod tests {
         assert!(matches!(
             endpoint.attach_request("tab_1", &options),
             Err(RemoteBrowserError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn the_devtools_tunnel_upgrade_carries_only_a_well_formed_ticket() {
+        let tunnel = endpoint().devtools_tunnel_request("a1b2_c3").unwrap();
+        assert_eq!(
+            tunnel.url,
+            "wss://example.com/omni/v1/sessions/conv_a/resources/browser-devtools/attach?ticket=a1b2_c3"
+        );
+        assert_eq!(tunnel.method, "GET");
+        assert!(matches!(
+            endpoint().devtools_tunnel_request("../tabs&x=1"),
+            Err(RemoteBrowserError::InvalidIdentifier { .. })
         ));
     }
 }

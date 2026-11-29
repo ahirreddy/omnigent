@@ -82,7 +82,8 @@ We do not reimplement its tools.
   hatch is `WebView.rendersOffscreen`. Pages live in `BrowserTabHost.models` until closed, but
   `TabStore+KeepAlive` never keeps browser views in the hierarchy.
 - **Server relay for streams.** `_RUNNER_PATH_RE` lets only terminal and browser attach paths
-  through the runner tunnel; CDP is deliberately not routable through the server today.
+  through the runner tunnel; CDP was deliberately not routable through the server (section 7
+  adds the owner's app tunnel).
 
 ## 3. Architecture
 
@@ -217,8 +218,9 @@ owner)]`, `create_tab(url)`, `close_tab(target_id)`, `report_activity(target_id,
     connection that attached it, runs discovery itself, shows each connection only its
     session's tabs and their popups, refuses attaching to anything else, and refuses the same
     profile-wide methods as the proxy. A leaked secret is worth one session's tabs.
-  - The runner connects in `app_backend`, so a runner on another machine (nothing answers, or
-    another listener refuses the secret) falls through to the next browser.
+  - The runner connects in `app_backend`. A runner on another machine (nothing answers, or
+    another listener refuses the secret) asks for the tunnel (section 7) and falls through to
+    the next browser only when that fails too.
   - Each page's target id comes from `Target.getTargetInfo` over the page's own DevTools
     session (`BrowserAgentInput.devToolsTargetID()`); listings and new tabs set the
     session's scope at the gate.
@@ -315,6 +317,16 @@ window, or the app may be inactive. Requirements and mechanism:
   `_RUNNER_PATH_RE` deliberately) carries the proxy's upstream WebSocket. The app opens it
   (the app dials out; the Mac needs no inbound port) and splices it to its loopback CDP port.
   The proxy still runs on the runner, so scoping and policy do not move.
+- As built: when `attach` succeeds but the gate does not answer on the runner's loopback, the
+  runner sends the relay op `tunnel` with a one-time ticket (`app_tunnel.AppTunnels`). The app
+  (`BrowserDevToolsTunnel`) opens a WebSocket to its gate, then one to the server path with the
+  core's credentials (`browser_devtools_tunnel_request`), and splices them. The server admits
+  only the owner of an unshared session while `agent_browser_devtools` is on, and relays to the
+  bound runner's route, which hands the socket to the waiting agent connection only for its
+  ticket and session. The runner waits 20 s for the dial-in.
+- When the app goes offline, the tunnel closes: the proxy logs why and closes the agent
+  connection (1011, "tunnel closed"), so the agent's next call reconnects and the resolver
+  moves on (the app no longer claims `attach`, so `auto` tries the remote browser).
 - A runner using a host on another machine is out of scope: hosts are local to their runner by
   design (remote design §3).
 - File and `chrome:` URLs are refused for the local browser when the agent is on another
@@ -324,8 +336,9 @@ window, or the app may be inactive. Requirements and mechanism:
 
 - Local browser: owner-only relay claims, owner-only `local` label, never `auto`-selected for a
   shared session, refused for viewers. The app double-checks the owner before answering.
-- Local CDP: no raw DevTools port in the app (see 3.4). The server refuses
-  `browser.devtools_request` while `agent_browser_devtools` is off, so no request ever
+- Local CDP: no raw DevTools port in the app (see 3.4). Only the session's bound runner (its
+  tunnel token) may send `browser.devtools_request`, whose `attach` answers with the gate's
+  secret. The server refuses it while `agent_browser_devtools` is off, so no request ever
   reaches the app then. The remote host's loopback port stays unauthenticated to local
   processes on the agent's machine, as remote design §10 records.
 - Proxy tokens: per-runner-process secret, HMAC per session, loopback only, compared in
@@ -364,7 +377,9 @@ window, or the app may be inactive. Requirements and mechanism:
   label (`local` after the owner approves). Under `auto` in a watched run, the first
   connection that finds both browsers usable asks once and stores the answer; a declined or
   unanswered question keeps the Mac browser until the runner restarts.
-- **Not started:** phase 5 and phase 6.
+- **Tunnel (phase 5):** a runner on another machine reaches the app's browser through the
+  server (section 7). Refusing file and `chrome:` URLs for such a runner is not done yet.
+- **Not started:** phase 6.
 
 ## 10. Test plan
 

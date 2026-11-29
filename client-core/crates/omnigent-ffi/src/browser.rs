@@ -9,6 +9,8 @@ use serde_json::Value;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::http::HttpRequest;
+use crate::remote_browser::remote_browser_error;
 
 /// One agent browser action the server asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -114,5 +116,23 @@ impl ClientCore {
             core::BrowserActionDelivery::Resolved => BrowserActionDelivery::Resolved,
             core::BrowserActionDelivery::Expired => BrowserActionDelivery::Expired,
         })
+    }
+
+    /// The WebSocket upgrade this Mac app dials so `session_id`'s runner on another machine
+    /// reaches the app's agent `DevTools` gate through the server. `ticket` comes from the
+    /// runner's `devtools.tunnel` request; the request carries the connection's credentials.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::RemoteBrowser`] when not connected or for a malformed session id or ticket.
+    pub fn browser_devtools_tunnel_request(
+        &self,
+        session_id: String,
+        ticket: String,
+    ) -> Result<HttpRequest, CoreError> {
+        self.sessions()
+            .browser_devtools_tunnel_request(&session_id, &ticket)
+            .map(HttpRequest::from)
+            .map_err(remote_browser_error)
     }
 }

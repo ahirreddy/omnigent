@@ -1,7 +1,9 @@
 """Server relay for remote browser attach: auth per mode, view filtering, close codes.
 
 Reuses the terminal-attach stubs: both routes share the runner relay
-(``relay_websocket_to_runner``) and differ in auth and frame filtering.
+(``relay_websocket_to_runner``) and differ in auth and frame filtering. The Mac
+app's DevTools tunnel shares the relay too, with owner-only, unshared and
+feature-flag gates.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runtime import set_runner_ws_factory
 from omnigent.server._runner_ws_tunnel import _RUNNER_PATH_RE, WrongReplicaWSError
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER, LEVEL_READ, UnifiedAuthProvider
+from omnigent.server.feature_flags import FEATURES_ENV_VAR, resolve_feature_flags
+from omnigent.server.routes import browser_attach
 from omnigent.server.routes.browser_attach import create_browser_attach_router
 from tests.server.routes.test_terminal_attach import (
     _FakeRunnerWSConn,
@@ -32,6 +36,7 @@ pytestmark = pytest.mark.usefixtures("runner_client_reset")
 _FIXTURES = Path(__file__).resolve().parents[3] / "client-core" / "fixtures" / "remote_browser"
 _ATTACH = "/v1/sessions/conv_alice/resources/browsers/btab_7f3a9c2e/attach"
 _RUNNER_PATH = "/v1/sessions/conv_alice/resources/browsers/btab_7f3a9c2e/attach"
+_DEVTOOLS_TUNNEL = "/v1/sessions/conv_alice/resources/browser-devtools/attach"
 
 
 def _client_message(name: str) -> str:
@@ -174,6 +179,9 @@ def test_wrong_replica_closes_with_4400() -> None:
         ("/json/version", False),
         ("/devtools/browser/abc", False),
         ("/v1/sessions/conv_a/resources/browsers/btab_1", False),
+        ("/v1/sessions/conv_a/resources/browser-devtools/attach?ticket=abc", True),
+        ("/v1/sessions/conv_a/resources/browser-devtools/attach/cdp", False),
+        ("/v1/sessions/conv_a/resources/browser-devtools/page/attach", False),
     ],
 )
 def test_runner_relay_only_routes_attach_paths(path: str, routable: bool) -> None:
@@ -215,4 +223,65 @@ def test_control_check_failures_surface_their_own_close_code(
             ws.receive_text()
     assert closed.value.code == code
     assert reason_part in closed.value.reason
+    assert factory.calls == []
+
+
+def _devtools_app(
+    level_by_user: dict[str, int], monkeypatch: pytest.MonkeyPatch, *, shared: bool = False
+) -> FastAPI:
+    app = _app(level_by_user)
+    app.state.feature_flags = resolve_feature_flags({FEATURES_ENV_VAR: "agent_browser_devtools"})
+    monkeypatch.setattr(browser_attach, "shared_session", lambda *_args: shared)
+    return app
+
+
+def test_the_owners_app_tunnel_reaches_the_runner_with_its_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeRunnerWSConn(
+        outgoing=['{"id":1,"method":"Target.getTargets"}'], wait_close_after=1
+    )
+    factory = _FakeRunnerWSFactory(conn)
+    set_runner_ws_factory(factory)
+    app = _devtools_app({"alice@example.com": LEVEL_OWNER}, monkeypatch)
+    with TestClient(app).websocket_connect(
+        f"{_DEVTOOLS_TUNNEL}?ticket=t1", headers=_as("alice@example.com")
+    ) as ws:
+        # The runner's proxy speaks CDP to the app's browser over the tunnel.
+        assert ws.receive_text() == '{"id":1,"method":"Target.getTargets"}'
+        ws.send_text('{"id":1,"result":{"targetInfos":[]}}')
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert factory.calls == [f"{_DEVTOOLS_TUNNEL}?ticket=t1"]
+    assert conn.received == ['{"id":1,"result":{"targetInfos":[]}}']
+
+
+@pytest.mark.parametrize(
+    ("users", "caller", "shared", "feature"),
+    [
+        ({"alice@example.com": LEVEL_OWNER, "bob@example.com": LEVEL_EDIT}, "bob", False, True),
+        ({"alice@example.com": LEVEL_OWNER, "bob@example.com": LEVEL_READ}, "bob", False, True),
+        ({"alice@example.com": LEVEL_OWNER}, "alice", True, True),
+        ({"alice@example.com": LEVEL_OWNER}, "alice", False, False),
+    ],
+    ids=["editor", "viewer", "shared-session", "feature-off"],
+)
+def test_only_the_owner_of_an_unshared_session_opens_the_app_tunnel(
+    monkeypatch: pytest.MonkeyPatch,
+    users: dict[str, int],
+    caller: str,
+    shared: bool,
+    feature: bool,
+) -> None:
+    factory = _FakeRunnerWSFactory(_FakeRunnerWSConn())
+    set_runner_ws_factory(factory)
+    app = _devtools_app(users, monkeypatch, shared=shared)
+    if not feature:
+        app.state.feature_flags = resolve_feature_flags({})
+    with TestClient(app).websocket_connect(
+        f"{_DEVTOOLS_TUNNEL}?ticket=t1", headers=_as(f"{caller}@example.com")
+    ) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == 4403
     assert factory.calls == []
