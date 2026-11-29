@@ -83,6 +83,7 @@ private struct CodeLine: View {
     HStack(alignment: .firstTextBaseline, spacing: 0) {
       gutter
       Text(highlighted)
+        .accessibilityIdentifier("workspace.code.line.\(number)")
         .font(WorkspaceTheme.code)
         .fixedSize(horizontal: true, vertical: false)
         .padding(.trailing, 16)

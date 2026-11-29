@@ -325,6 +325,7 @@ private struct DocumentTabChip: View {
       }
       .buttonStyle(.plain)
       .accessibilityAddTraits(isSelected ? .isSelected : [])
+      .accessibilityIdentifier("inspector-document-\(tab.id)")
       Button(action: close) {
         Image(systemName: "xmark")
           .font(.caption2.weight(.semibold))
@@ -334,6 +335,7 @@ private struct DocumentTabChip: View {
       .buttonStyle(.plain)
       .help("Close \(tab.title)")
       .accessibilityLabel("Close \(tab.title)")
+      .accessibilityIdentifier("inspector-close-document-\(tab.id)")
     }
     .font(.callout)
     .foregroundStyle(isSelected ? ThemeColor.primary : ThemeColor.mutedText)

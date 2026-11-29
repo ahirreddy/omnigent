@@ -49,29 +49,6 @@ struct WorkspacePanelDocumentClickTests {
     return workspace
   }
 
-  /// One open file's tab: its name, which shows it, and the small X beside it, which closes it.
-  private struct Chip {
-    let select: CGRect
-    let close: CGRect
-  }
-
-  /// The open files' tabs, left to right: each ends in a close button 14 points square, under
-  /// the panel's own row of tabs.
-  private func chips<Content: View>(_ screen: OffscreenWindow<Content>) -> [Chip] {
-    let controls = screen.controlFrames
-    let closes = controls.filter { $0.width <= 16 && $0.height <= 16 && $0.minY < 90 }
-    return closes.sorted { $0.minX < $1.minX }.compactMap { close in
-      let beside = controls.filter {
-        abs($0.midY - close.midY) < 8 && $0.maxX <= close.minX + 1 && $0.width > 16
-      }
-      return beside.max { $0.maxX < $1.maxX }.map { Chip(select: $0, close: close) }
-    }
-  }
-
-  private func click<Content: View>(_ frame: CGRect, in screen: OffscreenWindow<Content>) throws {
-    try screen.click(CGPoint(x: frame.midX, y: frame.midY))
-  }
-
   @Test("a click on an open file's tab shows it, its close button closes it, and Files hides it")
   func tabs() async throws {
     let workspace = await workspace()
@@ -80,49 +57,20 @@ struct WorkspacePanelDocumentClickTests {
     defer { screen.close() }
     try await pause(screen)
     #expect(workspace.document?.tabID == "diff:src/lib.rs")
-    // The tabs stand in the order their files were opened: main.rs, then the diff of lib.rs.
-    let open = chips(screen)
-    try #require(open.count == 2, "\(screen.controlFrames)")
-    try click(open[0].select, in: screen)
+    try screen.click(center(of: "inspector-document-file:src/main.rs", in: screen))
     try await eventually("the file's tab to show") {
       workspace.document?.tabID == "file:src/main.rs"
     }
     try await pause(screen)
-    let shown = chips(screen)
-    try #require(shown.count == 2, "\(screen.controlFrames)")
-    try click(shown[1].close, in: screen)
+    try screen.click(center(of: "inspector-close-document-diff:src/lib.rs", in: screen))
     try await eventually("the diff to close") { workspace.openDocuments.count == 1 }
     #expect(workspace.openDocuments.map(\.tabID) == ["file:src/main.rs"])
     #expect(workspace.document?.tabID == "file:src/main.rs")
     try await pause(screen)
-    // Files is the first of the panel's own tabs.
-    try screen.clickControl(at: 0)
+    try screen.click(center(of: "inspector-tab-files", in: screen))
     try await eventually("the panel to show") { workspace.document == nil }
     #expect(workspace.openDocuments.count == 1, "hidden, not closed")
     #expect(try screen.shows("Files"))
-  }
-
-  /// The context menu of the first line down the page that has one with `title`.
-  private func lineMenu<Content: View>(
-    with title: String, in screen: OffscreenWindow<Content>
-  ) throws -> NSMenu {
-    for height in stride(from: 60.0, to: 500.0, by: 4.0) {
-      let point = CGPoint(x: 120, y: height)
-      let event = try #require(
-        NSEvent.mouseEvent(
-          with: .rightMouseDown, location: screen.host.convert(point, to: nil), modifierFlags: [],
-          timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: screen.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
-          pressure: 1))
-      // Inside a scroll view the menu may belong to a view above the deepest one at the point.
-      for view in screen.allViews.reversed()
-      where view.convert(view.bounds, to: screen.host).contains(point) {
-        if let menu = view.menu(for: event), menu.items.contains(where: { $0.title == title }) {
-          return menu
-        }
-      }
-    }
-    throw OffscreenWindowError.notFound("a line menu with \(title)")
   }
 
   @Test("Ask About This in a line's menu quotes the line in the composer and attaches its place")
@@ -135,14 +83,21 @@ struct WorkspacePanelDocumentClickTests {
     defer { screen.close() }
     try await pause(screen)
     #expect(store.composer.quotes.isEmpty)
-    let menu = try lineMenu(with: "Ask About This", in: screen)
+    let linePoint = try center(of: "workspace.code.line.1", in: screen)
+    let event = try #require(
+      NSEvent.mouseEvent(
+        with: .rightMouseDown, location: screen.host.convert(linePoint, to: nil), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: screen.window.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    let menu = try #require(
+      screen.drawnViews.reversed().lazy.compactMap { view -> NSMenu? in
+        guard view.convert(view.bounds, to: screen.host).contains(linePoint),
+          let candidate = view.menu(for: event), menuTitles(candidate).contains("Ask About This")
+        else { return nil }
+        return candidate
+      }.first, "The source line's context menu at \(linePoint)")
     try screen.choose("Ask About This", in: menu)
-    // Whichever line the menu was found on, its text is quoted and its place attached.
-    let lines = WorkspaceSamples.mainText.split(separator: "\n", omittingEmptySubsequences: false)
-    let quoted = try #require(store.composer.quotes.first?.text)
-    let line = try #require(lines.firstIndex { $0 == quoted }).advanced(by: 1)
-    #expect(!quoted.isEmpty)
-    #expect(store.composer.quotes.count == 1)
-    #expect(store.composer.mentions == ["src/main.rs:\(line)-\(line)"])
+    #expect(store.composer.quotes.map(\.text) == ["fn main() {"])
+    #expect(store.composer.mentions == ["src/main.rs:1-1"])
   }
 }
