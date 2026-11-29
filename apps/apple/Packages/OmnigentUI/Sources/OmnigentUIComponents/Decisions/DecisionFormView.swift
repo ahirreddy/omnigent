@@ -8,6 +8,7 @@ struct FormDraft: Hashable {
   var text: [String: String] = [:]
   var selected: [String: [String]] = [:]
   var custom: [String: String] = [:]
+  var sessionTags: [String: [AnswerSessionTag]] = [:]
   var booleans: [String: Bool] = [:]
   /// Notes on answers, for fields that take one.
   var notes: [String: String] = [:]
@@ -117,7 +118,8 @@ struct FormDraft: Hashable {
   }
 
   private func value(for field: FormField) -> ElicitationValue? {
-    let other = custom[field.key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw = custom[field.key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+    let other = AnswerSessionTag.expand(raw, tags: sessionTags[field.key, default: []])
     switch field.kind {
     case .text:
       // An editor's text is the answer even when empty.
@@ -145,32 +147,14 @@ struct FormDraft: Hashable {
   }
 }
 
-/// Why one field's answer can't be sent yet.
-struct FieldProblem: Hashable {
-  let message: String
-  /// The answer is there but wrong (an error), rather than still missing (a hint).
-  let isInvalid: Bool
-
-  static func missing(_ message: String) -> Self { Self(message: message, isInvalid: false) }
-  static func invalid(_ message: String) -> Self { Self(message: message, isInvalid: true) }
-}
-
-extension View {
-  /// Says why a disabled Submit is off while the pointer rests on it. A disabled control shows
-  /// no tooltip of its own, so the reason sits on a wrapper around it.
-  func submitBlockedHelp(_ reason: String?) -> some View {
-    ZStack { self }
-      .contentShape(Rectangle())
-      .help(reason ?? "")
-  }
-}
-
 /// The fields of a form decision, laid out as native controls. Each field's problem shows right
 /// under it: the local one first, else the validator's when it names that field.
 struct DecisionFormFields: View {
   let fields: [FormField]
   @Binding var draft: FormDraft
   let cardID: String
+  var isQuestion = false
+  @Environment(\.answerSessionDirectory) private var sessionDirectory
   /// The core validator's problem, attributed to a field by ``DecisionFormProblem/field(in:)``.
   var validatorProblem: (key: String, message: String)?
   @Environment(\.decisionIDPrefix) private var idPrefix
@@ -232,6 +216,13 @@ struct DecisionFormFields: View {
           Group {
             if field.isSecret {
               SecureField("Other answer", text: customBinding(field))
+            } else if isQuestion, let sessionDirectory {
+              AnswerSessionField(
+                text: customBinding(field),
+                tags: Binding(
+                  get: { draft.sessionTags[field.key, default: []] },
+                  set: { draft.sessionTags[field.key] = $0 }),
+                directory: sessionDirectory)
             } else {
               TextField("Other answer", text: customBinding(field), axis: .vertical)
             }
@@ -306,6 +297,7 @@ struct DecisionFormFields: View {
     if field.kind == .singleChoice {
       current = [value]
       draft.custom[field.key] = nil
+      draft.sessionTags[field.key] = nil
     } else if let index = current.firstIndex(of: value) {
       current.remove(at: index)
     } else {
@@ -392,6 +384,9 @@ struct DecisionFormFields: View {
       get: { draft.custom[field.key, default: ""] },
       set: { newValue in
         draft.custom[field.key] = newValue
+        draft.sessionTags[field.key]?.removeAll {
+          ComposerTokens.mentions(in: newValue, paths: [$0.label]).isEmpty
+        }
         if field.kind == .singleChoice, !newValue.isEmpty { draft.selected[field.key] = [] }
       })
   }

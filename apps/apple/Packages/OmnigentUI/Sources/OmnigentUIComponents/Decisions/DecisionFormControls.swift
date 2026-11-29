@@ -255,3 +255,23 @@ enum OptionRowGlyph {
     static let verticalPadding = Theme.Spacing.small
   #endif
 }
+
+/// Why one field's answer can't be sent yet.
+struct FieldProblem: Hashable {
+  let message: String
+  /// The answer is there but wrong (an error), rather than still missing (a hint).
+  let isInvalid: Bool
+
+  static func missing(_ message: String) -> Self { Self(message: message, isInvalid: false) }
+  static func invalid(_ message: String) -> Self { Self(message: message, isInvalid: true) }
+}
+
+extension View {
+  /// Says why a disabled Submit is off while the pointer rests on it. A disabled control shows
+  /// no tooltip of its own, so the reason sits on a wrapper around it.
+  func submitBlockedHelp(_ reason: String?) -> some View {
+    ZStack { self }
+      .contentShape(Rectangle())
+      .help(reason ?? "")
+  }
+}

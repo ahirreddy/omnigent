@@ -41,6 +41,7 @@ struct ConversationContainer: View {
   var hostEnvironment: @MainActor (String) -> SessionEnvironment? = { _ in nil }
   /// A session's title, for the line over a message another session sent.
   var sessionTitle: @MainActor (String) -> String? = { _ in nil }
+  var answerSessions: AnswerSessionDirectory?
   /// Opens the session's terminals and side chats as tabs.
   var tabRoutes: ConversationTabRoutes?
   /// The terminals the agent declares, for New Terminal.
@@ -125,6 +126,7 @@ struct ConversationContainer: View {
     .modifier(ChatPullRequestEnvironment(panel: panel, conversation: conversation))
     .modifier(MessageMediaEnvironment(fileLinks: fileLinks, conversation: conversation))
     .environment(\.taskMarkerLinks, taskMarkerLinks)
+    .environment(\.answerSessionDirectory, answerSessions)
     .task(id: conversation.sessionID) { await tasks?.load() }
     .modifier(
       TasksTabOnOpen(
@@ -346,12 +348,6 @@ extension ConversationContainer {
       Task { await conversation.recoverTurn(recovery == .continue ? .continue : .resume) }
     }
     return actions
-  }
-
-  private func open(_ url: URL, with opener: ExternalURLOpener) {
-    Task {
-      if !(await opener.open(url)) { failures.append("Could not open \(url.absoluteString).") }
-    }
   }
 
   var composerActions: ComposerActions {

@@ -313,6 +313,7 @@ extension DecisionCardView {
     return VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
       DecisionFormFields(
         fields: fields, draft: draft, cardID: card.id,
+        isQuestion: DecisionQuestionTitle.asksQuestions(card),
         validatorProblem: validatorField.flatMap { field in
           validator.map { (key: field.key, message: $0.message) }
         }

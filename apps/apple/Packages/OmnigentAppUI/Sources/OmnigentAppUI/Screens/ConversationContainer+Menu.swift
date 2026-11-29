@@ -323,3 +323,11 @@ extension ConversationContainer {
     return { beginFork(context) }
   }
 }
+
+extension ConversationContainer {
+  func open(_ url: URL, with opener: ExternalURLOpener) {
+    Task {
+      if !(await opener.open(url)) { failures.append("Could not open \(url.absoluteString).") }
+    }
+  }
+}
