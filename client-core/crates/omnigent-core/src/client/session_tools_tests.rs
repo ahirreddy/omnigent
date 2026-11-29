@@ -808,6 +808,59 @@ fn goal_replies_that_cannot_be_read_are_reported_by_their_route() {
 }
 
 #[test]
+fn goal_discovery_and_read_availability_match_the_native_harness() {
+    assert_eq!(
+        goal_control(None, Some("codex-native"), Some("Custom"), None),
+        Some(GoalControl::Managed)
+    );
+    assert_eq!(
+        goal_control(None, Some("claude-native"), Some("Custom"), None),
+        Some(GoalControl::Command {
+            backend: "Claude".into()
+        })
+    );
+    assert_eq!(
+        goal_control(
+            Some("codex-native-ui-subagent"),
+            Some("codex-native"),
+            None,
+            Some("parent")
+        ),
+        None
+    );
+    for (strict, body, confirmed) in [
+        (true, r#"{"goal":null}"#, true),
+        (false, r#"{"goal":null}"#, false),
+        (true, r#"{"available":false,"goal":null}"#, false),
+        (false, r#"{"available":true,"goal":null}"#, true),
+        (true, "{}", false),
+        (false, r#"{"available":"unknown","goal":null}"#, false),
+        (
+            false,
+            r#"{"available":false,"goal":{"objective":"old","status":"active"}}"#,
+            false,
+        ),
+    ] {
+        let transport = RouteTransport::local();
+        transport.ok("/v1/sessions/conv_a/codex_goal", body);
+        let core = connected(transport);
+        assert_eq!(
+            block_on(core.refresh_session_goal("conv_a", strict)).is_ok(),
+            confirmed,
+            "{strict} {body}"
+        );
+        let calls = core.transport().taken();
+        assert_eq!(
+            header(
+                calls.last().expect("goal read"),
+                "X-Omnigent-Codex-Goal-Read"
+            ),
+            strict.then_some("strict")
+        );
+    }
+}
+
+#[test]
 fn a_goal_with_null_counts_reads_as_unset() {
     let transport = RouteTransport::local();
     transport.respond(

@@ -559,6 +559,18 @@ impl MetadataLedger {
 
     /// Notes a stream event on `session_id`'s stream.
     pub fn record_event(&mut self, session_id: &str, event: &ServerStreamEvent) {
+        if let ServerStreamEvent::SessionGoalUpdated(report) = event {
+            if report.conversation_id != session_id {
+                return;
+            }
+            if let Some(header) = self.headers.get_mut(session_id) {
+                header.goal_observation = omnigent_protocol::goal::SessionGoalObservation::newest(
+                    header.goal_observation.as_ref(),
+                    Some(&report.observation),
+                )
+                .cloned();
+            }
+        }
         if METADATA_EVENTS.contains(&event.event_type()) {
             self.bump(session_id);
         }
@@ -1160,6 +1172,11 @@ impl ConversationSync {
         }
         // What the stream said about the turn during the read is newer than the read.
         let mut header = authoritative.header;
+        header.goal_observation = omnigent_protocol::goal::SessionGoalObservation::newest(
+            header.goal_observation.as_ref(),
+            current.snapshot().header.goal_observation.as_ref(),
+        )
+        .cloned();
         if self.buffered.iter().any(reports_turn) {
             header.status = current.snapshot().header.status;
         }

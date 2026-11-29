@@ -57,7 +57,7 @@ public final class SessionToolsStore {
     let sequence = goalReadSequence
     let revision = goalRevision
     do {
-      let result = try await core.sessionGoal(sessionId: sessionID)
+      let result = try await core.refreshSessionGoal(sessionId: sessionID, strict: !quietly)
       guard sequence == goalReadSequence, revision == goalRevision, !Task.isCancelled
       else { return true }
       setGoal(result)

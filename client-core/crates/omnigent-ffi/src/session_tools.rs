@@ -310,6 +310,23 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
+    /// Reads the native goal interactively or in the background, preserving ambiguous results.
+    ///
+    /// # Errors
+    ///
+    /// Returns a session error if the harness is unavailable or its response is malformed.
+    pub async fn refresh_session_goal(
+        &self,
+        session_id: String,
+        strict: bool,
+    ) -> Result<Option<SessionGoal>, CoreError> {
+        self.sessions()
+            .refresh_session_goal(&session_id, strict)
+            .await
+            .map(|goal| goal.map(Into::into))
+            .map_err(CoreError::from)
+    }
+
     /// Sets the goal: `objective`, the token cap (`None` clears it) and, when given, whether it
     /// runs or waits paused.
     ///

@@ -46,7 +46,13 @@ struct SessionToolsStoreTests {
     #expect(!(await tools.refreshGoal(quietly: true)))
     #expect(tools.lastError == nil)
     #expect(tools.goal == goal)
-    server.route(goalPath, method: "GET", .json(#"{"goal":null}"#))
+    for response in [#"{"available":false,"goal":null}"#, #"{"goal":null}"#] {
+      server.route(goalPath, method: "GET", .json(response))
+      #expect(!(await tools.refreshGoal(quietly: true)))
+      #expect(tools.goal == goal)
+      #expect(tools.lastError == nil)
+    }
+    server.route(goalPath, method: "GET", .json(#"{"available":true,"goal":null}"#))
     #expect(await tools.refreshGoal(quietly: true))
     #expect(tools.goal == nil)
   }

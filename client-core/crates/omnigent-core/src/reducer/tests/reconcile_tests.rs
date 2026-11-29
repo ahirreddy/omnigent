@@ -243,6 +243,40 @@ fn hydrated_commit_replaces_live_preview_without_duplicating_text() {
 }
 
 #[test]
+fn native_goal_clear_wins_over_an_older_hydration_and_list_refresh() {
+    let active = json!({"source":"codex-native","reported_at":10,
+        "goal":{"objective":"Finish the task","status":"active"}});
+    let previous = json!({"id":SESSION,"status":"idle","created_at":1,"native_goal":active});
+    let stale = session(previous.clone());
+    let mut sync = ConversationSync::new(SESSION);
+    sync.adopt(ConversationSnapshot::new(
+        header_from_snapshot(&stale, None).unwrap(),
+    ));
+    let request = sync.request_hydration().expect("read begins");
+    sync.handle_event(
+        json!({"type":"session.goal.updated","conversation_id":SESSION,
+        "source":"codex-native","reported_at":11,"goal":null}),
+    )
+    .unwrap();
+    sync.finish_hydration(&request, &stale, &[]).unwrap();
+    let check_cleared = |sync: &ConversationSync| {
+        let observed = sync
+            .published()
+            .unwrap()
+            .header
+            .goal_observation
+            .as_ref()
+            .unwrap();
+        assert_eq!(observed.reported_at, 11);
+        assert!(observed.goal.is_none());
+    };
+    check_cleared(&sync);
+    sync.handle_list_rows(&[SessionListItem::from_value(previous).unwrap()])
+        .unwrap();
+    check_cleared(&sync);
+}
+
+#[test]
 fn consumed_input_is_published_immediately_and_its_effect_is_not_repeated_on_hydration() {
     let base = "LocalServerHydrationStreaming--ConsumedInputIsPublishedImmediatelyAndItsEffectIsNotRepeatedOnHydration";
     let items = history(&format!("items/{base}--history.json"));

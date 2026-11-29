@@ -236,11 +236,15 @@ pub fn goal_control(
     agent_name: Option<&str>,
     parent_id: Option<&str>,
 ) -> Option<GoalControl> {
-    if wrapper == Some(CODEX_NATIVE_WRAPPER) {
+    if wrapper == Some(CODEX_NATIVE_WRAPPER)
+        || (wrapper.is_none() && harness == Some(CODEX_NATIVE_HARNESS))
+    {
         return Some(GoalControl::Managed);
     }
     // Claude Code's own `/goal`, which the bridge hands to the TUI as a command.
-    if wrapper == Some(CLAUDE_NATIVE_WRAPPER) {
+    if wrapper == Some(CLAUDE_NATIVE_WRAPPER)
+        || (wrapper.is_none() && harness == Some("claude-native"))
+    {
         return Some(GoalControl::Command {
             backend: "Claude".to_owned(),
         });
@@ -292,9 +296,10 @@ fn goal_path(session_id: &str) -> String {
 /// The `goal` of a goal response; `None` when there is none.
 fn decode_goal(value: &Value) -> Result<Option<SessionGoal>, String> {
     let object = as_object(value, "goal response")?;
-    let Some(goal) = object.get("goal").filter(|goal| !goal.is_null()) else {
+    let goal = object.get("goal").ok_or("`goal` is missing")?;
+    if goal.is_null() {
         return Ok(None);
-    };
+    }
     let goal = as_object(goal, "goal")?;
     let count = |key: &str| -> Result<Option<u64>, String> {
         match goal.get(key) {
@@ -585,7 +590,22 @@ impl<T: HttpTransport> ClientCore<T> {
         &self,
         session_id: &str,
     ) -> Result<Option<SessionGoal>, SessionError> {
-        let result = self.read_goal(session_id).await;
+        self.refresh_session_goal(session_id, true).await
+    }
+
+    /// Reads goal availability without waking the session. Strict reads surface unavailability
+    /// to the caller; a background read treats a legacy unmarked null as unconfirmed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error or an unavailable result when the harness cannot confirm its state.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn refresh_session_goal(
+        &self,
+        session_id: &str,
+        strict: bool,
+    ) -> Result<Option<SessionGoal>, SessionError> {
+        let result = self.read_goal(session_id, strict).await;
         self.dispatch();
         result
     }
@@ -594,13 +614,41 @@ impl<T: HttpTransport> ClientCore<T> {
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
-    async fn read_goal(&self, session_id: &str) -> Result<Option<SessionGoal>, SessionError> {
+    async fn read_goal(
+        &self,
+        session_id: &str,
+        strict: bool,
+    ) -> Result<Option<SessionGoal>, SessionError> {
         validate_identifier(session_id)?;
         let path = goal_path(session_id);
-        let value = self.get_json(&path, &[]).await?;
-        decode_goal(&value).map_err(|detail| SessionError::MalformedResponse {
+        let mut request = self.prepare("GET", &path, &[], None)?;
+        if strict {
+            request.request.headers.push(crate::http::HttpHeader::new(
+                "X-Omnigent-Codex-Goal-Read",
+                "strict",
+            ));
+        }
+        let value = self.read_json(request, &path).await?;
+        let invalid = |detail: &str| SessionError::MalformedResponse {
             detail: format!("{path}: {detail}"),
-        })
+        };
+        let goal = decode_goal(&value).map_err(|detail| invalid(&detail))?;
+        let available = value
+            .get("available")
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| invalid("invalid goal availability"))
+            })
+            .transpose()?;
+        if available == Some(false) && goal.is_some() {
+            return Err(invalid("unavailable goal includes an objective"));
+        }
+        if available == Some(false) || (!strict && available.is_none() && goal.is_none()) {
+            return Err(SessionError::ExecutionUnavailable {
+                reason: "The runner could not confirm this session’s goal.".to_owned(),
+            });
+        }
+        Ok(goal)
     }
 
     /// Sets the session's goal: `objective`, the token cap (`None` clears it) and, when given,
