@@ -995,6 +995,23 @@ fn decline_feedback_is_offered_only_where_the_agent_receives_it() {
 }
 
 #[test]
+fn advertised_feedback_overrides_legacy_hints_on_approval_cards_only() {
+    let response = DecisionResponse::DeclineWithFeedback("Use a smaller change.".into());
+    let mut wire = json!({"policy_name": "example_permission", "accepts_feedback": true});
+    assert!(params(&wire).result_for(&response).is_ok());
+    wire["requestedSchema"] =
+        json!({"type": "object", "properties": {"answer": {"type": "string"}}});
+    assert!(!params(&wire).accepts_feedback());
+    for declared in [json!(false), json!(null), json!("yes")] {
+        let card = params(&json!({
+            "phase": "pre_tool_use", "policy_name": "claude_native_permission",
+            "exit_plan_mode": {"plan": "Do it"}, "accepts_feedback": declared
+        }));
+        assert_eq!(card.result_for(&response), Err(DecisionError::NotOffered));
+    }
+}
+
+#[test]
 fn approval_event_route_carries_the_id_and_mounted_headers() {
     let card = Decision::from_request(
         &request(json!({"elicitation_id": "elicit_1", "params": {"target_session_id": "child"}})),

@@ -144,8 +144,15 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   tools. Previews are capped at 1024 characters, so large edits show no line counts.
 - [ ] **Codex `item/fileChange/requestApproval`:** attach the `changes` from the matching
   `fileChange` item; today the approval lists no files.
-- [ ] **Capabilities:** advertise feedback and steering support, so clients show only the controls
-  a harness supports.
+- [x] **Approval feedback:** harness hook cards advertise `params.accepts_feedback`. Claude and
+  Devin permission approvals deliver denial text. Native clients keep the known hook and plan
+  behavior for older servers and honor an explicit false on newer cards.
+- [x] **Claude and Codex native queue and steer:** the session's `native_submission_modes` names
+  the timing choices its runner supports. Older servers keep local queuing and the existing
+  immediate-send behavior.
+- [ ] **Other harnesses' steering:** the native client still uses its regular-message steering
+  table. A live capability for those harnesses would need their runners to identify the delivery
+  behavior of a mid-turn message.
 - [ ] **Runner restart:** after a server restart the newly bound runner resumes a stopped turn with
   no new user message (one extra model call), and the stopped reply's partial text is never
   saved to item history.

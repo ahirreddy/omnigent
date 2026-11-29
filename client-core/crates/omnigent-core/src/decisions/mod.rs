@@ -458,6 +458,7 @@ pub struct Decision {
     /// The agent keeps working while the card waits (`is_blocking: false`, as Codex's
     /// non-blocking questions are), so the card does not mean the agent is waiting for you.
     pub agent_keeps_working: bool,
+    advertised_feedback: Option<bool>,
 }
 
 impl Decision {
@@ -531,6 +532,10 @@ impl Decision {
             phase: params.phase.clone(),
             policy_name: params.policy_name.clone(),
             agent_keeps_working: params.extra.get("is_blocking") == Some(&Value::Bool(false)),
+            advertised_feedback: params
+                .extra
+                .get("accepts_feedback")
+                .map(|value| value == &Value::Bool(true)),
         }
     }
 
@@ -575,6 +580,9 @@ impl Decision {
     pub fn accepts_feedback(&self) -> bool {
         if self.kind != DecisionKind::Approval {
             return false;
+        }
+        if let Some(accepts_feedback) = self.advertised_feedback {
+            return accepts_feedback;
         }
         self.is_plan_review()
             || (self.phase.as_deref() == Some(PRE_TOOL_USE_PHASE)

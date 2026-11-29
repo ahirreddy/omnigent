@@ -576,6 +576,7 @@ async def _publish_and_wait_for_harness_elicitation(
     session_id: str,
     params: ElicitationRequestParams,
     timeout_s: float,
+    accepts_feedback: bool = False,
     conversation_store: ConversationStore | None = None,
     elicitation_id: str | None = None,
     tool_name: str | None = None,
@@ -610,6 +611,7 @@ async def _publish_and_wait_for_harness_elicitation(
     :param session_id: Omnigent session id, e.g. ``"conv_abc123"``.
     :param params: Elicitation params to publish.
     :param timeout_s: Maximum wait in seconds, e.g. ``300.0``.
+    :param accepts_feedback: The harness forwards a decline with feedback to the agent.
     :param conversation_store: Optional store used to mirror
         child-session prompts into ancestor streams. ``None`` keeps
         the prompt scoped to ``session_id`` only.
@@ -663,7 +665,7 @@ async def _publish_and_wait_for_harness_elicitation(
         event = ElicitationRequestEvent(
             type="response.elicitation_request",
             elicitation_id=elicitation_id,
-            params=params,
+            params=params.model_copy(update={"accepts_feedback": accepts_feedback}),
         )
         event_payload = event.model_dump()
         session_stream.publish(session_id, event_payload)

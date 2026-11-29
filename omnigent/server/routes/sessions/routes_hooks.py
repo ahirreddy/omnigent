@@ -531,6 +531,8 @@ def register_hooks_routes(
             session_id=session_id,
             params=params,
             timeout_s=_sf._CLAUDE_NATIVE_PERMISSION_HOOK_TIMEOUT_S,
+            accepts_feedback=hook_vendor in {"claude", "devin"}
+            and "ask_user_question" not in extras,
             conversation_store=conversation_store,
             # Client-minted stable id so a retry re-parks the same elicitation.
             elicitation_id=elicitation_id,

@@ -261,6 +261,7 @@ async def test_permission_request_hook_preserves_native_verdict(
     else:
         elicitation_id = event["elicitation_id"]
     params = event["params"]
+    assert params["accepts_feedback"] is (vendor == "devin")
     assert params["message"] == f"{vendor.capitalize()} wants to call **{tool_name}**"
     assert params["policy_name"] == f"{vendor}_native_permission"
     for extra in (
@@ -1509,6 +1510,7 @@ async def test_permission_request_hook_surfaces_ask_user_question_structured(
     )
 
     event = await drain_task
+    assert event["params"]["accepts_feedback"] is False
     params = event["params"]
     assert "ask_user_question" in params, params
     aqu = params["ask_user_question"]
@@ -2210,6 +2212,7 @@ async def test_permission_request_hook_decline_forwards_feedback_message(
 
     resp = await hook_task
     assert resp.status_code == 200, resp.text
+    assert event["params"]["accepts_feedback"] is True
     decision = resp.json()["hookSpecificOutput"]["decision"]
     # Feedback must ride through verbatim; a missing ``message`` means
     # the user's revision guidance never reached Claude.
@@ -3394,6 +3397,7 @@ async def test_codex_command_approval_hook_accept_round_trip(
     )
 
     event = await drain_task
+    assert event["params"]["accepts_feedback"] is False
     params = event["params"]
     assert params["message"] == "Codex wants to run **date**"
     assert params["command"] == "date"
