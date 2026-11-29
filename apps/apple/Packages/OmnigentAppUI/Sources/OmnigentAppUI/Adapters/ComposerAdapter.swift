@@ -186,6 +186,7 @@ enum ComposerAdapter {
     }
     extras.restoreUnsent = { composer.restoreUnsent() }
     extras.history = history(composer, prompts: prompts)
+    extras.stagePastedText = composer.stagePastedText
     extras.attachMention = { composer.addMention($0) }
     extras.removeMention = { composer.removeMention($0) }
     extras.quotes = ComposerQuoteActions(
@@ -197,7 +198,6 @@ enum ComposerAdapter {
     extras.liveness.checkAgain = reconnect
     return extras
   }
-
 }
 
 extension ComposerAdapter {

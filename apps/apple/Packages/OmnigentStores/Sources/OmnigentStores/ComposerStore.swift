@@ -209,15 +209,32 @@ public final class ComposerStore {
   ///   - filename: The file name.
   ///   - mediaType: The declared media type, if any.
   ///   - data: The bytes.
-  public func addAttachment(filename: String, mediaType: String?, data: Data) {
+  ///   - reportsFailure: Show a refusal in the composer.
+  /// - Returns: The new attachment id when accepted.
+  @discardableResult
+  public func addAttachment(
+    filename: String, mediaType: String?, data: Data, reportsFailure: Bool = true
+  ) -> UInt64? {
+    defer { refreshAttachments() }
     do {
-      _ = try core.addAttachment(
+      let id = try core.addAttachment(
         sessionId: sessionID, filename: filename, mediaType: mediaType, data: data)
       lastError = nil
+      return id
     } catch {
-      lastError = coreError(error)
+      if reportsFailure { lastError = coreError(error) }
+      return nil
     }
-    refreshAttachments()
+  }
+
+  /// Stages a large paste and starts its upload. A refusal keeps the ordinary text paste active.
+  public func stagePastedText(filename: String, data: Data) -> Bool {
+    guard
+      let id = addAttachment(
+        filename: filename, mediaType: "text/plain", data: data, reportsFailure: false)
+    else { return false }
+    Task { await upload(id) }
+    return true
   }
 
   /// Uploads a staged file.

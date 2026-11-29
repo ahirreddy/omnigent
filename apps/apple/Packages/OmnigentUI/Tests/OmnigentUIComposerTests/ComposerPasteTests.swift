@@ -129,6 +129,26 @@
 
     // MARK: The loader
 
+    @Test("Large plain text becomes a uniquely named UTF-8 file at either paste threshold")
+    func largeTextFile() throws {
+      let lines = String(repeating: "word\r\n", count: 39)
+      #expect(PastedTextAttachment(lines, names: []) == nil)
+      #expect(PastedTextAttachment(String(repeating: "a", count: 3_999), names: []) == nil)
+      let file = try #require(
+        PastedTextAttachment(
+          lines + "last",
+          names: [
+            "pasted-text.txt", "pasted-text (2).txt",
+          ]))
+      #expect(file.filename == "pasted-text (3).txt")
+      #expect(
+        String(data: file.data, encoding: .utf8) == String(repeating: "word\n", count: 39)
+          + "last")
+      let unicode = try #require(
+        PastedTextAttachment(String(repeating: "😀", count: 2_000), names: []))
+      #expect(unicode.filename == "pasted-text.txt")
+    }
+
     @Test("a file URL item loads as that file")
     func fileItem() async throws {
       let url = URL(filePath: "/tmp/a.txt")

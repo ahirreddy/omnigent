@@ -246,7 +246,9 @@ public struct CLIComposer: View {
     .padding(.leading, -inset.leading)
     .focused($isFocused)
     .locksEditor(unless: isEditable, focus: $isFocused)
-    .imagePaste(isActive: isFocused) { providers in Task { await loadProviders(providers) } }
+    .imagePaste(isActive: isFocused, state: state, actions: actions) { providers in
+      Task { await loadProviders(providers) }
+    }
     .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
     .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press) }
     .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) { press in

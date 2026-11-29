@@ -173,6 +173,20 @@ struct CreationFlowTests {
     #expect(server.requests(to: "/v1/sessions", method: "POST").count == 1)
   }
 
+  @Test(
+    "An accepted text paste is staged for the first message and a full tray keeps a paste inline")
+  func stagedTextPaste() async throws {
+    let creation = try await loadedCreation(creationRoutes())
+    let content = Data("pasted".utf8)
+    for index in 1...8 {
+      #expect(creation.stagePastedText(filename: "paste-\(index).txt", data: content))
+    }
+    #expect(!creation.stagePastedText(filename: "ninth.txt", data: content))
+    #expect(creation.attachments.count == 8)
+    #expect(creation.attachments.first?.mediaType == "text/plain")
+    #expect(creation.attachments.first?.data == content)
+  }
+
   @Test("Staged files upload with the first message and leave the form")
   func stagedFiles() async throws {
     let server = try creationRoutes()

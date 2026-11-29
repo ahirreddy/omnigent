@@ -196,7 +196,6 @@ struct NewSessionContainer: View {
       Task { await form.agentInstalled(agent, creation) }
     }
   }
-
   func actions(_ creation: CreationStore) -> ComposerActions {
     let form = form
     return ComposerActions(
@@ -257,6 +256,7 @@ struct NewSessionContainer: View {
       },
       togglePlan: form.planToggle(creation), isPlanOn: form.isPlanOn,
       createAgent: createAgent, importAgentBundle: importBundle)
+    extras.stagePastedText = { creation.stagePastedText(filename: $0, data: $1) }
     extras.setSmartRouting = { form.selection.smartRouting = $0 }
     if let launch {
       extras.attachMention = { launch.addMention($0) }

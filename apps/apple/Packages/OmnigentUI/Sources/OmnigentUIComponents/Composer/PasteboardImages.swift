@@ -63,12 +63,14 @@ import SwiftUI
   struct ImagePasteWatcher: NSViewRepresentable {
     let isActive: Bool
     let paste: @MainActor ([NSItemProvider]) -> Void
+    let pasteText: @MainActor (String) -> Bool
 
     func makeNSView(context: Context) -> WatcherView { WatcherView() }
 
     func updateNSView(_ view: WatcherView, context: Context) {
       view.isActive = isActive
       view.paste = paste
+      view.pasteText = pasteText
     }
 
     static func dismantleNSView(_ view: WatcherView, coordinator: ()) {
@@ -78,6 +80,7 @@ import SwiftUI
     final class WatcherView: NSView {
       var isActive = false
       var paste: (@MainActor ([NSItemProvider]) -> Void)?
+      var pasteText: (@MainActor (String) -> Bool)?
       private var monitor: Any?
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -103,11 +106,30 @@ import SwiftUI
       private func handle(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard isActive, let paste, modifiers == .command,
-          event.charactersIgnoringModifiers?.lowercased() == "v",
-          PasteboardImages.shouldAttach(.general)
+          event.charactersIgnoringModifiers?.lowercased() == "v"
         else { return false }
-        paste(PasteboardImages.providers(.general))
-        return true
+        let pasteboard = NSPasteboard.general
+        let files = (pasteboard.pasteboardItems ?? []).compactMap { item -> NSItemProvider? in
+          guard let value = item.string(forType: .fileURL), let url = URL(string: value),
+            url.isFileURL
+          else { return nil }
+          let provider = NSItemProvider()
+          provider.registerDataRepresentation(for: .fileURL, visibility: .all) { completion in
+            completion(url.dataRepresentation, nil)
+            return nil
+          }
+          return provider
+        }
+        if !files.isEmpty {
+          paste(files)
+          return true
+        }
+        if PasteboardImages.shouldAttach(pasteboard) {
+          paste(PasteboardImages.providers(pasteboard))
+          return true
+        }
+        guard let text = pasteboard.string(forType: .string) else { return false }
+        return pasteText?(text) == true
       }
     }
   }
@@ -117,10 +139,18 @@ extension View {
   /// On the Mac, ⌘V with an image on the pasteboard attaches it while `isActive` (the plain-text
   /// editor cannot paste images); elsewhere the Add menu's Paste does.
   func imagePaste(
-    isActive: Bool, paste: @escaping @MainActor ([NSItemProvider]) -> Void
+    isActive: Bool, state: ComposerViewState, actions: ComposerActions,
+    paste: @escaping @MainActor ([NSItemProvider]) -> Void
   ) -> some View {
     #if os(macOS)
-      background { ImagePasteWatcher(isActive: isActive, paste: paste) }
+      background {
+        ImagePasteWatcher(isActive: isActive, paste: paste) { text in
+          guard state.acceptsAttachments, let stage = actions.extras.stagePastedText,
+            let file = PastedTextAttachment(text, names: state.attachments.map(\.title))
+          else { return false }
+          return stage(file.filename, file.data)
+        }
+      }
     #else
       self
     #endif

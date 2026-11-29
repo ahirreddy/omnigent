@@ -195,6 +195,8 @@ nonisolated public struct ComposerConnectionNotice: Hashable, Sendable {
 
 /// Composer actions beyond send and stop. `nil` hides the control.
 public struct ComposerExtraActions {
+  /// Stages a large clipboard paste synchronously. A refusal leaves the normal text paste active.
+  public var stagePastedText: (@MainActor (String, Data) -> Bool)?
   /// Whether the field's text runs as a shell command, and why its send is refused; asked as
   /// the composer draws, so typing redraws the composer alone. Overrides
   /// ``ComposerViewState/shellHint``.

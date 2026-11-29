@@ -7,6 +7,16 @@ extension CreationStore {
     attachments.append(attachment)
   }
 
+  /// Stages a text paste within the limits of the first-message upload draft.
+  public func stagePastedText(filename: String, data: Data) -> Bool {
+    let mebibyte = 1_024 * 1_024
+    guard attachments.count < 8, data.count <= 10 * mebibyte,
+      attachments.reduce(data.count, { $0 + $1.data.count }) <= 50 * mebibyte
+    else { return false }
+    stageAttachment(PendingAttachment(filename: filename, mediaType: "text/plain", data: data))
+    return true
+  }
+
   /// Removes a staged file.
   public func removeAttachment(_ id: UUID) {
     if let item = stagedItems.removeValue(forKey: id) {
