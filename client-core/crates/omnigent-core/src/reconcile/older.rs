@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use omnigent_protocol::ConversationItem;
 
 use super::{
-    ConversationSync, Link, SyncError, SyncUpdate, header_from_snapshot, history_rows,
+    ConversationSync, Link, SyncError, SyncUpdate, header_from_snapshot, history_rows_with_newer,
     history_snapshot,
 };
 use crate::message_cache::SavedConversation;
@@ -272,7 +272,7 @@ impl ConversationSync {
             .cloned()
             .collect();
         merged.extend(self.older.items.iter().cloned());
-        let rows = history_rows(&merged)?;
+        let rows = history_rows_with_newer(&merged, &self.older.newest)?;
         self.older.items = merged;
         self.older.cursor = next_cursor.map(str::to_owned);
         let changes = self

@@ -229,8 +229,11 @@ extension TranscriptItem {
     return false
   }
 
-  /// Where one turn ends and the next starts: a user message or a notice.
-  nonisolated var isTurnBoundary: Bool { isUserMessage || isSystemNotice }
+  /// A user message, a notice or the user's answer to a historical question or plan.
+  nonisolated var isTurnBoundary: Bool {
+    if case .activity(let row) = self, row.activity?.kind == .answeredDecision { return true }
+    return isUserMessage || isSystemNotice
+  }
 
   /// A sub-agent's or a task's start or end, or a plan change: it folds with the turn's work.
   nonisolated var isActivityMarker: Bool {

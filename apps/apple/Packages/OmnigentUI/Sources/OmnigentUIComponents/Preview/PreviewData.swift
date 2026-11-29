@@ -276,6 +276,11 @@ enum PreviewData {
           text: "No. Use `take()` on failure so the **next** caller starts a fresh refresh."),
       ]),
     activity(
+      "item_decision", .answeredDecision, title: "Questions answered", status: "submitted",
+      details: [
+        DetailSection(id: "question-0", title: "Which check should run?", text: "Unit tests")
+      ]),
+    activity(
       "item_subagent", .subagentMarker, title: "Started", summary: "Explore the refresh callers",
       status: "delegated",
       details: [DetailSection(id: "session", title: "Session", text: "sess_child", isCode: true)]),

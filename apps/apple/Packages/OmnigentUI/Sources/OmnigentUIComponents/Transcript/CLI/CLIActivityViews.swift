@@ -31,7 +31,9 @@ struct CLIActivityLine: View, Equatable {
   }
 
   var body: some View {
-    if let activity = row.activity, activity.kind != .sidechat, activity.kind != .unknown {
+    if let activity = row.activity,
+      ![.sidechat, .unknown, .answeredDecision].contains(activity.kind)
+    {
       VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
         // A shell command's output row has no line of its own: it continues the command's.
         if activity.kind != .terminal || !isOutputOnly(activity) {

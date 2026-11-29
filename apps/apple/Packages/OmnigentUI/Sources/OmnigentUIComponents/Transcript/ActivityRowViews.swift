@@ -16,6 +16,7 @@ struct ActivityRowView: View, Equatable {
       case .retry: RetryRowView(row: row, activity: activity)
       case .compaction: CompactionRowView(row: row, activity: activity)
       case .sidechat: SidechatRowView(row: row, activity: activity)
+      case .answeredDecision: AnsweredDecisionRow(row: row, activity: activity)
       case .unknown: UnknownRowView(row: row, activity: activity)
       case .systemNotice: SystemNoticeRowView(row: row, activity: activity)
       case .subagentMarker, .taskMarker: ActivityMarkerRowView(row: row, activity: activity)

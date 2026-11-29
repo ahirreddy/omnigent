@@ -68,6 +68,7 @@ nonisolated extension OmnigentUIComponents.ActivityKind {
     case .systemNotice: self = .systemNotice
     case .subagentMarker: self = .subagentMarker
     case .taskMarker: self = .taskMarker
+    case .answeredDecision: self = .answeredDecision
     }
   }
 }

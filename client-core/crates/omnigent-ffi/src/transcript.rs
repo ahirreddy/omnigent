@@ -48,6 +48,8 @@ pub enum ActivityKind {
     SubagentMarker,
     /// A task's start or end, or a plan change.
     TaskMarker,
+    /// A read-only question or plan verdict reconstructed from history.
+    AnsweredDecision,
 }
 
 /// One titled block of detail text.
@@ -403,6 +405,7 @@ impl From<core::ActivityKind> for ActivityKind {
             K::SystemNotice => Self::SystemNotice,
             K::SubagentMarker => Self::SubagentMarker,
             K::TaskMarker => Self::TaskMarker,
+            K::AnsweredDecision => Self::AnsweredDecision,
         }
     }
 }

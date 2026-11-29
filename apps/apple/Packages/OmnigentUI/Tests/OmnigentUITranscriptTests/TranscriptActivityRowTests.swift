@@ -16,6 +16,23 @@
       DetailSection(id: id, title: id.capitalized, text: text, isCode: isCode)
     }
 
+    @Test("A historical answer stays visible outside the work fold and offers no reply controls")
+    func answeredDecision() throws {
+      let question = DetailSection(
+        id: "question-0", title: "Which region?", text: "West", isCode: false)
+      var row = Fixture.activityRow(
+        .answeredDecision, title: "Questions answered", details: [question])
+      row.agent = "claude-native-ui"
+      #expect(TranscriptLayout.items(for: [row]).first?.isTurnBoundary == true)
+      let screen = transcriptScreen(ActivityRowView(row: row))
+      defer { screen.close() }
+      #expect(try screen.shows("Questions answered"))
+      #expect(try screen.shows("Which region?"))
+      #expect(try screen.shows("West"))
+      #expect(try screen.shows("Claude Code"))
+      #expect(screen.controlFrames.isEmpty)
+    }
+
     @Test("A terminal row opens to its output, says nothing runs here, and closes")
     func terminalOpens() throws {
       let row = Fixture.activityRow(

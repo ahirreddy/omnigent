@@ -94,6 +94,8 @@ pub enum ActivityKind {
     SubagentMarker,
     /// A task's start or end, or a plan change (`session.journal.task` and `.plan`).
     TaskMarker,
+    /// A read-only question or plan verdict reconstructed from history.
+    AnsweredDecision,
 }
 
 impl ActivityKind {
@@ -121,6 +123,7 @@ impl ActivityKind {
             Self::SystemNotice => "systemNotice",
             Self::SubagentMarker => "subagentMarker",
             Self::TaskMarker => "taskMarker",
+            Self::AnsweredDecision => "answeredDecision",
         }
     }
 

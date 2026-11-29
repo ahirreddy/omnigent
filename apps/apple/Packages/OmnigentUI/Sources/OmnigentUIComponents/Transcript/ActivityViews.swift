@@ -22,6 +22,7 @@ extension ActivityKind {
     case .systemNotice: "info.circle"
     case .subagentMarker: "cpu"
     case .taskMarker: "checklist"
+    case .answeredDecision: "checkmark.circle"
     }
   }
 
@@ -47,6 +48,7 @@ extension ActivityKind {
     case .systemNotice: "System"
     case .subagentMarker: "Sub-agent"
     case .taskMarker: "Task"
+    case .answeredDecision: "Answered request"
     }
   }
 }

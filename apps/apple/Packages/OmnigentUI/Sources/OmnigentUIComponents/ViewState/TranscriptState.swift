@@ -56,6 +56,8 @@ nonisolated public enum ActivityKind: String, Hashable, Sendable, CaseIterable {
   case subagentMarker
   /// A task's start or end, or a plan change.
   case taskMarker
+  /// A read-only answer or plan verdict from conversation history.
+  case answeredDecision
 
   /// A centered marker in the chat: a notice, or a sub-agent's or a task's start or end.
   public var isMarker: Bool { [.systemNotice, .subagentMarker, .taskMarker].contains(self) }

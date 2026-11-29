@@ -102,6 +102,7 @@ fn every_activity_and_attachment_kind_converts() {
         (K::SystemNotice, ActivityKind::SystemNotice),
         (K::SubagentMarker, ActivityKind::SubagentMarker),
         (K::TaskMarker, ActivityKind::TaskMarker),
+        (K::AnsweredDecision, ActivityKind::AnsweredDecision),
     ] {
         assert_eq!(ActivityKind::from(theirs), ours);
     }

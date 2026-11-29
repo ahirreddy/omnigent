@@ -410,3 +410,102 @@ fn the_history_held_is_what_hydration_and_older_pages_read() {
     let rows = history_rows(&restored.items().cloned().collect::<Vec<_>>()).unwrap();
     assert_eq!(rows.len(), 4);
 }
+
+fn tool_call(id: &str, name: &str, arguments: &Value) -> ConversationItem {
+    ConversationItem::from_value(serde_json::json!({
+        "id": id, "type": "function_call", "call_id": id, "response_id": "response",
+        "name": name, "arguments": arguments.to_string()
+    }))
+    .unwrap()
+}
+
+fn tool_result(id: &str, output: &str) -> ConversationItem {
+    ConversationItem::from_value(serde_json::json!({
+        "id": format!("{id}-result"), "type": "function_call_output", "call_id": id,
+        "response_id": "response", "output": output
+    }))
+    .unwrap()
+}
+
+#[test]
+fn answered_cards_survive_paging_saved_history_and_rehydration() {
+    use serde_json::json;
+    let calls = [tool_call(
+        "q",
+        "AskUserQuestion",
+        &json!({"questions":[{"question":"Which library?"},{"question":"Ship \"now\"?"}]}),
+    )];
+    let results = [tool_result(
+        "q",
+        "Replies: \"Which library?\"=\"Use \"A\"\nand B\", \"Ship \"now\"?\"=\"Yes\". Continue.",
+    )];
+    let mut sync = ConversationSync::new("conv_a");
+    let request = sync.open_stream();
+    sync.finish_hydration_page(&request, &idle_session(), &results, Some("q-result"))
+        .unwrap();
+    assert!(row_ids(&sync).iter().all(|id| !id.ends_with(":answer")));
+    let older = sync.begin_older_history().unwrap();
+    sync.finish_older_history(&older, &calls, None).unwrap();
+    assert_eq!(row_ids(&sync), ["q:answer", "q", "q-result"]);
+    let snapshot = sync.published().unwrap();
+    let question = snapshot.rows[0].activity.as_ref().unwrap();
+    assert_eq!(
+        question.kind,
+        crate::reducer::ActivityKind::AnsweredDecision
+    );
+    assert_eq!(question.details[0].title, "Which library?");
+    assert_eq!(question.detail("question-0"), Some("Use \"A\"\nand B"));
+    assert_eq!(question.details[1].title, "Ship \"now\"?");
+    assert_eq!(question.detail("question-1"), Some("Yes"));
+    assert!(!snapshot.has_pending_decisions());
+    let saved = SavedConversation::new(9, idle_session(), sync.history_items(), &[]);
+    let bytes = encode_conversation(&saved).unwrap();
+    let restored = decode_conversation(&bytes, "conv_a").unwrap();
+    let mut reopened = ConversationSync::new("conv_a");
+    reopened.restore_saved(&restored).unwrap();
+    assert_eq!(reopened.published().unwrap().rows, snapshot.rows);
+    let hydration = reopened.open_stream();
+    reopened
+        .finish_hydration_page(&hydration, &idle_session(), &results, Some("q-result"))
+        .unwrap();
+    assert_eq!(reopened.published().unwrap().rows, snapshot.rows);
+}
+
+#[test]
+fn answered_cards_recover_plan_verdicts_and_only_recorded_answers() {
+    use serde_json::json;
+    let items = [
+        tool_call(
+            "p",
+            "ExitPlanMode",
+            &json!({"plan":"## Release\nRun tests"}),
+        ),
+        tool_result("p", "User has approved your plan. Begin."),
+        tool_call("r", "ExitPlanMode", &json!({"plan":"Review scope"})),
+        tool_result("r", "Add a rollback step."),
+        tool_call(
+            "pending",
+            "AskUserQuestion",
+            &json!({"questions":[{"question":"Wait?"}]}),
+        ),
+        tool_call(
+            "dismissed",
+            "AskUserQuestion",
+            &json!({"questions":[{"question":"Dismiss?"}]}),
+        ),
+        tool_result("dismissed", "The user dismissed the question."),
+        tool_call("malformed", "ExitPlanMode", &json!({"plan":null})),
+        tool_result("malformed", "User has approved your plan"),
+    ];
+    let rows = history_rows(&items).unwrap();
+    let cards: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.activity.as_ref())
+        .filter(|activity| activity.kind == crate::reducer::ActivityKind::AnsweredDecision)
+        .collect();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].title, "Plan approved");
+    assert_eq!(cards[0].detail("plan"), Some("## Release\nRun tests"));
+    assert_eq!(cards[1].title, "Plan rejected");
+    assert_eq!(cards[1].detail("feedback"), Some("Add a rollback step."));
+}

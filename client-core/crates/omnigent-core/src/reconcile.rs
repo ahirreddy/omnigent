@@ -26,6 +26,7 @@ use omnigent_protocol::{
 };
 use serde_json::Value;
 
+mod answered_cards;
 mod older;
 
 pub use older::{HistoryItems, HistoryPaging, OlderHistoryRequest};
@@ -439,6 +440,15 @@ pub fn event_state_from_snapshot(session: &SessionSnapshot) -> SessionEventState
 ///
 /// An item cannot be shown (see [`project_item`]).
 pub fn history_rows(items: &[ConversationItem]) -> Result<Vec<Row>, ProjectionError> {
+    history_rows_with_newer(items, &[])
+}
+
+fn history_rows_with_newer(
+    items: &[ConversationItem],
+    newer: &[ConversationItem],
+) -> Result<Vec<Row>, ProjectionError> {
+    let outputs = answered_cards::tool_outputs(items.iter().chain(newer));
+    let mut cards = BTreeMap::new();
     let mut rows: Vec<Row> = Vec::with_capacity(items.len());
     let mut positions: BTreeMap<String, usize> = BTreeMap::new();
     for item in items {
@@ -450,6 +460,11 @@ pub fn history_rows(items: &[ConversationItem]) -> Result<Vec<Row>, ProjectionEr
             }
             continue;
         };
+        if let Some(card) = answered_cards::answered_card(item, &outputs) {
+            cards.insert(item.id.as_str(), card);
+        } else {
+            cards.remove(item.id.as_str());
+        }
         if let Some(slot) = positions.get(&row.id).and_then(|at| rows.get_mut(*at)) {
             *slot = row;
         } else {
@@ -458,6 +473,17 @@ pub fn history_rows(items: &[ConversationItem]) -> Result<Vec<Row>, ProjectionEr
         }
     }
     drop_handback_results(&mut rows);
+    if !cards.is_empty() {
+        rows = rows
+            .into_iter()
+            .flat_map(|row| {
+                cards
+                    .remove(row.id.as_str())
+                    .into_iter()
+                    .chain(std::iter::once(row))
+            })
+            .collect();
+    }
     Ok(rows)
 }
 
