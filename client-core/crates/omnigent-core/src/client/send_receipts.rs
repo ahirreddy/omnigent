@@ -43,10 +43,14 @@ impl SendReceipt {
             }
             ItemData::SlashCommand(command) => command.input_stable_id.as_deref(),
             ItemData::TerminalCommand(command) if command.kind == TerminalCommandKind::Input => {
-                command
-                    .submission
-                    .as_ref()
-                    .and_then(|submission| submission.stable_id.as_deref())
+                if let Some(submission) = &command.submission {
+                    if submission.pending_id.as_deref() == Some(self.pending_id.as_str()) {
+                        return true;
+                    }
+                    submission.stable_id.as_deref()
+                } else {
+                    None
+                }
             }
             _ => return false,
         };

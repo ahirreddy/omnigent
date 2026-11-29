@@ -39,14 +39,16 @@ struct LiveComposer {
   var composer: ComposerStore { conversation.composer }
 
   // `fields` are JSON fields added to the session's snapshot, `""` for none.
-  init(server: RouteServer = RouteServer(), fields: String = "") async throws {
+  init(
+    server: RouteServer = RouteServer(), fields: String = "",
+    streams: FakeEventStreamTransport = FakeEventStreamTransport()
+  ) async throws {
     self.server = server
     let extra = fields.isEmpty ? "" : ",\(fields)"
     server.route(
       "/v1/sessions/conv_a", method: "GET",
       .json(#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4\#(extra)}"#))
     server.route("/v1/sessions/conv_a/items", .json(#"{"data":[],"has_more":false}"#))
-    let streams = FakeEventStreamTransport()
     store = try await connectedStore(server, streams: streams)
     conversation = try #require(store.conversation("conv_a"))
     let opened = await streams.waitForOpenedStream()

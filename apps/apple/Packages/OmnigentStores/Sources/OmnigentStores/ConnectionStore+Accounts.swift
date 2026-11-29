@@ -29,6 +29,12 @@ extension ConnectionStore {
   func forgetAccount() {
     sessionList.clear()
     for sessionID in conversations.keys { closeConversation(sessionID) }
+    for composer in pendingComposers.values {
+      composer.draftChanged = nil
+      composer.draftStored = nil
+      composer.sendFinished = nil
+    }
+    pendingComposers.removeAll()
     workspaceStores = [:]
     terminalStores = [:]
     creationStore = nil

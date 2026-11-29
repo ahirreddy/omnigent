@@ -121,16 +121,16 @@ public final class ConversationStore {
   /// The running status each message being sent shows in the session list, by its row.
   @ObservationIgnored var sendingListStatus: [String: ListStatusExpectation.Pending] = [:]
   @ObservationIgnored private var rowWatches = RowWatches()
-
   init(
     sessionID: String, core: ClientCore,
+    pendingComposer: ComposerStore? = nil,
     listStatus: ListStatusExpectation = ListStatusExpectation()
   ) {
     self.sessionID = sessionID
     self.core = core
     self.listStatus = listStatus
     decisions = DecisionStore(sessionID: sessionID, core: core, listStatus: listStatus)
-    composer = ComposerStore(sessionID: sessionID, core: core)
+    composer = pendingComposer ?? ComposerStore(sessionID: sessionID, core: core)
     tools = SessionToolsStore(sessionID: sessionID, core: core)
     composer.conversationFacts = { [weak self] in self?.composerFacts }
     composer.transcript = self

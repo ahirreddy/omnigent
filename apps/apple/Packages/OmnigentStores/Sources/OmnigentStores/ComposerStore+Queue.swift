@@ -204,6 +204,7 @@ extension ComposerStore {
     defer {
       isSending = false
       refreshBlocked()
+      sendFinished?()
     }
     let pendingRow = showSending(message.text, extras: message.extras)
     let withdrawFork = awaitsFork(message.text, extras: message.extras)

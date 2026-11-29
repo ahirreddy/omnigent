@@ -73,6 +73,7 @@ public final class ConnectionStore {
   public let browserActions: BrowserActionStore?
   /// Open conversations, by session id; ``openConversation(_:)`` reads one session's.
   public private(set) var conversations: [String: ConversationStore] = [:]
+  @ObservationIgnored var pendingComposers: [String: ComposerStore] = [:]
   /// Workspace stores of open sessions, by session id.
   public internal(set) var workspaceStores: [String: WorkspaceStore] = [:]
   /// Terminal lists of open sessions, by session id.
@@ -332,13 +333,15 @@ public final class ConnectionStore {
   public func conversation(_ sessionID: String) -> ConversationStore? {
     if let existing = conversations[sessionID] { return existing }
     guard let core else { return nil }
+    let pendingComposer = pendingComposers.removeValue(forKey: sessionID)
+    pendingComposer?.sendFinished = nil
     let store = ConversationStore(
-      sessionID: sessionID, core: core,
+      sessionID: sessionID, core: core, pendingComposer: pendingComposer,
       listStatus: ListStatusExpectation(list: sessionList, sessionID: sessionID))
     store.composer.uploadHTTP = uploadHTTP
     store.composer.draftChanged = { [weak sessionList] in sessionList?.setDraft(sessionID, $0) }
     store.composer.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
-    keepDraft(of: store)
+    if pendingComposer == nil { keepDraft(of: store) }
     withMutation(keyPath: \.[open: sessionID]) { conversations[sessionID] = store }
     core.openSession(sessionId: sessionID)
     return store
@@ -354,9 +357,10 @@ public final class ConnectionStore {
 
   private subscript(open sessionID: String) -> ConversationStore? { _conversations[sessionID] }
 
-  /// Closes `sessionID`'s stream and drops its store.
+  /// Closes the stream while preserving the identity of any send still being resolved.
   /// - Parameter sessionID: The session.
   public func closeConversation(_ sessionID: String) {
+    preservePendingComposer(sessionID)
     withMutation(keyPath: \.[open: sessionID]) { conversations[sessionID] = nil }
     dropStores(of: sessionID)
     core?.closeSession(sessionId: sessionID)

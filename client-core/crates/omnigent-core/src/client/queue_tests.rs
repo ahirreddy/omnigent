@@ -120,13 +120,16 @@ const FIRST_SEND_ID: &str = "00000000000000ab0000000000000000";
 fn lost_ack_recovers_from_history_or_the_exact_pending_input_without_reposting() {
     // The same UUIDv5 as the server's make_pending_id for conv_a and FIRST_SEND_ID.
     let pending_id = "pending_d5e557684f805598a99f791edaa2d87f";
-    for queued in [false, true] {
+    for mode in ["message", "terminal", "queued"] {
+        let queued = mode == "queued";
         let transport = RouteTransport::local();
         let mut snapshot =
             json!({"id":"conv_a","status":"idle","created_at":1,"permission_level":4});
         let items = if queued {
             snapshot["pending_inputs"] = json!([{"pending_id": pending_id, "content":"hello"}]);
             json!([])
+        } else if mode == "terminal" {
+            json!([{"id":"native-record","type":"terminal_command","data":{"kind":"input","input":"hello","submission":{"pending_id":pending_id}}}])
         } else {
             json!([{"id":"native-record","type":"message","data":{"role":"user","content":"hello","input_stable_id":FIRST_SEND_ID}}])
         };

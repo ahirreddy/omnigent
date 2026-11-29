@@ -249,3 +249,40 @@ struct ComposerSendTests {
     #expect(other.composer.text == "question")
   }
 }
+
+extension ComposerSendTests {
+  @Test("Reopening during a send reconciles its saved receipt without overwriting newer edits")
+  func reopenDuringSend() async throws {
+    let streams = FakeEventStreamTransport()
+    let live = try await LiveComposer(streams: streams)
+    let events = "/v1/sessions/conv_a/events"
+    live.server.dropConnection(events, method: "POST")
+    let gate = live.server.hold(events, method: "POST")
+    live.composer.text = "first"
+    let sending = Task { await live.composer.send() }
+    try await eventually("the active POST") { gate.arrivals == 1 }
+    live.store.closeConversation("conv_a")
+    gate.release()
+    _ = await sending.value
+    try #require(live.composer.isBlocked)
+    let request = try #require(live.server.requests(to: events, method: "POST").first)
+    let payload = try #require(try live.server.body(of: request)["data"] as? [String: Any])
+    let id = try #require(payload["stable_id"] as? String)
+    let history =
+      #"{"data":[{"id":"\#(id)","type":"message","data":{"role":"user","content":"first"}}],"has_more":false}"#
+    live.server.route("/v1/sessions/conv_a/items", .json(history))
+    let reopened = try #require(live.store.conversation("conv_a"))
+    reopened.composer.text = "next thought"
+    let stream = await streams.waitForOpenedStream()
+    stream.sink.response(
+      status: 200, headers: [HttpHeader(name: "Content-Type", value: "text/event-stream")])
+    stream.sink.chunk(
+      bytes: Data("event: session.heartbeat\ndata: {\"type\":\"session.heartbeat\"}\n\n".utf8))
+    try await eventually("the reopened history receipt") {
+      reopened.isHydrated && !reopened.composer.isBlocked
+    }
+    #expect(reopened.composer.lastError == nil)
+    #expect(reopened.composer.text == "next thought")
+    #expect(live.postedTexts == ["first"])
+  }
+}

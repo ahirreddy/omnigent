@@ -17,6 +17,19 @@ public enum SessionPreferences {
 
 /// Drafts kept across launches, and the device preferences the core needs.
 extension ConnectionStore {
+  /// Keeps the original receipt handler when the user closes a tab during a send.
+  func preservePendingComposer(_ sessionID: String) {
+    if let composer = conversations[sessionID]?.composer, composer.needsSendReceipt {
+      pendingComposers[sessionID] = composer
+      composer.sendFinished = { [weak self, weak composer] in
+        guard let self, let composer, !composer.needsSendReceipt,
+          pendingComposers[sessionID] === composer
+        else { return }
+        pendingComposers.removeValue(forKey: sessionID)
+      }
+    }
+  }
+
   /// Marks the sessions with a saved draft in the sidebar, for this account.
   func markSavedDrafts() {
     guard let archive = draftArchive, let account = connectedServer?.accountId else { return }

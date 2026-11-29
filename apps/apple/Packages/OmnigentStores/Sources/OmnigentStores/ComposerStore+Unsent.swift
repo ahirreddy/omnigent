@@ -13,17 +13,11 @@ extension ComposerStore {
       if let queued = enqueueDraft() { followUps.insert(queued) }
       return
     }
+    defer { sendFinished?() }
     let message = withReviewComments(draftMessage)
     let attached = Set(reviewComments.map(\.id))
     let draft = fieldDraft
-    let extras: MessageQueue.Extras
-    do {
-      extras = try takeExtras()
-    } catch {
-      // A file still uploading keeps everything in the draft, with the reason shown.
-      lastError = coreError(error)
-      return
-    }
+    guard let extras = extrasToSend() else { return }
     let unsent = UnsentSend(draft: draft, extras: extras)
     let pendingRow = showSending(message, extras: extras)
     let withdrawFork = awaitsFork(message, extras: extras)
@@ -63,6 +57,15 @@ extension ComposerStore {
     scheduleHostRecheck()
   }
 
+  private func extrasToSend() -> MessageQueue.Extras? {
+    do {
+      return try takeExtras()
+    } catch {
+      lastError = coreError(error)
+      return nil
+    }
+  }
+
   /// Shows a message being sent as a transcript row until the server echoes it. A message that
   /// asks the agent to fork a side chat is never echoed here, so it gets no row.
   /// - Returns: The row's id, or `nil` when there is no row.
@@ -94,6 +97,7 @@ extension ComposerStore {
     _ post: (ClientCore, String, String) async throws -> MessageSent
   ) async {
     guard !refusesDuringSend() else { return }
+    defer { sendFinished?() }
     let text = draftMessage
     let unsent = UnsentSend(draft: fieldDraft)
     transcript?.commandPosted()
