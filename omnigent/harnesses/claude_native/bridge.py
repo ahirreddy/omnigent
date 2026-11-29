@@ -2606,7 +2606,9 @@ def _relay_hook_command(bridge_dir: Path, path: str, python_command: str) -> str
         # The last line of curl's output is the request size from -w.
         + "); rc=$?; nl='\n'; sent=${out##*$nl}; out=${out%$nl*}; "
         "case $rc in 0) printf '%s' \"$out\"; exit 0 ;; "
-        '18|28|52|56) [ "$sent" = 0 ] || exit 0 ;; esac; fi; '
+        # An empty or partial reply proves the connection was established. Some curl
+        # builds report zero request bytes even when the relay consumed the entire event.
+        '18|52) exit 0 ;; 28|55|56) [ "$sent" = 0 ] || exit 0 ;; esac; fi; '
         f"printf '%s' \"$p\" | {python_command}"
     )
 

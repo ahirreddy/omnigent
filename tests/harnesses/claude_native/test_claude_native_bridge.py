@@ -22,7 +22,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from http.client import BadStatusLine, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -4548,7 +4548,9 @@ def test_generated_claude_subprocesses_pin_runner_tmpdir(
         for hook in entry["hooks"]
         if "/venv/bin/python" in hook["command"]
     ]
-    assert len(python_commands) == 21
+    assert len(python_commands) == 22
+    [elicitation] = settings["hooks"]["Elicitation"][0]["hooks"]
+    assert elicitation["command"] in python_commands
     expected_tmpdir = f"env TMPDIR={shlex.quote(str(runner_tmpdir))}"
     assert all(expected_tmpdir in command for command in python_commands)
 
@@ -16629,13 +16631,21 @@ async def test_curl_evaluate_policy_command_round_trips(
 def unaccepting_relay_url() -> Iterator[str]:
     """Yield the URL of a relay that accepts no connections, like one whose runner is stuck.
 
-    One unaccepted connection fills the listener's accept queue, so the kernel
-    drops later connection attempts and curl's connect hangs.
+    Fill the operating system's accept queue before curl attempts its connection.
     """
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
-        server.listen(0)
-        with socket.create_connection(server.getsockname()):
+        server.listen(1)
+        with ExitStack() as clients:
+            for _ in range(32):
+                try:
+                    clients.enter_context(
+                        socket.create_connection(server.getsockname(), timeout=0.2)
+                    )
+                except TimeoutError:
+                    break
+            else:
+                pytest.fail("The listening socket still accepts connections")
             yield f"http://127.0.0.1:{server.getsockname()[1]}"
 
 
@@ -16959,12 +16969,17 @@ def test_lifecycle_hook_runs_python_after_a_timeout_that_sent_nothing(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "curl").write_text(
-        '#!/bin/sh\ncat >/dev/null\nprintf "\\n%s" "$SENT"\nexit 28\n', encoding="utf-8"
+        '#!/bin/sh\ncat >/dev/null\nprintf "\\n%s" "$SENT"\nexit "$RESULT"\n', encoding="utf-8"
     )
     (bin_dir / "curl").chmod(0o755)
 
-    def run(sent: str) -> None:
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SENT": sent}
+    def run(sent: str, result_code: int = 28) -> None:
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "SENT": sent,
+            "RESULT": str(result_code),
+        }
         result = subprocess.run(
             [shell, "-c", command],
             input=payload,
@@ -16976,6 +16991,8 @@ def test_lifecycle_hook_runs_python_after_a_timeout_that_sent_nothing(
         )
         assert result.returncode == 0, result.stderr
 
+    run("0", 52)
+    assert not runs.exists(), "curl can report zero request bytes after an empty reply"
     run("149")
     assert not runs.exists(), "a timeout after sending would record the event twice"
     run("0")
