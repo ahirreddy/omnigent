@@ -854,6 +854,42 @@ fn run_failures_name_where_they_stopped() {
 }
 
 #[test]
+fn shared_gadget_lists_distinguish_opened_links_from_enumerated_grants() {
+    let feature = json!({"gadgets":true});
+    let settings = [
+        (json!({"features":feature}), false, false),
+        (
+            json!({"features":feature,"gadget_sharing":true}),
+            true,
+            false,
+        ),
+        (
+            json!({"features":feature,"gadget_sharing":true,"single_user":true}),
+            false,
+            false,
+        ),
+        (
+            json!({"features":feature,"single_user":true,"gadget_shared_list":true,"gadget_shared_listing":false}),
+            true,
+            true,
+        ),
+        (
+            json!({"features":feature,"gadget_shared_list":true,"gadget_shared_listing":true}),
+            true,
+            false,
+        ),
+        (json!({"gadget_shared_list":true}), false, false),
+    ];
+    for (info, available, opened) in settings {
+        let pages = ServerPages::from_value(&info).unwrap();
+        assert_eq!(
+            (pages.gadget_shared_list, pages.gadget_shared_from_opened),
+            (available, opened)
+        );
+    }
+}
+
+#[test]
 fn server_pages_come_from_info_and_a_broken_body_says_so() {
     let core = connected(RouteTransport::local());
     core.transport().ok(

@@ -24,7 +24,9 @@ struct GadgetsPresentation: ViewModifier {
         {
           GadgetsSheet(
             core: core, server: url, sessionID: request.sessionID, websiteData: webSession.data,
-            gadgetID: request.gadgetID)
+            gadgetID: request.gadgetID,
+            sharedAvailable: connection.pages?.offered?.gadgetSharedList == true,
+            sharedFromOpened: connection.pages?.offered?.gadgetSharedFromOpened == true)
         }
       }
       .onChange(of: account) { clear() }
@@ -78,6 +80,8 @@ struct GadgetsSheet: View {
   let server: URL
   let sessionID: String?
   let websiteData: WKWebsiteDataStore
+  let sharedAvailable: Bool
+  let sharedFromOpened: Bool
   @Environment(\.dismiss) private var dismiss
   @State private var directory: GadgetDirectory
   @State private var page: URL?
@@ -85,12 +89,14 @@ struct GadgetsSheet: View {
 
   init(
     core: ClientCore, server: URL, sessionID: String?, websiteData: WKWebsiteDataStore,
-    gadgetID: String? = nil
+    gadgetID: String? = nil, sharedAvailable: Bool = false, sharedFromOpened: Bool = false
   ) {
     _page = State(initialValue: gadgetID.map { server.appending(components: "gadget", $0) })
     self.core = core
     self.server = server
     self.sessionID = sessionID
+    self.sharedAvailable = sharedAvailable
+    self.sharedFromOpened = sharedFromOpened
     self.websiteData = websiteData
     _directory = State(initialValue: sessionID.map { .session(id: $0) } ?? .owned)
   }
@@ -125,7 +131,7 @@ struct GadgetsSheet: View {
         Picker("Show", selection: $directory) {
           if let sessionID { Text("This session").tag(GadgetDirectory.session(id: sessionID)) }
           Text("Mine").tag(GadgetDirectory.owned)
-          Text("Shared").tag(GadgetDirectory.shared)
+          if sharedAvailable { Text("Shared with you").tag(GadgetDirectory.shared) }
         }.pickerStyle(.segmented)
         Button("Refresh", systemImage: "arrow.clockwise") { refreshID = UUID() }.labelStyle(
           .iconOnly)
@@ -139,25 +145,30 @@ struct GadgetsSheet: View {
           Button("Open Session Workspace") { page = server.appending(components: "c", sessionID) }
         }
       }
-      GadgetDirectoryList(core: core, directory: directory) { id in
+      GadgetDirectoryList(core: core, directory: directory, sharedFromOpened: sharedFromOpened) {
         if case .session(let session) = directory {
           page = server.appending(components: "c", session).appending(queryItems: [
-            URLQueryItem(name: "gadget", value: id)
+            URLQueryItem(name: "gadget", value: $0)
           ])
         } else {
-          page = server.appending(components: "gadget", id)
+          page = server.appending(components: "gadget", $0)
         }
       }
       .id(directory).id(refreshID)
     }.padding()
+      .onChange(of: sharedAvailable) {
+        if !sharedAvailable, directory == .shared { directory = .owned }
+      }
   }
 }
 
 private struct GadgetDirectoryList: View {
   let core: ClientCore
   let directory: GadgetDirectory
+  let sharedFromOpened: Bool
   let open: (String) -> Void
   @State private var rows: [GadgetEntry] = []
+  @State private var loaded = false
   @State private var cursor: String?
   @State private var seen: Set<String> = []
   @State private var busy = false
@@ -170,7 +181,12 @@ private struct GadgetDirectoryList: View {
           open(row.id)
         } label: {
           HStack {
-            Text(row.name)
+            VStack(alignment: .leading) {
+              Text(row.name)
+              if let subtitle = row.sharedSubtitle {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+              }
+            }
             Spacer()
             if row.writeData == false { Text("Read only").foregroundStyle(.secondary) }
           }.contentShape(Rectangle())
@@ -179,15 +195,22 @@ private struct GadgetDirectoryList: View {
       if let error {
         Text(error)
         Button("Retry") { Task { await load() } }
-      } else if busy {
+      } else if busy || !loaded {
         ProgressView().controlSize(.small)
       } else if cursor != nil {
         Button("Load More") { Task { await load() } }
       } else if rows.isEmpty {
-        Text("No gadgets in this list.").foregroundStyle(.secondary)
+        Text(emptyMessage).foregroundStyle(.secondary)
       }
     }
     .task { await load() }
+  }
+
+  private var emptyMessage: String {
+    guard directory == .shared else { return "No gadgets in this list." }
+    return sharedFromOpened
+      ? "Nothing yet. Gadgets shared with you show up here after you open their link."
+      : "Nothing yet. Gadgets people share with you or your groups show up here."
   }
 
   private func load() async {
@@ -205,6 +228,7 @@ private struct GadgetDirectoryList: View {
       var ids = Set(rows.map(\.id))
       rows += page.entries.filter { ids.insert($0.id).inserted }
       cursor = page.nextCursor
+      loaded = true
       error = nil
     } catch {
       if !Task.isCancelled { self.error = error.localizedDescription }

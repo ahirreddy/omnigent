@@ -40,6 +40,12 @@ pub struct ServerPages {
     /// The server offers Gadgets.
     #[uniffi(default)]
     pub gadgets: bool,
+    /// Shared gadgets can reach this viewer.
+    #[uniffi(default)]
+    pub gadget_shared_list: bool,
+    /// Shared gadgets appear after this viewer opens their link.
+    #[uniffi(default)]
+    pub gadget_shared_from_opened: bool,
     /// The Canvas page.
     #[uniffi(default)]
     pub canvas: bool,
@@ -1074,6 +1080,8 @@ impl ClientCore {
             sharing: pages.sharing,
             sharing_disabled: pages.sharing_disabled,
             gadgets: pages.gadgets,
+            gadget_shared_list: pages.gadget_shared_list,
+            gadget_shared_from_opened: pages.gadget_shared_from_opened,
             canvas: pages.canvas,
             automations_v2: pages.automations_v2,
             automation_projects: pages.automation_projects,

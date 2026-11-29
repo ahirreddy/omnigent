@@ -418,6 +418,8 @@ fn server_pages_map_each_flag_to_its_own_field() {
         sharing: false,
         sharing_disabled: false,
         gadgets: false,
+        gadget_shared_list: false,
+        gadget_shared_from_opened: false,
         canvas: false,
         automations_v2: false,
         automation_projects: false,

@@ -28,6 +28,8 @@ pub struct GadgetEntry {
     pub name: String,
     /// The viewer can update its data; the pin list omits this permission.
     pub write_data: Option<bool>,
+    /// Describes who shared this gadget with the viewer.
+    pub shared_subtitle: Option<String>,
 }
 
 /// One cursor page of the directory.
@@ -62,6 +64,8 @@ struct WireEntry {
     id: String,
     name: String,
     permissions: Permissions,
+    owner_email: Option<String>,
+    shared_via: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +116,7 @@ impl<T: HttpTransport> ClientCore<T> {
                         id: row.id,
                         name: row.name,
                         write_data: None,
+                        shared_subtitle: None,
                     })
                     .collect::<Vec<_>>(),
                 page.next_cursor,
@@ -126,6 +131,14 @@ impl<T: HttpTransport> ClientCore<T> {
                         id: row.id,
                         name: row.name,
                         write_data: Some(row.permissions.write_data),
+                        shared_subtitle: matches!(directory, GadgetDirectory::Shared).then(|| {
+                            let owner = row.owner_email.as_deref().unwrap_or("someone");
+                            if row.shared_via.as_deref() == Some("group") {
+                                format!("Shared by {owner} with a group you’re in")
+                            } else {
+                                format!("Shared by {owner}")
+                            }
+                        }),
                     })
                     .collect(),
                 page.next_cursor,
@@ -167,7 +180,9 @@ mod tests {
                 [GadgetEntry {
                     id: "readable".into(),
                     name: "Tasks".into(),
-                    write_data: Some(false)
+                    write_data: Some(false),
+                    shared_subtitle: matches!(scope, GadgetDirectory::Shared)
+                        .then(|| "Shared by someone".to_owned()),
                 }]
             );
             let requests = core.transport().requests.borrow();

@@ -28,6 +28,9 @@ pub struct GadgetEntry {
     pub name: String,
     /// The server allows the viewer to update its data.
     pub write_data: Option<bool>,
+    /// Describes who shared this gadget with the viewer.
+    #[uniffi(default = None)]
+    pub shared_subtitle: Option<String>,
 }
 
 /// One directory page.
@@ -68,6 +71,7 @@ impl ClientCore {
                     id: row.id,
                     name: row.name,
                     write_data: row.write_data,
+                    shared_subtitle: row.shared_subtitle,
                 })
                 .collect(),
             next_cursor: page.next_cursor,

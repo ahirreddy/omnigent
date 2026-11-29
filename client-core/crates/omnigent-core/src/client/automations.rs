@@ -68,6 +68,10 @@ pub struct ServerPages {
     pub sharing_disabled: bool,
     /// The server offers Gadgets.
     pub gadgets: bool,
+    /// The viewer can receive shared gadgets, including shares managed outside this server.
+    pub gadget_shared_list: bool,
+    /// The shared directory contains previously opened links instead of enumerable grants.
+    pub gadget_shared_from_opened: bool,
     /// The `canvas` feature: the Canvas page.
     pub canvas: bool,
     /// The `automations_v2` feature: custom schedules, run-count endings and run history.
@@ -168,6 +172,11 @@ pub struct ServerPages {
     pub sidebar_saved_views: bool,
 }
 
+fn has_connection(info: &Map<String, Value>, name: &str) -> Result<bool, String> {
+    Ok(opt_array(info, "enabled_connections")?
+        .is_some_and(|connections| connections.iter().any(|entry| entry.as_str() == Some(name))))
+}
+
 impl ServerPages {
     /// Decodes the page fields of a `/v1/info` body.
     ///
@@ -192,11 +201,8 @@ impl ServerPages {
             opt_u64(object, name)
                 .map(|value| value.map(|value| u32::try_from(value).unwrap_or(u32::MAX)))
         };
-        let mcp_registry = opt_array(object, "enabled_connections")?.is_some_and(|connections| {
-            connections
-                .iter()
-                .any(|entry| entry.as_str() == Some("mcp"))
-        });
+        let mcp_registry = has_connection(object, "mcp")?;
+        let gadgets = feature("gadgets")?;
         let workflows = feature("workflows")? && flag("workflows")?;
         Ok(Self {
             ui_feature_defaults: UiFeatureDefaults::from_features(features),
@@ -231,7 +237,10 @@ impl ServerPages {
                 .unwrap_or(false),
             sharing: !single_user && !sharing_off,
             sharing_disabled: !single_user && sharing_off,
-            gadgets: feature("gadgets")?,
+            gadgets,
+            gadget_shared_list: gadgets
+                && (flag("gadget_shared_list")? || (flag("gadget_sharing")? && !single_user)),
+            gadget_shared_from_opened: opt_bool(object, "gadget_shared_listing")? == Some(false),
             canvas: feature("canvas")?,
             sibling_sessions: sibling_sessions_enabled(object),
             session_nest_moves: flag("session_nest_moves")?,
