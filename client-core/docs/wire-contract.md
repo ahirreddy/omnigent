@@ -235,7 +235,10 @@ Content parts the clients see are `input_text`, `input_image`, `input_file`, `in
 - **Client → server:** `{"type":"watch","session_ids":[...]}`. Send it on connect and whenever the visible
   set changes. Each message **replaces** the previous watch set. The server de-dupes the ids and caps
   the set at **500** (`_SESSION_UPDATES_MAX_WATCHED`); ids beyond the cap are silently dropped server-side
-  (NativeLab throws `watchLimitExceeded` client-side instead). Unknown frames are ignored.
+  (NativeLab throws `watchLimitExceeded` client-side instead). Set `"snapshot":"added"` to request
+  rows for newly watched ids only. Without that option the server restates all accessible watched
+  rows, including on an unchanged watch. On a new socket every id is new. Older servers ignore
+  the option and return a full snapshot.
 - **Server → client:**
 
   | message | when |

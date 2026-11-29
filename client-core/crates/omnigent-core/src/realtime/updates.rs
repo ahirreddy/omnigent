@@ -5,7 +5,8 @@
 //! - Client → server: `{"type":"watch","session_ids":[...]}`. Each message replaces the
 //!   previous watch set. The server caps the set at 500 and silently drops the excess, so the
 //!   client refuses to build a larger set ([`WatchError::LimitExceeded`]) instead of losing
-//!   sessions without notice.
+//!   sessions without notice. An open socket can request only the newly added rows with
+//!   `"snapshot":"added"`; servers that ignore it still return a usable full snapshot.
 //! - Server → client: `snapshot` (once per `watch`), `changed`, `removed`, `hosts_changed`,
 //!   `projects_changed` and `heartbeat` (after 30 s without traffic). Any other `type` decodes
 //!   to [`UpdatesFrame::Unknown`] and is forwarded, never dropped. Unknown keys such as trace
@@ -71,6 +72,12 @@ pub struct WatchSet {
     ids: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatchSnapshot {
+    Full,
+    Added,
+}
+
 impl WatchSet {
     /// Validates `ids`. Duplicates collapse to their first occurrence.
     ///
@@ -133,15 +140,22 @@ impl WatchSet {
         self.len() == other.len() && self.ids.iter().all(|id| other.contains(id))
     }
 
-    /// The `watch` message text.
+    /// A `watch` message requesting a full snapshot on any server.
     #[must_use]
     pub fn to_message(&self) -> String {
+        self.message(WatchSnapshot::Full)
+    }
+
+    fn message(&self, snapshot: WatchSnapshot) -> String {
         let mut message = Map::new();
         message.insert("type".to_owned(), Value::String("watch".to_owned()));
         message.insert(
             "session_ids".to_owned(),
             Value::Array(self.ids.iter().cloned().map(Value::String).collect()),
         );
+        if snapshot == WatchSnapshot::Added {
+            message.insert("snapshot".to_owned(), Value::String("added".to_owned()));
+        }
         Value::Object(message).to_string()
     }
 
@@ -597,7 +611,7 @@ impl<J: JitterSource> SessionUpdates<J> {
         }
         self.watch = watch;
         let mut out = Vec::new();
-        self.send_watch(&mut out);
+        self.send_watch(WatchSnapshot::Added, &mut out);
         Ok(out)
     }
 
@@ -707,7 +721,7 @@ impl<J: JitterSource> SessionUpdates<J> {
         }
         attempt.opened = true;
         attempt.last_activity_ms = now_ms;
-        self.send_watch(out);
+        self.send_watch(WatchSnapshot::Full, out);
     }
 
     fn on_message(&mut self, now_ms: u64, message: &SocketMessage, out: &mut Vec<UpdatesOutput>) {
@@ -741,7 +755,7 @@ impl<J: JitterSource> SessionUpdates<J> {
                     frame: UpdatesFrame::Snapshot { rows },
                 });
                 if discovered {
-                    self.send_watch(out);
+                    self.send_watch(WatchSnapshot::Added, out);
                 }
             }
             UpdatesFrame::Changed { rows } => {
@@ -750,7 +764,7 @@ impl<J: JitterSource> SessionUpdates<J> {
                     frame: UpdatesFrame::Changed { rows },
                 });
                 if discovered {
-                    self.send_watch(out);
+                    self.send_watch(WatchSnapshot::Added, out);
                 }
             }
             UpdatesFrame::Removed { ids } => {
@@ -836,11 +850,11 @@ impl<J: JitterSource> SessionUpdates<J> {
         self.ever_live = true;
     }
 
-    fn send_watch(&self, out: &mut Vec<UpdatesOutput>) {
+    fn send_watch(&self, snapshot: WatchSnapshot, out: &mut Vec<UpdatesOutput>) {
         if let Some(attempt) = self.attempt.as_ref().filter(|attempt| attempt.opened) {
             out.push(UpdatesOutput::Send {
                 attempt: attempt.id,
-                text: self.watch.to_message(),
+                text: self.watch.message(snapshot),
             });
         }
     }
@@ -1141,7 +1155,9 @@ mod tests {
             match line {
                 WsLine::Send(watch) => {
                     let outputs = harness.machine.set_watch(ids_of(watch)).unwrap();
-                    assert_eq!(sent(&outputs), std::slice::from_ref(watch));
+                    let mut expected = watch.clone();
+                    expected["snapshot"] = json!("added");
+                    assert_eq!(sent(&outputs), [expected]);
                 }
                 WsLine::Recv(message) => {
                     let outputs = harness.recv(message);
@@ -1219,7 +1235,7 @@ mod tests {
         // conv_a was pushed from outside the watch set, so it joins it.
         assert_eq!(
             sent(&outputs),
-            [json!({"type": "watch", "session_ids": ["conv_a"]})]
+            [json!({"type": "watch", "session_ids": ["conv_a"], "snapshot": "added"})]
         );
 
         let outputs = harness.recv(removed);
@@ -1517,6 +1533,30 @@ mod tests {
             },
         }));
         assert_eq!(frames(&outputs).len(), 1, "the frame is still forwarded");
+    }
+
+    #[test]
+    fn a_larger_live_watch_requests_only_added_rows_and_reconnect_restates_all() {
+        let mut harness = Harness::new();
+        harness.machine.set_watch(["a"]).unwrap();
+        harness.live();
+        let write = harness.machine.set_watch(["a", "b"]).unwrap();
+        assert_eq!(
+            sent(&write),
+            [json!({"type": "watch", "session_ids": ["a", "b"], "snapshot": "added"})]
+        );
+        let partial = harness.recv(&json!({"type": "snapshot", "items": [{"id": "b"}]}));
+        let [UpdatesFrame::Snapshot { rows }] = frames(&partial)[..] else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(rows[0].id(), "b");
+        assert_eq!(harness.machine.watch().ids(), ["a", "b"]);
+        harness.run(UpdatesInput::Stop);
+        harness.run(UpdatesInput::Start);
+        assert_eq!(
+            sent(&harness.open()),
+            [json!({"type": "watch", "session_ids": ["a","b"]})]
+        );
     }
 
     #[test]

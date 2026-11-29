@@ -18,6 +18,7 @@ import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -209,6 +210,45 @@ def test_watch_returns_snapshot_of_accessible_sessions(
         if row["event_name"] == "session_updates" and row["attributes"].get("phase") == "connected"
     ]
     assert [row["user_id"] for row in connected] == [ALICE]
+
+
+def test_incremental_watch_fetches_only_added_ids_and_can_request_a_full_snapshot(
+    app: FastAPI, stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _seed_session(stores, owner=ALICE, title="first")
+    second = _seed_session(stores, owner=ALICE, title="second")
+    private = _seed_session(stores, owner=BOB, title="private")
+    # Only the watch frames below should read the database during this test.
+    monkeypatch.setattr(sessions_routes, "_SESSION_UPDATES_RESCAN_INTERVAL_S", 3600)
+    permission_store = stores[2]
+    reads = Mock(wraps=permission_store.list_for_sessions)
+    monkeypatch.setattr(permission_store, "list_for_sessions", reads)
+    client = TestClient(app)
+    endpoint = "/v1/sessions/updates"
+    headers = {"X-Forwarded-Email": ALICE}
+    with client.websocket_connect(endpoint, headers=headers) as ws:
+
+        def snapshot(ids: list[str], **options: str) -> set[str]:
+            ws.send_json({"type": "watch", "session_ids": ids, **options})
+            return {item["id"] for item in _recv_until(ws, {"snapshot"})["items"]}
+
+        assert snapshot([first]) == {first}
+        reads.reset_mock()
+        assert snapshot([first, second, second, private], snapshot="added") == {second}
+        assert reads.call_args_list[0].args[0] == [second, private]
+        assert all(first not in call.args[0] for call in reads.call_args_list)
+        reads.reset_mock()
+        assert snapshot([second], snapshot="added") == set()
+        reads.assert_not_called()
+        assert snapshot([first, second], snapshot="added") == {first}
+        # A joining shared-web client asks the leader to restate its whole watch.
+        assert snapshot([first, second]) == {first, second}
+
+    with client.websocket_connect(endpoint, headers=headers) as ws:
+        ws.send_json(
+            {"type": "watch", "session_ids": [first, second, private], "snapshot": "added"}
+        )
+        assert {item["id"] for item in _recv_until(ws, {"snapshot"})["items"]} == {first, second}
 
 
 def test_child_busy_rollup_flows_through_updates_stream(
@@ -451,17 +491,23 @@ def test_delete_pushes_removed_frame(app: FastAPI, stores, fast_rescan: None) ->
     frame for its id (the row no longer resolves)."""
     permission_store = stores[2]
     s1 = _seed_session(stores, owner=ALICE, title="doomed")
+    s2 = _seed_session(stores, owner=ALICE, title="retained")
     with TestClient(app).websocket_connect(
         "/v1/sessions/updates", headers={"X-Forwarded-Email": ALICE}
     ) as ws:
         ws.send_text(json.dumps({"type": "watch", "session_ids": [s1]}))
         _recv_until(ws, {"snapshot"})
+        ws.send_json({"type": "watch", "session_ids": [s1, s2], "snapshot": "added"})
+        assert [item["id"] for item in _recv_until(ws, {"snapshot"})["items"]] == [s2]
         # Drop access so the next rescan can no longer resolve the id for
         # this user — the list-stream's definition of "removed".
         permission_store.revoke(ALICE, s1)
-        removed = _recv_until(ws, {"removed"})
-        # The removed frame names exactly the now-inaccessible id.
-        assert removed["ids"] == [s1]
+        # A full refresh racing the normal rescan must still deliver the revocation.
+        ws.send_json({"type": "watch", "session_ids": [s1, s2]})
+        frames = [_recv_until(ws, {"snapshot", "removed"}) for _ in range(2)]
+        assert next(frame["ids"] for frame in frames if frame["type"] == "removed") == [s1]
+        snapshot = next(frame for frame in frames if frame["type"] == "snapshot")
+        assert [item["id"] for item in snapshot["items"]] == [s2]
 
 
 def test_other_users_session_is_not_visible(app: FastAPI, stores, fast_rescan: None) -> None:
@@ -538,6 +584,8 @@ def test_watch_set_truncated_at_cap(
             # that dropped the cap would let all three through here.
             assert ids == {s1, s2}
             assert len(snapshot["items"]) == 2  # type: ignore[arg-type]
+            ws.send_json({"type": "watch", "session_ids": [s1, s3, s2], "snapshot": "added"})
+            assert [item["id"] for item in _recv_until(ws, {"snapshot"})["items"]] == [s3]
     # The truncation is logged with the distinct-id count so an oversized
     # watch-set is diagnosable. Absence here means the drop went silent.
     assert any("watch-set truncated" in record.getMessage() for record in caplog.records), (

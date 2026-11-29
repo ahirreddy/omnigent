@@ -3310,11 +3310,12 @@ def register_core_routes(
           ``{"type": "watch", "session_ids": [...]}`` — the ids the
           client is currently displaying. Sent on connect and re-sent
           whenever the visible set changes (scroll / filter /
-          pagination); it fully replaces the prior watch-set. Unknown
-          message shapes are ignored for forward compatibility.
+          pagination); it fully replaces the prior watch-set. Clients that
+          retain rows can request ``"snapshot": "added"`` to read only
+          ids added since this socket's last watch.
         - **server → client**:
           ``{"type": "snapshot", "items": [SessionListItem, ...]}`` once
-          per ``watch`` (full state for the new set), then
+          per ``watch`` (all accessible rows by default), then
           ``{"type": "changed", "items": [...]}`` /
           ``{"type": "removed", "ids": [...]}`` deltas as watched
           sessions change, ``{"type": "access_changed", "ids": [...]}``
@@ -3384,14 +3385,12 @@ def register_core_routes(
             await websocket.send_text(json.dumps(frame))
             last_send_monotonic = time.monotonic()
 
-        async def _emit_snapshot() -> None:
-            """Send a full snapshot for the current watch-set and reset the
-            diff baseline to it."""
-            items = await _fetch_watched_items(watched, user_id)
-            dumps = {item["id"]: item for item in items}
-            last_sent.clear()
-            last_sent.update(dumps)
-            await _send({"type": "snapshot", "items": list(dumps.values())})
+        async def _emit_snapshot(ids: list[str]) -> None:
+            """Acknowledge each watch, including a change that only removes ids."""
+            items = await _fetch_watched_items(ids, user_id)
+            # Retain still-watched missing rows so the next rescan reports lost access.
+            last_sent.update((item["id"], item) for item in items)
+            await _send({"type": "snapshot", "items": items})
 
         async def _emit_deltas() -> None:
             """Diff the watched ids against the last frame and send only the
@@ -3468,12 +3467,16 @@ def register_core_routes(
 
                 with telemetry.consume_frame_span("session_updates.watch", msg):
                     async with emit_lock:
+                        snapshot_ids = deduped
+                        if msg.get("snapshot") == "added":
+                            previous = set(watched)
+                            snapshot_ids = [cid for cid in deduped if cid not in previous]
                         watched = deduped
                         # Drop baselines for ids no longer watched so they
                         # can't surface as spurious "removed" later.
                         for stale in [cid for cid in last_sent if cid not in watched_set]:
                             del last_sent[stale]
-                        await _emit_snapshot()
+                        await _emit_snapshot(snapshot_ids)
 
         async def _ticker() -> None:
             """Emit deltas / heartbeats on a fixed interval."""

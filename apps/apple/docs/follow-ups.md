@@ -163,10 +163,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   (`omnigent_core::notifications::push`) and add a Notification Service Extension for titles.
 - [ ] **Device-link pairing tokens:** short-lived, single-use tokens in the pairing code for
   accounts and OIDC servers (phone-supervision.md, "Pairing tokens (v2)").
-- [ ] **Session updates snapshot:** every `watch` message answers with a snapshot of every
-  watched row (up to 500), so each page, folder or pin read that grows the watch set sends the
-  rows already sent again (`session_updates` in `omnigent/server/routes/sessions/routes_core.py`).
-  Snapshot only the ids the new watch adds; the web gains as much.
+- [x] **Session updates snapshot.** Native paging, folder and pin changes now request rows
+  for newly watched ids only. Opening or reconnecting the socket still requests a full snapshot.
+  The web's shared socket retains full snapshots for joining tabs.
 - [ ] **One sidebar read:** the sidebar's first paint takes a sessions page, the pinned sessions,
   the projects and their order, then each open folder's page, the folders a round trip after the
   projects because `?project=` takes a name. A read that answers them together (or folder pages
