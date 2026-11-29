@@ -149,13 +149,19 @@ final class MacTerminalFlowUITests: XCTestCase {
     XCTAssertTrue(live.element("terminal-reattach", in: app).exists, "no way to reattach")
   }
 
-  /// Closing a shell tab asks first: Cancel keeps it and Close Shell closes it.
+  /// Closing a shell with a running command asks first. Cancel keeps the shell and command.
   @MainActor
   func testClosingAShellTabAsksFirst() throws {
     let live = MacLiveUITestSupport(self)
     let app = try openShell(live)
     defer { app.terminate() }
     let tab = live.tabs("terminal", in: app).firstMatch
+    let marker = try live.fixtureWorkspace().appending(path: "terminal-busy-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: marker) }
+    app.typeText("touch '\(marker.path)' && sleep 120\r")
+    XCTAssertTrue(
+      live.waitUntil(timeout: 30) { FileManager.default.fileExists(atPath: marker.path) },
+      "the command did not start")
 
     app.typeKey("w", modifierFlags: .command)
     live.clickDialogButton("Cancel", in: app)
