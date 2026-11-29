@@ -187,13 +187,21 @@ nonisolated enum SessionRowTooltip {
   static let pullRequestFreshness: TimeInterval = 5 * 60
 
   static func text(
-    _ session: SessionSummary, info: SessionRowInfo, now: Date, family: String? = nil
+    _ session: SessionSummary, info: SessionRowInfo, now: Date, family: String? = nil,
+    creatorTitle: String? = nil
   ) -> String {
     var lines = [session.title, "Updated \(RelativeTime.short(session.updatedDate, now: now)) ago"]
     if let harness = info.harness { lines.append(HarnessAppearance(harness: harness).label) }
     if let environment = info.environment { lines.append(environment) }
+    let creator = info.creatorSessionID
+    let duplicatesCreator =
+      creator != nil && session.family?.representativeID == creator
+      && session.id != creator
     let details = [
-      family, info.createdBy.map { "Created by: \($0)" }, info.repo.map { "Repo: \($0)" },
+      duplicatesCreator ? nil : family,
+      creator.map { _ in "Created by: \(creatorTitle ?? "Another session")" },
+      info.createdBy.map { "\(creator == nil ? "Created by" : "Owner"): \($0)" },
+      info.repo.map { "Repo: \($0)" },
       info.pullRequest.map { "PR: \(pullRequest($0, now: now))" },
       info.branch.map { "Branch: \($0)" },
     ].compactMap { $0 }

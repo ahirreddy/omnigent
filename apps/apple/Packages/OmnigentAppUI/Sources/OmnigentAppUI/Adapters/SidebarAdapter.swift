@@ -8,6 +8,16 @@ import OmnigentUIComponents
 /// attention model (`SessionListStore.attention(of:)` and `attentionTotals`), so the row, the
 /// Running and Needs you counts and the Inbox badge agree with the Dock and menu bar.
 enum SidebarAdapter {
+  static func creatorLookup(_ connection: ConnectionStore) -> SessionCreatorLookup? {
+    guard !connection.isOffline, let creation = connection.creationStore else { return nil }
+    return SessionCreatorLookup(owner: creation) { id in
+      switch await creation.nestedSource(id) {
+      case .success(let creator): creator.title
+      case .failure: nil
+      }
+    }
+  }
+
   /// The sidebar's view state. It reads the list's rows and marks without observing them
   /// (`SessionListStore.contents`): a view that draws from it reads `placementRevision`, and
   /// each row reads its own session through ``live(_:)``.
@@ -214,6 +224,7 @@ enum SidebarAdapter {
       isDisconnected: configuration.map { executionUnavailableReason(configuration: $0) != nil }
         ?? false)
     info.createdBy = isOwned ? (session.owner == nil ? nil : "You") : session.owner
+    info.creatorSessionID = session.createdBySessionId
     info.runsOnHost = configuration?.hostId != nil
     info.pullRequest = session.pullRequest.map(pullRequest)
     info.hasLiveSandbox = SandboxAdapter.isAlive(

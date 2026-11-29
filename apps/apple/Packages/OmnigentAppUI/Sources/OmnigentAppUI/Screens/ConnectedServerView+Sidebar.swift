@@ -203,6 +203,7 @@ extension ConnectedServerView {
         model.collapsedFamilies.remove(key)
       }
     }
+    actions.creatorLookup = SidebarAdapter.creatorLookup(connection)
     actions.dropSession = { session, action in drop(session, action) }
     actions.retryPages = { connection.reloadOfferedPages() }
     actions.live = SidebarAdapter.live(connection.sessionList, pages: connection.pages)

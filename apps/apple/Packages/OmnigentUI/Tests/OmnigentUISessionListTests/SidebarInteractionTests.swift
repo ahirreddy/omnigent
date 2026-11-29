@@ -102,6 +102,23 @@ struct SidebarInteractionTests {
         == "Fix the build\nUpdated 2m ago\n\nCreated by: You\nRepo: omnigent\nBranch: main")
   }
 
+  @Test("An agent-created session names its readable creator and keeps the owner distinct")
+  func creatorTooltip() {
+    var session = SessionSummary(id: "child", title: "Child")
+    session.family = SessionFamilyInfo(id: "source", representativeID: "source")
+    var info = SessionRowInfo()
+    info.creatorSessionID = "source"
+    info.createdBy = "You"
+    let now = session.updatedDate
+    let readable = SessionRowTooltip.text(
+      session, info: info, now: now, family: "Nested in: Lead", creatorTitle: "Lead")
+    #expect(readable.contains("Created by: Lead\nOwner: You"))
+    #expect(!readable.contains("Nested in:"))
+    let privateCreator = SessionRowTooltip.text(session, info: info, now: now)
+    #expect(privateCreator.contains("Created by: Another session"))
+    #expect(!privateCreator.contains("source"))
+  }
+
   @Test("The tooltip names the row's family and its PR, with how old a stored state is")
   func rowTooltipFamilyAndPullRequest() {
     let session = SessionSummary(id: "s", title: "Fix the build")

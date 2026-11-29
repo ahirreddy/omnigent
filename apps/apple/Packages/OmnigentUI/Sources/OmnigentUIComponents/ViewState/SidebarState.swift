@@ -136,6 +136,8 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   public var disconnectedLabel = "Disconnected"
   /// Who created it ("You" for the viewer), for the hover tooltip.
   public var createdBy: String?
+  /// The session that created it, when supplied by the server.
+  public var creatorSessionID: String?
   /// It runs on a host, whose runner Stop session also stops.
   public var runsOnHost = false
   /// The managed sandbox it runs in (a child, its parent's) is launching, waking or up, so its
@@ -289,6 +291,8 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
 public struct SidebarActions {
   /// Session row and title-menu actions.
   public var sessions: SessionListActions
+  /// Reads the creator when an agent-created session’s tooltip opens.
+  public var creatorLookup: SessionCreatorLookup?
   /// Change the display options.
   public var setDisplay: (@MainActor (SessionDisplayOptions) -> Void)?
   /// Set or clear the quick filter.

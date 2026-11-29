@@ -19,6 +19,7 @@ struct SessionRow: View {
   /// The time the row's age is counted from; `nil` follows the clock.
   let now: Date?
   let menu: SessionRowMenu
+  var creatorLookup: SessionCreatorLookup?
   /// Selecting sessions: the row shows a check mark instead of its hover buttons.
   var isSelecting = false
   /// Checked while selecting sessions.
@@ -142,7 +143,11 @@ struct SessionRow: View {
         including: beginInlineRename == nil ? .subviews : .all
       )
     #endif
-    .help(tooltip)
+    .modifier(
+      SessionCreatorTooltip(
+        session: session, info: info, family: familyDetail, now: now,
+        lookup: creatorLookup, hovered: isHovered)
+    )
     .contextMenu { SessionRowMenuItems(menu: menu) }
     // One element for the row, except while its title is edited in place: a combined row
     // would hide the field from VoiceOver and from keyboard access.
@@ -236,10 +241,6 @@ struct SessionRow: View {
       details.contains(.branch) ? info.branch : nil,
     ].compactMap { $0 }.filter { !$0.isEmpty }
     return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
-  }
-
-  private var tooltip: String {
-    SessionRowTooltip.text(session, info: info, now: now ?? Date(), family: familyDetail)
   }
 
   private var accessibilityLabel: String {
