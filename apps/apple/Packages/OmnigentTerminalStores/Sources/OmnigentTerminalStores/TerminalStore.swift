@@ -87,13 +87,13 @@ public final class TerminalStore {
   /// Detaches `terminalID` and drops its surface.
   /// - Parameter terminalID: The terminal.
   public func close(_ terminalID: String) {
-    controllers.removeValue(forKey: terminalID)?.connection.stop()
+    controllers.removeValue(forKey: terminalID)?.connection?.stop()
   }
 
   /// The app or window became visible: pending reconnects run now.
   public func foreground() {
     for controller in controllers.values {
-      controller.connection.foreground()
+      controller.connection?.foreground()
     }
   }
 }

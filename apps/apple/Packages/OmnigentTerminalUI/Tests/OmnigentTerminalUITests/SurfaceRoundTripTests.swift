@@ -3,6 +3,10 @@ import Testing
 
 @testable import OmnigentTerminalUI
 
+#if os(macOS)
+  import AppKit
+#endif
+
 /// Polls `condition` on the main actor until it holds or `timeout` passes.
 @MainActor
 func eventually(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
@@ -17,6 +21,31 @@ func eventually(timeout: Duration = .seconds(5), _ condition: () -> Bool) async 
 
 @Suite("Ghostty surface over a remote connection", .serialized)
 struct SurfaceRoundTripTests {
+  #if os(macOS)
+    @Test("a local launch owns an interactive PTY and renders answers to its prompts")
+    func localLaunchPrompt() async throws {
+      let title = "Launch test \(UUID())"
+      try LocalTerminalWindow.open(
+        title: title,
+        script: """
+          test -t 0 && test -t 1 && test -r /dev/tty || exit 1
+          echo 'Select region'
+          read -r region </dev/tty
+          echo "Selected: $region"
+          """)
+      let window = try #require(NSApplication.shared.windows.first { $0.title == title })
+      defer { window.close() }
+      try #require(await eventually { window.firstResponder is TerminalSurfaceNSView })
+      let view = try #require(window.firstResponder as? TerminalSurfaceNSView)
+      let controller = try #require(view.controller)
+      let prompted = await eventually { controller.visibleText().contains("Select region") }
+      try #require(prompted, "Terminal output: \(controller.visibleText())")
+      controller.type("west")
+      controller.press(.enter)
+      #expect(await eventually { controller.visibleText().contains("Selected: west") })
+    }
+  #endif
+
   @Test("remote output renders and typed input round-trips through the connection")
   func echoRoundTrip() async throws {
     let connection = EchoTerminalConnection()

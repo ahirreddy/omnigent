@@ -7,6 +7,10 @@ import Foundation
 import OSLog
 import OmnigentGhosttyKit
 
+#if os(macOS)
+  import AppKit
+#endif
+
 /// Why libghostty could not start or create a surface.
 public enum GhosttyError: Error, Hashable, Sendable, CustomStringConvertible {
   /// `ghostty_init` failed with this code.
@@ -322,7 +326,19 @@ nonisolated func ghosttyWriteClipboard(
   }
 }
 
-nonisolated func ghosttyCloseSurface(_: UnsafeMutableRawPointer?, _: Bool) {
-  // A remote (manual I/O) surface has no child process, so Ghostty never asks to close it for
-  // an exit. The attach state machine reports a closed terminal instead.
+nonisolated func ghosttyCloseSurface(_ userdata: UnsafeMutableRawPointer?, _: Bool) {
+  #if os(macOS)
+    guard Thread.isMainThread else {
+      offMainThread("close_surface_cb")
+      return
+    }
+    let owner = unsafe address(userdata)
+    MainActor.assumeIsolated {
+      guard let controller = unsafe controller(fromUserdata: pointer(owner)),
+        controller.connection == nil
+      else { return }
+      // Release the surface after Ghostty returns from its callback.
+      Task { @MainActor [weak controller] in unsafe controller?.view.window?.performClose(nil) }
+    }
+  #endif
 }

@@ -1,5 +1,6 @@
 import OmnigentBrowser
 import OmnigentDesktop
+import OmnigentTerminalUI
 import OmnigentUIComponents
 import SwiftUI
 
@@ -82,7 +83,8 @@ extension View {
       RemoteHostProviderSource {
         guard available, let launcher = try RemoteHostLauncher.load() else { return nil }
         return RemoteHostProvider(name: launcher.name, instanceTypes: launcher.instanceTypes) {
-          try await launcher.open(instanceType: $0, server: $1)
+          let script = try launcher.terminalScript(instanceType: $0, server: $1)
+          try LocalTerminalWindow.open(title: "\(launcher.name) — \($0)", script: script)
         }
       })
   }

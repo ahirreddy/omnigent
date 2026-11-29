@@ -109,8 +109,8 @@ compile-time difference is the `OMNIGENT_CHROMIUM` Swift condition, read in
 ### Launch a remote host from the Mac
 
 In the Developer ID edition, open **New Session → Host → Connect new host…**, pick an instance type,
-and choose **Launch in Terminal**. Complete the provider's setup or sign-in there. Once Omni
-registers, choose **Done** and select the host. For a loopback server, keep Terminal open for
+and choose **Launch Host**. Complete any setup or sign-in prompts in the built-in terminal window. Once Omni
+registers, choose **Done** and select the host. For a loopback server, keep the terminal window open for
 the SSH tunnel. For a remote server, the host runs in the background.
 
 Configure a locally installed CLI in `~/.omnigent/host-launcher.json`. The first instance

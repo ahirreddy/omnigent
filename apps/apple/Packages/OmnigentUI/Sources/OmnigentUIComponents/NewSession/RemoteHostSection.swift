@@ -51,7 +51,7 @@ struct RemoteHostSection: View {
       Picker("Instance type", selection: $instanceType) {
         ForEach(provider.instanceTypes, id: \.self) { Text($0).tag($0) }
       }
-      Button("Launch in Terminal") {
+      Button("Launch Host") {
         isOpening = true
         Task {
           defer { isOpening = false }
@@ -59,7 +59,7 @@ struct RemoteHostSection: View {
             guard let url = URL(string: serverURL) else { throw URLError(.badURL) }
             try await provider.launch(instanceType, url)
             status =
-              "Follow the launch in Terminal. When the host connects, choose Done to refresh the Host menu."
+              "Follow the launch in the Omni terminal. When the host connects, choose Done to refresh the Host menu."
           } catch {
             status = error.localizedDescription
           }

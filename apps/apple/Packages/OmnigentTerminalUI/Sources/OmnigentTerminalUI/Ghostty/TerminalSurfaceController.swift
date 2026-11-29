@@ -75,8 +75,7 @@ public struct PendingClipboardWrite: Hashable, Sendable, Identifiable {
   public let text: String
 }
 
-/// One terminal surface: a libghostty surface in manual I/O mode, the platform view it renders
-/// into, and the pumps that connect it to a ``TerminalConnection``.
+/// One terminal surface for a remote connection or a local command.
 ///
 /// Output bytes from the connection are parsed and rendered by Ghostty; every byte Ghostty
 /// encodes for the program (keystrokes in whatever keyboard protocol the program enabled, IME
@@ -91,8 +90,8 @@ public struct PendingClipboardWrite: Hashable, Sendable, Identifiable {
 @Observable
 @safe
 public final class TerminalSurfaceController {
-  /// The connection this surface renders.
-  public let connection: any TerminalConnection
+  /// The remote connection, or `nil` when Ghostty owns the local process.
+  public let connection: (any TerminalConnection)?
   /// The connection's state.
   public internal(set) var state: TerminalConnectionState
   /// The title the program set (OSC 0/2), if any.
@@ -142,19 +141,19 @@ public final class TerminalSurfaceController {
   }
 
   init(
-    connection: any TerminalConnection, runtime: GhosttyRuntime?,
+    connection: (any TerminalConnection)?, runtime: GhosttyRuntime?,
     newSurface: (ghostty_app_t?, UnsafePointer<ghostty_surface_config_s>?) -> ghostty_surface_t?
   ) throws(GhosttyError) {
     let resolved: GhosttyRuntime
     if let runtime {
       resolved = runtime
     } else {
-      resolved = try Self.sharedRuntime()
+      resolved = try GhosttyRuntime.shared()
     }
     let runtime = resolved
     self.connection = connection
     self.runtime = runtime
-    self.state = connection.state
+    self.state = connection?.state ?? .attached(readOnly: false)
     let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream(bufferingPolicy: .unbounded)
     sink = SurfaceInputSink(continuation: inputContinuation)
     #if os(macOS)
@@ -165,11 +164,13 @@ public final class TerminalSurfaceController {
     unsafe try createSurface(newSurface)
     view.controller = self
     runtime.register(self)
-    #if os(macOS)
-      pacer = makePacer()
-    #endif
-    startPumps(input: input)
-    connection.start()
+    if let connection {
+      #if os(macOS)
+        pacer = makePacer()
+      #endif
+      startPumps(input: input, connection: connection)
+      connection.start()
+    }
   }
 
   isolated deinit {
@@ -186,10 +187,6 @@ public final class TerminalSurfaceController {
       let key = UInt(bitPattern: ObjectIdentifier(self))
       frameUpdateCounts.withLock { $0[key] = nil }
     #endif
-  }
-
-  private static func sharedRuntime() throws(GhosttyError) -> GhosttyRuntime {
-    try GhosttyRuntime.shared()
   }
 
   private func createSurface(
@@ -209,9 +206,14 @@ public final class TerminalSurfaceController {
     unsafe config.userdata = unsafe Unmanaged.passUnretained(self).toOpaque()
     unsafe config.font_size = 0
     unsafe config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
-    unsafe config.io_mode = GHOSTTY_SURFACE_IO_MANUAL_MIRROR
-    unsafe config.io_write_cb = unsafe ghosttyIOWrite
-    unsafe config.io_write_userdata = unsafe Unmanaged.passUnretained(sink).toOpaque()
+    if connection != nil {
+      unsafe config.io_mode = GHOSTTY_SURFACE_IO_MANUAL_MIRROR
+      unsafe config.io_write_cb = unsafe ghosttyIOWrite
+      unsafe config.io_write_userdata = unsafe Unmanaged.passUnretained(sink).toOpaque()
+    } else {
+      unsafe config.io_mode = GHOSTTY_SURFACE_IO_EXEC
+      unsafe config.wait_after_command = true
+    }
     #if os(macOS)
       unsafe config.renderer_event_cb = ghosttyRendererEvent
     #endif
@@ -225,7 +227,7 @@ public final class TerminalSurfaceController {
     unsafe ghostty_surface_set_focus(surface, false)
   }
 
-  private func startPumps(input: AsyncStream<[UInt8]>) {
+  private func startPumps(input: AsyncStream<[UInt8]>, connection: any TerminalConnection) {
     let output = connection.output
     let states = connection.states
     tasks.append(
@@ -246,7 +248,7 @@ public final class TerminalSurfaceController {
       Task { [weak self] in
         for await bytes in input {
           guard let self else { return }
-          self.connection.send(bytes)
+          self.connection?.send(bytes)
         }
       })
   }
@@ -362,7 +364,7 @@ public final class TerminalSurfaceController {
       // On its own turn: this runs during layout, and parsing drains libghostty's callbacks.
       Task { [weak self] in self?.showHeldOutput() }
     }
-    connection.resize(grid)
+    connection?.resize(grid)
     view.requestRender()
   }
 

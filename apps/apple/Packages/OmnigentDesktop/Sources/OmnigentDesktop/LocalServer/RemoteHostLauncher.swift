@@ -1,4 +1,3 @@
-import AppKit
 public import Foundation
 
 /// A user-installed launcher for provisioning a host from the Connect a Host sheet.
@@ -36,27 +35,8 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     return launcher
   }
 
-  /// Runs the provider in Terminal so it can prompt for setup and account sign-in.
-  @MainActor public func open(instanceType: String, server: URL) async throws {
-    let script = try terminalScript(instanceType: instanceType, server: server)
-    guard
-      let terminal = NSWorkspace.shared.urlForApplication(
-        withBundleIdentifier: "com.apple.Terminal")
-    else { throw LauncherError.terminalUnavailable }
-    let file = FileManager.default.temporaryDirectory.appending(
-      path: "Launch Host-\(UUID()).command")
-    try Data(script.utf8).write(to: file, options: .withoutOverwriting)
-    do {
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
-      _ = try await NSWorkspace.shared.open(
-        [file], withApplicationAt: terminal, configuration: .init())
-    } catch {
-      try FileManager.default.removeItem(at: file)
-      throw error
-    }
-  }
-
-  func terminalScript(instanceType: String, server: URL) throws -> String {
+  /// Builds the script for a user-initiated launch in the app's local terminal.
+  public func terminalScript(instanceType: String, server: URL) throws -> String {
     guard instanceTypes.contains(instanceType) else { throw LauncherError.invalidConfiguration }
     let origin = try ServerOrigin(url: server)
     var ssh = [executable] + sshArguments + ["-t"]
@@ -78,7 +58,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
         "-R", "\(origin.host):\(remotePort):\(origin.host):\(port)",
       ]
       notice =
-        "Keep Terminal open to forward the instance’s loopback port to the server on this Mac."
+        "Keep this terminal open to forward the instance’s loopback port to the server on this Mac."
     } else {
       ssh += ["-o", "ClearAllForwardings=yes"]
       host.append("--background")
@@ -90,7 +70,6 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     return """
       #!/bin/sh
       set -e
-      /bin/rm -f "$0"
       \(Self.shellCommand(["echo", notice]))
       \(Self.shellCommand([executable] + startArguments + [instanceType]))
       exec \(Self.shellCommand(ssh))
@@ -105,14 +84,11 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
 
   private enum LauncherError: LocalizedError {
     case invalidConfiguration
-    case terminalUnavailable
 
     var errorDescription: String? {
       switch self {
       case .invalidConfiguration:
         "Check the name, instance types, and executable path in ~/.omnigent/host-launcher.json."
-      case .terminalUnavailable:
-        "Terminal could not be found on this Mac."
       }
     }
   }

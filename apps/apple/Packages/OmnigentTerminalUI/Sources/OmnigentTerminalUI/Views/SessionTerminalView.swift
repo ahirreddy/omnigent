@@ -148,7 +148,7 @@ private struct AttachedTerminal: View {
       }
       .overlay {
         TerminalStatusOverlay(state: controller.state) {
-          controller.connection.start()
+          controller.connection?.start()
         }
       }
       .accessibilityElement(children: .contain)
