@@ -18,7 +18,7 @@ extension TabStore {
   /// - Parameter id: The tab.
   public func requestClose(_ id: String) {
     if case .terminal = tab(id)?.content {
-      if closingShell != id { closingShell = id }
+      if closingShell == nil { closingShell = id }
     } else {
       close(id)
     }
@@ -40,7 +40,7 @@ extension TabStore {
   /// Closes every unpinned tab except `id` and the primary chats.
   /// - Parameter id: The tab to keep.
   public func closeOthers(_ id: String) {
-    for tab in tabs where tab.id != id && !tab.isPinned { close(tab.id) }
+    requestCloseGroup(tabs.filter { $0.id != id && !$0.isPinned })
     select(id)
   }
 
@@ -48,7 +48,25 @@ extension TabStore {
   /// - Parameter id: The tab.
   public func closeToRight(_ id: String) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-    for tab in tabs[(index + 1)...] where !tab.isPinned { close(tab.id) }
+    requestCloseGroup(tabs[(index + 1)...].filter { !$0.isPinned })
+  }
+
+  private func requestCloseGroup(_ candidates: [AppTab]) {
+    guard closingShell == nil else { return }
+    let closable = candidates.filter { canClose($0.id) }
+    if let firstShell = closable.first(where: {
+      if case .terminal = $0.content { true } else { false }
+    }) {
+      pendingCloseTabs = closable.map(\.id)
+      closingShell = firstShell.id
+    } else {
+      for tab in closable { close(tab.id) }
+    }
+  }
+
+  /// The tabs to close together if the current check or confirmation succeeds.
+  func requestedTabs(_ id: String) -> [AppTab] {
+    (pendingCloseTabs.isEmpty ? [id] : pendingCloseTabs).compactMap { tab($0) }
   }
 
   /// Closes every closable tab whose content matches, for example a deleted terminal.

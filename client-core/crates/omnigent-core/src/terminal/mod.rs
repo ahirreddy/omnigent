@@ -45,8 +45,9 @@ pub use inventory::{
 };
 pub use resource::{AGENT_TERMINAL_IDS, TerminalPage, TerminalResource};
 pub use rest::{
-    AttachOptions, CreateTerminal, DeleteOutcome, ListOrder, ListTerminals, TerminalEndpoint,
-    TerminalError, delete_response, list_response, resource_response, user_session_key,
+    AttachOptions, CreateTerminal, DeleteOutcome, ListOrder, ListTerminals, ShellActivity,
+    TerminalEndpoint, TerminalError, delete_response, list_response, resource_response,
+    shell_activity_response, user_session_key,
 };
 pub use session::{
     HarnessTerminal, OWNER_LEVEL, TERMINAL_UI_LABEL, TERMINAL_UI_VALUE, attach_options, can_type,

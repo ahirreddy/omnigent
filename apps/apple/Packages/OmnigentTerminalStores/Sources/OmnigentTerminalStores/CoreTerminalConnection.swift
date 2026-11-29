@@ -21,6 +21,9 @@ public final class CoreTerminalConnection: TerminalConnection {
   /// Frames the client could not use, and resize failures, newest last. Never dropped silently.
   public private(set) var notices: [String] = []
 
+  /// The most recent input offered to this shell.
+  @ObservationIgnored public private(set) var lastInput: ContinuousClock.Instant?
+
   /// The session.
   public var sessionID: String { attach.sessionID }
   /// The terminal.
@@ -57,6 +60,7 @@ public final class CoreTerminalConnection: TerminalConnection {
   /// Sends encoded input bytes as one binary frame.
   /// - Parameter bytes: The bytes.
   public func send(_ bytes: [UInt8]) {
+    if !bytes.isEmpty { lastInput = .now }
     attach.send(bytes)
   }
 

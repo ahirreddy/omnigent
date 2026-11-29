@@ -5,6 +5,21 @@ import Testing
 
 @Suite("Window tabs")
 struct TabStoreTests {
+  @Test("A bulk close waits for every shell and cancellation leaves all tabs open")
+  func shellCloseGroup() {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "s"))
+    let first = store.open(.terminal(sessionID: "s", terminalID: "one"), title: "Shell")
+    let second = store.open(.terminal(sessionID: "s", terminalID: "two"), title: "Shell")
+    store.closeOthers(chat.id)
+    #expect(store.closingShell == first.id)
+    #expect(store.requestedTabs(first.id).map(\.id) == [first.id, second.id])
+    store.closingShell = nil
+    #expect(store.tab(first.id) != nil && store.tab(second.id) != nil)
+    store.requestClose(second.id)
+    #expect(store.requestedTabs(second.id).map(\.id) == [second.id])
+  }
+
   @Test("Opening a session's chat twice focuses the first tab; new tabs open after the selection")
   func openAndFocus() {
     let store = TabStore()

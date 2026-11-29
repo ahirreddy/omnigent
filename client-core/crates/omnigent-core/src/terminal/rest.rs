@@ -337,6 +337,20 @@ impl TerminalEndpoint {
         Ok(json_request("GET", self.url(Some(terminal_id), None), None))
     }
 
+    /// Read-only foreground and background job check before closing a shell.
+    ///
+    /// # Errors
+    ///
+    /// An invalid terminal identifier is rejected locally.
+    pub fn shell_activity_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> {
+        identifier(terminal_id)?;
+        Ok(json_request(
+            "GET",
+            self.url(Some(terminal_id), Some("shell")),
+            None,
+        ))
+    }
+
     /// `DELETE …/resources/terminals/{terminal_id}`.
     ///
     /// # Errors
@@ -501,6 +515,49 @@ pub fn resource_response(
     TerminalResource::decode(body_json(&response)?).map_err(malformed)
 }
 
+/// What the runner could establish about the shell when asked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellActivity {
+    /// No jobs remain.
+    Idle,
+    /// One or more jobs are running.
+    Busy {
+        /// Printable foreground command, when available.
+        foreground: Option<String>,
+        /// Other jobs known to the runner.
+        background_jobs: Option<u32>,
+    },
+    /// The runner could not classify the shell.
+    Unknown,
+}
+
+/// Decodes an activity read. Only an explicit "idle" permits closing without confirmation.
+///
+/// # Errors
+///
+/// A failed or malformed read returns a terminal error.
+pub fn shell_activity_response(
+    result: Result<HttpResponse, TransportError>,
+) -> Result<ShellActivity, TerminalError> {
+    let body = body_json(&check(result, &[200])?)?;
+    Ok(match body.get("state").and_then(Value::as_str) {
+        Some("idle") => ShellActivity::Idle,
+        Some("busy") => {
+            let foreground = body.get("foreground").and_then(Value::as_str).map(|text| text.chars().filter(|c| {
+                !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+            }).collect::<String>()).filter(|text| !text.is_empty() && text.encode_utf16().count() <= 32);
+            ShellActivity::Busy {
+                foreground,
+                background_jobs: body
+                    .get("background_jobs")
+                    .and_then(Value::as_u64)
+                    .and_then(|count| u32::try_from(count).ok()),
+            }
+        }
+        _ => ShellActivity::Unknown,
+    })
+}
+
 /// Decodes the host's result for [`TerminalEndpoint::delete_request`] of `terminal_id`.
 ///
 /// # Errors
@@ -538,6 +595,30 @@ mod tests {
 
     fn endpoint(base: &str) -> TerminalEndpoint {
         TerminalEndpoint::new(Url::parse(base).unwrap(), "conv_1").unwrap()
+    }
+
+    #[test]
+    fn shell_activity_requires_a_positive_idle_read() {
+        assert_eq!(
+            shell_activity_response(response(200, &json!({"state":"idle"}))).unwrap(),
+            ShellActivity::Idle
+        );
+        assert_eq!(
+            shell_activity_response(response(
+                200,
+                &json!({"state":"busy", "foreground":"vi\u{202e}m", "background_jobs":1})
+            ))
+            .unwrap(),
+            ShellActivity::Busy {
+                foreground: Some("vim".into()),
+                background_jobs: Some(1)
+            }
+        );
+        assert_eq!(
+            shell_activity_response(response(200, &json!({}))).unwrap(),
+            ShellActivity::Unknown
+        );
+        assert!(shell_activity_response(response(404, &json!({}))).is_err());
     }
 
     #[allow(

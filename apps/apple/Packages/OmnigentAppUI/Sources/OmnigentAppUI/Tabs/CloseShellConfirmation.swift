@@ -14,38 +14,39 @@ struct CloseShellConfirmation: ViewModifier {
 
   func body(content: Content) -> some View {
     let tabs = tabs
-    content.alert(
-      "Close shell?",
-      isPresented: Binding(
-        get: { tabs?.closingShell != nil },
-        set: { if !$0, tabs?.closingShell != nil { tabs?.closingShell = nil } })
-    ) {
-      Button("Cancel", role: .cancel) { tabs?.closingShell = nil }
-      Button("Close Shell", role: .destructive) { closeShell() }
-    } message: {
-      Text(message)
-    }
-  }
-
-  private var message: String {
-    Self.message(name: tabs?.closingShell.flatMap { tabs?.tab($0)?.title })
-  }
-
-  /// The prompt's text, naming the shell when its name is known.
-  static func message(name: String?) -> String {
-    let subject = name.map { "This terminates \($0)" } ?? "This terminates the shell"
-    return "\(subject) and ends any process running in it. This can\u{2019}t be undone."
+    content.modifier(
+      ShellClosePrompt(
+        pending: Binding(get: { tabs?.closingShell }, set: { tabs?.closingShell = $0 }),
+        targets: { id in
+          (tabs?.requestedTabs(id) ?? []).filter {
+            if case .terminal = $0.content { true } else { false }
+          }.map { tab in
+            guard case .terminal(let sessionID, let terminalID) = tab.content,
+              let store = session.terminals(of: sessionID)
+            else { return nil }
+            return ShellCloseTarget(store: store, terminalID: terminalID, name: tab.title)
+          }
+        }, close: { id in if tabs?.closingShell == id { closeShell() } }))
   }
 
   func closeShell() {
-    guard let tabs, let id = tabs.closingShell, let shell = tabs.closeShell(id),
-      let terminals = session.terminals(of: shell.sessionID)?.terminals
-    else { return }
-    Task {
-      await terminals.delete(shell.terminalID)
-      if let error = terminals.lastError {
-        fail("The shell could not be closed: \(error.message)")
+    guard let tabs, let id = tabs.closingShell else { return }
+    let requested = tabs.requestedTabs(id)
+    for tab in requested {
+      guard case .terminal = tab.content else {
+        tabs.close(tab.id)
+        continue
+      }
+      guard let shell = tabs.closeShell(tab.id),
+        let terminals = session.terminals(of: shell.sessionID)?.terminals
+      else { continue }
+      Task {
+        await terminals.delete(shell.terminalID)
+        if let error = terminals.lastError {
+          fail("The shell could not be closed: \(error.message)")
+        }
       }
     }
+    tabs.closingShell = nil
   }
 }

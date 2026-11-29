@@ -21,6 +21,22 @@ use crate::events::CoreEvent;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
 use crate::runtime::{Host, Sessions, post};
 
+/// Jobs the runner observes when a client asks to close a shell.
+#[derive(Debug, uniffi::Enum)]
+pub enum ShellActivity {
+    /// No jobs in this shell.
+    Idle,
+    /// A job is still running.
+    Busy {
+        /// The foreground command name.
+        foreground: Option<String>,
+        /// Known count of background jobs.
+        background_jobs: Option<u32>,
+    },
+    /// The shell's activity could not be determined.
+    Unknown,
+}
+
 /// [`core::TerminalError`]'s variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 #[allow(
@@ -740,6 +756,33 @@ impl ClientCore {
             terminal: resource.clone(),
         });
         Ok(resource.into())
+    }
+
+    /// Reads the active shell jobs immediately before a close.
+    ///
+    /// # Errors
+    ///
+    /// The terminal error when the runner cannot answer.
+    pub async fn terminal_shell_activity(
+        &self,
+        session_id: String,
+        terminal_id: String,
+    ) -> Result<ShellActivity, CoreError> {
+        self.sessions()
+            .terminal_shell_activity(&session_id, &terminal_id)
+            .await
+            .map(|activity| match activity {
+                core::ShellActivity::Idle => ShellActivity::Idle,
+                core::ShellActivity::Busy {
+                    foreground,
+                    background_jobs,
+                } => ShellActivity::Busy {
+                    foreground,
+                    background_jobs,
+                },
+                core::ShellActivity::Unknown => ShellActivity::Unknown,
+            })
+            .map_err(terminal_error)
     }
 
     /// Closes a terminal. Returns `false` when it was already gone.

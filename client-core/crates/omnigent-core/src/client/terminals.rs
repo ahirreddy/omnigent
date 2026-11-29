@@ -13,8 +13,9 @@ use super::{ClientCore, lock};
 use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
 use crate::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::terminal::{
-    AttachOptions, CreateTerminal, DeleteOutcome, ListTerminals, TerminalEndpoint, TerminalError,
-    TerminalResource, delete_response, list_response, resource_response,
+    AttachOptions, CreateTerminal, DeleteOutcome, ListTerminals, ShellActivity, TerminalEndpoint,
+    TerminalError, TerminalResource, delete_response, list_response, resource_response,
+    shell_activity_response,
 };
 
 /// Credential headers a terminal request carries; `Cookie` is the admin view's.
@@ -156,6 +157,26 @@ impl<T: HttpTransport> ClientCore<T> {
         let prepared =
             self.terminal_request(session_id, |endpoint| endpoint.create_request(create))?;
         self.send_terminal(prepared, resource_response).await
+    }
+
+    /// Reads a terminal's jobs from its session runner.
+    ///
+    /// # Errors
+    ///
+    /// Returns the terminal error from a failed read.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport"
+    )]
+    pub async fn terminal_shell_activity(
+        &self,
+        session_id: &str,
+        terminal_id: &str,
+    ) -> Result<ShellActivity, TerminalError> {
+        let prepared = self.terminal_request(session_id, |endpoint| {
+            endpoint.shell_activity_request(terminal_id)
+        })?;
+        self.send_terminal(prepared, shell_activity_response).await
     }
 
     /// Closes a terminal of `session_id`.

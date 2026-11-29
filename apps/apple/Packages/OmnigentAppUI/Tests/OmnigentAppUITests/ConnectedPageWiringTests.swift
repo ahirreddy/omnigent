@@ -63,6 +63,26 @@ extension ConnectedWindowFlowTests {
     }
   }
 
+  @Test("A shell the runner just reported idle closes directly")
+  func closesIdleShell() async throws {
+    let server = threeSessionServer()
+    let resource = "/v1/sessions/conv_a/resources/terminals/t1"
+    server.route("\(resource)/shell", .json(#"{"state":"idle"}"#))
+    server.route(resource, method: "DELETE", .json(#"{"id":"t1","deleted":true}"#))
+    let mounted = try await mounted(server)
+    defer { mounted.screen.close() }
+    let group = mounted.session.tabs.group("conv_a")
+    let shell = group.open(.terminal(sessionID: "conv_a", terminalID: "t1"), title: "zsh")
+    group.requestClose(shell.id)
+    try await settle(mounted.screen, until: "idle shell closed") {
+      !server.requests("DELETE", resource).isEmpty
+    }
+    #expect(!group.tabs.contains { $0.id == shell.id })
+    #expect(
+      ShellClosePrompt.message("zsh", activity: .busy(foreground: "vim", backgroundJobs: 1))
+        .contains("vim and 1 background job"))
+  }
+
   @Test("Answering the shell alert closes the shell, or keeps it")
   func closeShellAlert() async throws {
     let mounted = try await mounted()

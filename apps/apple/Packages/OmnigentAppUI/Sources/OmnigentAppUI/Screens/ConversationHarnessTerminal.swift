@@ -129,26 +129,18 @@ private struct CloseShellPanePrompt: ViewModifier {
   let report: @MainActor (String) -> Void
 
   func body(content: Content) -> some View {
-    content.alert(
-      "Close shell?",
-      isPresented: Binding(
-        get: { split?.closingShell != nil },
-        set: { if !$0 { split?.closingShell = nil } })
-    ) {
-      Button("Cancel", role: .cancel) { split?.closingShell = nil }
-      Button("Close Shell", role: .destructive) { closeShell() }
-    } message: {
-      Text(CloseShellConfirmation.message(name: name))
-    }
+    content.modifier(
+      ShellClosePrompt(
+        pending: Binding(get: { split?.closingShell }, set: { split?.closingShell = $0 }),
+        targets: { id in
+          guard let terminals else { return [nil] }
+          let name = terminals.terminals.rows.first { $0.terminal.id == id }?.terminal.displayLabel
+          return [ShellCloseTarget(store: terminals, terminalID: id, name: name)]
+        }, close: closeShell))
   }
 
-  private var name: String? {
-    guard let id = split?.closingShell else { return nil }
-    return terminals?.terminals.rows.first { $0.terminal.id == id }?.terminal.displayLabel
-  }
-
-  private func closeShell() {
-    guard let id = split?.closingShell, let store = terminals?.terminals else { return }
+  private func closeShell(_ id: String) {
+    guard let store = terminals?.terminals else { return }
     split?.closingShell = nil
     Task {
       // The pane goes once the shell leaves the session's list.

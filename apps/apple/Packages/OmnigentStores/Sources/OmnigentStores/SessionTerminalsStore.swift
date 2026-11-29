@@ -87,6 +87,13 @@ public final class SessionTerminalsStore {
     }
   }
 
+  /// Reads current jobs before closing. Older runners and failed reads require confirmation.
+  public func shellActivity(_ terminalID: String) async -> ShellActivity {
+    do {
+      return try await core.terminalShellActivity(sessionId: sessionID, terminalId: terminalID)
+    } catch { return .unknown }
+  }
+
   /// Closes a terminal.
   /// - Parameter terminalID: The terminal.
   public func delete(_ terminalID: String) async {
