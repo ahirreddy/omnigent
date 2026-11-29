@@ -230,7 +230,8 @@ extension WindowTabs {
     }
     if session.remoteBrowsers?.offered == true {
       actions.openRemoteBrowser = { profile in
-        Task { await openRemoteBrowser(in: current, profile: profile, replacing: id) }
+        let target = id ?? groups.group(current).open(.newTab).id
+        Task { await openRemoteBrowser(in: current, profile: profile, replacing: target) }
       }
     }
     return actions
@@ -254,38 +255,39 @@ extension WindowTabs {
     return tab
   }
 
-  /// Creates a remote browser tab on a session's machine and shows it, replacing the tab `id`
-  /// (or opening one when `nil`).
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - profile: The browser profile.
-  ///   - url: The first page; the host's default when `nil`.
-  ///   - id: The tab to replace.
-  ///   - encode: Makes the state the tab saves.
+  /// Replaces the reserved tab, or adds a tab after a direct launch succeeds.
+  /// The host tab is released if its destination was closed or repurposed.
   func openRemoteBrowser(
     in sessionID: String, profile: String, url: String? = nil, replacing id: String?,
     encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
   ) async {
     guard let remote = session.remoteBrowsers else { return }
     let group = groups.group(sessionID)
-    let target = id.flatMap(group.tab) ?? group.open(.newTab)
-    guard group.openingRemoteBrowsers[target.id] == nil else { return }
+    let original = id.flatMap(group.tab)
     let launch = UUID()
-    group.openingRemoteBrowsers[target.id] = launch
-    defer { group.finishRemoteBrowserLaunch(target.id, matching: launch) }
-    guard let opened = await remote.open(sessionID: sessionID, url: url, profile: profile) else {
-      if group.openingRemoteBrowsers[target.id] == launch {
-        fail(remote.lastError ?? "The remote browser tab could not be created.")
-      }
+    if let id {
+      guard original != nil, group.openingRemoteBrowsers[id] == nil else { return }
+      group.openingRemoteBrowsers[id] = launch
+    }
+    defer { if let id { group.finishRemoteBrowserLaunch(id, matching: launch) } }
+    let opened = await remote.open(sessionID: sessionID, url: url, profile: profile)
+    let canShow =
+      id.map {
+        group.openingRemoteBrowsers[$0] == launch && group.tab($0)?.content == original?.content
+      } ?? true
+    guard let opened else {
+      if canShow { fail(remote.lastError ?? "The remote browser tab could not be created.") }
       return
     }
-    if group.openingRemoteBrowsers[target.id] == launch,
-      group.tab(target.id)?.content == target.content
-    {
+    if canShow {
       do {
-        group.replace(
-          target.id, with: .remoteBrowser(sessionID: sessionID, tabID: opened.tab.id),
-          browserState: try encode(opened.record))
+        let state = try encode(opened.record)
+        let content = AppTabContent.remoteBrowser(sessionID: sessionID, tabID: opened.tab.id)
+        if let id {
+          group.replace(id, with: content, browserState: state)
+        } else {
+          group.open(content, browserState: state)
+        }
         return
       } catch {
         fail("The remote browser tab could not be saved: \(error)")

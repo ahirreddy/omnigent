@@ -56,7 +56,10 @@ extension WindowTabsActionsTests {
     let group = window.session.tabs.group("conv_a")
     window.server.route(
       path, method: "POST", .json(#"{"detail":"runner unavailable"}"#, status: 503))
-    await window.tabs.openRemoteBrowser(in: "conv_a", profile: "work", replacing: nil)
+    window.session.remoteBrowsers?.offered = true
+    let launch = try #require(window.tabs.newTabActions(replacing: nil).openRemoteBrowser)
+    launch("work")
+    try await eventually("the refusal") { !window.failures.messages.isEmpty }
     let page = try #require(group.selected)
     #expect(page.content == .newTab && group.openingRemoteBrowsers.isEmpty)
     #expect(window.failures.messages.count == 1)
@@ -85,9 +88,9 @@ extension WindowTabsActionsTests {
     defer { gate.release() }
     window.session.tabs.open(.chat(sessionID: "conv_a"))
     let group = window.session.tabs.group("conv_a")
-    let request = Task {
-      await window.tabs.openRemoteBrowser(in: "conv_a", profile: "default", replacing: nil)
-    }
+    window.session.remoteBrowsers?.offered = true
+    let launch = try #require(window.tabs.newTabActions(replacing: nil).openRemoteBrowser)
+    launch("default")
     try await eventually("the provisioning request") {
       !window.server.requests("POST", path).isEmpty
     }
@@ -100,7 +103,11 @@ extension WindowTabsActionsTests {
     if close { group.requestClose(pending.id) }
     window.session.tabs.show(.session("conv_b"))
     gate.release()
-    await request.value
+    try await eventually("the launch to finish") {
+      close
+        ? !window.server.requests("DELETE", closedPath).isEmpty
+        : group.openingRemoteBrowsers.isEmpty
+    }
     #expect(window.session.tabs.currentSessionID == "conv_b")
     #expect(group.openingRemoteBrowsers.isEmpty)
     if close {
