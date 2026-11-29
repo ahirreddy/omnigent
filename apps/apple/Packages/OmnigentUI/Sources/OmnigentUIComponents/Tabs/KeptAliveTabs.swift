@@ -14,6 +14,7 @@ nonisolated enum KeptTabPlace: Hashable, Sendable {
   case whole
   /// One of two tabs side by side; the focused pane's tab publishes commands and toolbar.
   case pane(TabPane, isFocused: Bool)
+  case tile(String, isFocused: Bool)
 
   /// The pane the tab shows in, when the content is split.
   var pane: TabPane? {
@@ -23,6 +24,7 @@ nonisolated enum KeptTabPlace: Hashable, Sendable {
 
   /// Whether the tab is the quiet one of two on screen.
   var isUnfocusedPane: Bool {
+    if case .tile(_, isFocused: false) = self { return true }
     if case .pane(_, isFocused: false) = self { return true }
     return false
   }
@@ -39,6 +41,7 @@ public struct KeptAliveTabs<Item: Identifiable, Content: View>: View {
   private let place: (Item) -> KeptTabPlace
   private let fraction: Double
   private let hinge: CGRect?
+  private let layout: PaneLayout<String>?
   private let content: (Item) -> Content
   @State private var sizes = KeptAliveSizes()
   /// The column has had a size of its own. A conversation built during the split view's
@@ -63,22 +66,25 @@ public struct KeptAliveTabs<Item: Identifiable, Content: View>: View {
   ///   - items: The tabs to keep built, the shown ones among them, in a stable order.
   ///   - fraction: The left pane's share of the width.
   ///   - hinge: An unfolded device's hinge, which the panes sit either side of.
+  ///   - layout: The recursive layout if tabs are tiled.
   ///   - place: Where a tab goes.
   ///   - content: A tab's content.
   init(
-    _ items: [Item], fraction: Double, hinge: CGRect?, place: @escaping (Item) -> KeptTabPlace,
+    _ items: [Item], fraction: Double, hinge: CGRect?, layout: PaneLayout<String>? = nil,
+    place: @escaping (Item) -> KeptTabPlace,
     @ViewBuilder content: @escaping (Item) -> Content
   ) {
     self.items = items
     self.fraction = fraction
     self.hinge = hinge
+    self.layout = layout
     self.place = place
     self.content = content
   }
 
   /// The view.
   public var body: some View {
-    KeptAliveLayout(sizes: sizes, fraction: fraction, hinge: hinge) {
+    KeptAliveLayout(sizes: sizes, fraction: fraction, hinge: hinge, layout: layout) {
       if hasColumnSize {
         ForEach(items) { item in
           let place = place(item)
@@ -121,6 +127,7 @@ private struct KeptAliveLayout: Layout {
   let sizes: KeptAliveSizes
   let fraction: Double
   let hinge: CGRect?
+  let layout: PaneLayout<String>?
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     LayoutTally.count("kept tabs measure")
@@ -139,12 +146,17 @@ private struct KeptAliveLayout: Layout {
     if Self.isMeasured(bounds.size) { sizes.lastMeasured = bounds.size }
     let hiddenSize = sizes.lastMeasured ?? bounds.size
     let panes = TabSplitLayout(width: bounds.width, fraction: fraction, hinge: hinge)
+    let tiles = layout?.geometry(in: bounds).panes ?? []
     for subview in subviews {
       switch subview[KeptAliveKey.self] {
       case .hidden:
         subview.place(at: bounds.origin, proposal: ProposedViewSize(hiddenSize))
       case .whole:
         subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+      case .tile(let id, _):
+        if let frame = tiles.first(where: { $0.key == id })?.frame {
+          subview.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
+        }
       case .pane(let pane, _):
         let frame = panes.frame(of: pane, in: bounds)
         subview.place(
@@ -252,7 +264,7 @@ private struct PaneTabContent: ViewModifier {
   func body(content: Content) -> some View {
     content
       .transformEnvironment(\.isActiveTabPane) { if place.isUnfocusedPane { $0 = false } }
-      .clipShape(PaneClip(isPane: place.pane != nil))
+      .clipShape(PaneClip(isPane: place != .hidden && place != .whole))
   }
 }
 

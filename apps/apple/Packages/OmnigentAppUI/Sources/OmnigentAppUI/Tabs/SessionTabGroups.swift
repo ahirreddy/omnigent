@@ -336,7 +336,7 @@ extension SessionTabGroups {
     return TabWindowSnapshot(
       tabs: tabs, selectedID: selected ?? tabs.first { $0.content == chat }?.id,
       closed: snapshot.closed.filter { fits($0.content) && !$0.content.isPrimaryChat },
-      split: snapshot.split)
+      split: snapshot.split, layout: snapshot.layout)
   }
 
   /// Gives browser tabs whose page another window shows a new page id, restored from the saved

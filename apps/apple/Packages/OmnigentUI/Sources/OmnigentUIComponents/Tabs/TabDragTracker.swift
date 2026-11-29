@@ -18,6 +18,16 @@ public final class TabDragTracker {
   private(set) var section: TabPane?
   /// The content area, in global coordinates.
   @ObservationIgnored var contentFrame: CGRect = .zero
+  @ObservationIgnored var tileLayout: PaneLayout<String>?
+  var tileTarget: TabTileDrop? {
+    guard let tileLayout, let location, contentFrame.contains(location),
+      let drop = TabTileDrop.find(
+        in: tileLayout, size: contentFrame.size,
+        at: CGPoint(x: location.x - contentFrame.minX, y: location.y - contentFrame.minY)),
+      drop.id != draggedID
+    else { return nil }
+    return drop
+  }
   /// The content shows two panes.
   @ObservationIgnored var isSplit = false
   /// Where the panes' divider is, in global coordinates, so the strip's sections line up.
@@ -29,6 +39,7 @@ public final class TabDragTracker {
   /// The pane a release would show the dragged tab in. In a split it is the other pane, under
   /// the pointer or under the strip section the tab is over; else either edge of the content.
   public var target: TabPane? {
+    guard tileLayout == nil else { return nil }
     if let section { return section }
     guard let location, contentFrame.width > 0, contentFrame.contains(location) else {
       return nil

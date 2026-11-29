@@ -83,6 +83,33 @@
       #expect(seen.isHidden == ["left": false, "right": false, "behind": true])
     }
 
+    @Test("Moving a visible tab across axes preserves its live view and focus")
+    func mixedLayout() throws {
+      _ = NSApplication.shared
+      let seen = Seen()
+      let items = ["left", "top", "bottom"].map { Tab(id: $0) }
+      let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
+        .splitting("top", with: "bottom", axis: .rows)
+      func workspace(_ layout: PaneLayout<String>, focus: String) -> some View {
+        TabSplitView(items, shownID: focus, split: nil, layout: layout, actions: TabActions()) {
+          Probe(id: $0.id, seen: seen)
+        }.coordinateSpace(.named("column"))
+      }
+      let size = CGSize(width: 1000, height: 600)
+      let view = NSHostingView(rootView: workspace(tree, focus: "bottom"))
+      layOut(view, at: size)
+      #expect(seen.frames["bottom"] == CGRect(x: 500, y: 300, width: 500, height: 300))
+      #expect(seen.isActive["bottom"] == true)
+      let remainder = try #require(tree.removing("left"))
+      let moved = remainder.splitting("top", with: "left", axis: .rows, before: true)
+      view.rootView = workspace(moved, focus: "left")
+      layOut(view, at: size)
+      #expect(seen.frames["left"] == CGRect(x: 0, y: 0, width: 1000, height: 150))
+      #expect(seen.isActive["left"] == true)
+      #expect(seen.isActive["bottom"] == false)
+      #expect(seen.builds == ["left": 1, "top": 1, "bottom": 1])
+    }
+
     @Test("On an unfolded device the panes sit either side of the hinge")
     func hinge() {
       _ = NSApplication.shared

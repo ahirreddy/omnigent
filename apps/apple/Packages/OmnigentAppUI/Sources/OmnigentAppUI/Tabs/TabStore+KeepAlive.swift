@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentUIComponents
 
 extension TabStore {
   /// How many conversations stay built at most, shown ones included: a chat for each session
@@ -15,6 +16,7 @@ extension TabStore {
   /// The tabs on screen: the selected tab, and the other pane's tab of a split.
   var shownTabs: [AppTab] {
     guard let selected else { return [] }
+    if let layout { return [selected] + layout.keys.filter { $0 != selected.id }.compactMap(tab) }
     return [selected] + (split?.otherSelectedID.flatMap(tab).map { [$0] } ?? [])
   }
 

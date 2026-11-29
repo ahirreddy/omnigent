@@ -84,8 +84,9 @@ public struct TerminalSplitView<Pane: View>: View {
 
 /// The boundary between two panes: a hairline with a wider grip, dragged or adjusted with
 /// VoiceOver to resize its split within 25-75%.
-private struct TerminalSplitDivider: View {
-  let divider: TerminalSplitGeometry.Divider
+struct TerminalSplitDivider: View {
+  let divider: PaneDivider
+  var space = "terminal-split"
   let drag: @MainActor (Double) -> Void
   let commit: @MainActor (Double) -> Void
 
@@ -115,19 +116,21 @@ private struct TerminalSplitDivider: View {
             .pointerStyle(isColumns ? .columnResize : .rowResize)
           #endif
           .accessibilityElement()
-          .accessibilityLabel("Resize terminal panes")
+          .accessibilityLabel(
+            space == "terminal-split" ? "Resize terminal panes" : "Resize tab panes"
+          )
           .accessibilityValue("\(Int((divider.ratio * 100).rounded())) percent")
           .accessibilityAdjustableAction { direction in
             commit(divider.ratio + (direction == .increment ? Self.step : -Self.step))
           }
-          .accessibilityIdentifier("terminal-split-divider")
+          .accessibilityIdentifier("\(space)-divider")
       }
       .position(
         x: isColumns ? divider.offset : area.midX, y: isColumns ? area.midY : divider.offset)
   }
 
   private var resizing: some Gesture {
-    DragGesture(minimumDistance: 1, coordinateSpace: .named("terminal-split"))
+    DragGesture(minimumDistance: 1, coordinateSpace: .named(space))
       .onChanged { drag(divider.ratio(at: $0.location)) }
       .onEnded { commit(divider.ratio(at: $0.location)) }
   }

@@ -13,6 +13,15 @@ extension TabStore {
   ///   - target: The pane.
   public func show(_ id: String, in target: TabPane) {
     guard tab(id) != nil else { return }
+    if let layout {
+      let keys = layout.keys
+      if let anchor = (target == .leading ? keys.first : keys.last), anchor != id {
+        movePane(id, beside: anchor, edge: target == .leading ? .left : .right)
+      } else {
+        select(id)
+      }
+      return
+    }
     if split == nil {
       let others = tabs.filter { $0.id != id }.map(\.id)
       let previous = selectedID == id ? nil : selectedID
@@ -60,7 +69,7 @@ extension TabStore {
   /// Splits the window, the selected tab staying on the left and the tab after it (else
   /// before it, else a new-tab page) on the right; or goes back to one pane.
   public func toggleSplit() {
-    if split != nil {
+    if split != nil || layout != nil {
       closeSplit()
       return
     }
@@ -77,7 +86,8 @@ extension TabStore {
 
   /// Back to one pane, showing the focused pane's tab.
   public func closeSplit() {
-    guard split != nil else { return }
+    guard split != nil || layout != nil else { return }
+    layout = nil
     split = nil
     changed()
   }

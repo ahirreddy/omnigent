@@ -327,6 +327,7 @@ struct TabContextMenu: View {
       }
       .disabled(!tab.isClosable)
     }
+    TabPaneMenu(tab: tab, actions: actions)
     if let showInPane = actions.showInPane {
       if isSplit {
         let target = (tab.pane ?? .leading).other

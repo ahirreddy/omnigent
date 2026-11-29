@@ -203,8 +203,15 @@ public struct TabStrip: View {
       target: tracker?.target, isTearing: drag?.isTearing == true,
       canShowInPane: actions.showInPane != nil, isSplit: state.split != nil, pane: tab.pane,
       isOverOtherSection: otherSection(under: value.location, for: tab) != nil)
+    let drop = tracker?.tileTarget
+    let overTile =
+      tracker?.tileLayout != nil && tracker?.contentFrame.contains(value.location) == true
     tracker?.end()
     withAnimation(reduceMotion ? nil : Theme.Motion.feedback) { drag = nil }
+    if overTile {
+      if let drop { actions.movePane?(tab.id, drop.id, drop.edge) }
+      return
+    }
     switch release {
     case .show(let pane): actions.showInPane?(tab.id, pane)
     case .newWindow: actions.moveToNewWindow?(tab.id)
@@ -292,7 +299,8 @@ struct TabDrag: Equatable {
     drops.tracker?.update(
       id: tab.id, pane: tab.pane, location: isBelow ? pointer.location : nil,
       section: drops.section)
-    let dropsInPane = drops.canShowInPane && drops.tracker?.target != nil
+    let dropsInPane =
+      drops.canShowInPane && (drops.tracker?.target != nil || drops.tracker?.tileTarget != nil)
     let canLeave = drops.canTear && tab.isClosable && tab.canMoveToNewWindow
     isTearing = canLeave && isBelow && !dropsInPane
     return neighbour

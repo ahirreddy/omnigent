@@ -44,6 +44,8 @@ public final class TabStore {
   public internal(set) var materialized: Set<String> = []
   /// The split view, when the window has two panes.
   public internal(set) var split: Split?
+  /// A workspace divided into rows and columns, keyed by visible tab.
+  public internal(set) var layout: PaneLayout<String>?
   /// Tabs whose work settled while they were out of view, as Warp's unread dot; showing a tab
   /// clears it. Not saved: a restored window starts read.
   public private(set) var unread: Set<String> = []
@@ -87,7 +89,8 @@ public final class TabStore {
 
   /// The tabs on screen: the selected one and, when split, the other pane's.
   public var visibleIDs: Set<String> {
-    Set([selectedID, split?.otherSelectedID].compactMap(\.self))
+    if let layout { return Set(layout.keys) }
+    return Set([selectedID, split?.otherSelectedID].compactMap(\.self))
   }
 
   /// The window's state to save.
@@ -98,7 +101,7 @@ public final class TabStore {
         TabSplitSnapshot(
           trailingIDs: tabs.map(\.id).filter($0.trailing.contains), focused: $0.focused,
           otherSelectedID: $0.otherSelectedID, fraction: $0.fraction)
-      })
+      }, layout: layout)
   }
 
   /// The split view's state for the strip and the panes.
@@ -145,43 +148,6 @@ public final class TabStore {
     load(snapshot)
     for tab in previous where !tabs.contains(where: { $0.id == tab.id }) { _ = retire(tab) }
     changed()
-  }
-
-  private func load(_ snapshot: TabWindowSnapshot) {
-    var seen = Set<String>()
-    let unique = snapshot.tabs.filter { seen.insert($0.id).inserted }
-    // A primary chat is never reopened: it leaves only with its session.
-    closed = Array(snapshot.closed.filter { !$0.content.isPrimaryChat }.suffix(Self.closedLimit))
-    split = nil
-    tabs = unique
-    if let saved = snapshot.split {
-      let trailing = Set(saved.trailingIDs).intersection(seen)
-      // A split whose pane lost every tab (it did not decode) restores as one pane.
-      if !trailing.isEmpty, trailing.count < unique.count {
-        split = Split(
-          trailing: trailing, focused: saved.focused, otherSelectedID: saved.otherSelectedID,
-          fraction: TabSplitState.clamp(saved.fraction))
-      }
-    }
-    tabs = arranged(unique)
-    selectedID = seen.contains(snapshot.selectedID ?? "") ? snapshot.selectedID : nil
-    materialized = []
-    if let split {
-      // The selection must be in the focused pane and the other tab in the other one.
-      if selectedID.flatMap(pane(of:)) != split.focused {
-        selectedID = firstID(in: split.focused)
-      }
-      if let other = split.otherSelectedID, pane(of: other) == split.focused.other {
-        self.split?.otherSelectedID = other
-      } else {
-        // Read first: finding the tab reads `split`, which this assignment holds for writing.
-        let first = firstID(in: split.focused.other)
-        self.split?.otherSelectedID = first
-      }
-      if let other = self.split?.otherSelectedID { materialized.insert(other) }
-    }
-    if selectedID == nil { selectedID = tabs.first?.id }
-    if let selectedID { materialized.insert(selectedID) }
   }
 
   // MARK: Opening
@@ -315,6 +281,9 @@ public final class TabStore {
   public func select(_ id: String) {
     guard tabs.contains(where: { $0.id == id }) else { return }
     materialized.insert(id)
+    if let layout, let selectedID, !layout.keys.contains(id) {
+      self.layout = layout.replacing(selectedID, with: id)
+    }
     if let split, let pane = pane(of: id), pane != split.focused {
       self.split?.otherSelectedID = selectedID
       self.split?.focused = pane
@@ -371,7 +340,11 @@ public final class TabStore {
     var tab = tabs.remove(at: index)
     if retiring { tab = retire(tab) }
     materialized.remove(tab.id)
-    if let split {
+    if let layout {
+      let remaining = layout.removing(tab.id)
+      if case .split = remaining { self.layout = remaining } else { self.layout = nil }
+      if selectedID == tab.id { selectedID = remaining?.keys.first ?? tabs.first?.id }
+    } else if let split {
       leaveSplit(tab.id, at: index, split: split)
     } else if selectedID == tab.id {
       selectedID = tabs.indices.contains(index) ? tabs[index].id : tabs.last?.id

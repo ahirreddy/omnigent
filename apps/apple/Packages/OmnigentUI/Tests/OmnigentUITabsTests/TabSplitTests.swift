@@ -6,6 +6,24 @@ import Testing
 
 @Suite("Tab split view")
 struct TabSplitTests {
+  @Test("Drop previews use the nearest edge of the pane under the pointer")
+  func tileEdges() throws {
+    let tree = PaneLayout<String>.pane("left").splitting("left", with: "upper", axis: .columns)
+      .splitting("upper", with: "lower", axis: .rows)
+    let size = CGSize(width: 800, height: 600)
+    for (point, edge) in [
+      (CGPoint(x: 405, y: 450), TabPaneEdge.left),
+      (CGPoint(x: 795, y: 450), .right), (CGPoint(x: 600, y: 305), .above),
+      (CGPoint(x: 600, y: 595), .below),
+    ] {
+      let target = try #require(TabTileDrop.find(in: tree, size: size, at: point))
+      #expect(target.id == "lower")
+      #expect(target.edge == edge)
+      #expect(target.preview.contains(point))
+    }
+    #expect(TabTileDrop.find(in: tree, size: size, at: CGPoint(x: -1, y: 0)) == nil)
+  }
+
   @Test("Panes share the width by the fraction but never go below their minimum")
   func paneWidths() {
     let even = TabSplitLayout(width: 1_001, fraction: 0.5)

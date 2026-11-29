@@ -315,7 +315,7 @@ extension ConnectedServerView {
     ZStack {
       // Each tab reads its own session, so one session's change leaves the other tabs alone.
       TabSplitView(
-        kept, shownID: shownID, split: store?.splitState,
+        kept, shownID: shownID, split: store?.splitState, layout: store?.layout,
         actions: store.map(routes.actions) ?? TabActions()
       ) { tab in
         ObservationScope("tab") { tabContent(tab, routes: routes) }

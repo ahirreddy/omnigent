@@ -88,6 +88,10 @@ struct WindowTabs {
       }
     }
     if supportsSplit {
+      actions.focusedTabID = store.selectedID
+      actions.splitPane = { store.splitPane($0, axis: $1) }
+      actions.movePane = { store.movePane($0, beside: $1, edge: $2) }
+      actions.resizePane = { store.resizePane(at: $0, to: $1) }
       actions.showInPane = { store.show($0, in: $1) }
       actions.focusPane = { store.focus($0) }
       actions.setSplitFraction = { store.setSplitFraction($0) }
@@ -104,6 +108,9 @@ struct WindowTabs {
     Array(Set(names)).sorted { $0 == "default" || ($1 != "default" && $0 < $1) }
   }
 
+}
+
+extension WindowTabs {
   /// The menu commands: the shown session's tabs, or New Tab going to New Session on a
   /// session-less page.
   var commands: TabCommandActions {
@@ -138,7 +145,8 @@ struct WindowTabs {
     }
     if supportsSplit {
       commands.supportsSplit = true
-      commands.isSplit = store.split != nil
+      commands.isSplit = store.split != nil || store.layout != nil
+      if let selected { commands.splitPane = { store.splitPane(selected.id, axis: $0) } }
       commands.toggleSplit = { store.toggleSplit() }
       if store.split != nil { commands.focusPane = { store.focus($0) } }
     }

@@ -34,6 +34,8 @@ public struct TabCommandActions {
   /// Whether the window is split, for the toggle's title.
   public var isSplit = false
   /// Show or hide the split view (Command-\\).
+  public var splitPane: (@MainActor (TerminalSplitAxis) -> Void)?
+  /// Show or hide the split workspace.
   public var toggleSplit: (@MainActor () -> Void)?
   /// Focus a pane (Option-Command-Left and Right Arrow); `nil` when the window is not split.
   public var focusPane: (@MainActor (TabPane) -> Void)?
@@ -235,6 +237,10 @@ struct SplitMenuItems: View {
   let actions: TabCommandActions?
 
   var body: some View {
+    if let splitPane = actions?.splitPane {
+      Button("Split Right", systemImage: "rectangle.split.2x1") { splitPane(.columns) }
+      Button("Split Down", systemImage: "rectangle.split.1x2") { splitPane(.rows) }
+    }
     Button(actions?.isSplit == true ? "Hide Split View" : "Show Split View") {
       actions?.toggleSplit?()
     }

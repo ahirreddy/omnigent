@@ -207,20 +207,24 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
   public var closed: [AppTab]
   /// The split view, when the window has two panes.
   public var split: TabSplitSnapshot?
+  /// Visible tabs in a recursively divided workspace.
+  public var layout: PaneLayout<String>?
 
   /// Creates a snapshot.
   /// - Parameters:
   ///   - tabs: Tabs.
   ///   - selectedID: Selected tab.
   ///   - closed: Closed tabs.
-  ///   - split: The split view.
+  ///   - split: The two-pane view.
+  ///   - layout: Visible tabs in a recursively divided workspace.
   public init(
     tabs: [AppTab] = [], selectedID: String? = nil, closed: [AppTab] = [],
-    split: TabSplitSnapshot? = nil
+    split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil
   ) {
     self.tabs = tabs
     self.selectedID = selectedID
     self.closed = closed
     self.split = split
+    self.layout = layout
   }
 }

@@ -315,6 +315,14 @@ public struct TabActions {
   /// Show a tab in a pane, splitting the window when it is not; `nil` where the window cannot
   /// split (compact widths).
   public var showInPane: (@MainActor (String, TabPane) -> Void)?
+  /// Split a tab or place it against the edge of a visible tab.
+  public var splitPane: (@MainActor (String, TerminalSplitAxis) -> Void)?
+  /// Move a tab to the specified edge of a visible tab.
+  public var movePane: (@MainActor (String, String, TabPaneEdge) -> Void)?
+  /// Resize a divider by its path from the root.
+  public var resizePane: (@MainActor ([Int], Double) -> Void)?
+  /// The tab receiving keyboard input.
+  public var focusedTabID: String?
   /// Focus a pane of a split window.
   public var focusPane: (@MainActor (TabPane) -> Void)?
   /// Set the left pane's share of the width.
