@@ -18,7 +18,8 @@ struct NestedAgentFormTests {
   func inheritedMode() async throws {
     let server = nestedServer()
     let source =
-      #"{"id":"conv_src","status":"idle","created_at":1,"host_id":"mac","permission_level":4,"harness":"claude-native","permission_mode":"auto","labels":{"omnigent.wrapper":"claude-code-native-ui"}}"#
+      String(nestedSourceRow.dropLast())
+      + #","harness":"claude-native","permission_mode":"auto","labels":{"omnigent.wrapper":"claude-code-native-ui"}}"#
     server.route("/v1/sessions/conv_src", .json(source))
     let loaded = try await loadedNestedForm(server)
     let form = loaded.form
