@@ -143,8 +143,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   `fileChange` item; today the approval lists no files.
 - [ ] **Capabilities:** advertise feedback and steering support, so clients show only the controls
   a harness supports.
-- [ ] **Pending-input queue:** stop treating the runner's interrupt marker as consuming a queued
-  message.
 - [ ] **Runner restart:** after a server restart the newly bound runner resumes a stopped turn with
   no new user message (one extra model call), and the stopped reply's partial text is never
   saved to item history.
@@ -259,7 +257,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   to the fraction layout. Verify on hardware.
 - [ ] **Test data:** remove the two "Tabs fixture" sessions from the integration server's
   database.
-- [ ] **Tabs:** the overview menu's "Recently Closed" entries are inert labels.
 - [ ] **Right panel, Pull Requests:** the PR detail (checks, reviewers, labels, stacked diff,
   merge, comments, link/unlink) is ported. Not yet: inline review threads in the diff (read,
   reply, start), editing the title and description (with attachment uploads), the provider
@@ -613,6 +610,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Recently closed tabs.** Choosing an entry in the Mac tab overview reopens that tab.
+  Reopen Closed Tab still selects the most recent entry.
+- [x] **Pending input on Stop.** A runner-generated interruption leaves queued messages and
+  their uploads intact. A user typing the same text still settles the matching queued message.
 
 - [x] **Sidebar startup and Canvas.** A saved session list appears while a server connects.
   Canvas displays the next page as it arrives and removes archived or nested sessions on update.

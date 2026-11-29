@@ -22,6 +22,7 @@ final class TabSpy {
   var actions: TabActions {
     var actions = basicActions
     actions.reopenClosed = { [self] in calls.append("reopen") }
+    actions.reopenTab = { [self] in calls.append("reopen \($0)") }
     actions.moveToNewWindow = { [self] in calls.append("new window \($0)") }
     actions.showInPane = { [self] in calls.append("show \($0) \($1.rawValue)") }
     actions.focusPane = { [self] in calls.append("focus \($0.rawValue)") }

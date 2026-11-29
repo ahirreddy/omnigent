@@ -27,7 +27,7 @@ struct TabOverviewMenu: View {
       if !state.recentlyClosed.isEmpty {
         Section("Recently Closed") {
           ForEach(state.recentlyClosed.prefix(8)) { tab in
-            Label(tab.displayTitle, systemImage: tab.kind.systemImage)
+            ClosedTabRow(tab: tab, reopen: actions.reopenTab)
           }
         }
       }
@@ -98,8 +98,7 @@ public struct TabOverviewSheet: View {
         if let reopen = actions.reopenClosed, !state.recentlyClosed.isEmpty {
           Section("Recently Closed") {
             ForEach(state.recentlyClosed.prefix(10)) { tab in
-              Label(tab.displayTitle, systemImage: tab.kind.systemImage)
-                .foregroundStyle(.secondary)
+              ClosedTabRow(tab: tab, reopen: actions.reopenTab, dismiss: dismiss)
             }
             Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward") {
               reopen()
@@ -109,7 +108,7 @@ public struct TabOverviewSheet: View {
         }
       }
       .overlay {
-        if state.tabs.isEmpty {
+        if state.tabs.isEmpty && (state.recentlyClosed.isEmpty || actions.reopenClosed == nil) {
           ContentUnavailableView(
             "No Tabs", systemImage: "square.on.square",
             description: Text("Open a session from the sidebar, or start a new tab."))
@@ -251,5 +250,23 @@ public struct TabSwitcherButton: View {
   /// `3.square` for 1 to 50 tabs, else the generic tabs symbol.
   static func symbol(count: Int) -> String {
     (1...50).contains(count) ? "\(count).square" : "square.on.square"
+  }
+}
+
+private struct ClosedTabRow: View {
+  let tab: TabItemState
+  let reopen: (@MainActor (String) -> Void)?
+  var dismiss: (@MainActor () -> Void)?
+
+  var body: some View {
+    if let reopen {
+      Button(tab.displayTitle, systemImage: tab.kind.systemImage) {
+        reopen(tab.id)
+        dismiss?()
+      }
+      .accessibilityIdentifier("reopen-tab-\(tab.id)")
+    } else {
+      Label(tab.displayTitle, systemImage: tab.kind.systemImage)
+    }
   }
 }

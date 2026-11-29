@@ -79,6 +79,7 @@ struct WindowTabs {
     actions.canCloseGroup = { keep in closable.contains { $0 != keep } }
     if !store.closed.isEmpty {
       actions.reopenClosed = { store.reopenClosed() }
+      actions.reopenTab = { store.reopenClosed($0) }
     }
     if openInNewWindow != nil {
       actions.moveToNewWindow = { moveToNewWindow($0, from: store)?() }

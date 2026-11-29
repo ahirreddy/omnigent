@@ -63,6 +63,26 @@ struct WindowTabsLogicTests {
     #expect(window.commands.focusPane != nil)
   }
 
+  @Test("Recently Closed can reopen an older tab without consuming the newest one")
+  func reopenSpecificClosedTab() throws {
+    let session = try ServerSession.demo()
+    session.tabs.open(.chat(sessionID: "s"))
+    let window = tabs(session)
+    let group = try #require(window.store)
+    let older = group.open(.browser(browserID: UUID()))
+    let newer = group.open(.browser(browserID: UUID()))
+    group.close(older.id)
+    group.close(newer.id)
+    let choose = try #require(window.strip?.actions.reopenTab)
+    choose(older.id)
+    #expect(group.selected?.id == older.id)
+    #expect(group.closed.map(\.id) == [newer.id])
+    choose(older.id)
+    #expect(group.closed.map(\.id) == [newer.id])
+    window.commands.reopenClosedTab?()
+    #expect(group.selected?.id == newer.id)
+  }
+
   @Test("A narrow window offers no split")
   func narrowWindow() throws {
     let session = try ServerSession.demo()

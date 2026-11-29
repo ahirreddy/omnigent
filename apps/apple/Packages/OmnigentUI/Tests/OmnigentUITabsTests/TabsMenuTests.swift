@@ -322,11 +322,14 @@
     func recentlyClosed() throws {
       let closed = (0..<10).map { TabFixture.tab("closed\($0)") }
       let state = TabsState(tabs: [TabFixture.tab("one")], recentlyClosed: closed)
-      let screen = controls(state, TabSpy().actions)
+      let spy = TabSpy()
+      let screen = controls(state, spy.actions)
       defer { screen.close() }
       let menu = try screen.openMenu(control: 1)
       #expect(menu.item(named: "Closed7") != nil)
       #expect(menu.item(named: "Closed8") == nil)
+      try screen.choose("Closed7", in: menu)
+      #expect(spy.calls == ["reopen closed7"])
     }
 
     @Test("Show All Tabs opens the sheet; Done closes it")

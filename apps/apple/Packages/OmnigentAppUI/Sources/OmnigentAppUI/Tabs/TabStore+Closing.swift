@@ -114,11 +114,15 @@ extension TabStore {
     if removed { changed() }
   }
 
-  /// Reopens the most recently closed tab where it was, selected.
-  /// - Returns: The tab, or `nil` when nothing was closed.
+  /// Reopens the most recently closed tab, or a specific tab from history.
+  /// - Parameter id: The closed tab to select. Omitting it selects the most recent tab.
+  /// - Returns: The reopened tab, or `nil` when its history entry is gone.
   @discardableResult
-  public func reopenClosed() -> AppTab? {
-    guard let tab = closed.popLast() else { return nil }
+  public func reopenClosed(_ id: String? = nil) -> AppTab? {
+    guard let id = id ?? closed.last?.id,
+      let index = closed.lastIndex(where: { $0.id == id })
+    else { return nil }
+    let tab = closed.remove(at: index)
     if tab.content.focusesExisting, let existing = tabs.first(where: { $0.content == tab.content })
     {
       select(existing.id)

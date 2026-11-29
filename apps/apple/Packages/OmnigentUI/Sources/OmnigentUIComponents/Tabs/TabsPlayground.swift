@@ -168,7 +168,10 @@ final class TabsPlaygroundModel {
     var actions = TabActions(
       select: select, close: close, newTab: newTab, move: move, setPinned: setPinned,
       duplicate: duplicate, closeOthers: closeOthers, closeToRight: closeToRight)
-    if !closed.isEmpty { actions.reopenClosed = reopen }
+    if !closed.isEmpty {
+      actions.reopenClosed = reopen
+      actions.reopenTab = reopen(id:)
+    }
     actions.moveToNewWindow = close
     actions.newTabMenu = { self.newTabMenu }
     addSplit(to: &actions)
@@ -271,8 +274,13 @@ final class TabsPlaygroundModel {
   }
 
   func reopen() {
-    guard let tab = closed.popLast() else { return }
-    add(tab)
+    guard let id = closed.last?.id else { return }
+    reopen(id: id)
+  }
+
+  func reopen(id: String) {
+    guard let index = closed.lastIndex(where: { $0.id == id }) else { return }
+    add(closed.remove(at: index))
   }
 
   func move(_ id: String, to index: Int) {

@@ -317,6 +317,8 @@ public struct TabActions {
   public var closeToRight: @MainActor (String) -> Void
   /// Reopen the most recently closed tab; `nil` when none is closed.
   public var reopenClosed: (@MainActor () -> Void)?
+  /// Reopen one entry from the recently closed list.
+  public var reopenTab: (@MainActor (String) -> Void)?
   /// Tear a tab off into a new window; `nil` where the platform has no windows.
   public var moveToNewWindow: (@MainActor (String) -> Void)?
   /// Show a tab in a pane, splitting the window when it is not; `nil` where the window cannot
