@@ -32,10 +32,33 @@ fn unknown_live_events_have_bounded_inspectable_safe_fallback() {
 #[test]
 fn the_union_has_every_server_event_type_once() {
     let mut types = ServerStreamEvent::KNOWN_TYPES.to_vec();
-    assert_eq!(types.len(), 59);
+    assert_eq!(types.len(), 60);
     types.sort_unstable();
     types.dedup();
-    assert_eq!(types.len(), 59);
+    assert_eq!(types.len(), 60);
+}
+
+#[test]
+fn native_goal_events_require_an_explicit_objective_or_clear() {
+    for source in ["claude-native", "codex-native"] {
+        let report = json!({
+            "type": "session.goal.updated", "conversation_id": "session", "source": source,
+            "reported_at": 42, "goal": {"objective": "Finish the review", "status": "paused"}
+        });
+        let ServerStreamEvent::SessionGoalUpdated(active) = decode(report.clone()) else {
+            panic!("expected a native goal observation");
+        };
+        assert_eq!(active.observation.source, source);
+        assert_eq!(active.observation.goal.unwrap().status, "paused");
+        let mut clear = report;
+        clear["goal"] = Value::Null;
+        let ServerStreamEvent::SessionGoalUpdated(cleared) = decode(clear.clone()) else {
+            panic!("expected a native goal clear");
+        };
+        assert!(cleared.observation.goal.is_none());
+        clear.as_object_mut().unwrap().remove("goal");
+        assert!(ServerStreamEvent::from_value(clear).is_err());
+    }
 }
 
 #[test]
