@@ -9,11 +9,14 @@ import Testing
 /// The file views: search, saving over someone else's change, comments, and each failure.
 @MainActor
 @Suite("Workspace files", .timeLimit(.minutes(1)))
-struct WorkspaceStoreWriteTests {
+final class WorkspaceStoreWriteTests {
+  private var connection: ConnectionStore?
   let base = "/v1/sessions/conv_a/resources/environments/default"
 
   private func workspace(_ server: RouteServer) async throws -> WorkspaceStore {
-    try #require(try await connectedStore(server).workspace("conv_a"))
+    let connection = try await connectedStore(server)
+    self.connection = connection
+    return try #require(connection.workspace("conv_a"))
   }
 
   func failure(_ call: () async throws -> Void) async -> WorkspaceFailure? {
