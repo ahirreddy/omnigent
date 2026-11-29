@@ -17,6 +17,17 @@ struct PullRequestMergeQueueControl: View {
   }
 
   var body: some View {
+    if panel.providerHandlesStackMerge, let url = panel.openPullRequest.flatMap(URL.init(string:)) {
+      switch panel.pullRequestStack {
+      case .idle, .loading: ProgressView("Checking how it merges…").controlSize(.small)
+      default: Link("Merge on GitHub", destination: url)
+      }
+    } else {
+      queueControl
+    }
+  }
+
+  private var queueControl: some View {
     VStack(alignment: .leading, spacing: 6) {
       switch panel.mergeQueue {
       case .idle, .loading: ProgressView("Checking the merge queue…").controlSize(.small)

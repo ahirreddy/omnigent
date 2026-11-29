@@ -71,6 +71,10 @@ extension SessionPanelStore {
     return readStack
   }
 
+  func loadStackIfNeeded() async {
+    if offersPullRequestStack, pullRequestStack == .idle { await refreshPullRequestStack() }
+  }
+
   /// Reads native positions first, then branch relationships if the provider has no native stack.
   public func refreshPullRequestStack() async {
     guard let url = openPullRequest, let scope = stackScope else { return }
@@ -82,6 +86,9 @@ extension SessionPanelStore {
       var stack: PullRequestStack?
       if servesPullRequestMethod("GetPullRequestNativeStack") {
         stack = try await core.pullRequestStack(sessionId: sessionID, prUrl: url, native: true)
+        guard generation == stackReadGeneration, stackScope == scope else { return }
+        confirmedStackScope = scope
+        stackMergesOnProvider = stack != nil
       }
       if stack == nil, servesPullRequestMethod("GetPullRequestStack") {
         stack = try await core.pullRequestStack(sessionId: sessionID, prUrl: url, native: false)

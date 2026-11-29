@@ -136,6 +136,9 @@ impl From<core::PullRequestChecks> for PullRequestChecks {
 /// A conversation comment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct PullRequestComment {
+    /// Provider actions and reactions for this exact comment.
+    #[uniffi(default)]
+    pub publication: Option<crate::pull_request_publication::CommentPublication>,
     /// The author's login.
     pub author: Option<String>,
     /// Markdown.
@@ -149,6 +152,7 @@ pub struct PullRequestComment {
 impl From<core::PullRequestComment> for PullRequestComment {
     fn from(comment: core::PullRequestComment) -> Self {
         Self {
+            publication: comment.publication.map(Into::into),
             author: comment.author,
             body: comment.body,
             created_at: comment.created_at,

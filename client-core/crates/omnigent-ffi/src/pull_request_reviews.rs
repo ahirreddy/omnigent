@@ -36,6 +36,9 @@ impl From<ReviewSide> for core::ReviewSide {
 /// One comment of a review thread.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ReviewComment {
+    /// Provider actions and reactions for this exact comment.
+    #[uniffi(default)]
+    pub publication: Option<crate::pull_request_publication::CommentPublication>,
     /// Stable id.
     pub id: String,
     /// The author's login.
@@ -54,6 +57,7 @@ impl From<core::ReviewComment> for ReviewComment {
     fn from(comment: core::ReviewComment) -> Self {
         Self {
             id: comment.id,
+            publication: comment.publication.map(Into::into),
             author: comment.author,
             body: comment.body,
             created_at: comment.created_at,
@@ -116,6 +120,9 @@ pub struct ReviewThread {
     pub resolved: bool,
     /// Its lines changed since.
     pub outdated: bool,
+    /// The viewer may change this thread’s current resolved state.
+    #[uniffi(default = false)]
+    pub can_change_resolution: bool,
     /// The account can reply.
     pub can_reply: bool,
     /// The patch lines it was written on.
@@ -137,6 +144,7 @@ impl From<core::ReviewThread> for ReviewThread {
             original_start_line: thread.original_start_line,
             on_file: thread.on_file,
             resolved: thread.resolved,
+            can_change_resolution: thread.can_change_resolution,
             outdated: thread.outdated,
             can_reply: thread.can_reply,
             diff_hunk: thread.diff_hunk,

@@ -75,7 +75,13 @@ enum PullRequestPanelSlots {
           panel: panel, canEdit: canEdit,
           open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
     }
-    if panel.offersPendingReview {
+    extras.commentTools = { id in
+      PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: id)
+    }
+    if canEdit, panel.offersEnableAutoMerge {
+      extras.autoMerge = AnyView(EnableAutoMergeControl(panel: panel))
+    }
+    if panel.offersPendingReview || !panel.immediateReviewEvents.isEmpty {
       extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))
     }
     if panel.replacesDirectMerge {

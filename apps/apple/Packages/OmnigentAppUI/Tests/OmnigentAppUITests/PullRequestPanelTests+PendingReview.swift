@@ -34,6 +34,9 @@ extension PullRequestPanelTests {
       .json(
         #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","GetPendingReview","SubmitPendingReview","DiscardPendingReview","SetPullRequestDraft","SetPullRequestState","GetPullRequestNativeStack","GetPullRequestStack"\#(queue)]}"#
       ))
+    server.route(
+      prefix + "GetPullRequestNativeStack", method: "POST",
+      .json(#"{"payload":{"object":"pull_request_native_stack","supported":false}}"#))
     server.route(prefix + "GetPullRequest", method: "POST", .json("{\"payload\":\(detail)}"))
     server.route(
       prefix + "GetPendingReview", method: "POST",

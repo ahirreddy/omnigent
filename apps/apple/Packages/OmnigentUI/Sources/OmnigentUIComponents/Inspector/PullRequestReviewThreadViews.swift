@@ -84,6 +84,7 @@ struct PullRequestReviewThreadCard: View {
           commentRow(comment)
           Divider()
         }
+        actions.resolution?(thread.id)
         footer
       }
     }
@@ -141,6 +142,7 @@ struct PullRequestReviewThreadCard: View {
           .help("Open review comment")
         }
       }
+      actions.commentTools?(thread.id, comment.id)
       if comment.hidden {
         Text("Comment hidden on GitHub.").font(.callout).foregroundStyle(.secondary)
       } else {

@@ -30,7 +30,8 @@ struct PullRequestCommentsView: View {
             case .comment(let comment):
               PullRequestCommentCard(
                 comment: comment, providerName: state.providerName,
-                hue: hues[comment.author.lowercased()], open: open)
+                hue: hues[comment.author.lowercased()], open: open,
+                tools: extras.commentTools?(comment.id))
             case .event(let event):
               PullRequestTimelineRowView(
                 event: event, providerName: state.providerName, open: open)
@@ -99,6 +100,7 @@ private struct PullRequestCommentCard: View {
   let providerName: String
   let hue: Double?
   let open: (@MainActor (URL) -> Void)?
+  var tools: AnyView?
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
@@ -124,6 +126,7 @@ private struct PullRequestCommentCard: View {
         }
       }
       MarkdownView(comment.body).textSelection(.enabled)
+      tools
     }
     .padding(Theme.Spacing.small)
     .frame(maxWidth: .infinity, alignment: .leading)

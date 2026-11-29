@@ -131,6 +131,7 @@ extension SessionPanelStore {
     queueGeneration += 1
     queueReadScope = nil
     queueRead = .idle
+    confirmedStackScope = nil
     stackReadGeneration += 1
     readStack = .idle
     readStackScope = nil
@@ -178,6 +179,7 @@ extension SessionPanelStore {
     if let pullRequest = result.value?.pullRequest {
       setLive(pullRequest, for: url)
       async let queue: Void = refreshMergeQueue()
+      await loadStackIfNeeded()
       if refreshingFiles || pendingReview == .idle { await refreshPendingReview() }
       await queue
       guard current == detailGeneration, openPullRequest == url else { return }

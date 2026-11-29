@@ -22,6 +22,7 @@ struct PullRequestSummaryView: View {
         if showsChecks {
           PullRequestChecksSection(groups: state.checks, note: state.checksNote, open: open)
         }
+        extras.autoMerge
         if let queue = extras.mergeQueue {
           queue
         } else if let merge = state.merge {

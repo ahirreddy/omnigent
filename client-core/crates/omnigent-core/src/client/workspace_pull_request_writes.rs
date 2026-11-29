@@ -10,6 +10,14 @@ use crate::http::{HttpHeader, HttpTransport};
 
 fn write_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
+        "publication/auto-merge" => "EnableAutoMerge",
+        "publication/resolve" => "SetReviewThreadResolved",
+        "publication/edit" => "EditComment",
+        "publication/delete" => "DeleteComment",
+        "publication/react" => "AddReaction",
+        "publication/unreact" => "RemoveReaction",
+        "publication/review" => "SubmitReview",
+        "publication/verdict" => "SubmitReviewVerdict",
         "merge-queue/add" => "EnqueuePullRequest",
         "merge-queue/remove" => "DequeuePullRequest",
         "lifecycle/state" => "SetPullRequestState",
@@ -55,6 +63,16 @@ fn write_body(resource: &str, original: &Value) -> Value {
 
 fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
     match method {
+        "EnableAutoMerge"
+        | "SetReviewThreadResolved"
+        | "EditComment"
+        | "DeleteComment"
+        | "AddReaction"
+        | "RemoveReaction"
+        | "SubmitReview"
+        | "SubmitReviewVerdict" => {
+            super::pull_request_publication::confirmed(method, request, payload)
+        }
         "EnqueuePullRequest" | "DequeuePullRequest" => {
             super::pull_request_queue::confirmed(method, request, payload)
         }
@@ -115,7 +133,8 @@ impl<T: HttpTransport> ClientCore<T> {
         if !served
             && (resource.starts_with("pending-review/")
                 || resource.starts_with("lifecycle/")
-                || resource.starts_with("merge-queue/"))
+                || resource.starts_with("merge-queue/")
+                || resource.starts_with("publication/"))
         {
             return Err(method_missing(method));
         }
@@ -140,6 +159,13 @@ impl<T: HttpTransport> ClientCore<T> {
         let answer = acknowledgement(&target, &self.write(prepared).await?)?;
         if !served {
             return Ok(answer);
+        }
+        if method == "EnableAutoMerge"
+            && let Some(error) = answer
+                .get("payload")
+                .and_then(|payload| super::pull_request_publication::auto_refusal(&body, payload))
+        {
+            return Err(error);
         }
         answer
             .get("payload")

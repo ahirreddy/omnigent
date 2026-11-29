@@ -591,3 +591,162 @@ fn merge_queue_reads_and_changes_bind_receipts_to_membership_pr_and_head() {
             .any(|r| r.url.contains(LEGACY))
     );
 }
+
+fn publication_receipts() -> [(
+    &'static str,
+    super::pull_request_publication::Change<'static>,
+    serde_json::Value,
+); 8] {
+    use super::pending_pull_request_review::Event;
+    use super::pull_request_edits::MergeMethod;
+    use super::pull_request_publication::Change;
+    [
+        (
+            "EnableAutoMerge",
+            Change::AutoMerge(MergeMethod::Squash, "abc"),
+            json!({"object":"session.github.pr_auto_merge_batch","results":[{"pr_url":URL,"enabled_at":"now"}]}),
+        ),
+        (
+            "SetReviewThreadResolved",
+            Change::Resolution("thread-a", true),
+            json!({"object":"session.github.review_thread_resolution","pr_url":URL,"thread_id":"thread-a","resolved":true}),
+        ),
+        (
+            "EditComment",
+            Change::Edit {
+                inline: false,
+                number: 7,
+                original: "before",
+                body: "after",
+            },
+            json!({"object":"session.github.comment_edit","pr_url":URL,"comment_id":7,"body":"after"}),
+        ),
+        (
+            "DeleteComment",
+            Change::Delete(true, 7),
+            json!({"object":"session.github.comment_deleted","pr_url":URL,"comment_id":7}),
+        ),
+        (
+            "AddReaction",
+            Change::React(false, 7, "HEART", true),
+            json!({"object":"session.github.reaction","pr_url":URL,"comment_id":7,"content":"HEART","reacted":true}),
+        ),
+        (
+            "RemoveReaction",
+            Change::React(true, 7, "HEART", false),
+            json!({"object":"session.github.reaction","pr_url":URL,"comment_id":7,"content":"HEART","reacted":false}),
+        ),
+        (
+            "SubmitReview",
+            Change::Review(Event::Comment, "abc", "Notes"),
+            json!({"object":"session.github.pr_review","pr_url":URL,"review":{"id":"r1","state":"COMMENTED","body":"Notes","commit_oid":"abc"}}),
+        ),
+        (
+            "SubmitReviewVerdict",
+            Change::Review(Event::Approve, "abc", ""),
+            json!({"object":"session.github.pr_review","pr_url":URL,"review":{"id":"r2","state":"APPROVED","body":"","commit_oid":"abc"}}),
+        ),
+    ]
+}
+
+#[test]
+fn published_actions_only_accept_the_exact_provider_receipt() {
+    use super::pull_request_edits::MergeMethod;
+    use super::pull_request_publication::Change;
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let cases = publication_receipts();
+    let mut methods = READS.to_vec();
+    methods.extend(cases.iter().map(|(method, _, _)| *method));
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    for (method, change, answer) in cases {
+        let path = format!("{PREFIX}{method}");
+        let mut wrong = answer.clone();
+        if method == "EnableAutoMerge" {
+            wrong["results"][0]["pr_url"] = "other".into();
+        } else {
+            wrong["pr_url"] = "other".into();
+        }
+        core.transport().enqueue(
+            "POST",
+            &path,
+            [wrong, answer]
+                .into_iter()
+                .map(|p| Reply::json(200, json!({"payload":p}).to_string()))
+                .collect(),
+        );
+        let mismatched = block_on(core.publish_pull_request_change("conv_a", URL, change));
+        assert!(
+            matches!(mismatched, Err(SessionError::DeliveryUncertain { .. })),
+            "{method}: {mismatched:?}"
+        );
+        block_on(core.publish_pull_request_change("conv_a", URL, change)).unwrap();
+        let sent = body_json(core.transport().taken().last().unwrap());
+        match method {
+            "EditComment" => {
+                assert_eq!(sent["kind"], "issue");
+                assert_eq!(sent["comment_id"], "7");
+                assert_eq!(sent["expected_body_sha256"].as_str().unwrap().len(), 64);
+            }
+            "EnableAutoMerge" => assert_eq!(
+                sent["pull_requests"][0],
+                json!({"pr_url":URL,"merge_method":"squash","expected_head_oid":"abc"})
+            ),
+            "DeleteComment" => assert_eq!(sent["kind"], "review"),
+            "SubmitReviewVerdict" => assert_eq!(sent["event"], "APPROVE"),
+            _ => {}
+        }
+    }
+    let path = format!("{PREFIX}EnableAutoMerge");
+    for (uncertain, expected) in [(false, false), (true, true)] {
+        let answer = json!({"payload":{"object":"session.github.pr_auto_merge_batch","results":[{"pr_url":URL,"error":"Refused","unconfirmed":uncertain}]}});
+        core.transport()
+            .enqueue("POST", &path, vec![Reply::json(200, answer.to_string())]);
+        let error = block_on(core.publish_pull_request_change(
+            "conv_a",
+            URL,
+            Change::AutoMerge(MergeMethod::Merge, "abc"),
+        ))
+        .unwrap_err();
+        assert_eq!(
+            matches!(error, SessionError::DeliveryUncertain { .. }),
+            expected
+        );
+        assert!(matches!(
+            error,
+            SessionError::DeliveryUncertain { .. } | SessionError::Rejected { status: 422, .. }
+        ));
+    }
+}
+
+#[test]
+fn comment_rights_require_exact_provider_ids_and_authorization() {
+    use super::pull_request_detail::decode_comment;
+    let mut item = json!({"database_id":7,"viewer_did_author":false,"can_delete":true,"can_update":true,"can_react":true,"reactions":[{"content":"HEART","count":2,"viewer_reacted":true}]});
+    let rights = |value: &serde_json::Value| {
+        decode_comment(value.as_object().unwrap())
+            .unwrap()
+            .publication
+    };
+    let first = rights(&item).unwrap();
+    assert!(!first.can_delete && !first.can_edit && first.can_react);
+    item["viewer_did_author"] = true.into();
+    item["reactions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("viewer_reacted");
+    let partial = rights(&item).unwrap();
+    assert!(partial.can_delete && partial.can_edit && !partial.can_react);
+    assert_eq!(partial.reactions[0].count, 2);
+    item["database_id"] = json!(1_u64 << 53);
+    assert!(rights(&item).is_none());
+}

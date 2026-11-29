@@ -275,6 +275,10 @@ public struct PullRequestPanelExtras {
   public var lifecycle: AnyView?
   /// Queue controls replacing direct merge on provider-managed branches.
   public var mergeQueue: AnyView?
+  /// An optional control for enabling automatic merge beside the ordinary merge section.
+  public var autoMerge: AnyView?
+  /// Host-provided controls for a top-level comment at its provider URL.
+  public var commentTools: (@MainActor (String) -> AnyView?)?
   /// The private review menu for the current host account.
   public var pendingReview: AnyView?
   /// The Changes tab: the PR's files as a stacked diff.

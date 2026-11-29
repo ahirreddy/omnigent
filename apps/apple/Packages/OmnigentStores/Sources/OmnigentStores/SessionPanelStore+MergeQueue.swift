@@ -19,12 +19,15 @@ extension SessionPanelStore {
 
   /// A served queue must finish checking the branch before direct merge can be offered.
   public var replacesDirectMerge: Bool {
-    queueScope != nil && (mergeQueue.value?.enabled != false || mergeQueue.value?.queued == true)
+    providerHandlesStackMerge
+      || (queueScope != nil
+        && (mergeQueue.value?.enabled != false || mergeQueue.value?.queued == true))
   }
 
   /// The exact revision eligible for an enqueue confirmation.
   public var enqueueHead: String? {
-    guard servesPullRequestMethod("EnqueuePullRequest"), mergeQueue.value?.enabled == true,
+    guard !providerHandlesStackMerge, servesPullRequestMethod("EnqueuePullRequest"),
+      mergeQueue.value?.enabled == true,
       mergeQueue.value?.queued == false, let pullRequest = detail.value?.pullRequest,
       let head = pullRequest.headSha,
       !head.isEmpty, mergeQueue.value?.headSha == head,
@@ -35,7 +38,8 @@ extension SessionPanelStore {
 
   /// The host reports current membership and grants this caller permission to remove it.
   public var canLeaveMergeQueue: Bool {
-    mergeQueue.value?.queued == true && servesPullRequestMethod("DequeuePullRequest")
+    !providerHandlesStackMerge && mergeQueue.value?.queued == true
+      && servesPullRequestMethod("DequeuePullRequest")
   }
 
   /// Refreshes the current membership, settling only an exact read begun after an uncertain change.

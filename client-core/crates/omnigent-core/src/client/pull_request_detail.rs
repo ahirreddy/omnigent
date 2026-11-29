@@ -134,6 +134,8 @@ pub struct PullRequestChecks {
 /// A top-level conversation comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestComment {
+    /// Provider actions and reactions for this exact comment.
+    pub publication: Option<super::pull_request_publication::CommentPublication>,
     /// The author's login.
     pub author: Option<String>,
     /// Markdown.
@@ -585,6 +587,7 @@ pub fn decode_reviewers(
 /// A description of the first malformed field.
 pub fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment, String> {
     Ok(PullRequestComment {
+        publication: super::pull_request_publication::CommentPublication::read(comment),
         author: opt_str(comment, "author")?,
         body: opt_str(comment, "body")?.unwrap_or_default(),
         created_at: opt_str(comment, "created_at")?,

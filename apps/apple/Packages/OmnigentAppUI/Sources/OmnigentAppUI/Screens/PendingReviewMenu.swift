@@ -74,6 +74,8 @@ private struct PendingReviewSheet: View {
   @State private var event = PendingReviewEvent.comment
   @State private var summary = ""
   @State private var seeded: String?
+  @State private var reviewedHead: String?
+  @State private var reviewedURL: String?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -82,18 +84,23 @@ private struct PendingReviewSheet: View {
         Spacer()
         Button("Done") { dismiss() }
       }
-      switch panel.pendingReview {
-      case .loading, .idle: ProgressView("Checking pending review…")
-      case .failed(let error):
-        Text(error.message)
-        Button("Check again") { Task { await panel.refreshPendingReview() } }
-      case .loaded(let page):
-        if let review = page.review {
-          reviewContent(page, review)
-        } else if canEdit && panel.servesPullRequestMethod("StartPendingReview") {
-          Button("Start a review") { Task { await panel.startPendingReview() } }.disabled(busy)
-        } else {
-          Text("No pending review.")
+      if !panel.offersPendingReview {
+        immediateForm
+      } else {
+        switch panel.pendingReview {
+        case .loading, .idle: ProgressView("Checking pending review…")
+        case .failed(let error):
+          Text(error.message)
+          Button("Check again") { Task { await panel.refreshPendingReview() } }
+        case .loaded(let page):
+          if let review = page.review {
+            reviewContent(page, review)
+          } else {
+            if canEdit && panel.servesPullRequestMethod("StartPendingReview") {
+              Button("Start a review") { Task { await panel.startPendingReview() } }.disabled(busy)
+            }
+            immediateForm
+          }
         }
       }
       if let body = panel.recoveredDraftBody {
@@ -116,6 +123,54 @@ private struct PendingReviewSheet: View {
       if let error = panel.editError { Text(error.message).foregroundStyle(.secondary) }
     }
     .padding().frame(minWidth: 320, idealWidth: 460)
+  }
+
+  @ViewBuilder private var immediateForm: some View {
+    if canEdit, !panel.immediateReviewEvents.isEmpty,
+      let pullRequest = panel.detail.value?.pullRequest, let head = pullRequest.headSha
+    {
+      let choices = panel.immediateReviewEvents
+      let selected = choices.contains(event) ? event : choices[0]
+      Picker("Review decision", selection: Binding(get: { selected }, set: { event = $0 })) {
+        ForEach(choices, id: \.self) { choice in
+          Text(
+            choice == .approve
+              ? "Approve" : choice == .requestChanges ? "Request changes" : "Comment"
+          ).tag(choice)
+        }
+      }
+      TextField("Review summary", text: $summary, axis: .vertical)
+        .onAppear {
+          if reviewedHead == nil {
+            reviewedHead = head
+            reviewedURL = pullRequest.url
+          }
+        }
+      if !summary.isEmpty, let issue = reviewCommentProblem(body: summary) { Text(issue) }
+      if let reviewedHead, reviewedHead != head || reviewedURL != pullRequest.url {
+        Button("Review current revision") {
+          self.reviewedHead = head
+          reviewedURL = pullRequest.url
+        }
+      }
+      Button("Submit review") {
+        Task {
+          if await panel.submitImmediateReview(
+            selected, on: pullRequest.url, head: head, body: summary)
+          {
+            dismiss()
+          }
+        }
+      }
+      .disabled(
+        busy || reviewedHead != head || reviewedURL != pullRequest.url
+          || (!summary.isEmpty && reviewCommentProblem(body: summary) != nil)
+          || (selected != .approve
+            && summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      )
+    } else {
+      Text("No pending review.")
+    }
   }
 
   private var busy: Bool { panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite }

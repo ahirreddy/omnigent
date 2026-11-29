@@ -201,7 +201,7 @@ pub enum Event {
 }
 
 impl Event {
-    const fn wire(self) -> &'static str {
+    pub(super) const fn wire(self) -> &'static str {
         match self {
             Self::Comment => "COMMENT",
             Self::Approve => "APPROVE",

@@ -62,11 +62,18 @@ extension SessionPanelStore {
   /// the same revision. A failed re-read keeps what shows.
   public func loadReviewThreads() async {
     guard let url = openPullRequest, reviewsReadable else { return }
+    let scope = publicationScope
+    let token = writeToCheck(for: url)
+    if threadReadScope != scope { reviewThreads = .idle }
+    threadReadScope = scope
     if reviewThreads.value == nil { reviewThreads = .loading }
     do {
       let page = try await core.pullRequestReviewThreads(
         sessionId: sessionID, prUrl: url, afterCursor: nil, headSha: "", baseSha: "")
-      guard openPullRequest == url else { return }
+      guard openPullRequest == url, publicationScope == scope else { return }
+      if let token, let key = writeKey(url) {
+        writeHolds.reconcile(key, token: token, with: page, account: detail.value?.selectedAccount)
+      }
       let merged = Self.reconcile(page, previous: reviewThreads.value)
       if reviewThreads != .loaded(merged) { reviewThreads = .loaded(merged) }
     } catch {

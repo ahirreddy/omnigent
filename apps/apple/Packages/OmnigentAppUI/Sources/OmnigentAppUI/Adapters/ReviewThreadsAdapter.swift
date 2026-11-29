@@ -198,6 +198,16 @@ enum ReviewThreadsAdapter {
     _ panel: SessionPanelStore, permissions: Permissions, caps: PullRequestCapabilities
   ) -> PullRequestReviewActions {
     var actions = PullRequestReviewActions()
+    actions.commentTools = { thread, id in
+      PublishedCommentControl.view(panel, canEdit: permissions.canEdit, thread: thread, id: id)
+    }
+    actions.resolution = { thread in
+      guard permissions.canEdit, let action = panel.resolutionAction(thread) else { return nil }
+      return AnyView(
+        Button(action == .resolve ? "Resolve conversation" : "Reopen conversation") {
+          Task { await panel.setThreadResolution(action == .resolve, thread: thread) }
+        }.disabled(panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite))
+    }
     actions.isBusy = panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite
     if panel.offersPendingReview {
       actions.canPublishImmediately = panel.canPublishReviewComment

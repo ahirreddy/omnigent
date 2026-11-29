@@ -46,6 +46,8 @@ impl ReviewSide {
 /// One comment of a review thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewComment {
+    /// Provider actions and reactions for this exact comment.
+    pub publication: Option<crate::pull_request_publication::CommentPublication>,
     /// Stable id.
     pub id: String,
     /// The author's login.
@@ -102,6 +104,8 @@ pub struct ReviewThread {
     pub resolved: bool,
     /// The lines changed since it was written.
     pub outdated: bool,
+    /// The viewer may change this thread’s current resolved state.
+    pub can_change_resolution: bool,
     /// The account can reply.
     pub can_reply: bool,
     /// The patch lines it was written on.
@@ -156,6 +160,7 @@ pub fn review_comment_problem(body: &str) -> Option<String> {
 
 fn decode_comment(object: &Map<String, Value>) -> Result<ReviewComment, String> {
     Ok(ReviewComment {
+        publication: crate::pull_request_publication::CommentPublication::read(object),
         id: req_str(object, "id")?,
         author: opt_str(object, "author")?,
         body: opt_str(object, "body")?.unwrap_or_default(),
@@ -182,7 +187,17 @@ fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
         Some(page) => decode_comment_page(page)?,
         None => ReviewCommentPage::default(),
     };
+    let resolved = opt_bool(object, "resolved")?.unwrap_or(false);
     Ok(ReviewThread {
+        can_change_resolution: opt_bool(
+            object,
+            if resolved {
+                "can_unresolve"
+            } else {
+                "can_resolve"
+            },
+        )?
+        .unwrap_or(false),
         id: req_str(object, "id")?,
         path: req_str(object, "path")?,
         side: ReviewSide::parse(opt_str(object, "side")?.as_deref()),
@@ -192,7 +207,7 @@ fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
         original_line: opt_u64(object, "original_line")?,
         original_start_line: opt_u64(object, "original_start_line")?,
         on_file: opt_str(object, "subject_type")?.as_deref() == Some("FILE"),
-        resolved: opt_bool(object, "resolved")?.unwrap_or(false),
+        resolved,
         outdated: opt_bool(object, "outdated")?.unwrap_or(false),
         can_reply: opt_bool(object, "can_reply")?.unwrap_or(false),
         diff_hunk: opt_str(object, "diff_hunk")?.unwrap_or_default(),

@@ -17,6 +17,7 @@ enum PullRequestWriteEvidence: Codable, Equatable {
   case startedReview(commit: String, account: String?)
   case editedDraft(review: String, comment: String, bodyDigest: String, account: String?)
   case deletedDraft(review: String, comment: String, account: String?)
+  case publication(account: String?, change: PullRequestPublicationEvidence)
   case checkProvider
 
   static func digest(_ text: String) -> String {
@@ -29,15 +30,19 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     case .label(let name, let added):
       return pullRequest.labels.map { $0.contains { $0.name == name } == added } ?? false
     case .reviewer(let login, let team, let requested):
-      return pullRequest.reviewers.map { reviewers in
-        let pending = reviewers.contains {
-          $0.login == login && ($0.kind == .team) == team && $0.state == .pending
-        }
-        return pending == requested
-      } ?? false
+      return Self.reviewerMatches(pullRequest, login: login, team: team, requested: requested)
     case .details(let title, let body):
       return (title == nil || title == Self.digest(pullRequest.title))
         && (body == nil || body == Self.digest(pullRequest.body ?? ""))
+    case .openState, .draftState, .merged, .autoMergeDisabled: return lifecycleMatches(pullRequest)
+    case .account(let login): return info.selectedAccount == login
+    case .publication(let account, let change):
+      return account == info.selectedAccount && change.confirmed(by: pullRequest)
+    case .startedReview, .editedDraft, .deletedDraft, .queueMembership, .checkProvider: return false
+    }
+  }
+  private func lifecycleMatches(_ pullRequest: PullRequestDetail) -> Bool {
+    switch self {
     case .openState(let open):
       return open
         ? pullRequest.status == .open || pullRequest.status == .draft
@@ -47,10 +52,19 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     case .merged: return pullRequest.status == .merged
     case .autoMergeDisabled:
       return pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil
-    case .account(let login): return info.selectedAccount == login
-    case .startedReview, .editedDraft, .deletedDraft, .queueMembership, .checkProvider: return false
+    default: return false
     }
   }
+
+  private static func reviewerMatches(
+    _ pullRequest: PullRequestDetail, login: String, team: Bool, requested: Bool
+  ) -> Bool {
+    pullRequest.reviewers.map { reviewers in
+      reviewers.contains { $0.login == login && ($0.kind == .team) == team && $0.state == .pending }
+        == requested
+    } ?? false
+  }
+
   func confirmed(by page: PendingReviewPage, account: String?) -> Bool {
     guard let pending = page.review else { return false }
     switch self {
@@ -137,6 +151,14 @@ final class PullRequestWriteHolds {
     guard canReview(key), let record = read(key), record.token == token,
       case .queueMembership(let queued, let head) = record.evidence,
       queue.queued == queued, head == nil || queue.headSha == head
+    else { return }
+    clear(key)
+  }
+
+  func reconcile(_ key: String, token: UUID, with page: ReviewThreadsPage, account: String?) {
+    guard canReview(key), let record = read(key), record.token == token,
+      case .publication(let owner, let change) = record.evidence,
+      owner == account, change.confirmed(by: page)
     else { return }
     clear(key)
   }
