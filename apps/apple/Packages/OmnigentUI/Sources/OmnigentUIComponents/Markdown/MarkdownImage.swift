@@ -2,8 +2,7 @@ import Foundation
 import OmnigentWorkspaceUI
 import SwiftUI
 
-/// Where a markdown image's bytes come from. Remote images are never fetched (the web blocks
-/// them too), and active formats such as SVG are never decoded.
+/// Workspace and embedded image sources. Private PR attachments have their own scoped reader.
 nonisolated enum MarkdownImageSource: Hashable {
   /// A file in the session's workspace, as cited.
   case workspace(String)
@@ -55,14 +54,21 @@ nonisolated enum MarkdownImageError: LocalizedError {
   }
 }
 
-/// An image in a message from the workspace or a `data:` URL (``LoadedImageView``); when it
-/// cannot be shown it is a compact labelled chip that says why on hover, as on the web.
+/// Displays a supported Markdown image and exposes the reason a read failed.
 struct MarkdownImageView: View {
   let source: String
   let alt: String
   @Environment(\.workspaceFileLinks) private var links
 
   var body: some View {
+    if let attachment = PullRequestMarkdownAttachment(source) {
+      PullRequestMarkdownImage(attachment: attachment, alt: alt)
+    } else {
+      localImage
+    }
+  }
+
+  private var localImage: some View {
     LoadedImageView(
       id: links?.imageKey(source) ?? source, alt: alt, suggestedName: savedName, load: load
     ) { reason in

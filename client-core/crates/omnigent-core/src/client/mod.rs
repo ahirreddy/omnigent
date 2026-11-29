@@ -101,6 +101,7 @@ mod workflows;
 pub mod workspace_comparison;
 mod workspace_connect;
 pub mod workspace_file_link;
+mod workspace_pull_request_images;
 mod workspace_pull_request_writes;
 mod workspace_pull_requests;
 

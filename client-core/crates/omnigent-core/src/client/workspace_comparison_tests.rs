@@ -19,7 +19,7 @@ fn rpc(core: &ClientCore<RouteTransport>, method: &str, value: &Value) {
         vec![Reply::json(200, value.to_string())],
     );
 }
-fn frame(flag: u8, value: &Value) -> Vec<u8> {
+pub(super) fn frame(flag: u8, value: &Value) -> Vec<u8> {
     let body = value.to_string();
     let mut bytes = vec![flag];
     bytes.extend(u32::try_from(body.len()).unwrap().to_be_bytes());

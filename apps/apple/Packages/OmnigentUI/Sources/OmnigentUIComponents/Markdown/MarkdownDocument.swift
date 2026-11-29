@@ -39,9 +39,9 @@ nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
   case list(ordered: Bool, start: Int, items: [MarkdownListItem])
   case table(MarkdownTable)
   case rule
-  /// Raw HTML, shown as written and never interpreted.
+  /// Unrecognized HTML, shown as written.
   case html(String)
-  /// An image alone in its paragraph whose source is a workspace path or a `data:` URL.
+  /// A workspace, embedded, or host-readable PR image.
   case image(source: String, alt: String)
   /// A link alone in its paragraph to a recording: a workspace video or a direct `http(s)` video
   /// file, drawn as a compact player.
@@ -109,7 +109,7 @@ nonisolated enum MarkdownParser {
       return .rule
     case let html as HTMLBlock:
       let raw = html.rawHTML.trimmingCharacters(in: .newlines)
-      return raw.isEmpty ? nil : .html(raw)
+      return PullRequestAttachmentTag.block(raw) ?? (raw.isEmpty ? nil : .html(raw))
     default:
       return plainText(markup)
     }
@@ -132,9 +132,11 @@ nonisolated enum MarkdownParser {
     return depth
   }
 
-  /// An image block for a paragraph holding only one image from the workspace or a `data:` URL.
+  /// An image block when a paragraph contains a single supported image.
   private static func soleImage(_ paragraph: Paragraph) -> MarkdownBlock? {
-    guard paragraph.childCount == 1, let image = paragraph.child(at: 0) as? Markdown.Image,
+    guard paragraph.childCount == 1, let child = paragraph.child(at: 0) else { return nil }
+    if let attachment = protectedImage(child) { return attachment }
+    guard let image = child as? Markdown.Image,
       let source = image.source, MarkdownImageSource(source) != nil
     else { return nil }
     return .image(source: source, alt: String(inline(image.children).characters))

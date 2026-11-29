@@ -25,6 +25,11 @@ enum PullRequestPanelSlots {
     var extras = PullRequestPanelExtras()
     extras.detail = PullRequestDetailAdapter.content(panel, canEdit: canEdit, sandbox: sandbox)
     extras.rows = PullRequestAdapter.rows(panel, sandbox: sandbox)
+    if let url = panel.openPullRequest, let scope = panel.imageScope(for: url) {
+      extras.imageReader = PullRequestImageReader(
+        server: scope.server, user: scope.user, session: panel.sessionID, pullRequest: url,
+        read: { try await panel.readPullRequestImage($0, on: url, scope: scope) })
+    }
     extras.provider = PullRequestAdapter.wording(panel)
     extras.notSyncedHint = PullRequestAdapter.notSyncedHint(panel, sandbox: sandbox)
     if canEdit {

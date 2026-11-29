@@ -177,6 +177,23 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
+    /// Reads a protected Markdown attachment through the granted session host.
+    ///
+    /// # Errors
+    ///
+    /// Returns the connection, host, or attachment validation error.
+    pub async fn read_pull_request_image(
+        &self,
+        session_id: String,
+        pr_url: String,
+        image_url: String,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.sessions()
+            .read_pull_request_image(&session_id, &pr_url, &image_url)
+            .await
+            .map_err(CoreError::from)
+    }
+
     /// Every pull request linked to `session_id`, from the server; it answers while the host is
     /// offline. Check `PanelFeatures::pull_requests` first.
     ///

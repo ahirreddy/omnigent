@@ -259,6 +259,8 @@ public struct WorkspaceSlots {
 
 /// The panel's on-demand choices and the state of its changes.
 public struct PullRequestPanelExtras {
+  /// Reads the current account’s attached Markdown images through the session host.
+  public var imageReader: PullRequestImageReader?
   /// Opens the current panel content in its own tab.
   public var openInTab: (@MainActor () -> Void)?
   /// The user checked an uncertain change on its provider.

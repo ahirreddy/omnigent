@@ -1,15 +1,12 @@
 import Foundation
 import Markdown
 
-/// Recording links inside a sentence, which the web's chat draws as its compact player in place
-/// of the link.
+/// Inline media supported by the native block renderer.
 nonisolated extension MarkdownParser {
-  /// `markup`'s blocks: its block, or for a paragraph whose text holds a link to a recording,
-  /// the text before the link, the player, then the text after, as the web's chat puts the
-  /// player where the link was.
+  /// Keeps surrounding text on either side of embedded videos and PR images.
   static func expanded(_ markup: any Markup) -> [MarkdownBlock] {
     guard let paragraph = markup as? Paragraph, paragraph.childCount > 1,
-      paragraph.children.contains(where: { videoLink($0) != nil })
+      paragraph.children.contains(where: { media($0) != nil })
     else { return block(markup).map { [$0] } ?? [] }
     var result: [MarkdownBlock] = []
     var text = AttributedString()
@@ -20,15 +17,27 @@ nonisolated extension MarkdownParser {
       text = AttributedString()
     }
     for child in paragraph.children {
-      if let video = videoLink(child) {
+      if let block = media(child) {
         flush()
-        result.append(video)
+        result.append(block)
       } else {
         text.append(inline(child))
       }
     }
     flush()
     return result
+  }
+
+  static func protectedImage(_ markup: any Markup) -> MarkdownBlock? {
+    if let tag = markup as? InlineHTML { return PullRequestAttachmentTag.block(tag.rawHTML) }
+    guard let image = markup as? Markdown.Image, let source = image.source,
+      PullRequestMarkdownAttachment(source) != nil
+    else { return nil }
+    return .image(source: source, alt: String(inline(image.children).characters))
+  }
+
+  private static func media(_ markup: any Markup) -> MarkdownBlock? {
+    protectedImage(markup) ?? videoLink(markup)
   }
 
   /// The player for a link to a recording; `nil` for anything else.

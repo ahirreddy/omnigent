@@ -74,9 +74,24 @@ impl<T: HttpTransport> ClientCore<T> {
         method: &str,
         body: &Value,
     ) -> Result<String, SessionError> {
+        let bytes = self.workspace_stream(session, method, body, None).await?;
+        decode_text(&bytes)
+    }
+
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn workspace_stream(
+        &self,
+        session: &str,
+        method: &str,
+        body: &Value,
+        authorized_epoch: Option<u64>,
+    ) -> Result<Vec<u8>, SessionError> {
         validate_identifier(session)?;
         let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
         let mut prepared = self.prepare("POST", &path, &[], Some(body))?;
+        if authorized_epoch.is_some_and(|epoch| epoch != prepared.epoch) {
+            return Err(SessionError::NotConnected);
+        }
         prepared.request.headers.retain(|h| {
             !h.name.eq_ignore_ascii_case("Content-Type") && !h.name.eq_ignore_ascii_case("Accept")
         });
@@ -100,12 +115,27 @@ impl<T: HttpTransport> ClientCore<T> {
         frame.extend_from_slice(&len.to_be_bytes());
         frame.extend(bytes);
         prepared.request.body = Some(frame);
-        let response = self.read(prepared).await?;
-        decode_text(&response.body)
+        Ok(self.read(prepared).await?.body)
     }
 }
 
-pub(super) fn decode_text(mut input: &[u8]) -> Result<String, SessionError> {
+pub(super) fn decode_text(input: &[u8]) -> Result<String, SessionError> {
+    let bytes = decode_blob(input, |meta| {
+        if meta["encoding"] == "CONTENT_ENCODING_BINARY" || meta["encoding"] == 2 {
+            return Err(refused("This binary file has no text diff."));
+        }
+        Ok(())
+    })?;
+    String::from_utf8(bytes).map_err(|_| refused("This binary file has no text diff."))
+}
+
+pub(super) fn decode_blob(
+    mut input: &[u8],
+    check_metadata: impl Fn(&Value) -> Result<(), SessionError>,
+) -> Result<Vec<u8>, SessionError> {
+    if input.len() > MAX_BLOB * 2 {
+        return Err(malformed("Excessive Connect stream"));
+    }
     let mut data = Vec::new();
     let mut size = None;
     while let Some((&[flag, a, b, c, d], rest)) = input.split_first_chunk::<5>() {
@@ -129,10 +159,9 @@ pub(super) fn decode_text(mut input: &[u8]) -> Result<String, SessionError> {
                     ));
                 }
                 if !input.is_empty() || size != Some(data.len()) {
-                    return Err(malformed("Incomplete comparison file"));
+                    return Err(malformed("Incomplete host file"));
                 }
-                return String::from_utf8(data)
-                    .map_err(|_| refused("This binary file has no text diff."));
+                return Ok(data);
             }
             0 if size.is_none() => {
                 let meta = frame
@@ -145,29 +174,29 @@ pub(super) fn decode_text(mut input: &[u8]) -> Result<String, SessionError> {
                 .map_err(|_| refused("This file exceeds the platform size limit."))?;
                 if length > MAX_BLOB || meta.get("truncated").and_then(Value::as_bool) == Some(true)
                 {
-                    return Err(refused("This file is too large for a text diff."));
+                    return Err(refused("This host file is too large."));
                 }
-                if meta["encoding"] == "CONTENT_ENCODING_BINARY" || meta["encoding"] == 2 {
-                    return Err(refused("This binary file has no text diff."));
-                }
+                check_metadata(meta)?;
                 size = Some(length);
-            }
-            0 => {
-                let chunk = frame
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| malformed("Missing file data"))?;
-                if chunk.len() > MAX_BLOB.div_ceil(3) * 4 {
-                    return Err(malformed("Excessive comparison chunk"));
-                }
-                base64::engine::general_purpose::STANDARD
-                    .decode_vec(chunk, &mut data)
-                    .map_err(|e| malformed(e.to_string()))?;
-                if Some(data.len()) > size {
-                    return Err(malformed("Excessive comparison file data"));
+                if frame.get("data").is_none() {
+                    continue;
                 }
             }
+            0 if frame.get("metadata").is_none() => {}
             _ => return Err(malformed("Unexpected Connect frame")),
+        }
+        let chunk = frame
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| malformed("Missing file data"))?;
+        if chunk.len() > MAX_BLOB.div_ceil(3) * 4 {
+            return Err(malformed("Excessive comparison chunk"));
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode_vec(chunk, &mut data)
+            .map_err(|e| malformed(e.to_string()))?;
+        if Some(data.len()) > size {
+            return Err(malformed("Excessive comparison file data"));
         }
     }
     Err(malformed("Missing terminal Connect frame"))

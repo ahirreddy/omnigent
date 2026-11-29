@@ -119,6 +119,56 @@
       #expect(reads == ["workspace chart.png", "family /worker/chart.png"])
     }
 
+    @Test(
+      "Protected PR attachments render from a scoped reader and preserve their surrounding text")
+    func pullRequestImages() async throws {
+      let address =
+        "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
+      let upper = address.uppercased()
+      let html = #"<img width="100" alt="A chart" src="\#(upper)" />"#
+      let markdown = "Before ![A chart](\(upper)) after"
+      #expect(MarkdownParser.parse(html) == [.image(source: address, alt: "A chart")])
+      #expect(
+        MarkdownParser.parse(markdown) == [
+          .paragraph(AttributedString("Before ")), .image(source: upper, alt: "A chart"),
+          .paragraph(AttributedString(" after")),
+        ])
+      #expect(PullRequestMarkdownAttachment(address + "?view=1") == nil)
+      #expect(
+        PullRequestAttachmentTag.block(
+          #"<img alt='src="\#(address)"' src="https://example.org/chart">"#) == nil)
+      var reads: [String] = []
+      let bytes = pixel
+      func reader(denied: Bool) -> PullRequestImageReader {
+        PullRequestImageReader(
+          server: "https://example.org", user: "owner", session: "a", pullRequest: "7"
+        ) { source in
+          reads.append(source)
+          if denied { throw MarkdownImageError.unavailable }
+          return bytes
+        }
+      }
+      let screen = transcriptScreen(
+        MarkdownView(markdown).environment(\.pullRequestImageReader, reader(denied: false)))
+      defer { screen.close() }
+      try await letTasksRun(screen)
+      #expect(reads == [address])
+      #expect(control("chat-image-preview", on: screen) != nil)
+      let refused = transcriptScreen(
+        MarkdownView(html).environment(\.pullRequestImageReader, reader(denied: true)))
+      defer { refused.close() }
+      try await letTasksRun(refused)
+      #expect(reads == [address, address])
+      #expect(try refused.shows("Try Again"))
+      #expect(try refused.shows("A chart"))
+      let outside = transcriptScreen(MarkdownView("![A chart](\(address))"))
+      defer { outside.close() }
+      try await letTasksRun(outside)
+      #expect(control("chat-image-preview", on: outside) == nil)
+      #expect(try outside.shows("A chart"))
+      #expect(reads == [address, address])
+    }
+
     @Test("A workspace image reads through the host's links")
     func workspaceImage() async throws {
       var read: [String] = []

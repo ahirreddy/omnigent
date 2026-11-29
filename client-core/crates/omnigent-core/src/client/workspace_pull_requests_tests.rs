@@ -21,6 +21,125 @@ const READS: [&str; 6] = [
 ];
 const URL: &str = "https://example.org/o/r/pull/7";
 
+const ATTACHMENT: &str =
+    "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc";
+
+fn image_stream(mime: &str, end: &serde_json::Value) -> Reply {
+    use super::workspace_comparison_tests::frame;
+    Reply::Typed {
+        status: 200,
+        content_type: "application/connect+json".to_owned(),
+        body: [
+            frame(
+                0,
+                &json!({"metadata":{"contentType":mime,"size":"3"},"data":"AQI="}),
+            ),
+            frame(0, &json!({"data":"Aw=="})),
+            frame(2, end),
+        ]
+        .concat(),
+    }
+}
+
+#[test]
+fn authorized_pr_images_use_the_linked_pr_and_only_the_sessions_stream() {
+    let core = connected(RouteTransport::local());
+    let pr = "https://github.com/o/r/pull/7/files?view=unified#discussion";
+    let method = "ReadPullRequestImage";
+    let route = format!("{PREFIX}{method}");
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut grants = READS.to_vec();
+    grants.push(method);
+    let granted = Reply::json(200, json!({"capabilities":grants}).to_string());
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![
+            Reply::json(200, json!({"capabilities":READS}).to_string()),
+            granted,
+        ],
+    );
+    assert!(matches!(
+        block_on(core.read_pull_request_image("conv_a", pr, ATTACHMENT)),
+        Err(SessionError::Rejected { status: 501, .. })
+    ));
+    assert!(
+        !core
+            .transport()
+            .taken()
+            .iter()
+            .any(|r| r.url.ends_with(method))
+    );
+    block_on(core.pull_request_host_methods("conv_a")).unwrap();
+    core.transport().enqueue(
+        "POST",
+        &route,
+        vec![
+            image_stream("image/png", &json!({})),
+            image_stream("image/svg+xml", &json!({})),
+            image_stream("image/gif", &json!({"error":{"code":"permission_denied"}})),
+            Reply::json(403, "{}"),
+            Reply::json(302, ""),
+        ],
+    );
+    assert_eq!(
+        block_on(core.read_pull_request_image("conv_a", pr, &ATTACHMENT.to_uppercase())).unwrap(),
+        [1, 2, 3]
+    );
+    for _ in 0..4 {
+        assert!(block_on(core.read_pull_request_image("conv_a", pr, ATTACHMENT)).is_err());
+    }
+    let requests = core.transport().taken();
+    let calls: Vec<_> = requests
+        .iter()
+        .filter(|call| call.url.ends_with(method))
+        .collect();
+    assert_eq!(calls.len(), 5);
+    for call in calls {
+        assert!(call.url.ends_with(&route));
+        assert!(
+            call.headers
+                .contains(&HttpHeader::new("Content-Type", "application/connect+json"))
+        );
+        let body = call.body.as_deref().unwrap();
+        assert_eq!(body[0], 0);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body[5..]).unwrap(),
+            json!({"pr_url":"https://github.com/o/r/pull/7","image_url":ATTACHMENT})
+        );
+    }
+    assert!(
+        requests
+            .iter()
+            .all(|call| !call.url.starts_with("https://github.com"))
+    );
+}
+
+#[test]
+fn unsupported_pr_and_image_targets_never_send_a_request() {
+    let core = connected(RouteTransport::local());
+    let initial = core.transport().taken().len();
+    let pr = "https://github.com/o/r/pull/7";
+    for address in [
+        ATTACHMENT.replace("github.com", "example.com"),
+        format!("{ATTACHMENT}?variant=small"),
+        format!("{ATTACHMENT}/preview"),
+        ATTACHMENT.replace("user-attachments/", "other/"),
+    ] {
+        assert!(block_on(core.read_pull_request_image("conv_a", pr, &address)).is_err());
+    }
+    for invalid in [
+        URL,
+        "https://github.com/o/r/issues/7",
+        "https://github.com/o/r/pull/0",
+    ] {
+        assert!(block_on(core.read_pull_request_image("conv_a", invalid, ATTACHMENT)).is_err());
+    }
+    assert_eq!(core.transport().taken().len(), initial);
+}
+
 #[test]
 fn host_pull_request_requires_all_flags_and_all_page_reads() {
     let core = connected(RouteTransport::local());
