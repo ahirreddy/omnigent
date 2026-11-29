@@ -13,6 +13,7 @@ nonisolated extension OmnigentUIComponents.DecisionCard {
       permissions: OmnigentUIComponents.PermissionOptions(card.permissions), phase: card.phase,
       policyName: card.policyName, acceptsFeedback: card.acceptsFeedback, answered: card.answered,
       message: card.message, toolInput: card.toolInput, agentKeepsWorking: card.agentKeepsWorking)
+    needsBrowser = card.browserHandoff != nil
   }
 }
 

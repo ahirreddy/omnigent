@@ -204,9 +204,13 @@ public struct DecisionCardView: View {
     let availability = availability
     switch card.kind {
     case .approval:
-      ApprovalControls(
-        card: card, availability: availability, canRespond: canRespond, draft: draft,
-        act: act(_:))
+      if card.needsBrowser {
+        BrowserHandoffControls(card: card, canRespond: canRespond, act: act(_:))
+      } else {
+        ApprovalControls(
+          card: card, availability: availability, canRespond: canRespond, draft: draft,
+          act: act(_:))
+      }
     case .choice(_, let options):
       VStack(alignment: .leading, spacing: Theme.Spacing.small) {
         ForEach(Array(options.enumerated()), id: \.offset) { index, option in

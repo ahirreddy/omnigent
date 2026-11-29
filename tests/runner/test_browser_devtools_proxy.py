@@ -432,10 +432,19 @@ async def test_user_control_holds_actuating_calls_but_not_reads(human_requested:
 
         assert click["error"]["message"].startswith("user_in_control")
         assert navigate["error"]["message"].startswith("user_in_control")
-        assert read["result"] == {"echo": "Runtime.evaluate"}
+        if human_requested:
+            assert "user_in_control" in read["error"]["message"]
+            assert "Runtime.evaluate" not in stack.browser.methods(session_id)
+        else:
+            assert read["result"] == {"echo": "Runtime.evaluate"}
         assert "Input.dispatchMouseEvent" not in stack.browser.methods(session_id)
 
         # Handing back lets the agent act again.
+        if human_requested:
+            assert not any(
+                event.get("method") == "Page.javascriptDialogOpening"
+                for event in stack.agent.events
+            )
         handoffs.clear()
         stack.directory.tabs = [_session_tab("MINE", owner="agent")]
         # A listing already under way may predate the change; the one after it cannot.

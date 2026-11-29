@@ -26,6 +26,9 @@ struct ConversationTabRoutes {
   var newTerminal: (@MainActor (String?) -> Void)?
   /// Opens a browser tab; `nil` when the window has no browser.
   var openBrowser: (@MainActor () -> Void)?
+  /// Opens the existing tab identified by a pending browser request.
+  var openBrowserHandoff:
+    (@MainActor (_ sessionID: String, _ tabID: String, _ remote: Bool) -> Void)?
   /// A terminal-backed chat showed: shows its terminal the first time, per Settings.
   var applyDefaultView: (@MainActor () -> Void)?
   /// The chat's Chat or Terminal choice, kept by the window; `nil` keeps it in the chat's view.
@@ -68,6 +71,9 @@ extension WindowTabs {
       openTerminal: { open(.terminal(sessionID: sessionID, terminalID: $0), in: ownerID) },
       openSideChat: { open(.sideChat(sessionID: sessionID, rowID: $0), in: ownerID, title: $1) },
       openSession: { openSession($0, from: sessionID, in: ownerID, openChild: openChildTab) })
+    routes.openBrowserHandoff = { target, tabID, remote in
+      openHandoffTab(in: target, tabID: tabID, remote: remote)
+    }
     routes.openChild = openChildTab
     let forks = session.forkedSideChats
     routes.awaitForkedSideChat = {
@@ -102,6 +108,25 @@ extension WindowTabs {
     return WindowPanelRoute(chrome: chrome, isSessionChat: isSessionChat) { tab in
       session.workspace(of: sessionID)?.hideDocument()
       chrome.show(tab)
+    }
+  }
+}
+
+extension WindowTabs {
+  /// Selects the requested tab, attaching to an existing remote resource on a newly opened Mac.
+  func openHandoffTab(in sessionID: String, tabID: String, remote: Bool) {
+    let group = groups.group(sessionID)
+    if remote {
+      let content = AppTabContent.remoteBrowser(sessionID: sessionID, tabID: tabID)
+      if let existing = group.tabs.first(where: { $0.content == content }) {
+        groups.select(existing.id)
+      } else {
+        show(content, in: sessionID, replacing: nil)
+      }
+    } else if let existing = group.tab(tabID), case .browser = existing.content {
+      groups.select(existing.id)
+    } else {
+      fail("That browser tab is no longer open on this device.")
     }
   }
 }

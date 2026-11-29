@@ -247,9 +247,10 @@ nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable {
   public var acceptsFeedback: Bool
   /// The user answered locally and the server has not confirmed yet.
   public var answered: Bool
+  /// The request needs someone to complete a step in a browser tab.
+  public var needsBrowser: Bool = false
   /// The agent keeps working while the card waits (a non-blocking question).
   public var agentKeepsWorking: Bool
-
   /// Creates a card.
   /// - Parameters:
   ///   - id: Elicitation id.
@@ -288,7 +289,6 @@ nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable {
     self.answered = answered
     self.agentKeepsWorking = agentKeepsWorking
   }
-
   /// The card was mirrored from another (child) session.
   public var isMirrored: Bool { targetSessionId != carryingSessionId }
 }

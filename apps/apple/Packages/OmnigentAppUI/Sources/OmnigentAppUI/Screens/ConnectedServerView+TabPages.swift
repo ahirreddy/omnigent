@@ -19,12 +19,15 @@ extension ConnectedServerView {
         HStack {
           Button("Done") {
             Task {
+              handBack()
               await decisions.resolve(card, with: .approve)
-              if decisions.errors[card.id] == nil { handBack() }
             }
           }
           Button("I can’t") {
-            Task { await decisions.resolve(card, with: .decline) }
+            Task {
+              handBack()
+              await decisions.resolve(card, with: .decline)
+            }
           }
         }
         if let error = decisions.errors[card.id] {

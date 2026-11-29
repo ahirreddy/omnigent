@@ -91,6 +91,8 @@ struct DecisionSummaryRow: View {
 
   @ViewBuilder private var inlineActions: some View {
     switch card.kind {
+    case .approval where card.needsBrowser:
+      BrowserHandoffControls(card: card, canRespond: canRespond, act: act)
     case .approval:
       HStack(spacing: Theme.Spacing.small) {
         Button("Reject") { act(.decline) }

@@ -48,6 +48,19 @@ struct WindowTabsActionsTests {
     group.tabs.contains { if case .browser = $0.content { true } else { false } }
   }
 
+  @Test func handoffOpensExistingRemoteResourceInItsOwnSession() async throws {
+    let window = try await window()
+    window.tabs.openHandoffTab(in: "conv_a", tabID: "tab_a", remote: true)
+    let group = window.session.tabs.group("conv_a")
+    let tab = try #require(group.selected)
+    #expect(tab.content == .remoteBrowser(sessionID: "conv_a", tabID: "tab_a"))
+    window.tabs.openHandoffTab(in: "conv_a", tabID: "tab_a", remote: true)
+    #expect(group.selected?.id == tab.id)
+    #expect(group.tabs.filter { $0.content == tab.content }.count == 1)
+    window.tabs.openHandoffTab(in: "conv_b", tabID: tab.id, remote: false)
+    #expect(window.failures.messages == ["That browser tab is no longer open on this device."])
+  }
+
   @Test("Open Browser opens the server's web app in the session's tabs and shows the session")
   func openBrowser() async throws {
     let window = try await window()

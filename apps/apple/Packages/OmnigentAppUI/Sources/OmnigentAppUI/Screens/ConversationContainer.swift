@@ -127,6 +127,7 @@ struct ConversationContainer: View {
     .modifier(MessageMediaEnvironment(fileLinks: fileLinks, conversation: conversation))
     .environment(\.taskMarkerLinks, taskMarkerLinks)
     .environment(\.answerSessionDirectory, answerSessions)
+    .environment(\.openDecisionBrowser, decisionBrowserAction)
     .task(id: conversation.sessionID) { await tasks?.load() }
     .modifier(
       TasksTabOnOpen(

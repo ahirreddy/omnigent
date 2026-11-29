@@ -265,6 +265,9 @@ class ScopedCdpSession:
         if policy.is_refused(method):
             raise ClientRequestError(policy.refused_message(method))
         root = session.root_target_id
+        if self._handoff_pending(root):
+            # Even a Runtime evaluation that looks like a read can change the page.
+            raise ClientRequestError(policy.USER_IN_CONTROL_MESSAGE)
         if method == "Page.handleJavaScriptDialog" and session_id in self._user_dialogs:
             await self._dismiss_user_dialog(request_id, session_id)
             return
@@ -635,7 +638,11 @@ class ScopedCdpSession:
         if self._clock() - self._owners_at > _OWNER_MAX_AGE_S:
             self._apply_tabs(await self._directory.list_tabs())
             await self._show_user_control()
-        if self._owners.get(target_id) == "user" or self._handoff_pending(target_id):
+        if self._handoff_pending(target_id):
+            # The tool call already tells the agent to wait. A synthetic dialog can stay
+            # cached in its MCP client after the user finishes.
+            raise ClientRequestError(policy.USER_IN_CONTROL_MESSAGE)
+        if self._owners.get(target_id) == "user":
             if remind:
                 for session_id in self._root_sessions(target_id):
                     await self._open_user_dialog(session_id)
@@ -654,7 +661,7 @@ class ScopedCdpSession:
             if session.parent is not None:
                 continue
             target = session.root_target_id
-            held = self._owners.get(target) == "user" or self._handoff_pending(target)
+            held = self._owners.get(target) == "user" and not self._handoff_pending(target)
             if held and session_id not in self._user_dialogs:
                 dismissed = self._user_dialog_dismissed.get(session_id, float("-inf"))
                 if now - dismissed >= _USER_DIALOG_REOPEN_AFTER_S:
