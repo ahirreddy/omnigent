@@ -535,9 +535,15 @@ fn pages_follow_what_the_server_advertises() {
     let current = json!({"automations_enabled": true, "scheduled_task_session_modes": true,
         "features": {"usage_page": true, "canvas": true}, "archive_worktree_cleanup": true,
         "single_user": false, "sharing_mode": "on", "scheduled_task_workflow_id": true});
+    let pages = ServerPages::from_value(&current).unwrap();
     assert_eq!(
-        ServerPages::from_value(&current),
-        Ok(ServerPages {
+        pages.ui_feature_defaults.advertised().collect::<Vec<_>>(),
+        [("canvas", true)]
+    );
+    assert_eq!(
+        pages,
+        ServerPages {
+            ui_feature_defaults: pages.ui_feature_defaults,
             automations: true,
             automation_session_modes: true,
             scheduled_task_workflow_id: true,
@@ -548,7 +554,7 @@ fn pages_follow_what_the_server_advertises() {
             public_sharing: true,
             automation_trigger_poll_minutes: 10,
             ..ServerPages::default()
-        })
+        }
     );
     let v2 = json!({"scheduled_task_session_modes": true, "scheduled_task_projects": true,
         "managed_sandboxes_enabled": true,
