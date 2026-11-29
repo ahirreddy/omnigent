@@ -129,7 +129,13 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   Chromium host. With the codec left on Automatic, the stream delivered 137 H.264 frames
   over eight seconds, including a keyframe. Text entered in the Mac tab reached a form
   on the remote host and changed the page title. The New Tab page and + menu expose
-  other browser profiles separately. [Remote browser instructions](../README.md#open-a-remote-browser-with-live-video)
+  other browser profiles separately. A second signed run delivered 163 H.264 frames in
+  eight seconds. After the viewer handed control back, the session’s browser MCP read the
+  same page title, field value and greeting. [Remote browser instructions](../README.md#open-a-remote-browser-with-live-video)
+- All 1,235 Mac AppUI tests passed together, including launch refusal, retry in the original
+  pane, restoration during a capability check and closing a tab during provisioning. The
+  goal and model backend suites passed 350 tests. The Rust core passed 2,439 tests with one
+  opt-in smoke test skipped, including concurrent capability reads and reconnect isolation.
 
 ## Completion by priority
 
