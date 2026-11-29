@@ -125,6 +125,9 @@ extension SessionPanelStore {
   }
 
   private func clearReviewThreads() {
+    privateReview = .idle
+    privateReviewScope = nil
+    reviewReadGeneration += 1
     reviewThreads = .idle
     newReviewThread = nil
     reviewReplies = [:]
@@ -164,6 +167,8 @@ extension SessionPanelStore {
     }
     if let pullRequest = result.value?.pullRequest {
       setLive(pullRequest, for: url)
+      if refreshingFiles || pendingReview == .idle { await refreshPendingReview() }
+      guard current == detailGeneration, openPullRequest == url else { return }
       let moved = files == .idle || filesHead != pullRequest.headSha
       if refreshingFiles || moved {
         await reloadFiles(url: url, pullRequest: pullRequest, generation: current)

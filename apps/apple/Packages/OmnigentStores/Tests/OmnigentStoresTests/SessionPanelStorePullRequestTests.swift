@@ -43,8 +43,13 @@ nonisolated private final class PullRequestServer: Sendable {
   let mergeAnswer: HttpResponse
   let hostPage: Bool
   let workspaceDetail = Mutex<HttpResponse?>(nil)
+  let reviewStarted = Mutex(false)
+  let acceptDraft = Mutex(false)
+  let servesReview: Bool
 
-  init(mergeAnswer: HttpResponse = .json("{}"), hostPage: Bool = false) {
+  init(mergeAnswer: HttpResponse = .json("{}"), hostPage: Bool = false, servesReview: Bool = false)
+  {
+    self.servesReview = servesReview
     self.hostPage = hostPage
     self.mergeAnswer = mergeAnswer
   }
@@ -64,11 +69,22 @@ nonisolated private final class PullRequestServer: Sendable {
       )
     }
     if path.contains("/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/") {
-      switch path.split(separator: "/").last {
+      let method = String(path.split(separator: "/").last ?? "")
+      if servesReview, let response = reviewReply(method) { return response }
+      switch method {
       case "GetCapabilities":
+        var methods = [
+          "GetPullRequest", "ListPullRequestFiles", "GetPullRequestDiff", "ListPullRequestCommits",
+          "ListReviewThreads", "ListReviewThreadComments", "UpdateLabels",
+        ]
+        if servesReview {
+          methods += [
+            "GetPendingReview", "StartPendingReview", "AddPendingReviewComment",
+            "SubmitPendingReview", "DiscardPendingReview",
+          ]
+        }
         return .json(
-          #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","UpdateLabels"]}"#
-        )
+          "{\"capabilities\":[" + methods.map { "\"\($0)\"" }.joined(separator: ",") + "]}")
       case "GetPullRequest":
         return workspaceDetail.withLock { $0 } ?? .json("{\"payload\":\(info)}")
       case "ListPullRequestFiles": return .json(#"{"payload":{"files":[]}}"#)
@@ -78,6 +94,30 @@ nonisolated private final class PullRequestServer: Sendable {
       }
     }
     return nil
+  }
+
+  private func reviewReply(_ method: String) -> HttpResponse? {
+    switch method {
+    case "GetPendingReview":
+      let review =
+        reviewStarted.withLock { $0 }
+        ? #"{"id":"review-a","body":"","commit_oid":"abc","comment_count":0,"read_count":0}"#
+        : "null"
+      return .json(
+        #"{"payload":{"object":"session.github.pr_pending_review","head_sha":"abc","review":\#(review),"threads":[],"unplaced":[],"complete":true}}"#
+      )
+    case "StartPendingReview":
+      reviewStarted.withLock { $0 = true }
+      return .json(#"{"payload":{"pr_url":"\#(prURL)","review_id":"review-a","commit_oid":"abc"}}"#)
+    case "AddPendingReviewComment":
+      guard acceptDraft.withLock({ $0 }) else {
+        return .json(#"{"message":"Thread changed."}"#, status: 400)
+      }
+      return .json(
+        #"{"payload":{"pr_url":"\#(prURL)","review_id":"review-a","thread_id":"thread-a","comment":{"id":"draft-a","body":"Please explain."}}}"#
+      )
+    default: return nil
+    }
   }
 
   private func legacyReply(_ method: String, path: String) -> HttpResponse {
@@ -244,6 +284,69 @@ struct SessionPanelStorePullRequestTests {
     #expect(!restored.held(PullRequestWriteHolds.key(scope: scope, sessionID: "other", url: prURL)))
     restored.acknowledge(key)
     #expect(!restored.held(key))
+  }
+
+  @Test func startedReviewRecoversItsFailedCommentWithoutRepeatingEitherWrite() async throws {
+    let server = PullRequestServer(hostPage: true, servesReview: true)
+    let initial = try await connectedStore(server)
+    let suite = "Review-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func open(_ user: String) async -> SessionPanelStore {
+      let store = SessionPanelStore(
+        sessionID: "conv_a", core: initial.core, preferences: defaults,
+        writeHolds: PullRequestWriteHolds(defaults: defaults))
+      store.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: user) }
+      await store.showPullRequest(prURL)
+      return store
+    }
+    let first = await open("reader")
+    first.setReviewReply("Please explain.", for: "thread-a")
+    #expect(first.canAddPendingReviewDraft)
+    #expect(await first.addPendingReviewDraft(thread: "thread-a") == false)
+    #expect(first.recoveredDraftReviewIsCurrent)
+    #expect(!first.canPublishReviewComment)
+    #expect(await first.replyToReviewThread("thread-a") == false)
+    #expect(first.reviewReplies["thread-a"] == "Please explain.")
+    let other = await open("other")
+    #expect(other.recoveredDraftBody == nil)
+    let restored = await open("reader")
+    #expect(restored.recoveredDraftBody == "Please explain.")
+    #expect(restored.restorePendingDraft())
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    #expect(server.bodies("POST", prefix + "StartPendingReview").count == 1)
+    #expect(server.bodies("POST", prefix + "AddPendingReviewComment").count == 1)
+    server.acceptDraft.withLock { $0 = true }
+    #expect(await restored.addPendingReviewDraft(thread: "thread-a"))
+    #expect(restored.recoveredDraftBody == nil && restored.reviewReplies["thread-a"] == nil)
+    #expect(server.bodies("POST", prefix + "StartPendingReview").count == 1)
+    #expect(server.bodies("POST", prefix + "AddPendingReviewComment").count == 2)
+  }
+
+  @Test func draftReconciliationRequiresTheSameAccountReviewAndACompleteDeletionRead() {
+    let draft = PendingReviewDraft(
+      id: "draft-a", body: "Revised", path: "notes.md", line: 3,
+      canUpdate: true, canDelete: true)
+    let summary = PendingReviewSummary(
+      id: "review-a", body: "", commitOid: "head-a", commentCount: 1, readCount: 1)
+    var page = PendingReviewPage(
+      headSha: "head-a", review: summary, drafts: [draft], complete: true)
+    let edited = PullRequestWriteEvidence.editedDraft(
+      review: "review-a", comment: "draft-a",
+      bodyDigest: PullRequestWriteEvidence.digest("Revised"), account: "reader")
+    #expect(edited.confirmed(by: page, account: "reader"))
+    #expect(!edited.confirmed(by: page, account: "different"))
+    let deleted = PullRequestWriteEvidence.deletedDraft(
+      review: "review-a", comment: "draft-a", account: "reader")
+    #expect(!deleted.confirmed(by: page, account: "reader"))
+    page.drafts = []
+    page.complete = false
+    #expect(!deleted.confirmed(by: page, account: "reader"))
+    page.complete = true
+    #expect(deleted.confirmed(by: page, account: "reader"))
+    page.review = nil
+    #expect(!deleted.confirmed(by: page, account: "reader"))
+    #expect(!PullRequestWriteEvidence.checkProvider.confirmed(by: page, account: "reader"))
   }
 
 }

@@ -79,6 +79,10 @@ public final class SessionPanelStore {
   public internal(set) var linkedHostOffline = false
   /// The open pull request's inline review threads, read while the Changes tab shows.
   public internal(set) var reviewThreads: CreationLoad<ReviewThreadsPage> = .idle
+  var privateReview: CreationLoad<PendingReviewPage> = .idle
+  var privateReviewScope: String?
+  var reviewReadGeneration = 0
+  var draftRecoveryRevision = 0
   /// The lines a new review thread is being written on, and its text.
   public internal(set) var newReviewThread: ReviewThreadDraft?
   /// Replies being written, by thread.

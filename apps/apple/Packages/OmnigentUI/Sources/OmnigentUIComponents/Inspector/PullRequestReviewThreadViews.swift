@@ -171,8 +171,10 @@ struct PullRequestReviewThreadCard: View {
         prompt: "Write a reply\u{2026}", text: thread.reply, isBusy: actions.isBusy,
         problem: nil,
         destination: .provider(account: actions.account, providerName: actions.providerName),
-        setText: { actions.setReply?(thread.id, $0) }, post: { reply(thread.id) },
-        postTitle: "Reply")
+        setText: { actions.setReply?(thread.id, $0) },
+        post: actions.canPublishImmediately ? { @MainActor in reply(thread.id) } : nil,
+        postTitle: "Reply", stageTitle: actions.stageTitle,
+        stage: actions.stage.map { stage in { @MainActor in stage(thread.id) } })
     } else if !thread.reply.isEmpty {
       Text("Your reply draft is saved. Replying is unavailable with the current permissions.")
         .font(.callout)
@@ -228,8 +230,11 @@ struct PullRequestNewThreadCard: View {
         text: state.body, isBusy: actions.isBusy, problem: state.problem,
         destination: state.toAgent
           ? .agent : .newThread(account: actions.account, providerName: actions.providerName),
-        setText: { actions.setNewBody?($0) }, post: canPost ? actions.postNew : nil,
-        postTitle: "Comment", cancel: actions.cancelNew)
+        setText: { actions.setNewBody?($0) },
+        post: canPost && (state.toAgent || actions.canPublishImmediately) ? actions.postNew : nil,
+        postTitle: "Comment", cancel: actions.cancelNew, stageTitle: actions.stageTitle,
+        stage: canPost && !state.toAgent
+          ? actions.stage.map { stage in { @MainActor in stage(nil) } } : nil)
     }
     // The conversation being written is edged in the focus color.
     .cardSurface(cornerRadius: Theme.Radius.small, stroke: ThemeColor.focus)

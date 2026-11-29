@@ -93,6 +93,18 @@ enum PaletteCatalog {
           id: "all-pull-requests", title: "Show all pull requests",
           detail: "This session", symbol: TabKind.pullRequest.systemImage, target: .pullRequests))
     }
+    if state.canFinishReview {
+      pages.append(
+        PaletteEntry(
+          id: "finish-review", title: "Finish Review…",
+          detail: "Selected pull request", symbol: "checkmark.bubble", target: .finishReview))
+    }
+    if state.canDiscardReview {
+      pages.append(
+        PaletteEntry(
+          id: "discard-review", title: "Discard Pending Review…",
+          detail: "Selected pull request", symbol: "trash", target: .discardReview))
+    }
     if state.showsWorkflows {
       pages.append(
         PaletteEntry(

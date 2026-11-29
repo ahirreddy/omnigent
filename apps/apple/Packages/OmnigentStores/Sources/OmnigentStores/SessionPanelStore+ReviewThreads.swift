@@ -139,7 +139,8 @@ extension SessionPanelStore {
   /// - Returns: Whether the reply was posted.
   @discardableResult
   public func replyToReviewThread(_ threadID: String) async -> Bool {
-    guard let url = openPullRequest, let body = reviewReplies[threadID] else { return false }
+    guard canPublishReviewComment, let url = openPullRequest, let body = reviewReplies[threadID]
+    else { return false }
     let comment = await edit(.reviewComment, evidence: .checkProvider) { core, session in
       try await core.replyToReviewThread(
         sessionId: session, prUrl: url, threadId: threadID, body: body)
@@ -223,7 +224,7 @@ extension SessionPanelStore {
       return false
     }
     if newReviewThread?.destination == .agent { return await startLocalComment() }
-    guard let url = openPullRequest, let draft = newReviewThread,
+    guard canPublishReviewComment, let url = openPullRequest, let draft = newReviewThread,
       let pullRequest = detail.value?.pullRequest, let head = pullRequest.headSha,
       let base = pullRequest.baseSha
     else { return false }

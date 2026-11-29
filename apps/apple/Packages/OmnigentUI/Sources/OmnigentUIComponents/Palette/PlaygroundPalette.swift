@@ -24,7 +24,7 @@ extension PlaygroundModel {
       guard let self else { return }
       switch target {
       case .pickSession, .sessionCommand, .pageCommand, .focusedCommand, .sidebarView,
-        .pullRequests, .featureOverrides, .enableQuickPick:
+        .pullRequests, .finishReview, .discardReview, .featureOverrides, .enableQuickPick:
         break
       case .newSession: selection = .newSession
       case .session(let id): selection = .session(id)

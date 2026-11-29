@@ -75,6 +75,23 @@ struct PullRequestPanelTests {
     return try #require(connection.makePanelStore("conv_a"))
   }
 
+  @Test(
+    "The host review control shows its authoritative total even when only some drafts were read")
+  func pendingReviewCount() async throws {
+    let server = server()
+    servePendingReview(on: server, detail: githubInfo)
+    let panel = try await panel(server)
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "viewer") }
+    await panel.showPullRequest(pullRequestURL)
+    let control = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).pendingReview)
+    let shown = OffscreenWindow(control, width: 350, height: 100)
+    defer { shown.close() }
+    #expect(try shown.shows("Finish review · 4"))
+    let review = try #require(panel.pendingReview.value?.review)
+    #expect(panel.canSubmitReview(review, event: .comment, body: ""))
+    #expect(!panel.canSubmitReview(review, event: .requestChanges, body: ""))
+  }
+
   @Test("Unlink, Turn Off Auto-Merge and dismissing a failed edit reach the panel")
   func smallerEdits() async throws {
     let server = server()

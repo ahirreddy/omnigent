@@ -16,8 +16,12 @@ struct PaletteAdapter: ViewModifier {
   var sessionMatches = PaletteSessionMatches()
   var savedViews: [SidebarSavedView] = []
   var savedViewActions: SidebarSavedViewActions?
-  var openAllPullRequests: (@MainActor () -> Void)?
+  var windowTabs: WindowTabs?
   @State private var showsFeatureOverrides = false
+  @State private var reviewCommands: [String: ReviewMenuCommand] = [:]
+  private var selectedReview: ReviewMenuCommand? {
+    session.tabs.selected.flatMap { reviewCommands[$0.id] }
+  }
   @Environment(\.openSettingsAt) private var openSettingsAt
   #if os(iOS)
     @State private var sidebarToggle = SidebarToggle()
@@ -40,6 +44,7 @@ struct PaletteAdapter: ViewModifier {
     .onChange(of: session.connection.pages?.quickPickEnabled) { _, enabled in
       if enabled != true { showsFeatureOverrides = false }
     }
+    .onPreferenceChange(ReviewMenuPreference.self) { reviewCommands = $0 }
   }
 
   var state: PaletteViewState {
@@ -69,7 +74,9 @@ struct PaletteAdapter: ViewModifier {
     // Gated as the sidebar rows are, on what the server offers.
     state.quickPickAvailable = connection.pages?.featureDefault(.quickPick) != nil
     state.usesFuzzySearch = !state.quickPickAvailable || connection.pages?.quickPickEnabled == true
-    state.showsPullRequests = openAllPullRequests != nil
+    state.showsPullRequests = windowTabs?.pullRequestLauncher() != nil
+    state.canFinishReview = selectedReview?.canFinish == true
+    state.canDiscardReview = selectedReview?.canDiscard == true
     state.showsAutomations = connection.pages?.offered?.automations == true
     state.showsWorkflows = connection.pages?.offered?.workflows == true
     state.showsUsage = connection.pages?.offered?.usage == true
@@ -211,16 +218,15 @@ struct PaletteAdapter: ViewModifier {
     }
     switch target {
     case .featureOverrides, .enableQuickPick: featureCommand(target)
+    case .finishReview, .discardReview: selectedReview?.perform(target)
     case .sidebarView(let command): savedViewActions?.perform(command)
-    case .pullRequests: openAllPullRequests?()
+    case .pullRequests: windowTabs?.pullRequestLauncher()?()
     case .nextRequest: nextRequest()
     case .server(let url):
       selection = nil
       session.signIn.connect(url)
-    case .settings:
-      openSettingsAt?(.tab(SettingsNavigator.generalTab))
-    case .searchSettings:
-      openSettingsAt?(.search)
+    case .settings, .searchSettings:
+      openSettingsAt?(target == .settings ? .tab(SettingsNavigator.generalTab) : .search)
     case .toggleSidebar:
       #if os(macOS)
         // The split view's own toggle, as View > Show Sidebar sends it.

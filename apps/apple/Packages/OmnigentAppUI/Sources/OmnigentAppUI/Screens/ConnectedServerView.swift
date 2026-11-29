@@ -36,7 +36,6 @@ public struct ConnectedServerView: View {
   #if os(macOS)
     @State private var chromeWiring = SessionChromeWiring()
   #endif
-  /// The session a chat tab's Rename Session is renaming.
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.openSettingsAt) private var openSettingsAt
   @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
@@ -117,7 +116,7 @@ public struct ConnectedServerView: View {
       PaletteAdapter(
         session: session, selection: $selection, sessionMatches: sidebar.paletteMatches,
         savedViews: savedViewAccount.map(sidebar.savedViews.views) ?? [],
-        savedViewActions: savedViewActions, openAllPullRequests: windowTabs.pullRequestLauncher())
+        savedViewActions: savedViewActions, windowTabs: tabs)
     )
     .modifier(SidebarSavedViewPrompt(model: sidebar, account: savedViewAccount))
     .background { SidebarSessionShortcuts(open: openNumberedSession) }
@@ -371,10 +370,11 @@ extension ConnectedServerView {
         PullRequestTabPage(
           session: session, sessionID: sessionID, url: url,
           opener: linkOpener(from: .tab(tab.id), in: sessionID),
-          open: { routes.openPullRequest(in: sessionID, url: $0) })
+          open: { routes.openPullRequest(in: sessionID, url: $0) }
+        )
+        .environment(\.reviewTabID, tab.id)
       case .remoteBrowser(let sessionID, let tabID):
         remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
-
       }
     }
     .id(tab.id)

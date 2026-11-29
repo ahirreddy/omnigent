@@ -110,6 +110,12 @@ public struct PullRequestReviewActions {
   public var setReply: (@MainActor (_ threadID: String, _ text: String) -> Void)?
   /// Posts a thread's reply.
   public var reply: (@MainActor (_ threadID: String) -> Void)?
+  /// Adds the entered reply or selected lines as a private draft.
+  public var stage: (@MainActor (_ thread: String?) -> Void)?
+  /// A host with pending-review support requires a confirmed empty review before posting publicly.
+  public var canPublishImmediately = true
+  /// What the private draft action will do.
+  public var stageTitle = "Add to review"
   /// Reads a thread's older comments.
   public var loadOlder: (@MainActor (_ threadID: String) -> Void)?
   /// Keeps the new conversation's text.

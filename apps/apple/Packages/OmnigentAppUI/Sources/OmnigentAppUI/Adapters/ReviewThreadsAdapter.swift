@@ -198,7 +198,15 @@ enum ReviewThreadsAdapter {
     _ panel: SessionPanelStore, permissions: Permissions, caps: PullRequestCapabilities
   ) -> PullRequestReviewActions {
     var actions = PullRequestReviewActions()
-    actions.isBusy = panel.pendingEdit != nil
+    actions.isBusy = panel.pendingEdit != nil || panel.hasUnconfirmedPullRequestWrite
+    if panel.offersPendingReview {
+      actions.canPublishImmediately = panel.canPublishReviewComment
+      if permissions.canEdit && panel.canAddPendingReviewDraft {
+        actions.stageTitle =
+          panel.pendingReview.value?.review == nil ? "Start a review" : "Add to review"
+        actions.stage = { thread in Task { await panel.addPendingReviewDraft(thread: thread) } }
+      }
+    }
     actions.account = panel.detail.value?.selectedAccount
     actions.providerName = panel.detail.value?.providerName ?? "GitHub"
     actions.loadOlder = { id in Task { await panel.loadOlderReviewComments(id) } }

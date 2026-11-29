@@ -32,6 +32,8 @@ struct PullRequestCommentField: View {
   let post: (@MainActor () -> Void)?
   let postTitle: String
   var cancel: (@MainActor () -> Void)?
+  var stageTitle = "Add to review"
+  var stage: (@MainActor () -> Void)?
   var lineLimit = 1...8
   /// The field's accessibility identifier.
   var identifier: String?
@@ -81,6 +83,10 @@ struct PullRequestCommentField: View {
           Button("Cancel", action: cancel)
             .buttonStyle(.bordered)
             .disabled(isBusy)
+        }
+        if let stage {
+          Button(stageTitle, action: stage).buttonStyle(.bordered)
+            .disabled(isBusy || blank || problem != nil)
         }
         if let post {
           postButton(post)

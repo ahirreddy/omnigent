@@ -28,6 +28,9 @@ enum PullRequestPanelSlots {
     }
     extras.reviewersTruncated = panel.reviewCandidates.value?.hasMore == true
     if panel.openPullRequest != nil { extras.changes = changes(panel, canEdit: canEdit) }
+    if panel.offersPendingReview {
+      extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))
+    }
     extras.opensChanges = panel.opensChangesTab
     extras.labelChoices = choices(panel.repositoryLabels) {
       $0.labels.map(PullRequestDetailAdapter.label)

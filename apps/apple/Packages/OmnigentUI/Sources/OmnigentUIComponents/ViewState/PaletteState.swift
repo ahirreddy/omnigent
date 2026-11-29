@@ -12,6 +12,8 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case pickSession(String)
   /// Run an action on the session highlighted in search.
   case sessionCommand(source: UUID, session: String, id: String)
+  /// Finish or discard the pending review in the selected tab.
+  case finishReview, discardReview
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
   /// Configure device-local UI features advertised by this server.
@@ -138,6 +140,10 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var usesFuzzySearch = true
   /// The session host serves the pull request page.
   public var showsPullRequests = false
+  /// Which pending-review actions the selected tab offers.
+  public var canFinishReview = false
+  /// The selected review has a known draft count and its host serves discarding.
+  public var canDiscardReview = false
   /// Current server's display name.
   public var scope: String
   /// Available sessions, newest first.

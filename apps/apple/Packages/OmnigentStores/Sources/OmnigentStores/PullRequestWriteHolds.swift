@@ -11,6 +11,9 @@ enum PullRequestWriteEvidence: Codable, Equatable {
   case merged
   case autoMergeDisabled
   case account(String)
+  case startedReview(commit: String, account: String?)
+  case editedDraft(review: String, comment: String, bodyDigest: String, account: String?)
+  case deletedDraft(review: String, comment: String, account: String?)
   case checkProvider
 
   static func digest(_ text: String) -> String {
@@ -36,9 +39,24 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     case .autoMergeDisabled:
       return pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil
     case .account(let login): return info.selectedAccount == login
-    case .checkProvider: return false
+    case .startedReview, .editedDraft, .deletedDraft, .checkProvider: return false
     }
   }
+  func confirmed(by page: PendingReviewPage, account: String?) -> Bool {
+    guard let pending = page.review else { return false }
+    switch self {
+    case .startedReview(let commit, let owner):
+      return owner == account && pending.commitOid == commit
+    case .editedDraft(let review, let comment, let digest, let owner):
+      return owner == account && pending.id == review
+        && page.drafts.contains { $0.id == comment && Self.digest($0.body) == digest }
+    case .deletedDraft(let review, let comment, let owner):
+      return owner == account && pending.id == review && page.complete
+        && !page.drafts.contains { $0.id == comment }
+    default: return false
+    }
+  }
+
 }
 
 /// Persists the intent before dispatch so a relaunched window never repeats an uncertain change.
@@ -95,6 +113,13 @@ final class PullRequestWriteHolds {
   func reconcile(_ key: String, token: UUID, url: String, with info: PullRequestInfo) {
     guard canReview(key), let record = read(key), record.token == token,
       record.evidence.confirmed(by: info, url: url)
+    else { return }
+    clear(key)
+  }
+
+  func reconcile(_ key: String, token: UUID, with page: PendingReviewPage, account: String?) {
+    guard canReview(key), let record = read(key), record.token == token,
+      record.evidence.confirmed(by: page, account: account)
     else { return }
     clear(key)
   }
