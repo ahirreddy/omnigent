@@ -130,6 +130,8 @@ Configure a locally installed CLI in `~/.omnigent/host-launcher.json`. The first
 type is the default. The app appends the chosen type to the start arguments. After a successful
 start, it uses the SSH arguments with OpenSSH options to run the host command on the instance.
 The remote command must be available there and able to sign in to the selected server.
+Set the optional `loopbackHostCommand` argument list when a server forwarded from this Mac
+needs a different host executable or environment. Other servers use `hostCommand`.
 Naming, stop and extend settings are optional. The instance selector applies to every operation,
 including SSH. An empty name selects the provider’s default. The example reads cached hostnames
 from `~/.compute/hostname` and `~/.compute-<name>/hostname`. An optional marker file

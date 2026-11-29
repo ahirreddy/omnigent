@@ -9,7 +9,19 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
   let executable: String
   private let startArguments: [String]
   let sshArguments: [String]
-  private let hostCommand: [String]
+  private let hostCommand: HostCommand
+  private let loopbackHostCommand: HostCommand?
+
+  private struct HostCommand: Decodable, Sendable {
+    let arguments: [String]
+
+    init(from decoder: any Decoder) throws {
+      arguments = try decoder.singleValueContainer().decode([String].self)
+      guard !arguments.isEmpty, arguments.allSatisfy({ !$0.isEmpty }) else {
+        throw LauncherError.invalidConfiguration
+      }
+    }
+  }
   /// Optional lifecycle commands supported by this provider.
   public let management: Management?
 
@@ -46,8 +58,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       !launcher.instanceTypes.isEmpty,
       launcher.instanceTypes.allSatisfy({ !$0.isEmpty }),
       Set(launcher.instanceTypes).count == launcher.instanceTypes.count,
-      launcher.executable.hasPrefix("/"), !launcher.hostCommand.isEmpty,
-      launcher.hostCommand.allSatisfy({ !$0.isEmpty }),
+      launcher.executable.hasPrefix("/"),
       FileManager.default.isExecutableFile(atPath: launcher.executable)
     else {
       throw LauncherError.invalidConfiguration
@@ -71,7 +82,8 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       commands.append(Self.shellCommand([executable] + stopArguments))
     }
     let origin = try ServerOrigin(url: server)
-    var host = hostCommand + ["--no-open"]
+    let command = origin.isLoopback ? loopbackHostCommand ?? hostCommand : hostCommand
+    var host = command.arguments + ["--no-open"]
     var target = server.absoluteString
     var mapping: String?
     let notice: String

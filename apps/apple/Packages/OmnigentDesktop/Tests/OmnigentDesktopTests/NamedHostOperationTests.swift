@@ -18,6 +18,9 @@ struct NamedHostOperationTests {
     let server = try #require(URL(string: "https://one.example.test"))
     let restart = try launcher.terminalScript(
       instanceType: "small", server: server, instanceName: "one", restarting: true)
+    let local = try #require(URL(string: "http://localhost:6767"))
+    let connect = try launcher.terminalScript(instanceType: nil, server: local, connectOnly: true)
+    #expect(connect.contains("local-host") && !restart.contains("local-host"))
     let extend = try launcher.extendScript(instanceName: "", mode: "overnight")
     #expect(throws: (any Error).self) {
       try launcher.extendScript(instanceName: "two", mode: "never")
@@ -131,6 +134,7 @@ struct NamedHostOperationTests {
     let config: [String: Any] = [
       "name": "Compute", "executable": executable.path, "instanceTypes": ["small"],
       "startArguments": ["start"], "sshArguments": ["ssh"], "hostCommand": ["omni", "host"],
+      "loopbackHostCommand": ["local-host"],
       "management": [
         "stopArguments": ["stop"], "extendArguments": ["extend"], "extensionModes": ["overnight"],
         "inventory": [
