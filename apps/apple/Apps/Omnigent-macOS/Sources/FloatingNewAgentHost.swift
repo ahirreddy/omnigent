@@ -104,6 +104,7 @@ final class FloatingNewAgentHost {
       .appearanceSettings(theme)
       .omnigentAppearance(theme)
       .environment(\.useThisMachine, useThisMachine)
+      .remoteHostLaunching(available: desktop.localServer.capability.isAvailable)
       .environment(
         \.openSettingsAt,
         OpenSettingsDestinationAction { [weak self] destination in

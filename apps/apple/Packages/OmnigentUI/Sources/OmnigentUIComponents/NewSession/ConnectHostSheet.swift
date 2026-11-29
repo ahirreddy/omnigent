@@ -7,6 +7,9 @@ public struct ConnectHostSheet: View {
   private let serverURL: String
   private let useThisMachine: (@MainActor () async -> String?)?
   private let close: @MainActor () -> Void
+  @Environment(\.remoteHostProviderSource) private var remoteHostProviderSource
+  @State private var remoteProvider: RemoteHostProvider?
+  @State private var providerError: String?
   @State private var isConnecting = false
   @State private var status: String?
 
@@ -34,6 +37,11 @@ public struct ConnectHostSheet: View {
           CopyCommandButton(command: "omni host --server \(Self.shellQuoted(serverURL))")
         } footer: {
           Text("The host appears in the Host menu once it connects.")
+        }
+        if let remoteProvider {
+          RemoteHostSection(serverURL: serverURL, provider: remoteProvider)
+        } else if let providerError {
+          Section("Remote host") { Text(providerError) }
         }
         if let useThisMachine {
           Section {
@@ -66,6 +74,13 @@ public struct ConnectHostSheet: View {
     #if os(macOS)
       .frame(width: 480)
     #endif
+    .task {
+      do {
+        remoteProvider = try remoteHostProviderSource?.load()
+      } catch {
+        providerError = "Could not load your remote host launcher. \(error.localizedDescription)"
+      }
+    }
     .accessibilityIdentifier("connect-host-sheet")
   }
 

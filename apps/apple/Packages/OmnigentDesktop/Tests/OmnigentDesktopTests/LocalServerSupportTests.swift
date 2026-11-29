@@ -216,6 +216,76 @@ struct LocalServerRecordTests {
   }
 }
 
+@Suite("Remote host launcher")
+struct RemoteHostLauncherTests {
+  @Test("A configured provider starts the chosen size and runs the host on the selected server")
+  func launch() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let directory = root.appending(path: ".omnigent")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer {
+      do { try FileManager.default.removeItem(at: root) } catch { Issue.record("\(error)") }
+    }
+    #expect(try RemoteHostLauncher.load(home: root) == nil)
+    let executable = directory.appending(path: "example provider")
+    // Model the provider handing SSH's final argument to the remote shell.
+    let stub = """
+      #!/bin/sh
+      if [ "$1" = start ]; then echo "$2" > size; exit "$START_STATUS"; fi
+      for last do printf '%s\\n' "$last" >> ssh; done
+      /bin/sh -c "$last"
+      """
+    try Data(stub.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    let config: [String: Any] = [
+      "name": "Example", "executable": executable.path, "instanceTypes": ["Small", "Large"],
+      "startArguments": ["start"], "sshArguments": ["ssh"], "hostCommand": ["printf", "%s\\n"],
+    ]
+    let file = directory.appending(path: "host-launcher.json")
+    try JSONSerialization.data(withJSONObject: config).write(to: file)
+    let launcher = try #require(try RemoteHostLauncher.load(home: root))
+    #expect(launcher.instanceTypes == ["Small", "Large"])
+    let server = try #require(URL(string: "https://example.test/team?o=1&name=it's"))
+    #expect(throws: (any Error).self) {
+      try launcher.terminalScript(instanceType: "unknown", server: server)
+    }
+
+    func read(_ name: String) throws -> String {
+      try String(contentsOf: root.appending(path: name), encoding: .utf8)
+    }
+    #expect(try run(launcher, server: server, in: root, startStatus: "7").0 == 7)
+    #expect(!FileManager.default.fileExists(atPath: root.appending(path: "ssh").path))
+    let (status, output) = try run(launcher, server: server, in: root, startStatus: "0")
+    #expect(status == 0)
+    #expect(try read("size") == "Large\n")
+    #expect(output.hasSuffix("--no-open\n--background\n--server\n\(server.absoluteString)\n"))
+    let local = try #require(URL(string: "http://127.0.0.1:6767"))
+    let (localStatus, localOutput) = try run(launcher, server: local, in: root, startStatus: "0")
+    #expect(localStatus == 0)
+    #expect(try read("ssh").contains("-R\n127.0.0.1:6767:127.0.0.1:6767\n"))
+    #expect(localOutput.hasSuffix("--no-open\n--server\nhttp://127.0.0.1:6767\n"))
+  }
+
+  private func run(
+    _ launcher: RemoteHostLauncher, server: URL, in root: URL, startStatus: String
+  ) throws -> (Int32, String) {
+    let script = try launcher.terminalScript(instanceType: "Large", server: server)
+    let file = root.appending(path: "launch.command")
+    try Data(script.utf8).write(to: file)
+    let process = Process()
+    process.executableURL = URL(filePath: "/bin/sh")
+    process.arguments = [file.path]
+    process.currentDirectoryURL = root
+    process.environment = ["START_STATUS": startStatus]
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    process.waitUntilExit()
+    let data = try output.fileHandleForReading.readToEnd() ?? Data()
+    return (process.terminationStatus, try #require(String(data: data, encoding: .utf8)))
+  }
+}
+
 @Suite("posix_spawn runner")
 struct PosixSpawnProcessRunnerTests {
   @Test("captures both pipes, reports the exit, and resets the environment")

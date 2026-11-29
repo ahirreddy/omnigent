@@ -1,5 +1,7 @@
 import OmnigentBrowser
 import OmnigentDesktop
+import OmnigentUIComponents
+import SwiftUI
 
 #if OMNIGENT_CHROMIUM
   import OmnigentBrowserChromium
@@ -70,5 +72,18 @@ extension AppEdition {
     case .developerID: .available
     case .appStore: .unavailable(.appSandbox)
     }
+  }
+}
+
+extension View {
+  func remoteHostLaunching(available: Bool) -> some View {
+    environment(
+      \.remoteHostProviderSource,
+      RemoteHostProviderSource {
+        guard available, let launcher = try RemoteHostLauncher.load() else { return nil }
+        return RemoteHostProvider(name: launcher.name, instanceTypes: launcher.instanceTypes) {
+          try await launcher.open(instanceType: $0, server: $1)
+        }
+      })
   }
 }

@@ -106,6 +106,29 @@ compile-time difference is the `OMNIGENT_CHROMIUM` Swift condition, read in
 - Both editions register the `omnigent://` scheme. With both installed,
   LaunchServices picks one, so use `open -a <app> omnigent://...` to target one.
 
+### Launch a remote host from the Mac
+
+In the Developer ID edition, open **New Session → Host → Connect new host…**, pick an instance type,
+and choose **Launch in Terminal**. Complete the provider's setup or sign-in there. Once Omni
+registers, choose **Done** and select the host. For a loopback server, keep Terminal open for
+the SSH tunnel. For a remote server, the host runs in the background.
+
+Configure a locally installed CLI in `~/.omnigent/host-launcher.json`. The first instance
+type is the default. The app appends the chosen type to the start arguments. After a successful
+start, it uses the SSH arguments with OpenSSH options to run the host command on the instance.
+The remote command must be available there and able to sign in to the selected server.
+
+```json
+{
+  "name": "Compute",
+  "executable": "/usr/local/bin/compute",
+  "instanceTypes": ["standard", "large"],
+  "startArguments": ["start"],
+  "sshArguments": ["ssh"],
+  "hostCommand": ["omni", "host"]
+}
+```
+
 ### Distribution
 
 - **Developer ID (`OmnigentMac`).** Fetch a universal CEF first

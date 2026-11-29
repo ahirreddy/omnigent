@@ -74,6 +74,7 @@ struct ServerWindowRoot: View {
       serverSwitching: serverSwitching(session, openSettingsAt: .settingsPage(settings))
     )
     .environment(\.useThisMachine, useThisMachine)
+    .remoteHostLaunching(available: desktop.localServer.capability.isAvailable)
     .navigationTitle(Self.title(session, boundTo: id.serverURL))
     .modifier(settingsHost)
     // Before the rest, so only the window's content and its Settings keep the look: the
