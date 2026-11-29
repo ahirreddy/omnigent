@@ -243,7 +243,9 @@ public final class FileTreeModel {
     } else if entry.kind.isDirectory {
       await toggle(entry.path)
     } else {
-      (openFile ?? onOpen)?(entry)
+      var file = entry
+      file.path = location(for: entry.path)
+      (openFile ?? onOpen)?(file)
     }
   }
 
@@ -256,6 +258,7 @@ public final class FileTreeModel {
     }
     do {
       let page = try await source.listDirectory(directory, after: cursor)
+      guard !directory.hasPrefix("/") || source.canBrowseHost else { return }
       if cursor == nil {
         children[directory] = page.entries
       } else {
@@ -327,9 +330,18 @@ public final class FileTreeModel {
 }
 
 extension FileTreeModel {
+  func dismissHostFolders() async {
+    children = children.filter { !$0.key.hasPrefix("/") }
+    cursors = cursors.filter { !$0.key.hasPrefix("/") }
+    listings = listings.filter { !$0.key.hasPrefix("/") }
+    expanded = expanded.filter { !$0.hasPrefix("/") }
+    if root.hasPrefix("/") { await showFolder("") } else { rebuild() }
+  }
+
   /// Shows a folder as the root of the tree and any filename search.
   public func showFolder(_ path: String) async {
-    guard root != path else { return }
+    let path = location(for: path)
+    guard root != path, !path.hasPrefix("/") || source.canBrowseHost else { return }
     root = path
     selection = nil
     pendingSearch?.cancel()
@@ -347,13 +359,14 @@ extension FileTreeModel {
       filter = ""
       await searchNow()
     }
-    if !root.isEmpty && !path.hasPrefix(root + "/") { await showFolder("") }
+    guard let path = await revealLocation(for: path) else { return }
     let start = root
-    let tail = start.isEmpty ? path[...] : path.dropFirst(start.count + 1)
+    let tail = start.isEmpty ? path[...] : path.dropFirst(start == "/" ? 1 : start.count + 1)
     var folder = start
     await loadRoot()
     for component in tail.split(separator: "/") {
-      let next = folder.isEmpty ? String(component) : "\(folder)/\(component)"
+      let next =
+        folder.isEmpty ? String(component) : (folder == "/" ? "/" : folder + "/") + component
       while children[folder]?.contains(where: { $0.path == next }) != true,
         let cursor = cursors[folder], !loadingMore.contains(folder)
       {

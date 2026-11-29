@@ -25,7 +25,7 @@ struct WorkspaceDocumentBrowser<Content: View>: View {
           #if os(macOS)
             HSplitView {
               if wide && docked { rail.frame(minWidth: 175, idealWidth: 240, maxWidth: 390) }
-              content.frame(maxWidth: .infinity)
+              documentContent.frame(maxWidth: .infinity)
             }
           #else
             HStack(spacing: 0) {
@@ -33,7 +33,7 @@ struct WorkspaceDocumentBrowser<Content: View>: View {
                 rail.frame(width: 240)
                 Divider()
               }
-              content
+              documentContent
             }
           #endif
         }
@@ -92,7 +92,9 @@ struct WorkspaceDocumentBrowser<Content: View>: View {
             Task { await model.open(.file(path: path, line: nil)) }
           }
         }
-      } else if let path = model.document?.path, SpreadsheetFormat.of(path: path) == nil {
+      } else if let path = model.document?.path, !path.hasPrefix("/"),
+        SpreadsheetFormat.of(path: path) == nil
+      {
         Button("Show Changes", systemImage: "plus.forwardslash.minus") {
           Task { await model.open(.diff(path: path)) }
         }
@@ -102,6 +104,16 @@ struct WorkspaceDocumentBrowser<Content: View>: View {
     .buttonStyle(.borderless)
     .padding(.horizontal, 12)
     .padding(.vertical, 5)
+  }
+
+  @ViewBuilder private var documentContent: some View {
+    if model.document?.path.hasPrefix("/") == true && !model.source.canBrowseHost {
+      ContentUnavailableView(
+        "Owner access required", systemImage: "lock",
+        description: Text("Only the session owner can view files outside the working folder."))
+    } else {
+      content
+    }
   }
 
   private var workingFile: String? {

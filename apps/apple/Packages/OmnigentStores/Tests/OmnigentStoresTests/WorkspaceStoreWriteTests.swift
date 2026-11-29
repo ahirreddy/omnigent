@@ -10,13 +10,13 @@ import Testing
 @MainActor
 @Suite("Workspace files", .timeLimit(.minutes(1)))
 struct WorkspaceStoreWriteTests {
-  private let base = "/v1/sessions/conv_a/resources/environments/default"
+  let base = "/v1/sessions/conv_a/resources/environments/default"
 
   private func workspace(_ server: RouteServer) async throws -> WorkspaceStore {
     try #require(try await connectedStore(server).workspace("conv_a"))
   }
 
-  private func failure(_ call: () async throws -> Void) async -> WorkspaceFailure? {
+  func failure(_ call: () async throws -> Void) async -> WorkspaceFailure? {
     do {
       try await call()
       return nil

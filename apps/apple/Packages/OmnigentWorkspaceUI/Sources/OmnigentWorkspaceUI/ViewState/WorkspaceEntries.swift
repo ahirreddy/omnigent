@@ -231,6 +231,6 @@ nonisolated public enum WorkspacePaths {
   /// - Returns: The parent path, `""` for a top-level entry.
   public static func directory(of path: String) -> String {
     guard let slash = path.lastIndex(of: "/") else { return "" }
-    return String(path[..<slash])
+    return slash == path.startIndex ? "/" : String(path[..<slash])
   }
 }

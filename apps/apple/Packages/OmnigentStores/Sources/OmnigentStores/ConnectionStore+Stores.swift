@@ -89,6 +89,17 @@ extension ConnectionStore {
     guard let core else { return nil }
     let store = WorkspaceStore(sessionID: sessionID, environmentID: environmentID, core: core)
     store.viewerID = { [weak self] in self?.sessionList.viewerID }
+    store.ownerMayBrowse = { [weak self] in
+      guard let self else { return false }
+      let row = sessionList.session(sessionID)
+      let header = conversations[sessionID]?.header
+      guard row != nil || header?.isPlaceholder == false else { return false }
+      let permission = header?.permissionLevel ?? row?.permissionLevel
+      return permission.map { $0 >= 4 } ?? true
+    }
+    store.sessionFolder = { [weak self] in
+      environmentID == "default" ? self?.sessionList.session(sessionID)?.workspace : nil
+    }
     store.comparisonServer = state.serverURL
     workspaceStores[sessionID] = store
     return store

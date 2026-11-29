@@ -25,6 +25,25 @@ public final class WorkspaceStore: WorkspaceDataSource {
 
   /// The server used to scope comparison preferences.
   var comparisonServer: String?
+  @ObservationIgnored var ownerMayBrowse: () -> Bool = { false }
+  @ObservationIgnored var sessionFolder: () -> String? = { nil }
+
+  /// Whether the viewer can request locations outside the working folder.
+  public var canBrowseHost: Bool { ownerMayBrowse() }
+
+  /// The session's working folder while its environment metadata loads.
+  public var workingFolder: String? { environment?.root ?? sessionFolder() }
+
+  /// Resolves a missing working folder when the Files panel opens.
+  public func prepareFolderNavigation() async {
+    if workingFolder?.hasPrefix("/") != true { await loadEnvironment() }
+  }
+
+  private func browse(_ path: String) throws -> WorkspaceBrowseLocation {
+    try core.workspaceBrowseLocation(
+      sessionId: sessionID, environmentId: environmentID, path: path, allowHost: canBrowseHost)
+  }
+
   let core: ClientCore
 
   init(sessionID: String, environmentID: String, core: ClientCore) {
@@ -62,8 +81,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     -> OmnigentWorkspaceUI.DirectoryPage
   {
     let page = try await call {
-      try await core.listWorkspaceDirectory(
-        sessionId: sessionID, environmentId: environmentID, path: path, after: cursor, limit: nil)
+      try await browse(path).list(after: cursor, limit: nil)
     }
     return OmnigentWorkspaceUI.DirectoryPage(
       directory: page.directory, entries: page.entries.map(WorkspaceMapping.entry),
@@ -78,8 +96,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     -> OmnigentWorkspaceUI.WorkspaceFile
   {
     let file = try await call {
-      try await core.readWorkspaceFile(
-        sessionId: sessionID, environmentId: environmentID, path: path)
+      try await browse(path).file()
     }
     return await WorkspaceMapping.file(file)
   }
@@ -106,8 +123,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
     let file = try await call {
-      try await core.readWorkspaceFileBytes(
-        sessionId: sessionID, environmentId: environmentID, path: path)
+      try await browse(path).bytes()
     }
     return OmnigentWorkspaceUI.WorkspaceFileContents(
       path: file.path, data: file.bytes, truncated: file.truncated)
@@ -121,8 +137,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
     let file = try await call {
-      try await core.downloadWorkspaceFile(
-        sessionId: sessionID, environmentId: environmentID, path: path, offset: nil, length: nil)
+      try await browse(path).download(offset: nil, length: nil)
     }
     return OmnigentWorkspaceUI.WorkspaceFileContents(path: file.path, data: file.bytes)
   }
@@ -138,9 +153,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     async throws(WorkspaceFailure) -> WorkspaceVideoChunk
   {
     let part = try await call {
-      try await core.downloadWorkspaceFile(
-        sessionId: sessionID, environmentId: environmentID, path: path, offset: offset,
-        length: length)
+      try await browse(path).download(offset: offset, length: length)
     }
     return WorkspaceVideoChunk(
       data: part.bytes, offset: part.offset, totalLength: part.totalLength,
@@ -154,8 +167,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     let chaptersPath = videoChaptersPath(path: path)
     let file: OmnigentCoreFFI.WorkspaceFile
     do {
-      file = try await core.readWorkspaceFile(
-        sessionId: sessionID, environmentId: environmentID, path: chaptersPath)
+      file = try await browse(chaptersPath).file()
     } catch {
       // Most recordings have no chapters file; the web shows none whatever the read's error.
       return .none
@@ -180,12 +192,10 @@ public final class WorkspaceStore: WorkspaceDataSource {
   public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.PathSearchResult
   {
-    let search = OmnigentCoreFFI.PathSearchQuery(
-      query: query, under: folder, include: splitWorkspaceGlobs(raw: include),
-      exclude: splitWorkspaceGlobs(raw: exclude))
     let result = try await call {
-      try await core.searchWorkspacePaths(
-        sessionId: sessionID, environmentId: environmentID, query: search)
+      try await browse(folder).search(
+        query: query, include: splitWorkspaceGlobs(raw: include),
+        exclude: splitWorkspaceGlobs(raw: exclude), limit: nil)
     }
     return OmnigentWorkspaceUI.PathSearchResult(
       entries: result.entries.map(WorkspaceMapping.entry),
@@ -254,9 +264,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     -> FileSaveResult
   {
     let result = try await call {
-      try await core.saveWorkspaceFile(
-        sessionId: sessionID, environmentId: environmentID, path: path, content: text,
-        base: base)
+      try await browse(path).save(content: text, base: base)
     }
     switch result {
     case .saved: return .saved
@@ -343,6 +351,13 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// - Parameter path: An environment-relative path.
   /// - Returns: The absolute path.
   public func absoluteLocation(of path: String) -> String? {
+    if path.hasPrefix("/") {
+      guard canBrowseHost else { return nil }
+      do { return try browse(path).displayPath() } catch {
+        lastError = coreError(error)
+        return nil
+      }
+    }
     guard let root = environment?.root else { return nil }
     do {
       return try OmnigentCoreFFI.absoluteLocation(root: root, path: path)

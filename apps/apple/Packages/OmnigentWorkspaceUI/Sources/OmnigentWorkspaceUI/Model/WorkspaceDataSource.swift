@@ -16,6 +16,13 @@ nonisolated public enum RepositoryFileLink: Hashable, Sendable {
 ///
 /// Every method throws a `WorkspaceFailure` the views show as is; nothing is retried here.
 public protocol WorkspaceDataSource: AnyObject {
+  /// Whether the session owner may browse the host within the environment's reach.
+  var canBrowseHost: Bool { get }
+  /// Absolute working folder used to position the file tree.
+  var workingFolder: String? { get }
+  /// Loads any folder metadata not already supplied by the session.
+  func prepareFolderNavigation() async
+
   /// One page of a directory, in tree order.
   /// - Parameters:
   ///   - path: The directory, `""` for the root.

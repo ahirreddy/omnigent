@@ -254,6 +254,11 @@ impl WorkspaceRequest {
         identifier(session_id)?;
         identifier(environment_id)?;
         match &operation {
+            WorkspaceOperation::FileDiff(path) | WorkspaceOperation::ReadChatImage { path, .. }
+                if path.is_host() =>
+            {
+                return Err(super::path::PathError::Absolute.into());
+            }
             WorkspaceOperation::ListDirectory(query) => {
                 page_limit(query.limit)?;
                 cursor(query.after.as_deref())?;
@@ -331,7 +336,7 @@ impl WorkspaceRequest {
             query,
             headers: vec![],
         };
-        Ok(match &self.operation {
+        let mut resolved = match &self.operation {
             WorkspaceOperation::ListEnvironments => {
                 route(format!("{resources}/environments"), vec![], vec![])
             }
@@ -422,7 +427,19 @@ impl WorkspaceRequest {
                 }
                 route(format!("{resources}/files"), vec![], pairs)
             }
-        })
+        };
+        let browse_path = match &self.operation {
+            WorkspaceOperation::ListDirectory(DirectoryQuery { path, .. })
+            | WorkspaceOperation::ReadFile(path)
+            | WorkspaceOperation::DownloadFile(FileDownloadQuery { path, .. })
+            | WorkspaceOperation::WriteFile(FileWrite { path, .. })
+            | WorkspaceOperation::SearchPaths(PathSearchQuery { under: path, .. }) => Some(path),
+            _ => None,
+        };
+        if browse_path.is_some_and(WorkspacePath::is_host) {
+            resolved.query.push(("base", "host".into()));
+        }
+        Ok(resolved)
     }
 
     /// The request on `connection`, which must be connected.

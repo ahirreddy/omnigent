@@ -1,11 +1,10 @@
-//! Workspace-relative paths that can never leave the environment root.
+//! Validated paths for workspace resources and explicit owner-directed host browsing.
 //!
 //! Every path the workspace API sends is a [`WorkspacePath`]. Parsing normalizes the input the
 //! way the runner does (`os.path.normpath` in `environment_filesystem._validate_path`) and then
 //! rejects what the server would refuse, before any request:
 //!
-//! - an absolute path (a leading `/`). Browsing outside the workspace (`base=host`) is owner-only
-//!   and not part of this client;
+//! - an absolute path (a leading `/`). Only the explicit host-browsing constructor accepts it;
 //! - any `..` segment, wherever it appears. The server's route layer rejects these even when they
 //!   would resolve inside the root (`_runner_path_segment`), so `a/../b` is refused too;
 //! - NUL and other control characters, which no workspace file name the server serves contains;
@@ -25,6 +24,9 @@ pub enum PathError {
     /// The path starts with `/`.
     #[error("Use a path inside the workspace, not an absolute path.")]
     Absolute,
+    /// An owner-directed browse location was relative.
+    #[error("Choose an absolute host path.")]
+    HostExpected,
     /// The path has a `..` segment.
     #[error("Paths cannot contain `..`.")]
     Traversal,
@@ -39,7 +41,7 @@ pub enum PathError {
     Root,
 }
 
-/// A normalized path relative to an environment root. The empty path is the root.
+/// A normalized workspace-relative path, or an explicitly selected host path with a leading slash.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct WorkspacePath(String);
 
@@ -48,6 +50,25 @@ impl WorkspacePath {
     #[must_use]
     pub const fn root() -> Self {
         Self(String::new())
+    }
+
+    /// An absolute filesystem location selected by the viewer. The session server verifies owner access and reach.
+    ///
+    /// # Errors
+    /// Returns [`PathError`] for a relative location, traversal or malformed path.
+    pub fn host(raw: &str) -> Result<Self, PathError> {
+        let relative = raw.strip_prefix('/').ok_or(PathError::HostExpected)?;
+        if raw.len() > MAX_PATH_BYTES {
+            return Err(PathError::TooLong);
+        }
+        let path = Self::parse(relative)?;
+        Ok(Self(format!("/{path}")))
+    }
+
+    /// Whether this path explicitly addresses the session host.
+    #[must_use]
+    pub fn is_host(&self) -> bool {
+        self.as_str().starts_with('/')
     }
 
     /// Parses and normalizes `raw`.
@@ -89,7 +110,7 @@ impl WorkspacePath {
         Ok(path)
     }
 
-    /// The normalized text: segments joined by `/`, no leading or trailing slash.
+    /// The normalized display path. Only a host location starts with a slash.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -98,7 +119,7 @@ impl WorkspacePath {
     /// Whether this is the environment root.
     #[must_use]
     pub const fn is_root(&self) -> bool {
-        self.0.is_empty()
+        matches!(self.0.as_bytes(), [] | [b'/'])
     }
 
     /// The segments, outermost first. The root has none.
@@ -136,7 +157,13 @@ impl WorkspacePath {
         Some(
             self.0
                 .rsplit_once('/')
-                .map_or_else(Self::root, |(parent, _)| Self(parent.to_owned())),
+                .map_or_else(Self::root, |(parent, _)| {
+                    Self(if parent.is_empty() {
+                        "/".into()
+                    } else {
+                        parent.to_owned()
+                    })
+                }),
         )
     }
 
@@ -162,6 +189,9 @@ impl WorkspacePath {
         if relative.starts_with('/') {
             return Err(PathError::Absolute);
         }
+        if self.is_host() {
+            return Self::host(&format!("{}/{relative}", self.0.trim_end_matches('/')));
+        }
         if self.is_root() {
             return Self::parse(relative);
         }
@@ -171,19 +201,17 @@ impl WorkspacePath {
     /// Whether `ancestor` is this path or contains it. Every path is under the root.
     #[must_use]
     pub fn is_within(&self, ancestor: &Self) -> bool {
-        ancestor.is_root()
-            || self.0 == ancestor.0
-            || self
-                .0
-                .strip_prefix(ancestor.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
+        self.strip_ancestor(ancestor).is_some()
     }
 
     /// This path relative to `ancestor`, when it is within it.
     #[must_use]
     pub fn strip_ancestor(&self, ancestor: &Self) -> Option<&str> {
+        if self.is_host() != ancestor.is_host() {
+            return None;
+        }
         if ancestor.is_root() {
-            return Some(self.as_str());
+            return Some(self.as_str().trim_start_matches('/'));
         }
         if self.0 == ancestor.0 {
             return Some("");
@@ -206,6 +234,9 @@ impl fmt::Display for WorkspacePath {
 /// `metadata.root`); it is only meaningful on the machine that runs the environment.
 #[must_use]
 pub fn absolute_location(root: &str, path: &WorkspacePath) -> String {
+    if path.is_host() {
+        return path.to_string();
+    }
     let root = root.trim_end_matches('/');
     if path.is_root() {
         return if root.is_empty() {

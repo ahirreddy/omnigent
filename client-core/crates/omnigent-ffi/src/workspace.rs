@@ -8,6 +8,9 @@
 //! root. Every path argument is validated by the core before anything is sent.
 
 use omnigent_core::workspace as core;
+#[path = "workspace_browse.rs"]
+mod browse;
+pub use browse::WorkspaceBrowseLocation;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
@@ -1241,23 +1244,9 @@ impl ClientCore {
         after: Option<String>,
         limit: Option<u32>,
     ) -> Result<WorkspaceDirectoryPage, CoreError> {
-        let mut query = core::DirectoryQuery::first_page(parse(&path)?);
-        query.after = after;
-        if let Some(limit) = limit {
-            query.limit = limit;
-        }
-        let page = self
-            .sessions()
-            .list_workspace_directory(&session_id, &environment_id, query)
+        self.browse_location(session_id, environment_id, parse(&path)?)
+            .list(after, limit)
             .await
-            .map_err(workspace_error)?;
-        let mut entries = page.entries;
-        core::sort_for_tree(&mut entries);
-        Ok(WorkspaceDirectoryPage {
-            directory: page.directory.as_str().to_owned(),
-            entries: entries.into_iter().map(entry).collect(),
-            next_cursor: page.next_cursor,
-        })
     }
 
     /// The file `path` and its preview (text with its facts, an image, or why it is binary).
@@ -1271,31 +1260,9 @@ impl ClientCore {
         environment_id: String,
         path: String,
     ) -> Result<WorkspaceFile, CoreError> {
-        let path = parse_file(&path)?;
-        // A video by its name is never read through the capped envelope; the player streams it.
-        if let Some(shown) = core::FilePreview::before_reading(&path) {
-            return Ok(WorkspaceFile {
-                path: path.as_str().to_owned(),
-                content_type: None,
-                byte_count: 0,
-                truncated: false,
-                preview: preview(shown),
-                data_table: None,
-            });
-        }
-        let content = self
-            .sessions()
-            .read_workspace_file(&session_id, &environment_id, path)
+        self.browse_location(session_id, environment_id, parse_file(&path)?)
+            .file()
             .await
-            .map_err(workspace_error)?;
-        Ok(WorkspaceFile {
-            data_table: core::file_data_table(&content).as_ref().map(data_table),
-            preview: preview(content.preview(&core::PreviewLimits::default())),
-            path: content.path.as_str().to_owned(),
-            content_type: content.content_type,
-            byte_count: content.byte_count,
-            truncated: content.truncated,
-        })
     }
 
     /// The bytes of an automatically previewed chat image.
@@ -1326,20 +1293,9 @@ impl ClientCore {
         environment_id: String,
         path: String,
     ) -> Result<WorkspaceFileBytes, CoreError> {
-        let content = self
-            .sessions()
-            .read_workspace_file(&session_id, &environment_id, parse_file(&path)?)
+        self.browse_location(session_id, environment_id, parse_file(&path)?)
+            .bytes()
             .await
-            .map_err(workspace_error)?;
-        Ok(WorkspaceFileBytes {
-            path: content.path.as_str().to_owned(),
-            content_type: content.content_type,
-            truncated: content.truncated,
-            bytes: match content.body {
-                core::FileBody::Text(text) => text.into_bytes(),
-                core::FileBody::Binary(bytes) => bytes,
-            },
-        })
     }
 
     /// The file `path`'s raw bytes without the read cap: the whole file, or `length` bytes from
@@ -1357,27 +1313,9 @@ impl ClientCore {
         offset: Option<u64>,
         length: Option<u64>,
     ) -> Result<WorkspaceFileDownload, CoreError> {
-        let range = match (offset, length) {
-            (Some(offset), Some(length)) => Some(core::ByteRange { offset, length }),
-            (None, None) => None,
-            _ => {
-                return Err(workspace_error(core::WorkspaceError::InvalidQuery {
-                    reason: "A range needs both its offset and its length.".to_owned(),
-                }));
-            }
-        };
-        let download = self
-            .sessions()
-            .download_workspace_file(&session_id, &environment_id, parse_file(&path)?, range)
+        self.browse_location(session_id, environment_id, parse_file(&path)?)
+            .download(offset, length)
             .await
-            .map_err(workspace_error)?;
-        Ok(WorkspaceFileDownload {
-            path: download.path.as_str().to_owned(),
-            content_type: download.content_type,
-            offset: download.offset,
-            total_length: download.total_length,
-            bytes: download.bytes,
-        })
     }
 
     /// Saves `content` as the file `path`. With `base` (the text the edit started from), the
@@ -1395,17 +1333,9 @@ impl ClientCore {
         content: String,
         base: Option<String>,
     ) -> Result<WorkspaceSave, CoreError> {
-        self.sessions()
-            .save_workspace_file(
-                &session_id,
-                &environment_id,
-                parse_file(&path)?,
-                content,
-                base.as_deref(),
-            )
+        self.browse_location(session_id, environment_id, parse_file(&path)?)
+            .save(content, base)
             .await
-            .map(Into::into)
-            .map_err(workspace_error)
     }
 
     /// Files whose name or path contains the query.
@@ -1419,24 +1349,9 @@ impl ClientCore {
         environment_id: String,
         query: PathSearchQuery,
     ) -> Result<WorkspacePathSearchResult, CoreError> {
-        let mut search = core::PathSearchQuery::new(query.query);
-        search.under = parse(&query.under)?;
-        search.include = query.include;
-        search.exclude = query.exclude;
-        if let Some(limit) = query.limit {
-            search.limit = limit;
-        }
-        let result = self
-            .sessions()
-            .search_workspace_paths(&session_id, &environment_id, search)
+        self.browse_location(session_id, environment_id, parse(&query.under)?)
+            .search(query.query, query.include, query.exclude, query.limit)
             .await
-            .map_err(workspace_error)?;
-        Ok(WorkspacePathSearchResult {
-            directory: result.directory.as_str().to_owned(),
-            entries: result.entries.into_iter().map(entry).collect(),
-            has_more: result.has_more,
-            truncated: result.truncated,
-        })
     }
 
     /// Lines whose text matches the query, grouped by file.

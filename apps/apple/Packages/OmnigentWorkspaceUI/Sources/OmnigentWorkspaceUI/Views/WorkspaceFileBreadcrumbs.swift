@@ -7,9 +7,9 @@ struct WorkspaceFileBreadcrumbs: View {
   @State private var selected: String?
 
   static func segments(_ path: String) -> [String] {
-    var prefix = ""
+    var prefix = path.hasPrefix("/") ? "/" : ""
     return path.split(separator: "/").map { name in
-      prefix = prefix.isEmpty ? String(name) : "\(prefix)/\(name)"
+      prefix = prefix.isEmpty || prefix == "/" ? prefix + name : "\(prefix)/\(name)"
       return prefix
     }
   }
@@ -30,7 +30,9 @@ struct WorkspaceFileBreadcrumbs: View {
               BreadcrumbTree(browser: browser, segment: segment) { selected = nil }
             }
             .contextMenu {
-              Button("Copy Relative Path") { WorkspacePlatform.copy(segment) }
+              Button(segment.hasPrefix("/") ? "Copy Path" : "Copy Relative Path") {
+                WorkspacePlatform.copy(segment)
+              }
               if segment != path && segment != browser.tree.root {
                 Button("Show Folder as Tree Root") {
                   Task { await browser.tree.showFolder(segment) }

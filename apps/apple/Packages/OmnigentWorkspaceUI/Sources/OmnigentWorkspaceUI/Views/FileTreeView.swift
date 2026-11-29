@@ -38,6 +38,10 @@ public struct FileTreeView: View {
       }
     }
     .task { await model.loadRoot() }
+    .task { await source.prepareFolderNavigation() }
+    .onChange(of: source.canBrowseHost) { _, owner in
+      if !owner { Task { await model.dismissHostFolders() } }
+    }
   }
 
   private var rows: some View {
@@ -120,6 +124,9 @@ private struct FileTreeToolbar: View {
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
   @State private var isRefreshing = false
+  @State private var choosingFolder = false
+  @State private var folderPath = ""
+  @FocusState private var folderFocused: Bool
 
   var body: some View {
     VStack(spacing: 4) {
@@ -128,6 +135,15 @@ private struct FileTreeToolbar: View {
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       buttons
+      if choosingFolder {
+        HStack {
+          TextField("Folder path", text: $folderPath).focused($folderFocused)
+            .onSubmit(openFolder)
+            .onAppear { folderFocused = true }
+          Button("Open", action: openFolder)
+          Button("Cancel") { choosingFolder = false }
+        }
+      }
       if model.showsSearchFilters {
         TextField("Files to include, e.g. src/**, *.ts", text: $model.include)
           .accessibilityIdentifier("workspace.tree.include")
@@ -140,6 +156,11 @@ private struct FileTreeToolbar: View {
     .autocorrectionDisabled()
     .padding(.horizontal, 8)
     .padding(.vertical, 6)
+  }
+
+  private func openFolder() {
+    choosingFolder = false
+    Task { await model.showFolder(folderPath) }
   }
 
   private var buttons: some View {
@@ -192,49 +213,20 @@ private struct FileTreeToolbar: View {
       .help("Refresh files")
       .accessibilityLabel("Refresh files")
       .accessibilityIdentifier("workspace.tree.refresh")
-      Menu {
-        if let active = model.activePath {
-          Button("Reveal Active File in Tree", systemImage: "scope") {
-            Task { await model.reveal(active) }
-          }
-          let folder = WorkspacePaths.directory(of: active)
-          Button("Show Active File’s Folder as Tree Root", systemImage: "folder") {
-            Task { await model.showFolder(folder) }
-          }
-          .disabled(model.root == folder)
+      if source.canBrowseHost || model.activePath != nil || !model.root.isEmpty
+        || source.absoluteLocation(of: model.root) != nil
+      {
+        FileTreeFolderMenu(model: model, source: source, actions: actions) {
+          folderPath =
+            source.absoluteLocation(of: model.root)
+            ?? (model.root.isEmpty ? source.workingFolder ?? "" : model.root)
+          choosingFolder = true
         }
-        if !model.root.isEmpty {
-          Button("Go to Parent Folder", systemImage: "arrow.up") {
-            Task { await model.showFolder(WorkspacePaths.directory(of: model.root)) }
-          }
-          Button("Back to Working Folder", systemImage: "folder") {
-            Task { await model.showFolder("") }
-          }
-        }
-        if let root = source.absoluteLocation(of: model.root) {
-          Button("Copy Folder Path") { WorkspacePlatform.copy(root) }
-          if let reveal = actions.reveal {
-            Button("Reveal in \(WorkspacePlatform.fileManagerName)") { reveal(root) }
-          }
-          if let open = actions.openExternally {
-            Button("Open in Editor") { open(root) }
-          }
-        }
-      } label: {
-        Image(systemName: "folder")
       }
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .disabled(
-        model.activePath == nil && model.root.isEmpty
-          && source.absoluteLocation(of: model.root) == nil
-      )
-      .help(source.absoluteLocation(of: model.root) ?? "Folder actions")
-      .accessibilityLabel("Folder actions")
-      .accessibilityIdentifier("workspace.tree.folder")
     }
     .buttonStyle(.borderless)
   }
+
 }
 
 private struct FileTreeRow: View {

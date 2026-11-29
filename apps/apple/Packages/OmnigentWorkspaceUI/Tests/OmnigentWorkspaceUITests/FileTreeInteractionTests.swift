@@ -259,4 +259,43 @@
       #expect(model.selection == "src")
     }
   }
+  extension FileTreeInteractionTests {
+    @Test(
+      "an owner can navigate above the workspace and reveal the active relative file from there")
+    func ownerFolder() async throws {
+      let folder = WorkspaceEntry(path: "/work/repo", kind: .directory)
+      let notes = WorkspaceEntry(path: "/work/repo/notes.md", kind: .file)
+      let source = ListedSource(
+        ["": [], "/": [], "/work": [folder], folder.path: [notes]], absoluteRoot: "/work/repo")
+      let model = FileTreeModel(source: source)
+      await model.loadRoot()
+      #expect(model.parentFolder == nil)
+      await model.showFolder("/work")
+      #expect(model.root.isEmpty)
+      source.canBrowseHost = true
+      #expect(model.parentFolder == "/work")
+      let screen = hosted(model, source)
+      defer { screen.close() }
+      let menu = try screen.menu(ofPopUp: 1)
+      #expect(menu.items.contains { $0.title == "Go to Folder…" })
+      try screen.choose("Go to Parent Folder", in: menu)
+      #expect(await settle(screen) { model.root == "/work" && model.parentFolder == "/" })
+      await model.reveal("notes.md")
+      #expect(model.root == "/work" && model.selection == notes.path)
+      var opened = ""
+      await model.activateSelection { opened = $0.path }
+      #expect(opened == "notes.md")
+      #expect(
+        WorkspaceFileBreadcrumbs.segments("/other/notes.md") == ["/other", "/other/notes.md"])
+      await model.showFolder("/")
+      #expect(model.parentFolder == nil)
+      await model.showFolder("/work/repo/./")
+      #expect(model.root.isEmpty)
+      await model.showFolder("/work")
+      source.canBrowseHost = false
+      await model.dismissHostFolders()
+      #expect(model.root.isEmpty && !model.expanded.contains(folder.path))
+    }
+
+  }
 #endif

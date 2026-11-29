@@ -16,6 +16,7 @@
   final class ListedSource: WorkspaceDataSource {
     var entries: [String: [WorkspaceEntry]]
     var nextCursors: [String: String] = [:]
+    var canBrowseHost = false
     var absoluteRoot: String?
     var requests: [String] = []
     /// Each path search's query, include globs and exclude globs, in order.

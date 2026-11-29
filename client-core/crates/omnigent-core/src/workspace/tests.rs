@@ -66,6 +66,63 @@ fn path(raw: &str) -> WorkspacePath {
 }
 
 #[test]
+fn owner_browse_keeps_the_host_base_on_each_filesystem_route() {
+    let host = WorkspacePath::host("/outer").unwrap();
+    let file = host.join("notes.txt").unwrap();
+    let root = host.parent().unwrap();
+    assert!(root.is_root() && root.is_host() && root.parent().is_none());
+    assert_eq!(file.ancestors(), [root.clone(), host.clone()]);
+    assert_eq!(file.strip_ancestor(&root), Some("outer/notes.txt"));
+    assert!(!file.is_within(&WorkspacePath::root()));
+    assert!(WorkspacePath::host("/outer/../private").is_err());
+    assert!(WorkspacePath::host("outer").is_err());
+    assert!(WorkspacePath::parse(file.as_str()).is_err());
+    let mut search = PathSearchQuery::new("notes");
+    search.under = host.clone();
+    for op in [
+        WorkspaceOperation::ListDirectory(DirectoryQuery::first_page(root)),
+        WorkspaceOperation::ReadFile(file.clone()),
+        WorkspaceOperation::SearchPaths(search),
+        WorkspaceOperation::WriteFile(FileWrite {
+            path: file.clone(),
+            content: "hello".into(),
+        }),
+        WorkspaceOperation::DownloadFile(FileDownloadQuery {
+            path: file.clone(),
+            range: None,
+        }),
+    ] {
+        let http = request(op)
+            .build_for_endpoint(&ServerEndpoint::new(LOCAL).unwrap(), None)
+            .unwrap();
+        assert_eq!(query_value(&http, "base").as_deref(), Some("host"));
+        assert!(!http.url.contains("/%2F") && !http.url.contains("/filesystem//"));
+    }
+    for op in [
+        WorkspaceOperation::FileDiff(file.clone()),
+        WorkspaceOperation::ReadChatImage {
+            path: file,
+            scope: ChatImageScope::Workspace,
+        },
+    ] {
+        assert!(WorkspaceRequest::new(SESSION, DEFAULT_ENVIRONMENT_ID, op).is_err());
+    }
+    let page = request(WorkspaceOperation::ListDirectory(
+        DirectoryQuery::first_page(host),
+    ))
+    .decode(&response(&fixture("recorded-filesystem-root")))
+    .unwrap();
+    let WorkspaceResponse::Directory(page) = page else {
+        panic!()
+    };
+    assert!(
+        page.entries
+            .iter()
+            .all(|entry| entry.path.as_str().starts_with("/outer/"))
+    );
+}
+
+#[test]
 fn root_listing_and_pagination_follow_cursors() {
     let WorkspaceResponse::Directory(root) = exchange(
         "recorded-filesystem-root",
