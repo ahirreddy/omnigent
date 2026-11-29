@@ -73,7 +73,7 @@ fn matches_domain(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-/// The auth-relevant part of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`).
+/// The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerInfo {
     /// The explicit single-user local runtime.
@@ -84,6 +84,8 @@ pub struct ServerInfo {
     pub login_url: Option<String>,
     /// Accounts mode with no admin yet.
     pub needs_setup: bool,
+    /// Session events the connected server implements. Older servers omit this field.
+    pub session_event_types: Vec<String>,
 }
 
 impl ServerInfo {
@@ -118,7 +120,18 @@ impl ServerInfo {
             accounts_enabled: flag("accounts_enabled")?,
             login_url,
             needs_setup,
+            session_event_types: Self::session_event_types(&value)
+                .map(str::to_owned)
+                .collect(),
         })
+    }
+
+    pub(crate) fn session_event_types(info: &Value) -> impl Iterator<Item = &str> {
+        info.get("session_event_types")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
     }
 }
 
@@ -557,7 +570,8 @@ mod tests {
                 single_user: false,
                 accounts_enabled: true,
                 login_url: None,
-                needs_setup: true
+                needs_setup: true,
+                session_event_types: Vec::new(),
             }
         );
     }

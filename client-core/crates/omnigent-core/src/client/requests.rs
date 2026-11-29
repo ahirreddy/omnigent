@@ -525,7 +525,18 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<Value, SessionError> {
-        let response = self.read(self.prepare("GET", path, query, None)?).await?;
+        self.read_json(self.prepare("GET", path, query, None)?, path)
+            .await
+    }
+
+    /// Reads JSON from a request already bound to its connection.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn read_json(
+        &self,
+        prepared: Prepared,
+        path: &str,
+    ) -> Result<Value, SessionError> {
+        let response = self.read(prepared).await?;
         serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
             detail: format!("{path}: {error}"),
         })

@@ -238,6 +238,85 @@ fn identical_shell_commands_across_reconnect_settle_only_the_matching_draft() {
 }
 
 #[test]
+fn concurrent_composers_reuse_the_protocol_but_read_each_sessions_live_modes() {
+    const INFO: &str =
+        r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message"]}"#;
+    const A: &str = "/v1/sessions/conv_a/native_submission_modes";
+    const B: &str = "/v1/sessions/conv_b/native_submission_modes";
+    let transport = transport();
+    transport.ok("/v1/info", INFO);
+    transport.ok(A, r#"{"modes":["steer"]}"#);
+    transport.ok(B, r#"{"modes":["queue"]}"#);
+    let core = live(transport);
+    let gate = core.transport().gate("GET", A);
+    let mut first = Box::pin(core.native_submission_modes("conv_a"));
+    assert!(super::test_support::still_pending(first.as_mut()));
+    assert_eq!(
+        block_on(core.native_submission_modes("conv_b")),
+        Ok((true, false))
+    );
+    gate.open();
+    assert_eq!(block_on(first), Ok((false, true)));
+    assert_eq!(
+        lines_after_connect(&core),
+        [format!("GET {A}"), format!("GET {B}")]
+    );
+
+    core.transport()
+        .enqueue("GET", A, vec![Reply::json(503, "{}")]);
+    assert!(block_on(core.native_submission_modes("conv_a")).is_err());
+    core.transport().ok(A, r#"{"modes":[]}"#);
+    assert_eq!(
+        block_on(core.native_submission_modes("conv_a")),
+        Ok((false, false))
+    );
+}
+
+#[test]
+fn queue_protocol_refresh_and_reconnect_drop_old_advertisements() {
+    const OLD: &str = r#"{"single_user":true,"accounts_enabled":false}"#;
+    const NEW: &str =
+        r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message"]}"#;
+    let core = live(transport());
+    let mode = "/v1/sessions/conv_a/native_submission_modes";
+    core.transport().ok(mode, r#"{"modes":["queue"]}"#);
+    let gate = core.transport().gate("GET", "/v1/info");
+    let mut stale = Box::pin(core.server_pages());
+    assert!(super::test_support::still_pending(stale.as_mut()));
+    core.transport().ok("/v1/info", NEW);
+    let mut current = Box::pin(core.server_pages());
+    assert!(super::test_support::still_pending(current.as_mut()));
+    gate.open();
+    block_on(current).unwrap();
+    block_on(stale).unwrap();
+    assert_eq!(
+        block_on(core.native_submission_modes("conv_a")),
+        Ok((true, false))
+    );
+    core.transport().ok("/v1/info", OLD);
+    block_on(core.reconnect()).unwrap();
+    assert_eq!(
+        block_on(core.native_submission_modes("conv_a")),
+        Ok((false, false))
+    );
+    assert_eq!(
+        lines_after_connect(&core),
+        [
+            "GET /v1/info",
+            "GET /v1/info",
+            "GET /v1/sessions/conv_a/native_submission_modes",
+            "GET /v1/info",
+            "GET /v1/me"
+        ]
+    );
+    core.disconnect();
+    assert!(matches!(
+        block_on(core.native_submission_modes("conv_a")),
+        Err(SessionError::NotConnected)
+    ));
+}
+
+#[test]
 fn native_modes_and_explicit_message_preserve_ordering_intent() {
     const MODES: &str = "/v1/sessions/conv_a/native_submission_modes";
     let old = transport();

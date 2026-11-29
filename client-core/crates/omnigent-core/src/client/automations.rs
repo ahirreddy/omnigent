@@ -1336,11 +1336,25 @@ impl<T: HttpTransport> ClientCore<T> {
     pub async fn server_pages_and_branding(
         &self,
     ) -> Result<(ServerPages, Option<crate::branding::Branding>), SessionError> {
+        let (epoch, read) = {
+            let mut state = super::lock(&self.state);
+            state.server_pages_reads = state.server_pages_reads.wrapping_add(1);
+            (state.epoch, state.server_pages_reads)
+        };
         let path = "/v1/info";
         let result = self.get_json(path, &[]).await;
         self.dispatch();
         let info = result?;
         let pages = ServerPages::from_value(&info).map_err(malformed(path))?;
+        let mut state = super::lock(&self.state);
+        if state.epoch != epoch {
+            return Err(SessionError::NotConnected);
+        }
+        if state.server_pages_reads == read {
+            let server = state.connected.as_mut().ok_or(SessionError::NotConnected)?;
+            server.queue_message_event = crate::auth::mode::ServerInfo::session_event_types(&info)
+                .any(|kind| kind == "queue_message");
+        }
         Ok((pages, crate::branding::Branding::from_info(&info)))
     }
 

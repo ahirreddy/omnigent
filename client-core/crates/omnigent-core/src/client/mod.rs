@@ -218,6 +218,8 @@ impl SubscriptionId {
 struct State {
     connection: Option<HostedConnection>,
     connected: Option<ConnectedServer>,
+    /// Only the most recent explicit capability refresh may change the connected protocol.
+    server_pages_reads: u64,
     /// Bumped by every connect and disconnect; results from an older epoch are discarded.
     epoch: u64,
     summaries: BTreeMap<String, SessionSummary>,

@@ -39,6 +39,8 @@ pub struct ConnectedServer {
     pub scope: ServerIdentityScope,
     /// The connection is to the explicit single-user runtime, without credentials.
     pub single_user: bool,
+    /// The server protocol accepts queue events; each session still advertises its own modes.
+    pub queue_message_event: bool,
 }
 
 /// A connection to one server with fixed credentials.
@@ -212,6 +214,10 @@ impl HostedConnection {
             scope: self.endpoint.identity_scope(&user_id),
             user_id,
             single_user,
+            queue_message_event: info
+                .session_event_types
+                .iter()
+                .any(|kind| kind == "queue_message"),
         })
     }
 

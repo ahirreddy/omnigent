@@ -708,13 +708,20 @@ impl<T: HttpTransport> ClientCore<T> {
         session_id: &str,
     ) -> Result<(bool, bool), SessionError> {
         validate_identifier(session_id)?;
-        let info = self.get_json("/v1/info", &[]).await?;
-        let advertised = info.get("session_event_types").and_then(Value::as_array);
-        if !advertised.is_some_and(|events| events.iter().any(|kind| kind == "queue_message")) {
-            return Ok((false, false));
-        }
         let path = format!("/v1/sessions/{session_id}/native_submission_modes");
-        let value = match self.get_json(&path, &[]).await {
+        let request = self.prepare("GET", &path, &[], None)?;
+        {
+            let state = lock(&self.state);
+            let server = state
+                .connected
+                .as_ref()
+                .filter(|_| state.epoch == request.epoch && state.is_connected())
+                .ok_or(SessionError::NotConnected)?;
+            if !server.queue_message_event {
+                return Ok((false, false));
+            }
+        }
+        let value = match self.read_json(request, &path).await {
             Err(SessionError::HttpStatus { status: 404 | 405 }) => return Ok((false, false)),
             read => read?,
         };
