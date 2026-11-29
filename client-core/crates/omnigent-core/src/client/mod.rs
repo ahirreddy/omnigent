@@ -94,6 +94,7 @@ pub mod usage;
 pub mod user_settings;
 mod workflows;
 pub mod workspace_file_link;
+mod workspace_pull_requests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -255,6 +256,7 @@ struct State {
     stream_logs: BTreeMap<String, stream_log::StreamLog>,
     /// The user turned off automatic session titles (a device preference, kept across connects).
     background_titles_off: bool,
+    workspace_pull_requests: workspace_pull_requests::PageRoutes,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -275,6 +277,7 @@ impl State {
         self.metadata_epochs.clear();
         self.configuration_mutations.clear();
         self.changed_files.clear();
+        self.workspace_pull_requests = workspace_pull_requests::PageRoutes::default();
         self.live_sessions.clear();
         self.awaiting_first_message.clear();
         self.unlisted_creations.clear();
@@ -808,6 +811,9 @@ mod agent_info_tests;
 #[cfg(test)]
 #[path = "pull_requests_tests.rs"]
 mod pull_requests_tests;
+
+#[cfg(test)]
+mod workspace_pull_requests_tests;
 
 #[cfg(test)]
 #[path = "pull_request_detail_tests.rs"]

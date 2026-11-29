@@ -951,6 +951,12 @@ impl<T: HttpTransport> ClientCore<T> {
         segments: &[&str],
         query: &[(&str, String)],
     ) -> Result<Value, SessionError> {
+        if let Some(value) = self
+            .read_host_pull_request_resource(path, segments, query)
+            .await?
+        {
+            return Ok(value);
+        }
         let mut prepared = self.prepare("GET", path, query, None)?;
         if !segments.is_empty() {
             prepared.request.url = changes::append_segments(&prepared.request.url, segments)?;

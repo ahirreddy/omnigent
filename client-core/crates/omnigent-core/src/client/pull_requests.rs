@@ -26,6 +26,8 @@ pub struct PanelFeatures {
     pub content_search: bool,
     /// `session_pull_requests`: the server stores each session's linked pull requests.
     pub pull_requests: bool,
+    /// The tab sidebar, pull request page, and server workspace route are enabled.
+    pub host_pull_requests: bool,
     /// `comment_anchor_metadata`: session comments can carry a pull request's diff
     /// coordinates, so the Changes tab can leave local review comments for the agent.
     pub comment_anchors: bool,
@@ -55,6 +57,9 @@ impl PanelFeatures {
         Ok(Self {
             content_search: feature("workspace_content_search")?,
             pull_requests: opt_bool(object, "session_pull_requests")?.unwrap_or(false),
+            host_pull_requests: feature("pull_requests_v2")?
+                && feature("workspace_sidebar_v2")?
+                && feature("workspace_api_server_access")?,
             comment_anchors: opt_bool(object, "comment_anchor_metadata")?.unwrap_or(false),
             session_journal: feature("workflows")?
                 && opt_bool(object, "session_journal")?.unwrap_or(false),
@@ -205,10 +210,20 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub async fn panel_features(&self) -> Result<PanelFeatures, SessionError> {
+        let epoch = super::lock(&self.state).epoch;
         let value = self.get_json("/v1/info", &[]).await;
         self.dispatch();
-        PanelFeatures::from_value(&value?)
-            .map_err(|detail| SessionError::MalformedResponse { detail })
+        let features = PanelFeatures::from_value(&value?)
+            .map_err(|detail| SessionError::MalformedResponse { detail })?;
+        let mut state = super::lock(&self.state);
+        if state.epoch != epoch {
+            return Err(SessionError::NotConnected);
+        }
+        if !features.host_pull_requests {
+            state.workspace_pull_requests = super::workspace_pull_requests::PageRoutes::default();
+        }
+        state.workspace_pull_requests.enabled = features.host_pull_requests;
+        Ok(features)
     }
 
     /// Every pull request linked to `session_id`, from the server (never the host). Check

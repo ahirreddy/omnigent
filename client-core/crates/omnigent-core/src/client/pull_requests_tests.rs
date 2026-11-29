@@ -37,6 +37,7 @@ fn panel_features_read_info_and_default_to_unsupported() {
         Ok(PanelFeatures {
             content_search: true,
             pull_requests: true,
+            host_pull_requests: false,
             comment_anchors: true,
             session_journal: false,
             agent_browser_devtools: true,

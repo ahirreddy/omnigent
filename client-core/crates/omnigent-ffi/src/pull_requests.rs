@@ -14,6 +14,9 @@ pub struct PanelFeatures {
     pub content_search: bool,
     /// The server stores each session's linked pull requests.
     pub pull_requests: bool,
+    /// Whether this server enables the host-backed pull request page.
+    #[uniffi(default = false)]
+    pub host_pull_requests: bool,
     /// Session comments can carry a pull request's diff coordinates (local review comments).
     #[uniffi(default)]
     pub comment_anchors: bool,
@@ -31,6 +34,7 @@ impl From<core::PanelFeatures> for PanelFeatures {
         Self {
             content_search: features.content_search,
             pull_requests: features.pull_requests,
+            host_pull_requests: features.host_pull_requests,
             comment_anchors: features.comment_anchors,
             session_journal: features.session_journal,
             agent_browser_devtools: features.agent_browser_devtools,
@@ -154,6 +158,22 @@ impl ClientCore {
             .panel_features()
             .await
             .map(Into::into)
+            .map_err(CoreError::from)
+    }
+
+    /// The host workspace methods this account can use for the new pull request page.
+    /// An empty list selects the classic page.
+    ///
+    /// # Errors
+    ///
+    /// A connection, host, identifier, or response error.
+    pub async fn pull_request_host_methods(
+        &self,
+        session_id: String,
+    ) -> Result<Vec<String>, CoreError> {
+        self.sessions()
+            .pull_request_host_methods(&session_id)
+            .await
             .map_err(CoreError::from)
     }
 

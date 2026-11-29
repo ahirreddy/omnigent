@@ -553,6 +553,7 @@ fn stored_pull_requests_and_panel_features_map_every_field() {
         PanelFeatures {
             content_search: false,
             pull_requests: true,
+            host_pull_requests: false,
             comment_anchors: false,
             session_journal: false,
             agent_browser_devtools: false,
@@ -562,6 +563,7 @@ fn stored_pull_requests_and_panel_features_map_every_field() {
         PanelFeatures::from(core_stored::PanelFeatures {
             content_search: true,
             pull_requests: false,
+            host_pull_requests: true,
             comment_anchors: true,
             session_journal: true,
             agent_browser_devtools: true,
@@ -569,6 +571,7 @@ fn stored_pull_requests_and_panel_features_map_every_field() {
         PanelFeatures {
             content_search: true,
             pull_requests: false,
+            host_pull_requests: true,
             comment_anchors: true,
             session_journal: true,
             agent_browser_devtools: true,
