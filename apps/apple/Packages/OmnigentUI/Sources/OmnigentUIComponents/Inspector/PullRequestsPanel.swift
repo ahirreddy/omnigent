@@ -6,7 +6,7 @@ public import SwiftUI
 /// opened (``PullRequestDetailView``).
 public struct PullRequestsPanel: View {
   let state: PullRequestsPanelState
-  var extras = PullRequestPanelExtras()
+  let extras: PullRequestPanelExtras
   let open: (@MainActor (URL) -> Void)?
   let refresh: (@MainActor () -> Void)?
 
@@ -14,7 +14,7 @@ public struct PullRequestsPanel: View {
 
   /// The pull request list or detail in a session inspector or its own tab.
   public init(
-    state: PullRequestsPanelState, extras: PullRequestPanelExtras,
+    state: PullRequestsPanelState, extras: PullRequestPanelExtras = PullRequestPanelExtras(),
     open: (@MainActor (URL) -> Void)?, refresh: (@MainActor () -> Void)?,
     autoSelectSingle: Bool = true
   ) {
