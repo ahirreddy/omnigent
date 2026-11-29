@@ -578,13 +578,25 @@ fn pages_follow_what_the_server_advertises() {
             ..ServerPages::default()
         })
     );
-    // Sharing is on unless the server turns it off.
-    assert!(ServerPages::from_value(&json!({})).is_ok_and(|pages| pages.sharing));
     // Mute only where the server keeps it per viewer; an older server would share it.
     assert!(ServerPages::from_value(&json!({"session_mute": true})).is_ok_and(|p| p.session_mute));
     assert!(ServerPages::from_value(&json!({})).is_ok_and(|pages| !pages.session_mute));
     assert!(ServerPages::from_value(&json!({"project_mute": true})).is_ok_and(|p| p.project_mute));
     assert!(ServerPages::from_value(&json!({})).is_ok_and(|p| !p.project_mute));
+    // Moving sessions between nests needs a server that says it can.
+    assert!(
+        !ServerPages::from_value(&json!({}))
+            .unwrap()
+            .session_nest_moves
+    );
+    let moves = json!({"session_nest_moves": true});
+    assert!(ServerPages::from_value(&moves).unwrap().session_nest_moves);
+}
+
+#[test]
+fn server_pages_follow_the_advertised_sharing_policy() {
+    // Sharing is on unless the server turns it off.
+    assert!(ServerPages::from_value(&json!({})).is_ok_and(|pages| pages.sharing));
     let off = ServerPages::from_value(&json!({"sharing_mode": "off"})).unwrap();
     assert!(!off.sharing && off.sharing_disabled);
     // A single-user server never shares, so Share is hidden rather than disabled.
@@ -613,14 +625,6 @@ fn pages_follow_what_the_server_advertises() {
     let pages = ServerPages::from_value(&alone).unwrap();
     assert!(pages.workflows && !pages.workflow_sharing);
     assert!(ServerPages::from_value(&json!({"sharing_mode": 1})).is_err());
-    // Moving sessions between nests needs a server that says it can.
-    assert!(
-        !ServerPages::from_value(&json!({}))
-            .unwrap()
-            .session_nest_moves
-    );
-    let moves = json!({"session_nest_moves": true});
-    assert!(ServerPages::from_value(&moves).unwrap().session_nest_moves);
     // A public link may grant Edit only where the server raises its cap.
     let edit = json!({"public_sharing_max_level": "edit"});
     assert!(ServerPages::from_value(&edit).unwrap().public_edit);
