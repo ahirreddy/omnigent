@@ -4,6 +4,7 @@ import Foundation
 nonisolated struct ToolEntry: Hashable, Sendable, Identifiable {
   var call: Row?
   var result: Row?
+  var isInLiveTurn = false
 
   var id: String { call?.id ?? result?.id ?? "" }
 

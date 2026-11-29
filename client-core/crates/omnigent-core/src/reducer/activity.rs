@@ -383,24 +383,32 @@ impl Projector<'_> {
         } else {
             format!("Tool call: {}\n{arguments}", call.name)
         };
+        let mut details = sections(&[("arguments", "Arguments", &arguments, true)]);
+        if let Some(fields) = super::session_delivery::message(call) {
+            details.push(fields);
+        }
         self.activity(
             ActivityKind::ToolCall,
             &name,
             &arguments,
             None,
-            sections(&[("arguments", "Arguments", &arguments, true)]),
+            details,
             Some(text),
         )
     }
 
     fn function_call_output(&self, output: &FunctionCallOutputData) -> Row {
         let text = output.output.safe_text();
+        let mut details = sections(&[("output", "Output", &text, true)]);
+        if let Some(receipt) = super::session_delivery::receipt(&output.output) {
+            details.push(receipt);
+        }
         self.activity(
             ActivityKind::ToolResult,
             "Tool result",
             &text,
             None,
-            sections(&[("output", "Output", &text, true)]),
+            details,
             Some(text.clone()),
         )
     }

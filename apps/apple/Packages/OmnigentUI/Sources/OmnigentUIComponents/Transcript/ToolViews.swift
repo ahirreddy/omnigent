@@ -185,7 +185,9 @@ struct ToolRowView: View {
   }
 
   var body: some View {
-    if let call = entry.call?.activity, SmartRoutingPlan.toolNames.contains(call.title) {
+    if let message = OutboundSessionMessage(entry: entry) {
+      OutboundSessionMessageRow(entry: entry, message: message)
+    } else if let call = entry.call?.activity, SmartRoutingPlan.toolNames.contains(call.title) {
       let output = entry.result?.activity?.detail("output") ?? entry.result?.text
       SmartRoutingCardView(
         plan: .read(arguments: call.detail("arguments"), output: output),
@@ -279,14 +281,17 @@ struct ToolRowView: View {
   /// The input's and result's sections as the tool reported them.
   @ViewBuilder private func rawSections(showsInput: Bool) -> some View {
     if let call = entry.call?.activity, showsInput {
+      let details = call.details.filter { !OutboundSessionMessage.isMetadata($0.id) }
       DetailSectionsView(
-        sections: call.details.isEmpty && !call.summary.isEmpty
+        sections: details.isEmpty && !call.summary.isEmpty
           ? [DetailSection(id: "summary", title: "Input", text: call.summary, isCode: true)]
-          : call.details,
+          : details,
         rowID: entry.call?.id ?? entry.id)
     }
     if let result = entry.result?.activity {
-      DetailSectionsView(sections: result.details, rowID: entry.result?.id ?? entry.id)
+      DetailSectionsView(
+        sections: result.details.filter { !OutboundSessionMessage.isMetadata($0.id) },
+        rowID: entry.result?.id ?? entry.id)
     } else if entry.call != nil, !entry.isRunning {
       Text("No output recorded.").font(.caption).foregroundStyle(.secondary)
     }

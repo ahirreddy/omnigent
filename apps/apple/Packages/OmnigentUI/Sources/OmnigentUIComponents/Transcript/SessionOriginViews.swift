@@ -24,14 +24,17 @@ nonisolated enum SessionOrigin {
 /// The sender opens its session; one this app can't name reads "another session".
 struct SessionOriginLine: View {
   let sessionID: String
+  var verb = "From"
+  var symbol = "arrow.turn.down.right"
+  var identifier = "message-origin"
   @Environment(\.conversationActions) private var actions
 
   var body: some View {
     HStack(spacing: Theme.Spacing.tiny) {
-      Image(systemName: "arrow.turn.down.right")
+      Image(systemName: symbol)
         .font(.caption2)
         .accessibilityHidden(true)
-      Text("From")
+      Text(verb)
       if let name = SessionOrigin.name(actions.sessionTitle?(sessionID)) {
         if let open = actions.openSession {
           Button("@\(name)") { open(sessionID) }
@@ -39,7 +42,7 @@ struct SessionOriginLine: View {
             .foregroundStyle(Theme.link)
             .lineLimit(1)
             .help("Open \(name)")
-            .accessibilityIdentifier("message-origin-open-\(sessionID)")
+            .accessibilityIdentifier("\(identifier)-open-\(sessionID)")
         } else {
           Text("@\(name)").lineLimit(1)
         }
@@ -51,7 +54,7 @@ struct SessionOriginLine: View {
     .foregroundStyle(.secondary)
     .fixedSize(horizontal: false, vertical: true)
     .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("message-origin")
+    .accessibilityIdentifier(identifier)
   }
 }
 

@@ -33,8 +33,9 @@ nonisolated struct ToolRunPresentation {
     now: Date = Date()
   ) -> [TurnSegment] {
     let items = TranscriptLayout.items(for: rows)
+    let latest = items.last(where: { !$0.isActivityMarker })
     if !closesLastTurn,
-      case .tools(let id, let entries) = items.last(where: { !$0.isActivityMarker }),
+      case .tools(let id, let entries) = latest,
       isRunning || entries.contains(where: { $0.call?.isStreaming == true && $0.isRunning })
     {
       watched.insert(id)
@@ -43,7 +44,15 @@ nonisolated struct ToolRunPresentation {
       guard case .tools(let id, let entries) = item else { return [item] }
       let tail = watched.contains(id)
       guard tail || entries.contains(where: { $0.isPersistent }) else { return [item] }
-      let timed = entries.map { timedEntry($0, timestamps: timestamps, watching: tail, now: now) }
+      let timed = entries.map { initial in
+        var entry = timedEntry(initial, timestamps: timestamps, watching: tail, now: now)
+        let sameResponse =
+          entry.call?.responseId != nil && entry.call?.responseId == latest?.responseID
+        entry.isInLiveTurn =
+          !closesLastTurn && (isRunning || entry.call?.isStreaming == true)
+          && (item.id == latest?.id || sameResponse)
+        return entry
+      }
       return Self.fragments(timed, showsTail: tail).map {
         .toolFragment($0)
       }
@@ -108,17 +117,7 @@ extension ToolEntry {
     if SmartRoutingPlan.toolNames.contains(name) { return true }
     let nameWithoutServer = JournalWrite.ownTool(name)
     if nameWithoutServer == "sys_session_send" { return true }
-    guard nameWithoutServer == "sys_session_message" || nameWithoutServer == "sys_session_create",
-      let activity = call?.activity
-    else { return false }
-    let input = CLIToolArguments(activity.detail("arguments") ?? activity.summary)
-    guard input.value(["message"]) != nil else { return false }
-    if nameWithoutServer == "sys_session_message" { return input.value(["session_id"]) != nil }
-    let placements = ["same_host", "host", "managed"]
-    guard let placement = input.value(["placement"]), placements.contains(placement),
-      let output = result?.activity?.detail("output") ?? result?.text
-    else { return false }
-    return CLIToolArguments(output).value(["conversation_id"]) != nil
+    return OutboundSessionMessage(entry: self) != nil
   }
 }
 

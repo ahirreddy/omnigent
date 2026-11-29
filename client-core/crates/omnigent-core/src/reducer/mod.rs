@@ -28,6 +28,7 @@ mod merge;
 mod ops;
 mod presentation;
 mod reasoning_preview;
+mod session_delivery;
 mod state;
 
 #[cfg(test)]
