@@ -62,8 +62,15 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         let (target, local) = self.upload_target(session_id)?;
         target.validate_message_attachments(&uploaded, local)?;
-        self.post_message(session_id, text, &SendPayload::Message, &uploaded, false)
-            .await
+        self.post_message(
+            session_id,
+            text,
+            &SendPayload::Message,
+            &uploaded,
+            false,
+            None,
+        )
+        .await
     }
 
     /// Uploads one file to `session_id` outside any draft.

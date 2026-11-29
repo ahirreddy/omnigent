@@ -1809,6 +1809,17 @@ impl<T: HttpTransport> ClientCore<T> {
     /// any snapshot read in flight may already be stale, so its configuration is not trusted.
     /// A sub-agent event also records which session the child runs under, for replica routing.
     pub fn record_stream_event(&self, session_id: &str, event: &ServerStreamEvent) {
+        if let ServerStreamEvent::SessionInputConsumed(consumed) = event {
+            let mut state = lock(&self.state);
+            if !state.send_receipts.is_empty()
+                && let Some(scope) = state.scope_id()
+                && let Some(receipt) = state
+                    .send_receipts
+                    .get_mut(&crate::attachments::DraftKey::new(scope, session_id))
+            {
+                receipt.observe_consumed(&consumed.data);
+            }
+        }
         if let Some((child, parent)) = child_link(session_id, event) {
             lock(&self.state).routing.record_parent(child, parent);
         }

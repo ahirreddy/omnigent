@@ -62,6 +62,29 @@ struct ComposerSendTests {
     #expect(live.postedTexts.count == 1, "never retried on its own")
   }
 
+  @Test("A late receipt clears the warning and preserves newer edits", arguments: [false, true])
+  func lateReceipt(edited: Bool) async throws {
+    let live = try await LiveComposer()
+    let path = "/v1/sessions/conv_a/events"
+    live.server.dropConnection(path, method: "POST")
+    let composer = live.composer
+    composer.text = "hello"
+    await composer.send()
+    try #require(composer.isBlocked)
+    if edited { composer.text = "new draft" }
+    let request = try #require(live.server.requests(to: path, method: "POST").first)
+    let body = try live.server.body(of: request)
+    let payload = try #require(body["data"] as? [String: Any])
+    let stableID = try #require(payload["stable_id"] as? String)
+    let event =
+      #"{"type":"session.input.consumed","data":{"type":"message","item_id":"\#(stableID)","data":{"role":"user","content":"hello"}}}"#
+    live.stream.chunk(bytes: Data("event: session.input.consumed\ndata: \(event)\n\n".utf8))
+    try await eventually("the server receipt to settle the send") { !composer.isBlocked }
+    #expect(composer.lastError == nil)
+    #expect(composer.text == (edited ? "new draft" : ""))
+    #expect(live.postedTexts == ["hello"])
+  }
+
   @Test("The field is empty the moment a send starts, and text typed meanwhile stays")
   func typingDuringSend() async throws {
     let live = try await LiveComposer()

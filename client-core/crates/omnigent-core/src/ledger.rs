@@ -1,10 +1,7 @@
 //! Submission ledger for sends whose outcome is uncertain.
 //!
-//! `POST /v1/sessions/{id}/events` has no idempotency key, so a send that fails ambiguously must
-//! never be retried automatically. The ledger tracks, per delivery scope (server plus account) and
-//! session, the one send in flight and every send whose outcome is uncertain. A session with
-//! either cannot start another send. An uncertain send stays blocking until the user has reviewed
-//! it and the host calls [`SubmissionLedger::acknowledge_uncertainty`].
+//! Ambiguous writes are never replayed automatically. Each session can have one send in flight
+//! or awaiting confirmation. A matching server receipt or an explicit review releases the gate.
 //!
 //! Delivery state belongs to the scope and session, not to a view or a connection generation:
 //! reconnecting to the same scope keeps a pending send blocking, and the same session id on

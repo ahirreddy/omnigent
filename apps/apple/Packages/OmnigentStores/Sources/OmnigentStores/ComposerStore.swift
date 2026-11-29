@@ -27,6 +27,8 @@ public final class ComposerStore {
   public internal(set) var isSending = false
   /// A send is in flight or its outcome is uncertain and unreviewed.
   public internal(set) var isBlocked = false
+  @ObservationIgnored var onSendConfirmed: (@MainActor () -> Void)?
+  @ObservationIgnored var draftRevision: UInt64 = 0
   /// The last failure.
   public internal(set) var lastError: CoreError?
   /// The session's harness, model and effort, once ``loadConfiguration()`` read them.
@@ -75,7 +77,12 @@ public final class ComposerStore {
   public internal(set) var reviewComments: [LocalReviewComment] = []
   /// Workspace paths tagged with `@`, shown as chips and sent as marker lines ahead of the text.
   public internal(set) var mentions: [String] = [] {
-    didSet { if mentions != oldValue, !isRestoring { draftStored?(savedDraft) } }
+    didSet {
+      if mentions != oldValue, !isRestoring {
+        draftRevision &+= 1
+        draftStored?(savedDraft)
+      }
+    }
   }
   /// Why the `@` menu has no results (the workspace search failed); `nil` otherwise.
   public internal(set) var mentionProblem: String?
@@ -153,6 +160,7 @@ public final class ComposerStore {
   /// Records a changed draft: the sidebar's marker, the saved copy and the core's text.
   func draftDidChange() {
     guard !isRestoring else { return }
+    draftRevision &+= 1
     let message = draftMessage
     let hasDraft = !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     if hasDraft != hadDraft {
@@ -226,6 +234,7 @@ public final class ComposerStore {
   public func acknowledgeUncertainSend() {
     do {
       _ = try core.acknowledgeUncertainSend(sessionId: sessionID)
+      onSendConfirmed = nil
       lastError = nil
     } catch {
       lastError = coreError(error)
@@ -234,6 +243,7 @@ public final class ComposerStore {
   }
 
   func streamReady() {
+    settleConfirmedSend()
     do {
       setText(fromCore: try core.composerText(sessionId: sessionID))
     } catch {

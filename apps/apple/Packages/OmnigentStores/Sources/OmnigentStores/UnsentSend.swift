@@ -1,6 +1,9 @@
+import Foundation
+
 /// A message that left the composer when Send was pressed and that the server has not accepted:
 /// what the field held and the files the core holds for it. It is never sent again on its own.
 public struct UnsentSend: Equatable, Sendable {
+  let id = UUID()
   /// The text, quotes and `@` paths the field held.
   public let draft: SavedDraft
   /// Its uploaded files (held in the core) and `@` paths.

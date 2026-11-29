@@ -15,9 +15,8 @@
 //!    server's `403` is [`SessionError::ReadOnly`] and its `404`
 //!    [`SessionError::SessionNotFound`].
 //!
-//! The events route has no idempotency key: an unclear outcome is
-//! [`SessionError::DeliveryUncertain`] and blocks the session's next send until the user reviews
-//! it ([`ClientCore::acknowledge_uncertain_send`]). Nothing is ever re-posted automatically.
+//! Composer messages carry a stable id. An ambiguous write stays blocked until its matching
+//! receipt arrives or the user reviews it ([`ClientCore::acknowledge_uncertain_send`]).
 //! A connection never made is not unclear: nothing was sent, so the send (or upload) fails with
 //! [`SessionError::Transport`], the draft is kept and the next send is not blocked.
 //! Messages ask the server to refuse rather than record a turn while the session's host is
@@ -29,6 +28,7 @@ use super::json::{as_object, opt_bool, opt_str};
 use super::requests::{
     HOST_OFFLINE_HOLD_HEADER, connected_base_url, refused_write, validate_identifier,
 };
+use super::send_receipts::SendReceipt;
 use super::{ChangedFilesFetch, ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::{
     AttachmentDraft, AttachmentSubmission, DraftError, DraftItem, DraftItemId, DraftKey, HoldId,
@@ -253,6 +253,7 @@ pub(super) fn upload_failure(session_id: &str, error: UploadError) -> SessionErr
 /// What a send captured before its request went out.
 struct SendGate {
     operation: SubmissionOperation,
+    stable_id: Option<String>,
     batch: Option<AttachmentSubmission>,
     key: DraftKey,
 }
@@ -754,59 +755,50 @@ impl<T: HttpTransport> ClientCore<T> {
         require_live_stream: bool,
         attachments: AttachmentSource,
     ) -> Result<MessageSent, SessionError> {
-        validate_identifier(session_id)?;
-        let key = self.draft_key(session_id)?;
-        let gate = {
-            let mut state = lock(&self.state);
-            let has_attachments = match attachments {
-                AttachmentSource::Nothing => false,
-                AttachmentSource::Staged => state.drafts.draft(&key).has_attachments(),
-                AttachmentSource::Held(hold) => !state.drafts.held(&key, hold)?.is_empty(),
-            };
-            if text.trim().is_empty() && !has_attachments && !payload.has_preamble() {
-                return Err(SessionError::EmptyMessage);
-            }
-            if has_attachments && !payload.is_message() {
-                return Err(DraftError::NotReady.into());
-            }
-            if attachments == AttachmentSource::Staged
-                && has_attachments
-                && !state.drafts.can_submit(&key)
-            {
-                return Err(DraftError::NotReady.into());
-            }
-            let operation = state.ledger.begin(&key.scope, session_id, text)?;
-            let captured = match attachments {
-                _ if !has_attachments => Ok(None),
-                AttachmentSource::Held(hold) => {
-                    state.drafts.begin_held_submission(&key, hold).map(Some)
-                }
-                _ => state.drafts.begin_submission(&key).map(Some),
-            };
-            let batch = match captured {
-                Ok(batch) => batch,
-                Err(error) => {
-                    state
-                        .ledger
-                        .complete(&operation, SubmissionOutcome::Rejected, text)?;
-                    return Err(error.into());
-                }
-            };
-            SendGate {
-                operation,
-                batch,
-                key,
-            }
-        };
+        let gate = self.begin_send(session_id, text, payload, attachments)?;
         let expectation = self.expect_turn(session_id, payload);
-        let result = self
+        let mut result = self
             .deliver(session_id, text, payload, &gate, require_live_stream)
             .await;
+        let uncertain = result
+            .as_ref()
+            .is_err_and(|error| error.submission_outcome() == SubmissionOutcome::Uncertain);
+        if uncertain && gate.stable_id.is_some() {
+            let needs_read = {
+                let mut state = lock(&self.state);
+                let same_scope = state.scope_id().as_ref() == Some(&gate.key.scope);
+                state
+                    .send_receipts
+                    .get_mut(&gate.key)
+                    .is_some_and(|receipt| {
+                        receipt.check_history = true;
+                        same_scope && receipt.confirmed.is_none()
+                    })
+            };
+            if needs_read {
+                // A failed receipt read leaves the original POST error and its review flow intact.
+                let _verification = self
+                    .conversation(session_id, super::sessions::DEFAULT_PAGE_LIMIT)
+                    .await;
+            }
+        }
+        let mut state = lock(&self.state);
+        if uncertain
+            && let Some(confirmed) = state
+                .send_receipts
+                .get(&gate.key)
+                .and_then(|receipt| receipt.confirmed.clone())
+        {
+            state.awaiting_first_message.remove(session_id);
+            result = Ok(confirmed);
+        }
         let outcome = match &result {
             Ok(_) => SubmissionOutcome::Accepted,
             Err(error) => error.submission_outcome(),
         };
-        let mut state = lock(&self.state);
+        if outcome != SubmissionOutcome::Uncertain {
+            state.send_receipts.remove(&gate.key);
+        }
         if let Some(expectation) = expectation.filter(|_| outcome != SubmissionOutcome::Accepted) {
             state.end_turn_expectation(session_id, expectation);
         }
@@ -830,6 +822,68 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(MessageSent {
             submission,
             draft: resolution.draft,
+        })
+    }
+
+    fn begin_send(
+        &self,
+        session_id: &str,
+        text: &str,
+        payload: &SendPayload,
+        attachments: AttachmentSource,
+    ) -> Result<SendGate, SessionError> {
+        validate_identifier(session_id)?;
+        let key = self.draft_key(session_id)?;
+        let mut state = lock(&self.state);
+        let has_attachments = match attachments {
+            AttachmentSource::Nothing => false,
+            AttachmentSource::Staged => state.drafts.draft(&key).has_attachments(),
+            AttachmentSource::Held(hold) => !state.drafts.held(&key, hold)?.is_empty(),
+        };
+        if text.trim().is_empty() && !has_attachments && !payload.has_preamble() {
+            return Err(SessionError::EmptyMessage);
+        }
+        if has_attachments && !payload.is_message() {
+            return Err(DraftError::NotReady.into());
+        }
+        if attachments == AttachmentSource::Staged
+            && has_attachments
+            && !state.drafts.can_submit(&key)
+        {
+            return Err(DraftError::NotReady.into());
+        }
+        let operation = state.ledger.begin(&key.scope, session_id, text)?;
+        let captured = match attachments {
+            _ if !has_attachments => Ok(None),
+            AttachmentSource::Held(hold) => {
+                state.drafts.begin_held_submission(&key, hold).map(Some)
+            }
+            _ => state.drafts.begin_submission(&key).map(Some),
+        };
+        let batch = match captured {
+            Ok(batch) => batch,
+            Err(error) => {
+                state
+                    .ledger
+                    .complete(&operation, SubmissionOutcome::Rejected, text)?;
+                return Err(error.into());
+            }
+        };
+        let stable_id = self
+            .submission_seed
+            .filter(|_| payload.is_message())
+            .map(|seed| format!("{seed:016x}{:016x}", operation.id().get()));
+        if let Some(id) = &stable_id {
+            state.send_receipts.insert(
+                key.clone(),
+                SendReceipt::new(session_id, id.clone(), batch.clone()),
+            );
+        }
+        Ok(SendGate {
+            operation,
+            stable_id,
+            batch,
+            key,
         })
     }
 
@@ -873,8 +927,15 @@ impl<T: HttpTransport> ClientCore<T> {
             .unwrap_or_default();
         let (target, local) = self.upload_target(session_id)?;
         target.validate_message_attachments(&attachments, local)?;
-        self.post_message(session_id, text, payload, &attachments, require_live_stream)
-            .await
+        self.post_message(
+            session_id,
+            text,
+            payload,
+            &attachments,
+            require_live_stream,
+            gate.stable_id.as_deref(),
+        )
+        .await
     }
 
     /// Checks the session can take a message and posts `payload` to its events route, outside
@@ -891,11 +952,17 @@ impl<T: HttpTransport> ClientCore<T> {
         payload: &SendPayload,
         attachments: &[UploadedAttachment],
         require_live_stream: bool,
+        stable_id: Option<&str>,
     ) -> Result<MessageSubmission, SessionError> {
         self.require_sendable(session_id, require_live_stream)?;
         let path = format!("/v1/sessions/{session_id}/events");
-        let mut prepared =
-            self.prepare("POST", &path, &[], Some(&payload.body(text, attachments)))?;
+        let mut body = payload.body(text, attachments);
+        if let Some(stable_id) = stable_id
+            && let Some(data) = body.get_mut("data").and_then(Value::as_object_mut)
+        {
+            data.insert("stable_id".to_owned(), Value::from(stable_id));
+        }
+        let mut prepared = self.prepare("POST", &path, &[], Some(&body))?;
         if payload.is_message() {
             // The caller keeps a message refused for an offline host, so none is recorded.
             prepared
@@ -936,6 +1003,9 @@ impl<T: HttpTransport> ClientCore<T> {
         let mut state = lock(&self.state);
         let attachments = state.drafts.acknowledge_uncertainty(&key);
         let message = state.ledger.acknowledge_uncertainty(&key.scope, session_id);
+        if message {
+            state.send_receipts.remove(&key);
+        }
         Ok(attachments || message)
     }
 

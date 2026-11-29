@@ -68,13 +68,19 @@ async def test_native_authorship_survives_delivery_and_retries(
     conv = store.create_conversation(title="Review")
     content = [{"type": "input_text", "text": text}]
     pending = [pending_inputs.record(conv.id, [{"type": "input_text", "text": "Still queued"}])]
-    match = pending_inputs.record(conv.id, content, created_by=author) if matching else None
+    stable_id = "1" * 32
+    match = (
+        pending_inputs.record(conv.id, content, created_by=author, stable_id=stable_id)
+        if matching
+        else None
+    )
     if match and internal:
         pending.append(match)
     publish = Mock()
     monkeypatch.setattr("omnigent.runtime.session_stream.publish", publish)
     await _persist_external_conversation_item(conv.id, conv, body, store, created_by=author)
     [item] = SqlAlchemyConversationStore(db_uri).list_items(conv.id, type="message").data
+    assert item.data.input_stable_id == (stable_id if matching and not internal else None)
     assert item.data.content == content
     assert item.created_by == (None if internal else author)
     assert item.data.user_authored is (not internal)

@@ -1,6 +1,7 @@
 //! Queued messages: the composer's files held for them, and their sends.
 
 use futures::executor::block_on;
+use omnigent_protocol::FromWire;
 use serde_json::json;
 
 use super::test_support::{Reply, RouteTransport, body_json, lines_after_connect, live};
@@ -111,4 +112,68 @@ fn a_held_send_that_cannot_capture_its_files_leaves_nothing_in_flight() {
         .unwrap();
     block_on(core.send_queued_message("conv_a", "then this", Some(hold), None, &[])).unwrap();
     assert_eq!(core.transport().writes().len(), writes_before + 1);
+}
+
+const FIRST_SEND_ID: &str = "00000000000000ab0000000000000000";
+
+#[test]
+fn lost_ack_recovers_from_history_or_the_exact_pending_input_without_reposting() {
+    // The same UUIDv5 as the server's make_pending_id for conv_a and FIRST_SEND_ID.
+    let pending_id = "pending_d5e557684f805598a99f791edaa2d87f";
+    for queued in [false, true] {
+        let transport = RouteTransport::local();
+        let mut snapshot =
+            json!({"id":"conv_a","status":"idle","created_at":1,"permission_level":4});
+        let items = if queued {
+            snapshot["pending_inputs"] = json!([{"pending_id": pending_id, "content":"hello"}]);
+            json!([])
+        } else {
+            json!([{"id":"native-record","type":"message","data":{"role":"user","content":"hello","input_stable_id":FIRST_SEND_ID}}])
+        };
+        transport
+            .ok("/v1/sessions/conv_a/events", "truncated")
+            .ok("/v1/sessions/conv_a", snapshot.to_string())
+            .ok(
+                "/v1/sessions/conv_a/items",
+                json!({"data":items,"has_more":false}).to_string(),
+            );
+        let core = live(transport).with_submission_seed(0xab);
+        let sent = block_on(core.send_message("conv_a", "hello")).unwrap();
+        assert_eq!(sent.submission.queued, queued);
+        assert_eq!(
+            sent.submission.pending_id.as_deref(),
+            queued.then_some(pending_id)
+        );
+        assert_eq!(
+            sent.submission.item_id.as_deref(),
+            (!queued).then_some("native-record")
+        );
+        assert!(!core.is_send_blocked("conv_a").unwrap());
+        let writes = core.transport().writes();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(body_json(&writes[0])["data"]["stable_id"], FIRST_SEND_ID);
+    }
+}
+
+#[test]
+fn lost_ack_needs_an_exact_receipt_in_its_own_session() {
+    let transport = RouteTransport::local();
+    transport.ok("/v1/sessions/conv_a/events", "truncated")
+        .ok("/v1/sessions/conv_a", json!({"id":"conv_a","status":"idle","created_at":1,"permission_level":4}).to_string())
+        .ok("/v1/sessions/conv_a/items", json!({"data":[{"id":"another","type":"message","data":{"role":"user","content":"hello"}}],"has_more":false}).to_string());
+    let core = live(transport).with_submission_seed(0xab);
+    assert!(matches!(
+        block_on(core.send_message("conv_a", "hello")),
+        Err(SessionError::DeliveryUncertain { .. })
+    ));
+    let event = omnigent_protocol::events::ServerStreamEvent::from_value(json!({
+        "type":"session.input.consumed","data":{"type":"message","item_id":"native-record",
+        "cleared_pending_id":"pending_d5e557684f805598a99f791edaa2d87f","data":{"role":"user","content":"hello"}}
+    })).unwrap();
+    core.record_stream_event("conv_b", &event);
+    assert!(!core.confirm_received_send("conv_a"));
+    core.record_stream_event("conv_a", &event);
+    assert!(core.confirm_received_send("conv_a"));
+    assert!(!core.confirm_received_send("conv_a"));
+    assert_eq!(core.transport().writes().len(), 1);
 }

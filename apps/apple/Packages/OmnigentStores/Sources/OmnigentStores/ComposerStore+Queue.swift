@@ -196,8 +196,20 @@ extension ComposerStore {
       }
       queue.finish(id, failure: Self.failureNote(failure))
       lastError = failure
-      return false
+      guard failure.isDeliveryUncertain else { return false }
+      return awaitReceipt(for: message)
     }
+  }
+
+  private func awaitReceipt(for message: MessageQueue.Item) -> Bool {
+    onSendConfirmed = { [weak self] in
+      guard let self, queue.items.first(where: { $0.id == message.id })?.text == message.text else {
+        return
+      }
+      queue.finish(message.id, failure: nil)
+      followUps.remove(message.id)
+    }
+    return settleConfirmedSend()
   }
 
   /// Why a message did not go out; an unclear send warns before a retry.

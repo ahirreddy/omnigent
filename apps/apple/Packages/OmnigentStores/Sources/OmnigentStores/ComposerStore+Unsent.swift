@@ -42,7 +42,17 @@ extension ComposerStore {
     withdrawFork?()
     transcript?.messageNotSent(pendingRow)
     guard failure.isHostOffline else {
-      giveBack(unsent, failure: failure)
+      let restored = giveBack(unsent, failure: failure)
+      if failure.isDeliveryUncertain {
+        let revision = draftRevision
+        onSendConfirmed = { [weak self] in
+          guard let self else { return }
+          if restored && draftRevision == revision { clearDraft() }
+          unsentOffers.removeAll { $0.id == unsent.id }
+          reviewComments.removeAll { attached.contains($0.id) }
+        }
+        settleConfirmedSend()
+      }
       return
     }
     queue.hold(message, extras: extras)
@@ -157,14 +167,31 @@ extension ComposerStore {
 
   /// Returns a message that was not accepted: to the field while it is still empty, else as an
   /// offer the user restores or drops.
-  private func giveBack(_ unsent: UnsentSend, failure: CoreError) {
+  @discardableResult
+  private func giveBack(_ unsent: UnsentSend, failure: CoreError) -> Bool {
     if fieldDraft.isEmpty, attachments.items.isEmpty, restoreHeldFiles(unsent.extras.holdID) {
       restore(unsent.draft)
-      return
+      return true
     }
     var offer = unsent
     offer.failure = Self.failureNote(failure)
     unsentOffers.append(offer)
     draftStored?(savedDraft)
+    return false
+  }
+
+  /// A reconnect or live echo can settle a send after its POST has already failed.
+  @discardableResult
+  func settleConfirmedSend() -> Bool {
+    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID) else {
+      return false
+    }
+    onSendConfirmed = nil
+    settle()
+    if lastError?.isDeliveryUncertain == true { lastError = nil }
+    refreshAttachments()
+    refreshBlocked()
+    draftStored?(savedDraft)
+    return true
   }
 }

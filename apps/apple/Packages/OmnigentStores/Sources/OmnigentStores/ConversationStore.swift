@@ -289,8 +289,8 @@ public final class ConversationStore {
     digestRows()
   }
 
-  /// Touches the observed list only when it holds something, as this runs for every delta.
   func retireEchoedMessages() {
+    composer.settleConfirmedSend()
     if !pendingMessages.entries.isEmpty { pendingMessages.retireEchoes(in: rows) }
   }
 

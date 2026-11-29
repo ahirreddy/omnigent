@@ -543,6 +543,19 @@ impl AttachmentDraftStore {
         Ok(())
     }
 
+    /// Removes only files proved to have arrived, including ones restored from the send to the draft.
+    pub fn confirm_uncertain_submission(&mut self, batch: &AttachmentSubmission) {
+        self.uncertain_submissions.remove(&batch.key);
+        if let Some(hold) = batch.hold {
+            self.held.remove(&hold);
+        }
+        if let Some(draft) = self.drafts.get_mut(&batch.key) {
+            draft
+                .items
+                .retain(|item| !batch.item_ids.contains(&item.id));
+        }
+    }
+
     /// Moves every file of `key`'s draft into a new hold, for a message queued to send later.
     /// `None` when the draft has no files.
     ///

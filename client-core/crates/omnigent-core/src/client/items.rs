@@ -176,6 +176,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let mut state = lock(&self.state);
         let launch_before = launch_of(state.summaries.get(session_id));
         let summary = state.accept_projection(&decoded.projection, epoch)?;
+        state.observe_send_history(&decoded.snapshot, &history.items);
         // A sandbox launch moves by stage: the session's row shows the one this read found.
         if launch_of(Some(&summary)) != launch_before {
             state.events.push(ClientEvent::SessionsChanged {

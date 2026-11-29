@@ -180,6 +180,9 @@ pub enum ItemData {
 /// `MessageData`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageData {
+    /// Original submitted id when a native mirror supplies its own item id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_stable_id: Option<String>,
     /// Who wrote the message.
     pub role: MessageRole,
     /// Content blocks. A bare string `content` becomes one `text` block.
@@ -583,6 +586,9 @@ const fn default_slash_kind() -> SlashCommandKind {
 /// `SlashCommandData`: a receipt of a slash command or skill invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlashCommandData {
+    /// Original submitted id when a native mirror supplies its own item id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_stable_id: Option<String>,
     /// The harness or agent (wire key `model`).
     #[serde(
         default,
@@ -621,9 +627,23 @@ impl SlashCommandData {
     }
 }
 
+/// Identity linking a harness shell input to the submitted user message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSubmission {
+    /// Client-generated stable send id, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
+    /// Server-generated queue entry id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_id: Option<String>,
+}
+
 /// `TerminalCommandData`: a shell-mode command or its output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalCommandData {
+    /// Present (possibly empty) when the harness advertises input correlation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<TerminalSubmission>,
     /// Input or output.
     pub kind: TerminalCommandKind,
     /// The command text (`input`).

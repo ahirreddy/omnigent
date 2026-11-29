@@ -3782,6 +3782,17 @@ async def _persist_external_conversation_item_unlocked(
             }
         )
     if drained is not None:
+        if (
+            drained.stable_id is not None
+            and match_method != "fifo_fallback"
+            and isinstance(item.data, (MessageData, SlashCommandData))
+        ):
+            # Native transcripts can supply their own item id. Keep the sender's receipt on reload.
+            item = item.model_copy(
+                update={
+                    "data": item.data.model_copy(update={"input_stable_id": drained.stable_id})
+                }
+            )
         item = item.model_copy(update={"replaces_pending_id": drained.stable_id})
     # Build the batch: skipped entries first (their positions must precede
     # the matched item to match broadcast order), then the anchor. Each

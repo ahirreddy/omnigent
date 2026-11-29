@@ -393,7 +393,7 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         validate_identifier(source_id)?;
         let command = format!("{prefix}{text}");
-        self.post_message(source_id, &command, &SendPayload::Message, &[], true)
+        self.post_message(source_id, &command, &SendPayload::Message, &[], true, None)
             .await
             .map(|_| ())
     }

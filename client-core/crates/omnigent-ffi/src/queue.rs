@@ -177,6 +177,12 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
+    /// Releases an uncertain send when its exact receipt arrived over the stream or in history.
+    #[must_use]
+    pub fn confirm_received_send(&self, session_id: String) -> bool {
+        self.sessions().confirm_received_send(&session_id)
+    }
+
     /// Sends a queued message: `text` with the files of `hold` and the `@`-tagged `paths` ahead
     /// of it (worded for `harness`). The composer's own files stay in its draft.
     ///

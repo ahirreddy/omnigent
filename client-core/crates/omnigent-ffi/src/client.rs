@@ -1751,12 +1751,15 @@ impl ClientCore {
         databricks: Option<Arc<DatabricksAuth>>,
         seed: u64,
     ) -> Arc<Self> {
-        let sessions = Arc::new(Sessions::new(
-            transport.clone(),
-            core::CoreConfig {
-                allows_insecure_http: config.url_policy == connection::UrlPolicy::Development,
-            },
-        ));
+        let sessions = Arc::new(
+            Sessions::new(
+                transport.clone(),
+                core::CoreConfig {
+                    allows_insecure_http: config.url_policy == connection::UrlPolicy::Development,
+                },
+            )
+            .with_submission_seed(seed),
+        );
         sessions.set_timezone(config.timezone.as_deref());
         let listeners = Arc::new(Listeners::default());
         let demo = transports.demo.clone();

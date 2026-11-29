@@ -77,6 +77,7 @@ pub mod rewind;
 mod routing;
 mod sandbox;
 mod sandbox_operations;
+mod send_receipts;
 pub mod server_admin;
 mod session_actions;
 pub mod session_mcp;
@@ -100,7 +101,7 @@ use events::ChangedFilesUpdate;
 pub use routing::{SLICE_KEY_HEADER, SLICE_KEY_QUERY};
 use sessions::SessionSummary;
 
-use crate::attachments::{AttachmentDraftStore, FilesystemAttachments};
+use crate::attachments::{AttachmentDraftStore, DraftKey, FilesystemAttachments};
 use crate::auth::SecretString;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::hosted::{ConnectedServer, HostedConnection};
@@ -227,6 +228,7 @@ struct State {
     configuration_mutations: BTreeSet<String>,
     changed_files: BTreeMap<(String, String), ChangedFilesFetch>,
     ledger: SubmissionLedger,
+    send_receipts: BTreeMap<DraftKey, send_receipts::SendReceipt>,
     /// List-row edits that have not settled. They belong to the scope, as the ledger does.
     intents: IntentLedger,
     /// The host reports its live link to the server, so a link that returns will be heard of.
@@ -388,6 +390,7 @@ impl State {
 pub struct ClientCore<T> {
     transport: T,
     config: CoreConfig,
+    submission_seed: Option<u64>,
     state: Mutex<State>,
     listeners: Mutex<Listeners>,
     /// The device's IANA time zone, sent with session creates (see [`TIMEZONE_HEADER`]).
@@ -425,10 +428,18 @@ impl<T: HttpTransport> ClientCore<T> {
         Self {
             transport,
             config,
+            submission_seed: None,
             state: Mutex::new(State::default()),
             listeners: Mutex::new(Listeners::default()),
             timezone: Mutex::new(None),
         }
+    }
+
+    /// Gives outgoing user messages a stable server id using a random per-client prefix.
+    #[must_use]
+    pub const fn with_submission_seed(mut self, seed: u64) -> Self {
+        self.submission_seed = Some(seed);
+        self
     }
 
     /// The policy this core was created with.
