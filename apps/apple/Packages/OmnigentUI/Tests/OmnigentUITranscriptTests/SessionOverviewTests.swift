@@ -56,6 +56,33 @@ struct SessionOverviewTests {
         width: 200, height: 60)
     }
 
+    @Test("A wide session docks its overview and gives the workspace precedence")
+    func wideOverview() throws {
+      let suite = "overview-\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      func showsDock(width: CGFloat, workspace: Bool = false, offered: Bool = true) throws -> Bool {
+        let chrome = SessionChrome(
+          state: PreviewData.conversation, extras: ConversationExtras(),
+          actions: ConversationActions(), mode: .constant(.chat),
+          showsInspector: .constant(workspace),
+          inspectorTab: .constant(.files), fork: .constant(nil))
+        let screen = transcriptScreen(
+          Text("Conversation").frame(maxWidth: .infinity, maxHeight: .infinity)
+            .sessionChrome(chrome).modifier(SessionOverviewWindowWidth())
+            .environment(\.offersSessionOverview, offered).defaultAppStorage(defaults),
+          width: width, height: 540)
+        defer { screen.close() }
+        return try screen.shows("Session overview")
+      }
+      #expect(try showsDock(width: 1_280))
+      #expect(try !showsDock(width: 1_279))
+      #expect(try !showsDock(width: 1_280, workspace: true))
+      #expect(try !showsDock(width: 1_280, offered: false))
+      defaults.set("closed", forKey: "omnigent:session-overview-docked")
+      #expect(try !showsDock(width: 1_280))
+    }
+
     @Test("Files changed and Lines show while the workspace has changes; Lines once counted")
     func changeRows() throws {
       let counted = ChangesList(

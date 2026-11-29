@@ -55,12 +55,32 @@ struct SessionOverviewReading: Equatable {
   }
 }
 
+extension EnvironmentValues {
+  @Entry var hasSpaceForSessionOverview = false
+}
+
+/// The overview breakpoint uses the full window, independent of the sidebar and inspector.
+struct SessionOverviewWindowWidth: ViewModifier {
+  @State private var isWide = false
+
+  func body(content: Content) -> some View {
+    content
+      .environment(\.hasSpaceForSessionOverview, isWide)
+      .onGeometryChange(for: Bool.self) {
+        $0.size.width >= 1_280
+      } action: {
+        isWide = $0
+      }
+  }
+}
+
 /// The toolbar's cost chip (the web's `SessionCostButton`): the session's cost, or "—" until
 /// one is known; it opens the session's overview.
 struct SessionCostChip: View {
   let state: ConversationViewState
   let costs: AgentCostSource?
   var changes: ChangesModel?
+  var docked: Binding<Bool>?
   @Environment(\.offersSessionOverview) private var offers
   @State private var isShown = false
 
@@ -68,13 +88,14 @@ struct SessionCostChip: View {
     if offers {
       let overview = SessionOverviewReading(state.section("usage"))
       Button {
-        isShown.toggle()
+        if let docked { docked.wrappedValue.toggle() } else { isShown.toggle() }
       } label: {
         Text(overview.cost ?? "\u{2014}").font(.callout.monospacedDigit())
       }
-      .help(isShown ? "Hide session overview" : "Show session overview")
+      .help((docked?.wrappedValue ?? isShown) ? "Hide session overview" : "Show session overview")
       .accessibilityLabel("\(overview.cost ?? "Unknown cost"), session overview")
       .accessibilityIdentifier("header-session-cost")
+      .onChange(of: docked != nil) { _, hasDock in if hasDock { isShown = false } }
       .popover(isPresented: $isShown) {
         SessionOverviewView(state: state, costs: costs, changes: changes) { isShown = false }
       }
@@ -89,6 +110,7 @@ struct SessionOverviewView: View {
   let costs: AgentCostSource?
   /// The session's uncommitted changes; `nil` where it has no workspace.
   var changes: ChangesModel?
+  var docked = false
   let close: () -> Void
   @State private var tags: [String: String] = [:]
   /// Why the sub-agents' costs could not be read.
@@ -130,7 +152,7 @@ struct SessionOverviewView: View {
       }
     }
     .formStyle(.grouped)
-    .frame(minWidth: 280, idealWidth: 300)
+    .frame(minWidth: docked ? 256 : 280, idealWidth: docked ? 256 : 300)
     .safeAreaInset(edge: .top, spacing: 0) { header }
     .task(id: overview.cost) { await readTags() }
     .task { if case .idle = changes?.state { await changes?.reload() } }

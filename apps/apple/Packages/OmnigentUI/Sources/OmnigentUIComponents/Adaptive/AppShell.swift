@@ -121,6 +121,7 @@ public struct AppShell<Detail: View>: View {
       }
     }
     .adaptiveLayoutWidth()
+    .modifier(SessionOverviewWindowWidth())
     #if os(macOS)
       .sidebarSlideTransactions()
     #endif

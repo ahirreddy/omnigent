@@ -142,10 +142,32 @@ struct SessionChromeParts: ViewModifier {
   @Environment(\.offersTerminalView) private var offersTerminalView
   @Environment(\.tabCarriesViewSwitch) private var tabsCarryViewSwitch
 
+  @Environment(\.offersSessionOverview) private var offersOverview
+  @Environment(\.hasSpaceForSessionOverview) private var isWide
+  @AppStorage("omnigent:session-overview-docked") private var savedOverview = "open"
+
+  private var dockedOverview: Binding<Bool>? {
+    guard offersOverview, isWide, let chrome, chrome.mode.wrappedValue == .chat,
+      !(panelShown ?? chrome.showsInspector).wrappedValue, !prompts.showsExecutionLogs
+    else { return nil }
+    return Binding(
+      get: { savedOverview != "closed" }, set: { savedOverview = $0 ? "open" : "closed" })
+  }
+
   private static let noSession = ConversationViewState(header: SessionHeader(id: "", title: ""))
 
   func body(content: Content) -> some View {
     content
+      .safeAreaInset(edge: .trailing, spacing: 0) {
+        if let dock = dockedOverview, dock.wrappedValue, let chrome {
+          SessionOverviewView(
+            state: chrome.state, costs: chrome.extras.agentCosts,
+            changes: chrome.extras.overviewChanges, docked: true
+          ) { dock.wrappedValue = false }
+          .frame(width: 256)
+          .id(chrome.state.header.id)
+        }
+      }
       .workspaceInspector(
         state: chrome?.state ?? Self.noSession, actions: chrome?.actions ?? ConversationActions(),
         slots: chrome?.extras.slots ?? WorkspaceSlots(),
@@ -216,7 +238,7 @@ struct SessionChromeParts: ViewModifier {
       state: chrome.state, extras: chrome.extras, offersTerminal: offersTerminal(chrome),
       tabsInTitlebar: tabsInTitlebar, isRegular: layoutWidth == .regular,
       tabCarriesViewSwitch: tabCarriesViewSwitch, mode: chrome.mode,
-      showsInspector: chrome.showsInspector, showsInfo: $showsInfo,
+      showsInspector: chrome.showsInspector, dockedOverview: dockedOverview, showsInfo: $showsInfo,
       showShare: { prompts.showsShare = true }, titleMenu: AnyView(titleMenu(chrome)))
   }
 

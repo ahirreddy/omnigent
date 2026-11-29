@@ -30,6 +30,7 @@ struct ConversationToolbarItems {
   var tabCarriesViewSwitch = false
   let mode: Binding<SessionViewMode>
   let showsInspector: Binding<Bool>
+  var dockedOverview: Binding<Bool>?
   let showsInfo: Binding<Bool>
   let showShare: () -> Void
   let titleMenu: AnyView
@@ -109,7 +110,8 @@ struct ConversationToolbar: ToolbarContent {
       // The web hides its cost chip on narrow screens.
       if items.isRegular {
         SessionCostChip(
-          state: state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges)
+          state: state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges,
+          docked: items.dockedOverview)
       }
       Button {
         items.showsInspector.wrappedValue.toggle()
