@@ -338,6 +338,9 @@ public final class ConnectionStore {
     let store = ConversationStore(
       sessionID: sessionID, core: core, pendingComposer: pendingComposer,
       listStatus: ListStatusExpectation(list: sessionList, sessionID: sessionID))
+    store.tools.goalChanged = { [weak sessionList] goal in
+      sessionList?.setOpenGoal(goal, for: sessionID)
+    }
     store.composer.uploadHTTP = uploadHTTP
     store.composer.draftChanged = { [weak sessionList] in sessionList?.setDraft(sessionID, $0) }
     store.composer.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
@@ -361,11 +364,16 @@ public final class ConnectionStore {
   /// - Parameter sessionID: The session.
   public func closeConversation(_ sessionID: String) {
     preservePendingComposer(sessionID)
+    _conversations[sessionID]?.tools.goalChanged = nil
+    sessionList.setOpenGoal(nil, for: sessionID)
     withMutation(keyPath: \.[open: sessionID]) { conversations[sessionID] = nil }
     dropStores(of: sessionID)
     core?.closeSession(sessionId: sessionID)
   }
 
+}
+
+extension ConnectionStore {
   private func startPump() {
     let relay = relay
     pump = Task { [weak self] in

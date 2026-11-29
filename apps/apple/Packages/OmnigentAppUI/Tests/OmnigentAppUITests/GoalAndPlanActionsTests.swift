@@ -5,6 +5,7 @@ import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import OmnigentAppUI
@@ -180,19 +181,28 @@ struct GoalAndPlanActionsTests {
 
   @Test("An open goal's local clear wins over an old sidebar snapshot until a newer report arrives")
   func openSidebarGoal() async throws {
-    let store = try await codexStore(server())
+    let connection = try await signedInStore(server())
+    let list = connection.sessionList
     let place = Place()
     let goal = SessionGoal(
       objective: "Check the index", status: "active", tokenBudget: nil, tokensUsed: 0,
       timeUsedSeconds: 0, canPause: true, canResume: false)
     let first = SessionGoalObservation(source: "codex-native", reportedAt: 1, goal: goal)
-    let list = SidebarBenchmarks.list(0)
     place.summary.goalObservation = first
     list.apply(.upsert(sessions: [place.summary]))
-    let live = SidebarAdapter.live(list, openConversation: { $0 == store.sessionID ? store : nil })
+    let live = SidebarAdapter.live(list)
+    let changed = Mutex(false)
+    withObservationTracking {
+      _ = live.row(place.summary.id, false)
+    } onChange: {
+      changed.withLock { $0 = true }
+    }
+    let store = try #require(connection.conversation(place.summary.id))
     #expect(live.row(store.sessionID, false)?.info.goal?.objective == goal.objective)
     store.tools.observeGoal(first)
+    #expect(!changed.withLock { $0 }, "Opening the same goal preserves the rendered row")
     await store.tools.clearGoal()
+    #expect(changed.withLock { $0 }, "A local clear invalidates the visible row")
     #expect(live.row(store.sessionID, false)?.info.goal == nil)
     place.summary.goalObservation = SessionGoalObservation(
       source: "codex-native", reportedAt: 2, goal: goal)

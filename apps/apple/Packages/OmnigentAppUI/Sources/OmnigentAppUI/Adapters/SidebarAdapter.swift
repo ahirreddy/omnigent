@@ -118,19 +118,17 @@ enum SidebarAdapter {
 
   /// Each sidebar row observes its own session apart from the totals.
   static func live(
-    _ list: SessionListStore, pages: PagesStore? = nil,
-    openConversation: @escaping @MainActor (String) -> ConversationStore? = { _ in nil }
+    _ list: SessionListStore, pages: PagesStore? = nil
   ) -> SidebarLive {
     SidebarLive(
       row: { id, showsDraft in
-        row(id, list: list, showsDraft: showsDraft, openConversation: openConversation)
+        row(id, list: list, showsDraft: showsDraft)
       },
       counts: { counts(list.attentionTotals, list: list, pages: pages) })
   }
 
   static func row(
-    _ id: String, list: SessionListStore, showsDraft: Bool,
-    openConversation: (String) -> ConversationStore? = { _ in nil }
+    _ id: String, list: SessionListStore, showsDraft: Bool
   ) -> SidebarRowContent? {
     guard let session = list.session(id) else { return nil }
     let attention = list.attention(of: id)
@@ -138,12 +136,7 @@ enum SidebarAdapter {
     var info = rowInfo(
       session, isOwned: list.isOwned(session), environments: list.hostEnvironments,
       hasDraft: showsDraft && list.hasDraft(id), lookup: list.sessionWithoutActivity)
-    if let tools = openConversation(id)?.tools, tools.isGoalLoaded,
-      (tools.lastGoalObservation?.reportedAt ?? .min)
-        >= (session.goalObservation?.reportedAt ?? .min)
-    {
-      info.goal = tools.goal.map(SessionToolsAdapter.goal)
-    }
+    info.goal = list.sidebarGoal(for: session).map(SessionToolsAdapter.goal)
     return SidebarRowContent(
       session: summary(session, attention: attention, list: list), info: info,
       isUnread: list.isUnread(id), requests: requests(attention))

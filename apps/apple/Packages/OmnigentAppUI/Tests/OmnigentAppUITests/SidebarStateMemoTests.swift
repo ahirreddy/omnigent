@@ -28,6 +28,13 @@ struct SidebarStateMemoTests {
   /// One session's own changes: none of them moves its row among rows sorted by update.
   private static let ownChanges: [Change] = [
     ("a preview", { $0.apply(row(3) { $0.preview = "A new message" }) }),
+    (
+      "a goal report",
+      {
+        $0.apply(
+          row(3) { $0.goalObservation = .init(source: "codex-native", reportedAt: 1, goal: nil) })
+      }
+    ),
     ("a title", { $0.apply(row(3) { $0.title = "Renamed" }) }),
     ("a read mark", { $0.unreadIDs = ["s2"] }),
     ("a draft", { $0.setDraft("s1", true) }),

@@ -25,6 +25,7 @@ public final class SessionToolsStore {
   private var isReadingAgentTree = false
   /// Most recent timestamped terminal observation, including a confirmed clear.
   public private(set) var lastGoalObservation: SessionGoalObservation?
+  @ObservationIgnored var goalChanged: ((SessionListStore.OpenGoal) -> Void)?
   private var goalRevision: UInt64 = 0
   private var goalReadSequence: UInt64 = 0
 
@@ -159,6 +160,7 @@ public final class SessionToolsStore {
   private func setGoal(_ goal: SessionGoal?) {
     if goal != self.goal { self.goal = goal }
     if !isGoalLoaded { isGoalLoaded = true }
+    goalChanged?(.init(goal: goal, reportedAt: lastGoalObservation?.reportedAt ?? .min))
   }
 
   /// Runs one request, keeping its failure. Returns whether it succeeded.

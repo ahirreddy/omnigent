@@ -23,6 +23,7 @@ extension SessionSummary {
     summary.blockedOn = nil
     summary.failureMessage = nil
     summary.canStop = false
+    summary.goalObservation = nil
     summary.configuration?.hostOnline = nil
     summary.configuration?.runnerOnline = nil
     summary.configuration?.runnerBound = nil
@@ -32,6 +33,37 @@ extension SessionSummary {
 }
 
 extension SessionListStore {
+  struct OpenGoal: Equatable {
+    let goal: SessionGoal?
+    let reportedAt: Int64
+  }
+
+  /// The sidebar's goal, including reads and writes confirmed by the open session.
+  public func sidebarGoal(for session: SessionSummary) -> SessionGoal? {
+    access(keyPath: \.[openGoalOf: session.id])
+    return Self.sidebarGoal(openGoals[session.id], over: session.goalObservation)
+  }
+
+  private static func sidebarGoal(_ open: OpenGoal?, over listed: SessionGoalObservation?)
+    -> SessionGoal?
+  {
+    guard let open, open.reportedAt >= (listed?.reportedAt ?? .min) else { return listed?.goal }
+    return open.goal
+  }
+
+  private subscript(openGoalOf id: String) -> OpenGoal? { openGoals[id] }
+
+  func setOpenGoal(_ goal: OpenGoal?, for id: String) {
+    let previous = openGoals[id]
+    guard previous != goal else { return }
+    let listed = self[summaryOf: id]?.goalObservation
+    if Self.sidebarGoal(previous, over: listed) == Self.sidebarGoal(goal, over: listed) {
+      openGoals[id] = goal
+    } else {
+      withMutation(keyPath: \.[openGoalOf: id]) { openGoals[id] = goal }
+    }
+  }
+
   /// The newest sessions on the server, archived included, without changing the sidebar’s page.
   /// - Parameter limit: Maximum number of sessions.
   /// - Returns: Recent sessions in updated order.

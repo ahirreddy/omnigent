@@ -126,6 +126,8 @@ public final class SessionListStore {
   /// Who is told after each change (``follow(_:)``).
   @ObservationIgnored var followers: [WeakSessionListFollower] = []
 
+  @ObservationIgnored var openGoals: [String: OpenGoal] = [:]
+
   /// Creates an empty list.
   public init() {
     paging.reportFailure = { [weak self] in self?.reportFailure($0) }
@@ -219,6 +221,9 @@ public final class SessionListStore {
     var marks: [KeyPath<SessionListStore, Bool>] = []
   }
 
+}
+
+extension SessionListStore {
   /// Applies `change` to the dictionaries, notifying the readers of each changed session.
   private func notifying(_ changed: ChangedSessions, _ change: () -> Void) {
     let summaries: [KeyPath<SessionListStore, SessionSummary?>] =
@@ -366,9 +371,7 @@ public final class SessionListStore {
   func queryChanged() {
     settle(index.setQuery(text: searchText, filter: filter))
   }
-}
 
-extension SessionListStore {
   func loaded() {
     isLoaded = true
     lastError = nil
@@ -376,6 +379,7 @@ extension SessionListStore {
 
   /// Forgets everything of the account that was signed in.
   func clear() {
+    openGoals = [:]
     serverSessions = [:]
     expectations = [:]
     isLoaded = false
