@@ -103,10 +103,14 @@
       state.estimatedProgress = webView.estimatedProgress
       state.canGoBack = webView.canGoBack
       state.canGoForward = webView.canGoForward
-      // The tab reports errors of its own, so only a change in the web view's replaces them.
+      // Clearing an engine error must preserve a newer notice from the tab.
       if webView.lastError != syncedWebViewError {
+        if let next = webView.lastError {
+          state.lastError = Self.convert(next)
+        } else if state.lastError == syncedWebViewError.map(Self.convert) {
+          state.lastError = nil
+        }
         syncedWebViewError = webView.lastError
-        state.lastError = webView.lastError.map(Self.convert)
       }
       state.isClosed = webView.status == .closed
       state.faviconURL = webView.faviconURLs.first

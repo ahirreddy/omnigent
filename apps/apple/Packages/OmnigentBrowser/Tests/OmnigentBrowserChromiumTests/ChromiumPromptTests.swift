@@ -356,9 +356,13 @@
         let webPage = try #require(URL(string: "https://a.test/"))
         let noApp = try #require(
           URL(string: "omnigent-test-no-handler-\(UUID().uuidString.lowercased()):x"))
+        fixture.webView.lastError = .notReady
+        fixture.tab.syncState()
         for url in [webPage, noApp] {
           fixture.tab.webView(
             fixture.webView, wantsToOpenExternally: WebExternalURLRequest(url: url, origin: nil))
+          fixture.webView.lastError = nil
+          fixture.tab.syncState()
           guard case .featureUnsupported = fixture.tab.state.lastError else {
             Issue.record("\(url) was not reported")
             continue

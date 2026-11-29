@@ -39,8 +39,8 @@ Apple process" and "Recommendation and plan" (phase 1b).
   FastPass's loopback probe.
 - [ ] **WebKit WebAuthn:** the spike was inconclusive ("document is not focused"). Retest in a
   focused window.
-- [ ] **Bug:** the Chromium tab's "No app opens …" message for external links is overwritten by
-  the next state sync.
+- [x] **External links (2026-11-29):** clearing an older engine error preserves the tab’s
+  notice when no application handles a link.
 - [ ] **Prebuilt engine pipeline (phase 2):**
   - Stand up 2+ self-hosted Apple Silicon builders (64 GB RAM, 1 TB+ SSD, label
     `chromium-engine`).
