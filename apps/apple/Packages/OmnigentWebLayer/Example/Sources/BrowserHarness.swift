@@ -27,6 +27,10 @@ final class HarnessProvider: BrowserEngineProvider {
     chromium = engine
     return engine
   }
+
+  func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)? {
+    kind == .system ? system : chromium
+  }
 }
 
 /// A window running the app's shared browser UI (`BrowserView` plus `BrowserPromptPresenter`)

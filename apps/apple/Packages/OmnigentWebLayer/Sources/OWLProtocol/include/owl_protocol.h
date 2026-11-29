@@ -17,7 +17,7 @@
 #include "owl_chromium.h"
 
 #define OWL_PROTOCOL_MAJOR 1
-#define OWL_PROTOCOL_MINOR 6
+#define OWL_PROTOCOL_MINOR 7
 
 /// The first minor version with projected browser UI (prompts, downloads, popups, IME, drag and
 /// drop). Each side enables those features only when the peer advertises at least this minor;
@@ -46,6 +46,11 @@
 /// Paste and Match Style, Delete and Select All, which Blink on macOS leaves to the embedder's
 /// Edit menu. A client sends them only to hosts that advertise at least this minor.
 #define OWL_PROTOCOL_MINOR_EDITING 6
+
+/// The first minor version that loads Chrome extensions: HelloAck's ExtensionPaths names
+/// unpacked extension folders that the host loads into every persistent profile at start-up.
+/// Older hosts skip the field and load none.
+#define OWL_PROTOCOL_MINOR_EXTENSIONS 7
 
 /// Payload encoding: a sequence of fields, each an 8-byte header followed by `length` bytes.
 /// Integers and floats are little-endian. Strings are UTF-8 without a terminator.
@@ -206,6 +211,9 @@ typedef CF_ENUM(uint16_t, OWLField) {
   // 1.6: which editing command an EditCommand runs (OWLEditCommand). See DESIGN.md, "Input",
   // "Editing commands".
   OWLFieldEditCommand = 130,
+  // 1.7: unpacked extension folders to load, a JSON list of absolute paths. See DESIGN.md,
+  // "Extensions (protocol 1.7)".
+  OWLFieldExtensionPaths = 131,
 };
 
 /// Structured 1.1 fields are UTF-8 JSON strings, because the TLV encoding has no lists:
@@ -237,7 +245,7 @@ typedef CF_ENUM(uint16_t, OWLMessageKind) {
   OWLMessageKindHelloAck = 2,        // C->H Accepted Reason? RootCachePath Locale?
                                      //      RemoteDebuggingPort UseMockKeychain KeychainService?
                                      //      RenderMode DisableSandbox ProtocolMinor (1.1; absent
-                                     //      means 0)
+                                     //      means 0) ExtensionPaths? (1.7)
   OWLMessageKindReady = 3,           // H->C ElapsedMilliseconds RenderMode
   OWLMessageKindInitFailed = 4,      // H->C Reason
   OWLMessageKindPing = 5,            // C->H (request)

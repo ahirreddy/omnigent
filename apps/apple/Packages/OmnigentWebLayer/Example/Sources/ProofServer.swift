@@ -9,6 +9,7 @@ internal import Network
 /// - `GET /auth` needs Basic `owl:secret` and answers 401 otherwise.
 /// - `GET /redirect?to=<url>` answers 302 to `url`.
 /// - `GET /icon.png` is a small PNG, for favicons.
+/// - `GET /echo-headers` echoes `X-Test-Extension`, which the test extension's rule sets.
 /// - `/probe` answers like Okta Verify's FastPass loopback listener, with CORS and Private Network
 ///   Access headers, for any method (preflights included).
 final class ProofServer {
@@ -100,6 +101,24 @@ final class ProofServer {
     return (headers, Data("{\"probe\":\"owl-mock-okta-verify\"}".utf8))
   }
 
+  /// The headers and body of `/icon.png`, `/probe` and `/echo-headers`.
+  private nonisolated static func fixedResponse(_ path: String, lines: [String]) -> ([String], Data)
+  {
+    switch path {
+    case "/icon.png":
+      return (
+        ["Content-Type: image/png", "Connection: close"], Data(base64Encoded: iconPNG) ?? Data()
+      )
+    case "/probe":
+      return probeResponse(origin: header(lines, "origin") ?? "*")
+    default:
+      let value = header(lines, "x-test-extension") ?? "(none)"
+      return (
+        ["Content-Type: text/plain", "Connection: close"], Data("x-test-extension: \(value)".utf8)
+      )
+    }
+  }
+
   private nonisolated static func respond(to request: String, pages: [String: String]) -> Data {
     let lines = request.components(separatedBy: "\r\n")
     let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
@@ -131,11 +150,8 @@ final class ProofServer {
         headers.append("WWW-Authenticate: Basic realm=\"OWL Proof\"")
         body = Data("<title>unauthorized</title><p id=result>unauthorized</p>".utf8)
       }
-    case "/icon.png":
-      headers = ["Content-Type: image/png", "Connection: close"]
-      body = Data(base64Encoded: iconPNG) ?? Data()
-    case "/probe":
-      (headers, body) = probeResponse(origin: header(lines, "origin") ?? "*")
+    case "/icon.png", "/probe", "/echo-headers":
+      (headers, body) = fixedResponse(path, lines: lines)
     case "/redirect":
       status = "302 Found"
       headers.append("Location: \(query.first { $0.name == "to" }?.value ?? "/")")

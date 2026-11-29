@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "OWLWire.hpp"
 #include "include/cef_base.h"
@@ -37,7 +38,14 @@ struct SessionConfig {
   OWLRenderMode render_mode = OWLRenderModeRemoteLayer;
   /// The client's protocol minor from HelloAck; 0 for 1.0 clients.
   uint64_t client_minor = 0;
+  /// 1.7: HelloAck's ExtensionPaths, a JSON list, parsed once CEF is loaded.
+  std::string extension_paths_json;
 };
+
+/// The `load-extension` value for `paths` (absolute, comma-free folders with a manifest.json),
+/// or empty when there is none. Each rejected path is added to `rejected` with the reason.
+std::string LoadExtensionSwitch(const std::vector<std::string>& paths,
+                                std::vector<std::string>* rejected);
 
 /// The rate pages draw at, in frames a second: that of the fastest display attached (120 on a
 /// 120 Hz screen), and at least 60.

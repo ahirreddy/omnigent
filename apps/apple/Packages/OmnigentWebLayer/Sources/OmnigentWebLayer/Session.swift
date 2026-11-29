@@ -1,6 +1,6 @@
 internal import AppKit
 internal import Darwin
-internal import Foundation
+public import Foundation
 internal import OWLProtocol
 public import Observation
 internal import os
@@ -21,6 +21,14 @@ public final class Session {
   /// The most recent freeze diagnostics, oldest first, as they were written to the log: the
   /// client's own lines and the host's (`from=host`). See DESIGN.md, "Freeze diagnostics".
   @ObservationIgnored public internal(set) var freezeLines: [String] = []
+  /// Unpacked extension folders each host launch loads, starting as the configuration's. A
+  /// change takes effect at the next launch, e.g. `restart()`.
+  @ObservationIgnored public var extensionDirectories: [URL]
+  /// Whether agents may reach browser extensions (their pages, frames and content-script
+  /// worlds) through the DevTools gate. Off by default; see `DevToolsMultiplexer`.
+  @ObservationIgnored public var agentsMayUseExtensions = false {
+    didSet { devTools?.multiplexer.setAllowsExtensions(agentsMayUseExtensions) }
+  }
 
   @ObservationIgnored var process: HostProcess?
   @ObservationIgnored var channel: HostChannel?
@@ -59,6 +67,7 @@ public final class Session {
   /// Creates a session. Nothing launches until `start()`.
   public init(configuration: SessionConfiguration) {
     self.configuration = configuration
+    extensionDirectories = configuration.extensionDirectories
     downloads.session = self
     terminationObserver = NotificationCenter.default.addObserver(
       forName: NSApplication.willTerminateNotification, object: nil, queue: .main

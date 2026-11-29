@@ -16,6 +16,9 @@ struct BrowserTabToolbar: View {
       if model.offersDesignTools {
         BrowserDesignToolButtons(tools: model.designTools)
       }
+      #if os(macOS)
+        BrowserExtensionButtons(model: model, environment: environment)
+      #endif
       if model.isAudible || model.isMuted {
         Button(
           model.isMuted ? "Unmute Tab" : "Mute Tab",

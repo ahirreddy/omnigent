@@ -61,9 +61,32 @@ Apple process" and "Recommendation and plan" (phase 1b).
   - clearing site data is coarse
   - Chrome Enterprise device-trust checks can never pass outside Google Chrome
 
+## Browser: Chrome extensions
+
+Details: [../Packages/OmnigentWebLayer/DESIGN.md](../Packages/OmnigentWebLayer/DESIGN.md),
+"Extensions (protocol 1.7)". Unpacked and imported extensions, toolbar popups, commands and the
+agent shield work on stock CEF. Each item below needs a patched Chromium (or the custom host of
+phase 3); none is worked around.
+
+- [ ] `chrome.tabs` / `chrome.windows` / `chrome.tabGroups`: our views are not in Chrome's
+  `BrowserList`, so `tabs.query` returns `[]` and popups that read "the current tab" fail.
+- [ ] The omnibox keyword (`omnibox`): there is no Chrome omnibox to type it in.
+- [ ] Context menus (`contextMenus`): items are created but never shown in our menus.
+- [ ] Web Store installs and updates: no Chrome install UI; domain-restricted extensions need a
+  signed-in Chrome to download (401), so they come in through "Import from Google Chrome".
+- [ ] Commands get no `tab` argument (needs `chrome.tabs`), and `Extensions.triggerAction` needs a
+  tab target.
+- [ ] Content scripts run in user-profile tabs that agents drive; keeping them out per tab needs
+  a hook in Chromium's script injection. The DevTools gate already keeps agents out of
+  extensions' pages, frames and worlds.
+
 ## Agent browser over Chrome DevTools
 
 Details: [agent-browser-mcp-design.md](agent-browser-mcp-design.md).
+
+- [ ] The runner's proxy (`omnigent/runner/browser_devtools/policy.py`) should keep agents out of
+  extensions the way the app's gate does (`DevToolsMultiplexer+Extensions.swift`): extension
+  targets, `chrome-extension:` navigations, content-script worlds and unknown context ids.
 
 - [ ] The gate's secret goes only to the runner bound to the session: `devtools_request`
   requires that runner's tunnel token, on single-user servers too. Residual risk: on a local

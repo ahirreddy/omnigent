@@ -1,4 +1,5 @@
 internal import Foundation
+internal import Synchronization
 internal import os
 
 // MARK: Upstream
@@ -6,6 +7,14 @@ internal import os
 nonisolated extension DevToolsMultiplexer {
   func response(_ state: inout State, _ id: Int, _ message: inout [String: Any]) {
     guard let pending = state.pending.removeValue(forKey: id) else { return }
+    if let waiter = appWaiters.withLock({ $0.removeValue(forKey: id) }) {
+      if let data = Self.data(message) {
+        waiter.resume(returning: data)
+      } else {
+        waiter.resume(throwing: AppRequestError.malformedReply)
+      }
+      return
+    }
     guard let clientID = pending.client else {
       if let error = message["error"] as? [String: Any] {
         let reason = String(describing: error["message"] ?? "unknown")
@@ -16,6 +25,7 @@ nonisolated extension DevToolsMultiplexer {
     if let target = pending.attachTarget {
       settleAttach(&state, clientID, target, message)
     }
+    noteCreatedWorld(&state, pending, message)
     guard let client = state.clients[clientID] else { return }
     message["id"] = pending.originalID
     if let data = Self.data(message) { client.send(data) }
@@ -28,6 +38,7 @@ nonisolated extension DevToolsMultiplexer {
     let session = (message["result"] as? [String: Any])?["sessionId"] as? String
     if let session, state.clients[clientID] != nil {
       state.sessionOwners[session] = clientID
+      state.sessionTargets[session] = target
       state.clients[clientID]?.rootSessions.insert(session)
     } else if let index = state.pendingAttaches[target]?.firstIndex(of: clientID) {
       state.pendingAttaches[target]?.remove(at: index)
@@ -40,10 +51,14 @@ nonisolated extension DevToolsMultiplexer {
     guard let owner = state.sessionOwners[session], let client = state.clients[owner] else {
       return
     }
+    if withholdsExtensionEvent(&state, method, params, session: session) { return }
     let child = params["sessionId"] as? String
     if method == "Target.attachedToTarget", let child { state.sessionOwners[child] = owner }
     client.send(data)
-    if method == "Target.detachedFromTarget", let child { state.sessionOwners[child] = nil }
+    if method == "Target.detachedFromTarget", let child {
+      state.sessionOwners[child] = nil
+      forgetSessions(&state, keeping: Set(state.sessionOwners.keys))
+    }
   }
 
   func browserEvent(_ state: inout State, _ method: String, _ params: [String: Any], data: Data) {
@@ -58,6 +73,7 @@ nonisolated extension DevToolsMultiplexer {
       guard let session = params["sessionId"] as? String,
         let owner = state.sessionOwners.removeValue(forKey: session)
       else { return }
+      forgetSessions(&state, keeping: Set(state.sessionOwners.keys))
       state.clients[owner]?.rootSessions.remove(session)
       state.clients[owner]?.send(data)
     default:
@@ -69,7 +85,8 @@ nonisolated extension DevToolsMultiplexer {
     guard let info = params["targetInfo"] as? [String: Any],
       let target = info["targetId"] as? String, let json = Self.data(info)
     else { return }
-    state.targets[target] = TargetInfo(openerID: info["openerId"] as? String, json: json)
+    state.targets[target] = TargetInfo(
+      openerID: info["openerId"] as? String, json: json, url: info["url"] as? String)
     for (id, client) in state.clients
     where client.discovering && allowed(state, target, client.scope) {
       state.clients[id]?.announced.insert(target)
@@ -92,6 +109,7 @@ nonisolated extension DevToolsMultiplexer {
     guard let session = params["sessionId"] as? String,
       let target = (params["targetInfo"] as? [String: Any])?["targetId"] as? String
     else { return }
+    if state.appAttaches.remove(target) != nil { return }
     guard let owner = state.pendingAttaches[target]?.first, let client = state.clients[owner]
     else {
       // Nobody asked for this attach; do not leave it open.
@@ -100,6 +118,7 @@ nonisolated extension DevToolsMultiplexer {
     }
     state.pendingAttaches[target]?.removeFirst()
     state.sessionOwners[session] = owner
+    state.sessionTargets[session] = target
     state.clients[owner]?.rootSessions.insert(session)
     client.send(data)
   }

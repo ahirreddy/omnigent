@@ -1,3 +1,4 @@
+import Foundation
 import OmnigentAppUI
 import OmnigentBrowser
 import OmnigentDesktop
@@ -39,14 +40,30 @@ enum AppEdition: Sendable {
   }
 
   /// The browser engines this edition ships. Chromium gets agents' DevTools pipe; nothing
-  /// listens for agents until one of the owner's sessions asks.
+  /// listens for agents until one of the owner's sessions asks. It loads the Chrome extensions
+  /// kept in `browserDirectory` when it starts.
+  /// - Parameter browserDirectory: The browser's folder.
   /// - Returns: A provider offering Chromium and WebKit, or WebKit only.
-  static func makeBrowserProvider() -> DefaultBrowserEngineProvider {
+  static func makeBrowserProvider(
+    browserDirectory: URL = BrowserEnvironment.standardDirectory
+  ) -> DefaultBrowserEngineProvider {
     #if OMNIGENT_CHROMIUM
       DefaultBrowserEngineProvider.withChromium(
-        configuration: ChromiumConfiguration.standard().withAgentDevTools())
+        configuration: ChromiumConfiguration.standard().withAgentDevTools()
+          .withExtensions(from: browserDirectory))
     #else
       DefaultBrowserEngineProvider()
+    #endif
+  }
+
+  /// The Chrome extensions, in the edition whose browser runs them; nil in the App Store one.
+  /// - Parameter browserDirectory: The browser's folder.
+  /// - Returns: The store.
+  static func extensionStore(browserDirectory: URL) -> BrowserExtensionStore? {
+    #if OMNIGENT_CHROMIUM
+      BrowserExtensionStore(directory: browserDirectory)
+    #else
+      nil
     #endif
   }
 

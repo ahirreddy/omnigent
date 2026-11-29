@@ -47,6 +47,8 @@
   nonisolated public struct ChromiumConfiguration: Hashable, Sendable {
     /// The web host session settings.
     public var session: SessionConfiguration
+    /// The browser folder whose extension store is read at start-up; nil loads none.
+    public var extensionsDirectory: URL?
 
     /// Creates a configuration.
     public init(session: SessionConfiguration) {
@@ -111,6 +113,7 @@
         throw error
       }
       let session = Session(configuration: configuration.session)
+      applyExtensionSettings(configuration, to: session)
       session.start()
       return Self(session: session)
     }

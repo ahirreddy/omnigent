@@ -108,7 +108,8 @@ Embedding Mojo and using XPC were both rejected.
     1.1 host serving a 1.0 client keeps every 1.0 behavior, including blocking that UI; a 1.1
     client talking to a 1.0 host never sends 1.1 messages (`Session.supportsBrowserUI`).
   - The minors so far: 1.1 browser UI, 1.2 browsing state, 1.3 sign-in, 1.4 event times, 1.5
-    freeze diagnostics, 1.6 editing commands (`Session.supportsEditingCommands`).
+    freeze diagnostics, 1.6 editing commands (`Session.supportsEditingCommands`), 1.7
+    extensions (`Session.supportsExtensions`).
   - Lists and nested values in 1.1 fields are UTF-8 JSON strings, documented field by field at
     the top of `owl_protocol.h`.
 - **Back-pressure.** Receive queues use `MACH_PORT_QLIMIT_LARGE`. Sends time out after 100 ms
@@ -844,6 +845,49 @@ What it showed besides:
 Not covered: a second display, unlocking after the display slept, the Mac sleeping, real
 sites, and the app this is embedded in, whose main thread every input passes through.
 
+## Extensions (protocol 1.7)
+
+Stock CEF 156 runs Chrome's extension system for every persistent profile, Alloy-style
+windowless views included. What it lacks is Chrome's browser window: the toolbar, the omnibox,
+accelerators and `BrowserList`. Verified in a VM with a generic MV3 extension and a large real
+one:
+
+| Works | Does not work (needs a patched Chromium) |
+|---|---|
+| Content scripts in every frame, cross-origin iframes included, at `document_start` too | `chrome.tabs.query`, `windows.*`, `tabGroups`: our views are not in `BrowserList`, so queries return `[]` |
+| The service worker: storage, alarms, cookies, webRequest, declarativeNetRequest, scripting, offscreen | Keyboard shortcuts: no window catches them (the app does, below) |
+| `sender.tab` with a real ID; `tabs.get`, `tabs.sendMessage` and `scripting.executeScript` by that ID | The omnibox keyword, context menus (created but never shown), `Extensions.triggerAction` ("only on a tab target") |
+| Extension pages (popup, options) in our views, with every `chrome.*` API | Web Store installs: no Chrome UI; a public CRX downloads, a domain-restricted one answers 401 |
+
+- **Loading.** `SessionConfiguration.extensionDirectories` (and `Session.extensionDirectories`
+  for later launches) go to the host in HelloAck's `ExtensionPaths`. Before `CefInitialize` the
+  host checks each folder (absolute, no comma, a `manifest.json`), reports the rest as
+  `HostError`, and adds `--load-extension`. CEF ignores the host's own argv
+  (`command_line_args_disabled`), so this is the only way in. Persistent profiles load them;
+  ephemeral (off-the-record) profiles, which agents' private tabs use, do not.
+- **Changes** take a host restart: `Session.restart()` relaunches with the new list and rebuilds
+  every view.
+- **Action popups** are ordinary views at `chrome-extension://<id>/<popup>` in the page's
+  profile; the app shows one in a popover sized to its content (25-800 by 25-600, as Chrome).
+- **Commands.** `Session.dispatchExtensionCommand` starts the extension's service worker if it
+  sleeps (`ServiceWorker.startWorker` on the view's own DevTools session), attaches to it over
+  the DevTools pipe as the app (`DevToolsMultiplexer.appRequest`, outside every agent's scope)
+  and evaluates `chrome.commands.onCommand.dispatch(name)`. The tab argument is left out,
+  since `chrome.tabs` cannot describe our views.
+- **Agents.** Unless `Session.agentsMayUseExtensions` is on, the multiplexer keeps agents out of
+  extensions' privileges: it hides extension targets and refuses attaching to them, refuses
+  `Page.navigate` to `chrome-extension:` URLs, shuts a session whose page becomes an extension
+  page, detaches auto-attached extension frames, withholds content-script worlds and their
+  console events, and refuses any `contextId`, `executionContextId` or `uniqueContextId` that is
+  not a page world it showed the agent or one the agent created. Content scripts still run in
+  user-profile pages an agent drives; keeping them out per tab needs a CEF patch.
+
+The `extensions` proof installs the bundled `Example/TestExtension` through
+`BrowserExtensionStore`, checks the review's warnings, the content script in the page and both
+frames, the worker's answers (storage, `tabs.sendMessage`, `executeScript`), a
+declarativeNetRequest header, the toolbar's commands, the popup opening in its popover (it
+records that it opened), a dispatched command, and that an ephemeral profile runs nothing.
+
 ## Agent input: the security boundary
 
 Atlas's rule is that agent input goes directly to the renderer, never through the privileged
@@ -946,8 +990,9 @@ Universal Release builds roughly double the framework, as before.
 
 ## Remaining work
 
-- **Extensions.** Alloy-style CEF has limited extension support. Chrome-style runtime or a custom
-  host is needed.
+- **Extensions.** Unpacked extensions load and run (see "Extensions (protocol 1.7)"); what needs
+  Chrome's browser window (`chrome.tabs` queries, tab groups, the omnibox, context menus, Web
+  Store installs) needs a patched Chromium or a custom host.
 - **Autofill and passwords.** There is no autofill UI. It needs a projected autofill dropdown
   (another popup-widget-like surface) and a password store; HTTP auth credentials already use the
   Keychain on opt-in.

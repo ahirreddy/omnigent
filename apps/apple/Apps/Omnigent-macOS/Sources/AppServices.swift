@@ -102,14 +102,14 @@ final class AppServices {
     self.notificationPermission = notificationPermission ?? desktop.notifications
     logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "ai.omnigent.mac", category: "app")
     recentServers = RecentServers(defaults: defaults)
-    browserProvider = AppEdition.makeBrowserProvider()
+    browserProvider = AppEdition.makeBrowserProvider(browserDirectory: browserDirectory)
     browserPreferences = BrowserPreferences(defaults: defaults, provider: browserProvider)
     theme = ThemePreferences(defaults: defaults)
     keychain = KeychainModeSelection.current()
     agentBrowser = AgentBrowserPerformer.forEdition(provider: browserProvider)
     browser = BrowserEnvironment(
       directory: browserDirectory, provider: browserProvider, preferences: browserPreferences,
-      defaults: defaults)
+      defaults: defaults, extensions: AppEdition.extensionStore(browserDirectory: browserDirectory))
     floatingNewAgent = FloatingNewAgentHost(desktop: desktop, theme: theme, browser: browser)
     browserTabs = BrowserTabHost(
       environment: browser, agent: agentBrowser?.agentController, logger: logger)
