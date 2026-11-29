@@ -42,7 +42,7 @@ from __future__ import annotations
 import copy
 import threading
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from cachetools import LRUCache
 
@@ -252,11 +252,6 @@ def counts_for(conversation_ids: list[str]) -> dict[str, int]:
     """
     Batch lookup of pending counts for a list of session ids.
 
-    Used by ``GET /v1/sessions`` to populate the
-    ``pending_elicitations_count`` field on each
-    :class:`omnigent.server.schemas.SessionListItem` in one
-    pass without re-acquiring the lock per session.
-
     :param conversation_ids: Conversation/session ids to query,
         e.g. ``["conv_abc123", "conv_def456"]``.
     :returns: Mapping from each id in the input to its outstanding
@@ -267,6 +262,33 @@ def counts_for(conversation_ids: list[str]) -> dict[str, int]:
             conv_id: len(_pending[conv_id]) if conv_id in _pending else 0
             for conv_id in conversation_ids
         }
+
+
+class PendingSummary(NamedTuple):
+    """Local outstanding count and the subset mirrored from each originating session."""
+
+    count: int
+    mirrors: dict[str, int]
+
+
+def summaries_for(conversation_ids: list[str]) -> dict[str, PendingSummary]:
+    """Read row counts and mirror origins together, without copying prompt bodies.
+
+    :param conversation_ids: The session ids in this list or stream update.
+    :returns: One summary per requested session, including empty sessions.
+    """
+    summaries = {}
+    with _lock:
+        for session_id in conversation_ids:
+            requests = _pending.get(session_id, {})
+            mirrors: dict[str, int] = {}
+            for request in requests.values():
+                params = request.get("params")
+                origin = params.get("target_session_id") if isinstance(params, dict) else None
+                if isinstance(origin, str) and origin and origin != session_id:
+                    mirrors[origin] = mirrors.get(origin, 0) + 1
+            summaries[session_id] = PendingSummary(len(requests), mirrors)
+    return summaries
 
 
 def pending_session_ids() -> list[str]:

@@ -23,6 +23,7 @@ from starlette.testclient import TestClient
 
 from omnigent.entities import Conversation
 from omnigent.errors import OmnigentError
+from omnigent.runtime.pending_elicitations import PendingSummary
 from omnigent.server.routes import sessions as sessions_mod
 from omnigent.server.routes.sessions import create_sessions_router
 
@@ -84,7 +85,7 @@ def _build_item(user_id: str | None, conv: Conversation) -> object:
         user_id=user_id,
         user_is_admin=False,
         permissions_enabled=False,
-        pending_count=0,
+        pending=PendingSummary(0, {}),
         child_session_ids=[],
         comments_fingerprint=None,
     )

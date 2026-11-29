@@ -1042,6 +1042,7 @@ async def test_liveness_pass_zeroes_pending_count_for_offline_runner() -> None:
             created_at=1,
             updated_at=1,
             pending_elicitations_count=3,
+            pending_elicitation_mirrors={"child": 1},
             background_work_running=True,
             blocked_on="permission prompt",
         )
@@ -1054,6 +1055,7 @@ async def test_liveness_pass_zeroes_pending_count_for_offline_runner() -> None:
 
     await _apply_liveness_to_items(items, lambda ids: {i: liveness[i] for i in ids})
 
+    assert [item.pending_elicitation_mirrors for item in items] == [{}, {"child": 1}]
     # A dead runner's background shells and terminal prompts died with it too.
     assert [
         (i.runner_online, i.pending_elicitations_count, i.background_work_running, i.blocked_on)

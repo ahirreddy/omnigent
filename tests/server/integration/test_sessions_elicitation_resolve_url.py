@@ -1195,6 +1195,15 @@ async def test_two_children_elicitations_isolated_on_parent_stream(
         assert by_target.get(child_a) == eid_a
         assert by_target.get(child_b) == eid_b
 
+        async def listed_parent() -> dict[str, Any]:
+            response = await client.get("/v1/sessions")
+            response.raise_for_status()
+            return next(row for row in response.json()["data"] if row["id"] == parent_id)
+
+        parent = await listed_parent()
+        assert parent["pending_elicitations_count"] == 2
+        assert parent["pending_elicitation_mirrors"] == {child_a: 1, child_b: 1}
+
         # Resolve ONLY child A. Child B's hook must stay parked.
         verdict_a = await client.post(
             f"/v1/sessions/{child_a}/elicitations/{eid_a}/resolve",
@@ -1205,6 +1214,10 @@ async def test_two_children_elicitations_isolated_on_parent_stream(
         assert resp_a.status_code == 200, resp_a.text
         assert resp_a.json()["hookSpecificOutput"]["decision"]["behavior"] == "allow"
         assert not hook_b.done(), "resolving child A wrongly resolved child B's prompt"
+
+        parent = await listed_parent()
+        assert parent["pending_elicitations_count"] == 1
+        assert parent["pending_elicitation_mirrors"] == {child_b: 1}
 
         # Now resolve child B independently.
         verdict_b = await client.post(

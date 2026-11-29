@@ -4761,8 +4761,9 @@ async def test_list_sessions_pending_count_falls_back_to_row_for_bound_session(
     assert resp.status_code == 200
     row = next((r for r in resp.json()["data"] if r["id"] == session_id), None)
     assert row is not None
-    # Index empty + row=2 + runner-bound → fallback surfaces the row's count.
+    # The persisted fallback carries a count without local origin metadata.
     assert row["pending_elicitations_count"] == 2
+    assert row["pending_elicitation_mirrors"] == {}
 
     store.set_pending_elicitation_count(session_id, 0)
 

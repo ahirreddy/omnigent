@@ -1425,7 +1425,7 @@ def _build_session_list_item(
     user_id: str | None,
     user_is_admin: bool,
     permissions_enabled: bool,
-    pending_count: int,
+    pending: pending_elicitations.PendingSummary,
     child_session_ids: list[str],
     comments_fingerprint: CommentsFingerprint | None,
     harness: str | None = None,
@@ -1460,8 +1460,7 @@ def _build_session_list_item(
         whole batch.
     :param permissions_enabled: ``True`` when a permission store is
         wired; gates owner/level population to mirror ``list_sessions``.
-    :param pending_count: Number of outstanding elicitations for this
-        conversation, from ``pending_elicitations.counts_for()``.
+    :param pending: Local count and known origins of outstanding prompts on this row.
     :param child_session_ids: Direct sub-agent children for this
         conversation, as returned by
         ``conversation_store.list_child_conversation_ids_by_parent()``.
@@ -1528,10 +1527,11 @@ def _build_session_list_item(
         # cross-replica fallback where it's needed while making the unbound
         # path index-only and free of the persist-lag race.
         pending_elicitations_count=(
-            max(pending_count, conv.pending_elicitation_count or 0)
+            max(pending.count, conv.pending_elicitation_count or 0)
             if conv.runner_id is not None
-            else pending_count
+            else pending.count
         ),
+        pending_elicitation_mirrors=pending.mirrors,
         background_work_running=conv.background_work_running is True,
         native_goal=conv.native_goal,
         blocked_on=_blocked_on_for(conv.id, conv.blocked_on),
