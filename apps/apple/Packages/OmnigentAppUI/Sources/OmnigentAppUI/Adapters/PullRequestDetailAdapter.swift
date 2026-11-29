@@ -23,6 +23,7 @@ enum PullRequestDetailAdapter {
     let content = content(detail: panel.detail, files: panel.files.value, canEdit: canEdit)
     guard case .ready(var state) = content else { return content }
     if let listed = panel.changes.value, listed.available { state.fileCount = listed.files.count }
+    state.canAttach = state.canAttach && panel.servesPullRequestMethod("UploadAttachment")
     state.canEditDetails =
       state.canEditDetails && panel.servesPullRequestMethod("UpdatePullRequestDetails")
     state.canEditLabels =

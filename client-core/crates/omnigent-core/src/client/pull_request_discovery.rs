@@ -85,6 +85,15 @@ pub struct Stats {
     pub updated_at: Option<String>,
 }
 
+/// A reference or person the provider suggests at the Markdown caret.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Completion {
+    /// Text inserted into Markdown, with its prefix.
+    pub insert: String,
+    /// A readable name or PR title.
+    pub title: String,
+}
+
 impl<T: HttpTransport> ClientCore<T> {
     #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     async fn discovery(
@@ -197,6 +206,75 @@ impl<T: HttpTransport> ClientCore<T> {
             return Err(malformed(method));
         }
         Ok(stats)
+    }
+
+    /// Searches PR references or mentionable people in the displayed PR’s repository.
+    ///
+    /// # Errors
+    ///
+    /// The host is unavailable, the input is too long, or the response has the wrong kind.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn pull_request_completions(
+        &self,
+        session: &str,
+        url: &str,
+        references: bool,
+        query: &str,
+    ) -> Result<Vec<Completion>, SessionError> {
+        let method = "SearchCompletions";
+        if query.chars().count() > 256 {
+            return Err(SessionError::InvalidInput {
+                reason: "The completion query is too long.".into(),
+            });
+        }
+        let (kind, list) = if references {
+            ("REFERENCE", "pull_requests")
+        } else {
+            ("MENTION", "people")
+        };
+        let answer = self
+            .discovery(
+                session,
+                method,
+                &json!({"pr_url":url,"kind":format!("COMPLETION_KIND_{kind}"),"text":query}),
+            )
+            .await?;
+        if answer.get("kind").and_then(Value::as_str) != Some(kind.to_ascii_lowercase().as_str()) {
+            return Err(malformed(method));
+        }
+        let rows = answer
+            .get(list)
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed(method))?;
+        let repo = identity(url).map(|(repo, _)| repo);
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                if references {
+                    let candidate = Candidate::read(row)?;
+                    if repo.is_none() || identity(&candidate.url).map(|(repo, _)| repo) != repo {
+                        return None;
+                    }
+                    Some(Completion {
+                        insert: format!("#{}", candidate.number),
+                        title: candidate.title,
+                    })
+                } else {
+                    let login = row["login"].as_str()?;
+                    if login.is_empty()
+                        || !login
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    {
+                        return None;
+                    }
+                    Some(Completion {
+                        insert: format!("@{login}"),
+                        title: row["name"].as_str().unwrap_or(login).to_owned(),
+                    })
+                }
+            })
+            .collect())
     }
 
     /// Searches authorized repository users and teams for the active reviewer picker.

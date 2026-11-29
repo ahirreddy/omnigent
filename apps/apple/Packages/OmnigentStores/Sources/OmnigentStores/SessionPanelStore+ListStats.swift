@@ -84,4 +84,19 @@ extension SessionPanelStore {
     reviewerSearchScope = scope
     reviewerSearchResult = found
   }
+  /// A stable viewer, PR and provider account scope for Markdown completion results.
+  public var editorCompletionScope: String? {
+    servesPullRequestMethod("SearchCompletions") ? publicationScope : nil
+  }
+
+  /// Returns only results for the authenticated PR that requested the search.
+  public func editorCompletions(references: Bool, text: String) async
+    -> [PullRequestEditorCompletion]
+  {
+    guard let scope = editorCompletionScope, let url = openPullRequest else { return [] }
+    let candidates = try? await core.pullRequestCompletions(
+      sessionId: sessionID, prUrl: url, references: references, query: text)
+    return editorCompletionScope == scope ? candidates ?? [] : []
+  }
+
 }

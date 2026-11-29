@@ -5,6 +5,7 @@ import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
+@testable import OmnigentUIComponents
 
 extension PullRequestPanelTests {
   @Test func discoveringAWorkspaceBranchKeepsUserChoicesAndProviderSearchScoped() async throws {
@@ -73,4 +74,58 @@ extension PullRequestPanelTests {
     #expect(!panel.declinedBranchCandidates && panel.chosenBranchPullRequest == nil)
   }
 
+}
+
+extension PullRequestPanelTests {
+  @Test func markdownCompletionsRemainBoundToTheOpenPullRequest() async throws {
+    let server = AppServer()
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    let url = "https://example.org/o/r/pull/7"
+    servePendingReview(
+      on: server,
+      detail:
+        #"{"available":true,"provider":"github","auth":{"authenticated":true},"pr":{"url":"\#(url)","number":7,"title":"Notes","head_sha":"abc","state":"OPEN"}}"#
+    )
+    server.route(
+      prefix + "GetCapabilities", method: "POST",
+      .json(
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","SearchCompletions"]}"#
+      ))
+    server.route(
+      prefix + "SearchCompletions", method: "POST",
+      .json(
+        #"{"payload":{"kind":"reference","pull_requests":[{"url":"\#(url)","number":7,"title":"Notes","state":"OPEN"}]}}"#
+      ))
+    let connection = try await signedInStore(server)
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    await panel.showPullRequest(url)
+    let search = try #require(PullRequestPanelSlots.extras(panel, canEdit: true).markdownSearch)
+    #expect(await search.search(true, "note").map(\.insert) == ["#7"])
+    #expect(PullRequestPanelSlots.extras(panel, canEdit: false).markdownSearch == nil)
+    panel.showPullRequestList()
+    #expect(await search.search(true, "note").isEmpty)
+    #expect(server.requests("POST", prefix + "SearchCompletions").count == 1)
+  }
+}
+
+extension PullRequestPanelTests {
+  @Test func editorTokenHonorsMarkdownAndSpacing() throws {
+    for example in [
+      "reader@example", "see `@reader", "    #12", "@-reader", "[notes](#12", "#12/34",
+    ] {
+      #expect(PullRequestCompletionToken.read(example, caret: example.endIndex) == nil)
+    }
+    let text = "🌿 See #12 now"
+    let middle = try #require(text.firstIndex(of: "2"))
+    #expect(PullRequestCompletionToken.read(text, caret: middle) == nil)
+    let token = try #require(
+      PullRequestCompletionToken.read(text, caret: text.index(after: middle)))
+    #expect(token.references && token.query == "12")
+    let edit = token.inserting("#123", in: text)
+    #expect(edit.text == "🌿 See #123 now" && edit.text[edit.caret...] == "now")
+    let mention = "Review @org/te"
+    let team = try #require(PullRequestCompletionToken.read(mention, caret: mention.endIndex))
+    #expect(!team.references && team.query == "org/te")
+    #expect(team.inserting("@org/team", in: mention).text == "Review @org/team ")
+  }
 }

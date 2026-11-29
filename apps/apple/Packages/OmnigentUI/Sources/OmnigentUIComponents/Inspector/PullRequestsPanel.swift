@@ -58,6 +58,7 @@ public struct PullRequestsPanel: View {
       }
     }
     .task { refresh?() }
+    .environment(\.pullRequestMarkdownSearch, extras.markdownSearch)
     .whileVisible(actions.watch)
     // One linked PR has no list to choose from, so it shows at once, as on the web.
     .onChange(of: extras.hostAvailability, initial: true) { _, availability in

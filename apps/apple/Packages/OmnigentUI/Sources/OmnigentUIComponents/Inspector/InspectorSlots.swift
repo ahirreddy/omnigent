@@ -276,6 +276,8 @@ public struct PullRequestPanelExtras {
   /// Host-backed branch picker, lookup and list sort.
   public var discovery: AnyView?
   /// Searches allowed people and teams in the active repository.
+  public var markdownSearch: PullRequestMarkdownSearch?
+  /// Search the provider for a typed reviewer.
   public var searchReviewers: (@MainActor (String) async -> Void)?
   /// Host-backed lifecycle and stack controls.
   public var lifecycle: AnyView?

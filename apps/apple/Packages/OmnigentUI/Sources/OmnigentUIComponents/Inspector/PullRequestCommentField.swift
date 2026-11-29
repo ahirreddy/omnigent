@@ -23,6 +23,7 @@ nonisolated enum PullRequestCommentDestination: Hashable, Sendable {
 /// A comment being written, as the web's form has it: Write and Preview, why it can't post, the
 /// account it posts as, then Cancel and the post button.
 struct PullRequestCommentField: View {
+  @State private var selection: TextSelection?
   let prompt: String
   let text: String
   let isBusy: Bool
@@ -57,11 +58,17 @@ struct PullRequestCommentField: View {
       if previewing {
         preview
       } else {
-        TextField(prompt, text: Binding(get: { text }, set: { setText($0) }), axis: .vertical)
-          .textFieldStyle(.roundedBorder)
-          .lineLimit(lineLimit)
-          .disabled(isBusy)
-          .accessibilityIdentifier(identifier ?? "")
+        TextField(
+          prompt, text: Binding(get: { text }, set: { setText($0) }), selection: $selection,
+          axis: .vertical
+        )
+        .pullRequestCompletions(
+          text: Binding(get: { text }, set: { setText($0) }), selection: $selection
+        )
+        .textFieldStyle(.roundedBorder)
+        .lineLimit(lineLimit)
+        .disabled(isBusy)
+        .accessibilityIdentifier(identifier ?? "")
       }
       if let problem {
         Text(problem).font(.caption).foregroundStyle(Theme.failure)

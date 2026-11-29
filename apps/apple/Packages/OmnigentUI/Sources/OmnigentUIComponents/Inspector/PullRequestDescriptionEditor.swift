@@ -49,6 +49,7 @@ nonisolated struct PullRequestDescriptionDraft: Equatable, Sendable {
 /// The Summary tab's Description: the rendered Markdown, or for editors a Write and Preview
 /// editor that uploads images and videos into it, as the web's `PullRequestDescription` does.
 struct PullRequestDescriptionSection: View {
+  @State private var selection: TextSelection?
   let state: PullRequestDetailViewState
   let extras: PullRequestPanelExtras
   @Binding var draft: PullRequestDescriptionDraft?
@@ -137,25 +138,25 @@ struct PullRequestDescriptionSection: View {
   @ViewBuilder private func content(_ current: PullRequestDescriptionDraft) -> some View {
     switch mode {
     case .write:
-      TextEditor(
-        text: Binding(
-          get: { current.body },
-          set: { body in
-            draft?.body = body
-            draft?.error = nil
-          })
-      )
-      .font(.callout.monospaced())
-      .disabled(extras.isBusy)
-      .accessibilityLabel("Pull request description")
-      .accessibilityIdentifier("pr-description-field")
-      // Images and videos dropped on the editor upload into the description, as on the web.
-      .dropDestination(for: URL.self) { files, _ in
-        let attachable = files.filter(\.isFileURL)
-        guard canAttach, !attachable.isEmpty else { return false }
-        attachable.forEach(attach)
-        return true
-      }
+      let editorText = Binding(
+        get: { current.body },
+        set: { body in
+          draft?.body = body
+          draft?.error = nil
+        })
+      TextEditor(text: editorText, selection: $selection)
+        .pullRequestCompletions(text: editorText, selection: $selection)
+        .font(.callout.monospaced())
+        .disabled(extras.isBusy)
+        .accessibilityLabel("Pull request description")
+        .accessibilityIdentifier("pr-description-field")
+        // Images and videos dropped on the editor upload into the description, as on the web.
+        .dropDestination(for: URL.self) { files, _ in
+          let attachable = files.filter(\.isFileURL)
+          guard canAttach, !attachable.isEmpty else { return false }
+          attachable.forEach(attach)
+          return true
+        }
     case .preview:
       ScrollView {
         Group {

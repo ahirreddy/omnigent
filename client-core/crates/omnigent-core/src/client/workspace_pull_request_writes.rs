@@ -10,6 +10,7 @@ use crate::http::{HttpHeader, HttpTransport};
 
 fn write_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
+        "publication/upload" => "UploadAttachment",
         "publication/auto-merge" => "EnableAutoMerge",
         "publication/resolve" => "SetReviewThreadResolved",
         "publication/edit" => "EditComment",
@@ -63,6 +64,7 @@ fn write_body(resource: &str, original: &Value) -> Value {
 
 fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
     match method {
+        "UploadAttachment" => confirmed_attachment(request, payload),
         "EnableAutoMerge"
         | "SetReviewThreadResolved"
         | "EditComment"
@@ -110,6 +112,38 @@ fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
     }
 }
 
+fn confirmed_attachment(request: &Value, payload: &Value) -> bool {
+    let Some(pr) = request["pr_url"]
+        .as_str()
+        .and_then(|s| url::Url::parse(s).ok())
+    else {
+        return false;
+    };
+    let Some(asset) = payload["url"]
+        .as_str()
+        .and_then(|s| url::Url::parse(s).ok())
+    else {
+        return false;
+    };
+    let id = asset
+        .path()
+        .strip_prefix("/user-attachments/assets/")
+        .unwrap_or_default();
+    payload["object"] == "session.github.pr_attachment"
+        && asset.origin() == pr.origin()
+        && asset.scheme() == "https"
+        && asset.username().is_empty()
+        && asset.password().is_none()
+        && asset.query().is_none()
+        && asset.fragment().is_none()
+        && !id.is_empty()
+        && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        && payload["name"].as_str().is_some_and(|s| !s.is_empty())
+        && payload["content_type"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("image/") || s.starts_with("video/"))
+}
+
 impl<T: HttpTransport> ClientCore<T> {
     /// Sends a validated native PR edit through the chosen host route, retaining classic support.
     #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
@@ -117,6 +151,19 @@ impl<T: HttpTransport> ClientCore<T> {
         &self,
         path: &str,
         body: &Value,
+    ) -> Result<Value, SessionError> {
+        let epoch = lock(&self.state).epoch;
+        self.write_pull_request_resource_at_epoch(path, body, epoch)
+            .await
+    }
+
+    /// Pins the write to the connection that selected its transport.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn write_pull_request_resource_at_epoch(
+        &self,
+        path: &str,
+        body: &Value,
+        epoch: u64,
     ) -> Result<Value, SessionError> {
         let Some((session, resource)) = github_path(path) else {
             return Err(SessionError::InvalidInput {
@@ -128,7 +175,6 @@ impl<T: HttpTransport> ClientCore<T> {
                 reason: "Unknown pull request change.".to_owned(),
             });
         };
-        let epoch = lock(&self.state).epoch;
         let served = self.served_pr_method(session, method).await?;
         if !served
             && (resource.starts_with("pending-review/")

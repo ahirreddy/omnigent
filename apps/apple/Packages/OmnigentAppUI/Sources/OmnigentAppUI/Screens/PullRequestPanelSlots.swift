@@ -89,6 +89,14 @@ enum PullRequestPanelSlots {
         extras.searchReviewers = { await panel.searchReviewers($0) }
       }
     }
+    if canEdit, let scope = panel.editorCompletionScope {
+      extras.markdownSearch = PullRequestMarkdownSearch(scope: scope) { references, text in
+        guard panel.editorCompletionScope == scope else { return [] }
+        let rows = await panel.editorCompletions(references: references, text: text)
+        guard panel.editorCompletionScope == scope else { return [] }
+        return rows.map { PullRequestMarkdownChoice(insert: $0.insert, title: $0.title) }
+      }
+    }
     extras.commentTools = { id in
       PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: id)
     }

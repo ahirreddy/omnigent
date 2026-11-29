@@ -1,5 +1,6 @@
 import OmnigentCoreFFI
 import OmnigentStores
+import OmnigentUIComponents
 import SwiftUI
 
 /// Review actions bound to one rendered pull request.
@@ -73,6 +74,7 @@ private struct PendingReviewSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var event = PendingReviewEvent.comment
   @State private var summary = ""
+  @State private var selection: TextSelection?
   @State private var seeded: String?
   @State private var reviewedHead: String?
   @State private var reviewedURL: String?
@@ -139,7 +141,8 @@ private struct PendingReviewSheet: View {
           ).tag(choice)
         }
       }
-      TextField("Review summary", text: $summary, axis: .vertical)
+      TextField("Review summary", text: $summary, selection: $selection, axis: .vertical)
+        .pullRequestCompletions(text: $summary, selection: $selection)
         .onAppear {
           if reviewedHead == nil {
             reviewedHead = head
@@ -198,7 +201,8 @@ private struct PendingReviewSheet: View {
         Text("Approve").tag(PendingReviewEvent.approve)
         Text("Request changes").tag(PendingReviewEvent.requestChanges)
       }
-      TextField("Review summary", text: $summary, axis: .vertical)
+      TextField("Review summary", text: $summary, selection: $selection, axis: .vertical)
+        .pullRequestCompletions(text: $summary, selection: $selection)
         .lineLimit(2...6).textFieldStyle(.roundedBorder)
         .onChange(of: review.id, initial: true) {
           if seeded != review.id {
@@ -228,6 +232,7 @@ private struct PendingDraftRow: View {
   let canEdit: Bool
   @State private var editing = false
   @State private var replacement = ""
+  @State private var selection: TextSelection?
   @State private var delete = false
 
   var body: some View {
@@ -236,8 +241,9 @@ private struct PendingDraftRow: View {
         Text(path + (draft.line.map { ":\($0)" } ?? "")).font(.caption).foregroundStyle(.secondary)
       }
       if editing {
-        TextField("Draft comment", text: $replacement, axis: .vertical).textFieldStyle(
-          .roundedBorder)
+        TextField("Draft comment", text: $replacement, selection: $selection, axis: .vertical)
+          .pullRequestCompletions(text: $replacement, selection: $selection)
+          .textFieldStyle(.roundedBorder)
         HStack {
           Button("Cancel") { editing = false }
           Button("Save") {

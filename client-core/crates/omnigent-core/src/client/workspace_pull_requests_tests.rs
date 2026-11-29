@@ -975,3 +975,73 @@ fn reviewer_search_uses_the_host_list_envelope_and_scope() {
         json!({"pr_url":URL,"text":"team","page_size":20})
     );
 }
+
+#[test]
+fn hosted_attachment_and_markdown_completion_use_the_gated_provider() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut methods = READS.to_vec();
+    methods.extend(["UploadAttachment", "SearchCompletions"]);
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    let complete = format!("{PREFIX}SearchCompletions");
+    core.transport().enqueue("POST",&complete,vec![
+      Reply::json(200,json!({"payload":{"kind":"reference","pull_requests":[{"url":URL,"number":7,"title":"Notes","state":"OPEN"},{"url":"https://example.org/other/repo/pull/3","number":3,"state":"OPEN"}]}}).to_string()),
+      Reply::json(200,json!({"payload":{"kind":"mention","people":[{"login":"reader","name":"Reader"},{"login":"bad name"}]}}).to_string())
+    ]);
+    let refs = block_on(core.pull_request_completions("conv_a", URL, true, "Notes")).unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].insert, "#7");
+    let people = block_on(core.pull_request_completions("conv_a", URL, false, "read")).unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].insert, "@reader");
+    let path = format!("{PREFIX}UploadAttachment");
+    let receipt = |url: &str| {
+        Reply::json(200,json!({"payload":{"object":"session.github.pr_attachment","url":url,"name":"picture.png","content_type":"image/png"}}).to_string())
+    };
+    core.transport().enqueue(
+        "POST",
+        &path,
+        vec![
+            receipt("https://example.com/user-attachments/assets/a1"),
+            receipt("https://example.org/user-attachments/assets/ac-dc"),
+        ],
+    );
+    let send = || {
+        block_on(core.upload_pull_request_attachment(
+            "conv_a",
+            URL,
+            "picture.png",
+            "image/png",
+            b"abc",
+            "boundary",
+        ))
+    };
+    assert!(matches!(
+        send(),
+        Err(SessionError::DeliveryUncertain { .. })
+    ));
+    assert_eq!(
+        send().unwrap().url,
+        "https://example.org/user-attachments/assets/ac-dc"
+    );
+    assert_eq!(
+        body_json(core.transport().taken().last().unwrap()),
+        json!({"pr_url":URL,"name":"picture.png","content":"YWJj"})
+    );
+    assert!(
+        !core
+            .transport()
+            .taken()
+            .iter()
+            .any(|r| r.url.contains(LEGACY))
+    );
+}

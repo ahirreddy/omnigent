@@ -16,8 +16,10 @@ use super::pull_request_detail::{
     decode_comment, decode_labels, decode_reviewers, github_resource, pr_query,
 };
 use super::requests::acknowledgement;
-use super::{ClientCore, SessionError};
+use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 
 /// The largest image the provider takes as a description attachment.
 pub const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
@@ -662,23 +664,40 @@ impl<T: HttpTransport> ClientCore<T> {
             } else {
                 file_name
             };
-            let parts = [
-                Part {
-                    name: "pr_url",
-                    filename: None,
-                    content_type: "text/plain; charset=utf-8",
-                    bytes: pr_url.as_bytes(),
-                },
-                Part {
-                    name: "file",
-                    filename: Some(name.replace(['"', '\r', '\n'], "_")),
-                    content_type,
-                    bytes,
-                },
-            ];
-            let prepared = self.prepare_multipart(&path, &parts, boundary)?;
-            let response = self.write(prepared).await?;
-            let value = acknowledgement(&path, &response)?;
+            let epoch = lock(&self.state).epoch;
+            let value = if self
+                .served_pr_method(session_id, "UploadAttachment")
+                .await?
+            {
+                let route = github_resource(session_id, "publication/upload")?;
+                self.write_pull_request_resource_at_epoch(
+                    &route,
+                    &json!({"pr_url":pr_url,"name":name,"content":STANDARD.encode(bytes)}),
+                    epoch,
+                )
+                .await?
+            } else {
+                let parts = [
+                    Part {
+                        name: "pr_url",
+                        filename: None,
+                        content_type: "text/plain; charset=utf-8",
+                        bytes: pr_url.as_bytes(),
+                    },
+                    Part {
+                        name: "file",
+                        filename: Some(name.replace(['"', '\r', '\n'], "_")),
+                        content_type,
+                        bytes,
+                    },
+                ];
+                let prepared = self.prepare_multipart(&path, &parts, boundary)?;
+                if prepared.epoch != epoch {
+                    return Err(SessionError::NotConnected);
+                }
+                let response = self.write(prepared).await?;
+                acknowledgement(&path, &response)?
+            };
             let object = as_object(&value, "attachment").map_err(malformed(&path))?;
             Ok(PullRequestAttachment {
                 url: req_str(object, "url").map_err(malformed(&path))?,

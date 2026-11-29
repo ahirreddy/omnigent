@@ -53,6 +53,15 @@ pub struct PullRequestListStat {
     pub updated_at: Option<String>,
 }
 
+/// A provider-backed Markdown autocomplete row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct PullRequestEditorCompletion {
+    /// Markdown text to insert.
+    pub insert: String,
+    /// Provider-displayed user name or pull request title.
+    pub title: String,
+}
+
 #[uniffi::export]
 impl ClientCore {
     /// Look up the checked-out branch's PR candidates.
@@ -113,6 +122,30 @@ impl ClientCore {
                 deletions: r.deletions,
                 changed_files: r.changed_files,
                 updated_at: r.updated_at,
+            })
+            .collect())
+    }
+
+    /// Looks up people or pull requests for the PR Markdown editor.
+    ///
+    /// # Errors
+    ///
+    /// The selected host did not offer or answer the search.
+    pub async fn pull_request_completions(
+        &self,
+        session_id: String,
+        pr_url: String,
+        references: bool,
+        query: String,
+    ) -> Result<Vec<PullRequestEditorCompletion>, CoreError> {
+        Ok(self
+            .sessions()
+            .pull_request_completions(&session_id, &pr_url, references, &query)
+            .await?
+            .into_iter()
+            .map(|item| PullRequestEditorCompletion {
+                insert: item.insert,
+                title: item.title,
             })
             .collect())
     }

@@ -1,5 +1,6 @@
 import OmnigentCoreFFI
 import OmnigentStores
+import OmnigentUIComponents
 import SwiftUI
 
 /// The published comment’s counts and actions authorized by the host.
@@ -11,6 +12,7 @@ struct PublishedCommentControl: View {
   @State private var editing: PublishedCommentTarget?
   @State private var removing: PublishedCommentTarget?
   @State private var bodyDraft = ""
+  @State private var selection: TextSelection?
 
   static func view(_ panel: SessionPanelStore, canEdit: Bool, thread: String?, id: String)
     -> AnyView?
@@ -67,7 +69,9 @@ struct PublishedCommentControl: View {
       if let original = editing {
         VStack(alignment: .leading, spacing: 12) {
           Text("Edit comment").font(.headline)
-          TextEditor(text: $bodyDraft).frame(minHeight: 100)
+          TextEditor(text: $bodyDraft, selection: $selection)
+            .frame(minHeight: 100)
+            .pullRequestCompletions(text: $bodyDraft, selection: $selection)
           if let problem = reviewCommentProblem(body: bodyDraft) ?? panel.editError?.message {
             Text(problem).foregroundStyle(.secondary)
           }
