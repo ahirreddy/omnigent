@@ -324,9 +324,9 @@ public final class ConversationStore {
     if state != .live, isHydrated { isHydrated = false }
     switch state {
     case .live: connectionRecovered()
+    case .reconnecting(let reason, _, _) where reason.isSessionNotFound: recordStreamFailure(reason)
     case .failed(let error):
       recordStreamFailure(error)
-      // The core retries 404s and gave up: the session is gone, not restarting.
       if error.isSessionNotFound { closed() }
     default: break
     }

@@ -181,11 +181,13 @@ struct ComposerGapTests {
     #expect(!claude.composer.forksSideChat("/side why?", extras: plain), "forked on the server")
   }
 
-  @Test("Steering follows the session's harness")
+  @Test("Claude steering follows the native submission capability")
   func steering() async throws {
     let live = try await LiveComposer(fields: claudeFields("default"))
     await live.composer.loadConfiguration()
-    #expect(live.composer.supportsSteering == live.composer.rules.supportsSteering)
+    #expect(!live.composer.supportsSteering)
+    live.composer.nativeSubmissionModes = .init(canQueue: false, canSteer: true)
+    #expect(live.composer.supportsSteering)
   }
 }
 

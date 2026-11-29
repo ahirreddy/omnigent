@@ -117,7 +117,7 @@ struct ConversationStoreEventTests {
     #expect(conversation.activityRows.map(\.id) == ["b"])
   }
 
-  @Test("Losing the link marks the view stale and keeps why; only hydration restores it")
+  @Test("Losing the link stays quiet until a terminal failure and hydration restores the view")
   func linkLoss() async throws {
     let (_, conversation) = try await conversation()
     conversation.hydrated()
@@ -126,7 +126,7 @@ struct ConversationStoreEventTests {
     let reason = CoreError.InvalidState(message: "dropped")
     conversation.linkChanged(.reconnecting(reason: reason, failures: 1, delayMs: 100))
     #expect(!conversation.isHydrated)
-    #expect(conversation.errors == [reason])
+    #expect(conversation.errors.isEmpty)
 
     conversation.linkChanged(.live)
     #expect(conversation.link == .live)
@@ -138,7 +138,7 @@ struct ConversationStoreEventTests {
     conversation.linkChanged(.failed(error: fatal))
     #expect(conversation.errors.last == fatal)
     conversation.linkChanged(.connecting)
-    #expect(conversation.errors.count == 2, "a plain state change adds no failure")
+    #expect(conversation.errors == [fatal], "a plain state change adds no failure")
     conversation.dismissErrors()
     #expect(conversation.errors.isEmpty)
   }

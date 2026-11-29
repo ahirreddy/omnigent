@@ -52,13 +52,16 @@ struct MissingSessionTests {
     #expect(conversation.errors.isEmpty)
   }
 
-  @Test("other stream failures still count as errors, and don't close the session")
+  @Test("Transient server failures stay quiet and permanent stream failures remain visible")
   func otherFailures() async throws {
     let (connection, conversation) = try await LiveConversationFixture.connected(EventsGate())
     defer { connection.closeConversation(liveSessionID) }
     let failure = CoreError.Link(kind: .httpStatus, message: "HTTP 500", requiresSignIn: false)
     conversation.linkChanged(.failed(error: failure))
-    #expect(conversation.errors == [failure])
+    #expect(conversation.errors.isEmpty)
+    let permanent = CoreError.InvalidState(message: "Invalid stream response")
+    conversation.linkChanged(.failed(error: permanent))
+    #expect(conversation.errors == [permanent])
     #expect(!conversation.isClosed)
   }
 }
