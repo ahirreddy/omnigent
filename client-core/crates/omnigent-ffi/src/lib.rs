@@ -45,6 +45,7 @@ pub mod browser_target;
 pub mod canvas;
 pub mod config;
 pub mod configuration;
+pub mod configured_hosts;
 pub mod creation;
 pub mod custom_agents;
 pub mod decisions;

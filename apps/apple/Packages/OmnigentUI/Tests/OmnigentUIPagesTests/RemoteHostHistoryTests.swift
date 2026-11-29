@@ -112,7 +112,7 @@
     @Test("A live manager shows provider state, size and shutdown before any operation")
     func liveList() async throws {
       let live = RemoteHostInventory(
-        tools: [], discover: { ["build": "node.example.test"] },
+        tools: [], discover: { ["build": "node.example.test", "other": "spare.example.test"] },
         status: { _ in
           .init(state: "running", region: "east", type: "medium", shutdown: "2026-10-07T01:00:00Z")
         })
@@ -136,6 +136,18 @@
       #expect(try await screen.waitUntil { try screen.shows("Running") })
       #expect(try screen.shows("node.example.test"))
       #expect(try screen.shows("medium · east"))
+      #expect(try screen.shows("spare.example.test"))
+      let searchField = try #require(screen.fields.first)
+      try screen.type("NODE", intoField: 0)
+      #expect(try await screen.waitUntil { try !screen.shows("spare.example.test") })
+      #expect(try screen.shows("node.example.test"))
+      try screen.type("missing")
+      #expect(try await screen.waitUntil { try screen.shows("No matching hosts.") })
+      searchField.currentEditor()?.selectAll(nil)
+      try screen.press(keyCode: 51, characters: "\u{7f}")
+      #expect(try await screen.waitUntil { try screen.shows("spare.example.test") })
+      try screen.type("build", intoField: 0)
+      #expect(try await screen.waitUntil { try !screen.shows("spare.example.test") })
       let actions = try screen.menu(at: 0)
       for title in ["Start", "Connect Omni", "Stop…", "Restart…"] {
         #expect(actions.item(withTitle: title) != nil)
@@ -143,6 +155,33 @@
       try screen.choose("Connect Omni", in: actions)
       #expect(try await screen.waitUntil { try screen.shows("Host connection") })
       #expect(target == "build on https://example.test")
+    }
+
+    @Test("A configured host is visible immediately and a search includes the collapsed archive")
+    func findConfiguredHosts() async throws {
+      let aliases = RemoteHostInventory.AliasDiscovery(
+        configured: { ["compute_missing.ssh"] },
+        sshFiles: { ["compute_old.ssh": Date.distantPast] })
+      let live = RemoteHostInventory(
+        tools: [], aliases: aliases, discover: { [:] },
+        status: { _ in
+          Issue.record("Unexpected status probe")
+          return .init(state: "")
+        })
+      let provider = RemoteHostProvider(
+        name: "Compute", instanceTypes: [], live: live, run: { _, _, _, _ in AnyView(EmptyView()) })
+      let screen = OffscreenWindow(
+        Form {
+          RemoteHostList(provider: provider, defaultType: "small", records: []) { _, _ in }
+        }.formStyle(.grouped).environment(\.scenePhase, .active))
+      defer { screen.close() }
+      #expect(try await screen.waitUntil { try screen.shows("compute_missing.ssh") })
+      #expect(try screen.shows("Archived hosts (1)"))
+      #expect(try !screen.shows("compute_old.ssh"))
+      try screen.type("OLD", intoField: 0)
+      #expect(try await screen.waitUntil { try screen.shows("compute_old.ssh") })
+      #expect(try !screen.shows("compute_missing.ssh"))
+      #expect(screen.menus.isEmpty)
     }
 
     @Test("Rediscovery replaces cached names and a failed probe keeps its last reading")
