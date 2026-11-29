@@ -3153,6 +3153,31 @@ class SqlAlchemyConversationStore(ConversationStore):
         items = [_to_item(row, data) for row, data in zip(rows, decoded, strict=True)]
         return items, rows[-1].position if more else None
 
+    def transition_message_dispatch(
+        self,
+        conversation_id: str,
+        item: ConversationItem,
+        *,
+        expected: str | None,
+        state: str | None,
+    ) -> str | None:
+        def write(session: Session) -> str | None:
+            self._lock_conversation(session, conversation_id)
+            row = session.get(
+                SqlConversationItem,
+                (current_workspace_id(), conversation_id, item.id, item.created_at),
+            )
+            if row is None:
+                raise ConversationNotFoundError(conversation_id)
+            previous = row.dispatch_state
+            if previous == expected:
+                row.dispatch_state = state
+            return previous
+
+        return run_write_transaction(
+            self._conv_session_immediate, "transition_message_dispatch", write
+        )
+
     def transition_pending_input(
         self,
         conversation_id: str,
@@ -3539,6 +3564,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 "status": encode_item_status(item.status),
                 "type": encode_item_type(item.type),
                 "data": data,
+                "dispatch_state": "ready" if item.track_dispatch else None,
                 "created_by": item.created_by,
             }
             # A backend may omit search_text (see _item_search_text): when it
@@ -3594,7 +3620,9 @@ class SqlAlchemyConversationStore(ConversationStore):
                 decoded = self._decode_item_data_batch([row.data for row in existing_rows])
                 deduped_by_id.update(
                     {
-                        row.id: _to_item(row, data).model_copy(update={"deduplicated": True})
+                        row.id: _to_item(row, data).model_copy(
+                            update={"deduplicated": True, "dispatch_state": row.dispatch_state}
+                        )
                         for row, data in zip(existing_rows, decoded, strict=True)
                     }
                 )

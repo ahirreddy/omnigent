@@ -8655,7 +8655,7 @@ def _stable_id_reuse_is_exact_retry(
     lost. A different body from the same author is not an error: web bundles
     from before the server adopted client ids resend an edited restored draft
     under the original id, and must keep working while such tabs stay open. The
-    caller persists that body under a store-assigned id. Another author reusing
+    caller persists that edit under its own repeatable id. Another author reusing
     a visible id is refused so a prompt can never run under someone else's item.
 
     :param persisted: The item the store returned, flagged ``deduplicated``.

@@ -588,6 +588,17 @@ class ConversationStore(ABC):
             if after is None:
                 return items
 
+    def transition_message_dispatch(
+        self,
+        conversation_id: str,
+        item: ConversationItem,
+        *,
+        expected: str | None,
+        state: str | None,
+    ) -> str | None:
+        """Compare and set this item's dispatch state, returning its prior value."""
+        raise NotImplementedError
+
     def transition_pending_input(
         self,
         conversation_id: str,

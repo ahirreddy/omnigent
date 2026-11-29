@@ -8,6 +8,7 @@ seeded ``initial_items`` keep store-assigned ids.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -122,6 +123,7 @@ def _stub_runner(
     forwarded: list[dict[str, Any]] | None = None,
     *,
     status: int = 202,
+    transport: httpx.MockTransport | None = None,
 ) -> httpx.AsyncClient:
     """Answer every forwarded turn with ``status``, recording each body in ``forwarded``."""
 
@@ -133,7 +135,7 @@ def _stub_runner(
         return httpx.Response(status, json={"queued": True})
 
     fake_runner = httpx.AsyncClient(
-        transport=httpx.MockTransport(accept),
+        transport=transport or httpx.MockTransport(accept),
         base_url="http://runner",
     )
 
@@ -169,10 +171,8 @@ async def test_web_send_persists_under_its_stable_id_and_dedupes_a_retry(
 
     items = (await client.get(f"/v1/sessions/{session_id}/items")).json()["data"]
     assert [it["id"] for it in items if it["type"] == "message"] == [_STABLE_ID]
-    # The retry is the same send, so it is still dispatched (its first forward
-    # may have died) -- against the one persisted item, never a second copy.
     turns = [turn for turn in forwarded if turn.get("type") == "message"]
-    assert [turn["persisted_item_id"] for turn in turns] == [_STABLE_ID, _STABLE_ID]
+    assert [turn["persisted_item_id"] for turn in turns] == [_STABLE_ID]
 
 
 @pytest.mark.asyncio
@@ -218,47 +218,172 @@ async def test_runner_rejected_send_stays_persisted_without_delivery_acknowledge
 
 
 @pytest.mark.asyncio
-async def test_web_send_of_an_edited_body_under_a_persisted_stable_id_gets_a_fresh_id(
-    client: httpx.AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failure", ["refusal", "unreachable", "lost_ack"])
+async def test_retry_only_forwards_again_after_definite_non_delivery(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    """A pre-adoption web bundle's edited retry keeps working: new item, new id, still run.
+    forwards = 0
 
-    Older bundles retain a failed send's stable id even after the user edits the
-    restored text. The edited body must neither be refused (the old client would
-    restore and resend it under the same id forever) nor run under the ORIGINAL
-    item: it is persisted under a store-assigned id, as before adoption.
-    """
-    forwarded: list[dict[str, Any]] = []
-    fake_runner = _stub_runner(monkeypatch, forwarded)
-    edited_text = f"{_TEXT}, but edited"
-    try:
+    def accept(request: httpx.Request) -> httpx.Response:
+        nonlocal forwards
+        if json.loads(request.content).get("type") == "message":
+            forwards += 1
+            if forwards == 1:
+                if failure == "unreachable":
+                    raise httpx.ConnectError("no connection", request=request)
+                if failure == "lost_ack":
+                    raise httpx.ReadTimeout("acceptance reply lost", request=request)
+                return httpx.Response(400)
+        return httpx.Response(202)
+
+    async with _stub_runner(monkeypatch, transport=httpx.MockTransport(accept)):
         agent = await create_test_agent(client)
-        create = await client.post("/v1/sessions", json={"agent_id": agent["id"]})
-        assert create.status_code == 201, create.text
-        session_id = create.json()["id"]
-        events = f"/v1/sessions/{session_id}/events"
+        created = await client.post("/v1/sessions", json={"agent_id": agent["id"]})
+        url = f"/v1/sessions/{created.json()['id']}/events"
+        payload = {"type": "message", "data": _user_message()}
+        first = await client.post(url, json=payload)
+        assert first.status_code == 503, first.text
+        retry = await client.post(url, json=payload)
+        if failure == "lost_ack":
+            assert retry.status_code == 503, retry.text
+            assert "not confirmed" in first.json()["error"]["message"]
+            assert "not confirmed" in retry.json()["error"]["message"]
+            assert forwards == 1
+        else:
+            assert retry.status_code == 202, retry.text
+            assert (await client.post(url, json=payload)).status_code == 202
+            assert forwards == 2
 
-        first = await client.post(events, json={"type": "message", "data": _user_message()})
-        assert first.status_code == 202, first.text
-        edited = _user_message()
-        edited["content"] = [{"type": "input_text", "text": edited_text}]
-        resend = await client.post(events, json={"type": "message", "data": edited})
-        assert resend.status_code == 202, resend.text
-    finally:
-        await fake_runner.aclose()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
+async def test_legacy_item_needs_evidence_of_non_delivery(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, db_uri: str, refused: bool
+) -> None:
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+    payload = {"type": "message", "data": _user_message()}
+    async with _stub_runner(monkeypatch, status=400 if refused else 202):
+        agent = await create_test_agent(client)
+        created = await client.post("/v1/sessions", json={"agent_id": agent["id"]})
+        session_id = created.json()["id"]
+        url = f"/v1/sessions/{session_id}/events"
+        assert (await client.post(url, json=payload)).status_code == (503 if refused else 202)
+
+    # Emulate the NULL column an upgrade adds to an existing message, leaving its history intact.
+    store = SqlAlchemyConversationStore(db_uri)
+    item = store.get_item(session_id, _STABLE_ID)
+    assert item is not None
+    prior = "ready" if refused else "accepted"
+    assert store.transition_message_dispatch(session_id, item, expected=prior, state=None) == prior
+    forwarded: list[dict[str, Any]] = []
+    async with _stub_runner(monkeypatch, forwarded):
+        retry = await client.post(url, json=payload)
+        assert retry.status_code == (202 if refused else 503), retry.text
+    assert len([turn for turn in forwarded if turn.get("type") == "message"]) == int(refused)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_disconnects", [False, True])
+async def test_concurrent_exact_retries_share_runner_acceptance(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, caller_disconnects: bool
+) -> None:
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+    consumed: list[str] = []
+    monkeypatch.setattr(
+        "omnigent.server.routes._sessions.orchestration._publish_input_consumed",
+        lambda _session_id, item, *_args, **_kwargs: consumed.append(item.id),
+    )
+    duplicate = asyncio.Event()
+    first_forward = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    transition = SqlAlchemyConversationStore.transition_message_dispatch
+
+    def observe_claim(*args: Any, **kwargs: Any) -> str | None:
+        previous = transition(*args, **kwargs)
+        if previous == "forwarding" and kwargs["expected"] == "ready":
+            loop.call_soon_threadsafe(duplicate.set)
+        return previous
+
+    monkeypatch.setattr(SqlAlchemyConversationStore, "transition_message_dispatch", observe_claim)
+    forwarded = []
+
+    async def accept(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("type") == "message":
+            forwarded.append(body["persisted_item_id"])
+            first_forward.set()
+            await asyncio.wait_for(duplicate.wait(), 5)
+        return httpx.Response(202)
+
+    async with _stub_runner(monkeypatch, transport=httpx.MockTransport(accept)):
+        agent = await create_test_agent(client)
+        created = await client.post("/v1/sessions", json={"agent_id": agent["id"]})
+        url = f"/v1/sessions/{created.json()['id']}/events"
+        payload = {"type": "message", "data": _user_message()}
+        async with asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(client.post(url, json=payload))
+            await asyncio.wait_for(first_forward.wait(), 5)
+            if caller_disconnects:
+                first.cancel()
+            second = tasks.create_task(client.post(url, json=payload))
+        assert first.cancelled() if caller_disconnects else first.result().status_code == 202
+        assert second.result().status_code == 202
+        assert consumed == [_STABLE_ID]
+        assert forwarded == [_STABLE_ID]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refuse_edit_once", [False, True])
+async def test_edited_messages_get_independent_repeatable_ids(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, refuse_edit_once: bool
+) -> None:
+    """An old client may submit every edit and its retries with the original message ID."""
+    forwarded: list[tuple[str, str]] = []
+    first_edit = f"{_TEXT}, edited"
+    second_edit = f"{_TEXT}, edited again"
+
+    def accept(request: httpx.Request) -> httpx.Response:
+        turn = json.loads(request.content)
+        if turn.get("type") == "message":
+            text = turn["content"][0]["text"]
+            forwarded.append((text, turn["persisted_item_id"]))
+            if refuse_edit_once and text == first_edit and len(forwarded) == 2:
+                return httpx.Response(400)
+        return httpx.Response(202)
+
+    async with _stub_runner(monkeypatch, transport=httpx.MockTransport(accept)):
+        agent = await create_test_agent(client)
+        created = await client.post("/v1/sessions", json={"agent_id": agent["id"]})
+        session_id = created.json()["id"]
+        url = f"/v1/sessions/{session_id}/events"
+        for index, text in enumerate(
+            [_TEXT, first_edit, first_edit, second_edit, first_edit, _TEXT]
+        ):
+            part = (
+                {"text": text, "type": "input_text"}
+                if index % 2
+                else {"type": "input_text", "text": text}
+            )
+            data = {**_user_message(), "content": [part]}
+            response = await client.post(url, json={"type": "message", "data": data})
+            assert response.status_code == (503 if refuse_edit_once and index == 1 else 202), (
+                response.text
+            )
 
     items = (await client.get(f"/v1/sessions/{session_id}/items")).json()["data"]
-    messages = [it for it in items if it["type"] == "message"]
-    assert [m["content"][0]["text"] for m in messages] == [_TEXT, edited_text]
-    assert messages[0]["id"] == _STABLE_ID
-    assert messages[1]["id"] != _STABLE_ID
-    # Each body ran under the item that actually holds it.
-    turns = [turn for turn in forwarded if turn.get("type") == "message"]
-    assert [(turn["content"][0]["text"], turn["persisted_item_id"]) for turn in turns] == [
-        (_TEXT, _STABLE_ID),
-        (edited_text, messages[1]["id"]),
-    ]
+    messages = {
+        item["content"][0]["text"]: item["id"] for item in items if item["type"] == "message"
+    }
+    assert sum(item["type"] == "message" for item in items) == len(set(messages.values())) == 3
+    assert messages[_TEXT] == _STABLE_ID
+    ordered = (
+        [_TEXT, first_edit, first_edit, second_edit]
+        if refuse_edit_once
+        else [_TEXT, first_edit, second_edit]
+    )
+    assert forwarded == [(text, messages[text]) for text in ordered]
 
 
 @pytest.mark.asyncio

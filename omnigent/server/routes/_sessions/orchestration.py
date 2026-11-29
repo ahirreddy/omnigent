@@ -181,6 +181,15 @@ from omnigent.server.managed_hosts import (
     read_managed_repo_workspaces,
     stop_archived_session_sandbox,
 )
+
+# Shared constants, state, and small dataclasses live in the _sessions.common
+# leaf module; import them here so this module and its re-exporters see the same
+# objects. The mutable caches are shared by reference across the package.
+# Runtime bindings that tests patch on the historical ``sessions`` facade are
+# imported from common as facade-delegating proxies. They stay out of common's
+# ``__all__`` and the facade's explicit re-exports, preserving its real runtime
+# bindings so a facade-level monkeypatch is honoured in this module too.
+from omnigent.server.message_dispatch import edited_message_id, forward_message_once
 from omnigent.server.permissions import check_session_access
 from omnigent.server.routes._auth_helpers import (
     SessionAccess,
@@ -198,14 +207,6 @@ from omnigent.server.routes._session_create_validation import (
     validate_session_agent,
     validate_session_model_metadata,
 )
-
-# Shared constants, state, and small dataclasses live in the _sessions.common
-# leaf module; import them here so this module and its re-exporters see the same
-# objects. The mutable caches are shared by reference across the package.
-# Runtime bindings that tests patch on the historical ``sessions`` facade are
-# imported from common as facade-delegating proxies. They stay out of common's
-# ``__all__`` and the facade's explicit re-exports, preserving its real runtime
-# bindings so a facade-level monkeypatch is honoured in this module too.
 from omnigent.server.routes._sessions.common import (  # noqa: F401
     _CLAUDE_NATIVE_MESSAGE_TIMEOUT_S,
     _CLAUDE_NATIVE_MODEL,
@@ -396,6 +397,7 @@ from omnigent.server.routes._sessions.helpers import (
     _validated_subagent_routing_override,
     _wait_for_managed_runner_tunnel,
     _wait_for_runner_client,
+    _web_send_stable_id,
     cost_display_hidden,
     reconcile_orphaned_running_status,
 )
@@ -3561,7 +3563,8 @@ async def _persist_external_conversation_item(
 
     :returns: Store-assigned conversation item id.
     """
-    task = asyncio.ensure_future(
+    return await _finish_input_after_disconnect(
+        session_id,
         _persist_external_conversation_item_serialized(
             session_id,
             conv,
@@ -3571,29 +3574,27 @@ async def _persist_external_conversation_item(
             background_title_coordinator=background_title_coordinator,
             enabled=enabled,
             on_direct_input=on_direct_input,
-        )
+        ),
     )
+
+
+async def _finish_input_after_disconnect(session_id: str, operation: Awaitable[str]) -> str:
+    """Let the server settle and publish a submitted input after an HTTP caller disconnects."""
+    task = asyncio.ensure_future(operation)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        # The detached persist finishes on its own; keep its failure visible.
-        task.add_done_callback(lambda done: _log_detached_mirror_persist(session_id, done))
+        task.add_done_callback(lambda done: _log_detached_input_failure(session_id, done))
         raise
 
 
-def _log_detached_mirror_persist(session_id: str, task: asyncio.Task[str]) -> None:
-    """
-    Log a native mirror persist that failed after its request was cancelled.
-
-    :param session_id: Conversation the mirror belonged to.
-    :param task: The finished shielded persist task.
-    """
+def _log_detached_input_failure(session_id: str, task: asyncio.Future[str]) -> None:
     if task.cancelled():
         return
     exc = task.exception()
     if exc is not None:
         _logger.warning(
-            "native mirror persist for session=%s failed after its request was cancelled: %r",
+            "Session input for session=%s failed after its request was cancelled: %r",
             session_id,
             exc,
             extra={"session_id": session_id},
@@ -8436,7 +8437,12 @@ async def _forward_event_to_runner(
     turn_id = f"turn_{uuid.uuid4().hex}"
     # A web send is persisted under its client stable id (see _web_send_stable_id).
     item = _build_new_item(body, turn_id, created_by=created_by, adopt_stable_id=True)
-    item = item.model_copy(update={"replaces_pending_id": startup_input_id})
+    item = item.model_copy(
+        update={
+            "replaces_pending_id": startup_input_id,
+            "track_dispatch": item.stable_id is not None,
+        }
+    )
 
     async def persist_input() -> list[ConversationItem]:
         persisted = await asyncio.to_thread(
@@ -8450,14 +8456,39 @@ async def _forward_event_to_runner(
             and not _stable_id_reuse_is_exact_retry(persisted[0], item)
         ):
             # An edited restored draft reusing a stable ID is a new message.
-            replacement = _build_new_item(body, turn_id, created_by=created_by)
+            replacement = item.model_copy(
+                update={"stable_id": edited_message_id(session_id, item)}
+            )
             persisted = await asyncio.to_thread(
                 conversation_store.append, session_id, [replacement]
             )
+            if persisted[0].deduplicated and not _stable_id_reuse_is_exact_retry(
+                persisted[0], replacement
+            ):
+                raise OmnigentError(
+                    "The edit's message ID is already in use.", code=ErrorCode.CONFLICT
+                )
+        if persisted[0].deduplicated and persisted[0].dispatch_state is None:
+            # A pre-receipt item is retryable only with a refusal naming that same input.
+            refusal = _last_task_error_from_labels(conv.labels)
+            if (
+                refusal
+                and refusal.get("item_id") == persisted[0].id
+                and refusal.get("code") == "runner_rejected_event"
+            ):
+                await asyncio.to_thread(
+                    conversation_store.transition_message_dispatch,
+                    session_id,
+                    persisted[0],
+                    expected=None,
+                    state="ready",
+                )
         return persisted
 
     # Run controls wait for routing and a fresh guard before entering replayable history.
     persisted_items = await persist_input() if body.workflow_run_id is None else None
+    if persisted_items and persisted_items[0].dispatch_state == "accepted":
+        return persisted_items[0].id
     await _seed_missing_title_from_user_message(
         conv,
         item,
@@ -8894,11 +8925,23 @@ async def _forward_event_to_runner(
     # and starts the turn as a background task. No streaming
     # response to drain — events flow through GET /stream.
     try:
-        _forward_resp = await runner_client.post(
-            f"/v1/sessions/{session_id}/events",
-            json=runner_body,
-            timeout=_RUNNER_FORWARD_TIMEOUT,
-        )
+
+        async def post_to_runner() -> httpx.Response:
+            return await runner_client.post(
+                f"/v1/sessions/{session_id}/events",
+                json=runner_body,
+                timeout=_RUNNER_FORWARD_TIMEOUT,
+            )
+
+        persisted_input = persisted_items[0]
+        if item.stable_id is not None:
+            _forward_resp = await forward_message_once(
+                conversation_store, session_id, persisted_input, post_to_runner
+            )
+            if _forward_resp is None:
+                return persisted_input.id
+        else:
+            _forward_resp = await post_to_runner()
         # httpx only raises on transport errors, so a rejection (e.g. a 400 on a
         # malformed body, or a 501 from a runner with no process manager) would
         # otherwise read as a started turn: input.consumed would tell the client
@@ -8908,7 +8951,7 @@ async def _forward_event_to_runner(
         # this only catches "the runner never took the message". Checked on the
         # status rather than via ``raise_for_status`` so the runner-client fakes
         # that only expose ``status_code`` behave as they do in production.
-        if _forward_resp.status_code >= 400:
+        if not 200 <= _forward_resp.status_code < 300:
             # The live runner took nothing, so ``idle`` would read as a finished
             # turn that never ran. Persist the reason: the status edge is
             # SSE-only and would vanish on reload. Not strictly terminal — the
@@ -9765,7 +9808,7 @@ async def _dispatch_session_event_to_runner_impl(
         return _SessionEventDispatchResult(item_id=None, pending_id=pending_id)
     if startup_input is not None and not await startup_input.claim(conversation_store, session_id):
         return _SessionEventDispatchResult(item_id=None, pending_id=None, accepted=False)
-    item_id = await _forward_event_to_runner(
+    forward = _forward_event_to_runner(
         session_id,
         conv,
         body,
@@ -9780,6 +9823,10 @@ async def _dispatch_session_event_to_runner_impl(
         agent_revision=agent_revision,
         startup_input_id=startup_input.input_id if startup_input is not None else None,
     )
+    if _web_send_stable_id(body) is None:
+        item_id = await forward
+    else:
+        item_id = await _finish_input_after_disconnect(session_id, forward)
     return _SessionEventDispatchResult(item_id=item_id, pending_id=None)
 
 

@@ -1111,6 +1111,8 @@ class SqlConversationItem(ConversationBase):
         primary_key=True,
     )
     id: Mapped[str] = mapped_column(Uuid16(), primary_key=True)
+    # Forwarding is independent of transcript persistence. NULL carries no delivery evidence.
+    dispatch_state: Mapped[str | None] = mapped_column(String(12), nullable=True)
     response_id: Mapped[str] = mapped_column(String(64))
     # In the PK so deployments can PARTITION BY (created_at) with pure DDL —
     # both PostgreSQL and MySQL require the partition key in the PK and in

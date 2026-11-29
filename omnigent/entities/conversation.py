@@ -980,6 +980,8 @@ class NewConversationItem(BaseModel):
     # know whether a timed-out POST committed). Same 32-hex shape the store
     # mints itself; ``None`` keeps the store-assigned random id.
     stable_id: str | None = None
+    # A regular send becomes eligible for forwarding as part of the initial append.
+    track_dispatch: bool = Field(default=False, exclude=True)
     status: Literal["completed", "in_progress", "incomplete", "failed"] = "completed"
     replaces_pending_id: str | None = Field(default=None, exclude=True)
 
@@ -1024,6 +1026,7 @@ class ConversationItem(BaseModel):
     # when an idempotent append found this item already persisted under its
     # ``stable_id``, so the caller can skip a duplicate's side effects.
     deduplicated: bool = Field(default=False, exclude=True)
+    dispatch_state: str | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def check_type_matches_data(self) -> ConversationItem:
