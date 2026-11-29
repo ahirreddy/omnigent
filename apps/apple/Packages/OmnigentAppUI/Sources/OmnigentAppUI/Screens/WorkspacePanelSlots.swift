@@ -31,6 +31,13 @@ struct WorkspacePanelSlots {
   /// Shows a failure, such as a path that would not open.
   var report: @MainActor (String) -> Void = { _ in }
 
+  private func commitLauncher(_ panel: SessionPanelStore) -> (@MainActor (String) -> Void)? {
+    guard panel.usesHostPullRequests, let url = panel.openPullRequest,
+      let open = tabRoutes?.openPullRequestCommit
+    else { return nil }
+    return { open(url, $0) }
+  }
+
   var slots: WorkspaceSlots {
     var slots = WorkspaceSlots()
     // Read when the panel draws, so terminal list changes redraw only the panel.
@@ -41,7 +48,8 @@ struct WorkspacePanelSlots {
       slots.pullRequests = PullRequestAdapter.state(panel)
       slots.refreshPullRequests = { Task { await panel.reloadPullRequests() } }
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
-        panel, canEdit: canEdit, sandbox: pullRequestSandbox)
+        panel, canEdit: canEdit, sandbox: pullRequestSandbox, openCommitInTab: commitLauncher(panel)
+      )
       if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
         slots.pullRequestPanel.actions.select = { open($0) }
         slots.pullRequestPanel.openInTab = { open(panel.openPullRequest) }

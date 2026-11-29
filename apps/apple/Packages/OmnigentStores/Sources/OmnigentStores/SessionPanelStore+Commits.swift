@@ -32,6 +32,13 @@ extension SessionPanelStore {
     dropCommitsOutsideTheList()
   }
 
+  /// Shows the commit saved with a standalone native PR tab.
+  public func showPullRequestCommit(_ sha: String) {
+    guard commitsSupported, servesPullRequestMethod("GetCommitDiff") else { return }
+    opensChangesTab = true
+    openCommit(sha)
+  }
+
   /// Reads the open commit's patch, or the changes since the picked commit, once per pick.
   public func loadCommitPatch() async {
     guard let url = openPullRequest, let key = patchKey else { return }

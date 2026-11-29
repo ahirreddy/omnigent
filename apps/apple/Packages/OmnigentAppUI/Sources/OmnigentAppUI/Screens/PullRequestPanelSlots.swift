@@ -14,9 +14,11 @@ enum PullRequestPanelSlots {
   ///   - panel: The session's panel store.
   ///   - canEdit: The caller can change the session; read-only viewers only browse.
   ///   - sandbox: The session's managed sandbox, for the offline wording.
+  ///   - openCommitInTab: Opens a commit in its own native tab when the window supports it.
   /// - Returns: The extras.
   static func extras(
-    _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake
+    _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake,
+    openCommitInTab: (@MainActor (String) -> Void)? = nil
   ) -> PullRequestPanelExtras {
     var extras = PullRequestPanelExtras()
     extras.detail = PullRequestDetailAdapter.content(panel, canEdit: canEdit, sandbox: sandbox)
@@ -27,7 +29,10 @@ enum PullRequestPanelSlots {
       extras.accountChoices = PullRequestDetailAdapter.unresolvedAccountChoices(panel.detail)
     }
     extras.reviewersTruncated = panel.reviewCandidates.value?.hasMore == true
-    if panel.openPullRequest != nil { extras.changes = changes(panel, canEdit: canEdit) }
+    if panel.openPullRequest != nil {
+      extras.changes = PullRequestChangesAdapter.view(
+        panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
+    }
     if panel.offersPendingReview {
       extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))
     }
@@ -136,11 +141,5 @@ enum PullRequestPanelSlots {
     case .failed(let error): .failed(error.message)
     case .loaded(let value): .loaded(map(value))
     }
-  }
-
-  /// The Changes tab: the file tree beside every file in one scroll, with its review
-  /// conversations and local comments, or the commit list.
-  private static func changes(_ panel: SessionPanelStore, canEdit: Bool) -> AnyView {
-    PullRequestChangesAdapter.view(panel, canEdit: canEdit)
   }
 }

@@ -330,9 +330,10 @@ extension TabAdapter {
   private static func resourceItem(_ item: inout TabItemState, tab: AppTab, session: ServerSession)
   {
     switch tab.content {
-    case .pullRequest(let sessionID, let url):
+    case .pullRequest(let sessionID, let url, let commit):
       if let url, let address = URL(string: url) {
-        item.title = tab.title ?? "PR #" + address.lastPathComponent
+        let title = "PR #" + address.lastPathComponent
+        item.title = tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title)
         item.link = address
       } else {
         item.title = TabKind.pullRequest.label

@@ -26,6 +26,8 @@ struct ConversationTabRoutes {
   var newTerminal: (@MainActor (String?) -> Void)?
   /// Opens the linked pull requests for this session or one request by URL.
   var openPullRequest: (@MainActor (String?) -> Void)?
+  /// Opens a commit in a separate PR tab while preserving the original tab.
+  var openPullRequestCommit: (@MainActor (_ url: String, _ sha: String) -> Void)?
   /// Opens a browser tab; `nil` when the window has no browser.
   var openBrowser: (@MainActor () -> Void)?
   /// Opens the existing tab identified by a pending browser request.
@@ -77,6 +79,7 @@ extension WindowTabs {
       openHandoffTab(in: target, tabID: tabID, remote: remote)
     }
     routes.openPullRequest = { openPullRequest(in: sessionID, url: $0) }
+    routes.openPullRequestCommit = { openPullRequest(in: sessionID, url: $0, commit: $1) }
     routes.openChild = openChildTab
     let forks = session.forkedSideChats
     routes.awaitForkedSideChat = {

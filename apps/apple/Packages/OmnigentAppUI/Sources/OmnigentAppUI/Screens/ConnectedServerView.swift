@@ -366,11 +366,12 @@ extension ConnectedServerView {
       case .agentBrowser(let sessionID):
         AgentBrowserTabContainer(
           host: tabContext.browser, sessionID: sessionID, showChat: { tabs.showChat(sessionID) })
-      case .pullRequest(let sessionID, let url):
+      case .pullRequest(let sessionID, let url, let commit):
         PullRequestTabPage(
-          session: session, sessionID: sessionID, url: url,
+          session: session, sessionID: sessionID, url: url, commit: commit,
           opener: linkOpener(from: .tab(tab.id), in: sessionID),
-          open: { routes.openPullRequest(in: sessionID, url: $0) }
+          open: { routes.openPullRequest(in: sessionID, url: $0) },
+          openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) }
         )
         .environment(\.reviewTabID, tab.id)
       case .remoteBrowser(let sessionID, let tabID):

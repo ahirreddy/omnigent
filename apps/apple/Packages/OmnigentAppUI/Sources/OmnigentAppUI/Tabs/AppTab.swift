@@ -28,7 +28,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   /// A session's conversation.
   case chat(sessionID: String)
   /// The session’s linked pull requests, or the selected provider URL.
-  case pullRequest(sessionID: String, url: String?)
+  case pullRequest(sessionID: String, url: String?, commit: String? = nil)
   /// A user shell of a session.
   case terminal(sessionID: String, terminalID: String)
   /// A session harness's own TUI, in tabs saved before the chat showed it; dropped on load.
@@ -53,7 +53,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     switch self {
     case .chat(let id), .harness(let id), .agentBrowser(let id): id
     case .terminal(let id, _), .sideChat(let id, _), .remoteBrowser(let id, _),
-      .pullRequest(let id, _):
+      .pullRequest(let id, _, _):
       id
     case .sideChatSession(let id, _), .subagent(let id, _): id
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,

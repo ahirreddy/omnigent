@@ -301,6 +301,8 @@ public struct PullRequestChangesActions {
   public var backToCommits: (@MainActor () -> Void)?
   /// Opens a commit.
   public var openCommit: (@MainActor (String) -> Void)?
+  /// Opens the same commit in a separate native tab.
+  public var openCommitInTab: (@MainActor (String) -> Void)?
   /// Changes the commit search.
   public var setCommitQuery: (@MainActor (String) -> Void)?
   /// Jumps to a file from the tree.

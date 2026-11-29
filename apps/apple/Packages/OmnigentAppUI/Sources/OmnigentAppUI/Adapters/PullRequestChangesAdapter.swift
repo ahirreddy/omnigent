@@ -12,11 +12,16 @@ enum PullRequestChangesAdapter {
   /// - Parameters:
   ///   - panel: The session's panel store.
   ///   - canEdit: The caller can change the session.
+  ///   - openCommitInTab: Opens a commit in its own native tab when the window supports it.
   /// - Returns: The view.
-  static func view(_ panel: SessionPanelStore, canEdit: Bool) -> AnyView {
-    AnyView(
+  static func view(
+    _ panel: SessionPanelStore, canEdit: Bool, openCommitInTab: (@MainActor (String) -> Void)? = nil
+  ) -> AnyView {
+    var changesActions = actions(panel, canEdit: canEdit)
+    if changesActions.openCommit != nil { changesActions.openCommitInTab = openCommitInTab }
+    return AnyView(
       PullRequestChangesView(
-        state: state(panel, canEdit: canEdit), actions: actions(panel, canEdit: canEdit)
+        state: state(panel, canEdit: canEdit), actions: changesActions
       )
       .whileVisible { _ in await watch(panel) })
   }
@@ -242,7 +247,9 @@ enum PullRequestChangesAdapter {
     actions.showHidden = { panel.showHiddenFiles() }
     actions.setHideViewed = { panel.setHideViewed($0) }
     actions.backToCommits = { panel.setCommitsShown(true) }
-    actions.openCommit = { panel.openCommit($0) }
+    if panel.servesPullRequestMethod("GetCommitDiff") {
+      actions.openCommit = { panel.openCommit($0) }
+    }
     actions.setCommitQuery = { panel.setCommitQuery($0) }
     actions.jumpToFile = { panel.jumpToFile($0) }
     actions.setPathFilter = { panel.setPathFilter($0) }
