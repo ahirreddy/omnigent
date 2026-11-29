@@ -39,6 +39,13 @@ extension View {
 }
 
 #if os(macOS)
+  extension TerminalSurfaceController {
+    /// The terminal receiving keystrokes in the key window, for the View menu.
+    public static var focusedSurface: TerminalSurfaceController? {
+      (NSApp.keyWindow?.firstResponder as? TerminalSurfaceNSView)?.controller
+    }
+  }
+
   /// Whether a terminal that came on screen still takes the keyboard once it is ready. It does
   /// unless a list key showed it, a sheet is up, or the user has since moved into another place
   /// that takes typing (a text field, a page, another terminal).

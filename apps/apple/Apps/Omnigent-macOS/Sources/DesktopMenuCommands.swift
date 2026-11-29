@@ -1,5 +1,6 @@
 import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentTerminalUI
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
 import SwiftUI
@@ -10,12 +11,28 @@ import SwiftUI
 struct DesktopMenuCommands: Commands {
   @FocusedValue(\.showHostManager) private var showHostManager
   @FocusedValue(\.serverWindow) private var serverWindow
+  @FocusedValue(\.transcriptWindow) private var transcript
   let actions: DesktopCommandActions
   @FocusedValue(\.dataTableFind) private var tableFind
 
   var body: some Commands {
     OmnigentDesktopCommands(actions: actions, find: tableFind.map(ServerWindowRoot.find))
     TranscriptCommands(textSizeShortcuts: serverWindow?.actions.zoom == nil)
+    CommandGroup(before: .toolbar) {
+      Button("Reset Text Size") {
+        if let terminal = TerminalSurfaceController.focusedSurface {
+          terminal.perform("reset_font_size")
+        } else if let zoom = serverWindow?.actions.zoom {
+          zoom.reset()
+        } else {
+          transcript?.resetTextSize()
+        }
+      }
+      .keyboardShortcut("0", modifiers: .control)
+      .disabled(
+        transcript == nil && serverWindow?.actions.zoom == nil
+          && TerminalSurfaceController.focusedSurface == nil)
+    }
     if AppEdition.current == .developerID {
       CommandGroup(after: .newItem) {
         Button("Manage Hosts…") { showHostManager?.open() }.disabled(showHostManager == nil)

@@ -113,6 +113,15 @@ public final class TranscriptWindowControls: Equatable {
     }
   }
 
+  /// Restores the default size for this window's active transcript style.
+  public func resetTextSize() {
+    if style == .cli {
+      preferences.fontSize = TranscriptAppearance.defaultFontSize
+    } else {
+      preferences.chatFontSize = TranscriptAppearance.defaultChatFontSize
+    }
+  }
+
   /// Sets the window's style without changing the device default.
   /// - Parameter style: The style.
   @MainActor public func setStyle(_ style: TranscriptStyle) {

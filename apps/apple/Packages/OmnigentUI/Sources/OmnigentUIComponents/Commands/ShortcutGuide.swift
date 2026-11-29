@@ -197,6 +197,7 @@ enum ShortcutGuide {
         row("New window", AppShortcuts.newWindow),
         row("Close window", AppShortcuts.closeWindow),
         row("Reconnect", AppShortcuts.reconnect),
+        ShortcutRow("Reset text size", "⌃0"),
         ShortcutRow("Zoom in / out / actual size", "⌘+ / ⌘− / ⌘0"),
         row("Find", AppShortcuts.find),
         row("Find next / previous", AppShortcuts.findNext, AppShortcuts.findPrevious),

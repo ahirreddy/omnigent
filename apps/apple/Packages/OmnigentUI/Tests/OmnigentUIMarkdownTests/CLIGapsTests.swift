@@ -96,6 +96,16 @@
       #expect(prefs.chatFontSize == chat + 1 && prefs.fontSize == cli)
       controls.adjustTextSize(by: -100)
       #expect(prefs.chatFontSize == TranscriptAppearance.chatFontSizes.lowerBound)
+      prefs.fontSize = cli + 2
+      controls.resetTextSize()
+      #expect(
+        prefs.chatFontSize == TranscriptAppearance.defaultChatFontSize && prefs.fontSize == cli + 2)
+      let cliControls = TranscriptWindowControls(
+        style: .cli, preferences: prefs, window: TranscriptWindowStyleStore())
+      prefs.chatFontSize = chat + 1
+      cliControls.resetTextSize()
+      #expect(
+        prefs.fontSize == TranscriptAppearance.defaultFontSize && prefs.chatFontSize == chat + 1)
     }
 
     @Test("The commands build their group with nothing focused")

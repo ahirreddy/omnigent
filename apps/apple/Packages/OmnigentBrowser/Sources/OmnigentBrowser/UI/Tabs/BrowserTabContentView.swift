@@ -281,6 +281,7 @@ struct BrowserTabShortcuts: View {
       shortcut("Zoom In", "+") { model.zoomIn() }
       shortcut("Zoom Out", "-") { model.zoomOut() }
       shortcut("Actual Size", "0") { model.resetZoom() }
+      shortcut("Reset Text Size", "0", .control) { model.resetZoom() }
       shortcut("Reload", "r") { model.reload() }
       shortcut("Hard Reload", "r", [.command, .shift]) { model.reloadIgnoringCache() }
       shortcut("Developer Tools", "i", [.command, .option]) { model.showDevTools() }

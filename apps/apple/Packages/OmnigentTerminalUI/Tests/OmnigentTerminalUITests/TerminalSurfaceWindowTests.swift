@@ -277,6 +277,10 @@ struct WindowedSurfaceKeyboardTests {
     #expect(try surface.chord("0", keyCode: 29))
     #expect(await surface.settles { surface.ghosttyGrid == start })
     #expect(await surface.settles { surface.connection.sizes.last == start })
+    #expect(try surface.chord("=", keyCode: 24))
+    #expect(await surface.settles { surface.ghosttyGrid == larger })
+    #expect(try surface.chord("0", keyCode: 29, flags: .control))
+    #expect(await surface.settles { surface.ghosttyGrid == start })
     #expect(surface.connection.received.isEmpty, "none of the chords was typed")
   }
 

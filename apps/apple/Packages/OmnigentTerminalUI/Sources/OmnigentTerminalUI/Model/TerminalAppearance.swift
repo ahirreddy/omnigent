@@ -170,6 +170,7 @@ public enum GhosttyConfigText {
     "super+shift+equal=increase_font_size:1",
     "super+minus=decrease_font_size:1",
     "super+digit_0=reset_font_size",
+    "ctrl+digit_0=reset_font_size",
     "super+home=scroll_to_top",
     "super+end=scroll_to_bottom",
     "super+page_up=scroll_page_up",
