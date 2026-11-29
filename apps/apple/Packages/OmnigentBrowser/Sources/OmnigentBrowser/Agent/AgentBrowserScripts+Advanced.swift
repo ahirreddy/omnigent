@@ -20,6 +20,17 @@ extension AgentBrowserScripts {
       """)
   }
 
+  static func dropPoint(_ target: AgentElementTarget) throws(BrowserError) -> String {
+    try guarded(
+      """
+      \(findElement(target))
+      const rect = el.getBoundingClientRect(), x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      if (!rect.width || !rect.height || !el.contains(document.elementFromPoint(x, y)))
+        throw new Error('The drop target moved off screen or became covered.');
+      return JSON.stringify({centerX:x, centerY:y});
+      """)
+  }
+
   static func setFieldValue(_ target: AgentElementTarget, text: String) throws(BrowserError)
     -> String
   {

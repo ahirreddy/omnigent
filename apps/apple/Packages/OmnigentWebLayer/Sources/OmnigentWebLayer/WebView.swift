@@ -115,6 +115,7 @@ public final class WebView {
   @ObservationIgnored var sawFirstFrame = false
   @ObservationIgnored var pendingFind: CheckedContinuation<FindResult, Never>?
   /// Set by `WebSurfaceView` to start a native drag the page began.
+  @ObservationIgnored var agentDragCapture: AgentDragCapture?
   @ObservationIgnored var onStartDrag: ((WebDragStart) -> Void)?
   /// Freeze diagnostics: input sent against frames received (`WebView+Freeze.swift`).
   @ObservationIgnored var freeze = FreezeDetector()

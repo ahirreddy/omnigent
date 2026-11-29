@@ -22,9 +22,11 @@
       let renderer = try renderer()
       do { try renderer.agentMove(to: point) } catch { throw ChromiumBrowserTab.convert(error) }
     }
-    func drag(from start: CGPoint, to end: CGPoint) throws(BrowserError) {
-      let renderer = try renderer()
-      do { try renderer.agentDrag(from: start, to: end) } catch {
+    func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
+      async throws(BrowserError) -> Bool
+    {
+      guard let webView else { throw .tabClosed }
+      do { return try await webView.agentDrag(from: start, to: end, remeasure: remeasure) } catch {
         throw ChromiumBrowserTab.convert(error)
       }
     }

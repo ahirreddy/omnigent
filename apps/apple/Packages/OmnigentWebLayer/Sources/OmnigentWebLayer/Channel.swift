@@ -36,7 +36,7 @@ struct IncomingMessage {
 
   /// The kind, `nil` past the newest kind this client knows (the C enum accepts any number).
   var kind: OWLMessageKind? {
-    kindValue <= OWLMessageKind.healthReport.rawValue
+    kindValue <= OWLMessageKind.agentDragIntercepted.rawValue
       ? OWLMessageKind(rawValue: kindValue) : nil
   }
 }

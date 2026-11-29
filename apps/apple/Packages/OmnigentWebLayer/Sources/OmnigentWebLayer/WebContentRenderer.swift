@@ -144,37 +144,6 @@ public final class WebContentRenderer {
         origin: .agent), as: .move)
   }
 
-  /// Drags within the page's renderer. No event is dispatched to AppKit.
-  public func agentDrag(from start: CGPoint, to end: CGPoint) throws(WebLayerError) {
-    try agentMove(to: start)
-    try sendAgentMessage(
-      .inputMouse,
-      PointerInput(kind: .press, location: start, button: .left, clickCount: 1).encoded(
-        origin: .agent), as: .click)
-    do {
-      for step in 1...8 {
-        let fraction = CGFloat(step) / 8
-        let point = CGPoint(
-          x: start.x + (end.x - start.x) * fraction,
-          y: start.y + (end.y - start.y) * fraction)
-        try sendAgentMessage(
-          .inputMouse,
-          PointerInput(kind: .move, location: point, button: .left, modifiers: .leftMouse).encoded(
-            origin: .agent), as: .move)
-      }
-    } catch {
-      try sendAgentMessage(
-        .inputMouse,
-        PointerInput(kind: .release, location: start, button: .left, clickCount: 1).encoded(
-          origin: .agent), as: .click)
-      throw error
-    }
-    try sendAgentMessage(
-      .inputMouse,
-      PointerInput(kind: .release, location: end, button: .left, clickCount: 1).encoded(
-        origin: .agent), as: .click)
-  }
-
   /// Scrolls by the given deltas in points; positive `deltaY` scrolls up.
   public func agentScroll(at point: CGPoint, deltaX: Double, deltaY: Double)
     throws(WebLayerError)

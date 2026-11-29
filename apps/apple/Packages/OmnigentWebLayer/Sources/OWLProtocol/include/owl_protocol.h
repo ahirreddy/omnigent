@@ -17,7 +17,7 @@
 #include "owl_chromium.h"
 
 #define OWL_PROTOCOL_MAJOR 1
-#define OWL_PROTOCOL_MINOR 7
+#define OWL_PROTOCOL_MINOR 8
 
 /// The first minor version with projected browser UI (prompts, downloads, popups, IME, drag and
 /// drop). Each side enables those features only when the peer advertises at least this minor;
@@ -51,6 +51,9 @@
 /// unpacked extension folders that the host loads into every persistent profile at start-up.
 /// Older hosts skip the field and load none.
 #define OWL_PROTOCOL_MINOR_EXTENSIONS 7
+
+/// The first minor that relays a page's intercepted HTML drag to the requesting view.
+#define OWL_PROTOCOL_MINOR_AGENT_DRAG 8
 
 /// Payload encoding: a sequence of fields, each an 8-byte header followed by `length` bytes.
 /// Integers and floats are little-endian. Strings are UTF-8 without a terminator.
@@ -388,6 +391,7 @@ typedef CF_ENUM(uint16_t, OWLMessageKind) {
   OWLMessageKindHealthReport = 131,      // H->C HealthKind ElapsedMilliseconds Text (one log
                                          //      line of key=value pairs, see owl_freeze.h; never
                                          //      page content, typed text or a full URL)
+  OWLMessageKindAgentDragIntercepted = 132, // H->C JSON (Input.dragIntercepted), since 1.8.
 };
 
 /// How the host delivers pixels. See DESIGN.md, "Rendering".

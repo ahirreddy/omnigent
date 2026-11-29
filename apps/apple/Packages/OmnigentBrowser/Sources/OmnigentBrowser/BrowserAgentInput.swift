@@ -26,7 +26,9 @@ extension BrowserAgentInput {
     throw .agentActionFailed("This engine cannot hover with trusted input.")
   }
   /// Refuses drag when the engine lacks trusted pointer movement.
-  public func drag(from start: CGPoint, to end: CGPoint) throws(BrowserError) {
+  public func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
+    throws(BrowserError) -> Bool
+  {
     throw .agentActionFailed("This engine cannot drag with trusted input.")
   }
 }
@@ -58,7 +60,8 @@ public protocol BrowserAgentInput: AnyObject {
   /// Moves the renderer's pointer over a page element.
   func hover(at point: CGPoint) async throws(BrowserError)
   /// Drags within one renderer without moving the system pointer.
-  func drag(from start: CGPoint, to end: CGPoint) async throws(BrowserError)
+  func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
+    async throws(BrowserError) -> Bool
   /// Scrolls by `deltaX`/`deltaY` CSS pixels at `point`; positive `deltaY` scrolls down.
   func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError)
   /// Inserts text into the focused element as one input event.

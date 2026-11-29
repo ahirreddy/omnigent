@@ -283,7 +283,7 @@
 
   /// Agent input on Chromium: the web layer's renderer-direct path.
   final class ChromiumAgentInput: BrowserAgentInput {
-    private weak var webView: WebView?
+    weak var webView: WebView?
 
     init(webView: WebView) {
       self.webView = webView

@@ -17,7 +17,12 @@ extension AgentBrowserController {
     case .drag(let from, let to):
       let points = try await evaluateJSON(
         AgentBrowserScripts.dragPoints(from: from, to: to), DragPoints.self, tab)
-      try await tab.agentInput.drag(from: points.start, to: points.end)
+      let html = try await tab.agentInput.drag(from: points.start, to: points.end) {
+        try await self.evaluateJSON(
+          AgentBrowserScripts.dropPoint(to), DropPoint.self, tab
+        ).center
+      }
+      return .success(["html_drag": .bool(html)])
     case .press(let key, let modifiers, let target):
       if case .character(let letter) = key, ["v", "x", "c"].contains(String(letter).lowercased()),
         !modifiers.isDisjoint(with: [.command, .control])
@@ -172,4 +177,9 @@ private struct ScrollState: Decodable {
   let centerX, centerY, left, top, extent: Double
   let container: String
   let atEnd: Bool
+}
+
+private struct DropPoint: Decodable {
+  let centerX, centerY: Double
+  var center: CGPoint { CGPoint(x: centerX, y: centerY) }
 }

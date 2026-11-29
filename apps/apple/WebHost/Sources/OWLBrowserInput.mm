@@ -382,6 +382,16 @@ void BrowserClient::InstallPageBridge() {
 void BrowserClient::OnDevToolsEvent(CefRefPtr<CefBrowser>, const CefString& method,
                                     const void* params, size_t params_size) {
   const std::string name = method.ToString();
+  if (name == "Input.dragIntercepted") {
+    if (Host::Get().config().client_minor >= OWL_PROTOCOL_MINOR_AGENT_DRAG) {
+      // An oversized payload is refused on the client, without putting its contents on the wire.
+      const std::string json = params && params_size <= 4 * 1024 * 1024
+                                   ? std::string(static_cast<const char*>(params), params_size)
+                                   : "";
+      Emit(OWLMessageKindAgentDragIntercepted, Encoder().String(OWLFieldJSON, json));
+    }
+    return;
+  }
   if (name != "Runtime.bindingCalled" && name != "Runtime.executionContextDestroyed" &&
       name != "Runtime.executionContextsCleared") {
     return;  // Other domain events the bridge enables (console, pages) are not needed here.

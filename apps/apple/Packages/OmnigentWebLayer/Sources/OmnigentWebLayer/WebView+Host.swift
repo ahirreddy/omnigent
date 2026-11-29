@@ -58,6 +58,10 @@ extension WebView {
       Logger.view.error("View \(self.id) got unknown message \(message.kindValue).")
       return
     }
+    if kind == .agentDragIntercepted {
+      agentDragCapture?.event = message.fields.string(.JSON) ?? ""
+      return
+    }
     if handleRendering(kind, message) {
       return
     }
