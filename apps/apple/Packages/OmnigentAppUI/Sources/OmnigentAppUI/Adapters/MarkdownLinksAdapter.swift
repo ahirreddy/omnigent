@@ -18,9 +18,15 @@ enum MarkdownLinksAdapter {
   ) -> WorkspaceFileLinks {
     let source = workspace.source
     let store = source as? WorkspaceStore
+    let readFamilyImage: (@MainActor (String) async throws -> Data)?
+    if let store {
+      readFamilyImage = { path in try await store.readChatImage(path) }
+    } else {
+      readFamilyImage = nil
+    }
     return WorkspaceFileLinks(
       root: { source.absoluteLocation(of: "") },
-      home: { (source as? WorkspaceStore)?.environment?.home },
+      home: { store?.environment?.home },
       listFolder: { folder in try await listing(of: folder, source: source) },
       readImage: { path in
         if let store { return try await store.readChatImage(path) }
@@ -29,7 +35,7 @@ enum MarkdownLinksAdapter {
         }
         return data
       },
-      readFamilyImage: store.map { store in { path in try await store.readChatImage(path) } },
+      readFamilyImage: readFamilyImage,
       videoSource: source,
       downloadVideo: WorkspaceActionsAdapter.actions(workspace, mention: nil, report: report)
         .download,
