@@ -109,7 +109,7 @@ struct ProjectBoardViewTests {
   #if os(macOS)
     private func screen(
       _ state: ProjectBoardViewState = PreviewData.boardState, calls: Calls,
-      width: CGFloat = 1_440, height: CGFloat = 820
+      width: CGFloat = 1_440, height: CGFloat = 820, sources: PagePaletteSources? = nil
     ) -> OffscreenWindow<some View> {
       SystemSideEffects.reset()
       var projectActions = SidebarActions(sessions: SessionListActions())
@@ -120,7 +120,32 @@ struct ProjectBoardViewTests {
         state: state, actions: Self.actions(calls), projectActions: projectActions,
         composer: { Text("Floating composer").padding().background(.background) },
         quickView: { Text("Chat of \($0)") })
-      return OffscreenWindow(view, width: width, height: height, appearance: .aqua)
+      return OffscreenWindow(
+        view.onPreferenceChange(PagePalettePreference.self) { sources?.visible = $0 },
+        width: width, height: height, appearance: .aqua)
+    }
+
+    @Test("The board offers its project commands without a mounted sidebar")
+    func projectPaletteWithoutSidebar() async throws {
+      let calls = Calls()
+      let sources = PagePaletteSources()
+      let shown = screen(calls: calls, sources: sources)
+      defer { shown.close() }
+      try #require(await shown.waitUntil { !sources.visible.isEmpty })
+      var state = PaletteViewState(scope: "Server", sessions: [])
+      state.quickPickAvailable = true
+      let id = PreviewData.boardState.project.id
+      let entries = sources.entries(for: state)
+      #expect(entries.count == 4)
+      for name in ["new-session", "settings"] {
+        let item = try #require(entries.first { $0.id.hasSuffix("-\(name)-\(id)") })
+        guard case .pageCommand(let source, let command) = item.target else {
+          Issue.record("Missing board action")
+          return
+        }
+        sources.perform(source: source, id: command, state: state)
+      }
+      #expect(calls.log == ["composer", "settings \(id)"])
     }
 
     @Test("Each lane shows its title, count and cards; family cards count their nested agents")

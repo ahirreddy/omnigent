@@ -14,7 +14,6 @@ private struct SessionPaletteHost: ViewModifier {
   let state: @MainActor () -> SidebarViewState
   let actions: SidebarActions
   let row: @MainActor (String) -> SidebarRowContent?
-  @State private var source = PagePaletteSource()
   @State private var renaming: SessionSummary?
   @State private var renameText = ""
   @State private var deleting: SessionSummary?
@@ -24,11 +23,10 @@ private struct SessionPaletteHost: ViewModifier {
   @State private var projectName = ""
 
   func body(content: Content) -> some View {
-    source.sessionActions = commands
     let info = [deleting, stopping].compactMap { $0 }.reduce(into: [String: SessionRowInfo]()) {
       $0[$1.id] = row($1.id)?.info
     }
-    return content.transformPreference(PagePalettePreference.self) { $0.append(source) }
+    return content.sessionPaletteSource(commands)
       .modifier(
         SessionDialogs(
           renaming: $renaming, renameText: $renameText, confirmingDelete: $deleting,
@@ -56,7 +54,11 @@ private struct SessionPaletteHost: ViewModifier {
       },
       confirmDelete: { deleting = session }, confirmLeave: { leaving = session },
       confirmStop: { stopping = session },
-      project: state.projects.first { $0.sessionIds.contains(id) },
+      project: state.filingProjects.first {
+        $0.sessionIds.contains(id)
+          || (row.info.projectID != nil && row.info.projectID == $0.projectID)
+          || (row.info.projectID == nil && row.info.projectLabel == $0.name)
+      },
       newProject: actions.createProject.map { _ in
         {
           projectName = ""

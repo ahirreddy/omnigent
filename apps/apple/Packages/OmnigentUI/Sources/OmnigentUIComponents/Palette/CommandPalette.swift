@@ -65,7 +65,8 @@ public struct CommandPalette: View {
       let entries = PaletteResults.sessionMatches(candidates, query, found)
         .filter { verb.includesArchived || !$0.archivedSession }
       return [PaletteSection(title: verb.question, entries: entries)]
-    case .actions(let id, let title, _):
+    case .actions(let id, let previousTitle, _):
+      let title = state.sessions.first(where: { $0.target == .session(id) })?.title ?? previousTitle
       return [
         PaletteSection(
           title: "Actions for “\(title)”",
@@ -162,7 +163,9 @@ public struct CommandPalette: View {
         .listStyle(.plain).scrollContentBackground(.hidden)
         .overlay {
           if results.isEmpty, !isSearching, found.failure == nil {
-            if pullRequestLookup {
+            if showsActions, !isTyping {
+              ContentUnavailableView("No actions for this session", systemImage: "ellipsis.circle")
+            } else if pullRequestLookup {
               ContentUnavailableView(
                 "No session found for that pull request", systemImage: "magnifyingglass",
                 description: Text("Search checks the linked pull requests of loaded sessions."))
@@ -200,6 +203,11 @@ public struct CommandPalette: View {
       selection = results.first(where: \.isEnabled)?.id
     }
     .onChange(of: results) {
+      if case .actions(_, _, let verb?) = page, query.isEmpty, selection == nil,
+        !results.contains(where: verb.matches)
+      {
+        return
+      }
       if !results.contains(where: { $0.id == selection && ($0.isEnabled || showsActions) }) {
         resetSelection(results)
       }
@@ -298,7 +306,7 @@ extension CommandPalette {
       selection = nil
       return
     }
-    let index = enabled.firstIndex { $0.id == selection } ?? 0
+    let index = enabled.firstIndex { $0.id == selection } ?? (offset > 0 ? -1 : enabled.count)
     selection = enabled[min(max(index + offset, 0), enabled.count - 1)].id
   }
 
@@ -341,9 +349,11 @@ extension CommandPalette {
     if case .picker(let verb) = page { requested = verb }
     enter(.actions(id: id, title: entry.title, verb: requested))
     let choices = sessionActions(id)
-    selection =
-      requested.flatMap { verb in choices.first(where: verb.matches)?.id }
-      ?? choices.first(where: \.isEnabled)?.id
+    if let requested {
+      selection = choices.first(where: requested.matches)?.id
+    } else {
+      selection = choices.first(where: \.isEnabled)?.id
+    }
   }
 
   private func enter(_ destination: PaletteSessionPage) {

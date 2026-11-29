@@ -89,17 +89,27 @@ extension View {
   {
     modifier(PagePalettePublisher(actions: actions))
   }
+
+  func sessionPaletteSource(_ actions: @escaping @MainActor (String) -> [PagePaletteAction])
+    -> some View
+  {
+    modifier(PagePalettePublisher(actions: { [] }, sessionActions: actions))
+  }
 }
 
 private struct PagePalettePublisher: ViewModifier {
   let actions: @MainActor () -> [PagePaletteAction]
+  var sessionActions: (@MainActor (String) -> [PagePaletteAction])?
   @State private var source = PagePaletteSource()
   @Environment(\.isTabContentHidden) private var isHidden
   @Environment(\.isActiveTabPane) private var isActivePane
 
   func body(content: Content) -> some View {
     source.actions = actions
-    return content.preference(
-      key: PagePalettePreference.self, value: !isHidden && isActivePane ? [source] : [])
+    source.sessionActions = sessionActions
+    let visible = !isHidden && isActivePane
+    return content.transformPreference(PagePalettePreference.self) { sources in
+      if visible { sources.append(source) }
+    }
   }
 }

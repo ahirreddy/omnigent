@@ -132,7 +132,7 @@ private struct PalettePresentation: ViewModifier {
           findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent,
           sessionActions: state.quickPickAvailable && state.usesFuzzySearch
             && pageCommands.visible.contains(where: { $0.sessionActions != nil })
-            ? { pageCommands.sessionEntries($0, state: state) } : nil
+            ? { @MainActor id in pageCommands.sessionEntries(id, state: state) } : nil
         ) { target in
           pendingTarget = target
           palette = nil

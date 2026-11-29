@@ -66,7 +66,12 @@ struct SidebarPaletteControls {
         .paletteActions
     }
     if let project = ProjectMenu.inView(selection, state: state) {
-      entries += projectMenu(project).paletteActions(newSession: selection != .newSession)
+      let menu = projectMenu(project)
+      if case .project = selection {
+        entries += menu.orderCommands
+      } else {
+        entries += menu.paletteActions(newSession: selection != .newSession)
+      }
     }
     return entries
   }
@@ -112,14 +117,39 @@ extension ProjectMenu {
   }
 
   func paletteActions(newSession: Bool) -> [PagePaletteAction] {
+    let start = newSession ? actions.newSessionInProject : nil
+    return Self.managementActions(
+      for: project, actions: actions,
+      start: start.map { start in { @MainActor in start(project) } },
+      rename: { rename() }, confirmDelete: { confirmDelete() }) + orderCommands
+  }
+
+  var orderCommands: [PagePaletteAction] {
+    let name = project.name
+    if let reorder = actions.reorderProjects, projects.count > 1 {
+      return ProjectMove.allCases.map { move in
+        let order = projects.moved(project.id, move)
+        return PagePaletteAction(
+          "move-\(project.id)-\(move.id)", "\(move.title): \(name)", symbol: "arrow.up.arrow.down",
+          detail: "Project", enabled: !order.isEmpty
+        ) { reorder(order) }
+      }
+    }
+    return []
+  }
+
+  static func managementActions(
+    for project: SessionProject, actions: SidebarActions, start: (@MainActor () -> Void)?,
+    rename: @escaping @MainActor () -> Void, confirmDelete: @escaping @MainActor () -> Void
+  ) -> [PagePaletteAction] {
     let name = project.name
     var commands: [PagePaletteAction] = []
-    if newSession, let start = actions.newSessionInProject {
+    if let start {
       commands.append(
         PagePaletteAction(
           "new-session-\(project.id)", "New session in \(name)", symbol: "plus.bubble",
           detail: "Project"
-        ) { start(project) })
+        ) { start() })
     }
     if let settings = actions.openProjectSettings {
       commands.append(
@@ -139,15 +169,6 @@ extension ProjectMenu {
         PagePaletteAction(
           "delete-\(project.id)", "Delete project \(name)…", symbol: "trash", detail: "Project"
         ) { confirmDelete() })
-    }
-    if let reorder = actions.reorderProjects, projects.count > 1 {
-      commands += ProjectMove.allCases.map { move in
-        let order = projects.moved(project.id, move)
-        return PagePaletteAction(
-          "move-\(project.id)-\(move.id)", "\(move.title): \(name)", symbol: "arrow.up.arrow.down",
-          detail: "Project", enabled: !order.isEmpty
-        ) { reorder(order) }
-      }
     }
     return commands
   }

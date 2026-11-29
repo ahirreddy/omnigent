@@ -105,21 +105,21 @@ extension SessionRowMenu {
       for target in projects {
         rows.append(
           PagePaletteAction(
-            "move-to-project:\(target.id)", "Move to project: \(target.name)",
+            "move-to-project:existing:\(target.id)", "Move to project: \(target.name)",
             symbol: "folder", keywords: ["add to project"], enabled: target.id != project?.id
           ) { move(session, target) })
       }
       if let newProject {
         rows.append(
           PagePaletteAction(
-            "new-project", "Add to a new project…",
+            "move-to-project:new", "Add to a new project…",
             symbol: "folder.badge.plus"
           ) { newProject() })
       }
       if project != nil {
         rows.append(
           PagePaletteAction(
-            "remove-from-project", "Remove from project",
+            "move-to-project:remove", "Remove from project",
             symbol: "folder.badge.minus"
           ) { move(session, nil) })
       }

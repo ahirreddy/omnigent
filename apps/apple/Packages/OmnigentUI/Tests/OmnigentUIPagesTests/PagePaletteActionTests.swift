@@ -43,6 +43,25 @@
       #expect(entries.contains { $0.title == "Reply to “Roadmap”…" })
     }
 
+    @Test("Window session commands preserve the active page’s own actions")
+    func bothSources() async throws {
+      let sources = PagePaletteSources()
+      let screen = OffscreenWindow(
+        Text("Inbox")
+          .pagePaletteActions {
+            [PagePaletteAction("page", "Mark all read", symbol: "envelope.open") {}]
+          }
+          .sessionPaletteSource { id in
+            [PagePaletteAction("row", "Open \(id)", symbol: "macwindow") {}]
+          }
+          .onPreferenceChange(PagePalettePreference.self) { sources.visible = $0 },
+        width: 320, height: 240)
+      defer { screen.close() }
+      try #require(await screen.waitUntil { sources.visible.count == 2 })
+      #expect(sources.entries(for: quickPick).map(\.title) == ["Mark all read"])
+      #expect(sources.sessionEntries("chosen", state: quickPick).map(\.title) == ["Open chosen"])
+    }
+
     @Test("A changed permission, disabled flag or removed page prevents a previously listed action")
     func staleCommands() {
       let source = PagePaletteSource()

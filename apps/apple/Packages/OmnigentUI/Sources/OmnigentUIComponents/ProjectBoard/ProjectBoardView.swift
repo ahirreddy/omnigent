@@ -64,6 +64,12 @@ public struct ProjectBoardView<Composer: View, QuickView: View>: View {
       content
     }
     .themeCanvas()
+    .pagePaletteActions {
+      ProjectMenu.managementActions(
+        for: state.project, actions: projectActions,
+        start: state.isComposerShown ? nil : actions.toggleComposer,
+        rename: { beginRename() }, confirmDelete: { prompts.deletingProject = state.project })
+    }
     .navigationTitle(state.project.name)
     #if os(iOS)
       .toolbar { if isPaged { phoneToolbar } }
