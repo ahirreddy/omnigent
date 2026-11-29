@@ -1,5 +1,13 @@
 public import Foundation
 
+/// The remote destination a file viewer can open for a pushed workspace.
+nonisolated public enum RepositoryFileLink: Hashable, Sendable {
+  /// The repository file on GitHub.
+  case available(URL)
+  /// The repository is known, but the file does not yet have a pushed location.
+  case unavailable(String)
+}
+
 /// Where the workspace views read from. The app implements it over the Rust core
 /// (`ClientCore::list_workspace_directory`, `read_workspace_file`, `search_workspace_paths`,
 /// `search_workspace_content`, `workspace_changes` and `workspace_file_diff`, with the preview,
@@ -50,6 +58,9 @@ public protocol WorkspaceDataSource: AnyObject {
   /// - Returns: The diff.
   /// - Throws: The failure to show.
   func diff(_ path: String) async throws(WorkspaceFailure) -> FileDiff
+
+  /// The file's location on GitHub, if its workspace has a recognized repository.
+  func repositoryLink(for path: String) async -> RepositoryFileLink?
 
   /// The absolute location of `path` on the machine running the environment, when known
   /// (the core's `absolute_location` over the environment's reported root).
@@ -150,6 +161,9 @@ public protocol WorkspaceDataSource: AnyObject {
 }
 
 extension WorkspaceDataSource {
+  /// Data sources without a repository do not offer this action.
+  public func repositoryLink(for path: String) -> RepositoryFileLink? { nil }
+
   /// Files whose name or path contains `query`, without glob filters.
   /// - Parameter query: The text to find.
   /// - Returns: The matches.

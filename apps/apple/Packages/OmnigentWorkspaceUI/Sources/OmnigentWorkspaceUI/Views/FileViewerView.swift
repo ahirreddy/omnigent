@@ -52,7 +52,9 @@ public struct FileViewerView: View {
       FileHeader(
         file: file, source: source, actions: actions, modes: modes,
         viewMode: modes.count > 1 ? modeBinding : nil, review: showsTable ? nil : review,
-        showsComments: $showsComments)
+        showsComments: $showsComments
+      )
+      .id(ObjectIdentifier(source))
       Divider()
       switch file.preview {
       case .text(let text):
@@ -230,6 +232,9 @@ public struct FileViewerView: View {
 }
 
 private struct FileHeader: View {
+  @Environment(\.openURL) private var openURL
+  @State private var repoLink: RepositoryFileLink?
+
   let file: WorkspaceFile
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
@@ -263,6 +268,16 @@ private struct FileHeader: View {
       }
       Menu {
         PathMenu(path: file.path, source: source, actions: actions)
+        if let repoLink {
+          Divider()
+          switch repoLink {
+          case .available(let url):
+            Button("Open in GitHub", systemImage: "arrow.up.right.square") { openURL(url) }
+          case .unavailable(let reason):
+            Button("Open in GitHub", systemImage: "arrow.up.right.square") {}
+              .disabled(true).help(reason).accessibilityHint(reason)
+          }
+        }
       } label: {
         Image(systemName: "ellipsis.circle")
           .accessibilityLabel("File actions")
@@ -270,6 +285,11 @@ private struct FileHeader: View {
       .menuStyle(.button)
       .buttonStyle(.borderless)
       .fixedSize()
+    }
+    .task(id: file.path) {
+      repoLink = nil
+      let link = await source.repositoryLink(for: file.path)
+      if !Task.isCancelled { repoLink = link }
     }
   }
 

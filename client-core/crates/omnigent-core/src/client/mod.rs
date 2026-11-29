@@ -92,6 +92,7 @@ mod terminals;
 pub mod usage;
 pub mod user_settings;
 mod workflows;
+pub mod workspace_file_link;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

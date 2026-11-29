@@ -1156,8 +1156,44 @@ pub fn diff_workspace_texts(
     .into()
 }
 
+/// The GitHub action available for a workspace file.
+#[derive(Debug, uniffi::Enum)]
+pub enum WorkspaceFileLink {
+    /// Open the pushed file.
+    Available {
+        /// HTTPS URL in the push repository.
+        url: String,
+    },
+    /// Explain why the file has no remote URL.
+    Unavailable {
+        /// Why the file has no remote destination.
+        reason: String,
+    },
+}
+
 #[uniffi::export]
 impl ClientCore {
+    /// The GitHub link for a file, when the server can identify its pushed repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the workspace could not be read.
+    pub async fn workspace_file_link(
+        &self,
+        session_id: String,
+        path: String,
+    ) -> Result<Option<WorkspaceFileLink>, CoreError> {
+        use omnigent_core::workspace_file_link::WorkspaceFileLink as Link;
+        Ok(self
+            .sessions()
+            .workspace_file_link(&session_id, &path)
+            .await?
+            .map(|link| match link {
+                Link::Available(url) => WorkspaceFileLink::Available { url },
+                Link::Unavailable(reason) => WorkspaceFileLink::Unavailable { reason },
+            }))
+    }
+
     /// The session's environments.
     ///
     /// # Errors
