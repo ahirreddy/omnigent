@@ -314,13 +314,6 @@ public struct TranscriptView: View {
 }
 
 extension TranscriptView {
-  /// The transcript after turn folding.
-  static func segments(for state: ConversationViewState) -> [TurnSegment] {
-    var toolRuns = ToolRunPresentation()
-    return toolRuns.segments(
-      for: state.rows, timestamps: state.timestamps, isRunning: state.header.status == .running)
-  }
-
   /// Asks for the page above the loaded rows, remembering the top row to keep in place.
   private func loadOlder() {
     guard state.hasMoreHistory, !state.isLoadingHistory, let loadOlder = actions.loadOlder else {
