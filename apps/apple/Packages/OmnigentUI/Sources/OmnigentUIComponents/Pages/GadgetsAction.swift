@@ -4,8 +4,15 @@ public import SwiftUI
 public struct OpenGadgetsAction: Sendable {
   private let open: @MainActor @Sendable (String?) -> Void
 
+  /// The window’s gadget entry and its pinned rows.
+  public let sidebarRows: @MainActor @Sendable () -> AnyView
+
   /// Creates the window's action.
-  public init(_ open: @escaping @MainActor @Sendable (String?) -> Void) {
+  public init(
+    open: @escaping @MainActor @Sendable (String?) -> Void,
+    sidebarRows: @escaping @MainActor @Sendable () -> AnyView
+  ) {
+    self.sidebarRows = sidebarRows
     self.open = open
   }
 

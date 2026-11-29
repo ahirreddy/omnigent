@@ -10,6 +10,7 @@ struct GadgetsPresentation: ViewModifier {
   let connection: ConnectionStore
   @State private var request: GadgetRequest?
   @State private var webSession: GadgetWebSession?
+  @State private var shelfRevision = 0
 
   func body(content: Content) -> some View {
     let server = connection.connectedServer
@@ -17,12 +18,13 @@ struct GadgetsPresentation: ViewModifier {
     let account = server.map { $0.baseUrl + "\n" + $0.userId }
     content
       .environment(\.openGadgets, enabled ? account.map(opener) : nil)
-      .sheet(item: $request) { request in
+      .sheet(item: $request, onDismiss: refreshShelf) { request in
         if enabled, let server, let core = connection.core, let url = URL(string: server.baseUrl),
           let webSession, webSession.account == account, request.account == account
         {
           GadgetsSheet(
-            core: core, server: url, sessionID: request.sessionID, websiteData: webSession.data)
+            core: core, server: url, sessionID: request.sessionID, websiteData: webSession.data,
+            gadgetID: request.gadgetID)
         }
       }
       .onChange(of: account) { clear() }
@@ -30,10 +32,26 @@ struct GadgetsPresentation: ViewModifier {
   }
 
   private func opener(_ account: String) -> OpenGadgetsAction {
-    OpenGadgetsAction { sessionID in
-      if webSession?.account != account { webSession = GadgetWebSession(account: account) }
-      request = GadgetRequest(account: account, sessionID: sessionID)
-    }
+    OpenGadgetsAction(
+      open: { present(account, sessionID: $0, gadgetID: nil) },
+      sidebarRows: {
+        AnyView(
+          GadgetShelfRows(
+            core: connection.core, revision: shelfRevision,
+            open: {
+              present(account, sessionID: nil, gadgetID: $0)
+            }
+          ).id(account))
+      })
+  }
+
+  private func present(_ account: String, sessionID: String?, gadgetID: String?) {
+    if webSession?.account != account { webSession = GadgetWebSession(account: account) }
+    request = GadgetRequest(account: account, sessionID: sessionID, gadgetID: gadgetID)
+  }
+
+  private func refreshShelf() {
+    shelfRevision += 1
   }
 
   private func clear() {
@@ -51,6 +69,7 @@ private struct GadgetRequest: Identifiable {
   let account: String
   let id = UUID()
   let sessionID: String?
+  let gadgetID: String?
 }
 
 /// The first-party web host provides the same sandboxed frame, permissions and writes as the web app.
@@ -64,7 +83,11 @@ struct GadgetsSheet: View {
   @State private var page: URL?
   @State private var refreshID = UUID()
 
-  init(core: ClientCore, server: URL, sessionID: String?, websiteData: WKWebsiteDataStore) {
+  init(
+    core: ClientCore, server: URL, sessionID: String?, websiteData: WKWebsiteDataStore,
+    gadgetID: String? = nil
+  ) {
+    _page = State(initialValue: gadgetID.map { server.appending(components: "gadget", $0) })
     self.core = core
     self.server = server
     self.sessionID = sessionID
@@ -149,7 +172,7 @@ private struct GadgetDirectoryList: View {
           HStack {
             Text(row.name)
             Spacer()
-            if !row.writeData { Text("Read only").foregroundStyle(.secondary) }
+            if row.writeData == false { Text("Read only").foregroundStyle(.secondary) }
           }.contentShape(Rectangle())
         }.buttonStyle(.plain)
       }

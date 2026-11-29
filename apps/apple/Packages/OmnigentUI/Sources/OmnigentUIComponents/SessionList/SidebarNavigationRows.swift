@@ -44,9 +44,7 @@ struct SidebarNavigationRows: View {
     .sidebarSelection(selection == .inbox)
     .accessibilityIdentifier("sidebar-inbox")
     if let openGadgets {
-      Button("Gadgets", systemImage: "rectangle.3.group") { openGadgets(nil) }
-        .buttonStyle(.plain).neutralSidebarIcon()
-        .accessibilityIdentifier("sidebar-gadgets")
+      openGadgets.sidebarRows()
     }
     if state.showsCanvas {
       Label("Canvas", systemImage: "square.grid.2x2")

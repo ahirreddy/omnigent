@@ -10,6 +10,8 @@ pub enum GadgetDirectory {
     Owned,
     /// Gadgets shared with the viewer.
     Shared,
+    /// Gadgets the viewer pinned.
+    Pinned,
     /// Gadgets linked to a session for this viewer.
     Session {
         /// Session whose linked gadgets are shown.
@@ -25,7 +27,7 @@ pub struct GadgetEntry {
     /// Display name.
     pub name: String,
     /// The server allows the viewer to update its data.
-    pub write_data: bool,
+    pub write_data: Option<bool>,
 }
 
 /// One directory page.
@@ -50,6 +52,7 @@ impl ClientCore {
     ) -> Result<GadgetDirectoryPage, CoreError> {
         let scope = match &directory {
             GadgetDirectory::Owned => core::GadgetDirectory::Owned,
+            GadgetDirectory::Pinned => core::GadgetDirectory::Pinned,
             GadgetDirectory::Shared => core::GadgetDirectory::Shared,
             GadgetDirectory::Session { id } => core::GadgetDirectory::Session(id),
         };
