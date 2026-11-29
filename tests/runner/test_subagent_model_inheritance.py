@@ -63,6 +63,7 @@ async def _dispatch_without_model(
     conv_id: str,
     parent_snapshot: dict[str, Any] | None,
     explicit_model: str | None = None,
+    permission_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Drive one fresh-create ``sys_session_send`` and capture create bodies.
@@ -105,6 +106,8 @@ async def _dispatch_without_model(
         return httpx.Response(404, json={"error": str(request.url)})
 
     args: dict[str, Any] = {"input": "do the task"}
+    if permission_mode is not None:
+        args["permission_mode"] = permission_mode
     if explicit_model is not None:
         args["model"] = explicit_model
     async with httpx.AsyncClient(
@@ -198,9 +201,11 @@ async def test_explicit_dispatch_model_wins_over_parent_selection(
             "model_override": "databricks-claude-sonnet-4-6",
             "llm_model": None,
         },
+        permission_mode="read-only",
         explicit_model="databricks-claude-haiku-4-5",
     )
     assert bodies[0]["model_override"] == "databricks-claude-haiku-4-5"
+    assert bodies[0]["permission_mode"] == "read-only"
 
 
 @pytest.mark.asyncio

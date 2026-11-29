@@ -1911,6 +1911,30 @@ async def test_sub_agent_starts_in_its_parents_permission_mode(
     assert child.terminal_launch_args == expected
 
 
+async def test_shared_parent_does_not_grant_its_elevated_mode_to_a_reader(
+    auth_client, peers, db_uri
+):
+    source, _, _ = peers
+    store = SqlAlchemyConversationStore(db_uri)
+    store.update_conversation(
+        source["id"],
+        harness_override="codex-native",
+        terminal_launch_args=PERMISSION_LAUNCH_ARGS["codex-native"]["full-access"],
+    )
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user("bob")
+    permissions.grant("bob", source["id"], LEVEL_READ)
+    auth_client.headers["X-Forwarded-Email"] = "bob"
+    worker_id = await _upload_native_worker(auth_client, harness="codex-native")
+    response = await auth_client.post(
+        "/v1/sessions", json={"agent_id": worker_id, "parent_session_id": source["id"]}
+    )
+    assert response.status_code == 201, response.text
+    child = store.get_conversation(response.json()["id"])
+    assert child.terminal_launch_args is None
+    assert CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY not in child.labels
+
+
 async def test_custom_native_parent_passes_on_its_mode(auth_client, peers, db_uri):
     from tests._helpers.session import post_session_bundle
     from tests.server.helpers import build_agent_bundle
@@ -1949,14 +1973,18 @@ async def test_custom_native_parent_passes_on_its_mode(auth_client, peers, db_ur
             ["--permission-mode", "plan"],
             id="spec-over-parent",
         ),
-        # A bundled Codex or Cursor child keeps its headless default over the parent's mode.
         pytest.param(
             "codex-native",
             {},
-            ["--dangerously-bypass-approvals-and-sandbox"],
-            id="codex-headless-default",
+            PERMISSION_LAUNCH_ARGS["codex-native"]["approve-for-me"],
+            id="inherited-codex-reviewer",
         ),
-        pytest.param("cursor-native", {}, ["--yolo"], id="cursor-headless-default"),
+        pytest.param(
+            "cursor-native",
+            {},
+            PERMISSION_LAUNCH_ARGS["cursor-native"]["auto-review"],
+            id="inherited-cursor-reviewer",
+        ),
     ],
 )
 async def test_uploaded_child_starts_in_its_parents_permission_mode(

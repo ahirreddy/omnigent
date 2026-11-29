@@ -307,7 +307,7 @@ def _build_sys_session_send_schema(
             "The user-input message to send to the sub-agent. The sub-agent "
             "treats this as the first user turn in its conversation. Pass a "
             "plain string for the normal contract, or pass "
-            "{input, purpose, model, harness, cost_budget} when a spec-level "
+            "{input, purpose, model, harness, permission_mode, cost_budget} when a spec-level "
             "policy requires explicit dispatch metadata, a per-dispatch model "
             "override, an allowlisted harness override, or a per-subagent "
             "cost budget."
@@ -317,7 +317,7 @@ def _build_sys_session_send_schema(
             "The user-input message to send to the sub-agent. The sub-agent "
             "treats this as the first user turn in its conversation. Pass a "
             "plain string for the normal contract, or pass "
-            "{input, purpose, model, cost_budget} when a spec-level policy "
+            "{input, purpose, model, permission_mode, cost_budget} when a spec-level policy "
             "requires explicit dispatch metadata, a per-dispatch model "
             "override, or a per-subagent cost budget."
         )
@@ -410,6 +410,16 @@ def _build_sys_session_send_schema(
                                             "Cannot be used with session_id "
                                             "or when continuing an existing "
                                             "named session."
+                                        ),
+                                    },
+                                    "permission_mode": {
+                                        "type": "string",
+                                        "maxLength": 64,
+                                        "description": (
+                                            "Native permission mode for a new named child. "
+                                            "Omit to inherit the parent. The harness must "
+                                            "support the mode and the child spec must leave "
+                                            "it open. Modes that skip approval are refused."
                                         ),
                                     },
                                     **harness_property,

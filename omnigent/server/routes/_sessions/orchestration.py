@@ -452,6 +452,7 @@ from omnigent.spec.types import (
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.artifact_store import ArtifactStore
 from omnigent.stores.conversation_store import (
+    CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY,
     CREATED_BY_SESSION_LABEL_KEY,
     MUTED_LABEL_KEY,
     PINNED_LABEL_KEY,
@@ -13054,6 +13055,83 @@ def _creator_permission_launch_options(
     )
 
 
+def _child_permission_launch_options(
+    parent: Conversation | None,
+    body: SessionCreateInput | SessionCreateMetadata,
+    *,
+    harness: str | None,
+    spec: AgentSpec | None,
+    inherited_runner_id: str | None,
+    conversation_store: ConversationStore,
+    agent_store: AgentStore | None,
+    agent_cache: AgentCache | None,
+    permission_store: PermissionStore | None,
+    user_id: str | None,
+) -> tuple[list[str] | None, dict[str, str]] | None:
+    """Resolve a child's named mode from its actual parent and authorized placement."""
+    from omnigent.native.permission_modes import (
+        PERMISSION_LAUNCH_ARGS,
+        created_session_launch_args,
+        inherited_permission_mode,
+    )
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.server.scheduled.harness_settings import (
+        creator_session_launch_options,
+        session_permission_mode,
+    )
+
+    if (
+        parent is None
+        or harness not in PERMISSION_LAUNCH_ARGS
+        or not _spec_leaves_permission_mode_open(spec)
+    ):
+        return None
+    parent_harness = _resolve_harness(parent, agent_store=agent_store, agent_cache=agent_cache)
+    parent_mode = (
+        session_permission_mode(parent, parent_harness)
+        if parent_harness in PERMISSION_LAUNCH_ARGS
+        else None
+    )
+    if parent_mode is not None and parent_harness is not None:
+        # A parent link requires only read access. Its elevated launch stance is owner-only.
+        colocated = body.host_type != "managed" and (
+            (
+                body.host_id is not None
+                and body.host_id == routing_host_id(parent, conversation_store)
+            )
+            or (
+                body.host_id is None
+                and inherited_runner_id is not None
+                and inherited_runner_id == parent.runner_id
+            )
+        )
+        on_parent_host = colocated and (
+            permission_store is None
+            or check_session_access(
+                user_id,
+                parent.id,
+                LEVEL_OWNER,
+                permission_store,
+                conversation_store,
+                conversation=parent,
+            )
+        )
+        inherited = creator_session_launch_options(
+            parent, harness=harness, creator_harness=parent_harness, on_creator_host=on_parent_host
+        )
+        if inherited is not None:
+            return inherited
+        mode = inherited_permission_mode(parent_harness, parent_mode, harness)
+        return (created_session_launch_args(harness, mode) if mode else None, {})
+
+    # Older session rows can identify their Claude harness only through its wrapper. That
+    # evidence can supply a reviewer-preserving mode, never one that skips approval.
+    legacy = _inherited_parent_permission_launch_args(parent, harness, spec)
+    if legacy is not None or parent_harness in PERMISSION_LAUNCH_ARGS:
+        return legacy, {}
+    return None
+
+
 async def _create_session_from_existing_agent(
     conversation_store: ConversationStore,
     agent_store: AgentStore,
@@ -13603,13 +13681,25 @@ async def _create_session_from_existing_agent(
         host_registry=getattr(request.app.state, "host_registry", None),
     )
     # Checked before a worktree exists, so a refused mode leaves nothing behind.
+    sub_spec = (
+        _resolve_subagent_spec(
+            agent=agent, sub_agent_name=body.sub_agent_name, agent_cache=agent_cache
+        )
+        if body.sub_agent_name
+        else None
+    )
     permission_launch_args: list[str] | None = None
     if body.permission_mode is not None:
         from omnigent.native.permission_modes import created_session_launch_args
 
-        if body.sub_agent_name or body.terminal_launch_args is not None:
+        if body.terminal_launch_args is not None:
             raise OmnigentError(
-                "permission_mode can't be combined with terminal_launch_args or sub_agent_name",
+                "permission_mode can't be combined with terminal_launch_args",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        if body.sub_agent_name and not _spec_leaves_permission_mode_open(sub_spec):
+            raise OmnigentError(
+                "The named sub-agent spec defines its own permission mode",
                 code=ErrorCode.INVALID_INPUT,
             )
         try:
@@ -13654,49 +13744,45 @@ async def _create_session_from_existing_agent(
             git_branch = created_worktree.branch
             created_worktree_path = created_worktree.worktree_path
 
-    # Native-terminal pass-through args.
-    #
-    # Named sub-agent creates (``body.sub_agent_name`` set) DERIVE these
-    # from the trusted, server-loaded sub-spec only — any caller-supplied
-    # ``body.terminal_launch_args`` is ignored. This is the YOLO seam:
-    # claude-native maps ``permission_mode`` to ``--permission-mode``,
-    # codex-native defaults to full bypass
-    # (``--dangerously-bypass-approvals-and-sandbox``), and cursor-native
-    # defaults to ``--yolo`` so a headless worker can edit/run unattended
-    # without stalling on native approval prompts (opt out with
-    # ``yolo: false``). A caller cannot inject launch wiring by smuggling
-    # args through the spawn body.
-    #
-    # Sessions that resolve their own agent (top-level sessions and the
-    # manual Add Agent child flow where ``sub_agent_name`` is null) keep
-    # the validated body args (e.g. ``["--permission-mode",
-    # "bypassPermissions"]`` from the web permission-mode selector). The
-    # flat-list shape plus this bounds check is the security boundary;
-    # mirrors the multipart create + PATCH paths. A ``permission_mode``
-    # (from ``sys_session_create``) maps to its harness's args instead, and
-    # never to a mode that skips approval. When the body carries neither,
-    # the agent's own trusted spec seeds them below — explicit opt-ins
-    # only, never the headless worker default bypass.
-    sub_spec: AgentSpec | None = None
-    if body.sub_agent_name:
-        sub_spec = _resolve_subagent_spec(
-            agent=agent,
-            sub_agent_name=body.sub_agent_name,
+    # Named children never accept raw launch arguments. Their mode comes from a validated
+    # name, their trusted child spec, or their authorized parent's effective settings.
+    parent_permission_labels: dict[str, str] = {}
+
+    async def parent_launch_options(
+        spec: AgentSpec | None,
+    ) -> tuple[list[str] | None, dict[str, str]] | None:
+        return await asyncio.to_thread(
+            _child_permission_launch_options,
+            _parent_for_routing,
+            body,
+            harness=selected_harness,
+            spec=spec,
+            inherited_runner_id=inherited_runner_id,
+            conversation_store=conversation_store,
+            agent_store=agent_store,
             agent_cache=agent_cache,
+            permission_store=permission_store,
+            user_id=user_id,
         )
+
+    if body.permission_mode is not None:
+        validated_launch_args = permission_launch_args
+    elif body.sub_agent_name:
+        named_options = await parent_launch_options(sub_spec)
         try:
-            validated_launch_args = (
-                _derive_terminal_launch_args_from_spec(sub_spec)
-                if sub_spec is not None and _spec_harness(sub_spec) == selected_harness
-                else None
-            )
+            if named_options is not None:
+                validated_launch_args, parent_permission_labels = named_options
+            else:
+                validated_launch_args = (
+                    _derive_terminal_launch_args_from_spec(sub_spec)
+                    if sub_spec is not None and _spec_harness(sub_spec) == selected_harness
+                    else None
+                )
         except ValueError as exc:
             raise OmnigentError(
                 f"invalid terminal_launch_args in sub-agent spec: {exc}",
                 code=ErrorCode.INVALID_INPUT,
             ) from exc
-    elif body.permission_mode is not None:
-        validated_launch_args = permission_launch_args
     else:
         try:
             validated_launch_args = _validate_terminal_launch_args(body.terminal_launch_args)
@@ -13774,12 +13860,9 @@ async def _create_session_from_existing_agent(
             ) from exc
     # A sub-agent nothing above configured starts in its parent's current mode.
     if needs_launch_args_from_spec and validated_launch_args is None:
-        validated_launch_args = await asyncio.to_thread(
-            _inherited_parent_permission_launch_args,
-            _parent_for_routing,
-            selected_harness,
-            own_spec,
-        )
+        parent_options = await parent_launch_options(own_spec)
+        if parent_options is not None:
+            validated_launch_args, parent_permission_labels = parent_options
 
     # Inherit the creator's mode only when the request, automation and readable spec
     # select none.
@@ -13787,6 +13870,7 @@ async def _create_session_from_existing_agent(
     if (
         needs_launch_args_from_spec
         and validated_launch_args is None
+        and _parent_for_routing is None
         and created_by is not None
         and _spec_leaves_permission_mode_open(own_spec)
     ):
@@ -13812,7 +13896,9 @@ async def _create_session_from_existing_agent(
             )
 
     native_agent = native_coding_agent_for_agent_name(agent.name)
-    initial_labels = dict(body.labels) if body.labels else {}
+    initial_labels: dict[str, str] = dict(body.labels or {})
+    if body.sub_agent_name:
+        initial_labels.pop(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY, None)
     client_surface = resolve_session_surface(
         request.headers,
         parent_labels=_parent_for_routing.labels if _parent_for_routing is not None else None,
@@ -13826,6 +13912,7 @@ async def _create_session_from_existing_agent(
         initial_labels[SCHEDULED_TASK_LAUNCH_LABEL_KEY] = launched_by_scheduled_task_id
     initial_labels.update(registry_labels)
     initial_labels.update(automation_permission_labels)
+    initial_labels.update(parent_permission_labels)
     initial_labels.update(creator_permission_labels)
     initial_labels.update(inherited_mcp_labels)
     if created_worktree_path is not None:
@@ -14191,6 +14278,8 @@ def _create_session_from_bundle(
     created_by: str | None = None,
     agent_store: AgentStore | None = None,
     parent: Conversation | None = None,
+    permission_store: PermissionStore | None = None,
+    agent_cache: AgentCache | None = None,
 ) -> CreatedSessionResponse:
     """
     Validate, store, and persist a bundled session request.
@@ -14251,18 +14340,34 @@ def _create_session_from_bundle(
         metadata = metadata.model_copy(update={"reasoning_effort": seeded_effort})
 
     if metadata.parent_session_id is not None:
+        inherited = _child_permission_launch_options(
+            parent,
+            metadata,
+            harness=_spec_harness(spec),
+            spec=spec,
+            inherited_runner_id=runner_id,
+            conversation_store=conversation_store,
+            agent_store=agent_store,
+            agent_cache=agent_cache,
+            permission_store=permission_store,
+            user_id=created_by,
+        )
+        labels: dict[str, str] = dict(metadata.labels or {})
+        labels.pop(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY, None)
         try:
-            terminal_launch_args = _derive_terminal_launch_args_from_spec(spec)
+            if inherited is None:
+                terminal_launch_args = _derive_terminal_launch_args_from_spec(spec)
+            else:
+                terminal_launch_args, permission_labels = inherited
+                labels.update(permission_labels)
         except ValueError as exc:
             raise OmnigentError(
                 f"invalid terminal_launch_args in bundled child spec: {exc}",
                 code=ErrorCode.INVALID_INPUT,
             ) from exc
-        if terminal_launch_args is None:
-            terminal_launch_args = _inherited_parent_permission_launch_args(
-                parent, _spec_harness(spec), spec
-            )
-        metadata = metadata.model_copy(update={"terminal_launch_args": terminal_launch_args})
+        metadata = metadata.model_copy(
+            update={"terminal_launch_args": terminal_launch_args, "labels": labels}
+        )
     elif metadata.terminal_launch_args is None:
         # Top-level bundle create (the ``omnigent run <dir>`` shape): honor the
         # spec's explicit bypass opt-ins (e.g. codex-native ``yolo: true``);

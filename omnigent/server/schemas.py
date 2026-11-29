@@ -1743,10 +1743,10 @@ class _SessionCreateRequestBase(_SandboxProfileSelection):
         designs/NATIVE_RUNNER_SERVER_LAUNCH.md.
     :param permission_mode: Optional native permission mode for the new
         session's harness, e.g. ``"approve-for-me"`` for Codex, which the
-        server turns into launch args. Set by ``sys_session_create``. Modes
-        that skip approval are refused, and it can't be combined with
-        ``terminal_launch_args`` or ``sub_agent_name``. ``None`` keeps the
-        agent's default.
+        server turns into launch args. A named child can request a mode
+        only when its spec leaves that choice open. Modes that skip approval
+        and requests that also supply raw launch args are refused. An omitted
+        mode uses the spec or the applicable parent or creator settings.
     :param model_override: Optional per-session LLM model override to
         persist at create time, e.g. ``"databricks-claude-sonnet-4-6"``.
         Set by ``sys_session_send``'s per-dispatch ``model`` arg so the

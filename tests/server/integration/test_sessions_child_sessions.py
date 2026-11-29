@@ -1639,6 +1639,61 @@ async def test_native_subagent_yolo_args_derived_from_trusted_spec(
     assert resp.json()["terminal_launch_args"] == expected_args
 
 
+@pytest.mark.parametrize(
+    ("spec_config", "requested", "parent_mode", "same_runner", "expected", "status"),
+    [
+        ({}, None, "full-access", True, "full-access", 201),
+        ({}, None, "full-access", False, "default", 201),
+        ({}, None, "bypass", True, "bypass", 201),
+        ({}, None, "bypass", False, "default", 201),
+        ({}, "read-only", "full-access", True, "read-only", 201),
+        ({"permission_mode": "read-only"}, None, "full-access", True, "read-only", 201),
+        ({"permission_mode": "read-only"}, "approve-for-me", "full-access", True, None, 400),
+        ({}, "bypass", "full-access", True, None, 400),
+    ],
+)
+async def test_named_child_permission_mode(
+    client, db_uri, spec_config, requested, parent_mode, same_runner, expected, status
+):
+    from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
+    from omnigent.stores.conversation_store import CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY
+
+    parent = await _create_parent_with_subagents(
+        client,
+        name="mode-parent",
+        sub_agents=[{"name": "worker", "harness": "codex-native", "config": spec_config}],
+    )
+    store = SqlAlchemyConversationStore(db_uri)
+    store.update_conversation(
+        parent["session_id"],
+        harness_override="codex-native",
+        terminal_launch_args=PERMISSION_LAUNCH_ARGS["codex-native"][parent_mode],
+    )
+    if parent_mode == "bypass":
+        store.set_labels(parent["session_id"], {CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY: "1"})
+    if same_runner:
+        store.set_runner_id(parent["session_id"], "mode-runner")
+    body = {
+        "agent_id": parent["agent_id"],
+        "parent_session_id": parent["session_id"],
+        "sub_agent_name": "worker",
+        "labels": {CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY: "1"},
+        "title": "worker:mode",
+    }
+    if requested is not None:
+        body["permission_mode"] = requested
+    response = await client.post("/v1/sessions", json=body)
+    assert response.status_code == status, response.text
+    if expected is not None:
+        child = store.get_conversation(response.json()["id"])
+        assert (child.labels.get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) == "1") == (
+            expected == "bypass"
+        )
+        assert child.terminal_launch_args == (
+            PERMISSION_LAUNCH_ARGS["codex-native"][expected] or None
+        )
+
+
 async def test_native_subagent_yolo_args_reject_overlong_spec_value(
     client: httpx.AsyncClient,
 ) -> None:

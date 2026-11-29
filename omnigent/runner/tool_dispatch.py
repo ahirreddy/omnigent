@@ -2771,6 +2771,17 @@ async def _execute_subagent_tool(
     except ValueError as exc:
         return f"Error: sys_session_send invalid 'file_ids': {exc}"
 
+    request_args = args.get("args")
+    permission_mode = (
+        request_args.get("permission_mode") if isinstance(request_args, dict) else None
+    )
+    if permission_mode is not None and (
+        not isinstance(permission_mode, str)
+        or not permission_mode.strip()
+        or len(permission_mode) > 64
+    ):
+        return "Error: 'permission_mode' must be a nonempty mode name of at most 64 characters"
+
     try:
         harness_override = _subagent_harness_override_from_args(args)
     except ValueError as exc:
@@ -2793,11 +2804,12 @@ async def _execute_subagent_tool(
                 "Error: sys_session_send received both 'session_id' and "
                 "'agent'/'title' — supply exactly one addressing mode"
             )
-        if model is not None:
+        if permission_mode is not None or model is not None:
+            option = "permission_mode" if permission_mode is not None else "model"
             return (
-                "Error: sys_session_send 'model' applies only when a "
+                f"Error: sys_session_send {option!r} applies only when a "
                 "sub-agent session is first created; it cannot change an "
-                "existing session. Re-send without 'model' to continue "
+                f"existing session. Re-send without {option!r} to continue "
                 f"session {target_session_id!r}."
             )
         if file_ids:
@@ -2897,16 +2909,15 @@ async def _execute_subagent_tool(
         child_session_id = existing.get("id")
         if not isinstance(child_session_id, str) or not child_session_id:
             return "Error: existing child session is missing id"
-        if model is not None:
-            # A native child bakes --model in at terminal launch, so a
-            # mid-conversation override would be silently ignored there.
+        if permission_mode is not None or model is not None:
+            option = "permission_mode" if permission_mode is not None else "model"
             return (
-                f"Error: sys_session_send 'model' applies only when a "
+                f"Error: sys_session_send {option!r} applies only when a "
                 f"sub-agent session is first created; {sub_agent_name!r} "
                 f"title {session_name!r} already exists as "
-                f"{child_session_id}. Re-send without 'model' to continue "
+                f"{child_session_id}. Re-send without {option!r} to continue "
                 "it, or sys_session_close it first to spawn a fresh "
-                "session on the requested model."
+                "session with the requested setting."
             )
         if file_ids:
             return (
@@ -3074,6 +3085,8 @@ async def _execute_subagent_tool(
             "sub_agent_name": sub_agent_name,
             "labels": {_subagent_work.SUBAGENT_DISPATCH_ID_LABEL_KEY: work_id},
         }
+        if permission_mode is not None:
+            create_body["permission_mode"] = permission_mode
         if harness_override_canonical is not None:
             create_body["harness_override"] = harness_override_canonical
         if model is not None:

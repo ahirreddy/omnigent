@@ -2341,6 +2341,8 @@ def register_core_routes(
                         created_by=user_id,
                         agent_store=agent_store,
                         parent=parent_conv,
+                        permission_store=permission_store,
+                        agent_cache=agent_cache,
                     )
                 if parsed_metadata.sibling_source_id is not None:
                     from omnigent.server.session_families import complete_sibling_creation

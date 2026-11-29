@@ -5445,8 +5445,13 @@ async def test_sys_session_send_blocks_fresh_dispatch_when_harness_cli_missing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("option", "value"), [("model", "example-model"), ("permission_mode", "read-only")]
+)
 async def test_sys_session_send_model_rejected_for_existing_child(
     monkeypatch: pytest.MonkeyPatch,
+    option: str,
+    value: str,
 ) -> None:
     """
     Passing ``model`` on a continuation send fails loud, sends nothing.
@@ -5507,7 +5512,7 @@ async def test_sys_session_send_model_rejected_for_existing_child(
                     {
                         "agent": "worker",
                         "title": "fix-auth",
-                        "args": {"input": "continue", "model": "claude-opus-4-8"},
+                        "args": {"input": "continue", option: value},
                     }
                 ),
                 server_client=server_client,
@@ -5528,7 +5533,10 @@ async def test_sys_session_send_model_rejected_for_existing_child(
 
 
 @pytest.mark.asyncio
-async def test_sys_session_send_model_rejected_in_by_id_mode() -> None:
+@pytest.mark.parametrize(
+    ("option", "value"), [("model", "example-model"), ("permission_mode", "read-only")]
+)
+async def test_sys_session_send_model_rejected_in_by_id_mode(option: str, value: str) -> None:
     """
     ``model`` plus ``session_id`` fails loud before any server call.
 
@@ -5557,7 +5565,7 @@ async def test_sys_session_send_model_rejected_in_by_id_mode() -> None:
                 arguments=json.dumps(
                     {
                         "session_id": "conv_some_child",
-                        "args": {"input": "continue", "model": "claude-opus-4-8"},
+                        "args": {"input": "continue", option: value},
                     }
                 ),
                 server_client=server_client,
@@ -5568,7 +5576,7 @@ async def test_sys_session_send_model_rejected_in_by_id_mode() -> None:
             subagent_work._session_inboxes_ref.pop("conv_parent_by_id_model", None)
 
     assert output.startswith("Error:"), output
-    assert "model" in output
+    assert option in output
     # Rejected before lookup: a misaddressed override must not even read
     # the target session.
     assert requests_seen == 0
