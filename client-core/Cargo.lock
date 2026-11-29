@@ -730,6 +730,7 @@ dependencies = [
  "omnigent-protocol",
  "serde_json",
  "thiserror",
+ "toml",
  "uniffi",
  "url",
 ]

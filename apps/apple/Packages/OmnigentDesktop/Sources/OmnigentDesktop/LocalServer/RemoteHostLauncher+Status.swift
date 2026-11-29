@@ -1,7 +1,7 @@
 public import Foundation
 
 private nonisolated enum InventoryKey: CodingKey {
-  case statusArguments, preferences, portHistory, linuxResources, tools
+  case statusArguments, preferences, portHistory, linuxResources, tools, aliasDiscovery
 }
 
 extension RemoteHostLauncher {
@@ -10,6 +10,9 @@ extension RemoteHostLauncher {
     let statusArguments: [String]
     /// Optional provider-wide preferences exposed by its CLI.
     public let preferences: Preferences?
+
+    /// Optional config and SSH sources that describe aliases, independently of power selectors.
+    public let aliasDiscovery: AliasDiscovery?
 
     /// Where this provider remembers earlier port mappings.
     public let portHistory: PortHistory?
@@ -23,6 +26,7 @@ extension RemoteHostLauncher {
     public init(from decoder: any Decoder) throws {
       let values = try decoder.container(keyedBy: InventoryKey.self)
       statusArguments = try values.decode([String].self, forKey: .statusArguments)
+      aliasDiscovery = try values.decodeIfPresent(AliasDiscovery.self, forKey: .aliasDiscovery)
       preferences = try values.decodeIfPresent(Preferences.self, forKey: .preferences)
       portHistory = try values.decodeIfPresent(PortHistory.self, forKey: .portHistory)
       linuxResources = try values.decodeIfPresent(Bool.self, forKey: .linuxResources) ?? false
@@ -33,7 +37,7 @@ extension RemoteHostLauncher {
       !statusArguments.isEmpty
         && tools.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && !$0.arguments.isEmpty }
         && Set(tools.map(\.id)).count == tools.count && preferences?.isValid != false
-        && portHistory?.isValid != false
+        && portHistory?.isValid != false && aliasDiscovery?.isValid != false
     }
 
   }

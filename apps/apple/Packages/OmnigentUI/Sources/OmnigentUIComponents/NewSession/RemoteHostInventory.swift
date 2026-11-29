@@ -41,6 +41,7 @@ public struct RemoteHostInventory: Sendable {
     }
   }
 
+  let aliases: AliasDiscovery?
   let discover: @Sendable () async throws -> [String: String]
   let status: @Sendable (String) async throws -> Status
   let portHistory: (@Sendable (String) async throws -> [PortMapping])?
@@ -50,12 +51,13 @@ public struct RemoteHostInventory: Sendable {
 
   /// Discovers instance selectors and queries them independently.
   public init(
-    tools: [Tool], preferences: Preferences? = nil,
+    tools: [Tool], preferences: Preferences? = nil, aliases: AliasDiscovery? = nil,
     portHistory: (@Sendable (String) async throws -> [PortMapping])? = nil,
     resources: (@Sendable (String) async throws -> [Resource])? = nil,
     discover: @escaping @Sendable () async throws -> [String: String],
     status: @escaping @Sendable (String) async throws -> Status
   ) {
+    self.aliases = aliases
     self.portHistory = portHistory
     self.preferences = preferences
     self.resources = resources
@@ -67,6 +69,7 @@ public struct RemoteHostInventory: Sendable {
 
 /// Retains the last successful reading if an individual host or discovery fails.
 @Observable final class RemoteHostReadings {
+  let aliases = RemoteHostAliasReadings()
   var discovered: [String: String]
   private(set) var reports: [String: RemoteHostInventory.Status] = [:]
   private(set) var failures: [String: String] = [:]
@@ -86,10 +89,14 @@ public struct RemoteHostInventory: Sendable {
       discovered = names
       discoveryError = nil
     } catch { discoveryError = error.localizedDescription }
+    if let sources = inventory.aliases { await aliases.refresh(sources) }
+    guard !Task.isCancelled else { return }
     let candidates = historical.union(discovered.keys)
     reports = reports.filter { candidates.contains($0.key) }
     failures = failures.filter { candidates.contains($0.key) }
+    aliases.match(reports: reports, failures: failures)
     await refreshReports(inventory, names: candidates.sorted())
+    if !Task.isCancelled { aliases.match(reports: reports, failures: failures) }
     if !Task.isCancelled { updated = .now }
   }
 
