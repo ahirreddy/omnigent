@@ -2,6 +2,7 @@
 //! rules are `omnigent_core::canvas`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use omnigent_core::canvas as core;
 use omnigent_core::projects::ProjectSummary as CoreProject;
@@ -149,8 +150,34 @@ pub fn snap_canvas_position(x: i64, y: i64) -> CanvasPosition {
     core::snap(x, y).into()
 }
 
+/// Preview rows available before the next Canvas page arrives.
+#[uniffi::export(with_foreign)]
+pub trait CanvasPageListener: Send + Sync {
+    /// The accumulated visible rows in server order.
+    fn on_page(&self, sessions: Vec<SessionSummary>);
+}
+
 #[uniffi::export]
 impl ClientCore {
+    /// Reads the full board and reports intermediate pages while loading.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::canvas_sessions`].
+    pub async fn canvas_sessions_with_progress(
+        &self,
+        viewer_id: Option<String>,
+        listener: Arc<dyn CanvasPageListener>,
+    ) -> Result<Vec<SessionSummary>, CoreError> {
+        self.sessions()
+            .canvas_sessions_with_progress(viewer_id.as_deref(), |rows| {
+                listener.on_page(rows.iter().cloned().map(Into::into).collect());
+            })
+            .await
+            .map(|sessions| sessions.into_iter().map(Into::into).collect())
+            .map_err(CoreError::from)
+    }
+
     /// The Canvas's sessions: `viewer_id`'s own top-level, unarchived sessions, newest first.
     ///
     /// # Errors

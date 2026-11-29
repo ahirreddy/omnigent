@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentServices
 import OmnigentTestSupport
 import Testing
 
@@ -90,6 +91,44 @@ struct CanvasLoadTests {
     #expect(!canvas.isRefreshing, "a reload of the full list is silent, as the web's")
     again.release()
     await reload
+  }
+
+  @Test("a second Canvas page can still be on the wire while the first is visible")
+  func intermediatePage() async throws {
+    let server = RouteServer()
+    let next = RouteGate()
+    let firstPage = singleSessionList
+    let http = FakeHttpTransport { request throws(TransportError) in
+      let url = URLComponents(string: request.url)
+      guard
+        url?.queryItems?.contains(where: { $0.name == "visibility" && $0.value == "mine" }) == true
+      else { return try await server.answer(request) }
+      if url?.queryItems?.contains(where: { $0.name == "after" }) == true {
+        await next.pass()
+        return .json(firstPage.replacingOccurrences(of: "conv_a", with: "conv_b"))
+      }
+      return .json(
+        firstPage.replacingOccurrences(
+          of: #""has_more":false"#, with: #""has_more":true,"last_id":"conv_a""#))
+    }
+    let core = try ClientCore(
+      http: http, streams: FakeEventStreamTransport(), sockets: FakeWebSocketTransport(),
+      clock: SystemClock(), scheduler: TaskScheduler(), secureStore: InMemorySecureStore(),
+      entropy: FixedEntropySource(),
+      config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
+    let connection = ConnectionStore(core: core)
+    await connection.connect(serverURL: "http://127.0.0.1:6767")
+    let canvas = try #require(connection.canvas)
+    async let read: Void = canvas.load(viewerID: "local")
+    defer { next.release() }
+    try await eventually("the first page is visible while the next waits") {
+      next.arrivals > 0 && canvas.sessions.value?.map(\.id) == ["conv_a"]
+    }
+    #expect(canvas.isPreview && canvas.isRefreshing && canvas.saved.isEmpty)
+    next.release()
+    await read
+    #expect(canvas.sessions.value?.map(\.id) == ["conv_a", "conv_b"])
+    #expect(!canvas.isPreview && !canvas.isRefreshing)
   }
 
   @Test("Spots of sessions no longer listed go once the list is read; listed ones stay")

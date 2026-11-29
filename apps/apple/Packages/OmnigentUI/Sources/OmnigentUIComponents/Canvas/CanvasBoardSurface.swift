@@ -114,9 +114,7 @@ struct CanvasBoardSurface: View {
       .zIndex(moving ? 1 : 0)
       .onTapGesture { select(card.id) }
       .gesture(drag(card))
-      // In the key loop only with keyboard navigation on, as a Mac's buttons, so the board's
-      // controls keep their order otherwise; Return and Space then open the card.
-      .focusable(interactions: .activate)
+      .focusable()
       .onKeyPress(keys: [.return, .space]) { _ in
         select(card.id)
         return .handled

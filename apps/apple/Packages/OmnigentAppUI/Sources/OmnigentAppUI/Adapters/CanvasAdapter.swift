@@ -131,7 +131,9 @@ enum CanvasMapping {
     let onBoard = sessions.filter { (canvas.boardOf[$0.id] ?? main) == active }
     let cards = onBoard.compactMap { session -> CanvasCard? in
       guard let position = canvas.positions[session.id] else { return nil }
-      return card(list.session(session.id) ?? session, position: position, list: list)
+      let current = list.session(session.id) ?? session
+      guard isCanvasSession(session: current, viewerId: list.viewerID) else { return nil }
+      return card(current, position: position, list: list)
     }
     var state = CanvasViewState(boards: boards, activeBoard: active, cards: cards)
     state.isLoading = canvas.sessions == .loading || canvas.sessions == .idle

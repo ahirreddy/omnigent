@@ -32,6 +32,8 @@ public final class CanvasStore {
 
   private let core: ClientCore
   private let defaults: UserDefaults
+  @ObservationIgnored private var loadID: UUID?
+  @ObservationIgnored private var partialCount = 0
   @ObservationIgnored private var key: String?
   @ObservationIgnored private var projects: [ProjectSummary] = []
   @ObservationIgnored private var viewerID: String?
@@ -45,6 +47,14 @@ public final class CanvasStore {
   /// - Parameter key: The defaults key prefix.
   public func bind(key: String) {
     guard self.key != key else { return }
+    if self.key != nil {
+      loadID = nil
+      sessions = .idle
+      isRefreshing = false
+      isPreview = false
+      refreshError = nil
+      boardOf = [:]
+    }
     self.key = key
     positions = [:]
     let stored = defaults.dictionary(forKey: positionsKey(key)) as? [String: [Int]] ?? [:]
@@ -60,6 +70,48 @@ public final class CanvasStore {
   ///   - viewerID: The signed-in user.
   ///   - preview: Canvas sessions already listed elsewhere, newest first.
   public func load(viewerID: String?, preview: [SessionSummary] = []) async {
+    let id = UUID()
+    loadID = id
+    partialCount = 0
+    let wantsProgress = sessions.value == nil || isPreview
+    beginPreview(preview, viewerID: viewerID)
+    defer {
+      if loadID == id {
+        loadID = nil
+        isRefreshing = false
+      }
+    }
+    do {
+      let loaded: [SessionSummary]
+      if wantsProgress {
+        let listener = CanvasPageRelay { [weak self] rows in
+          Task { @MainActor in
+            self?.showPartial(rows, id: id, preview: preview, viewerID: viewerID)
+          }
+        }
+        loaded = try await core.canvasSessionsWithProgress(viewerId: viewerID, listener: listener)
+      } else {
+        loaded = try await core.canvasSessions(viewerId: viewerID)
+      }
+      guard loadID == id, !Task.isCancelled else { return }
+      let wasPreview = isPreview
+      if wasPreview { isPreview = false }
+      if sessions.value != loaded || wasPreview {
+        sessions = .loaded(loaded)
+        relayout(projects: projects, viewerID: viewerID)
+      }
+      if refreshError != nil { refreshError = nil }
+    } catch {
+      guard loadID == id, !Task.isCancelled else { return }
+      if sessions.value == nil {
+        sessions = .failed(coreError(error))
+      } else {
+        refreshError = coreError(error)
+      }
+    }
+  }
+
+  private func beginPreview(_ preview: [SessionSummary], viewerID: String?) {
     if sessions.value == nil {
       if preview.isEmpty {
         sessions = .loading
@@ -69,24 +121,19 @@ public final class CanvasStore {
         relayout(projects: projects, viewerID: viewerID)
       }
     }
-    if isPreview { isRefreshing = true }
-    defer { if isRefreshing { isRefreshing = false } }
-    do {
-      let loaded = try await core.canvasSessions(viewerId: viewerID)
-      let wasPreview = isPreview
-      if wasPreview { isPreview = false }
-      if sessions.value != loaded || wasPreview {
-        sessions = .loaded(loaded)
-        relayout(projects: projects, viewerID: viewerID)
-      }
-      if refreshError != nil { refreshError = nil }
-    } catch {
-      if sessions.value == nil {
-        sessions = .failed(coreError(error))
-      } else {
-        refreshError = coreError(error)
-      }
-    }
+    isRefreshing = isPreview
+  }
+
+  private func showPartial(
+    _ rows: [SessionSummary], id: UUID, preview: [SessionSummary], viewerID: String?
+  ) {
+    guard loadID == id, rows.count > partialCount else { return }
+    partialCount = rows.count
+    let ids = Set(rows.map(\.id))
+    isPreview = true
+    isRefreshing = true
+    sessions = .loaded(rows + preview.filter { !ids.contains($0.id) })
+    relayout(projects: projects, viewerID: viewerID)
   }
 
   /// Shows `board`, remembered for the next visit.
@@ -164,4 +211,15 @@ public struct CanvasLinkRequest: Equatable, Sendable {
     self.board = board
     self.sessionID = sessionID
   }
+}
+
+/// UniFFI delivers page updates off the main actor.
+private nonisolated final class CanvasPageRelay: CanvasPageListener, Sendable {
+  let receive: @Sendable ([SessionSummary]) -> Void
+
+  init(_ receive: @escaping @Sendable ([SessionSummary]) -> Void) {
+    self.receive = receive
+  }
+
+  func onPage(sessions: [SessionSummary]) { receive(sessions) }
 }

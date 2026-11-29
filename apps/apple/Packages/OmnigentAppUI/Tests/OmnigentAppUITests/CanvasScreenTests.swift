@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import OmnigentCoreFFI
-import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -11,6 +10,7 @@ import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
+@testable import OmnigentStores
 
 /// The Canvas page through its window, and the smaller hosts the app shows beside it.
 @MainActor
@@ -77,6 +77,25 @@ struct CanvasScreenTests {
     #expect(canvas.positions["conv_a"] == moved, "a moved card keeps its place")
     actions.resetLayout?()
     #expect(canvas.positions["conv_a"] != moved)
+  }
+
+  @Test("a session archived while the board is open leaves its card immediately")
+  func liveMembership() async throws {
+    let opened = try await page()
+    defer {
+      forgetLayout(opened.connection)
+      opened.screen.close()
+    }
+    try await settle(opened.screen, untilShowing: "3 sessions")
+    let list = opened.connection.sessionList
+    let canvas = try #require(opened.connection.canvas)
+    var row = try #require(canvas.sessions.value?.first)
+    row.isArchived = true
+    list.apply(.upsert(sessions: [row]))
+    #expect(!CanvasMapping.state(canvas, list: list).cards.contains { $0.id == row.id })
+    row.isArchived = false
+    list.apply(.upsert(sessions: [row]))
+    #expect(CanvasMapping.state(canvas, list: list).cards.contains { $0.id == row.id })
   }
 
   @Test("Projects are boards: choosing one shows its sessions and says when it has none")

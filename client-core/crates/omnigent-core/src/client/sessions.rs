@@ -1424,7 +1424,24 @@ impl<T: HttpTransport> ClientCore<T> {
         &self,
         viewer_id: Option<&str>,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let result = self.canvas_pages(viewer_id).await;
+        self.canvas_sessions_with_progress(viewer_id, |_| {}).await
+    }
+
+    /// Lists Canvas sessions, reporting the accumulated visible rows between network pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::canvas_sessions`].
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn canvas_sessions_with_progress(
+        &self,
+        viewer_id: Option<&str>,
+        on_page: impl FnMut(&[SessionSummary]),
+    ) -> Result<Vec<SessionSummary>, SessionError> {
+        let result = self.canvas_pages(viewer_id, on_page).await;
         self.dispatch();
         result
     }
@@ -1436,6 +1453,7 @@ impl<T: HttpTransport> ClientCore<T> {
     async fn canvas_pages(
         &self,
         viewer_id: Option<&str>,
+        mut on_page: impl FnMut(&[SessionSummary]),
     ) -> Result<Vec<SessionSummary>, SessionError> {
         let mut result: Vec<SessionSummary> = Vec::new();
         let mut ids = BTreeSet::new();
@@ -1449,6 +1467,7 @@ impl<T: HttpTransport> ClientCore<T> {
             } = self
                 .list_page(after.as_deref(), CANVAS_PAGE_LIMIT, ListScope::Canvas)
                 .await?;
+            let before = result.len();
             for summary in page {
                 if crate::canvas::is_canvas_session(&summary, viewer_id)
                     && ids.insert(summary.id.clone())
@@ -1460,6 +1479,9 @@ impl<T: HttpTransport> ClientCore<T> {
                 Some(cursor) if result.len() < MAX_CANVAS_SESSIONS => {
                     if !cursors.insert(cursor.clone()) {
                         return Err(SessionError::InvalidPagination);
+                    }
+                    if result.len() > before {
+                        on_page(&result);
                     }
                     after = Some(cursor);
                 }
@@ -2385,11 +2407,21 @@ mod tests {
             ),
         );
         let core = connected(transport);
-        let ids: Vec<String> = block_on(core.canvas_sessions(Some("me")))
+        let mut partial = Vec::new();
+        let ids: Vec<String> =
+            block_on(core.canvas_sessions_with_progress(Some("me"), |sessions| {
+                partial.push(
+                    sessions
+                        .iter()
+                        .map(|session| session.id.clone())
+                        .collect::<Vec<_>>(),
+                );
+            }))
             .unwrap()
             .into_iter()
             .map(|session| session.id)
             .collect();
+        assert_eq!(partial, [["a"]]);
         assert_eq!(ids, ["a", "e"]);
         let reads: Vec<_> = core
             .transport()
