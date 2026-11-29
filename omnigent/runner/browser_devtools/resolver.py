@@ -127,6 +127,7 @@ class RunnerBrowserResolver:
         self._manager = manager
         self._publish_event = publish_event
         self._server_client = server_client
+        self._app_tunnels = app_tunnels
         # Sessions already asked which browser to use, answered or not.
         self._asked: set[str] = set()
 
