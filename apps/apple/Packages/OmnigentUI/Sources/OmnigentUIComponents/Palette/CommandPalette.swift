@@ -15,6 +15,7 @@ public struct CommandPalette: View {
   @State private var found = PaletteSearchResults()
   @State private var recentSessions: PaletteSearchResults?
   /// How many server matches of each kind to ask for; Show more raises it.
+  @State private var searchIndex = QuickPickIndex()
   @State private var searchLimit = PaletteResults.searchPageSize
   /// Bumped by Retry, to search again.
   @State private var searchAttempt = 0
@@ -56,14 +57,14 @@ public struct CommandPalette: View {
       let verbs = sessionActions == nil ? [] : PaletteSessionVerb.all.map(\.entry)
       return PaletteResults.sections(
         scope: scope, query: query, commands: commands + verbs,
-        state: state, found: found, recent: recentSessions)
+        state: state, found: found, recent: recentSessions, index: searchIndex)
     case .picker(let verb):
       var candidates = state
       var shown = Set(candidates.sessions.map(\.target))
       candidates.sessions += (recentSessions?.titles ?? []).filter {
         shown.insert($0.target).inserted
       }
-      let entries = PaletteResults.sessionMatches(candidates, query, found)
+      let entries = PaletteResults.sessionMatches(candidates, query, found, index: searchIndex)
         .filter { verb.includesArchived || !$0.archivedSession }
       return [PaletteSection(title: verb.question, entries: entries)]
     case .actions(let id, let previousTitle, _):
@@ -71,7 +72,9 @@ public struct CommandPalette: View {
       return [
         PaletteSection(
           title: "Actions for “\(title)”",
-          entries: PaletteSearch.results(sessionActions?(id) ?? [], query: query))
+          entries: PaletteResults.search(
+            sessionActions?(id) ?? [], query: query, state: state, source: .command,
+            index: searchIndex))
       ]
     }
   }
@@ -266,12 +269,13 @@ extension CommandPalette {
   }
 
   private func result(_ entry: PaletteEntry) -> some View {
-    HStack(spacing: Theme.Spacing.medium) {
+    let text = PaletteResults.highlighted(entry, query: query, state: state, index: searchIndex)
+    return HStack(spacing: Theme.Spacing.medium) {
       Image(systemName: entry.symbol).frame(width: 24).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Text(PaletteSearch.highlighted(entry.title, query: query)).font(Theme.Typography.label)
+        Text(text.title).font(Theme.Typography.label)
         if let breadcrumb = entry.breadcrumb { PaletteBreadcrumbLine(breadcrumb: breadcrumb) }
-        Text(entry.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        Text(text.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
       }
       Spacer()
       Text(entry.shortcut).font(.caption.monospaced()).foregroundStyle(.secondary)

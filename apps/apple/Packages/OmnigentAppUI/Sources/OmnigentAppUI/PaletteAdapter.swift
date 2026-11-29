@@ -66,10 +66,12 @@ struct PaletteAdapter: ViewModifier {
       }
     var state = PaletteViewState(
       scope: connection.connectedServer?.serverName ?? "Connected server",
-      sessions: connection.sessionList.sessionsByID.values.sorted { $0.updatedAt > $1.updatedAt }
-        .map {
-          entry($0, detail: nil, prefix: "session")
-        }, servers: managed + recent,
+      sessions: connection.sessionList.sessionsByID.values.sorted {
+        $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt
+      }
+      .map {
+        entry($0, detail: nil, prefix: "session")
+      }, servers: managed + recent,
       hasNextRequest: !connection.sessionList.needsResponse.isEmpty)
     // Gated as the sidebar rows are, on what the server offers.
     state.quickPickAvailable = connection.pages?.featureDefault(.quickPick) != nil
@@ -149,11 +151,14 @@ struct PaletteAdapter: ViewModifier {
       symbol: detail == nil ? "bubble.left.and.text.bubble.right" : "text.magnifyingglass",
       target: .session(summary.id), breadcrumb: breadcrumb(summary, core: core))
     entry.archivedSession = summary.isArchived
-    entry.keywords = [core.id, core.configuration?.gitBranch, core.pullRequest?.title].compactMap {
+    entry.keywords = [
+      core.id, core.configuration?.gitBranch, core.agentName, core.pullRequest?.title,
+    ].compactMap {
       $0
     }
     if let request = core.pullRequest {
-      entry.pullRequest = PalettePullRequest(number: request.number, url: request.url)
+      entry.pullRequest = PalettePullRequest(
+        number: request.number, url: request.url, repository: request.repository)
     }
     return entry
   }

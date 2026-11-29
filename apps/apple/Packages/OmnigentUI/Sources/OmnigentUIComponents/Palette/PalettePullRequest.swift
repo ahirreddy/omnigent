@@ -4,9 +4,11 @@ import Foundation
 nonisolated public struct PalettePullRequest: Hashable, Sendable {
   let number: UInt64
   let url: String
+  let identity: String?
 
   /// Creates the reference from the server's list record.
-  public init(number: UInt64, url: String) {
+  public init(number: UInt64, url: String, repository: String? = nil) {
+    identity = repository.flatMap { $0.isEmpty ? nil : $0 }.map { "\($0)#\(number)" }
     self.number = number
     self.url = url
   }

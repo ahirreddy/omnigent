@@ -33,10 +33,11 @@ nonisolated enum PaletteResults {
   ///   - state: Loaded sessions and servers.
   ///   - found: Server matches for the query.
   ///   - recent: Archive-inclusive recent sessions, when loaded.
+  ///   - index: Folded fields reused while the palette is open.
   /// - Returns: Non-empty groups, in display order.
   static func sections(
     scope: PaletteScope, query: String, commands: [PaletteEntry], state: PaletteViewState,
-    found: PaletteSearchResults, recent: PaletteSearchResults? = nil
+    found: PaletteSearchResults, recent: PaletteSearchResults? = nil, index: QuickPickIndex? = nil
   ) -> [PaletteSection] {
     let typing = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     if scope != .servers, state.quickPickAvailable, state.usesFuzzySearch,
@@ -51,13 +52,13 @@ nonisolated enum PaletteResults {
       sections = [
         PaletteSection(
           title: "Servers",
-          entries: PaletteSearch.results(
-            state.servers, query: query, fuzzy: state.usesFuzzySearch))
+          entries: search(state.servers, query: query, state: state, source: .server, index: index))
       ]
     case .sessions:
       sections = [
         PaletteSection(
-          title: "Sessions", entries: sessionMatches(state, query, found, titlesOnly: true))
+          title: "Sessions",
+          entries: sessionMatches(state, query, found, titlesOnly: true, index: index))
       ]
     case .all where !typing:
       sections = [
@@ -67,7 +68,7 @@ nonisolated enum PaletteResults {
         PaletteSection(title: "Actions", entries: commands),
       ]
     case .all:
-      let titles = sessionMatches(state, query, found)
+      let titles = sessionMatches(state, query, found, index: index)
       var shown = Set(titles.map(\.target))
       sections = [
         PaletteSection(title: "Sessions", entries: titles),
@@ -76,8 +77,7 @@ nonisolated enum PaletteResults {
         ),
         PaletteSection(
           title: "Actions",
-          entries: PaletteSearch.results(
-            commands, query: query, fuzzy: state.usesFuzzySearch)),
+          entries: search(commands, query: query, state: state, source: .command, index: index)),
       ]
     }
     return sections.filter { !$0.entries.isEmpty }
@@ -86,16 +86,45 @@ nonisolated enum PaletteResults {
   /// Loaded sessions that match, then the server's title matches not already listed.
   static func sessionMatches(
     _ state: PaletteViewState, _ query: String, _ found: PaletteSearchResults,
-    titlesOnly: Bool = false
+    titlesOnly: Bool = false, index: QuickPickIndex? = nil
   ) -> [PaletteEntry] {
     if state.quickPickAvailable, state.usesFuzzySearch, let lookup = PalettePullRequestLookup(query)
     {
       return state.sessions.filter(lookup.matches)
     }
-    let local = PaletteSearch.results(
-      state.sessions, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
+    let local = search(
+      state.sessions, query: query, state: state, source: .session, titlesOnly: titlesOnly,
+      index: index)
     var shown = Set(local.map(\.target))
     return local + found.titles.filter { shown.insert($0.target).inserted }
+  }
+
+  static func search(
+    _ entries: [PaletteEntry], query: String, state: PaletteViewState,
+    source: QuickPickMatch.Source,
+    titlesOnly: Bool = false, index: QuickPickIndex? = nil
+  ) -> [PaletteEntry] {
+    if state.quickPickAvailable && state.usesFuzzySearch {
+      return QuickPickMatch(query, source: source, index: index).results(entries)
+    }
+    return PaletteSearch.results(
+      entries, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
+  }
+  static func highlighted(
+    _ entry: PaletteEntry, query: String, state: PaletteViewState, index: QuickPickIndex
+  ) -> (
+    title: AttributedString, detail: AttributedString
+  ) {
+    guard state.quickPickAvailable && state.usesFuzzySearch else {
+      return (PaletteSearch.highlighted(entry.title, query: query), AttributedString(entry.detail))
+    }
+    let source: QuickPickMatch.Source
+    switch entry.target {
+    case .session: source = .session
+    case .server: source = .server
+    default: source = .command
+    }
+    return QuickPickMatch(query, source: source, index: index).highlighted(entry)
   }
 
 }

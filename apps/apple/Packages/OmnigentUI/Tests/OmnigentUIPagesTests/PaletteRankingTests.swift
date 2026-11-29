@@ -63,6 +63,81 @@
       #expect(PaletteSearch.results(entries, query: "needle", titlesOnly: true).isEmpty)
     }
 
+    @Test("QuickPick matches words in independent fields and ranks whole phrases first")
+    func quickPickFields() {
+      var alias = entry("Inspect", keywords: ["theme", "new"])
+      let exact = entry("New theme…")
+      let reordered = entry("Theme is new")
+      let mixed = entry("New settings", keywords: ["theme"])
+      alias.detail = "Theme"
+      let rows = [alias, mixed, reordered, exact]
+      let search = QuickPickMatch("new theme...", source: .command)
+      #expect(
+        search.results(rows).map(\.title) == [
+          exact.title, reordered.title, alias.title, mixed.title,
+        ])
+      let detail = search.highlighted(alias).detail
+      #expect(detail.runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+      #expect(QuickPickMatch("theme new", source: .command).results([mixed]).count == 1)
+      #expect(QuickPickMatch("new absent", source: .command).results(rows).isEmpty)
+      #expect(
+        QuickPickMatch("wn", source: .command).results([entry("New", keywords: ["next"])]).isEmpty)
+    }
+
+    @Test("An open picker follows updated aliases on an existing result")
+    func updatedAliases() {
+      let index = QuickPickIndex()
+      var row = entry("Build cache", keywords: ["feature/compiler"])
+      let before = QuickPickMatch("compiler", source: .session, index: index)
+      let after = QuickPickMatch("parser", source: .session, index: index)
+      #expect(before.results([row]).count == 1)
+      row.keywords = ["feature/parser"]
+      #expect(before.results([row]).isEmpty)
+      #expect(after.results([row]).count == 1)
+    }
+
+    @Test("Session identifiers match contiguous text and a branch can match a separate query word")
+    func sessionAliases() {
+      var row = PaletteEntry(
+        id: "palette-row", title: "Fix the parser", symbol: "bubble",
+        keywords: ["fix/lexer", "Agent Delta"],
+        target: .session("0a1b2c3d"))
+      row.pullRequest = PalettePullRequest(
+        number: 123, url: "https://example.com/org/app/pull/123", repository: "org/app")
+      let state = PaletteViewState(scope: "Server", sessions: [row])
+      var enabled = state
+      enabled.quickPickAvailable = true
+      for query in ["Fix lexer", "lexer parser", "parse delta", "1b2", "org/app#123"] {
+        #expect(
+          PaletteResults.sessionMatches(enabled, query, .init(), titlesOnly: true).map(\.id) == [
+            row.id
+          ])
+      }
+      #expect(PaletteResults.sessionMatches(enabled, "abcd", .init()).isEmpty)
+      #expect(
+        PaletteResults.sessionMatches(state, "lexer parser", .init(), titlesOnly: true).isEmpty)
+      let title = QuickPickMatch("fxprs", source: .session).highlighted(row).title
+      #expect(
+        title.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }.map {
+          String(title[$0.range].characters)
+        }.joined() == "Fxprs")
+    }
+
+    @Test("Command abbreviations start at words and accents highlight their source characters")
+    func quickPickAbbreviations() {
+      let search = QuickPickMatch("gostng", source: .command)
+      #expect(search.results([entry("Go to Settings")]).count == 1)
+      #expect(
+        QuickPickMatch("theme", source: .command).results([entry("Show the comments column")])
+          .isEmpty)
+      let label = entry("Crème brûlée…")
+      let title = QuickPickMatch("brulee creme", source: .command).highlighted(label).title
+      #expect(
+        title.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }.map {
+          String(title[$0.range].characters)
+        } == ["Crème", "brûlée"])
+    }
+
     @Test("hostile queries don't crash")
     func hostile() {
       let entries = [

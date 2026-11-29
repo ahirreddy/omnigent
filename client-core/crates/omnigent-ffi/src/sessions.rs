@@ -150,6 +150,9 @@ pub struct RowPullRequest {
     /// Its page.
     #[uniffi(default = "")]
     pub url: String,
+    /// The base repository named by the provider.
+    #[uniffi(default = "")]
+    pub repository: String,
     /// Its title, when the server has one.
     #[uniffi(default)]
     pub title: Option<String>,
@@ -168,6 +171,7 @@ impl From<omnigent_core::sessions::RowPullRequest> for RowPullRequest {
             status: pull_request.status.into(),
             checked_at: pull_request.checked_at,
             url: pull_request.url,
+            repository: pull_request.repository,
             title: pull_request.title,
             number_prefix: pull_request.number_prefix,
             request_name: pull_request.request_name,
@@ -182,6 +186,7 @@ impl From<RowPullRequest> for omnigent_core::sessions::RowPullRequest {
             status: pull_request.status.into(),
             checked_at: pull_request.checked_at,
             url: pull_request.url,
+            repository: pull_request.repository,
             title: pull_request.title,
             number_prefix: pull_request.number_prefix,
             request_name: pull_request.request_name,

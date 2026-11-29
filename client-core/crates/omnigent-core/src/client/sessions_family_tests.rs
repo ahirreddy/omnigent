@@ -191,6 +191,7 @@ fn a_list_row_carries_its_stored_pull_request_and_whether_an_automation_ran_it()
     assert_eq!(pull_request.checked_at, Some(1_700_000_000));
     assert_eq!(pull_request.url, "https://example.com/acme/app/pull/212");
     assert_eq!(pull_request.title.as_deref(), Some("Ship the upload retry"));
+    assert_eq!(pull_request.repository, "acme/app");
     assert_eq!(pull_request.number_prefix, "!");
     assert_eq!(pull_request.request_name.as_deref(), Some("merge request"));
     assert!(listed[0].is_automation_run);

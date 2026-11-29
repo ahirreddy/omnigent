@@ -134,6 +134,8 @@ pub struct RowPullRequest {
     pub checked_at: Option<i64>,
     /// Its page.
     pub url: String,
+    /// The base repository named by the provider.
+    pub repository: String,
     /// Its title, when the server has one.
     pub title: Option<String>,
     /// What its provider writes before the number: `#`, or GitLab's `!`.
@@ -160,6 +162,7 @@ impl RowPullRequest {
         };
         Self {
             url: pull_request.url.clone(),
+            repository: pull_request.repository.clone(),
             title: pull_request
                 .title
                 .clone()
