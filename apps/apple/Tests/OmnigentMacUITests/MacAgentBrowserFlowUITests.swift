@@ -209,9 +209,13 @@ final class AgentBrowserDriver {
   /// installed in `data`; with `tunnel`, as a runner on another machine.
   init(server: String, data: String, tunnel: Bool) throws {
     // apps/apple/Tests/OmnigentMacUITests/<file> -> the checkout.
-    let repo = (0..<5).reduce(URL(filePath: #filePath)) { url, _ in
+    let sourceCheckout = (0..<5).reduce(URL(filePath: #filePath)) { url, _ in
       url.deletingLastPathComponent()
     }
+    let repo =
+      MacLiveUITestSupport.environment["OMNIGENT_UITEST_CHECKOUT"].map {
+        URL(filePath: $0, directoryHint: .isDirectory)
+      } ?? sourceCheckout
     let work = FileManager.default.temporaryDirectory.appending(
       path: "agent-browser-\(UUID().uuidString)")
     process.executableURL = repo.appending(path: ".venv/bin/python")
