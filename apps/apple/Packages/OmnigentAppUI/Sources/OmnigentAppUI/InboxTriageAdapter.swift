@@ -120,6 +120,7 @@ struct InboxTriageAdapter: View {
         }
       },
       respond: { card, response in resolve(card, response) })
+    actions.markAllRead = markAllRead
     actions.validateForm = { card, values in
       let pending = connection.conversations[card.carryingSessionId]?.decisions.pending ?? []
       return .fromCore(cards: pending, cardID: card.id, values: values)
@@ -190,6 +191,50 @@ struct InboxTriageAdapter: View {
       readRevisions[item.id] = item.date.timeIntervalSince1970
       defaults.set(readRevisions, forKey: readKey)
     }
+  }
+
+  private func markAllRead(_ items: [InboxItem], filter: InboxFilter, includePages: Bool) async {
+    let account = readKey
+    var failed = false
+    for item in items where item.canMarkInBulk && item.kind != .suggestion {
+      guard readKey == account else { return }
+      if item.kind == .unread {
+        guard connection.pages?.replies[item.sessionId] != .sending else { continue }
+        connection.pages?.clearReply(item.sessionId)
+        if !(await connection.markSeen(item.sessionId)) { failed = true }
+      } else {
+        markRead(item)
+      }
+    }
+    let suggestionsRead = await markSuggestionsRead(
+      items, filter: filter, includePages: includePages, account: account)
+    if failed || !suggestionsRead, readKey == account {
+      banner = TransientBanner(message: "Some items could not be marked as read. Try again.")
+    }
+  }
+
+  private func markSuggestionsRead(
+    _ items: [InboxItem], filter: InboxFilter, includePages: Bool, account: String
+  ) async -> Bool {
+    guard let feeds = connection.pages?.feeds, readKey == account else { return true }
+    var ids = Set(items.compactMap(InboxFeedsMapping.suggestionID))
+    var complete = true
+    if includePages {
+      await feeds.loadPagesForBulkRead()
+      guard readKey == account else { return true }
+      let advisorID = feeds.advisor.settings.value?.agentId
+      for item in feeds.items where item.isUnread {
+        if filter != .advisor || (advisorID != nil && item.agentId == advisorID) {
+          ids.insert(item.id)
+        }
+      }
+      complete = feeds.itemsError == nil
+    }
+    for id in ids {
+      guard readKey == account else { return true }
+      if !(await feeds.markRead(id)) { complete = false }
+    }
+    return complete
   }
 
   private func resolve(

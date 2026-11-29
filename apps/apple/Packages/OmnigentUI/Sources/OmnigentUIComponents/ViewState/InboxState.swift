@@ -74,6 +74,11 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
   /// A failed automation's details, for ``Kind/automationFailure``.
   public var automationFailure: InboxAutomationFailure?
 
+  /// Bulk reading leaves decisions and in-flight replies available for follow-up.
+  public var canMarkInBulk: Bool {
+    isUnread && kind != .approval && kind != .question && reply != .sending
+  }
+
   /// A pending request is independent of whether it has been read.
   public var isUnresolved: Bool {
     switch phase {
@@ -270,6 +275,8 @@ public struct InboxActions {
   public var open: (@MainActor (InboxItem) -> Void)?
   /// Mark as read.
   public var markRead: (@MainActor (InboxItem) -> Void)?
+  /// Read eligible rows in the current filter, including additional suggestion pages when requested.
+  public var markAllRead: (@MainActor ([InboxItem], InboxFilter, Bool) async -> Void)?
   /// Reply to the session in place.
   public var reply: (@MainActor (InboxItem, String) -> Void)?
   /// Answer the item's decision in place.

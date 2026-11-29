@@ -95,6 +95,15 @@ public final class InboxFeedsStore {
     await readItems(after: cursor)
   }
 
+  /// Load additional suggestion pages for one bulk read. Stop at an unchanged cursor or a failed read.
+  public func loadPagesForBulkRead() async {
+    for _ in 0..<20 {
+      guard let cursor = itemsCursor, !isLoadingItems else { return }
+      await loadMoreItems()
+      guard itemsError == nil, itemsCursor != cursor else { return }
+    }
+  }
+
   private func readItems(after cursor: String?) async {
     itemReads += 1
     let read = itemReads
@@ -122,13 +131,16 @@ public final class InboxFeedsStore {
   }
 
   /// Marks an unread item read, as expanding it does on the web.
-  public func markRead(_ itemID: String) async {
+  @discardableResult
+  public func markRead(_ itemID: String) async -> Bool {
     guard let index = items.firstIndex(where: { $0.id == itemID }), items[index].isUnread
-    else { return }
+    else { return true }
     let before = items[index]
     items[index].isUnread = false
     if unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
-    await write(restoring: before) { try await $0.markAgentInboxItem(itemId: itemID, read: true) }
+    return await write(restoring: before) {
+      try await $0.markAgentInboxItem(itemId: itemID, read: true)
+    }
   }
 
   /// Records the action at `index` as taken, which takes the item out of the Inbox.

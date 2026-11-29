@@ -289,3 +289,20 @@ struct InboxScreenTests {
     #expect(connection.conversations["demo-question"] == nil)
   }
 }
+
+extension InboxScreenTests {
+  @Test("Bulk reading marks the session on the server and its comment on this device")
+  func bulkRead() async throws {
+    let server = inboxServer()
+    let page = try await serverPage(server)
+    defer { page.screen.close() }
+    try await settle(page.screen, untilShowing: "bob@x: Why is this here?")
+    let connection = page.connection
+    let adapter = InboxTriageAdapter(connection: connection, open: { _ in })
+    let visible = InboxTriageMapping.state(connection: connection, readRevisions: [:]).items
+    let mark = try #require(adapter.actions.markAllRead)
+    await mark(visible.filter(\.canMarkInBulk), .all, false)
+    #expect(!server.requests("PUT", "/v1/sessions/conv_u/read-state").isEmpty)
+    #expect(connection.pages?.seenCommentIDs.contains("c1") == true)
+  }
+}

@@ -45,7 +45,7 @@ struct InboxFeedsStoreTests {
     #expect(feeds.unreadCount == 7 && feeds.hasMoreItems && feeds.itemsLoaded)
 
     server.route("/v1/inbox/items", .json(page([Self.item(Self.second, status: "read")])))
-    await feeds.loadMoreItems()
+    await feeds.loadPagesForBulkRead()
     #expect(feeds.items.map(\.id) == [Self.first, Self.second])
     #expect(!feeds.hasMoreItems)
     let asked = try #require(server.requests(to: "/v1/inbox/items").last?.url)

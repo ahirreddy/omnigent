@@ -9,6 +9,7 @@ public struct InboxView: View {
   @State private var filter = UserDefaults.standard.choice(
     Self.filterKey, default: InboxFilter.all)
   @State private var search = ""
+  @State private var markingAll = false
   @State private var selection: String?
   @State private var expanded: Set<String> = []
   @State private var replies: [String: String] = [:]
@@ -138,28 +139,6 @@ public struct InboxView: View {
     }
   }
 
-  private var heading: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      Text("Inbox").font(.title2)
-        .accessibilityAddTraits(.isHeader)
-      if !state.items.isEmpty {
-        let summary = InboxTriage.summary(
-          state.items, unreadSuggestions: state.unreadSuggestionCount,
-          unreadSuggestionsCapped: state.unreadSuggestionsCapped)
-        // A count badge as the system's lists draw one: secondary digits on a quiet capsule.
-        Text("\(state.items.count)")
-          .font(.callout.weight(.medium)).monospacedDigit()
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.vertical, 2)
-          .background(.quaternary, in: Capsule())
-          .help(summary)
-          .accessibilityLabel(summary)
-          .accessibilityIdentifier("inbox-count")
-      }
-    }
-  }
-
   private var header: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       heading
@@ -268,5 +247,52 @@ public struct InboxView: View {
         get: { expanded.contains(item.id) },
         set: { if $0 { expanded.insert(item.id) } else { expanded.remove(item.id) } }),
       reply: Binding(get: { replies[item.id, default: ""] }, set: { replies[item.id] = $0 }))
+  }
+}
+
+extension InboxView {
+  private var heading: some View {
+    HStack(spacing: Theme.Spacing.small) {
+      Text("Inbox").font(.title2)
+        .accessibilityAddTraits(.isHeader)
+      if !state.items.isEmpty {
+        let summary = InboxTriage.summary(
+          state.items, unreadSuggestions: state.unreadSuggestionCount,
+          unreadSuggestionsCapped: state.unreadSuggestionsCapped)
+        // A count badge as the system's lists draw one: secondary digits on a quiet capsule.
+        Text("\(state.items.count)")
+          .font(.callout.weight(.medium)).monospacedDigit()
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, Theme.Spacing.small)
+          .padding(.vertical, 2)
+          .background(.quaternary, in: Capsule())
+          .help(summary)
+          .accessibilityLabel(summary)
+          .accessibilityIdentifier("inbox-count")
+      }
+      if let markAll = actions.markAllRead, shownFilter != .awaiting {
+        let targets = filtered.filter(\.canMarkInBulk)
+        let includePages = state.hasMoreSuggestions && search.isEmpty
+        let unreadBeyondPage =
+          includePages && shownFilter != .advisor && state.unreadSuggestionCount > 0
+        if !targets.isEmpty || unreadBeyondPage || markingAll {
+          Spacer()
+          Button(search.isEmpty ? "Mark All as Read" : "Mark Matches as Read") {
+            let filter = shownFilter
+            for item in targets where item.kind == .unread {
+              expanded.remove(item.id)
+              replies.removeValue(forKey: item.id)
+            }
+            markingAll = true
+            Task {
+              await markAll(targets, filter, includePages)
+              markingAll = false
+            }
+          }
+          .disabled(markingAll)
+          .accessibilityIdentifier("inbox-mark-all-read")
+        }
+      }
+    }
   }
 }

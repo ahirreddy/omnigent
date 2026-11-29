@@ -17,6 +17,19 @@ struct InboxTriageLogicTests {
       preview: preview, date: now.addingTimeInterval(-secondsAgo), decision: decision)
   }
 
+  @Test("Bulk reading protects pending decisions, read items and replies being sent")
+  func bulkReadTargets() {
+    var sending = item("sending")
+    sending.reply = .sending
+    var read = item("seen", kind: .suggestion)
+    read.isUnread = false
+    let rows = [
+      item("session"), item("comment", kind: .comment), item("request", kind: .approval),
+      item("question", kind: .question), item("failure", kind: .automationFailure), sending, read,
+    ]
+    #expect(rows.filter(\.canMarkInBulk).map(\.id) == ["session", "comment", "failure"])
+  }
+
   private func approval(_ id: String, plan: String? = nil) -> DecisionCard {
     var card = DecisionCard(
       id: id, carryingSessionId: "session-\(id)", title: "Allow?", detail: "Details",
