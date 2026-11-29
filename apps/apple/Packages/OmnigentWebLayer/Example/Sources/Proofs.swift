@@ -30,6 +30,7 @@ final class Proofs {
     "crash": { $0.crashRecovery }, "hang": { $0.hangRecovery }, "spike": { $0.renderingSpike },
     "soak": { $0.soak }, "tab-switch": { $0.tabSwitch }, "drag-end": { $0.dragEnds },
     "editing": { $0.editingShortcuts }, "extensions": { $0.extensions },
+    "agent-drag": { $0.agentDrag },
     "quit": { $0.waitForPage },
     // Protocol 1.1 browser UI, through the shared OmnigentBrowser UI (`--engine` picks one).
     "dialogs": { $0.dialogs }, "permissions": { $0.permissions }, "files": { $0.files },
