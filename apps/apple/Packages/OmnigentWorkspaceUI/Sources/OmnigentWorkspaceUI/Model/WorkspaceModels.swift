@@ -150,7 +150,16 @@ public final class WorkspaceBrowserModel {
   /// Review comments on opened files, by path.
   public internal(set) var comments: [String: LoadState<[FileCommentLine]>] = [:]
   /// A tab whose close waits for its unsaved edits to be saved or discarded.
-  public var pendingClose: WorkspaceDocument?
+  public var pendingClose: WorkspaceDocument? {
+    get { closeRequest?.edited.first }
+    set { closeRequest = newValue.map { DocumentClose(tabs: [$0], kept: nil, edited: [$0]) } }
+  }
+  struct DocumentClose {
+    let tabs: [WorkspaceDocument]
+    let kept: WorkspaceDocument?
+    let edited: [WorkspaceDocument]
+  }
+  var closeRequest: DocumentClose?
   var fileVisits: [String: WorkspaceFileVisits] = [:]
   var pendingFileVisit: WorkspaceFileVisit?
   private var generation = 0
@@ -265,6 +274,36 @@ public final class WorkspaceBrowserModel {
       await open(next)
     } else {
       hideDocument()
+    }
+  }
+
+  /// Closes the open file and diff tabs, optionally keeping and showing one of them.
+  public func closeDocuments(except id: String?) async {
+    let kept = openDocuments.first { $0.tabID == id }
+    guard id == nil || kept != nil, closeRequest == nil else { return }
+    let tabs = openDocuments.filter { $0.tabID != id }
+    guard !tabs.isEmpty else { return }
+    await requestDocumentClose(tabs, keeping: kept)
+  }
+
+  func requestDocumentClose(_ tabs: [WorkspaceDocument], keeping kept: WorkspaceDocument?) async {
+    let edited = tabs.filter { tab in
+      if case .file(let path, _) = tab { return editors[path]?.isDirty == true }
+      return false
+    }
+    if let first = edited.first {
+      // The document viewer presents the save dialog, including when a fixed panel was shown.
+      if document == nil { await open(first) }
+      closeRequest = DocumentClose(tabs: tabs, kept: kept, edited: edited)
+      return
+    }
+    let shown = document
+    for tab in tabs where tab.tabID != shown?.tabID { await close(tab) }
+    if let shown, tabs.contains(where: { $0.tabID == shown.tabID }) { await close(shown) }
+    if let kept, document?.tabID != kept.tabID,
+      let current = openDocuments.first(where: { $0.tabID == kept.tabID })
+    {
+      await open(current)
     }
   }
 

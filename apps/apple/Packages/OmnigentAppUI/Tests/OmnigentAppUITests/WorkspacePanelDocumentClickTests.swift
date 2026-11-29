@@ -49,6 +49,58 @@ struct WorkspacePanelDocumentClickTests {
     return workspace
   }
 
+  @Test("the document tab menu keeps the named file or closes every document back to Files")
+  func bulkDocumentMenu() async throws {
+    let workspace = await workspace()
+    let screen = OffscreenWindow(
+      DocumentPanel(workspace: workspace, composer: nil), width: 760, height: 520)
+    defer { screen.close() }
+    try await pause(screen)
+    let file = "inspector-document-file:src/main.rs"
+    func choose(_ title: String) throws {
+      let point = try center(of: file, in: screen)
+      let candidate = try screen.contextMenu(at: point)
+      let menu = try #require(candidate)
+      try screen.choose(title, in: menu)
+    }
+    try choose("Close Other Tabs")
+    try await eventually("the kept file tab to show") {
+      workspace.openDocuments.count == 1 && workspace.document?.path == "src/main.rs"
+    }
+    try await pause(screen)
+    try choose("Close All Tabs")
+    try await eventually("all documents to close") {
+      workspace.openDocuments.isEmpty && workspace.document == nil
+    }
+  }
+
+  @Test("a canceled or failed bulk save keeps the file and diff tabs and their edits")
+  func bulkDocumentEdits() async throws {
+    let source = SampleWorkspaceDataSource()
+    let workspace = WorkspaceBrowserModel(source: source)
+    let paths = [WorkspaceSamples.mainFile.path, WorkspaceSamples.libFile.path]
+    for path in paths {
+      await workspace.open(.file(path: path, line: nil))
+      let editor = try #require(workspace.editors[path])
+      editor.autosaveDelay = nil
+      editor.text += "\nEdited"
+    }
+    let keep = WorkspaceDocument.diff(path: WorkspaceSamples.mainDiff.path)
+    await workspace.open(keep)
+    await workspace.closeDocuments(except: keep.tabID)
+    #expect(workspace.pendingClose != nil && workspace.openDocuments.count == 3)
+    workspace.pendingClose = nil
+    #expect(Set(workspace.unsavedPaths) == Set(paths) && workspace.document == keep)
+    source.failures["#save"] = WorkspaceFailure(.forbidden, message: "Read only")
+    await workspace.closeDocuments(except: keep.tabID)
+    await workspace.finishPendingClose(saving: true)
+    #expect(workspace.openDocuments.count == 3 && Set(workspace.unsavedPaths) == Set(paths))
+    await workspace.closeDocuments(except: keep.tabID)
+    await workspace.finishPendingClose(saving: false)
+    #expect(workspace.openDocuments == [keep] && workspace.document == keep)
+    #expect(workspace.unsavedPaths.isEmpty)
+  }
+
   @Test("a click on an open file's tab shows it, its close button closes it, and Files hides it")
   func tabs() async throws {
     let workspace = await workspace()

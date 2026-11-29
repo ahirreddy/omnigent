@@ -5,19 +5,43 @@ import Testing
 
 @Suite("Window tabs")
 struct TabStoreTests {
-  @Test("A bulk close waits for every shell and cancellation leaves all tabs open")
+  @Test("Close Other Tabs keeps focus and closes ordinary tabs before a shell confirmation")
   func shellCloseGroup() {
     let store = TabStore()
     let chat = store.open(.chat(sessionID: "s"))
     let first = store.open(.terminal(sessionID: "s", terminalID: "one"), title: "Shell")
     let second = store.open(.terminal(sessionID: "s", terminalID: "two"), title: "Shell")
+    let browser = store.open(.browser(browserID: UUID()))
     store.closeOthers(chat.id)
+    #expect(store.tab(browser.id) == nil && store.closed.last?.id == browser.id)
+    #expect(store.selectedID == chat.id)
     #expect(store.closingShell == first.id)
     #expect(store.requestedTabs(first.id).map(\.id) == [first.id, second.id])
     store.closingShell = nil
     #expect(store.tab(first.id) != nil && store.tab(second.id) != nil)
+    #expect(store.tab(browser.id) == nil && store.selectedID == chat.id)
     store.requestClose(second.id)
     #expect(store.requestedTabs(second.id).map(\.id) == [second.id])
+  }
+
+  @Test("Close All Tabs preserves the primary chat, pinned tabs and a selected shell on cancel")
+  func closeAllWithShell() {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "s"))
+    let pin = store.open(.browser(browserID: UUID()))
+    store.setPinned(pin.id, true)
+    let ordinary = store.open(.browser(browserID: UUID()))
+    let shell = store.open(.terminal(sessionID: "s", terminalID: "one"))
+    store.closeAll()
+    #expect(store.tab(ordinary.id) == nil)
+    #expect(store.requestedTabs(shell.id).map(\.id) == [shell.id])
+    #expect(store.closingShell == shell.id && store.selectedID == shell.id)
+    store.closingShell = nil
+    #expect(store.tab(shell.id) != nil && store.selectedID == shell.id)
+    store.closeAll()
+    #expect(store.closeShell(shell.id)?.terminalID == "one")
+    #expect(Set(store.tabs.map(\.id)) == [chat.id, pin.id])
+    #expect(store.selectedID == chat.id)
   }
 
   @Test("Opening a session's chat twice focuses the first tab; new tabs open after the selection")

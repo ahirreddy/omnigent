@@ -79,20 +79,28 @@ public struct WorkspaceDocumentView: View {
   public var body: some View {
     WorkspaceDocumentBrowser(model: model, actions: actions) { document }
       .alert(
-        closeTitle, isPresented: closeConfirmation, presenting: model.pendingClose
-      ) { document in
-        Button("Save") { Task { await model.finishClose(of: document, saving: true) } }
+        closeTitle, isPresented: closeConfirmation, presenting: model.closeRequest
+      ) { request in
+        Button("Save") { Task { await model.finishClose(request, saving: true) } }
         Button("Don't Save", role: .destructive) {
-          Task { await model.finishClose(of: document, saving: false) }
+          Task { await model.finishClose(request, saving: false) }
         }
         Button("Cancel", role: .cancel) { model.pendingClose = nil }
-      } message: { _ in
-        Text("Your changes will be lost if you don't save them.")
+      } message: { request in
+        if request.edited.count > 1 {
+          Text(request.edited.map(\.path).joined(separator: "\n"))
+        } else {
+          Text("Your changes will be lost if you don't save them.")
+        }
       }
   }
 
   private var closeTitle: String {
-    "Save changes to \(model.pendingClose.map { WorkspacePaths.name(of: $0.path) } ?? "the file")?"
+    if let count = model.closeRequest?.edited.count, count > 1 {
+      return "Save changes to \(count) files?"
+    }
+    return
+      "Save changes to \(model.pendingClose.map { WorkspacePaths.name(of: $0.path) } ?? "the file")?"
   }
 
   private var closeConfirmation: Binding<Bool> {

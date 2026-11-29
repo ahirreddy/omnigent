@@ -92,6 +92,14 @@ struct WindowTabsLogicTests {
     actions.closeToRight("ghost")
     actions.move("ghost", .max)
     #expect(store.tabs.map(\.id) == before)
+    #expect(!actions.canCloseGroup(nil))
+    let page = store.open(.browser(browserID: UUID()))
+    let withPage = try #require(window.strip?.actions)
+    #expect(withPage.canCloseGroup(nil) && !withPage.canCloseGroup(page.id))
+    #expect(withPage.canCloseGroup(before[0]))
+    let close = try #require(withPage.closeAll)
+    close()
+    #expect(store.tabs.map(\.id) == before && store.selectedID == before[0])
   }
 
   @Test("Replacing a tab that is gone opens a new one and shows its session")

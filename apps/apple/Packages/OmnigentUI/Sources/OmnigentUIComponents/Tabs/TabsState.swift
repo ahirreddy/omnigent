@@ -309,6 +309,10 @@ public struct TabActions {
   public var duplicate: @MainActor (String) -> Void
   /// Close every other unpinned tab.
   public var closeOthers: @MainActor (String) -> Void
+  /// Closes the current session's unpinned, closable tabs.
+  public var closeAll: (@MainActor () -> Void)?
+  /// Whether a bulk close has a target after excluding the tab to keep.
+  public var canCloseGroup: @MainActor (String?) -> Bool = { _ in true }
   /// Close the unpinned tabs to the right.
   public var closeToRight: @MainActor (String) -> Void
   /// Reopen the most recently closed tab; `nil` when none is closed.

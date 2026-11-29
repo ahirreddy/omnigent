@@ -98,6 +98,7 @@ struct WorkspacePanelSlots {
         guard let document = find(id) else { return }
         Task { await workspace.close(document) }
       },
+      closeGroup: { kept in Task { await workspace.closeDocuments(except: kept) } },
       showPanel: { workspace.hideDocument() },
       content: AnyView(
         WorkspaceDocumentView(model: workspace, actions: actions)

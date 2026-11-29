@@ -110,6 +110,8 @@ public struct InspectorDocuments {
   public var select: @MainActor (String) -> Void
   /// Closes a tab.
   public var close: @MainActor (String) -> Void
+  /// Closes the open documents, keeping the given tab when supplied.
+  public var closeGroup: (@MainActor (String?) -> Void)?
   /// Shows the fixed tab again, keeping the open tabs.
   public var showPanel: @MainActor () -> Void
   /// The shown tab's viewer.
@@ -121,17 +123,20 @@ public struct InspectorDocuments {
   ///   - selected: The shown tab.
   ///   - select: Show a tab.
   ///   - close: Close a tab.
+  ///   - closeGroup: Close all or the other document tabs.
   ///   - showPanel: Show the fixed tab.
   ///   - content: The shown tab's viewer.
   public init(
     tabs: [InspectorDocumentTab], selected: String?, select: @escaping @MainActor (String) -> Void,
-    close: @escaping @MainActor (String) -> Void, showPanel: @escaping @MainActor () -> Void,
+    close: @escaping @MainActor (String) -> Void, closeGroup: (@MainActor (String?) -> Void)? = nil,
+    showPanel: @escaping @MainActor () -> Void,
     content: AnyView
   ) {
     self.tabs = tabs
     self.selected = selected
     self.select = select
     self.close = close
+    self.closeGroup = closeGroup
     self.showPanel = showPanel
     self.content = content
   }

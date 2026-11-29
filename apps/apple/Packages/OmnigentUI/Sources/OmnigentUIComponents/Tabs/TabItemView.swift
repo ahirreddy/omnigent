@@ -351,6 +351,11 @@ struct TabContextMenu: View {
     Button("Close Tab", systemImage: "xmark") { actions.close(tab.id) }
       .disabled(!tab.isClosable)
     Button("Close Other Tabs") { actions.closeOthers(tab.id) }
+      .disabled(!actions.canCloseGroup(tab.id))
+    if let closeAll = actions.closeAll {
+      Button("Close All Tabs", action: closeAll)
+        .disabled(!actions.canCloseGroup(nil))
+    }
     Button("Close Tabs to the Right") { actions.closeToRight(tab.id) }
       .disabled(!canCloseToRight)
   }

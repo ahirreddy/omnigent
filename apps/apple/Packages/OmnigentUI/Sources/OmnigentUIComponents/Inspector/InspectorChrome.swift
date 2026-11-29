@@ -289,7 +289,8 @@ struct InspectorDocumentStrip: View {
           ForEach(documents.tabs) { tab in
             DocumentTabChip(
               tab: tab, isSelected: tab.id == documents.selected,
-              select: { documents.select(tab.id) }, close: { documents.close(tab.id) }
+              select: { documents.select(tab.id) }, close: { documents.close(tab.id) },
+              closeGroup: documents.closeGroup, hasOtherTabs: documents.tabs.count > 1
             )
             .id(tab.id)
           }
@@ -313,6 +314,8 @@ private struct DocumentTabChip: View {
   let isSelected: Bool
   let select: () -> Void
   let close: () -> Void
+  let closeGroup: (@MainActor (String?) -> Void)?
+  let hasOtherTabs: Bool
   @State private var isHovered = false
 
   var body: some View {
@@ -351,6 +354,10 @@ private struct DocumentTabChip: View {
     .help(tab.detail)
     .contextMenu {
       Button("Close Tab", action: close)
+      if let closeGroup {
+        Button("Close Other Tabs") { closeGroup(tab.id) }.disabled(!hasOtherTabs)
+        Button("Close All Tabs") { closeGroup(nil) }
+      }
     }
   }
 }

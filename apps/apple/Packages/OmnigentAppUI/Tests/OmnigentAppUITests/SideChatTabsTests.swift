@@ -51,9 +51,11 @@ struct SideChatTabsTests {
     }
     #expect(store.tab(side.id) != nil)
     #expect(stopped == ["side"])
+    let shell = store.open(.terminal(sessionID: "p", terminalID: "one"))
     store.closeOthers(store.tabs[0].id)
     try await eventually("the confirmed stop") { store.tab(side.id) == nil }
     #expect(stopped == ["side", "side"])
+    #expect(store.closingShell == shell.id && store.tab(shell.id) != nil)
   }
 
   @Test("Each new side chat is its own tab with its draft, grouped under its session")

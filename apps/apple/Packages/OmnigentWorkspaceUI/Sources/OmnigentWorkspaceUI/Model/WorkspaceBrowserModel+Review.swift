@@ -103,8 +103,8 @@ extension WorkspaceBrowserModel {
   /// fails or conflicts), or discards the edits.
   /// - Parameter save: Save the edits rather than discard them.
   public func finishPendingClose(saving save: Bool) async {
-    guard let document = pendingClose else { return }
-    await finishClose(of: document, saving: save)
+    guard let closeRequest else { return }
+    await finishClose(closeRequest, saving: save)
   }
 
   /// Finishes closing `document` after the question was answered. The answer's button passes the
@@ -113,19 +113,24 @@ extension WorkspaceBrowserModel {
   ///   - document: The document the question was about.
   ///   - save: Whether to save its edits first.
   public func finishClose(of document: WorkspaceDocument, saving save: Bool) async {
-    pendingClose = nil
-    guard let editor = editors[document.path] else {
-      await close(document)
-      return
+    await finishClose(DocumentClose(tabs: [document], kept: nil, edited: [document]), saving: save)
+  }
+
+  func finishClose(_ request: DocumentClose, saving save: Bool) async {
+    closeRequest = nil
+    for document in request.edited {
+      guard case .file(let path, _) = document, let editor = editors[path] else { continue }
+      if save {
+        await editor.save()
+        guard !editor.isDirty else { return }
+      } else {
+        editor.revert()
+      }
     }
-    if save {
-      await editor.save()
-      guard !editor.isDirty else { return }
-    } else {
-      editor.revert()
+    for document in request.edited where editors[document.path]?.isDirty == false {
+      editors[document.path] = nil
     }
-    editors[document.path] = nil
-    await close(document)
+    await requestDocumentClose(request.tabs, keeping: request.kept)
   }
 
   /// Paths with edits not yet saved.

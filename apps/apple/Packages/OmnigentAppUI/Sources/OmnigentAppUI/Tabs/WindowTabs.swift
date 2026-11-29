@@ -74,6 +74,9 @@ struct WindowTabs {
       duplicate: { duplicate($0, in: store) },
       closeOthers: { store.closeOthers($0) },
       closeToRight: { store.closeToRight($0) })
+    let closable = store.bulkClosableIDs
+    actions.closeAll = { store.closeAll() }
+    actions.canCloseGroup = { keep in closable.contains { $0 != keep } }
     if !store.closed.isEmpty {
       actions.reopenClosed = { store.reopenClosed() }
     }

@@ -40,10 +40,6 @@ struct CloseShellConfirmation: ViewModifier {
     guard let tabs, let id = tabs.closingShell else { return }
     let requested = tabs.requestedTabs(id)
     for tab in requested {
-      guard case .terminal = tab.content else {
-        tabs.requestClose(tab.id)
-        continue
-      }
       guard let shell = tabs.closeShell(tab.id),
         let terminals = session.terminals(of: shell.sessionID)?.terminals
       else { continue }

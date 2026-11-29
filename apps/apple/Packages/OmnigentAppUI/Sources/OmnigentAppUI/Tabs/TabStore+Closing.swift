@@ -50,28 +50,41 @@ extension TabStore {
   /// Closes every unpinned tab except `id` and the primary chats.
   /// - Parameter id: The tab to keep.
   public func closeOthers(_ id: String) {
-    requestCloseGroup(tabs.filter { $0.id != id && !$0.isPinned })
+    guard tab(id) != nil else { return }
+    requestCloseGroup(tabs.filter { $0.id != id })
     select(id)
+  }
+
+  /// Requests closure of all unpinned tabs in this session, keeping its primary chat.
+  public func closeAll() {
+    requestCloseGroup(tabs)
   }
 
   /// Closes the unpinned tabs to the right of `id`, except the primary chats.
   /// - Parameter id: The tab.
   public func closeToRight(_ id: String) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-    requestCloseGroup(tabs[(index + 1)...].filter { !$0.isPinned })
+    requestCloseGroup(Array(tabs[(index + 1)...]))
+  }
+
+  /// The primary chat and pinned tabs stay in the session after a bulk close.
+  var bulkClosableIDs: Set<String> {
+    Set(tabs.filter { !$0.isPinned && !$0.content.isPrimaryChat }.map(\.id))
   }
 
   private func requestCloseGroup(_ candidates: [AppTab]) {
-    guard closingShell == nil else { return }
-    let closable = candidates.filter { canClose($0.id) }
-    if let firstShell = closable.first(where: {
-      if case .terminal = $0.content { true } else { false }
-    }) {
-      pendingCloseTabs = closable.map(\.id)
-      closingShell = firstShell.id
-    } else {
-      for tab in closable { requestClose(tab.id) }
+    let closable = bulkClosableIDs
+    var shells: [String] = []
+    for tab in candidates where closable.contains(tab.id) {
+      if case .terminal = tab.content {
+        shells.append(tab.id)
+      } else {
+        requestClose(tab.id)
+      }
     }
+    guard closingShell == nil, let first = shells.first else { return }
+    pendingCloseTabs = shells
+    closingShell = first
   }
 
   /// The tabs to close together if the current check or confirmation succeeds.

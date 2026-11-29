@@ -91,14 +91,17 @@ extension ConnectedWindowFlowTests {
       SystemSideEffects.reset()
     }
     let group = mounted.session.tabs.group("conv_a")
+    let primary = try #require(group.tabs.first { $0.content.isPrimaryChat })
     let kept = group.open(.terminal(sessionID: "conv_a", terminalID: "t1"), title: "zsh")
+    let ordinary = group.open(.newTab)
     SystemSideEffects.answer(alert: .alertSecondButtonReturn, for: mounted.screen.window)
-    group.closingShell = kept.id
+    group.closeOthers(primary.id)
+    #expect(group.tab(ordinary.id) == nil && group.selectedID == primary.id)
     try await settle(mounted.screen, until: "Cancel") { group.closingShell == nil }
     #expect(group.tabs.contains { $0.id == kept.id })
 
     SystemSideEffects.answer(alert: .alertFirstButtonReturn, for: mounted.screen.window)
-    group.closingShell = kept.id
+    group.closeAll()
     try await settle(mounted.screen, until: "Close Shell") {
       !group.tabs.contains { $0.id == kept.id }
     }
