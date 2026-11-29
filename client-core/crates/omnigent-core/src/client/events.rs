@@ -32,13 +32,13 @@ use super::send_receipts::SendReceipt;
 use super::{ChangedFilesFetch, ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::{
     AttachmentDraft, AttachmentSubmission, DraftError, DraftItem, DraftItemId, DraftKey, HoldId,
-    UploadError, UploadFile, UploadTarget, UploadUncertainty, UploadedAttachment,
+    UploadAttempt, UploadError, UploadFile, UploadTarget, UploadUncertainty, UploadedAttachment,
 };
 use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
 use crate::auth::hosted::HostedConnection;
 use crate::config::session::HOST_OFFLINE_REASON;
 use crate::decisions::{Decision, DecisionError, DecisionResponse, ResolveError, ResolveRoute};
-use crate::http::{HttpHeader, HttpRequest, HttpTransport, TransportError};
+use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::ledger::{SubmissionOperation, SubmissionOutcome};
 
 /// An Inbox reply refused because the session's host is offline (the web's wording).
@@ -445,9 +445,10 @@ impl<T: HttpTransport> ClientCore<T> {
         item: DraftItemId,
         boundary: &str,
     ) -> Result<UploadedAttachment, SessionError> {
-        let result = self.upload(session_id, item, boundary, true).await;
-        self.dispatch();
-        result
+        self.upload_attachment_using(session_id, item, boundary, true, |request, _| {
+            self.transport.send(request)
+        })
+        .await
     }
 
     /// Uploads one staged file to a session this client just created, before its live stream
@@ -466,21 +467,30 @@ impl<T: HttpTransport> ClientCore<T> {
         item: DraftItemId,
         boundary: &str,
     ) -> Result<UploadedAttachment, SessionError> {
-        let result = self.upload(session_id, item, boundary, false).await;
-        self.dispatch();
-        result
+        self.upload_attachment_using(session_id, item, boundary, false, |request, _| {
+            self.transport.send(request)
+        })
+        .await
     }
 
+    /// Uploads through the supplied transport, with an attempt-scoped progress reporter.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::upload_attachment`].
     #[allow(
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
-    async fn upload(
+    pub async fn upload_attachment_using<
+        F: Future<Output = Result<HttpResponse, TransportError>>,
+    >(
         &self,
         session_id: &str,
         item: DraftItemId,
         boundary: &str,
         require_live_stream: bool,
+        send: impl FnOnce(HttpRequest, UploadAttempt) -> F,
     ) -> Result<UploadedAttachment, SessionError> {
         validate_identifier(session_id)?;
         let key = self.draft_key(session_id)?;
@@ -507,7 +517,7 @@ impl<T: HttpTransport> ClientCore<T> {
             (attempt, file, request, state.epoch)
         };
         add_connection_headers(lock(&self.state).connection.as_ref(), &mut request);
-        let result = self.transport.send(request).await;
+        let result = send(request, attempt.clone()).await;
         let mut state = lock(&self.state);
         let mapped = if state.epoch == epoch {
             target.response(&file, result)
@@ -518,7 +528,18 @@ impl<T: HttpTransport> ClientCore<T> {
         if mapped == Err(UploadError::Unauthorized) {
             state.authentication_failed();
         }
+        drop(state);
+        self.dispatch();
         mapped.map_err(|error| upload_failure(session_id, error))
+    }
+
+    /// Applies a progress callback only while its original request owns the item.
+    #[must_use]
+    pub fn report_attachment_progress(&self, attempt: &UploadAttempt, fraction: f64) -> bool {
+        lock(&self.state)
+            .drafts
+            .update_progress(attempt, fraction)
+            .is_ok()
     }
 
     /// The check every message and upload runs, with no request: the session's cached row, when

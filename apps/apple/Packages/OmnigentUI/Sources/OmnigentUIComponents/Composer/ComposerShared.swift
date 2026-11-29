@@ -88,7 +88,9 @@ struct ComposerDraftAccessories: View {
 
   var body: some View {
     if !state.attachments.isEmpty {
-      DraftAttachmentStrip(attachments: state.attachments, remove: actions.removeAttachment)
+      DraftAttachmentStrip(
+        attachments: state.attachments, remove: actions.removeAttachment,
+        retry: actions.retryAttachment)
     }
     if !state.mentions.isEmpty {
       MentionChips(paths: state.mentions, remove: actions.extras.removeMention)

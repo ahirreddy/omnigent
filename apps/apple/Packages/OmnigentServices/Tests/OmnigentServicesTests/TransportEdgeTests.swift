@@ -1,6 +1,7 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentTestSupport
+import Synchronization
 import Testing
 
 @testable import OmnigentServices
@@ -24,6 +25,25 @@ import Testing
     #expect(response.status == 302)
     #expect(response.headers.contains { $0.name == "Location" && $0.value == "/elsewhere" })
     #expect(!server.requests.contains { $0.path == "/elsewhere" })
+  }
+
+  @Test("An upload reports sent bytes, preserves the body, and refuses redirects")
+  func uploadProgress() async throws {
+    let server = try await MockHTTPServer.start { _ in
+      .complete(status: 307, headers: ["Location": "/redirected"], body: Data())
+    }
+    defer { server.stop() }
+    let body = Data(repeating: 65, count: 512 * 1024)
+    let fractions = Mutex<[Double]>([])
+    let response = try await URLSessionHttpTransport().upload(
+      HttpRequest(method: "POST", url: server.url(for: "/files"), headers: [], body: body)
+    ) { fraction in fractions.withLock { $0.append(fraction) } }
+    let sent = fractions.withLock { $0 }
+    #expect(sent.last == 1)
+    #expect(sent == sent.sorted())
+    #expect(response.status == 307)
+    #expect(server.requests.map(\.path) == ["/files"])
+    #expect(server.requests.first?.body == body)
   }
 
   @Test("The default session keeps no cookies or cache and fails fast when offline")

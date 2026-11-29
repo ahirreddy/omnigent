@@ -208,8 +208,8 @@ struct NewSessionContainer: View {
       removeAttachment: { chip in
         if let id = UUID(uuidString: chip.id) { creation.removeAttachment(id) }
       },
-      // A model is chosen from the agent's list already read: nothing is read again, so the
-      // page never refuses a start while the same list loads a second time.
+      retryAttachment: { _ in Task { await creation.retryFirstMessage() } },
+      // Reuse the loaded model list so choosing a model doesn't block starting the session.
       selectModel: { model in
         let current = ComposerConfiguration(
           modelOptions: NewSessionAdapter.models(creation.models.value ?? []),

@@ -366,14 +366,14 @@ extension ConversationContainer {
         }
       },
       addAttachments: { inputs in
-        Task {
-          let unreadable = await ComposerAdapter.add(inputs, to: composer)
-          failures += unreadable
-        }
+        Task { failures.append(contentsOf: await ComposerAdapter.add(inputs, to: composer)) }
       },
       removeAttachment: { attachment in
         guard let id = UInt64(attachment.id) else { return }
         composer.removeAttachment(id)
+      },
+      retryAttachment: { attachment in
+        if let id = UInt64(attachment.id) { Task { await composer.upload(id) } }
       },
       selectModel: { model in Task { await composer.selectModel(model) } },
       selectEffort: { effort in Task { await composer.selectEffort(effort) } },

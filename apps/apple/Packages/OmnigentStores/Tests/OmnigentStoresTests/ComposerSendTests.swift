@@ -203,6 +203,42 @@ struct ComposerSendTests {
     #expect(composer.lastError != nil)
   }
 
+  @Test("Cancel removes an in-flight file even when the server has already received it")
+  func cancelUpload() async throws {
+    let live = try await LiveComposer()
+    let path = "/v1/sessions/conv_a/resources/files"
+    live.server.route(
+      path, method: "POST", .json(#"{"id":"file_1","session_id":"conv_a"}"#, status: 201))
+    let gate = live.server.hold(path, method: "POST")
+    defer { gate.release() }
+    let composer = live.composer
+    let server = live.server
+    composer.uploadHTTP = FakeHttpTransport { request throws(TransportError) in
+      do {
+        return try await withTaskCancellationHandler {
+          try await server.answer(request)
+        } onCancel: {
+          gate.release()
+        }
+      } catch { throw error as? TransportError ?? .Other(message: String(describing: error)) }
+    }
+    composer.addAttachment(filename: "a.txt", mediaType: nil, data: Data("hello".utf8))
+    let id = try #require(composer.attachments.items.first?.id)
+    let uploading = Task { await composer.upload(id) }
+    try await eventually("the upload to start") {
+      guard case .uploading = composer.attachments.items.first?.status else { return false }
+      return gate.arrivals == 1
+    }
+    composer.removeAttachment(id)
+    try await eventually("cancelling the transport releases the draft") {
+      composer.attachments.items.isEmpty
+    }
+    await uploading.value
+    #expect(composer.attachments.items.isEmpty)
+    #expect(composer.lastError == nil)
+    #expect(live.server.requests(to: path, method: "POST").count == 1)
+  }
+
   @Test("A draft for another session shows when that session opens")
   func seedsOtherSessions() async throws {
     let live = try await LiveComposer()

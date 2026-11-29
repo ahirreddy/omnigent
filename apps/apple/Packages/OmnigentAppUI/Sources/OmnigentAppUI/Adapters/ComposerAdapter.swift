@@ -244,17 +244,20 @@ extension ComposerAdapter {
   static func attachment(_ item: OmnigentCoreFFI.DraftAttachment)
     -> OmnigentUIComponents.DraftAttachment
   {
-    let state: DraftAttachmentState =
-      switch item.status {
-      case .staged: .ready
-      case .uploading: .uploading(progress: nil)
-      case .uploaded: .uploaded
-      case .failed(let message): .failed(message: message)
-      case .uncertain(let message): .failed(message: message)
-      }
+    let state = attachmentState(item.status)
     return OmnigentUIComponents.DraftAttachment(
       id: String(item.id), title: item.filename, kind: item.isImage ? .image : .file,
       byteCount: Int64(clamping: item.byteCount), state: state)
+  }
+
+  static func attachmentState(_ status: UploadStatus) -> DraftAttachmentState {
+    switch status {
+    case .staged: .ready
+    case .uploading(let progress): .uploading(progress: progress.isFinite ? progress : nil)
+    case .uploaded: .uploaded
+    case .failed(let message): .failed(message: message)
+    case .uncertain(let message): .uncertain(message: message)
+    }
   }
 
   static func configuration(_ settings: OmnigentCoreFFI.SessionSettings)
@@ -312,13 +315,12 @@ extension ComposerAdapter {
   /// - Parameters:
   ///   - inputs: Files or data the user added.
   ///   - composer: The composer.
-  /// - Returns: One message per file that could not be read.
-  static func add(_ inputs: [ComposerAttachmentInput], to composer: ComposerStore) async
-    -> [String]
+  /// - Returns: One message per unreadable file.
+  static func add(_ inputs: [ComposerAttachmentInput], to composer: ComposerStore) async -> [String]
   {
+    let before = Set(composer.attachments.items.map(\.id))
     var failures: [String] = []
     for input in inputs {
-      let before = Set(composer.attachments.items.map(\.id))
       switch input {
       case .file(let url):
         let accessing = url.startAccessingSecurityScopedResource()
@@ -335,9 +337,10 @@ extension ComposerAdapter {
       case .data(let data, let name, let type):
         composer.addAttachment(filename: name, mediaType: type.preferredMIMEType, data: data)
       }
-      for item in composer.attachments.items where !before.contains(item.id) {
-        await composer.upload(item.id)
-      }
+    }
+    for item in composer.attachments.items where !before.contains(item.id) {
+      guard composer.attachments.items.contains(where: { $0.id == item.id }) else { continue }
+      await composer.upload(item.id)
     }
     return failures
   }

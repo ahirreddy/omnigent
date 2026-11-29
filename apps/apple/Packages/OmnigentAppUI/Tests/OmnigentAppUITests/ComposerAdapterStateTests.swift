@@ -92,10 +92,11 @@ struct ComposerAdapterStateTests {
       ).state
     }
     #expect(attachment(.staged) == .ready)
+    #expect(attachment(.uploading(progress: 0.42)) == .uploading(progress: 0.42))
     #expect(attachment(.uploading(progress: .nan)) == .uploading(progress: nil))
     #expect(attachment(.uploaded(fileId: "")) == .uploaded)
     #expect(attachment(.failed(message: "no")) == .failed(message: "no"))
-    #expect(attachment(.uncertain(message: "maybe")) == .failed(message: "maybe"))
+    #expect(attachment(.uncertain(message: "maybe")) == .uncertain(message: "maybe"))
 
     let huge = ComposerAdapter.attachment(
       OmnigentCoreFFI.DraftAttachment(

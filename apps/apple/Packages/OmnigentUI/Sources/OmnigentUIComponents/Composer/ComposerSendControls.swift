@@ -36,8 +36,8 @@ struct ComposerSendRules {
     case .uncertain: return "Check the conversation before sending again."
     case .idle, .failed: break
     }
-    if state.attachments.contains(where: { if case .failed = $0.state { true } else { false } }) {
-      return "Remove the attachments that failed."
+    if state.attachments.contains(where: { $0.state.failureMessage != nil }) {
+      return "Resolve the attachments that failed."
     }
     if state.attachments.contains(where: { if case .uploading = $0.state { true } else { false } })
     {

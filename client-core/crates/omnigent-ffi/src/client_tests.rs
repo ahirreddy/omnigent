@@ -1905,6 +1905,21 @@ fn a_renewal_scheduled_for_an_old_connection_is_cancelled_at_once() {
     assert_eq!(harness.scheduler.pending_timers(), before);
 }
 
+struct ReportingUpload(Arc<crate::test_support::FakeHttp>);
+
+#[async_trait::async_trait]
+impl crate::attachment_upload::AttachmentTransport for ReportingUpload {
+    async fn send_upload(
+        &self,
+        request: crate::http::HttpRequest,
+        progress: Arc<crate::attachment_upload::AttachmentProgress>,
+    ) -> Result<crate::http::HttpResponse, TransportError> {
+        assert!(progress.report(0.5));
+        assert!(progress.report(0.2));
+        self.0.send(request).await
+    }
+}
+
 #[test]
 fn a_file_on_its_way_up_says_so_in_the_draft() {
     let mut harness = writable();
@@ -1923,12 +1938,16 @@ fn a_file_on_its_way_up_says_so_in_the_draft() {
         .route(&files, json(400, r#"{"detail":"refused"}"#));
     let gate = harness.http.hold(&files);
     let upload = Arc::clone(&core);
-    let finished = harness.start(async move { upload.upload_attachment(SESSION.into(), id).await });
+    let transport = Arc::new(ReportingUpload(Arc::clone(&harness.http)));
+    let finished = harness.start(async move {
+        upload
+            .transfer_attachment(SESSION.into(), id, false, transport)
+            .await
+    });
     let draft = core.attachment_draft(SESSION.into()).unwrap();
-    assert!(
-        matches!(draft.items[0].status, UploadStatus::Uploading { .. }),
-        "{:?}",
-        draft.items[0].status
+    assert_eq!(
+        draft.items[0].status,
+        UploadStatus::Uploading { progress: 0.5 }
     );
     gate.send(()).unwrap();
     harness.pump();

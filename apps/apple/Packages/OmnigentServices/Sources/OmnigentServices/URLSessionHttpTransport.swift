@@ -1,5 +1,6 @@
 public import Foundation
 public import OmnigentCoreFFI
+import Synchronization
 
 /// `HttpTransport` host implementation backed by `URLSession`.
 ///
@@ -63,14 +64,33 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
   /// - Returns: The HTTP response.
   /// - Throws: `TransportError` when no HTTP response was received.
   public func send(request: HttpRequest) async throws(TransportError) -> HttpResponse {
+    try await perform(request, progress: nil)
+  }
+
+  /// Sends a multipart upload and reports the fraction of its body written to the connection.
+  public func upload(
+    _ request: HttpRequest, progress: @escaping @Sendable (Double) -> Void
+  ) async throws(TransportError) -> HttpResponse {
+    try await perform(request, progress: progress)
+  }
+
+  private func perform(
+    _ request: HttpRequest, progress: (@Sendable (Double) -> Void)?
+  ) async throws(TransportError) -> HttpResponse {
     var urlRequest = try Self.makeURLRequest(request)
     let held = Self.isHeldForTheUser(request)
     if held { urlRequest.timeoutInterval = Self.heldRequestTimeout }
     let data: Data
     let response: URLResponse
     do {
-      (data, response) = try await (held ? heldSession : session).data(
-        for: urlRequest, delegate: redirectPolicy)
+      if let progress, let body = urlRequest.httpBody {
+        urlRequest.httpBody = nil
+        (data, response) = try await session.upload(
+          for: urlRequest, from: body, delegate: RefuseRedirects(progress: progress))
+      } else {
+        (data, response) = try await (held ? heldSession : session).data(
+          for: urlRequest, delegate: redirectPolicy)
+      }
     } catch {
       throw TransportErrorMapping.map(error)
     }
@@ -110,6 +130,28 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
 /// Uses the completion-handler variant: the `async` variant of this `@objc` requirement crashes
 /// Swift 6.4.2 SILGen (`emitNativeToForeignThunk`) with NonisolatedNonsendingByDefault enabled.
 private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+  let progress: (@Sendable (Double) -> Void)?
+  private let lastPercent = Mutex(-1)
+
+  init(progress: (@Sendable (Double) -> Void)? = nil) {
+    self.progress = progress
+  }
+
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+    totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+  ) {
+    guard let progress, totalBytesExpectedToSend > 0 else { return }
+    let fraction = min(1, max(0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+    let percent = Int(fraction * 100)
+    let advanced = lastPercent.withLock { previous in
+      guard percent > previous else { return false }
+      previous = percent
+      return true
+    }
+    if advanced { progress(fraction) }
+  }
+
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,

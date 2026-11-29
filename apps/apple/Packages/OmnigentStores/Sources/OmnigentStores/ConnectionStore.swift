@@ -96,6 +96,7 @@ public final class ConnectionStore {
 
   /// The core, or `nil` when it could not start (see ``issues``).
   public let core: ClientCore?
+  @ObservationIgnored var uploadHTTP: (any HttpTransport)?
   let relay = CoreEventRelay()
   /// Callers of ``eventsSentSoFarApplied()``, each with the count of events it waits for.
   var eventWaiters: [(target: Int, resume: CheckedContinuation<Void, Never>)] = []
@@ -114,9 +115,12 @@ public final class ConnectionStore {
   var signedInUserID: String?
 
   /// Creates a store over an existing core and starts applying its events.
-  /// - Parameter core: The Rust client core.
-  public init(core: ClientCore) {
+  /// - Parameters:
+  ///   - core: The Rust client core.
+  ///   - uploadTransport: The same host transport, for cancellable uploads.
+  public init(core: ClientCore, uploadTransport: (any HttpTransport)? = nil) {
     self.core = core
+    uploadHTTP = uploadTransport
     notifications = NotificationsStore(core: core, list: sessionList)
     browserActions = BrowserActionStore(core: core)
     pages = PagesStore(core: core)
@@ -163,7 +167,7 @@ public final class ConnectionStore {
         http: http, streams: services.eventStreams, sockets: services.webSockets,
         clock: services.clock, scheduler: services.scheduler, secureStore: services.secureStore,
         entropy: services.entropy, config: config)
-      self.init(core: core)
+      self.init(core: core, uploadTransport: http)
     } catch {
       self.init(startupError: coreError(error))
     }
@@ -331,6 +335,7 @@ public final class ConnectionStore {
     let store = ConversationStore(
       sessionID: sessionID, core: core,
       listStatus: ListStatusExpectation(list: sessionList, sessionID: sessionID))
+    store.composer.uploadHTTP = uploadHTTP
     store.composer.draftChanged = { [weak sessionList] in sessionList?.setDraft(sessionID, $0) }
     store.composer.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
     keepDraft(of: store)

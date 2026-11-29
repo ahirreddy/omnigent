@@ -40,10 +40,25 @@
       #expect(try screen.shows("Ready"))
       #expect(try screen.shows("2 KB"))
       #expect(try screen.shows("Uploading"))
+      #expect(try screen.shows("Uploading 50%"))
       #expect(try screen.shows("Uploaded"))
       #expect(try screen.shows("Too big"))
       try screen.tapButton(0)
       #expect(log.events == ["removeAttachment:ready"])
+    }
+
+    @Test("an active upload can be cancelled and a rejected file can be retried")
+    func attachmentActions() throws {
+      let screen = open {
+        $0.attachments = [
+          DraftAttachment(id: "up", title: "a", kind: .file, state: .uploading(progress: 0.25)),
+          DraftAttachment(id: "bad", title: "b", kind: .file, state: .failed(message: "Refused")),
+        ]
+      }
+      defer { screen.close() }
+      try screen.tapButton(0)
+      try screen.tapButton(1)
+      #expect(log.events == ["removeAttachment:up", "retryAttachment:bad"])
     }
 
     @Test("an attachment alone is enough to send")

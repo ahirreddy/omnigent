@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
@@ -54,7 +54,7 @@ public final class CreationStore {
   /// The request state.
   public private(set) var phase: CreationPhase = .editing
   /// Files to send with the first message.
-  public private(set) var attachments: [PendingAttachment] = []
+  public internal(set) var attachments: [PendingAttachment] = []
   /// The project the sidebar's "New session in project" chose: the new session is filed there
   /// and the form takes its defaults. The form clears it once read.
   public var pendingProject: ProjectSummary?
@@ -74,7 +74,8 @@ public final class CreationStore {
   let core: ClientCore
   private var pendingFirstMessage: String?
   /// Files already added to the created session's draft, so a retry doesn't add them twice.
-  private var stagedItems: [UUID: UInt64] = [:]
+  var stagedItems: [UUID: UInt64] = [:]
+  var uploadComposer: ComposerStore?
   private var selectionGeneration = 0
   private var worktreeGeneration = 0
 
@@ -189,33 +190,15 @@ public final class CreationStore {
     }
   }
 
-  /// Stages a file for the first message.
-  public func stageAttachment(_ attachment: PendingAttachment) {
-    attachments.append(attachment)
-  }
-
-  /// Removes a staged file.
-  public func removeAttachment(_ id: UUID) {
-    attachments.removeAll { $0.id == id }
-  }
-
-  /// Takes every staged file away, for a composer that keeps them while it is not shown.
-  /// - Returns: The files, in the order they were staged.
-  public func takeAttachments() -> [PendingAttachment] {
-    defer { attachments = [] }
-    return attachments
-  }
-
-  /// Stages files a composer kept, after any staged now.
-  /// - Parameter kept: The files.
-  public func restoreAttachments(_ kept: [PendingAttachment]) {
-    attachments += kept
-  }
-
   /// Creates the session with `calls`, then sends `firstMessage` to it when it is not blank.
   /// Creation is never retried: an unclear outcome becomes ``CreationPhase/uncertain(_:)``.
   /// Staged files are uploaded to the new session and sent with the first message.
   func create(firstMessage: String, _ calls: CreationCalls) async {
+    if case .created(_, .some) = phase {
+      pendingFirstMessage = firstMessage
+      await retryFirstMessage()
+      return
+    }
     guard canCreate else { return }
     phase = .creating
     let text = firstMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -223,9 +206,9 @@ public final class CreationStore {
       if !attachments.isEmpty {
         let receipt = try await calls.forMessage(core)
         pendingFirstMessage = firstMessage
-        phase = .created(sessionID: receipt.sessionId, firstMessageError: nil)
         do {
           try await sendWithAttachments(sessionID: receipt.sessionId, text: firstMessage)
+          phase = .created(sessionID: receipt.sessionId, firstMessageError: nil)
         } catch {
           phase = .created(sessionID: receipt.sessionId, firstMessageError: coreError(error))
         }
@@ -323,19 +306,23 @@ public final class CreationStore {
   /// leaves the form once uploaded, so a retry resumes with the ones that failed.
   private func sendWithAttachments(sessionID: String, text: String) async throws {
     let store = conversation?(sessionID)
+    let composer =
+      store?.composer ?? uploadComposer ?? ComposerStore(sessionID: sessionID, core: core)
+    uploadComposer = composer
     let pendingRow = store?.showSending(
       text, attachments: attachments.map(PendingMessages.attachment))
     do {
       for attachment in attachments {
+        guard attachments.contains(where: { $0.id == attachment.id }) else { continue }
         let item =
           try stagedItems[attachment.id]
           ?? core.addAttachment(
             sessionId: sessionID, filename: attachment.filename, mediaType: attachment.mediaType,
             data: attachment.data)
         stagedItems[attachment.id] = item
-        try await core.uploadFirstAttachment(sessionId: sessionID, itemId: item)
+        try await composer.transfer(item, firstMessage: true)
         stagedItems[attachment.id] = nil
-        removeAttachment(attachment.id)
+        attachments.removeAll { $0.id == attachment.id }
       }
       let sent = try await core.sendFirstMessage(sessionId: sessionID, text: text)
       store?.messageAccepted(pendingRow, sent)
@@ -351,6 +338,7 @@ public final class CreationStore {
     guard case .created(let sessionID, .some) = phase, let text = pendingFirstMessage else {
       return
     }
+    phase = .creating
     do {
       try await sendWithAttachments(sessionID: sessionID, text: text)
       phase = .created(sessionID: sessionID, firstMessageError: nil)
@@ -372,6 +360,7 @@ public final class CreationStore {
     if case .created = phase {
       attachments = []
       stagedItems = [:]
+      uploadComposer = nil
     }
     pendingFirstMessage = nil
     phase = .editing

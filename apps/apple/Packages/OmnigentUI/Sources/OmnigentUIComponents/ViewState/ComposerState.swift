@@ -66,6 +66,15 @@ nonisolated public enum DraftAttachmentState: Hashable, Sendable {
   case uploaded
   /// Rejected or failed; the message says why.
   case failed(message: String)
+  /// The server may have received the file. Removing and reattaching starts a new upload.
+  case uncertain(message: String)
+
+  var failureMessage: String? {
+    switch self {
+    case .failed(let message), .uncertain(let message): message
+    default: nil
+    }
+  }
 }
 
 /// One attachment in the composer draft.
@@ -297,6 +306,8 @@ public struct ComposerActions {
   public var addAttachments: (@MainActor ([ComposerAttachmentInput]) -> Void)?
   /// Remove a draft attachment.
   public var removeAttachment: (@MainActor (DraftAttachment) -> Void)?
+  /// Retry a failed attachment.
+  public var retryAttachment: (@MainActor (DraftAttachment) -> Void)?
   /// Choose a model id (`nil` for the harness default).
   public var selectModel: (@MainActor (String?) -> Void)?
   /// Choose a reasoning effort (`nil` for the model default).
@@ -315,7 +326,8 @@ public struct ComposerActions {
   ///   - send: Send.
   ///   - interrupt: Stop the turn.
   ///   - addAttachments: Stage attachments.
-  ///   - removeAttachment: Remove one.
+  ///   - removeAttachment: Remove one or cancel its upload.
+  ///   - retryAttachment: Retry one rejected upload.
   ///   - selectModel: Choose a model.
   ///   - selectEffort: Choose an effort.
   ///   - selectAgent: Switch harness.
@@ -326,6 +338,7 @@ public struct ComposerActions {
     send: @escaping @MainActor () -> Void, interrupt: (@MainActor () -> Void)? = nil,
     addAttachments: (@MainActor ([ComposerAttachmentInput]) -> Void)? = nil,
     removeAttachment: (@MainActor (DraftAttachment) -> Void)? = nil,
+    retryAttachment: (@MainActor (DraftAttachment) -> Void)? = nil,
     selectModel: (@MainActor (String?) -> Void)? = nil,
     selectEffort: (@MainActor (String?) -> Void)? = nil,
     selectAgent: (@MainActor (String) -> Void)? = nil,
@@ -337,6 +350,7 @@ public struct ComposerActions {
     self.interrupt = interrupt
     self.addAttachments = addAttachments
     self.removeAttachment = removeAttachment
+    self.retryAttachment = retryAttachment
     self.selectModel = selectModel
     self.selectEffort = selectEffort
     self.selectAgent = selectAgent

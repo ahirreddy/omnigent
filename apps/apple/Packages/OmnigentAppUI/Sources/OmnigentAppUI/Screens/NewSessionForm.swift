@@ -290,7 +290,8 @@ final class NewSessionForm {
       OmnigentUIComponents.DraftAttachment(
         id: $0.id.uuidString, title: $0.filename,
         kind: UTType(mimeType: $0.mediaType ?? "")?.conforms(to: .image) == true ? .image : .file,
-        byteCount: Int64($0.data.count))
+        byteCount: Int64($0.data.count),
+        state: creation.attachmentStatus($0.id).map(ComposerAdapter.attachmentState) ?? .ready)
     }
   }
 

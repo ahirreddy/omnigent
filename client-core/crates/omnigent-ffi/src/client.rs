@@ -873,7 +873,7 @@ impl Inner {
         }
     }
 
-    fn draft_item(
+    pub(crate) fn draft_item(
         &self,
         session_id: &str,
         item_id: u64,

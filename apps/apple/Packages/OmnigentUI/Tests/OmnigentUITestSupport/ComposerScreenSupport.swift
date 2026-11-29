@@ -77,6 +77,7 @@
         send: recorder("send"), interrupt: recorder("stop"),
         addAttachments: { [self] in attachments.append(contentsOf: $0) },
         removeAttachment: { [self] in events.append("removeAttachment:\($0.id)") },
+        retryAttachment: { [self] in events.append("retryAttachment:\($0.id)") },
         selectModel: { [self] in events.append("model:\($0 ?? "default")") },
         selectEffort: { [self] in events.append("effort:\($0 ?? "default")") },
         selectAgent: recorder("agent"),

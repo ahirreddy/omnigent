@@ -93,7 +93,7 @@ func disconnectedStore(
     http: http, streams: streams, sockets: sockets, clock: SystemClock(),
     scheduler: TaskScheduler(), secureStore: secureStore,
     entropy: FixedEntropySource(), config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
-  return ConnectionStore(core: core)
+  return ConnectionStore(core: core, uploadTransport: http)
 }
 
 /// A store signed in to `server`.

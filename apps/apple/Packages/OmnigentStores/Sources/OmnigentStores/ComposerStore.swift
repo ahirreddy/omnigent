@@ -116,6 +116,8 @@ public final class ComposerStore {
   public internal(set) var workspace: String?
 
   let sessionID: String
+  @ObservationIgnored var uploadHTTP: (any HttpTransport)?
+  @ObservationIgnored private var activeUploads: [UInt64: AttachmentUploadRequest] = [:]
   let core: ClientCore
   /// The `/mcp` panel the draft opens.
   public let mcp: McpPanelStore
@@ -222,16 +224,50 @@ public final class ComposerStore {
   /// - Parameter id: The attachment id.
   public func upload(_ id: UInt64) async {
     do {
-      try await core.uploadAttachment(sessionId: sessionID, itemId: id)
+      try await transfer(id, firstMessage: false)
+      lastError = nil
     } catch {
-      lastError = coreError(error)
+      if !(error is CancellationError) { lastError = coreError(error) }
     }
-    refreshAttachments()
+  }
+
+  func transfer(_ id: UInt64, firstMessage: Bool) async throws {
+    guard activeUploads[id] == nil else {
+      throw CoreError.InvalidState(message: "File is uploading.")
+    }
+    defer { refreshAttachments() }
+    guard let uploadHTTP else {
+      if firstMessage {
+        try await core.uploadFirstAttachment(sessionId: sessionID, itemId: id)
+      } else {
+        try await core.uploadAttachment(sessionId: sessionID, itemId: id)
+      }
+      return
+    }
+    let request = AttachmentUploadRequest(http: uploadHTTP) { [weak self] in
+      self?.refreshAttachments()
+    }
+    activeUploads[id] = request
+    defer { activeUploads[id] = nil }
+    do {
+      try await core.transferAttachment(
+        sessionId: sessionID, itemId: id, firstMessage: firstMessage, transport: request)
+    } catch {
+      if !request.cancelled { throw error }
+    }
+    if request.cancelled {
+      try core.removeAttachment(sessionId: sessionID, itemId: id)
+      throw CancellationError()
+    }
   }
 
   /// Removes a staged file.
   /// - Parameter id: The attachment id.
   public func removeAttachment(_ id: UInt64) {
+    if let request = activeUploads[id] {
+      request.cancel()
+      return
+    }
     do {
       try core.removeAttachment(sessionId: sessionID, itemId: id)
     } catch {

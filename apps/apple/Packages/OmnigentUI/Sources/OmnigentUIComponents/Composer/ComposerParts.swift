@@ -211,12 +211,13 @@ struct GrowingTextEditor: View {
 struct DraftAttachmentStrip: View {
   let attachments: [DraftAttachment]
   let remove: ((DraftAttachment) -> Void)?
+  var retry: ((DraftAttachment) -> Void)?
 
   var body: some View {
     ScrollView(.horizontal) {
       HStack(spacing: Theme.Spacing.small) {
         ForEach(attachments) { attachment in
-          DraftAttachmentChip(attachment: attachment, remove: remove)
+          DraftAttachmentChip(attachment: attachment, remove: remove, retry: retry)
         }
       }
       .padding(.horizontal, Theme.Spacing.tiny)
@@ -229,6 +230,7 @@ struct DraftAttachmentStrip: View {
 private struct DraftAttachmentChip: View {
   let attachment: DraftAttachment
   let remove: ((DraftAttachment) -> Void)?
+  var retry: ((DraftAttachment) -> Void)?
 
   var body: some View {
     HStack(spacing: Theme.Spacing.small) {
@@ -241,14 +243,23 @@ private struct DraftAttachmentChip: View {
           .lineLimit(2)
       }
       .frame(maxWidth: 200, alignment: .leading)
+      if case .failed = attachment.state, let retry {
+        Button("Retry \(attachment.title)", systemImage: "arrow.clockwise") {
+          retry(attachment)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help("Retry \(attachment.title)")
+        .accessibilityIdentifier("draft-attachment-retry-\(attachment.id)")
+      }
       if let remove {
-        Button("Remove \(attachment.title)", systemImage: "xmark.circle.fill") {
+        Button(removeLabel, systemImage: "xmark.circle.fill") {
           remove(attachment)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
-        .help("Remove \(attachment.title)")
+        .help(removeLabel)
         .accessibilityIdentifier("draft-attachment-remove-\(attachment.id)")
       }
     }
@@ -263,8 +274,12 @@ private struct DraftAttachmentChip: View {
   }
 
   private var isFailed: Bool {
-    if case .failed = attachment.state { return true }
-    return false
+    attachment.state.failureMessage != nil
+  }
+
+  private var removeLabel: String {
+    if case .uploading = attachment.state { return "Cancel upload of \(attachment.title)" }
+    return "Remove \(attachment.title)"
   }
 
   @ViewBuilder private var icon: some View {
@@ -275,7 +290,7 @@ private struct DraftAttachmentChip: View {
       } else {
         ProgressView().controlSize(.small)
       }
-    case .failed:
+    case .failed, .uncertain:
       Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.failure)
         .accessibilityLabel("Failed")
     case .ready, .uploaded:
@@ -287,8 +302,10 @@ private struct DraftAttachmentChip: View {
 
   private var detail: String {
     switch attachment.state {
-    case .failed(let message): return message
-    case .uploading: return "Uploading"
+    case .failed(let message), .uncertain(let message): return message
+    case .uploading(let fraction):
+      guard let fraction else { return "Uploading" }
+      return "Uploading \(fraction.formatted(.percent.precision(.fractionLength(0))))"
     case .uploaded: return "Uploaded"
     case .ready:
       return attachment.byteCount.map {

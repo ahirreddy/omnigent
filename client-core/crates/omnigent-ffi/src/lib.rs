@@ -35,6 +35,7 @@ pub mod accounts;
 pub mod agent_costs;
 pub mod agent_tree;
 pub mod approval;
+pub mod attachment_upload;
 pub mod attention;
 pub mod automation_runs;
 pub mod automation_triggers;

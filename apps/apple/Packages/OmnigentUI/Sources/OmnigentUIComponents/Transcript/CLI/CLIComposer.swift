@@ -300,7 +300,7 @@ public struct CLIComposer: View {
     if let error = state.configuration?.errorMessage { warnings.append(error) }
     if case .failed(let message) = state.delivery { warnings.append(message) }
     for attachment in state.attachments {
-      if case .failed(let message) = attachment.state {
+      if let message = attachment.state.failureMessage {
         warnings.append("\(attachment.title): \(message)")
       }
     }
