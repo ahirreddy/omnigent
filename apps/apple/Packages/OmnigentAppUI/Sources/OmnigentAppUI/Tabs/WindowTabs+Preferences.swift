@@ -25,21 +25,23 @@ extension WindowTabs {
     }
   }
 
-  /// Places the page beside the source pane, or in a tab on compact displays.
+  /// Appends the linked page at the right end of the strip and keeps its source visible when split.
   func openLinkBeside(_ url: URL, from source: LinkSource? = nil, in sessionID: String) {
-    guard supportsSplit, let browser else {
-      openBrowser(url: url, in: sessionID)
-      return
-    }
+    guard let browser else { return }
     let store = groups.group(sessionID)
     let sourceID = (source ?? .conversation(sessionID)).tabID(in: store) ?? store.selectedID
     let page = browser.makePage(url: url)
-    let tab = store.open(.browser(browserID: page.id), select: false, browserState: page.state)
-    if let layout = store.layout, let anchor = sourceID, layout.keys.contains(anchor) {
-      store.movePane(tab.id, beside: anchor, edge: .right)
-    } else {
-      let pane = sourceID.flatMap(store.pane(of:)) ?? store.split?.focused ?? .leading
-      store.show(tab.id, in: pane.other)
+    let tab = store.open(
+      .browser(browserID: page.id), placement: .endOfStrip, select: !supportsSplit,
+      browserState: page.state)
+    if supportsSplit {
+      if let sourceID,
+        store.layout?.keys.contains(sourceID) == true || store.splitState?.trailingID == sourceID
+      {
+        store.movePane(tab.id, beside: sourceID, edge: .right)
+      } else {
+        store.show(tab.id, in: .trailing)
+      }
     }
     groups.show(.session(sessionID))
   }

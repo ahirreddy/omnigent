@@ -53,9 +53,11 @@ extension ChildTabsTests {
     group.splitPane(child.id, axis: .rows)
     group.movePane(terminal.id, beside: child.id, edge: .below)
     let oldLayout = try #require(group.layout)
+    let previous = group.tabs.map(\.id)
     let inside = window.tabs.linkOpener(.system, inApp: true, from: .tab(terminal.id), in: "conv_a")
     #expect(await inside.open(address))
     let linked = try #require(group.selected)
+    #expect(group.tabs.map(\.id) == previous + [linked.id])
     #expect(group.layout == oldLayout.splitting(terminal.id, with: linked.id, axis: .columns))
     #expect(groups.groups["conv_child"] == nil)
 

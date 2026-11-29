@@ -25,6 +25,8 @@ public final class TabStore {
     case afterSelected
     /// At the end of the strip (of the focused pane, when split).
     case end
+    /// After all existing tabs, in the trailing pane when the strip is split.
+    case endOfStrip
   }
 
   /// How many closed tabs Reopen Closed Tab remembers.
@@ -338,11 +340,13 @@ public final class TabStore {
 
   func insert(_ tab: AppTab, placement: Placement) {
     if let id = tab.content.discoverableChildID { dismissedSideChats.remove(id) }
-    if split?.focused == .trailing { split?.trailing.insert(tab.id) }
+    if placement == .endOfStrip || split?.focused == .trailing {
+      split?.trailing.insert(tab.id)
+    }
     let bounds = segment(of: tab, in: tabs)
     var index: Int
     switch placement {
-    case .end:
+    case .end, .endOfStrip:
       index = bounds.upperBound
     case .afterSelected:
       index = (tabs.firstIndex { $0.id == selectedID }).map { $0 + 1 } ?? bounds.upperBound
