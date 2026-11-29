@@ -59,6 +59,9 @@ public final class FloatingPanelShortcut {
   /// Why the chord isn't registered, when the system refused it.
   public private(set) var problem: String?
 
+  /// A replacement the system accepted when the requested chord was taken.
+  public private(set) var suggestion: HotKeyChord?
+
   /// What pressing the chord does: shows the panel.
   @ObservationIgnored public var onPress: @MainActor () -> Void = {}
 
@@ -130,10 +133,11 @@ public final class FloatingPanelShortcut {
   private func apply() {
     var wanted: HotKeyChord?
     if isAvailable, !isRecording, case .chord(let chord) = setting { wanted = chord }
-    guard wanted != registeredChord else { return }
+    guard wanted != registeredChord || (wanted == nil && problem != nil) else { return }
     registration?.unregister()
     registration = nil
     registeredChord = nil
+    suggestion = nil
     problem = nil
     guard let wanted else { return }
     do {
@@ -141,7 +145,26 @@ public final class FloatingPanelShortcut {
       registeredChord = wanted
     } catch {
       problem = error.description
+      if case .inUse = error { suggestion = firstFreeAlternative(to: wanted) }
       reportIssue(.systemShortcut(error))
     }
   }
+  private func firstFreeAlternative(to taken: HotKeyChord) -> HotKeyChord? {
+    let alternatives = [
+      HotKeyChord(keyCode: 49, modifiers: [.control, .option, .shift], keyName: "Space"),
+      HotKeyChord(keyCode: 40, modifiers: [.control, .option, .shift], keyName: "K"),
+    ]
+    for chord in alternatives
+    where chord.keyCode != taken.keyCode || chord.modifiers != taken.modifiers {
+      do {
+        let probe = try register(chord) {}
+        probe.unregister()
+        return chord
+      } catch {
+        if case .failed = error { reportIssue(.systemShortcut(error)) }
+      }
+    }
+    return nil
+  }
+
 }

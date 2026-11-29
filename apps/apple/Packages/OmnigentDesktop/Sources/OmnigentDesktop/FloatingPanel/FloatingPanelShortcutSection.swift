@@ -31,6 +31,10 @@ struct FloatingPanelShortcutSection: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("settings.floating-panel.problem")
+          if let candidate = shortcut.suggestion {
+            Button("Use \(candidate.displayText) instead") { shortcut.setting = .chord(candidate) }
+              .accessibilityIdentifier("settings.floating-panel.suggestion")
+          }
         }
       } header: {
         Text("Desktop app")

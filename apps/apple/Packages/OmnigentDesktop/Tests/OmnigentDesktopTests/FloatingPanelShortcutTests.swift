@@ -11,6 +11,7 @@
     var registered: [HotKeyChord] = []
     var released: [HotKeyChord] = []
     var refuse: SystemHotKeyError?
+    var occupied: Set<HotKeyChord> = []
     var actions: [@MainActor () -> Void] = []
     var presses = 0
     var issues: [String] = []
@@ -23,6 +24,7 @@
 
     var registrar: HotKeyRegistrar {
       { chord, action throws(SystemHotKeyError) in
+        if self.occupied.contains(chord) { throw .inUse(chord.displayText) }
         if let refuse = self.refuse { throw refuse }
         self.registered.append(chord)
         self.actions.append(action)
@@ -86,6 +88,25 @@
       shortcut.setting = .off
       #expect(keys.released.last == other)
       #expect(FloatingPanelShortcut.load(store).setting == .off)
+    }
+
+    @Test("A replacement is probed, released, and registered only when the user chooses it")
+    func suggestsFreeChord() throws {
+      let keys = FakeHotKeys()
+      let first = HotKeyChord(
+        keyCode: 49, modifiers: [.control, .option, .shift], keyName: "Space")
+      keys.occupied = [.newAgentPanelDefault, first]
+      let shortcut = FloatingPanelShortcut(
+        defaults: try defaults(), reportIssue: { _ in }, register: keys.registrar)
+      shortcut.isAvailable = true
+      let next = try #require(shortcut.suggestion)
+      #expect(next.keyName == "K")
+      #expect(keys.released == [next])
+      #expect(shortcut.activeChord == nil)
+      shortcut.setting = .chord(next)
+      #expect(shortcut.activeChord == next)
+      #expect(shortcut.suggestion == nil)
+      #expect(shortcut.problem == nil)
     }
 
     @Test("A chord the system refuses says why and is reported")
