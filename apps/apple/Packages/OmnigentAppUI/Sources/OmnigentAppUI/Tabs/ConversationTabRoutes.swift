@@ -24,6 +24,8 @@ struct ConversationTabRoutes {
   var awaitForkedSideChat: (@MainActor () -> ForkedSideChats.Withdraw?)?
   /// Starts a terminal (a declared name, or the default) and opens it in a tab.
   var newTerminal: (@MainActor (String?) -> Void)?
+  /// Opens the linked pull requests for this session or one request by URL.
+  var openPullRequest: (@MainActor (String?) -> Void)?
   /// Opens a browser tab; `nil` when the window has no browser.
   var openBrowser: (@MainActor () -> Void)?
   /// Opens the existing tab identified by a pending browser request.
