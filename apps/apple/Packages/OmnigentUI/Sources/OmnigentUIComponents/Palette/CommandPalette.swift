@@ -22,6 +22,7 @@ public struct CommandPalette: View {
   @State private var scope: PaletteScope
   @State private var selection: String?
   @FocusState private var searchFocused: Bool
+  @Environment(\.paletteRecentSessions) private var recentSwitch
   @Environment(\.dismiss) private var dismiss
 
   /// Creates the palette with resolved, window-local actions.
@@ -114,6 +115,13 @@ public struct CommandPalette: View {
         .textFieldStyle(.plain)
         .font(.title3)
         .focused($searchFocused)
+        .onKeyPress(keys: ["[", "]"]) { key in
+          guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch != nil,
+            key.modifiers == .control
+          else { return .ignored }
+          perform(.recentSessions(holdingDirection: key.key == "]" ? 1 : -1))
+          return .handled
+        }
         .onKeyPress(keys: [.return], phases: .down) { key in
           guard key.modifiers == .command || key.modifiers == .control, page == .root,
             sessionActions != nil, let selected = results.first(where: { $0.id == selection }),

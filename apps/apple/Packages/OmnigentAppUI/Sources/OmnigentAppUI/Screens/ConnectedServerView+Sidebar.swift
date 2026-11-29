@@ -329,7 +329,8 @@ extension ConnectedServerView {
     // the window again.
     let tabs = session.tabs
     return RecentSessionsSwitching(
-      connection: connection, active: { tabs.currentSessionID }, open: showInPlace)
+      connection: connection, active: { tabs.currentSessionID }, visited: { tabs.recentSessions },
+      sidebarOrder: { SidebarNavigationOrder.sessionIDs(sidebarState) }, open: showInPlace)
   }
 
   /// Control-Command-digit: the session at `index` among the sidebar's rows on screen.

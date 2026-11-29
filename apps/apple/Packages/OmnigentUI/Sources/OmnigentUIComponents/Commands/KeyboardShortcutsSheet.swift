@@ -7,6 +7,7 @@ public struct KeyboardShortcutsSheet: View {
   @State private var submitWithCommandReturn = ComposerPreferences.commandReturnSends
   private let nestedAgents: Bool
   private let terminalSplit: Bool
+  private let quickPick: Bool
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
@@ -16,7 +17,9 @@ public struct KeyboardShortcutsSheet: View {
   ///   - nestedAgents: The server can add nested agents, so their shortcut is listed.
   ///   - terminalSplit: The server splits Terminal views, so their shortcuts are listed where
   ///     the split shows (not at compact width).
-  public init(nestedAgents: Bool = false, terminalSplit: Bool = false) {
+  ///   - quickPick: The window supports the recent-session bracket shortcuts.
+  public init(nestedAgents: Bool = false, terminalSplit: Bool = false, quickPick: Bool = false) {
+    self.quickPick = quickPick
     self.nestedAgents = nestedAgents
     self.terminalSplit = terminalSplit
   }
@@ -25,7 +28,7 @@ public struct KeyboardShortcutsSheet: View {
     #if os(macOS)
       ShortcutGuide.groups(
         submitWithCommandReturn: submitWithCommandReturn, isMac: true, nestedAgents: nestedAgents,
-        terminalSplit: terminalSplit)
+        terminalSplit: terminalSplit, quickPick: quickPick)
     #else
       ShortcutGuide.groups(
         submitWithCommandReturn: submitWithCommandReturn, isMac: false, nestedAgents: nestedAgents,

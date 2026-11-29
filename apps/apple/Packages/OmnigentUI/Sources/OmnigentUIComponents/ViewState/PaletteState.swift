@@ -8,6 +8,8 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case pageCommand(source: UUID, id: String)
   /// The current session’s linked pull requests.
   case pullRequests
+  /// Open recent sessions, holding the given direction or choosing explicitly with a click or Return.
+  case recentSessions(holdingDirection: Int?)
   /// Choose a session for a named action.
   case pickSession(String)
   /// Run an action on the session highlighted in search.

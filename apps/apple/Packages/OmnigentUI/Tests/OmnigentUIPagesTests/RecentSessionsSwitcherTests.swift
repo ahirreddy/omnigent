@@ -31,4 +31,15 @@ struct RecentSessionsSwitcherTests {
     state.step(by: -1)
     #expect(state.selectedID == "c")
   }
+  @Test("Archiving the selected session moves to the next live session in the held direction")
+  func changedList() throws {
+    for direction in [-1, 1] {
+      var state = try #require(RecentSessionsSwitcherState(rows: rows, active: "a", offset: 1))
+      state.keepAvailable(direction: direction) { $0 != "b" }
+      #expect(state.selectedID == (direction == 1 ? "c" : "a"))
+      state.keepAvailable(direction: direction) { _ in false }
+      #expect(state.selectedID == nil)
+    }
+  }
+
 }

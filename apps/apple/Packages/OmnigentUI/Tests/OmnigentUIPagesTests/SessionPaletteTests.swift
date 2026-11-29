@@ -22,6 +22,23 @@
       }
     }
 
+    @Test("The palette hands the held Control-bracket chord to its window")
+    func recentChord() throws {
+      var state = PaletteViewState(scope: "Server", sessions: [session("a", "Alpha")])
+      state.quickPickAvailable = true
+      var performed: [PaletteTarget] = []
+      let screen = OffscreenWindow(
+        CommandPalette(state: state, commands: []) { performed.append($0) }
+          .environment(\.paletteRecentSessions, RecentSessionsAction { _ in }), width: 640,
+        height: 520)
+      defer { screen.close() }
+      screen.settle()
+      try screen.press(keyCode: 30, characters: "]", modifiers: .control)
+      try screen.press(keyCode: 33, characters: "[", modifiers: .control)
+      #expect(
+        performed == [.recentSessions(holdingDirection: 1), .recentSessions(holdingDirection: -1)])
+    }
+
     @Test("Command-Return shows the selected session’s actions and Back restores the search")
     func actionKeys() throws {
       let state = PaletteViewState(

@@ -25,8 +25,11 @@ nonisolated public struct RecentSessionsSwitcherState: Hashable, Sendable {
   /// The selected row.
   public var selected: Int
 
-  /// How many sessions the switcher offers.
+  /// The number of recently active sessions offered by the standard Control-Tab switcher.
   public static let limit = 5
+
+  /// The maximum number of visits persisted per account.
+  public static let historyLimit = 50
 
   /// The switcher as Control-Tab (`offset` 1) or Control-Shift-Tab (`-1`) opens it: the row after
   /// the open session, or before it, wrapping; the first, or the last, when the open session
@@ -47,7 +50,24 @@ nonisolated public struct RecentSessionsSwitcherState: Hashable, Sendable {
 
   /// Moves the selection by `offset`, wrapping.
   public mutating func step(by offset: Int) {
+    guard !rows.isEmpty else { return }
     selected = Self.wrapped(selected + offset, count: rows.count)
+  }
+
+  /// Preserves the frozen order while removing sessions that became unreachable.
+  public mutating func keepAvailable(direction: Int, _ available: (String) -> Bool) {
+    guard !rows.isEmpty else { return }
+    var index = rows.indices.contains(selected) ? selected : 0
+    var next: String?
+    for _ in rows.indices {
+      if available(rows[index].id) {
+        next = rows[index].id
+        break
+      }
+      index = Self.wrapped(index + direction, count: rows.count)
+    }
+    rows.removeAll { !available($0.id) }
+    selected = rows.firstIndex { $0.id == next } ?? 0
   }
 
   /// The selected session.
@@ -64,11 +84,29 @@ public struct RecentSessionsAction {
   /// Opens the switcher or moves its selection: `1` down, `-1` up.
   public let step: @MainActor (Int) -> Void
 
+  /// Offers the picker's actions from QuickPick when other sessions are reachable.
+  public var canChoose: @MainActor () -> Bool = { false }
+  /// Opens the picker until the user clicks or presses Return.
+  public var choose: (@MainActor () -> Void)?
+  /// Offers stepping directly through the sidebar's current rows.
+  public var canStepSidebar: @MainActor () -> Bool = { false }
+  /// Advances through the displayed order without opening the switcher.
+  public var stepSidebar: (@MainActor (Int) -> Void)?
+
+  func open(holdingDirection: Int?) {
+    if let direction = holdingDirection { step(direction) } else { choose?() }
+  }
+
   /// Creates the action.
   /// - Parameter step: Opens the switcher or moves its selection.
   public init(_ step: @escaping @MainActor (Int) -> Void) {
     self.step = step
   }
+}
+
+extension EnvironmentValues {
+  /// Switches from the current window’s palette to its recent sessions.
+  @Entry public var paletteRecentSessions: RecentSessionsAction?
 }
 
 extension FocusedValues {
@@ -103,16 +141,23 @@ public struct RecentSessionsSwitcherView: View {
       Text("Recent Sessions")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      VStack(spacing: Theme.Spacing.tiny) {
-        ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
-          Button {
-            select(index)
-            commit()
-          } label: {
-            rowView(row, selected: index == state.selected)
+      ScrollViewReader { scroll in
+        ScrollView {
+          LazyVStack(spacing: Theme.Spacing.tiny) {
+            ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
+              Button {
+                select(index)
+                commit()
+              } label: {
+                rowView(row, selected: index == state.selected)
+              }
+              .buttonStyle(.plain).id(row.id)
+              .onHover { if $0 { select(index) } }
+            }
           }
-          .buttonStyle(.plain)
-          .onHover { if $0 { select(index) } }
+        }
+        .frame(height: min(CGFloat(state.rows.count) * 34, 250))
+        .onChange(of: state.selectedID, initial: true) { _, id in if let id { scroll.scrollTo(id) }
         }
       }
       Text("Press Tab to cycle \u{00B7} Release Control to switch \u{00B7} Esc to cancel")

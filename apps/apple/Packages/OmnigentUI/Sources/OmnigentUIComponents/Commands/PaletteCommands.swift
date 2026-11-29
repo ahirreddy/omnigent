@@ -92,6 +92,7 @@ private struct PalettePresentation: ViewModifier {
   let state: @MainActor () -> PaletteViewState
   let actions: PaletteActions
   let initiallyPresented: Bool
+  @Environment(\.paletteRecentSessions) private var recentSwitch
   @State private var palette: PaletteOpening?
   @State private var showsShortcuts = false
   @State private var focusedCommands = FocusedSessionCommandsBox()
@@ -128,7 +129,7 @@ private struct PalettePresentation: ViewModifier {
         CommandPalette(
           state: state,
           commands: PaletteCatalog.entries(state: state, commands: opening.commands)
-            + pageCommands.entries(for: state),
+            + pageCommands.entries(for: state) + recentEntry(state),
           findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent,
           sessionActions: state.quickPickAvailable && state.usesFuzzySearch
             && pageCommands.visible.contains(where: { $0.sessionActions != nil })
@@ -141,14 +142,34 @@ private struct PalettePresentation: ViewModifier {
       .sheet(isPresented: $showsShortcuts) {
         let state = state()
         KeyboardShortcutsSheet(
-          nestedAgents: state.offersNestedAgents, terminalSplit: state.offersTerminalSplit)
+          nestedAgents: state.offersNestedAgents, terminalSplit: state.offersTerminalSplit,
+          quickPick: state.quickPickAvailable && state.usesFuzzySearch)
       }
       .onAppear { if initiallyPresented { open(.all) } }
       .onChange(of: initiallyPresented) { _, presented in if presented { open(.all) } }
   }
 
+  private func recentEntry(_ state: PaletteViewState) -> [PaletteEntry] {
+    guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch?.canChoose() == true else {
+      return []
+    }
+    return [
+      PaletteEntry(
+        id: "switch-to-recent", title: "Switch to recent session",
+        symbol: "clock.arrow.circlepath", shortcut: "⌃]",
+        keywords: ["previous", "visited", "switcher"],
+        target: .recentSessions(holdingDirection: nil))
+    ]
+  }
+
   private func open(_ scope: PaletteScope) {
     capturedCommands = focusedCommands.commands ?? SessionCommandActions()
+    if recentSwitch?.canStepSidebar() == true,
+      let step = recentSwitch?.stepSidebar
+    {
+      if capturedCommands.previousSession == nil { capturedCommands.previousSession = { step(-1) } }
+      if capturedCommands.nextSession == nil { capturedCommands.nextSession = { step(1) } }
+    }
     palette = PaletteOpening(scope: scope, commands: capturedCommands)
   }
 
@@ -156,6 +177,7 @@ private struct PalettePresentation: ViewModifier {
     guard let target = pendingTarget else { return }
     pendingTarget = nil
     switch target {
+    case .recentSessions(let direction): recentSwitch?.open(holdingDirection: direction)
     case .sessionCommand(let source, let session, let id):
       pageCommands.perform(source: source, id: id, state: state(), session: session)
     case .pageCommand(let source, let id):

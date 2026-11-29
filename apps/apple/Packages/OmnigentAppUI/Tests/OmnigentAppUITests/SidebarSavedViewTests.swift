@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
@@ -10,6 +11,26 @@ import Testing
 @MainActor
 @Suite("Saved sidebar views")
 struct SidebarSavedViewTests {
+  @Test("Recent visits persist per account, stay bounded and precede the actual sidebar order")
+  func recentVisits() async throws {
+    let defaults = try scratchDefaults()
+    for index in 0..<60 {
+      RecentSessionVisits.record(String(index), account: "one", defaults: defaults)
+    }
+    for id in ["conv_b", "conv_a", "conv_b"] {
+      RecentSessionVisits.record(id, account: "one", defaults: defaults)
+    }
+    let history = RecentSessionVisits.read(account: "one", defaults: defaults)
+    #expect(Array(history.prefix(2)) == ["conv_b", "conv_a"])
+    #expect(history.count == 50)
+    #expect(RecentSessionVisits.read(account: "two", defaults: defaults).isEmpty)
+    let session = try await signedInSession(threeSessionServer())
+    let listed = RecentSessionsSwitching.rows(
+      session.connection.sessionList, visited: history,
+      sidebar: ["conv_c", "conv_a", "conv_b"])
+    #expect(listed.map(\.id) == ["conv_b", "conv_a", "conv_c"])
+  }
+
   @Test("A named view restores its settings for its account and deletion can be undone")
   func saveApplyDelete() throws {
     let defaults = try scratchDefaults()

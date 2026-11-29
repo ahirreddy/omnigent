@@ -42,10 +42,11 @@ enum ShortcutGuide {
   ///   - isMac: The Mac, with its menu-bar-only shortcuts.
   ///   - nestedAgents: The server can add nested agents, which have a shortcut of their own.
   ///   - terminalSplit: The server splits Terminal views (`splittable_terminal_view_ui`).
+  ///   - quickPick: The recent-session bracket shortcuts are enabled.
   /// - Returns: The sheet's sections.
   static func groups(
     submitWithCommandReturn: Bool, isMac: Bool, nestedAgents: Bool = false,
-    terminalSplit: Bool = false
+    terminalSplit: Bool = false, quickPick: Bool = false
   ) -> [ShortcutGroup] {
     [
       general(nestedAgents: nestedAgents),
@@ -66,7 +67,8 @@ enum ShortcutGuide {
             ? [
               ShortcutRow(
                 "Switch recent sessions",
-                keys(AppShortcuts.recentSessions, AppShortcuts.recentSessionsBack))
+                keys(AppShortcuts.recentSessions, AppShortcuts.recentSessionsBack)
+                  + (quickPick ? " / ⌃] / ⌃[" : ""))
             ] : [])),
       view(isMac: isMac),
       tabs,
