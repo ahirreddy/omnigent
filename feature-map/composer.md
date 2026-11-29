@@ -235,6 +235,12 @@ apply only to that side chat. See the [side-chat settings recipe](sessions.md).
   requirements. In Claude Code native sessions, **+ → Goal** and `/goal`
   send Claude Code's built-in `/goal <condition>`; the composer shows no goal
   indicator, and progress appears as ordinary agent work in the conversation.
+- In the native Apple app, a confirmed Claude Code or Codex goal appears in chat and in
+  that conversation's sidebar row. Bare `/goal` opens the controls, and `/goal <objective>`
+  sends the objective to the selected conversation. Codex offers pause, resume and clear.
+  Native Claude offers its supported clear command. An unavailable background read keeps
+  the last confirmed goal. Reopening the conversation restores the goal reported by its
+  runner, including a confirmed clear.
 - `slash-rewind`: in claude-sdk and Claude Code native sessions, `/rewind` opens
   a searchable list of the session's prompts, newest first. Choosing one
   continues the conversation in a new session holding only the history before
