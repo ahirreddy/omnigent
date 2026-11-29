@@ -265,6 +265,53 @@ fn changes(session: &str) -> String {
 }
 
 #[test]
+fn a_cold_workers_multipart_upload_goes_once_to_its_inherited_host() {
+    use crate::attachments::UploadFile;
+
+    for external in [false, true] {
+        let transport = RouteTransport::with_prefix(MOUNT, false);
+        let child = format!("{MOUNT}/v1/sessions/conv_child");
+        let parent = format!("{MOUNT}/v1/sessions/conv_a");
+        let files = format!("{child}/resources/files");
+        transport.ok(&child, SUB_AGENT_SNAPSHOT);
+        transport.ok(
+            &parent,
+            r#"{"id":"conv_a","status":"idle","created_at":1,"host_id":"host_parent"}"#,
+        );
+        transport.ok(&format!("{child}/events"), r#"{"queued":true}"#);
+        transport.respond(
+            Some("POST"),
+            &files,
+            None,
+            Reply::json(201, r#"{"id":"file_1","session_id":"conv_child"}"#),
+        );
+        let core = workspace(transport);
+        let file = UploadFile::new("notes.txt", Some("text/plain"), b"notes".to_vec()).unwrap();
+        if external {
+            block_on(core.send_external_message("conv_child", "Review this", &[file], "fixture"))
+                .unwrap();
+        } else {
+            let item = core.add_attachment("conv_child", file).unwrap();
+            block_on(core.upload_first_attachment("conv_child", item, "fixture")).unwrap();
+        }
+        let requests = core.transport.taken();
+        let paths: Vec<_> = requests.iter().map(path_of).collect();
+        let position = |path: &str| paths.iter().position(|value| value == path).unwrap();
+        assert!(position(&child) < position(&parent) && position(&parent) < position(&files));
+        assert_eq!(
+            keys(&core.transport, &files),
+            [Some("host_parent".to_owned())]
+        );
+        let upload = &requests[position(&files)];
+        assert_eq!(header(upload, "Authorization"), Some("Bearer token"));
+        assert_eq!(
+            header(upload, "Content-Type"),
+            Some("multipart/form-data; boundary=fixture")
+        );
+    }
+}
+
+#[test]
 fn a_sub_agents_files_are_read_from_its_parents_replica() {
     let transport = RouteTransport::with_prefix(MOUNT, false);
     listed(&transport);

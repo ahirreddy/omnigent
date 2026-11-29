@@ -4,8 +4,7 @@
 //! files and send state are left as they are.
 
 use super::events::{
-    MessageSubmission, SendPayload, add_connection_headers, upload_failure,
-    upload_outlived_connection,
+    MessageSubmission, SendPayload, upload_failure, upload_outlived_connection, upload_request,
 };
 use super::requests::validate_identifier;
 use super::{ClientCore, SessionError, lock};
@@ -60,7 +59,7 @@ impl<T: HttpTransport> ClientCore<T> {
         for file in files {
             uploaded.push(self.upload_external(session_id, file, boundary).await?);
         }
-        let (target, local) = self.upload_target(session_id)?;
+        let (target, local) = Self::upload_target(&lock(&self.state), session_id)?;
         target.validate_message_attachments(&uploaded, local)?;
         self.post_message(
             session_id,
@@ -84,12 +83,11 @@ impl<T: HttpTransport> ClientCore<T> {
         file: &UploadFile,
         boundary: &str,
     ) -> Result<UploadedAttachment, SessionError> {
-        let (target, _) = self.upload_target(session_id)?;
-        let mut request = target.request(file, boundary)?;
-        let epoch = {
-            let state = lock(&self.state);
-            add_connection_headers(state.connection.as_ref(), &mut request);
-            state.epoch
+        let (target, request, epoch) = {
+            let state = self.upload_state(session_id).await?;
+            let (target, _) = Self::upload_target(&state, session_id)?;
+            let request = upload_request(&state, &target, file, boundary)?;
+            (target, request, state.epoch)
         };
         let result = self.transport.send(request).await;
         let mut state = lock(&self.state);

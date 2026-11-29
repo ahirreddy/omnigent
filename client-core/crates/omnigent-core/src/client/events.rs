@@ -26,10 +26,11 @@ use serde_json::{Value, json};
 
 use super::json::{as_object, opt_bool, opt_str};
 use super::requests::{
-    HOST_OFFLINE_HOLD_HEADER, connected_base_url, refused_write, validate_identifier,
+    HOST_OFFLINE_HOLD_HEADER, address_built_request, connected_base_url, refused_write,
+    validate_identifier,
 };
 use super::send_receipts::SendReceipt;
-use super::{ChangedFilesFetch, ClientCore, ClientEvent, SessionError, lock};
+use super::{ChangedFilesFetch, ClientCore, ClientEvent, SessionError, State, lock};
 use crate::attachments::{
     AttachmentDraft, AttachmentSubmission, DraftError, DraftItem, DraftItemId, DraftKey, HoldId,
     UploadAttempt, UploadError, UploadFile, UploadTarget, UploadUncertainty, UploadedAttachment,
@@ -248,6 +249,19 @@ pub(super) fn add_connection_headers(
     }
 }
 
+/// Adds credentials and the resolved routing key without replaying a multipart write.
+pub(super) fn upload_request(
+    state: &State,
+    target: &UploadTarget,
+    file: &UploadFile,
+    boundary: &str,
+) -> Result<HttpRequest, UploadError> {
+    let mut request = target.request(file, boundary)?;
+    add_connection_headers(state.connection.as_ref(), &mut request);
+    let _addressing = address_built_request(state, &mut request);
+    Ok(request)
+}
+
 /// An answer that can't be encoded never reaches the server.
 pub(super) fn malformed_answer(error: &ResolveError) -> SessionError {
     SessionError::MalformedResponse {
@@ -289,11 +303,28 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(DraftKey::new(scope, session_id))
     }
 
-    pub(super) fn upload_target(
+    /// Resolves a cold session's inherited host before staging a single, non-replayed upload.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub(super) async fn upload_state(
         &self,
         session_id: &str,
-    ) -> Result<(UploadTarget, bool), SessionError> {
+    ) -> Result<std::sync::MutexGuard<'_, State>, SessionError> {
+        let epoch = lock(&self.state).epoch;
+        self.resolve_session_host(session_id).await;
         let state = lock(&self.state);
+        if state.epoch != epoch || !state.is_connected() {
+            return Err(SessionError::NotConnected);
+        }
+        Ok(state)
+    }
+
+    pub(super) fn upload_target(
+        state: &State,
+        session_id: &str,
+    ) -> Result<(UploadTarget, bool), SessionError> {
         let server = state.connected.as_ref().ok_or(SessionError::NotConnected)?;
         // The confirmed connection decides, not the host: an accounts server on 127.0.0.1 has
         // real users, and its uploads carry the signed-in account like any other server's.
@@ -495,9 +526,9 @@ impl<T: HttpTransport> ClientCore<T> {
         validate_identifier(session_id)?;
         let key = self.draft_key(session_id)?;
         self.require_sendable(session_id, require_live_stream)?;
-        let (target, _) = self.upload_target(session_id)?;
-        let (attempt, file, mut request, epoch) = {
-            let mut state = lock(&self.state);
+        let (attempt, file, target, request, epoch) = {
+            let mut state = self.upload_state(session_id).await?;
+            let (target, _) = Self::upload_target(&state, session_id)?;
             let file = state
                 .drafts
                 .draft(&key)
@@ -507,16 +538,15 @@ impl<T: HttpTransport> ClientCore<T> {
                 .map(|candidate| candidate.file().clone())
                 .ok_or(DraftError::UnknownItem)?;
             let attempt = state.drafts.begin_upload(&key, item)?;
-            let request = match target.request(&file, boundary) {
+            let request = match upload_request(&state, &target, &file, boundary) {
                 Ok(request) => request,
                 Err(error) => {
                     state.drafts.finish_upload(&attempt, Err(error.clone()))?;
                     return Err(error.into());
                 }
             };
-            (attempt, file, request, state.epoch)
+            (attempt, file, target, request, state.epoch)
         };
-        add_connection_headers(lock(&self.state).connection.as_ref(), &mut request);
         let result = send(request, attempt.clone()).await;
         let mut state = lock(&self.state);
         let mapped = if state.epoch == epoch {
@@ -1038,7 +1068,7 @@ impl<T: HttpTransport> ClientCore<T> {
             .as_ref()
             .map(|batch| batch.attachments().to_vec())
             .unwrap_or_default();
-        let (target, local) = self.upload_target(session_id)?;
+        let (target, local) = Self::upload_target(&lock(&self.state), session_id)?;
         target.validate_message_attachments(&attachments, local)?;
         self.post_message(
             session_id,
