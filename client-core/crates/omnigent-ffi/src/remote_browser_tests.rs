@@ -1109,6 +1109,7 @@ fn a_burst_of_video_overflows_the_queue_and_asks_for_a_keyframe() {
 #[test]
 fn a_lost_socket_reconnects_and_its_stragglers_do_nothing() {
     let (mut harness, recorder, driver) = attached(RemoteBrowserMode::Control, "hello", false);
+    assert_eq!(recorder.last().codecs, ["h264", "jpeg"]);
     let before = harness.sockets.count();
     let (_, old_sink, old_socket) = harness.sockets.last();
     let held = Arc::strong_count(&old_socket);
@@ -1130,8 +1131,14 @@ fn a_lost_socket_reconnects_and_its_stragglers_do_nothing() {
     assert_eq!(harness.sockets.count(), before + 1);
     let (_, new_sink, _) = harness.sockets.last();
     new_sink.opened();
-    new_sink.message(message("hello"));
+    let mut hello: serde_json::Value =
+        serde_json::from_slice(&fixture_bytes("messages/host_to_client/hello.json")).unwrap();
+    hello["codecs"] = serde_json::json!(["jpeg"]);
+    hello["settings"]["max_fps"] = serde_json::json!(60);
+    new_sink.message(host_text(&hello));
     harness.pump();
+    assert_eq!(recorder.last().codecs, ["jpeg"]);
+    assert_eq!(recorder.last().settings.unwrap().max_fps, 60);
     let video = lock(&recorder.video).len();
     old_sink.message(binary("h264_idr"));
     old_sink.ended(SocketEnd::Failed {

@@ -61,7 +61,7 @@ extension RemoteBrowserSnapshot {
       capabilities: RemoteBrowserCapabilities(
         viewportScope: false, mobileEmulation: false, edit: false, selection: false,
         scrollMetrics: false, touch: false),
-      settings: nil, stats: nil, dialogs: [])
+      codecs: [], settings: nil, stats: nil, dialogs: [])
   }
 
   /// Whether the remote tab is gone.

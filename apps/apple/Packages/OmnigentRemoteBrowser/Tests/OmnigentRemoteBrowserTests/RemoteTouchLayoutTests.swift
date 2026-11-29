@@ -10,6 +10,7 @@
 
   @MainActor
   final class ChromePresses {
+    var videoSettings = 0
     var sessions = 0
     var tabs = 0
   }

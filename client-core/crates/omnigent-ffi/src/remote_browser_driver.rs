@@ -353,6 +353,7 @@ fn snapshot(
             scroll_metrics: tab.has_feature(wire::features::SCROLL_METRICS),
             touch: tab.has_feature(wire::features::TOUCH),
         },
+        codecs: tab.codecs.clone(),
         settings: tab.settings.clone().map(Into::into),
         stats: tab.stats.clone().map(Into::into),
         dialogs: tab.dialogs.iter().cloned().map(Into::into).collect(),

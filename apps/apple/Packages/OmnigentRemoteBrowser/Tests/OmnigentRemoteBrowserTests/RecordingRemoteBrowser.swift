@@ -10,6 +10,9 @@ import Synchronization
 nonisolated final class RecordingBrowserDriver: RemoteBrowserDriverProtocol {
   private let calls = Mutex<[String]>([])
   private let failure = Mutex<(any Error & Sendable)?>(nil)
+  private let sentSettings = Mutex<[RemoteBrowserSettingsUpdate]>([])
+  var settings: [RemoteBrowserSettingsUpdate] { sentSettings.withLock { $0 } }
+
   private let sentMice = Mutex<[MouseInput]>([])
   private let sentKeys = Mutex<[KeyInput]>([])
   private let sentIme = Mutex<[ImeInput]>([])
@@ -37,7 +40,10 @@ nonisolated final class RecordingBrowserDriver: RemoteBrowserDriverProtocol {
   func takeControl() { record("take") }
   func releaseControl() { record("release") }
   func replyDialog(id: String, accept: Bool, text: String?) { record("dialog \(id)") }
-  func updateSettings(update: RemoteBrowserSettingsUpdate) { record("settings") }
+  func updateSettings(update: RemoteBrowserSettingsUpdate) {
+    sentSettings.withLock { $0.append(update) }
+    record("settings")
+  }
   func mouse(input: MouseInput) throws {
     sentMice.withLock { $0.append(input) }
     try recordThrowing("mouse")

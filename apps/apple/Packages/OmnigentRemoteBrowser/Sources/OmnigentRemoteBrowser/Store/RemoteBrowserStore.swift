@@ -55,7 +55,10 @@ public final class RemoteBrowserStore {
     didSet { rendererChanged(from: oldValue) }
   }
 
-  @ObservationIgnored private var driver: (any RemoteBrowserDriverProtocol)?
+  var pendingStreamChange: RemoteStreamChange?
+  @ObservationIgnored var streamChangeExpiry: Task<Void, Never>?
+  @ObservationIgnored var streamInspectors = 0
+  @ObservationIgnored private(set) var driver: (any RemoteBrowserDriverProtocol)?
   @ObservationIgnored private var events: Task<Void, Never>?
   @ObservationIgnored private var viewSize = CGSize.zero
   @ObservationIgnored private var screenScale = 1.0
@@ -122,6 +125,7 @@ public final class RemoteBrowserStore {
     }
     applyViewport()
     driver.start()
+    if streamInspectors > 0 { requestStreamStats(true) }
   }
 
   /// The protocol v1.1 features the host offers (all off until it says).
@@ -207,6 +211,7 @@ public final class RemoteBrowserStore {
 
   /// Stops streaming for good.
   public func detach() {
+    clearStreamChange()
     driver?.stop()
     driver = nil
     events?.cancel()
@@ -300,7 +305,7 @@ public final class RemoteBrowserStore {
   }
 
   /// Shows a notice for a few seconds.
-  private func show(_ message: String) {
+  func show(_ message: String) {
     Self.log.notice("\(message, privacy: .public)")
     notice = message
     noticeExpiry?.cancel()
@@ -320,6 +325,9 @@ public final class RemoteBrowserStore {
     switch event {
     case .state(let snapshot):
       self.snapshot = snapshot
+      if let change = pendingStreamChange, !canSendInput || change.matches(snapshot.settings) {
+        clearStreamChange()
+      }
       if let url = snapshot.nav?.url, !url.isEmpty { lastURL = url }
     case .video(let frame):
       renderer?.enqueue(frame)
@@ -330,6 +338,7 @@ public final class RemoteBrowserStore {
       closedReason = reason
     case .notice(let notice):
       if notice.userFacing {
+        clearStreamChange()
         show(notice.message)
       } else {
         Self.log.debug("remote browser: \(notice.message, privacy: .public)")

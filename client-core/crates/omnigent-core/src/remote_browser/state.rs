@@ -18,6 +18,8 @@ pub struct TabState {
     pub mode: Option<AttachMode>,
     /// Optional capabilities the host announced.
     pub features: Vec<String>,
+    /// Stream codecs the current host can send.
+    pub codecs: Vec<String>,
     /// Navigation.
     pub nav: Option<NavState>,
     /// Control ownership.
@@ -55,6 +57,7 @@ impl Default for TabState {
             host_version: None,
             mode: None,
             features: Vec::new(),
+            codecs: Vec::new(),
             nav: None,
             control: None,
             cursor: CursorUpdate {
@@ -86,6 +89,7 @@ impl TabState {
         self.host_version = Some(hello.host_version.clone());
         self.mode = Some(hello.mode.clone());
         self.features.clone_from(&hello.features);
+        self.codecs.clone_from(&hello.codecs);
         self.viewport = Some(hello.viewport);
         // The `viewport` message right after setup carries the v1.1 fields.
         self.viewport_scope = ViewportScope::Tab;

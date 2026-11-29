@@ -56,7 +56,8 @@
       var showSessions: (@MainActor () -> Void)?
       if sessions { showSessions = { presses.sessions += 1 } }
       let items = RemotePageMenuItems(
-        store: hosted.store, showSessions: showSessions, editingCustomSize: .constant(false))
+        store: hosted.store, showSessions: showSessions, editingCustomSize: .constant(false),
+        showVideoSettings: { presses.videoSettings += 1 })
       return try InProcessWindow(VStack { items })
     }
 
@@ -73,6 +74,8 @@
       #expect(screen.labels.contains("Profile: work"))
       try await screen.activate("remote-browser.menu.sessions")
       #expect(presses.sessions == 1)
+      try await screen.activate("remote-browser.video")
+      #expect(presses.videoSettings == 1)
       try await screen.activate("remote-browser.menu.handBack")
       #expect(hosted.driverCalls.last == "release")
       try await screen.activate("remote-browser.copyLink")

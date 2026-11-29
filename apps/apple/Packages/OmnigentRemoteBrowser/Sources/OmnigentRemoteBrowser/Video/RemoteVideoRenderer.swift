@@ -13,6 +13,8 @@ public final class RemoteVideoRenderer {
   public var requestKeyframe: (KeyframeReason) -> Void = { _ in }
   /// The decoded picture size changed (a new format), in video pixels.
   public var videoSizeChanged: (CGSize) -> Void = { _ in }
+  /// The display layer accepted a keyframe, including after switching back from JPEG.
+  var keyframeEnqueued: () -> Void = {}
   /// The coded picture size of the current format, in video pixels.
   public private(set) var videoSize: CGSize?
   /// The last wrapping or decode error, for the UI.
@@ -87,6 +89,7 @@ public final class RemoteVideoRenderer {
       let sample = try H264SampleBuffers.sampleBuffer(
         avcc: frame.avcc, format: format, presentationMicroseconds: frame.ptsUs)
       renderer.enqueue(sample)
+      if frame.keyframe { keyframeEnqueued() }
       framesEnqueued += 1
       lastError = nil
     } catch {

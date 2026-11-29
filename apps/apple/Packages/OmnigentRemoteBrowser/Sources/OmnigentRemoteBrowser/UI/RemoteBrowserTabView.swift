@@ -96,6 +96,7 @@ public struct RemoteBrowserTabView: View {
   /// browser's `BrowserTabToolbar`.
   struct RemoteBrowserToolbar: View {
     let store: RemoteBrowserStore
+    @State private var showsVideoSettings = false
 
     var body: some View {
       let navigation = store.navigation
@@ -117,6 +118,12 @@ public struct RemoteBrowserTabView: View {
         }
         RemoteAddressField(store: store)
         RemoteViewportMenu(store: store)
+        Button("Video Settings", systemImage: "slider.horizontal.3") { showsVideoSettings = true }
+          .help("Video Settings")
+          .accessibilityIdentifier("remote-browser.video")
+          .popover(isPresented: $showsVideoSettings) {
+            RemoteStreamSettingsView(store: store).frame(width: 340)
+          }
         Label(store.profile, systemImage: "server.rack")
           .labelStyle(.titleAndIcon)
           .font(.caption)

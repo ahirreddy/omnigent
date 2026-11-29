@@ -27,6 +27,7 @@ public final class RemoteBrowserView: RemotePlatformView {
   private let stillLayer = CALayer()
   private let indicatorLayer = CALayer()
   private var showsVideo = false
+  private var lastStill: StillImage?
   private var lastScroll: RemoteScrollMetrics?
   private var indicatorFade: Task<Void, Never>?
   private var lastViewport: RemoteViewport?
@@ -79,11 +80,14 @@ public final class RemoteBrowserView: RemotePlatformView {
     indicatorLayer.cornerRadius = RemoteScrollIndicator.width / 2
     indicatorLayer.opacity = 0
     stillLayer.contentsGravity = .resize
-    renderer.videoSizeChanged = { [weak self] _ in
-      self?.showsVideo = true
-      self?.relayout()
+    renderer.videoSizeChanged = { [weak self] _ in self?.relayout() }
+    renderer.keyframeEnqueued = { [weak self] in
+      guard let self, !self.showsVideo, self.store.snapshot.settings?.codec != .jpeg else { return }
+      self.showsVideo = true
+      self.relayout()
     }
     store.renderer = renderer
+    updateStill()
     observeStore()
     relayout()
   }
@@ -142,6 +146,7 @@ public final class RemoteBrowserView: RemotePlatformView {
     renderer.layer.frame = rect
     stillLayer.frame = rect
     stillLayer.isHidden = showsVideo
+    renderer.layer.isHidden = !showsVideo
     updateIndicator(content: rect)
     CATransaction.commit()
     cursorChanged()
@@ -238,7 +243,9 @@ public final class RemoteBrowserView: RemotePlatformView {
   }
 
   private func updateStill() {
-    guard let jpeg = store.still?.jpeg else { return }
+    guard let still = store.still, still != lastStill else { return }
+    lastStill = still
+    let jpeg = still.jpeg
     guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
     else {
@@ -246,6 +253,7 @@ public final class RemoteBrowserView: RemotePlatformView {
       return
     }
     stillLayer.contents = image
+    if still.kind == .still, store.snapshot.settings?.codec == .jpeg { showsVideo = false }
   }
 
   private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "view")

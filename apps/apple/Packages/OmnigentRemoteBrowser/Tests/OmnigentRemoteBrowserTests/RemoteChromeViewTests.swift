@@ -99,6 +99,37 @@
   }
 
   @MainActor
+  @Suite("The remote tab's video inspector", .serialized)
+  struct RemoteStreamPanelTests {
+    @Test("The panel restricts codec choices and sends the chosen frame rate")
+    func frameRatePicker() async throws {
+      let hosted = HostedStore()
+      defer { hosted.finish() }
+      var snapshot = HostedStore.snapshot()
+      snapshot.codecs = ["jpeg"]
+      snapshot.settings = RemoteBrowserSettings(
+        maxFps: 15, quality: .medium, scale: 1, codec: .auto)
+      await hosted.hostSends(snapshot)
+      let screen = OffscreenWindow(
+        RemoteStreamSettingsView(store: hosted.store), width: 360, height: 350)
+      defer { screen.close() }
+      screen.settle()
+      let codecTitles = try screen.popupMenu(at: 2).items.map(\.title)
+      #expect(codecTitles.contains("JPEG"))
+      #expect(!codecTitles.contains("H.264"))
+      try screen.choose("60 fps", in: try screen.popupMenu(at: 0))
+      #expect(hosted.connector.driver.settings.last?.maxFps == 60)
+      snapshot.settings?.maxFps = 60
+      snapshot.connection = .attached(mode: .view)
+      await hosted.hostSends(snapshot)
+      screen.settle()
+      let pickers = screen.allViews.compactMap { $0 as? NSPopUpButton }
+      #expect(pickers.count == 4)
+      #expect(pickers.allSatisfy { !$0.isEnabled })
+    }
+  }
+
+  @MainActor
   @Suite("The remote tab's viewport menu", .serialized)
   struct RemoteViewportMenuTests {
     private func menuScreen(_ hosted: HostedStore) -> OffscreenWindow<RemoteViewportMenu> {

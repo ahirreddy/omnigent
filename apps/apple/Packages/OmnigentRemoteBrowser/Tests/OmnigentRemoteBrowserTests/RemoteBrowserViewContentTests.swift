@@ -47,6 +47,34 @@
       surface.relayout()
     }
 
+    @Test("Switching codecs displays JPEG and then H.264 at the same resolution")
+    func streamCodecSwitch() async throws {
+      let hosted = HostedStore()
+      defer { hosted.finish() }
+      let surface = view(hosted)
+      var snapshot = HostedStore.snapshot()
+      snapshot.settings = RemoteBrowserSettings(maxFps: 30, quality: .high, scale: 1, codec: .h264)
+      await hosted.hostSends(snapshot)
+      let frame = try #require(try SharedFixtures.stream(FixtureVideoStream.small).frames.first)
+      hosted.connector.listener?.onVideo(frame: frame)
+      await letTasksRun()
+      #expect(!surface.renderer.layer.isHidden)
+      snapshot.settings?.codec = .jpeg
+      await hosted.hostSends(snapshot)
+      #expect(!surface.renderer.layer.isHidden)
+      let jpeg = try smallImage(.jpeg)
+      hosted.connector.listener?.onStill(still: StillImage(kind: .still, ptsUs: 10, jpeg: jpeg))
+      await letTasksRun()
+      #expect(surface.renderer.layer.isHidden)
+      #expect(surface.layer?.sublayers?.first?.contents != nil)
+      snapshot.settings?.codec = .h264
+      await hosted.hostSends(snapshot)
+      #expect(surface.renderer.layer.isHidden)
+      hosted.connector.listener?.onVideo(frame: frame)
+      await letTasksRun()
+      #expect(!surface.renderer.layer.isHidden)
+    }
+
     @Test("every cursor keyword has a shape, and an unknown one is an arrow")
     func cursorKeywords() async {
       let hosted = HostedStore()

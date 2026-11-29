@@ -18,6 +18,7 @@
     @State private var collapse = RemoteChromeCollapse()
     @State private var editingAddress = false
     @State private var editingCustomSize = false
+    @State private var showsVideoSettings = false
     @State private var dismissedHandoff: String?
     @State private var bottomInset: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -45,6 +46,10 @@
         collapse.scrolled(metrics)
       }
       .onChange(of: store.navigation.url) { collapse.expand() }
+      .sheet(isPresented: $showsVideoSettings) {
+        RemoteStreamSettingsView(store: store)
+          .presentationDetents([.medium, .large])
+      }
       .remoteCustomSizeSheet(store: store, isPresented: $editingCustomSize)
     }
 
@@ -103,7 +108,8 @@
             RemoteAddressPill(store: store, editing: $editingAddress) {
               RemotePageMenu(
                 store: store, showSessions: isPhone ? showSessions : nil,
-                editingCustomSize: $editingCustomSize)
+                editingCustomSize: $editingCustomSize,
+                showVideoSettings: { showsVideoSettings = true })
             }
             if editingAddress {
               Button("Cancel") { editingAddress = false }

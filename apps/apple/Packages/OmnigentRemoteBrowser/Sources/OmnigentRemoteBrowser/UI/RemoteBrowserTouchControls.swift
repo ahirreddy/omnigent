@@ -9,11 +9,13 @@
     let store: RemoteBrowserStore
     let showSessions: (@MainActor () -> Void)?
     @Binding var editingCustomSize: Bool
+    let showVideoSettings: () -> Void
 
     var body: some View {
       Menu {
         RemotePageMenuItems(
-          store: store, showSessions: showSessions, editingCustomSize: $editingCustomSize)
+          store: store, showSessions: showSessions, editingCustomSize: $editingCustomSize,
+          showVideoSettings: showVideoSettings)
       } label: {
         Label("Page Menu", systemImage: "list.bullet.below.rectangle")
           .labelStyle(.iconOnly)
@@ -31,6 +33,7 @@
     let store: RemoteBrowserStore
     let showSessions: (@MainActor () -> Void)?
     @Binding var editingCustomSize: Bool
+    let showVideoSettings: () -> Void
 
     var body: some View {
       let status = RemoteControlStatus(
@@ -71,6 +74,8 @@
         }
         .accessibilityIdentifier("remote-browser.viewport")
         RemoteMobileSiteButton(store: store)
+        Button("Video Settings", systemImage: "slider.horizontal.3", action: showVideoSettings)
+          .accessibilityIdentifier("remote-browser.video")
       }
       Section {
         Label("Profile: \(store.profile)", systemImage: "server.rack")

@@ -1025,6 +1025,8 @@ pub struct RemoteBrowserSnapshot {
     pub scroll: Option<RemoteScrollMetrics>,
     /// The protocol v1.1 features the host announced.
     pub capabilities: RemoteBrowserCapabilities,
+    /// Stream codecs the current host advertised.
+    pub codecs: Vec<String>,
     /// Effective settings.
     pub settings: Option<RemoteBrowserSettings>,
     /// The latest stats, while requested.
