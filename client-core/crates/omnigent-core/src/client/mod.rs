@@ -62,6 +62,7 @@ mod journal;
 pub(crate) mod json;
 pub mod mcp_tools;
 pub mod pdf_comments;
+pub mod pending_pull_request_review;
 pub mod pin_order;
 pub mod policy_registry;
 pub mod proactive_agent;

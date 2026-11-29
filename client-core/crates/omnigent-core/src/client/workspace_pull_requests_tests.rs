@@ -273,3 +273,159 @@ fn host_comment_edits_require_a_recognized_answer_and_never_switch_to_classic() 
     );
     assert!(!calls.iter().any(|r| r.url.contains(LEGACY)));
 }
+
+#[test]
+fn host_pending_review_reads_validate_private_draft_counts_and_missing_grants() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut methods = READS.to_vec();
+    methods.push("GetPendingReview");
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    let draft = json!({"id":"draft-a","body":"Earlier draft","can_update":true,"can_delete":true});
+    let mut page = json!({"object":"session.github.pr_pending_review","head_sha":"head-a","review":{"id":"review-a","body":"","commit_oid":"head-a","read_count":1,"comment_count":2},"threads":[{"path":"notes.md","line":3,"comments":{"data":[draft]}}],"unplaced":[],"complete":false});
+    let partial = json!({"payload":page});
+    page["complete"] = true.into();
+    let bad_count = json!({"payload":page});
+    page["review"]["read_count"] = 2.into();
+    page["unplaced"] = json!([draft]);
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetPendingReview"),
+        vec![partial, bad_count, json!({"payload":page})]
+            .into_iter()
+            .map(|v| Reply::json(200, v.to_string()))
+            .collect(),
+    );
+    let read = || block_on(core.pending_pull_request_review("conv_a", URL));
+    let received = read().unwrap();
+    assert!(!received.complete);
+    assert_eq!(received.review.unwrap().comment_count, 2);
+    assert_eq!(received.drafts[0].path.as_deref(), Some("notes.md"));
+    for _ in 0..2 {
+        assert!(matches!(
+            read(),
+            Err(SessionError::MalformedResponse { .. })
+        ));
+    }
+    let start = super::pending_pull_request_review::Change::Start {
+        commit: "head-a".into(),
+    };
+    assert!(matches!(
+        block_on(core.change_pending_pull_request_review("conv_a", URL, &start)),
+        Err(SessionError::Rejected { status: 501, .. })
+    ));
+    assert!(
+        !core
+            .transport()
+            .taken()
+            .iter()
+            .any(|r| r.url.contains(LEGACY) || r.url.ends_with("StartPendingReview"))
+    );
+}
+
+#[test]
+fn host_pending_review_writes_pin_the_review_and_validate_the_provider_receipt() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut methods = READS.to_vec();
+    methods.extend([
+        "AddPendingReviewComment",
+        "UpdatePendingReviewComment",
+        "SubmitPendingReview",
+    ]);
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    for (method, change, receipt, request) in pending_review_write_cases() {
+        let target = format!("{PREFIX}{method}");
+        let mut wrong = receipt.clone();
+        match method {
+            "UpdatePendingReviewComment" => wrong["comment_id"] = "another".into(),
+            "AddPendingReviewComment" => wrong["thread_id"] = "another".into(),
+            _ => wrong["review"]["state"] = "PENDING".into(),
+        }
+        core.transport().enqueue(
+            "POST",
+            &target,
+            [wrong, receipt]
+                .into_iter()
+                .map(|v| Reply::json(200, json!({"payload":v}).to_string()))
+                .collect(),
+        );
+        let change_review =
+            || block_on(core.change_pending_pull_request_review("conv_a", URL, &change));
+        assert!(matches!(
+            change_review(),
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+        assert!(change_review().is_ok());
+        let calls = core.transport().taken();
+        let sends = calls
+            .iter()
+            .filter(|r| r.url.ends_with(method))
+            .collect::<Vec<_>>();
+        assert_eq!(sends.len(), 2);
+        assert_eq!(body_json(sends[0]), request);
+        assert!(!calls.iter().any(|r| r.url.contains(LEGACY)));
+    }
+}
+
+fn pending_review_write_cases() -> [(
+    &'static str,
+    super::pending_pull_request_review::Change,
+    serde_json::Value,
+    serde_json::Value,
+); 3] {
+    use super::pending_pull_request_review::{Change, Event};
+    [
+        (
+            "UpdatePendingReviewComment",
+            Change::Edit {
+                review: "review-a".into(),
+                comment: "draft-a".into(),
+                digest: "original-digest".into(),
+                body: "Revised".into(),
+            },
+            json!({"pr_url":URL,"comment_id":"draft-a","body":"Revised"}),
+            json!({"pr_url":URL,"pending_review_id":"review-a","comment_node_id":"draft-a","expected_body_sha256":"original-digest","body":"Revised"}),
+        ),
+        (
+            "AddPendingReviewComment",
+            Change::Reply {
+                review: "review-a".into(),
+                head: "head-a".into(),
+                thread: "thread-a".into(),
+                body: "Reply".into(),
+            },
+            json!({"pr_url":URL,"review_id":"review-a","thread_id":"thread-a","comment":{"id":"new","body":"Reply"}}),
+            json!({"pr_url":URL,"pending_review_id":"review-a","expected_head_oid":"head-a","in_reply_to_thread_id":"thread-a","body":"Reply"}),
+        ),
+        (
+            "SubmitPendingReview",
+            Change::Submit {
+                review: "review-a".into(),
+                commit: "head-a".into(),
+                event: Event::RequestChanges,
+                body: "Please revise".into(),
+            },
+            json!({"pr_url":URL,"event":"REQUEST_CHANGES","state":"CHANGES_REQUESTED","review":{"id":"review-a","state":"CHANGES_REQUESTED","commit_oid":"head-a"}}),
+            json!({"pr_url":URL,"pending_review_id":"review-a","commit_oid":"head-a","event":"REQUEST_CHANGES","body":"Please revise"}),
+        ),
+    ]
+}

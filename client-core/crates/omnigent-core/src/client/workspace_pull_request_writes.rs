@@ -4,12 +4,18 @@ use serde_json::Value;
 
 use super::requests::acknowledgement;
 use super::workspace_connect::SERVICE;
-use super::workspace_pull_requests::github_path;
+use super::workspace_pull_requests::{github_path, method_missing};
 use super::{ClientCore, SessionError, lock};
 use crate::http::{HttpHeader, HttpTransport};
 
 fn write_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
+        "pending-review/start" => "StartPendingReview",
+        "pending-review/submit" => "SubmitPendingReview",
+        "pending-review/discard" => "DiscardPendingReview",
+        "pending-review/add" => "AddPendingReviewComment",
+        "pending-review/edit" => "UpdatePendingReviewComment",
+        "pending-review/delete" => "DeletePendingReviewComment",
         "labels" => "UpdateLabels",
         "reviewers" => "UpdateReviewers",
         "merge" => "MergePullRequest",
@@ -45,6 +51,14 @@ fn write_body(resource: &str, original: &Value) -> Value {
 
 fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
     match method {
+        "StartPendingReview"
+        | "SubmitPendingReview"
+        | "DiscardPendingReview"
+        | "AddPendingReviewComment"
+        | "UpdatePendingReviewComment"
+        | "DeletePendingReviewComment" => {
+            super::pending_pull_request_review::confirmed(method, request, payload)
+        }
         "UpdateLabels" => payload["labels"].is_array(),
         "UpdateReviewers" => payload["reviewers"].is_array(),
         "CreateComment" | "ReplyToReviewThread" => payload["comment"].is_object(),
@@ -78,6 +92,9 @@ impl<T: HttpTransport> ClientCore<T> {
         };
         let epoch = lock(&self.state).epoch;
         let served = self.served_pr_method(session, method).await?;
+        if !served && resource.starts_with("pending-review/") {
+            return Err(method_missing(method));
+        }
         let (target, body) = if served {
             (
                 format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}"),

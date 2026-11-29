@@ -68,6 +68,7 @@ pub mod inbox_items;
 pub mod nested_creation;
 pub mod parquet_lzo;
 pub mod pdf_comments;
+pub mod pending_review;
 pub mod policy_registry;
 pub mod proactive_agent;
 pub mod project_board;

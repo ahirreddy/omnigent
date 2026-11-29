@@ -37,6 +37,7 @@ fn read_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
         "" => "GetPullRequest",
         "changes" => "ListPullRequestFiles",
+        "pending-review" => "GetPendingReview",
         "diff" => "GetPullRequestDiff",
         "commits" => "ListPullRequestCommits",
         "commit-diff" => "GetCommitDiff",
@@ -77,7 +78,7 @@ fn resource_request(resource: &str, segments: &[&str], query: &[(&str, String)])
     Value::Object(body)
 }
 
-fn method_missing(method: &str) -> SessionError {
+pub(super) fn method_missing(method: &str) -> SessionError {
     SessionError::Rejected {
         status: 501,
         message: format!("This session’s host does not offer {method} to this account."),
