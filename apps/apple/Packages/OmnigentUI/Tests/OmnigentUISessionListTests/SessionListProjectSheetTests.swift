@@ -54,13 +54,19 @@
       #expect(marker([needs, working, failed]) == .needsYou(requests: 1))
       #expect(marker([needs, summary("m", .needsYou)], counts: ["m": 3]) == .needsYou(requests: 4))
       #expect(marker([working, idle]) == .working)
+      var background = SessionRowInfo()
+      background.backgroundOnly = true
+      #expect(marker([working], info: ["w": background]) == .background)
+      #expect(marker([working], unread: ["w"], info: ["w": background]) == .unread)
+      #expect(marker([working], unread: ["w"]) == .working)
     }
 
     @Test("every marker draws differently")
     func markerViews() throws {
       var pictures: Set<Data> = []
       let markers: [SidebarMarker] = [
-        .needsYou(requests: 1), .needsYou(requests: 3), .failed, .disconnected, .unread,
+        .needsYou(requests: 1), .needsYou(requests: 3), .background, .failed, .disconnected,
+        .unread,
       ]
       for marker in markers {
         let rendered = try RenderSupport.render(

@@ -69,6 +69,13 @@ enum SidebarAdapter {
       servers: choices, currentServerID: current?.id)
     state.paging = paging(list.paging)
     state.groupSorts = sorts
+    if display.details.contains(.project) {
+      for project in list.projects {
+        guard let id = project.id else { continue }
+        state.projectsByID[id] = SessionProject(
+          id: id, name: project.name, sessionIds: [], projectID: id, icon: project.icon)
+      }
+    }
     return state
   }
 
@@ -132,6 +139,9 @@ enum SidebarAdapter {
       isUnread: list.isUnread(id), requests: requests(attention))
   }
 
+}
+
+extension SidebarAdapter {
   /// A sidebar summary, including a mute inherited from the viewer's project.
   static func summary(
     _ record: OmnigentCoreFFI.SessionSummary, attention: SessionAttention, list: SessionListStore
@@ -241,6 +251,9 @@ enum SidebarAdapter {
       isDisconnected: configuration.map { executionUnavailableReason(configuration: $0) != nil }
         ?? false)
     info.createdBy = isOwned ? (session.owner == nil ? nil : "You") : session.owner
+    info.backgroundOnly = session.backgroundWorkRunning && session.status == .idle
+    info.projectID = session.projectId
+    info.projectLabel = session.projectLabel
     info.creatorSessionID = session.createdBySessionId
     info.runsOnHost = configuration?.hostId != nil
     info.pullRequest = session.pullRequest.map(pullRequest)

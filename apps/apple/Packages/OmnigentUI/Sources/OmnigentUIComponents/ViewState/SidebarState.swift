@@ -44,6 +44,8 @@ nonisolated public enum SessionSort: String, Hashable, Sendable, CaseIterable, C
 
 /// The web's sidebar row details.
 nonisolated public enum SessionRowDetail: String, Hashable, Sendable, CaseIterable, Codable {
+  /// The project outside its own folder.
+  case project
   /// The relative update time.
   case updated
   /// The environment (host or sandbox).
@@ -56,6 +58,7 @@ nonisolated public enum SessionRowDetail: String, Hashable, Sendable, CaseIterab
   /// The menu title.
   public var title: String {
     switch self {
+    case .project: "Project"
     case .updated: "Updated"
     case .environment: "Environment"
     case .repo: "Repo"
@@ -112,6 +115,12 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   public var isDisconnected: Bool
   /// What the disconnected mark says: "Disconnected", or why a sandbox launch failed.
   public var disconnectedLabel = "Disconnected"
+  /// A background task is still running between turns.
+  public var backgroundOnly = false
+  /// The session’s first-class project ID.
+  public var projectID: String?
+  /// The legacy project name supplied by the session.
+  public var projectLabel: String?
   /// Who created it ("You" for the viewer), for the hover tooltip.
   public var createdBy: String?
   /// The session that created it, when supplied by the server.
@@ -164,6 +173,8 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var rowInfo: [String: SessionRowInfo]
   /// Projects.
   public var projects: [SessionProject]
+  /// First-class projects available to label a row in any grouping.
+  public var projectsByID: [String: SessionProject] = [:]
   /// Saved grids for this desktop account, in creation order.
   public var grids: [SidebarGrid] = []
   /// The server/account a session-row drag belongs to.

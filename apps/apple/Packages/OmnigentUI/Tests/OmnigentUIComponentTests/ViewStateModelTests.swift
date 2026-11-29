@@ -54,7 +54,9 @@ struct ViewStateModelTests {
       ])
     #expect(SessionSort.allCases.map(\.title) == ["Updated", "Created"])
     #expect(
-      SessionRowDetail.allCases.map(\.title) == ["Updated", "Environment", "Repo", "Branch"])
+      SessionRowDetail.allCases.map(\.title) == [
+        "Project", "Updated", "Environment", "Repo", "Branch",
+      ])
     #expect(
       SessionFilter.allCases.map(\.title) == ["All sessions", "Running", "Needs you", "Archived"])
     #expect(Set(SessionFilter.allCases.map(\.systemImage)).count == SessionFilter.allCases.count)

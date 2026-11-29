@@ -14,6 +14,7 @@ struct SessionRow: View {
   /// Pending decisions the user can answer, shown in the Needs you capsule when more than one.
   let attention: Int
   let details: Set<SessionRowDetail>
+  var project: SessionProject?
   /// Whether the harness's mark leads the row, and in which colors (``isActive(_:info:)``).
   var harnessIcon = HarnessIconStyle.hidden
   /// The time the row's age is counted from; `nil` follows the clock.
@@ -89,11 +90,24 @@ struct SessionRow: View {
             .foregroundStyle(session.isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
         }
-        if let line = detailLine {
-          Text(line)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+        if project != nil || detailLine != nil {
+          HStack(spacing: Theme.Spacing.tiny) {
+            if let project {
+              if let icon = project.icon {
+                Text(icon).accessibilityHidden(true)
+              } else {
+                Image(systemName: "folder").accessibilityHidden(true)
+              }
+              Text(project.name)
+            }
+            if let line = detailLine {
+              if project != nil { Text("\u{00B7}") }
+              Text(line)
+            }
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
         }
       }
       Spacer(minLength: 4)
@@ -190,9 +204,8 @@ struct SessionRow: View {
           .help(session.failureMessage.map { "Failed: \($0)" } ?? "Failed")
           .accessibilityLabel("Failed")
       case .working:
-        ProgressView().controlSize(.mini)
-          .help("Running")
-          .accessibilityLabel("Running")
+        SidebarMarkerView(marker: workMarker)
+          .help(workMarker.accessibilityText)
       case .unread, .idle:
         quietTrailing
       }
@@ -243,12 +256,18 @@ struct SessionRow: View {
     return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
   }
 
+  private var workMarker: SidebarMarker {
+    .work(backgroundOnly: info.backgroundOnly, unread: isUnread)
+  }
+
   private var accessibilityLabel: String {
     var parts = [session.title]
+    if let project { parts.append(project.name) }
     switch session.attention {
     case .needsYou:
       parts.append(attention > 1 ? "Needs you, \(attention) requests" : "Needs you")
-    case .failed, .working, .unread: parts.append(session.attention.label)
+    case .failed, .unread: parts.append(session.attention.label)
+    case .working: parts.append(workMarker.accessibilityText)
     case .idle: break
     }
     if info.isDisconnected { parts.append(info.disconnectedLabel) }

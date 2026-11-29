@@ -62,9 +62,15 @@ final class SidebarBehavior {
 nonisolated enum SidebarMarker: Hashable {
   case needsYou(requests: Int)
   case working
+  case background
   case failed
   case disconnected
   case unread
+
+  static func work(backgroundOnly: Bool, unread: Bool) -> Self {
+    guard backgroundOnly else { return .working }
+    return unread ? .unread : .background
+  }
 
   /// The marker for `rows`, or `nil` when none has anything to show.
   static func strongest(_ rows: some Sequence<SidebarRowContent>) -> Self? {
@@ -73,7 +79,8 @@ nonisolated enum SidebarMarker: Hashable {
     for row in rows {
       switch row.session.attention {
       case .needsYou: requests += max(1, row.requests ?? 1)
-      case .working: found.insert(.working)
+      case .working:
+        found.insert(.work(backgroundOnly: row.info.backgroundOnly, unread: row.isUnread))
       case .failed: found.insert(.failed)
       case .unread, .idle:
         if row.info.isDisconnected {
@@ -84,7 +91,7 @@ nonisolated enum SidebarMarker: Hashable {
       }
     }
     if requests > 0 { return .needsYou(requests: requests) }
-    return [Self.working, .failed, .disconnected, .unread].first(where: found.contains)
+    return [Self.working, .background, .failed, .disconnected, .unread].first(where: found.contains)
   }
 
   /// What the marker says to VoiceOver.
@@ -92,6 +99,7 @@ nonisolated enum SidebarMarker: Hashable {
     switch self {
     case .needsYou(let requests): requests > 1 ? "Needs you, \(requests) requests" : "Needs you"
     case .working: "Running"
+    case .background: "Working in the background"
     case .failed: "Failed"
     case .disconnected: "Disconnected"
     case .unread: "Unread"
@@ -188,6 +196,9 @@ struct SidebarMarkerView: View {
         ProgressView().controlSize(.mini)
           .accessibilityLabel(label)
       }
+    case .background:
+      Image(systemName: "terminal")
+        .font(.caption).foregroundStyle(.secondary).accessibilityLabel(label)
     case .failed:
       Image(systemName: "exclamationmark.circle")
         .foregroundStyle(Theme.failure)

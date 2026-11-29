@@ -18,6 +18,21 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
   /// runs: it has no menu, board, drag or drop.
   public var isPlaceholder = false
 
+  /// A row's project label when the enclosing folder does not already identify it.
+  static func rowLabel(
+    info: SessionRowInfo, projectsByID: [String: Self], enclosing: Self?
+  ) -> Self? {
+    if !info.isShared, let enclosing,
+      (info.projectID != nil && enclosing.projectID == info.projectID)
+        || (info.projectLabel != nil && enclosing.name == info.projectLabel)
+    {
+      return nil
+    }
+    if let id = info.projectID, let project = projectsByID[id] { return project }
+    guard let name = info.projectLabel, !name.isEmpty else { return nil }
+    return Self(id: name, name: name, sessionIds: [])
+  }
+
   /// Creates a project.
   /// - Parameters:
   ///   - id: Project id.

@@ -362,7 +362,9 @@ extension SidebarView {
       nests: nestDestinations(for: session))
     return SessionRow(
       session: session, info: row.info, isUnread: row.isUnread, attention: row.requests ?? 0,
-      details: state.display.details, harnessIcon: harnessIcon,
+      details: state.display.details,
+      project: place.projectLabel(for: row.info, in: state),
+      harnessIcon: harnessIcon,
       now: state.list.now, menu: menu, creatorLookup: actions.creatorLookup,
       isSelecting: bulk.isActive, isChecked: bulk.ids.contains(session.id),
       inlineRename: inlineEdit.session?.id == session.id

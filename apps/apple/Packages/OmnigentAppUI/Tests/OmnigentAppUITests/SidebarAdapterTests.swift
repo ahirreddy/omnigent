@@ -95,8 +95,20 @@ struct SidebarAdapterTests {
     #expect(real.count == 1 && !real[0].isPlaceholder && real[0].sessionIds == ["run", "own-run"])
   }
 
+}
+
+extension SidebarAdapterTests {
   @Test("Row info marks shared sessions and names the workspace folder")
   func rowInfo() {
+    var background = session("background", owner: "me")
+    background.projectId = "p1"
+    background.projectLabel = "Alpha"
+    background.backgroundWorkRunning = true
+    let details = SidebarAdapter.rowInfo(background, isOwned: true)
+    #expect(details.backgroundOnly)
+    #expect(details.projectID == "p1" && details.projectLabel == "Alpha")
+    background.status = .running
+    #expect(!SidebarAdapter.rowInfo(background, isOwned: true).backgroundOnly)
     let info = SidebarAdapter.rowInfo(session("a", owner: "other"), isOwned: false)
     #expect(info.isShared)
     #expect(info.repo == "repo")
@@ -125,6 +137,9 @@ struct SidebarAdapterTests {
     #expect(elapsed < .seconds(1))
   }
 
+}
+
+extension SidebarAdapterTests {
   @Test("Row info names the environment once the hosts are read, and carries the draft marker")
   func rowEnvironmentAndDraft() {
     func hosted(_ hostID: String?) -> OmnigentCoreFFI.SessionSummary {
@@ -197,6 +212,9 @@ struct SidebarAdapterTests {
     }
   }
 
+}
+
+extension SidebarAdapterTests {
   @Test("Row info says whether the session's own sandbox is alive, from the list alone")
   func rowSandboxLiveness() {
     // Its runner connected, or the sandbox up with its agent asleep.

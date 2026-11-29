@@ -6,6 +6,13 @@ struct SidebarRowPlace {
   let family: SessionRowFamily
   let target: SidebarDropTarget?
   let detail: String?
+  var enclosingProject: SessionProject?
+
+  func projectLabel(for info: SessionRowInfo, in state: SidebarViewState) -> SessionProject? {
+    guard state.display.details.contains(.project) else { return nil }
+    return SessionProject.rowLabel(
+      info: info, projectsByID: state.projectsByID, enclosing: enclosingProject)
+  }
 }
 
 extension SidebarView {
@@ -39,7 +46,7 @@ extension SidebarView {
     let isNested = family.movesWithFamily(session)
     return SidebarRowPlace(
       family: family, target: isNested ? .project(project) : .projectSlot(project, session.id),
-      detail: layout.detail(of: session))
+      detail: layout.detail(of: session), enclosingProject: project)
   }
 
   func summary(_ id: String) -> SessionSummary? {

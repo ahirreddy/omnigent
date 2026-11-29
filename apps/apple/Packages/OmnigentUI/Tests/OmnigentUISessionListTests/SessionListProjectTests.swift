@@ -33,7 +33,8 @@
       spy.state.projects[0].isMuted = muted
       var actions = spy.actions
       actions.setProjectMuted = { project, value in spy.calls.append("\(project.id) \(value)") }
-      let screen = OffscreenWindow(SidebarHarness(spy: spy, actions: actions), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions), width: 300, height: 800)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: workRow))
       try screen.choose(muted ? "Unmute project" : "Mute project", in: menu)
@@ -284,6 +285,30 @@
       // It is the page that's open, so a click on it stays there.
       try screen.clickRow(workRow + 1)
       #expect(spy.selection == .newSession)
+    }
+  }
+
+  extension SessionListProjectTests {
+    @Test("Pins, other groupings and shared runs identify their own project")
+    func projectRowLabels() {
+      let folder = SessionProject(
+        id: "a", name: "Alpha", sessionIds: [], projectID: "a", icon: "🌱")
+      var info = SessionRowInfo()
+      func label(in enclosing: SessionProject?) -> SessionProject? {
+        SessionProject.rowLabel(info: info, projectsByID: ["a": folder], enclosing: enclosing)
+      }
+      #expect(label(in: nil) == nil)
+      info.projectID = "a"
+      info.projectLabel = "Original"
+      #expect(label(in: nil) == folder)
+      #expect(label(in: folder) == nil)
+      info.isShared = true
+      #expect(label(in: folder) == folder)
+      info.projectID = nil
+      #expect(label(in: folder)?.name == "Original")
+      info.isShared = false
+      info.projectLabel = "Alpha"
+      #expect(label(in: folder) == nil)
     }
   }
 #endif
