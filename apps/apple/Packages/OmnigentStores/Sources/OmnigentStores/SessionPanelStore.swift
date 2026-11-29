@@ -19,6 +19,10 @@ public final class SessionPanelStore {
   public internal(set) var hostPullRequestMethods: CreationLoad<Set<String>> = .idle
   /// The last host read failed while an earlier detail is still on screen.
   public internal(set) var detailRefreshError: CoreError?
+  var failedHostReads = 0
+  var lastHostAvailability: SessionHostAvailability = .unknown
+  var hostReturnedAt: Date?
+  @ObservationIgnored var hostAvailability: @MainActor () -> SessionHostAvailability = { .unknown }
   /// The linked pull requests.
   public private(set) var pullRequests: CreationLoad<SessionPullRequests> = .idle
   /// The pull request the panel shows in detail; `nil` shows the list.
@@ -205,6 +209,12 @@ extension ConnectionStore {
   public func makePanelStore(_ sessionID: String) -> SessionPanelStore? {
     guard let core else { return nil }
     let store = SessionPanelStore(sessionID: sessionID, core: core)
+    store.hostAvailability = { [weak self] in
+      guard let online = self?.openConversation(sessionID)?.header?.settings?.hostOnline else {
+        return .unknown
+      }
+      return online ? .online : .offline
+    }
     store.viewedScope = { [weak self] in
       self?.connectedServer.map {
         PullRequestViewedScope(server: $0.baseUrl, user: $0.userId)

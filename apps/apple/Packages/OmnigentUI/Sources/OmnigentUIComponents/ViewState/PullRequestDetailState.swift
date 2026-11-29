@@ -4,6 +4,8 @@ public import Foundation
 nonisolated public enum PullRequestDetailContent: Hashable, Sendable {
   /// The first read is in flight.
   case loading
+  /// A scoped host read is reconnecting, retryable, or waiting for the provider.
+  case hostRecovery(title: String, message: String?, retry: Bool)
   /// The read failed, with the host's reason.
   case failed(String)
   /// There is nothing to show, and why.
@@ -18,7 +20,7 @@ nonisolated public enum PullRequestDetailContent: Hashable, Sendable {
     switch self {
     case .ready(let state): (state.url, state.providerName)
     case .stored(let state): (state.url, state.providerName)
-    case .loading, .failed, .unavailable: nil
+    case .loading, .failed, .unavailable, .hostRecovery: nil
     }
   }
 }

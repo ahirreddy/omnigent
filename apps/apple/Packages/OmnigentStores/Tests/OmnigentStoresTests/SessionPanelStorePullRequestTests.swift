@@ -349,4 +349,40 @@ struct SessionPanelStorePullRequestTests {
     #expect(!PullRequestWriteEvidence.checkProvider.confirmed(by: page, account: "reader"))
   }
 
+  @Test func aBriefHostBlipIsQuietAndAColdHostRecoversWithoutConfusingAccountErrors() async throws {
+    let server = PullRequestServer(hostPage: true)
+    let store = try await connectedStore(server)
+    server.workspaceDetail.withLock { $0 = .json("{}", status: 503) }
+    await store.showPullRequest(prURL)
+    #expect(store.hostRecovery == .waiting)
+    await store.reloadDetail()
+    #expect(store.hostRecovery == .reconnecting)
+    await store.reloadDetail()
+    #expect(store.hostRecovery == .unreachable(returned: false))
+    #expect(!store.observeHostAvailability(.offline))
+    #expect(store.observeHostAvailability(.online))
+    #expect(!store.observeHostAvailability(.online))
+    #expect(store.hostRecovery == .unreachable(returned: true))
+    let checking =
+      #"{"object":"session.github.info","available":true,"auth":{"authenticated":false,"accounts":[{"login":"reader","state":"timeout"}]}}"#
+    server.workspaceDetail.withLock { $0 = .json("{\"payload\":\(checking)}") }
+    await store.reloadDetail()
+    #expect(store.hostRecovery == .repository)
+    server.workspaceDetail.withLock {
+      $0 = .json("{\"payload\":\(checking.replacingOccurrences(of: "timeout", with: "error"))}")
+    }
+    await store.reloadDetail()
+    #expect(store.hostRecovery == nil)
+    server.workspaceDetail.withLock { $0 = nil }
+    await store.reloadDetail()
+    server.workspaceDetail.withLock { $0 = .json("{}", status: 503) }
+    await store.reloadDetail()
+    #expect(!store.showsLastLoadedHostDetail && store.detail.value?.pullRequest?.title == "Fix")
+    await store.reloadDetail()
+    #expect(store.showsLastLoadedHostDetail)
+    server.workspaceDetail.withLock { $0 = nil }
+    await store.reloadDetail()
+    #expect(!store.showsLastLoadedHostDetail)
+  }
+
 }

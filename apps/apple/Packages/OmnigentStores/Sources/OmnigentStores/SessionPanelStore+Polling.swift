@@ -79,6 +79,7 @@ extension SessionPanelStore {
   /// The open PR's interval while the panel shows it.
   var detailPollInterval: Duration? {
     guard watchers[.panel] != nil, openPullRequest != nil else { return nil }
+    if hostRecovery == .repository { return .seconds(2) }
     let polling = detail.value?.polling ?? pullRequestPollingWithoutInfo()
     return polling.panelMs.map { .milliseconds($0) }
   }

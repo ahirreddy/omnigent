@@ -546,6 +546,9 @@ pub struct PullRequestAccount {
     pub login: String,
     /// The CLI's active account for the host.
     pub active: bool,
+    /// The host's authentication check, when reported.
+    #[uniffi(default)]
+    pub state: Option<String>,
 }
 
 impl From<core::PullRequestAccount> for PullRequestAccount {
@@ -553,6 +556,7 @@ impl From<core::PullRequestAccount> for PullRequestAccount {
         Self {
             login: account.login,
             active: account.active,
+            state: account.state,
         }
     }
 }

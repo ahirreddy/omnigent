@@ -1,3 +1,4 @@
+public import OmnigentWorkspaceUI
 public import SwiftUI
 
 /// The right panel's fixed tabs: the web's Files, Changes, Pull Requests, Tasks and Agents, the
@@ -262,6 +263,10 @@ public struct PullRequestPanelExtras {
   public var openInTab: (@MainActor () -> Void)?
   /// The user checked an uncertain change on its provider.
   public var acknowledgeWrite: (@MainActor () -> Void)?
+  /// The session reports an explicit host liveness state.
+  public var hostAvailability: SessionHostAvailability = .unknown
+  /// Observes a host return while this PR view is open.
+  public var hostStatusChanged: (@MainActor (SessionHostAvailability) -> Void)?
   /// The host could not refresh previously loaded detail.
   public var showsLastLoadedDetail = false
   /// The PR shown in detail; `nil` shows the list.

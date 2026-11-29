@@ -61,7 +61,13 @@ enum PullRequestPanelSlots {
     if panel.hasUnconfirmedPullRequestWrite {
       extras.acknowledgeWrite = { panel.acknowledgePullRequestWrite() }
     }
-    extras.showsLastLoadedDetail = panel.detailRefreshError != nil
+    extras.showsLastLoadedDetail = panel.showsLastLoadedHostDetail
+    extras.hostAvailability = panel.reportedHostAvailability
+    extras.hostStatusChanged = { availability in
+      if panel.observeHostAvailability(availability), panel.openPullRequest != nil {
+        Task { await panel.reloadDetail() }
+      }
+    }
     extras.error = panel.editError?.message
     extras.actions = actions(panel, canEdit: canEdit)
     return extras

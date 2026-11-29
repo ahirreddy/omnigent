@@ -31,7 +31,8 @@ struct PullRequestDetailView: View {
         PullRequestWriteNotice(checkAgain: actions.refresh, acknowledge: acknowledge)
       } else if extras.showsLastLoadedDetail {
         PullRequestErrorBar(
-          message: "Showing the last detail from this session’s host.", dismiss: nil)
+          message: "Can’t reach this session’s machine right now. Showing what was loaded before.",
+          dismiss: nil)
       }
       if let error = extras.error, extras.acknowledgeWrite == nil {
         PullRequestErrorBar(message: error, dismiss: actions.dismissError)
@@ -40,6 +41,18 @@ struct PullRequestDetailView: View {
       case .loading:
         LoadingCaption(title: "Loading pull request\u{2026}")
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+      case .hostRecovery(let title, let message, let retry):
+        ContentUnavailableView {
+          Label(title, systemImage: retry ? "network.slash" : "arrow.triangle.2.circlepath")
+        } description: {
+          if let message { Text(message) }
+        } actions: {
+          if retry, let refresh = actions.refresh {
+            Button("Check again", action: refresh)
+          } else {
+            ProgressView().controlSize(.small)
+          }
+        }
       case .failed(let message):
         ContentUnavailableView {
           Label("Couldn't Load the Pull Request", systemImage: "exclamationmark.triangle")

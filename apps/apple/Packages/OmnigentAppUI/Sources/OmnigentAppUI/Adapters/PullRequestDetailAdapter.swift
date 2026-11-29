@@ -16,6 +16,9 @@ enum PullRequestDetailAdapter {
     _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake
   ) -> PullRequestDetailContent? {
     guard panel.openPullRequest != nil else { return nil }
+    if sandbox == .awake, let recovery = panel.hostRecovery {
+      return recoveryContent(recovery)
+    }
     if let stored = stored(panel, sandbox: sandbox) { return stored }
     let content = content(detail: panel.detail, files: panel.files.value, canEdit: canEdit)
     guard case .ready(var state) = content else { return content }
@@ -38,6 +41,29 @@ enum PullRequestDetailAdapter {
       state.merge = nil
     }
     return .ready(state)
+  }
+
+  private static func recoveryContent(_ recovery: PullRequestHostRecovery)
+    -> PullRequestDetailContent
+  {
+    switch recovery {
+    case .waiting: return .loading
+    case .reconnecting:
+      return .hostRecovery(
+        title: "Reconnecting to this session’s machine…", message: nil, retry: false)
+    case .unreachable(let returned):
+      return .hostRecovery(
+        title: "Can’t reach this session’s machine",
+        message: returned
+          ? "It came back online but isn’t answering yet."
+          : "It didn’t answer. Check again in a moment.",
+        retry: true)
+    case .repository:
+      return .hostRecovery(
+        title: "Checking this repository",
+        message: "The session’s machine just came back online and is checking the repository.",
+        retry: false)
+    }
   }
 
   /// The content from the store's values.

@@ -407,6 +407,8 @@ pub struct PullRequestAccount {
     pub login: String,
     /// The CLI's active account for the host.
     pub active: bool,
+    /// The host's authentication check, when reported.
+    pub state: Option<String>,
 }
 
 /// `session.github.info`: the session's linked PRs, the selected one's detail, and what the
@@ -779,6 +781,7 @@ fn decode_accounts(object: &Map<String, Value>) -> Result<Vec<PullRequestAccount
             Ok(PullRequestAccount {
                 login: req_str(account, "login")?,
                 active: opt_bool(account, "active")?.unwrap_or(false),
+                state: opt_str(account, "state")?,
             })
         })
         .collect()

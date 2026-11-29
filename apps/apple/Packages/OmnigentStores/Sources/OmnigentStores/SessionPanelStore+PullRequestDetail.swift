@@ -127,6 +127,7 @@ extension SessionPanelStore {
   }
 
   private func clearReviewThreads() {
+    failedHostReads = 0
     stackReadGeneration += 1
     readStack = .idle
     readStackScope = nil
@@ -159,6 +160,7 @@ extension SessionPanelStore {
       result = .failed(coreError(error))
     }
     guard current == detailGeneration, openPullRequest == url else { return }
+    observeHostRead(result)
     if let failure = result.error, usesHostPullRequests, detail.value != nil,
       failure.isHostOffline || failure.isConnectivityProblem
     {

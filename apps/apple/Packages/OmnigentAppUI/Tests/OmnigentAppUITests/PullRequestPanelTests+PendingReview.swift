@@ -1,12 +1,26 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentTestSupport
+import OmnigentUIComponents
+import OmnigentViewTesting
+import OmnigentViewTextReading
 import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
 
 extension PullRequestPanelTests {
+  @Test func anUnreachableHostOffersAnExplicitRetry() throws {
+    var extras = PullRequestPanelExtras()
+    extras.detail = .hostRecovery(
+      title: "Can’t reach this session’s machine", message: nil, retry: true)
+    extras.actions.refresh = {}
+    let view = PullRequestsPanel(state: .loading, extras: extras, open: nil, refresh: nil)
+    let shown = OffscreenWindow(view, width: 600, height: 400)
+    defer { shown.close() }
+    #expect(try shown.shows("Check again"))
+  }
+
   func servePendingReview(on server: AppServer, detail: String) {
     let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
     server.route(
