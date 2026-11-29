@@ -220,7 +220,9 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub(crate) async fn creation_capabilities(&self) -> Result<CreationCapabilities, SessionError> {
-        let value = self.get_json("/v1/info", &[]).await?;
+        let value = self
+            .server_info(super::requests::InfoReadMode::Share)
+            .await?;
         // The new-session composer stages files before a session exists.
         self.record_attachment_policy(&value);
         CreationCapabilities::from_value(&value)

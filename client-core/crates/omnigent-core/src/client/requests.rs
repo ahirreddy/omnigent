@@ -23,6 +23,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use url::Url;
@@ -33,6 +34,15 @@ use super::{ClientCore, SessionError, lock};
 use crate::attachments::policy::is_identifier;
 use crate::auth::mode::error_text;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InfoReadMode {
+    Share,
+    Refresh,
+}
+
+/// Only overlapping capability reads retain this result.
+pub(super) type InfoRead = futures::lock::Mutex<Option<Result<Arc<Value>, SessionError>>>;
 
 /// The largest page any list route accepts.
 pub(crate) const MAX_PAGE_LIMIT: u32 = 1000;
@@ -215,6 +225,12 @@ fn keyed_by(mut request: HttpRequest, addressing: &Addressing) -> HttpRequest {
             .push(HttpHeader::new(SLICE_KEY_HEADER, host.as_str()));
     }
     request
+}
+
+fn parse_json(response: &HttpResponse, path: &str) -> Result<Value, SessionError> {
+    serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
+        detail: format!("{path}: {error}"),
+    })
 }
 
 impl<T: HttpTransport> ClientCore<T> {
@@ -493,11 +509,23 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub(crate) async fn read(&self, prepared: Prepared) -> Result<HttpResponse, SessionError> {
+        self.read_with_bearer_revision(prepared, None).await
+    }
+
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    async fn read_with_bearer_revision(
+        &self,
+        prepared: Prepared,
+        bearer_revision: Option<u64>,
+    ) -> Result<HttpResponse, SessionError> {
         let result = self
             .send_routed(prepared.request, prepared.addressing)
             .await;
         let mut state = lock(&self.state);
-        if state.epoch != prepared.epoch || !state.is_connected() {
+        if state.epoch != prepared.epoch
+            || !state.is_connected()
+            || bearer_revision.is_some_and(|revision| state.bearer_revision != revision)
+        {
             return Err(SessionError::NotConnected);
         }
         let response = result.map_err(read_transport_error)?;
@@ -513,6 +541,55 @@ impl<T: HttpTransport> ClientCore<T> {
             403 => Err(SessionError::Forbidden),
             status => Err(SessionError::HttpStatus { status }),
         }
+    }
+
+    /// An explicit refresh starts a new read. Feature consumers can join it until it completes.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn server_info(&self, mode: InfoReadMode) -> Result<Arc<Value>, SessionError> {
+        let (flight, epoch, revision) = {
+            let mut state = lock(&self.state);
+            if !state.is_connected() {
+                return Err(SessionError::NotConnected);
+            }
+            let flight = if mode == InfoReadMode::Share
+                && let Some(flight) = state.info_read.upgrade()
+            {
+                flight
+            } else {
+                let flight = Arc::new(InfoRead::default());
+                state.info_read = Arc::downgrade(&flight);
+                flight
+            };
+            (flight, state.epoch, state.bearer_revision)
+        };
+        // Dropping the reader releases the async lock. The next waiter can issue its own read.
+        let mut result = flight.lock().await;
+        {
+            let state = lock(&self.state);
+            if state.epoch != epoch || state.bearer_revision != revision {
+                return Err(SessionError::NotConnected);
+            }
+        }
+        if let Some(previous) = &*result {
+            return previous.clone();
+        }
+        let prepared = self.prepare("GET", "/v1/info", &[], None)?;
+        if prepared.epoch != epoch {
+            return Err(SessionError::NotConnected);
+        }
+        let read = self
+            .read_with_bearer_revision(prepared, Some(revision))
+            .await
+            .and_then(|response| parse_json(&response, "/v1/info").map(Arc::new));
+        let mut state = lock(&self.state);
+        if Weak::ptr_eq(&state.info_read, &Arc::downgrade(&flight)) {
+            state.info_read = Weak::new();
+        }
+        if read.is_ok() && (state.epoch != epoch || state.bearer_revision != revision) {
+            return Err(SessionError::NotConnected);
+        }
+        result.replace(read.clone());
+        read
     }
 
     /// `GET path` and parse the body as JSON.
@@ -537,9 +614,7 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
     ) -> Result<Value, SessionError> {
         let response = self.read(prepared).await?;
-        serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
-            detail: format!("{path}: {error}"),
-        })
+        parse_json(&response, path)
     }
 
     /// Sends a write and applies the write status policy.

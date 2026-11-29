@@ -174,9 +174,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 
 ## Native apps: loading
 
-- [ ] **`/v1/info` once per connection:** the connect, the offered pages, skills, creation,
-  pull requests and server settings each read it. One read per connection in the core would
-  save those round trips on a remote server.
+- [ ] **Reduce sequential `/v1/info` reads.** The core retains queue protocol support from
+  connection discovery and shares overlapping feature reads, including remote New Tab, skills,
+  creation and pull requests. A later read fetches current flags. Refreshing pages, settings
+  or harness setup starts a fresh request that subsequent feature readers can join. Further
+  reuse across separate reads needs an invalidation signal for mutable capabilities.
 
 ## Apps
 

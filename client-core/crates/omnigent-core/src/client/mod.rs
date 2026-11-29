@@ -220,6 +220,8 @@ struct State {
     connected: Option<ConnectedServer>,
     /// Only the most recent explicit capability refresh may change the connected protocol.
     server_pages_reads: u64,
+    info_read: std::sync::Weak<requests::InfoRead>,
+    bearer_revision: u64,
     /// Bumped by every connect and disconnect; results from an older epoch are discarded.
     epoch: u64,
     summaries: BTreeMap<String, SessionSummary>,
@@ -282,6 +284,7 @@ impl State {
     fn reset_connection_state(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.connected = None;
+        self.info_read = std::sync::Weak::new();
         self.link_watched = false;
         self.link_down = false;
         self.summaries.clear();
@@ -686,7 +689,10 @@ impl<T: HttpTransport> ClientCore<T> {
             .as_mut()
             .filter(|connection| connection.is_connected())
             .ok_or(SessionError::NotConnected)?;
-        connection.rotate_bearer(bearer).map_err(SessionError::Auth)
+        connection.rotate_bearer(bearer)?;
+        state.bearer_revision = state.bearer_revision.wrapping_add(1);
+        state.info_read = std::sync::Weak::new();
+        Ok(())
     }
 
     /// Whether the core is connected.

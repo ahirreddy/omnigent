@@ -1342,7 +1342,9 @@ impl<T: HttpTransport> ClientCore<T> {
             (state.epoch, state.server_pages_reads)
         };
         let path = "/v1/info";
-        let result = self.get_json(path, &[]).await;
+        let result = self
+            .server_info(super::requests::InfoReadMode::Refresh)
+            .await;
         self.dispatch();
         let info = result?;
         let pages = ServerPages::from_value(&info).map_err(malformed(path))?;

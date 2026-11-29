@@ -163,7 +163,7 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub async fn remote_browsers_offered(&self) -> Result<bool, SessionError> {
-        let value = self.get_json("/v1/info", &[]).await;
+        let value = self.server_info(super::requests::InfoReadMode::Share).await;
         self.dispatch();
         let value = value?;
         let malformed = |detail| SessionError::MalformedResponse { detail };

@@ -211,9 +211,9 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     pub async fn panel_features(&self) -> Result<PanelFeatures, SessionError> {
         let epoch = super::lock(&self.state).epoch;
-        let value = self.get_json("/v1/info", &[]).await;
+        let value = self.server_info(super::requests::InfoReadMode::Share).await;
         self.dispatch();
-        let features = PanelFeatures::from_value(&value?)
+        let features = PanelFeatures::from_value(value?.as_ref())
             .map_err(|detail| SessionError::MalformedResponse { detail })?;
         let mut state = super::lock(&self.state);
         if state.epoch != epoch {

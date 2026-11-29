@@ -263,7 +263,9 @@ impl<T: HttpTransport> ClientCore<T> {
         session: &str,
     ) -> Result<ComparisonCapabilities, SessionError> {
         super::requests::validate_identifier(session)?;
-        let info = self.get_json("/v1/info", &[]).await?;
+        let info = self
+            .server_info(super::requests::InfoReadMode::Share)
+            .await?;
         if info
             .pointer("/features/workspace_api_server_access")
             .and_then(Value::as_bool)

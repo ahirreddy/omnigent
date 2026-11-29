@@ -52,7 +52,9 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     pub async fn harness_setup_catalog(&self) -> Result<HarnessSetupCatalog, SessionError> {
         let result = async {
-            let info = self.get_json("/v1/info", &[]).await?;
+            let info = self
+                .server_info(super::requests::InfoReadMode::Refresh)
+                .await?;
             let features = SetupFeatures::from_value(&info)
                 .map_err(|detail| SessionError::MalformedResponse { detail })?;
             let harnesses = match self.get_json("/v1/harnesses", &[]).await {

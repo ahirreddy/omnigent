@@ -530,7 +530,9 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     pub async fn server_settings_info(&self) -> Result<ServerSettingsInfo, SessionError> {
         let result = async {
-            let info = self.get_json("/v1/info", &[]).await?;
+            let info = self
+                .server_info(super::requests::InfoReadMode::Refresh)
+                .await?;
             let me = self.get_json("/v1/me", &[]).await?;
             let mut settings =
                 ServerSettingsInfo::from_values(&info, &me).map_err(malformed("/v1/info"))?;

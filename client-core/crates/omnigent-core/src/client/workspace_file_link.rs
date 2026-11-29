@@ -144,7 +144,9 @@ impl<T: HttpTransport> ClientCore<T> {
         if !valid_path(file) {
             return Ok(None);
         }
-        let info = self.get_json("/v1/info", &[]).await?;
+        let info = self
+            .server_info(super::requests::InfoReadMode::Share)
+            .await?;
         if info
             .pointer("/features/workspace_api_server_access")
             .and_then(Value::as_bool)

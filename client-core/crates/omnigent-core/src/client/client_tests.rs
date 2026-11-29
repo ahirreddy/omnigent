@@ -1819,3 +1819,138 @@ fn connecting_again_while_connected_reports_the_old_connection_ended() {
         .collect();
     assert_eq!(changes.first(), Some(&false), "{changes:?}");
 }
+
+#[test]
+fn server_info_shares_overlap_and_reads_later_flag_changes() {
+    let core = connected(RouteTransport::local());
+    let mut expected_requests = 0;
+    for (body, offered) in [
+        (
+            r#"{"remote_browser":true,"session_event_types":["clear"]}"#,
+            true,
+        ),
+        (
+            r#"{"remote_browser":false,"session_event_types":["clear"]}"#,
+            false,
+        ),
+        (r#"{"session_event_types":["clear"]}"#, false),
+    ] {
+        core.transport().ok("/v1/info", body);
+        let gate = core.transport().gate("GET", "/v1/info");
+        let mut remote = pin!(core.remote_browsers_offered());
+        let mut commands = pin!(core.slash_options());
+        let mut second_tab = pin!(core.remote_browsers_offered());
+        assert!(still_pending(remote.as_mut()));
+        assert!(still_pending(commands.as_mut()));
+        assert!(still_pending(second_tab.as_mut()));
+        expected_requests += 1;
+        assert_eq!(lines_after_connect(&core).len(), expected_requests);
+        gate.open();
+        assert_eq!(block_on(remote), Ok(offered));
+        core.transport().ok("/v1/info", "{}");
+        assert!(!block_on(core.remote_browsers_offered()).unwrap());
+        expected_requests += 1;
+        assert!(block_on(commands).unwrap().server_clears);
+        assert_eq!(block_on(second_tab), Ok(offered));
+        assert_eq!(lines_after_connect(&core).len(), expected_requests);
+    }
+}
+
+#[test]
+fn server_info_explicit_refresh_starts_a_new_read_for_later_feature_consumers() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .ok("/v1/info", r#"{"remote_browser":true}"#);
+    let gate = core.transport().gate("GET", "/v1/info");
+    let mut previous = pin!(core.remote_browsers_offered());
+    assert!(still_pending(previous.as_mut()));
+    core.transport().ok("/v1/info", "{}");
+    let mut refresh = pin!(core.server_pages_and_branding());
+    let mut current = pin!(core.remote_browsers_offered());
+    assert!(still_pending(refresh.as_mut()));
+    assert!(still_pending(current.as_mut()));
+    assert_eq!(lines_after_connect(&core), ["GET /v1/info"; 2]);
+    gate.open();
+    assert_eq!(block_on(previous), Ok(true));
+    assert!(block_on(refresh).is_ok());
+    assert_eq!(block_on(current), Ok(false));
+}
+
+#[test]
+fn server_info_cancelled_reader_and_transient_failure_allow_retry() {
+    let core = connected(RouteTransport::local());
+    let gate = core.transport().gate("GET", "/v1/info");
+    let mut abandoned = Box::pin(core.remote_browsers_offered());
+    let mut commands = pin!(core.slash_options());
+    assert!(still_pending(abandoned.as_mut()));
+    assert!(still_pending(commands.as_mut()));
+    drop(abandoned);
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(503, "{}")]);
+    assert!(still_pending(commands.as_mut()));
+    let mut retrying_tab = pin!(core.remote_browsers_offered());
+    assert!(still_pending(retrying_tab.as_mut()));
+    assert_eq!(lines_after_connect(&core), ["GET /v1/info"; 2]);
+    gate.open();
+    assert_eq!(
+        block_on(commands),
+        Err(SessionError::HttpStatus { status: 503 })
+    );
+    assert_eq!(
+        block_on(retrying_tab),
+        Err(SessionError::HttpStatus { status: 503 })
+    );
+    core.transport()
+        .ok("/v1/info", r#"{"remote_browser":true}"#);
+    assert_eq!(block_on(core.remote_browsers_offered()), Ok(true));
+    assert_eq!(lines_after_connect(&core), ["GET /v1/info"; 3]);
+}
+
+#[test]
+fn server_info_drops_a_previous_bearer_and_server_even_if_its_waiters_resume_late() {
+    let core = connected_hosted(RouteTransport::with_prefix(MOUNT, false));
+    let path = format!("{MOUNT}/v1/info");
+    let gate = core.transport().gate("GET", &path);
+    core.transport()
+        .enqueue("GET", &path, vec![Reply::json(401, "{}")]);
+    let mut expired = pin!(core.remote_browsers_offered());
+    let mut old_waiter = pin!(core.remote_browsers_offered());
+    assert!(still_pending(expired.as_mut()));
+    assert!(still_pending(old_waiter.as_mut()));
+    core.rotate_bearer(crate::auth::SecretString::new("renewed-token"))
+        .unwrap();
+    core.transport().ok(&path, r#"{"remote_browser":true}"#);
+    let mut renewed = pin!(core.remote_browsers_offered());
+    assert!(still_pending(renewed.as_mut()));
+    assert_eq!(
+        header(core.transport().taken().last().unwrap(), "Authorization"),
+        Some("Bearer renewed-token")
+    );
+    gate.open();
+    assert_eq!(block_on(renewed), Ok(true));
+    assert_eq!(block_on(expired), Err(SessionError::NotConnected));
+    assert_eq!(block_on(old_waiter), Err(SessionError::NotConnected));
+    assert!(core.is_connected());
+
+    let gate = core.transport().gate("GET", &path);
+    let mut previous = pin!(core.remote_browsers_offered());
+    let mut previous_waiter = pin!(core.remote_browsers_offered());
+    assert!(still_pending(previous.as_mut()));
+    assert!(still_pending(previous_waiter.as_mut()));
+    core.disconnect();
+    core.transport().ok(
+        "/v1/info",
+        r#"{"single_user":true,"accounts_enabled":false}"#,
+    );
+    core.transport().ok("/v1/me", r#"{"user_id":"local"}"#);
+    block_on(core.connect(
+        crate::auth::endpoint::ServerEndpoint::new(super::test_support::LOCAL).unwrap(),
+        None,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(block_on(core.remote_browsers_offered()), Ok(false));
+    gate.open();
+    assert_eq!(block_on(previous), Err(SessionError::NotConnected));
+    assert_eq!(block_on(previous_waiter), Err(SessionError::NotConnected));
+}

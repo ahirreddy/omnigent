@@ -78,12 +78,12 @@ impl<T: HttpTransport> ClientCore<T> {
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
     pub async fn slash_options(&self) -> Result<SlashOptions, SessionError> {
-        let value = self.get_json("/v1/info", &[]).await;
+        let value = self.server_info(super::requests::InfoReadMode::Share).await;
         if let Ok(info) = &value {
             self.record_attachment_policy(info);
         }
         self.dispatch();
-        SlashOptions::from_info(&value?).map_err(|detail| SessionError::MalformedResponse {
+        SlashOptions::from_info(value?.as_ref()).map_err(|detail| SessionError::MalformedResponse {
             detail: format!("/v1/info: {detail}"),
         })
     }
