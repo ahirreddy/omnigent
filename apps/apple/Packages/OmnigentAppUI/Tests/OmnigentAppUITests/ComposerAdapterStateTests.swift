@@ -192,7 +192,7 @@ struct ComposerAdapterStateTests {
     store.linkChanged(.live)
     #expect(ComposerAdapter.connection(store) == nil)
     store.linkChanged(.connecting)
-    #expect(ComposerAdapter.connection(store)?.isFailure == false)
+    #expect(ComposerAdapter.connection(store) == nil, "a loaded session reconnects quietly")
 
     let failure = CoreError.InvalidState(message: "gone")
     for link: LinkState in [.closed, .stopped, .failed(error: failure)] {
@@ -213,13 +213,13 @@ struct ComposerAdapterStateTests {
   @Test("A reconnect says its attempt and reason, with no countdown to go stale")
   func reconnectLine() async throws {
     let store = try await Fixtures.store()
-    let failure = CoreError.InvalidState(message: "down")
+    let failure = CoreError.Transport(kind: .offline, message: "down")
     store.linkChanged(.reconnecting(reason: failure, failures: 1, delayMs: 2_600))
-    #expect(ComposerAdapter.connection(store)?.message == "Reconnecting\u{2026} \u{00B7} Down.")
+    #expect(ComposerAdapter.connection(store) == nil)
     store.linkChanged(.reconnecting(reason: failure, failures: .max, delayMs: .max))
     let longest = try #require(ComposerAdapter.connection(store)?.message)
     #expect(longest == "Reconnecting\u{2026} attempt \(UInt32.max) \u{00B7} Down.")
-    #expect(store.errors.count == 2)
+    #expect(store.errors.isEmpty)
   }
 
   @Test("A failed stream asks to reconnect; a pending question comes first")

@@ -117,14 +117,14 @@ extension RemoteHostLauncher {
     case .forward(let local, let remote, let reverse):
       try forwardScript(
         instanceName: name, local: local, remote: remote, reverse: reverse)
-    case .powerOn:
-      try startScript(instanceName: name)
+    case .powerOn(let size):
+      try startScript(instanceName: name, instanceType: size)
     case .connect:
       try terminalScript(
         instanceType: nil, server: server, instanceName: name, connectOnly: true)
-    case .start:
+    case .start(let size):
       try terminalScript(
-        instanceType: nil, server: server, instanceName: name)
+        instanceType: size, server: server, instanceName: name)
     case .stop:
       try stopScript(instanceName: name)
     case .tool(let identifier, _):

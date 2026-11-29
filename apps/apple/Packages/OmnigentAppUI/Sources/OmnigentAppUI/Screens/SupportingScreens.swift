@@ -47,8 +47,8 @@ struct ConnectionIssuesBanner: View {
   /// own lines under the sidebar and the composer.
   static func status(_ health: ConnectionHealth) -> ConnectionBannerState? {
     if health.showsReconnected { return .reconnected }
-    switch health.reachability {
-    case .online, .offline: return nil
+    switch health.visibleDisruption {
+    case .online, .offline, nil: return nil
     case .reconnecting(let reason, _): return .reconnecting(detail: ConnectionReason.text(reason))
     case .unreachable(let error): return .unreachable(detail: ConnectionReason.text(error))
     }
@@ -57,17 +57,16 @@ struct ConnectionIssuesBanner: View {
   /// Whether the state line covers an outage of the server connection, which the composer
   /// then leaves to it.
   static func showsOutage(_ health: ConnectionHealth) -> Bool {
-    switch health.reachability {
+    switch health.visibleDisruption {
     case .reconnecting, .unreachable: true
-    case .online, .offline: false
+    case .online, .offline, nil: false
     }
   }
 
   /// The failures to show: while the server can't be reached the state line says so, and its
   /// return clears them, so failures that only say the network is down wait unseen.
   static func shownIssues(_ connection: ConnectionStore) -> [CoreIssue] {
-    guard connection.health.reachability.isDisrupted else { return connection.issues }
-    return connection.issues.filter { !$0.error.isConnectivityProblem }
+    connection.issues.filter { !$0.error.isConnectivityProblem }
   }
 
   static func bannerRow(systemImage: String, text: String, isError: Bool) -> some View {

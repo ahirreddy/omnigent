@@ -682,6 +682,7 @@ void Host::CreateView(uint64_t view_id, const Decoder& fields) {
   CefWindowInfo window_info;
   window_info.SetAsWindowless(nullptr);
   window_info.shared_texture_enabled = true;
+  window_info.external_begin_frame_enabled = true;
   window_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
   CefBrowserSettings browser_settings;
   browser_settings.windowless_frame_rate = DisplayFrameRate();

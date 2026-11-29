@@ -49,17 +49,23 @@ struct TintedTextEditor: View {
     /// Whether `text`'s colors are `plain`'s: the base color with its tokens' tints. Other
     /// attributes the editor adds don't count.
     func isTinted(_ text: AttributedString, plain: String) -> Bool {
-      spans(of: text) == spans(of: styled(plain))
+      let tokens = ComposerTokens(draft: plain, source: source).tokens
+      if tokens.isEmpty {
+        return text.runs.allSatisfy { $0.foregroundColor == base && $0.backgroundColor == nil }
+      }
+      return spans(of: text) == spans(of: styled(plain))
     }
 
     /// The colored runs, with neighbours of the same colors joined.
     private func spans(of text: AttributedString) -> [TintSpan] {
       var spans: [TintSpan] = []
+      var start = 0
       for run in text.runs {
         let foreground: Color? = run.foregroundColor
         let background: Color? = run.backgroundColor
-        let start = text.characters.distance(from: text.startIndex, to: run.range.lowerBound)
-        let end = text.characters.distance(from: text.startIndex, to: run.range.upperBound)
+        let end =
+          start + text.characters.distance(from: run.range.lowerBound, to: run.range.upperBound)
+        defer { start = end }
         if let last = spans.last, last.foreground == foreground, last.background == background {
           spans[spans.count - 1] = TintSpan(
             start: last.start, end: end, foreground: foreground, background: background)
@@ -105,6 +111,7 @@ struct TintedTextEditor: View {
   /// The editor's text, outside SwiftUI's state: typing it needs no update of the view.
   private final class EditorBox {
     var value = AttributedString()
+    var updateScheduled = false
   }
 
   /// The caret and selection, outside SwiftUI's state: moving them needs no update of the view.
@@ -123,9 +130,14 @@ struct TintedTextEditor: View {
       get: { editor.value },
       set: { typed in
         editor.value = typed
+        guard !editor.updateScheduled else { return }
+        editor.updateScheduled = true
         // A run loop block, not the main queue: it runs in a nested run loop too.
         RunLoop.main.perform(inModes: [.common]) {
-          MainActor.assumeIsolated { follow(style) }
+          MainActor.assumeIsolated {
+            editor.updateScheduled = false
+            follow(style)
+          }
         }
       })
   }

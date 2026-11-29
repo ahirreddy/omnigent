@@ -180,7 +180,8 @@ enum ConversationAdapter {
   /// the stream is live, so neither is a card. Every other failure stays until dismissed.
   static func errorMessage(_ store: ConversationStore) -> String? {
     let current = store.errors.last { error in
-      switch error {
+      guard !error.isConnectivityProblem else { return false }
+      return switch error {
       case .Link, .Transport: false
       default: true
       }
@@ -214,10 +215,10 @@ enum ConversationAdapter {
     }
     switch store.link {
     case .live: return nil
-    case .idle, .connecting: return "Connecting\u{2026}"
+    case .idle, .connecting: return store.hasLoaded ? nil : "Connecting\u{2026}"
     case .reconnecting(let reason, let failures, _):
       // A healthy stream recycling (no failed attempt yet) is back before anyone could read it.
-      guard failures > 0 else { return nil }
+      guard failures >= 2 else { return nil }
       let attempt = failures > 1 ? " attempt \(failures)" : ""
       return "Reconnecting\u{2026}\(attempt) \u{00B7} \(ConnectionReason.text(reason))"
     case .closed: return "The stream closed."

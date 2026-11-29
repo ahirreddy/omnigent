@@ -85,6 +85,19 @@
       #expect(preferences.contentWidth(for: .chat) == other)
     }
 
+    @Test("Text size commands use the focused window's style and respect its limits")
+    func textSizeCommands() throws {
+      let prefs = try preferences()
+      let controls = TranscriptWindowControls(
+        style: .chat, preferences: prefs, window: TranscriptWindowStyleStore())
+      let cli = prefs.fontSize
+      let chat = prefs.chatFontSize
+      controls.adjustTextSize(by: 1)
+      #expect(prefs.chatFontSize == chat + 1 && prefs.fontSize == cli)
+      controls.adjustTextSize(by: -100)
+      #expect(prefs.chatFontSize == TranscriptAppearance.chatFontSizes.lowerBound)
+    }
+
     @Test("The commands build their group with nothing focused")
     func commandsBuild() {
       _ = TranscriptCommands().body

@@ -1,8 +1,8 @@
 import OmnigentCoreFFI
 import OmnigentUIComponents
 
-/// Other users' automation runs shared with the viewer sit in the default automation folder,
-/// wherever their owner filed them (the web's `sessionInSidebarFolder` and
+/// Unfiled automation runs sit in the default automation folder,
+/// including shared runs (the web's `sessionInSidebarFolder` and
 /// `withAutomationFolder`).
 extension SidebarAdapter {
   /// The placeholder folder's id, apart from any project's.
@@ -11,14 +11,14 @@ extension SidebarAdapter {
   /// `folders` with the shared runs among `sessions` filed into the viewer's project named
   /// "Omnigent Automation", else into a placeholder where a new project of that name would
   /// sit: by name, or last under a manual order. Pinned runs stay pinned.
-  static func withSharedRuns(
+  static func withAutomationRuns(
     _ folders: [SessionProject], sessions: [OmnigentCoreFFI.SessionSummary],
-    isOwned: (OmnigentCoreFFI.SessionSummary) -> Bool, pinned: Set<String>, manualOrder: Bool
+    pinned: Set<String>, manualOrder: Bool
   ) -> [SessionProject] {
     let name = AutomationsMapping.defaultProjectName
     let filed = Set(folders.flatMap(\.sessionIds))
     let runs = sessions.filter { session in
-      session.isAutomationRun && !isOwned(session) && !pinned.contains(session.id)
+      session.isAutomationRun && !pinned.contains(session.id)
         && !filed.contains(session.id)
     }.map(\.id)
     guard !runs.isEmpty else { return folders }

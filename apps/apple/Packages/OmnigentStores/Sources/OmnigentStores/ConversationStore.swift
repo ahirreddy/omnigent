@@ -82,7 +82,8 @@ public final class ConversationStore {
   public internal(set) var errors: [CoreError] = []
   /// The server answered 404 for a session never loaded here, as a stale saved tab's does.
   public private(set) var answeredNotFoundBeforeLoading = false
-  private var hasLoaded = false
+  /// Whether a snapshot has been received for this conversation.
+  public private(set) var hasLoaded = false
   /// The last terminal or browser read found the runner offline: the agent is asleep until a
   /// message relaunches it. A panel state, not a session error.
   public private(set) var runnerUnavailable: CoreError?
@@ -322,7 +323,7 @@ public final class ConversationStore {
     if state != link { link = state }
     if state != .live, isHydrated { isHydrated = false }
     switch state {
-    case .reconnecting(let reason, _, _): recordStreamFailure(reason)
+    case .live: connectionRecovered()
     case .failed(let error):
       recordStreamFailure(error)
       // The core retries 404s and gave up: the session is gone, not restarting.
@@ -365,9 +366,8 @@ public final class ConversationStore {
       if !hasLoaded { answeredNotFoundBeforeLoading = true }
       return
     }
-    record(error)
+    if !error.isConnectivityProblem { record(error) }
   }
-
   func record(_ error: CoreError) {
     if error.isRunnerUnavailable {
       if error != runnerUnavailable { runnerUnavailable = error }

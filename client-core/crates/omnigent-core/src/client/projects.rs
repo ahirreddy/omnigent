@@ -5,7 +5,7 @@
 //! when it carries the project's `project_id`, or the legacy `omni_project` label of its name,
 //! and the caller owns it. Label-only projects have no id until a rename promotes them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use omnigent_protocol::FromWire;
 use omnigent_protocol::sessions::{SessionList, SessionListItem, SessionStatus};
@@ -88,12 +88,21 @@ pub fn project_members(
     sessions: &[SessionSummary],
     viewer_id: Option<&str>,
 ) -> Vec<Vec<String>> {
+    let loaded: HashMap<_, _> = sessions.iter().map(|row| (row.id.as_str(), row)).collect();
     projects
         .iter()
         .map(|project| {
             sessions
                 .iter()
-                .filter(|session| project.contains(session, viewer_id))
+                .filter(|session| {
+                    let representative = session
+                        .family
+                        .as_ref()
+                        .and_then(|family| family.representative_id.as_deref())
+                        .and_then(|id| loaded.get(id).copied())
+                        .unwrap_or(session);
+                    session.is_owned_by(viewer_id) && project.contains(representative, viewer_id)
+                })
                 .map(|session| session.id.clone())
                 .collect()
         })

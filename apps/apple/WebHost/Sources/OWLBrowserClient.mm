@@ -1,6 +1,7 @@
 #include "OWLBrowserClient.hpp"
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CADisplayLink.h>
 
 #include "OWLFreezeWatch.hpp"
 #include "OWLHost.hpp"
@@ -8,6 +9,18 @@
 #include "include/cef_parser.h"
 #include "include/cef_task.h"
 #include "include/wrapper/cef_closure_task.h"
+
+/// Keeps the CEF compositor in step with the screen displaying this browser.
+@interface OWLBrowserFrameTarget : NSObject
+@property(nonatomic, copy) void (^frame)(void);
+- (void)tick:(CADisplayLink*)link;
+@end
+
+@implementation OWLBrowserFrameTarget
+- (void)tick:(CADisplayLink*)link {
+  self.frame();
+}
+@end
 
 namespace owl {
 
@@ -194,6 +207,51 @@ void BrowserClient::Resize(double width, double height, double scale, double scr
     browser_->GetHost()->NotifyScreenInfoChanged();
   }
   browser_->GetHost()->WasResized();
+  UpdateDisplayLink();
+}
+
+void BrowserClient::StopDisplayLink() {
+  [display_link_ invalidate];
+  display_link_ = nil;
+  display_screen_ = nil;
+}
+
+void BrowserClient::UpdateDisplayLink() {
+  if (!visible_ || !browser_ || close_requested_) {
+    StopDisplayLink();
+    return;
+  }
+  NSArray<NSScreen*>* screens = NSScreen.screens;
+  NSScreen* primary = screens.firstObject;
+  if (!primary) {
+    StopDisplayLink();
+    return;
+  }
+  // Geometry arrives in Chromium's top-left coordinate space.
+  NSRect view = NSMakeRect(screen_x_, NSMaxY(primary.frame) - screen_y_ - height_, width_, height_);
+  NSScreen* selected = primary;
+  CGFloat largest = 0;
+  for (NSScreen* screen in screens) {
+    NSRect overlap = NSIntersectionRect(view, screen.frame);
+    CGFloat area = NSWidth(overlap) * NSHeight(overlap);
+    if (area > largest) {
+      largest = area;
+      selected = screen;
+    }
+  }
+  if (display_screen_ == selected && display_link_) {
+    return;
+  }
+  StopDisplayLink();
+  display_screen_ = selected;
+  OWLBrowserFrameTarget* target = [OWLBrowserFrameTarget new];
+  auto host = browser_->GetHost();
+  target.frame = ^{ host->SendExternalBeginFrame(); };
+  display_link_ = [selected displayLinkWithTarget:target selector:@selector(tick:)];
+  int maximum = static_cast<int>(std::max<NSInteger>(1, selected.maximumFramesPerSecond));
+  host->SetWindowlessFrameRate(maximum);
+  display_link_.preferredFrameRateRange = CAFrameRateRangeMake(std::min(maximum, 60), maximum, maximum);
+  [display_link_ addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
 void BrowserClient::SetVisible(bool visible) {
@@ -209,6 +267,7 @@ void BrowserClient::SetVisible(bool visible) {
     return;
   }
   browser_->GetHost()->WasHidden(!visible);
+  UpdateDisplayLink();
   if (shown) {
     // A hidden page whose frame Chromium evicted draws nothing until it gets a newer surface,
     // and CEF's show does not always allocate one. This gives it one on every show.
@@ -613,6 +672,7 @@ void BrowserClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     browser->GetHost()->CloseBrowser(true);
     return;
   }
+  UpdateDisplayLink();
   if (!visible_) {
     browser->GetHost()->WasHidden(true);
   }
@@ -626,6 +686,7 @@ void BrowserClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
 }
 
 void BrowserClient::OnBeforeClose(CefRefPtr<CefBrowser>) {
+  StopDisplayLink();
   devtools_registration_ = nullptr;
   browser_ = nullptr;
   health_->has_browser.store(false);

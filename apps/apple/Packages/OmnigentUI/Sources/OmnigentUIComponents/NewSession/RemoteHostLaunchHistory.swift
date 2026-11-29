@@ -13,9 +13,9 @@ public enum RemoteHostOperation: Codable, Equatable, Sendable {
   /// Stop the provider machine gracefully.
   case stop
   /// Start the existing machine using its configured flavor, then connect Omni.
-  case start
+  case start(String?)
   /// Start the machine without registering Omni.
-  case powerOn
+  case powerOn(String?)
   /// Keep a loopback-only SSH port forward open while Omni is running.
   case forward(local: UInt16, remote: UInt16, reverse: Bool)
   /// Connect Omni to an already running machine.
@@ -37,13 +37,21 @@ public enum RemoteHostOperation: Codable, Equatable, Sendable {
     }
   }
 
+  var instanceType: String? {
+    switch self {
+    case .launch(let size): size
+    case .start(let size), .powerOn(let size), .restart(let size): size
+    default: nil
+    }
+  }
+
   var detail: String? {
     switch self {
     case .launch(let size), .extend(let size): size
-    case .restart(let size): size
+    case .restart(let size), .powerOn(let size), .start(let size): size
     case .forward(let local, let remote, let reverse):
       reverse ? "Host \(remote) → Mac \(local)" : "Mac \(local) → host \(remote)"
-    case .start, .stop, .tool, .powerOn, .connect: nil
+    case .stop, .tool, .connect: nil
     }
   }
 }

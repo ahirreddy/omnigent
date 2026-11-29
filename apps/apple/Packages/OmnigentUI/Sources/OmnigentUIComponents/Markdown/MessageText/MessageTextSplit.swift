@@ -50,7 +50,12 @@ nonisolated struct MessageTextSplit {
     case .list(_, _, let items):
       items.allSatisfy { $0.blocks.allSatisfy { drawsAsText($0, ramp: ramp) } }
     case .code(let language, _): CodeHighlighting.fenceName(language) != "mermaid"
-    case .table(let table): MessageTableColumns.fits(table, ramp: ramp)
+    #if os(macOS)
+      // The grid keeps the same selectable cells and scroll position when a table gains focus.
+      case .table: false
+    #else
+      case .table(let table): MessageTableColumns.fits(table, ramp: ramp)
+    #endif
     case .image, .math, .video: false
     }
   }

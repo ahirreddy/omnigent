@@ -100,6 +100,19 @@ public final class TranscriptWindowControls: Equatable {
     self.window = window
   }
 
+  /// Changes the active transcript style by the requested number of points.
+  func adjustTextSize(by delta: Double) {
+    if style == .cli {
+      let range = TranscriptAppearance.fontSizes
+      preferences.fontSize = min(
+        max(preferences.fontSize + delta, range.lowerBound), range.upperBound)
+    } else {
+      let range = TranscriptAppearance.chatFontSizes
+      preferences.chatFontSize = min(
+        max(preferences.chatFontSize + delta, range.lowerBound), range.upperBound)
+    }
+  }
+
   /// Sets the window's style without changing the device default.
   /// - Parameter style: The style.
   @MainActor public func setStyle(_ style: TranscriptStyle) {
@@ -204,6 +217,13 @@ struct TranscriptMenuItems: View {
     ) {
       ForEach(TranscriptContentWidth.allCases) { Text($0.title).tag($0) }
     }
+    #if os(macOS)
+      Divider()
+      Button("Increase Text Size") { window.adjustTextSize(by: 1) }
+        .keyboardShortcut("+", modifiers: .command)
+      Button("Decrease Text Size") { window.adjustTextSize(by: -1) }
+        .keyboardShortcut("-", modifiers: .command)
+    #endif
     Divider()
   }
 }

@@ -59,7 +59,7 @@ struct SidebarAdapterTests {
     #expect(grouped.projects.isEmpty)
   }
 
-  @Test("Others' automation runs join the automation folder, a placeholder until it exists")
+  @Test("Unfiled automation runs join the automation folder, a placeholder until it exists")
   func sharedRuns() {
     var run = session("run", owner: "other")
     run.isAutomationRun = true
@@ -85,14 +85,14 @@ struct SidebarAdapterTests {
     let placed = folders(named)
     #expect(placed.map(\.name) == ["Alpha", "Omnigent Automation", "Zeta"])
     #expect(placed.map(\.isPlaceholder) == [false, true, false])
-    #expect(placed[1].sessionIds == ["run"])
+    #expect(placed[1].sessionIds == ["run", "own-run"])
     #expect(folders(named, manualOrder: true).last?.isPlaceholder == true)
     // Shared views list them among their rows; My sessions files them too.
     #expect(!folders(named, show: .shared).contains { $0.isPlaceholder })
     #expect(folders(named, show: .mine).contains { $0.isPlaceholder })
 
     let real = folders([ProjectSummary(id: "p3", name: "Omnigent Automation", icon: nil)])
-    #expect(real.count == 1 && !real[0].isPlaceholder && real[0].sessionIds == ["run"])
+    #expect(real.count == 1 && !real[0].isPlaceholder && real[0].sessionIds == ["run", "own-run"])
   }
 
   @Test("Row info marks shared sessions and names the workspace folder")

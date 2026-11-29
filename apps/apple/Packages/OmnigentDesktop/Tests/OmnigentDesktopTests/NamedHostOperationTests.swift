@@ -55,6 +55,12 @@ struct NamedHostOperationTests {
     #expect(
       try RemoteHostLauncher.MachineStatus.decode(#"{"status":"terminated"}"#).instance == nil)
     #expect(throws: (any Error).self) { try RemoteHostLauncher.MachineStatus.decode("unavailable") }
+    #expect(
+      try launcher.startScript(instanceName: "builder", instanceType: "small").hasSuffix(
+        "'start' 'small'"))
+    #expect(throws: (any Error).self) {
+      try launcher.startScript(instanceName: "builder", instanceType: "absent")
+    }
     let stop = try launcher.stopScript(instanceName: "builder")
     let start = try launcher.startScript(instanceName: "builder")
     #expect(stop.hasSuffix("'stop'") && start.hasSuffix("'start'"))

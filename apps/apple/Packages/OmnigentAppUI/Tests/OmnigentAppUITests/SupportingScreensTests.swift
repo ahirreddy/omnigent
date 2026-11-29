@@ -32,6 +32,7 @@ struct SupportingScreensTests {
   @Test("The connection line follows the one reachability and says Reconnected after a return")
   func connectionLine() {
     let health = ConnectionHealth()
+    health.warningDelay = .zero
     let lost = CoreError.Link(kind: .connection, message: "lost it", requiresSignIn: false)
     let server = "http://127.0.0.1:6767"
     _ = health.observe(server: server, signal: .reachable)

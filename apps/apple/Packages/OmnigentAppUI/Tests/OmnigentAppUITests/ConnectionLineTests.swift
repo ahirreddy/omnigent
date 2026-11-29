@@ -43,6 +43,7 @@ struct ConnectionLineTests {
     #expect(covered.statusPlaceholder == nil, "no Reconnect below to point at")
 
     let health = ConnectionHealth()
+    health.warningDelay = .zero
     _ = health.observe(server: server, signal: .reachable)
     #expect(!ConnectionIssuesBanner.showsOutage(health))
     _ = health.observe(server: server, signal: .disrupted(.reconnecting(reason: lost, failures: 1)))

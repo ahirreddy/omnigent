@@ -72,18 +72,16 @@
           .frame(maxHeight: .infinity, alignment: .top),
         width: 320, height: 600)
       defer { screen.close() }
-      let content = try #require(MessageTextFixture.contentViews(in: screen).first)
-      let overflow = try #require(content.overflows.values.first, "a table too wide scrolls")
-      #expect(overflow.contentWidth > 320)
-      #expect(overflow.textView.string.contains("team-2"))
-      #expect(abs(overflow.frame.width - content.bounds.width) < 0.5)
-      #expect(content.fittingSize(for: 900, fillsWidth: true).height > 0)
-      content.frame.size.width = 900
-      content.layoutSubtreeIfNeeded()
-      #expect(content.overflows.isEmpty, "a table that fits draws as text")
-      content.frame.size.width = 320
-      content.layoutSubtreeIfNeeded()
-      #expect(!content.overflows.isEmpty)
+      let scroll = try #require(screen.allViews.compactMap { $0 as? InnerScrollView }.first)
+      let grid = try #require(scroll.documentView)
+      #expect(grid.frame.width > scroll.contentView.bounds.width)
+      scroll.contentView.scroll(to: CGPoint(x: 48, y: 0))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      let offset = scroll.contentView.bounds.origin.x
+      #expect(offset > 0)
+      let cell = scroll.contentView.convert(CGPoint(x: offset + 16, y: 15), to: nil)
+      try screen.click(cell)
+      #expect(scroll.documentView === grid && scroll.contentView.bounds.origin.x == offset)
       // The SwiftUI table's controls: Copy, Download and Expand, under the table.
       let frames = screen.controlFrames
       #expect(frames.count == 3, "Copy, Download and Expand: \(frames)")

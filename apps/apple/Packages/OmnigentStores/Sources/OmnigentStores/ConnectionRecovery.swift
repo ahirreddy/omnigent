@@ -91,6 +91,10 @@ public final class ConnectionHealth {
   public private(set) var showsReconnected = false
   /// How many times the connection came back; a read keyed on it runs again.
   public private(set) var reconnections = 0
+  /// The disruption that lasted long enough to show in the window.
+  public private(set) var visibleDisruption: ConnectionReachability?
+  @ObservationIgnored var warningDelay: Duration = .seconds(4)
+  @ObservationIgnored private var warningTask: Task<Void, Never>?
   @ObservationIgnored private var recovery = ConnectionRecovery()
   @ObservationIgnored var noticeDuration = ConnectionHealth.reconnectedNoticeDuration
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -99,6 +103,7 @@ public final class ConnectionHealth {
   public init() {}
 
   isolated deinit {
+    warningTask?.cancel()
     noticeTask?.cancel()
   }
 
@@ -111,11 +116,36 @@ public final class ConnectionHealth {
     let before = recovery
     let recovered = recovery.observe(server: server, signal: signal)
     if recovery.reachability != reachability { reachability = recovery.reachability }
-    if reachability.isDisrupted || recovery.server != before.server { hideReconnected() }
+    let wasVisible = visibleDisruption != nil
+    if before.server != recovery.server || !reachability.isDisrupted {
+      warningTask?.cancel()
+      warningTask = nil
+      visibleDisruption = nil
+    }
+    if reachability.isDisrupted {
+      scheduleWarning()
+      hideReconnected()
+    } else if recovery.server != before.server {
+      hideReconnected()
+    }
     guard recovered else { return false }
     reconnections += 1
-    showReconnected()
+    if wasVisible { showReconnected() }
     return true
+  }
+
+  private func scheduleWarning() {
+    if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
+      visibleDisruption = reachability
+    } else if warningTask == nil {
+      let delay = warningDelay
+      warningTask = Task { [weak self] in
+        await sleepUnlessCancelled(for: delay)
+        guard !Task.isCancelled, let self, reachability.isDisrupted else { return }
+        visibleDisruption = reachability
+        warningTask = nil
+      }
+    }
   }
 
   private func showReconnected() {

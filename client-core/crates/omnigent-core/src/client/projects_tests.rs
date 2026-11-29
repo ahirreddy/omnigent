@@ -52,6 +52,26 @@ fn lists_first_class_and_label_projects_with_icons() {
 }
 
 #[test]
+fn nested_member_follows_the_representative_into_its_project() {
+    let root = SessionSummary {
+        project_id: Some("p".into()),
+        ..SessionSummary::new("root", "Root", "")
+    };
+    let child = SessionSummary {
+        family: Some(omnigent_protocol::sessions::SessionFamily {
+            id: "root".into(),
+            representative_id: Some("root".into()),
+            representative_title: None,
+            pinned: false,
+            pinned_at: None,
+        }),
+        ..SessionSummary::new("child", "Child", "")
+    };
+    let rows = project_members(&[project(Some("p"), "Team")], &[child, root], None);
+    assert_eq!(rows, [vec!["child", "root"]]);
+}
+
+#[test]
 fn membership_is_dual_read_and_owner_only() {
     let by_id = SessionSummary {
         project_id: Some("p1".into()),

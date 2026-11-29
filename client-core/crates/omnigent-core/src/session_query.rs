@@ -45,6 +45,15 @@ impl SessionFilter {
     }
 
     pub(crate) fn includes(self, session: &SessionSummary) -> bool {
+        // Harness children open from their parent; they are not independent sidebar sessions.
+        if session
+            .configuration
+            .as_ref()
+            .and_then(|config| config.parent_id.as_ref())
+            .is_some()
+        {
+            return false;
+        }
         match self {
             Self::All => !session.is_archived,
             Self::Running => {
@@ -141,6 +150,21 @@ mod tests {
         SessionSummary {
             updated_at,
             ..SessionSummary::new(id, title, preview)
+        }
+    }
+
+    #[test]
+    fn harness_children_stay_out_of_every_sidebar_filter() {
+        let mut child = session("child", "Research", "", 1);
+        child
+            .configuration
+            .get_or_insert_with(Default::default)
+            .parent_id = Some("parent".into());
+        for filter in SessionFilter::ALL {
+            assert_eq!(
+                matching(std::slice::from_ref(&child), "", filter),
+                Vec::<SessionSummary>::new()
+            );
         }
     }
 

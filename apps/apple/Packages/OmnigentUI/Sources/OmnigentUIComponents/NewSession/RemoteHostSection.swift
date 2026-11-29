@@ -75,7 +75,9 @@ struct RemoteHostSection: View {
   }
 
   var body: some View {
-    if provider.live != nil { RemoteHostList(provider: provider, records: records, run: run) }
+    if provider.live != nil {
+      RemoteHostList(provider: provider, defaultType: instanceType, records: records, run: run)
+    }
     Section("Create or start · \(provider.name)") {
       if provider.supportsNames { TextField("Instance name", text: $instanceName) }
       Picker("Instance type", selection: $instanceType) {
@@ -85,7 +87,9 @@ struct RemoteHostSection: View {
         run(.launch(instanceType), instanceName)
       }
     }
-    if provider.live == nil { RemoteHostList(provider: provider, records: records, run: run) }
+    if provider.live == nil {
+      RemoteHostList(provider: provider, defaultType: instanceType, records: records, run: run)
+    }
     if let preferences = provider.live?.preferences { RemoteHostPreferences(preferences) }
   }
 

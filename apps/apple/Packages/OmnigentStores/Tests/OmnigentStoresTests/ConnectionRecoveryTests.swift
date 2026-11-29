@@ -74,9 +74,24 @@ struct ConnectionRecoveryTests {
     #expect(seen.returns == [false, false, true])
   }
 
+  @Test("A brief disruption recovers without flashing either connection notice")
+  func quietBlip() async throws {
+    let health = ConnectionHealth()
+    health.warningDelay = .milliseconds(20)
+    _ = health.observe(server: server, signal: outage)
+    #expect(health.visibleDisruption == nil)
+    #expect(health.observe(server: server, signal: .reachable))
+    #expect(!health.showsReconnected && health.reconnections == 1)
+    _ = health.observe(server: server, signal: outage)
+    try await eventually("a sustained outage to show") { health.visibleDisruption != nil }
+    _ = health.observe(server: server, signal: .reachable)
+    #expect(health.visibleDisruption == nil && health.showsReconnected)
+  }
+
   @Test("Reconnected shows for its moment, and a new disruption takes it down at once")
   func noticeLifetime() async throws {
     let health = ConnectionHealth()
+    health.warningDelay = .zero
     health.noticeDuration = .milliseconds(50)
     _ = health.observe(server: server, signal: outage)
     #expect(health.observe(server: server, signal: .reachable))
@@ -125,6 +140,7 @@ struct ConnectionRecoveryTests {
   func outageAndReturn() async throws {
     let sockets = FakeWebSocketTransport()
     let store = try await connectedStore(RouteServer(), sockets: sockets)
+    store.health.warningDelay = .zero
     store.health.noticeDuration = .seconds(30)
     let conversation = try #require(store.conversation("conv_a"))
     #expect(store.workspace("conv_a") != nil)

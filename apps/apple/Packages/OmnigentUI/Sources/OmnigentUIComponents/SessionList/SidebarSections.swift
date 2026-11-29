@@ -98,7 +98,9 @@ nonisolated enum SidebarSections {
     pinned: [SessionSummary], rest sessions: [SessionSummary], state: SidebarViewState
   ) -> [Section] {
     let inProject = Set(state.projects.flatMap(\.sessionIds))
-    let shared = sessions.filter { state.rowInfo[$0.id]?.isShared == true }
+    let shared = sessions.filter {
+      !inProject.contains($0.id) && state.rowInfo[$0.id]?.isShared == true
+    }
     let rest = sessions.filter {
       !inProject.contains($0.id) && state.rowInfo[$0.id]?.isShared != true
     }

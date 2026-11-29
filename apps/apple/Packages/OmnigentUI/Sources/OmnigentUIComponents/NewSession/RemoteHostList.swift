@@ -4,6 +4,7 @@ import SwiftUI
 /// Provider inventory in Host Manager, including machines remembered by this server's history.
 struct RemoteHostList: View {
   let provider: RemoteHostProvider
+  let defaultType: String
   let records: [RemoteHostRecord]
   let run: (RemoteHostOperation, String) -> Void
   @State private var readings: RemoteHostReadings
@@ -19,9 +20,10 @@ struct RemoteHostList: View {
   }
 
   init(
-    provider: RemoteHostProvider, records: [RemoteHostRecord],
+    provider: RemoteHostProvider, defaultType: String, records: [RemoteHostRecord],
     run: @escaping (RemoteHostOperation, String) -> Void
   ) {
+    self.defaultType = defaultType
     self.provider = provider
     self.records = records
     self.run = run
@@ -137,13 +139,14 @@ struct RemoteHostList: View {
   }
 
   private func actions(_ name: String) -> some View {
-    Menu("Actions") {
+    let size = instanceType(for: name)
+    return Menu("Actions") {
       if provider.live != nil {
-        Button("Start") { run(.powerOn, name) }
+        Button("Start") { run(.powerOn(size), name) }
         Button("Connect Omni") { run(.connect, name) }
         Button("Forward Port…") { forwardHost = name }
       }
-      Button("Start and connect") { run(.start, name) }
+      Button("Start and connect") { run(.start(size), name) }
       if !provider.extensionModes.isEmpty {
         Menu("Extend") {
           ForEach(provider.extensionModes, id: \.self) { mode in
@@ -159,8 +162,10 @@ struct RemoteHostList: View {
         }
         Button("Restart…") {
           pending = Confirmation(
-            operation: .restart(nil), name: name,
-            message: "Running work will be interrupted. Omni will reconnect after the host starts.")
+            operation: .restart(size), name: name,
+            message:
+              "Running work will be interrupted. Omni will reconnect after the host restarts as \(size)."
+          )
         }
       }
       if let tools = provider.live?.tools, !tools.isEmpty {
@@ -179,6 +184,24 @@ struct RemoteHostList: View {
         }
       }
     }
+  }
+
+  private func instanceType(for name: String) -> String {
+    let reported = readings.reports[name]?.type
+    if let reported,
+      let size = provider.instanceTypes.first(where: {
+        $0.caseInsensitiveCompare(reported) == .orderedSame
+      })
+    {
+      return size
+    }
+    for record in records
+    where record.name == name && (record.hostname != nil || record.exitCode == 0) {
+      if let size = record.operation.instanceType, provider.instanceTypes.contains(size) {
+        return size
+      }
+    }
+    return defaultType
   }
 
   private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }

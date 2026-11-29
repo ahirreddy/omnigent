@@ -160,8 +160,8 @@ enum SidebarAdapter {
       }
       // Filing is the owner's, so the Shared view keeps others' runs among its rows.
       if display.show == .all || display.show == .mine {
-        folders = withSharedRuns(
-          folders, sessions: sessions, isOwned: isOwned, pinned: pinned,
+        folders = withAutomationRuns(
+          folders, sessions: sessions, pinned: pinned,
           manualOrder: manualOrder)
       }
     }
@@ -268,7 +268,9 @@ enum SidebarAdapter {
   }
 
   static func phase(_ list: SessionListStore) -> SessionListPhase {
-    if let error = list.lastError { return .failed(message: error.message) }
+    if let error = list.lastError, !list.isLoaded || !error.isConnectivityProblem {
+      return .failed(message: error.message)
+    }
     return list.isLoaded ? .loaded : .loading
   }
 

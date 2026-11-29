@@ -2,6 +2,9 @@
 // OWL commands into CEF calls.
 #pragma once
 
+@class CADisplayLink;
+@class NSScreen;
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -336,6 +339,10 @@ class BrowserClient : public CefClient,
   void RunDevTools(uint64_t request, OWLMessageKind reply, const std::string& method,
                    CefRefPtr<CefDictionaryValue> params);
 
+  void UpdateDisplayLink();
+  void StopDisplayLink();
+  CADisplayLink* display_link_ = nil;
+  NSScreen* display_screen_ = nil;
   uint64_t view_id_;
   double width_;
   double height_;

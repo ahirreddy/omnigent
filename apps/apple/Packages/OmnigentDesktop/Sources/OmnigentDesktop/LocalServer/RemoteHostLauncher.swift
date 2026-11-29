@@ -110,8 +110,12 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
   }
 
   /// Starts an existing machine using its configured type.
-  public func startScript(instanceName: String) throws -> String {
-    try scriptHeader(instanceName) + "\nexec " + Self.shellCommand([executable] + startArguments)
+  public func startScript(instanceName: String, instanceType: String? = nil) throws -> String {
+    guard instanceType.map(instanceTypes.contains) ?? true else {
+      throw LauncherError.invalidConfiguration
+    }
+    return try scriptHeader(instanceName) + "\nexec "
+      + Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 })
   }
 
   /// Runs the provider's graceful stop for this instance.
