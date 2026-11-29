@@ -1,0 +1,195 @@
+import Foundation
+import SwiftUI
+
+/// Provider inventory in Host Manager, including machines remembered by this server's history.
+struct RemoteHostList: View {
+  let provider: RemoteHostProvider
+  let records: [RemoteHostRecord]
+  let run: (RemoteHostOperation, String) -> Void
+  @State private var readings: RemoteHostReadings
+  @State private var refreshID = 0
+  @State private var pending: Confirmation?
+  @State private var forwardHost: String?
+  @Environment(\.scenePhase) private var phase
+
+  private struct Confirmation {
+    let operation: RemoteHostOperation
+    let name: String
+    let message: String
+  }
+
+  init(
+    provider: RemoteHostProvider, records: [RemoteHostRecord],
+    run: @escaping (RemoteHostOperation, String) -> Void
+  ) {
+    self.provider = provider
+    self.records = records
+    self.run = run
+    _readings = State(initialValue: RemoteHostReadings(known: provider.knownInstances))
+  }
+
+  private var historical: Set<String> {
+    Set(records.filter { $0.hostname != nil || $0.exitCode == 0 }.map(\.name))
+  }
+
+  var body: some View {
+    let names = historical.union(readings.discovered.keys).sorted()
+    if !names.isEmpty || provider.live != nil {
+      Section {
+        if let error = readings.discoveryError { Text(error).foregroundStyle(.secondary) }
+        if names.isEmpty { Text("No hosts found on this Mac.").foregroundStyle(.secondary) }
+        ForEach(names, id: \.self) { name in
+          HStack(alignment: .top) {
+            VStack(alignment: .leading) {
+              details(name)
+              if readings.reports[name]?.state.lowercased() == "running",
+                let read = provider.live?.resources
+              {
+                RemoteHostResources(name: name, read: read)
+              }
+              if let load = provider.live?.portHistory {
+                RemoteHostPortHistory(name: name, load: load) { local, remote in
+                  run(.forward(local: local, remote: remote, reverse: false), name)
+                }
+              }
+            }
+            Spacer()
+            actions(name).fixedSize()
+              .popover(
+                isPresented: Binding(
+                  get: { forwardHost == name }, set: { if !$0 { forwardHost = nil } })
+              ) {
+                RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
+                  forwardHost = nil
+                  run(.forward(local: local, remote: remote, reverse: reverse), name)
+                }
+              }
+          }
+        }
+      } header: {
+        HStack {
+          Text(provider.live == nil ? "Known hosts" : "Hosts")
+          Spacer()
+          if provider.live != nil {
+            if readings.refreshing { ProgressView().controlSize(.small) }
+            Button("Refresh hosts", systemImage: "arrow.clockwise") { refreshID += 1 }
+              .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(readings.refreshing)
+          }
+        }
+      } footer: {
+        if let updated = readings.updated {
+          Text("Checked \(updated.formatted(date: .omitted, time: .standard))")
+        }
+      }
+      .task(id: refreshID) {
+        guard let inventory = provider.live, phase != .background else { return }
+        while !Task.isCancelled {
+          await readings.refresh(inventory, historical: historical)
+          do { try await Task.sleep(for: .seconds(30)) } catch { return }
+        }
+      }
+      .onChange(of: phase) { _, _ in refreshID += 1 }
+      .alert(
+        "\(pending?.operation.label ?? "") \(displayName(pending?.name ?? ""))?",
+        isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+        presenting: pending
+      ) { action in
+        Button(action.operation.label, role: .destructive) { run(action.operation, action.name) }
+        Button("Cancel", role: .cancel) {}
+      } message: { action in
+        Text(action.message)
+      }
+    }
+  }
+
+  private func details(_ name: String) -> some View {
+    let report = readings.reports[name]
+    let failed = readings.failures[name]
+    let hostname =
+      report?.hostname ?? readings.discovered[name]
+      ?? records.first(where: { $0.name == name && $0.hostname != nil })?.hostname
+    return VStack(alignment: .leading, spacing: 3) {
+      HStack {
+        Text(displayName(name)).fontWeight(.medium)
+        if provider.live != nil {
+          Text(failed != nil ? "Status unavailable" : report?.state.capitalized ?? "Checking…")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if let hostname, !hostname.isEmpty {
+        Text(hostname).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+      }
+      if let report {
+        let hardware = [report.type, report.region].compactMap(\.self).joined(separator: " · ")
+        if !hardware.isEmpty { Text(hardware).font(.caption) }
+        if let shutdown = report.shutdown {
+          Text("Scheduled shutdown: \(localTime(shutdown))").font(.caption)
+        }
+        if let launch = report.launched {
+          Text("Started \(localTime(launch))").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if let failed {
+        Text(report == nil ? failed : "Last known: \(report?.state ?? ""). \(failed)")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private func actions(_ name: String) -> some View {
+    Menu("Actions") {
+      if provider.live != nil {
+        Button("Start") { run(.powerOn, name) }
+        Button("Connect Omni") { run(.connect, name) }
+        Button("Forward Port…") { forwardHost = name }
+      }
+      Button("Start and connect") { run(.start, name) }
+      if !provider.extensionModes.isEmpty {
+        Menu("Extend") {
+          ForEach(provider.extensionModes, id: \.self) { mode in
+            Button(mode.capitalized) { run(.extend(mode), name) }
+          }
+        }
+      }
+      if provider.canRestart {
+        Button("Stop…") {
+          pending = Confirmation(
+            operation: .stop, name: name,
+            message: "Running work on this host will be interrupted.")
+        }
+        Button("Restart…") {
+          pending = Confirmation(
+            operation: .restart(nil), name: name,
+            message: "Running work will be interrupted. Omni will reconnect after the host starts.")
+        }
+      }
+      if let tools = provider.live?.tools, !tools.isEmpty {
+        Divider()
+        Menu("Tools") {
+          ForEach(tools) { tool in
+            Button(tool.title) {
+              let operation = RemoteHostOperation.tool(id: tool.id, title: tool.title)
+              if let message = tool.confirmation {
+                pending = Confirmation(operation: operation, name: name, message: message)
+              } else {
+                run(operation, name)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }
+
+  private func localTime(_ raw: String) -> String {
+    // Providers can return an offset and optional fractional seconds.
+    let formatter = ISO8601DateFormatter()
+    if let date = formatter.date(from: raw) {
+      return date.formatted(date: .abbreviated, time: .shortened)
+    }
+    formatter.formatOptions.insert(.withFractionalSeconds)
+    return formatter.date(from: raw)?.formatted(date: .abbreviated, time: .shortened) ?? raw
+  }
+}

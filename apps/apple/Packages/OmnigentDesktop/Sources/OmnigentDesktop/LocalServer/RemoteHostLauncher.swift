@@ -6,9 +6,9 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
   public let name: String
   /// The provider's instance types in picker order, with the default first.
   public let instanceTypes: [String]
-  private let executable: String
+  let executable: String
   private let startArguments: [String]
-  private let sshArguments: [String]
+  let sshArguments: [String]
   private let hostCommand: [String]
   /// Optional lifecycle commands supported by this provider.
   public let management: Management?
@@ -20,6 +20,9 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     let extendArguments: [String]
     /// Supported lifetime extension periods.
     public let extensionModes: [String]
+    /// Live status and optional host tools exposed by the CLI.
+    public let inventory: Inventory?
+
   }
   /// Optional naming and cached hostname conventions of the installed CLI.
   public let instanceNaming: InstanceNaming?
@@ -37,6 +40,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     }
     let launcher = try JSONDecoder().decode(Self.self, from: data)
     guard launcher.instanceNaming?.isValid != false,
+      launcher.management?.inventory?.isValid != false,
       launcher.management.map({ $0.extendArguments.isEmpty == $0.extensionModes.isEmpty }) ?? true,
       !launcher.name.isEmpty,
       !launcher.instanceTypes.isEmpty,
@@ -53,9 +57,10 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
 
   /// Builds a launch script, optionally stopping an existing machine before restarting it.
   public func terminalScript(
-    instanceType: String?, server: URL, instanceName: String = "", restarting: Bool = false
+    instanceType: String?, server: URL, instanceName: String = "", restarting: Bool = false,
+    connectOnly: Bool = false
   ) throws -> String {
-    guard instanceType.map(instanceTypes.contains) ?? restarting else {
+    guard instanceType.map(instanceTypes.contains) ?? true else {
       throw LauncherError.invalidConfiguration
     }
     var commands = [try scriptHeader(instanceName)]
@@ -95,12 +100,52 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     // SSH passes the command to a second shell on the remote host.
     let announce = #"printf '\033]2;omni-host:%s\007' "$(hostname)""#
     ssh.append(announce + "\nexec " + Self.shellCommand(host))
-    commands += [
-      Self.shellCommand(["echo", notice]),
-      Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 }),
-      "exec " + Self.shellCommand(ssh),
-    ]
+    commands.append(Self.shellCommand(["echo", notice]))
+    if !connectOnly {
+      commands.append(
+        Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 }))
+    }
+    commands.append("exec " + Self.shellCommand(ssh))
     return commands.joined(separator: "\n")
+  }
+
+  /// Starts an existing machine using its configured type.
+  public func startScript(instanceName: String) throws -> String {
+    try scriptHeader(instanceName) + "\nexec " + Self.shellCommand([executable] + startArguments)
+  }
+
+  /// Runs the provider's graceful stop for this instance.
+  public func stopScript(instanceName: String) throws -> String {
+    guard let arguments = management?.stopArguments, !arguments.isEmpty else {
+      throw LauncherError.invalidConfiguration
+    }
+    return try scriptHeader(instanceName) + "\nexec " + Self.shellCommand([executable] + arguments)
+  }
+
+  /// Opens a loopback-only SSH forward for as long as its terminal is kept.
+  public func forwardScript(instanceName: String, local: UInt16, remote: UInt16, reverse: Bool)
+    throws -> String
+  {
+    guard local != 0, remote != 0 else { throw LauncherError.invalidPort }
+    let mapping =
+      reverse ? "127.0.0.1:\(remote):127.0.0.1:\(local)" : "127.0.0.1:\(local):127.0.0.1:\(remote)"
+    let arguments =
+      [executable] + sshArguments + [
+        "-N", "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=30", reverse ? "-R" : "-L", mapping,
+      ]
+    return try scriptHeader(instanceName)
+      + "\necho 'End this terminal to disconnect the forward.'\nexec "
+      + Self.shellCommand(arguments)
+  }
+
+  /// Runs a configured tool against the selected instance.
+  public func toolScript(instanceName: String, toolID: String) throws -> String {
+    guard let tool = management?.inventory?.tools.first(where: { $0.id == toolID }) else {
+      throw LauncherError.invalidConfiguration
+    }
+    return try scriptHeader(instanceName) + "\nexec "
+      + Self.shellCommand([executable] + tool.arguments)
   }
 
   /// Extends the named instance without starting another host or opening SSH.
@@ -112,7 +157,7 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       + Self.shellCommand([executable] + management.extendArguments + [mode])
   }
 
-  private func scriptHeader(_ instanceName: String) throws -> String {
+  func scriptHeader(_ instanceName: String) throws -> String {
     guard instanceName.isEmpty || instanceNaming != nil, InstanceNaming.accepts(instanceName)
     else { throw LauncherError.invalidName }
     var header = "#!/bin/sh\nset -e"
@@ -138,17 +183,19 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     return String(name)
   }
 
-  private static func shellCommand(_ arguments: [String]) -> String {
+  static func shellCommand(_ arguments: [String]) -> String {
     arguments.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
       .joined(separator: " ")
   }
 
-  private enum LauncherError: LocalizedError {
+  enum LauncherError: LocalizedError {
     case invalidConfiguration
     case invalidName
+    case invalidPort
 
     var errorDescription: String? {
       switch self {
+      case .invalidPort: "Choose ports between 1 and 65535."
       case .invalidName: "Use letters, numbers, hyphens or underscores for the instance name."
       case .invalidConfiguration:
         "Check the name, instance types, and executable path in ~/.omnigent/host-launcher.json."

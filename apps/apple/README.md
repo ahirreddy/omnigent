@@ -114,10 +114,17 @@ The new-session Host menu also opens the manager. Choose an instance name and ty
 command running. Reopen its terminal from **Activity on this server**. For a loopback server,
 keep Omni running for the SSH tunnel. Registered hosts appear in the new-session Host picker.
 
-**Known hosts** includes named instances and the default instance remembered by the provider
-on this Mac. Its **Actions** menu can start a host, extend its lifetime or restart it and
-reconnect Omni. Restart interrupts work on that machine. Activity records instance names,
-types, hostnames when available, operation times and command results across app launches.
+**Hosts** refreshes when the manager opens and every 30 seconds while it is visible.
+Use the refresh button to check immediately. Each row shows the state reported by the
+provider and, when available, the hostname, hardware, region, start time and scheduled
+shutdown. A failed check keeps the last reading visible. The list includes instances
+remembered on this Mac and hosts recorded in this server’s activity.
+
+Use **Actions** to start, stop, restart, extend, or connect Omni to a running machine.
+Stop and restart interrupt work on that host. **Forward Port…** opens a loopback-only SSH
+forward in either direction. **End Terminal** closes it. Optional provider capabilities
+add resource gauges, saved port mappings, tools, and preferences. Activity retains command
+results across app launches.
 
 Configure a locally installed CLI in `~/.omnigent/host-launcher.json`. The first instance
 type is the default. The app appends the chosen type to the start arguments. After a successful
@@ -125,7 +132,11 @@ start, it uses the SSH arguments with OpenSSH options to run the host command on
 The remote command must be available there and able to sign in to the selected server.
 Naming, stop and extend settings are optional. The instance selector applies to every operation,
 including SSH. An empty name selects the provider’s default. The example reads cached hostnames
-from `~/.compute/hostname` and `~/.compute-<name>/hostname`.
+from `~/.compute/hostname` and `~/.compute-<name>/hostname`. An optional marker file
+identifies a stopped instance after its hostname is cleared. The optional inventory
+command returns JSON with `status`, optional `ssh_host_name` and `region`, and an optional
+`instance` object with `instance_type`, `launch_time`, and `shutdown_time`. Linux resource
+gauges use Python 3 over SSH.
 
 ```json
 {
@@ -138,12 +149,27 @@ from `~/.compute/hostname` and `~/.compute-<name>/hostname`.
   "instanceNaming": {
     "environmentVariable": "COMPUTE_NAME",
     "directoryPrefix": ".compute",
-    "hostnameFile": "hostname"
+    "hostnameFile": "hostname",
+    "instanceMarkerFile": "region"
   },
   "management": {
     "stopArguments": ["stop"],
     "extendArguments": ["extend"],
-    "extensionModes": ["default", "overnight", "workweek"]
+    "extensionModes": ["default", "overnight", "workweek"],
+    "inventory": {
+      "statusArguments": ["status", "--json"],
+      "linuxResources": true,
+      "tools": [{ "id": "shell", "title": "Open Terminal", "arguments": ["ssh", "-t"] }],
+      "preferences": {
+        "arguments": ["config"],
+        "fields": { "disk_threshold": "Disk warning threshold (%)" }
+      },
+      "portHistory": {
+        "relativePath": ".compute/forward-history.json",
+        "defaultKey": "default",
+        "namedPrefix": "machine_"
+      }
+    }
   }
 }
 ```

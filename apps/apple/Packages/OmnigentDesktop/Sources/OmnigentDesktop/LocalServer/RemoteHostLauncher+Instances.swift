@@ -6,12 +6,13 @@ extension RemoteHostLauncher {
     let environmentVariable: String
     let directoryPrefix: String
     let hostnameFile: String
+    let instanceMarkerFile: String?
 
     var isValid: Bool {
       let identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
       let component = /^[.A-Za-z0-9_-]+$/
       return environmentVariable.wholeMatch(of: identifier) != nil
-        && [directoryPrefix, hostnameFile].allSatisfy {
+        && [directoryPrefix, hostnameFile, instanceMarkerFile].compactMap { $0 }.allSatisfy {
           $0 != "." && $0 != ".." && $0.wholeMatch(of: component) != nil
         }
     }
@@ -38,6 +39,9 @@ extension RemoteHostLauncher {
         let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
         let file = directory.appending(path: hostnameFile)
+        let remembered =
+          instanceMarkerFile.map { manager.fileExists(atPath: directory.appending(path: $0).path) }
+          == true
         do {
           let metadata = try file.resourceValues(forKeys: [
             .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
@@ -51,9 +55,9 @@ extension RemoteHostLauncher {
             result.append((name, host))
           }
         } catch CocoaError.fileReadNoSuchFile {
-          continue
+          if remembered { result.append((name, "")) }
         } catch CocoaError.fileNoSuchFile {
-          continue
+          if remembered { result.append((name, "")) }
         }
       }
       return result.sorted { $0.name < $1.name }

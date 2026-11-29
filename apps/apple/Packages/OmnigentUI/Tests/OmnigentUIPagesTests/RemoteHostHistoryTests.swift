@@ -109,5 +109,63 @@
       #expect(try screen.shows("Extension output"))
     }
 
+    @Test("A live manager shows provider state, size and shutdown before any operation")
+    func liveList() async throws {
+      let live = RemoteHostInventory(
+        tools: [], discover: { ["build": "node.example.test"] },
+        status: { _ in
+          .init(state: "running", region: "east", type: "medium", shutdown: "2026-10-07T01:00:00Z")
+        })
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let history = RemoteHostLaunchHistory(defaults: defaults)
+      var target: String?
+      let provider = RemoteHostProvider(
+        name: "Compute", instanceTypes: ["small"], canRestart: true, live: live
+      ) { operation, name, server, _ in
+        if operation == .connect { target = "\(name) on \(server.absoluteString)" }
+        return AnyView(Text("Host connection"))
+      }
+      let sheet = ConnectHostSheet(serverURL: "https://example.test") {}
+        .environment(
+          \.remoteHostProviderSource, RemoteHostProviderSource(history: history) { provider })
+      let screen = OffscreenWindow(
+        ComposerSheetHost(sheet: sheet.environment(\.scenePhase, .active)))
+      defer { screen.close() }
+      #expect(try await screen.waitUntil { try screen.shows("Running") })
+      #expect(try screen.shows("node.example.test"))
+      #expect(try screen.shows("medium · east"))
+      let actions = try screen.menu(at: 0)
+      for title in ["Start", "Connect Omni", "Stop…", "Restart…"] {
+        #expect(actions.item(withTitle: title) != nil)
+      }
+      try screen.choose("Connect Omni", in: actions)
+      #expect(try await screen.waitUntil { try screen.shows("Host connection") })
+      #expect(target == "build on https://example.test")
+    }
+
+    @Test("Rediscovery replaces cached names and a failed probe keeps its last reading")
+    func refreshReports() async {
+      let readings = RemoteHostReadings(known: ["removed": "removed.test"])
+      let healthy = RemoteHostInventory(
+        tools: [], discover: { ["new": "new.test"] },
+        status: { _ in
+          .init(state: "running")
+        })
+      await readings.refresh(healthy, historical: ["previous"])
+      #expect(readings.discovered == ["new": "new.test"])
+      #expect(readings.reports["previous"]?.state == "running")
+      let changed = RemoteHostInventory(
+        tools: [], discover: { ["new": "new.test"] },
+        status: { name in
+          if name == "new" { throw URLError(.timedOut) }
+          return .init(state: "stopped")
+        })
+      await readings.refresh(changed, historical: ["previous"])
+      #expect(readings.reports["previous"]?.state == "stopped")
+      #expect(readings.failures["new"] != nil && readings.reports["new"]?.state == "running")
+    }
+
   }
 #endif

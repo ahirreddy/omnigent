@@ -10,12 +10,30 @@ public enum RemoteHostOperation: Codable, Equatable, Sendable {
   case restart(String?)
   /// Apply a provider extension period.
   case extend(String)
+  /// Stop the provider machine gracefully.
+  case stop
+  /// Start the existing machine using its configured flavor, then connect Omni.
+  case start
+  /// Start the machine without registering Omni.
+  case powerOn
+  /// Keep a loopback-only SSH port forward open while Omni is running.
+  case forward(local: UInt16, remote: UInt16, reverse: Bool)
+  /// Connect Omni to an already running machine.
+  case connect
+  /// Run one installed provider tool.
+  case tool(id: String, title: String)
 
   var label: String {
     switch self {
     case .launch: "Launch"
     case .restart: "Restart"
     case .extend: "Extend"
+    case .start: "Start and connect"
+    case .powerOn: "Start"
+    case .forward: "Forward port"
+    case .connect: "Connect Omni"
+    case .stop: "Stop"
+    case .tool(_, let title): title
     }
   }
 
@@ -23,6 +41,9 @@ public enum RemoteHostOperation: Codable, Equatable, Sendable {
     switch self {
     case .launch(let size), .extend(let size): size
     case .restart(let size): size
+    case .forward(let local, let remote, let reverse):
+      reverse ? "Host \(remote) → Mac \(local)" : "Mac \(local) → host \(remote)"
+    case .start, .stop, .tool, .powerOn, .connect: nil
     }
   }
 }
@@ -101,6 +122,12 @@ struct RemoteHostRecord: Identifiable, Codable {
         record.exitCode == nil, terminals[record.id] != nil
       else { return false }
       switch (record.operation, operation) {
+      case (
+        .forward(let local, let remote, let reverse),
+        .forward(let otherLocal, let otherRemote, let otherReverse)
+      ):
+        return reverse == otherReverse && (reverse ? remote == otherRemote : local == otherLocal)
+      case (.forward, _), (_, .forward), (.tool, _), (_, .tool): return false
       case (.extend, .extend): return true
       case (.extend, _), (_, .extend): return false
       default: return record.hostname == nil

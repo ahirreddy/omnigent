@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// The result of a short command run to completion.
 nonisolated public struct LocalCommandResult: Equatable, Sendable {
@@ -28,11 +29,13 @@ nonisolated enum LocalCommand {
   ///   - clock: Measures the timeout.
   ///   - timeout: How long before the process group is killed.
   ///   - drainLimit: How long to keep reading output after the exit.
+  ///   - cancelOnDismiss: Stop this process group when its caller cancels.
   /// - Returns: The exit and output.
   /// - Throws: `LocalServerError.spawnFailed`, or `.commandFailed` on timeout.
   static func run(
     _ launch: LocalProcessLaunch, runner: any LocalProcessRunning,
-    clock: any LocalServerClock, timeout: Duration, drainLimit: Duration = .seconds(2)
+    clock: any LocalServerClock, timeout: Duration, drainLimit: Duration = .seconds(2),
+    cancelOnDismiss: Bool = false
   ) async throws(LocalServerError) -> LocalCommandResult {
     let process = try runner.launch(launch)
     let collector = Task {
@@ -60,7 +63,14 @@ nonisolated enum LocalCommand {
           + error.message
       }
     }
-    let exit = await process.waitForExit()
+    let exit = await withTaskCancellationHandler {
+      await process.waitForExit()
+    } onCancel: {
+      guard cancelOnDismiss else { return }
+      do { try process.send(.kill) } catch {
+        Logger().error("Could not cancel the local query: \(error.localizedDescription)")
+      }
+    }
     watchdog.cancel()
     let timeoutProblem = await watchdog.value
     // A grandchild (a shell's background helper, say) can hold the pipes open after the command
@@ -76,11 +86,10 @@ nonisolated enum LocalCommand {
     }
     let (stdout, stderr) = await collector.value
     drainTimer.cancel()
-    let result = LocalCommandResult(
-      exit: exit, standardOutput: stdout.lossyUTF8, standardError: stderr.lossyUTF8)
     if let timeoutProblem {
       throw .commandFailed(command: launch.commandLine, exit: exit, output: timeoutProblem)
     }
-    return result
+    return LocalCommandResult(
+      exit: exit, standardOutput: stdout.lossyUTF8, standardError: stderr.lossyUTF8)
   }
 }

@@ -143,6 +143,22 @@ struct LocalServerCancellationTests {
     #expect(result.standardOutput == "done\n")
   }
 
+  @Test("Closing the live list cancels the pending provider command")
+  func cancelProviderQuery() async throws {
+    let runner = FakeRunner()
+    let clock = FakeClock()
+    clock.holdLaterSleeps()
+    let query = Task {
+      try await LocalCommand.run(
+        LocalProcessLaunch(executable: URL(filePath: "/bin/sh"), arguments: [], environment: [:]),
+        runner: runner, clock: clock, timeout: .seconds(35), cancelOnDismiss: true)
+    }
+    await waitUntil(within: .seconds(5)) { !runner.processes.isEmpty }
+    query.cancel()
+    #expect(try await query.value.exit == .signaled(9))
+    #expect(runner.processes.first?.signals == [.kill])
+  }
+
   @Test("the real clock sleeps and reports cancellation")
   func realClock() async throws {
     let clock = SystemLocalServerClock()

@@ -9,6 +9,7 @@ public struct RemoteHostProvider: Sendable {
   let supportsNames: Bool
   let canRestart: Bool
   let extensionModes: [String]
+  let live: RemoteHostInventory?
   let run:
     @MainActor @Sendable (
       RemoteHostOperation, String, URL, @escaping @MainActor (RemoteHostEvent) -> Void
@@ -18,6 +19,7 @@ public struct RemoteHostProvider: Sendable {
   public init(
     name: String, instanceTypes: [String], knownInstances: [String: String] = [:],
     supportsNames: Bool = false, canRestart: Bool = false, extensionModes: [String] = [],
+    live: RemoteHostInventory? = nil,
     run:
       @escaping @MainActor @Sendable (
         RemoteHostOperation, String, URL, @escaping @MainActor (RemoteHostEvent) -> Void
@@ -29,6 +31,7 @@ public struct RemoteHostProvider: Sendable {
     self.supportsNames = supportsNames
     self.canRestart = canRestart
     self.extensionModes = extensionModes
+    self.live = live
     self.run = run
   }
 }
@@ -59,7 +62,6 @@ struct RemoteHostSection: View {
   let run: (RemoteHostOperation, String) -> Void
   @State private var instanceType: String
   @State private var instanceName: String
-  @State private var restart: String?
 
   init(
     provider: RemoteHostProvider, records: [RemoteHostRecord],
@@ -73,6 +75,7 @@ struct RemoteHostSection: View {
   }
 
   var body: some View {
+    if provider.live != nil { RemoteHostList(provider: provider, records: records, run: run) }
     Section("Create or start · \(provider.name)") {
       if provider.supportsNames { TextField("Instance name", text: $instanceName) }
       Picker("Instance type", selection: $instanceType) {
@@ -82,69 +85,8 @@ struct RemoteHostSection: View {
         run(.launch(instanceType), instanceName)
       }
     }
-    if !names.isEmpty {
-      Section("Known hosts") {
-        ForEach(names, id: \.self) { name in
-          LabeledContent {
-            Menu("Actions") {
-              Button("Start and connect") {
-                run(.launch(lastType(name) ?? instanceType), name)
-              }
-              if !provider.extensionModes.isEmpty {
-                Menu("Extend") {
-                  ForEach(provider.extensionModes, id: \.self) { mode in
-                    Button(mode.capitalized) { run(.extend(mode), name) }
-                  }
-                }
-              }
-              if provider.canRestart { Button("Restart…") { restart = name } }
-            }
-            .fixedSize()
-          } label: {
-            VStack(alignment: .leading) {
-              Text(name.isEmpty ? "Default instance" : name)
-              if let hostname = provider.knownInstances[name]
-                ?? records.first(where: { $0.name == name && $0.hostname != nil })?.hostname
-              {
-                Text(hostname).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-              }
-            }
-          }
-        }
-      }
-      .alert(
-        "Restart \(restart?.isEmpty == true ? "the default instance" : restart ?? "")?",
-        isPresented: Binding(get: { restart != nil }, set: { if !$0 { restart = nil } }),
-        presenting: restart
-      ) { target in
-        Button("Restart", role: .destructive) { run(.restart(lastType(target)), target) }
-        Button("Cancel", role: .cancel) {}
-      } message: { _ in
-        Text(
-          "Running work on this host will be interrupted. Omni will reconnect it to this server after it starts."
-        )
-      }
-    }
-  }
-
-  private var names: [String] {
-    Set(provider.knownInstances.keys).union(
-      records.compactMap {
-        $0.hostname != nil || $0.exitCode == 0 ? $0.name : nil
-      }
-    ).sorted()
-  }
-
-  private func lastType(_ name: String) -> String? {
-    for record in records
-    where record.name == name && (record.hostname != nil || record.exitCode == 0) {
-      switch record.operation {
-      case .launch(let type): return type
-      case .restart(let type): if let type { return type }
-      case .extend: continue
-      }
-    }
-    return nil
+    if provider.live == nil { RemoteHostList(provider: provider, records: records, run: run) }
+    if let preferences = provider.live?.preferences { RemoteHostPreferences(preferences) }
   }
 
   private static func freshName() -> String {

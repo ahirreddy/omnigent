@@ -89,19 +89,9 @@ extension View {
             knownInstances: Dictionary(uniqueKeysWithValues: known.map { ($0.name, $0.hostname) }),
             supportsNames: launcher.instanceNaming != nil,
             canRestart: launcher.management?.stopArguments.isEmpty == false,
-            extensionModes: launcher.management?.extensionModes ?? []
+            extensionModes: launcher.management?.extensionModes ?? [], live: launcher.liveInventory
           ) { operation, name, server, event in
-            let script: String
-            switch operation {
-            case .launch(let size):
-              script = try launcher.terminalScript(
-                instanceType: size, server: server, instanceName: name)
-            case .restart(let size):
-              script = try launcher.terminalScript(
-                instanceType: size, server: server, instanceName: name, restarting: true)
-            case .extend(let mode):
-              script = try launcher.extendScript(instanceName: name, mode: mode)
-            }
+            let script = try launcher.script(for: operation, name: name, server: server)
             let surface = try TerminalSurfaceController(localScript: script) { update in
               switch update {
               case .title(let title):
@@ -116,5 +106,78 @@ extension View {
                 .terminalKeyboardFocus(surface, isShown: true, isActive: true))
           }
         } : nil)
+  }
+}
+
+extension RemoteHostLauncher {
+  fileprivate func script(for operation: RemoteHostOperation, name: String, server: URL) throws
+    -> String
+  {
+    switch operation {
+    case .forward(let local, let remote, let reverse):
+      try forwardScript(
+        instanceName: name, local: local, remote: remote, reverse: reverse)
+    case .powerOn:
+      try startScript(instanceName: name)
+    case .connect:
+      try terminalScript(
+        instanceType: nil, server: server, instanceName: name, connectOnly: true)
+    case .start:
+      try terminalScript(
+        instanceType: nil, server: server, instanceName: name)
+    case .stop:
+      try stopScript(instanceName: name)
+    case .tool(let identifier, _):
+      try toolScript(instanceName: name, toolID: identifier)
+    case .launch(let size):
+      try terminalScript(
+        instanceType: size, server: server, instanceName: name)
+    case .restart(let size):
+      try terminalScript(
+        instanceType: size, server: server, instanceName: name, restarting: true)
+    case .extend(let mode):
+      try extendScript(instanceName: name, mode: mode)
+    }
+  }
+
+  fileprivate var liveInventory: RemoteHostInventory? {
+    guard let inventory = management?.inventory else { return nil }
+    let readResources: (@Sendable (String) async throws -> [RemoteHostInventory.Resource])?
+    if inventory.linuxResources {
+      readResources = { name in
+        try await resources(instanceName: name).map {
+          .init(name: $0.name, used: $0.used, total: $0.total)
+        }
+      }
+    } else {
+      readResources = nil
+    }
+    let readPorts: (@Sendable (String) async throws -> [RemoteHostInventory.PortMapping])?
+    if let history = inventory.portHistory {
+      readPorts = { name in
+        try await history.mappings(for: name).map { .init(local: $0.local, remote: $0.remote) }
+      }
+    } else {
+      readPorts = nil
+    }
+    return RemoteHostInventory(
+      tools: inventory.tools.map {
+        .init(id: $0.id, title: $0.title, confirmation: $0.confirmation)
+      },
+      preferences: inventory.preferences.map { options in
+        .init(fields: options.fields) { key, value in try await preference(key, setting: value) }
+      },
+      portHistory: readPorts, resources: readResources,
+      discover: {
+        let known = try instanceNaming?.knownInstances() ?? []
+        return Dictionary(uniqueKeysWithValues: known.map { ($0.name, $0.hostname) })
+      },
+      status: { name in
+        let report = try await status(instanceName: name)
+        return .init(
+          state: report.status, hostname: report.sshHostName, region: report.region,
+          type: report.instance?.instanceType, launched: report.instance?.launchTime,
+          shutdown: report.instance?.shutdownTime)
+      })
   }
 }
