@@ -220,3 +220,77 @@ nonisolated enum NotebookCells {
     return value as? String ?? ""
   }
 }
+
+struct ImagePreview: View {
+  let format: ImageFormat
+  let data: Data
+  let byteCount: UInt64
+
+  var body: some View {
+    if let decoded = WorkspacePlatform.image(from: data) {
+      VStack(spacing: 8) {
+        decoded.image
+          .resizable()
+          .interpolation(.none)
+          .scaledToFit()
+          .frame(maxWidth: max(decoded.size.width, 64) * 4, maxHeight: 420)
+          .background(Checkerboard())
+          .border(.separator)
+          .accessibilityLabel("Image preview")
+        Text("\(Int(decoded.size.width)) x \(Int(decoded.size.height)) \(format.rawValue)")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .padding(24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ContentUnavailableView(
+        "Cannot Display Image", systemImage: "photo.badge.exclamationmark",
+        description: Text("This \(format.rawValue) image could not be decoded."))
+    }
+  }
+}
+
+/// The transparency checkerboard behind images.
+private struct Checkerboard: View {
+  var body: some View {
+    Canvas { context, size in
+      let cell: CGFloat = 8
+      for row in 0..<Int(size.height / cell) + 1 {
+        for column in 0..<Int(size.width / cell) + 1 where (row + column).isMultiple(of: 2) {
+          context.fill(
+            Path(
+              CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)),
+            with: .color(.gray.opacity(0.18)))
+        }
+      }
+    }
+  }
+}
+
+/// Keeps an editable file on screen until its pending mode change is resolved.
+struct FileModeChangeGuard: ViewModifier {
+  @Binding var pending: FileViewMode?
+  let editor: FileEditor?
+  let select: (FileViewMode) -> Void
+
+  func body(content: Content) -> some View {
+    content.alert(
+      "Save changes before switching views?",
+      isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+      presenting: pending
+    ) { choice in
+      Button("Save") {
+        Task {
+          await editor?.save()
+          if editor?.isDirty != true { select(choice) }
+        }
+      }
+      Button("Don't Save", role: .destructive) {
+        editor?.revert()
+        select(choice)
+      }
+      Button("Cancel", role: .cancel) { pending = nil }
+    }
+  }
+}

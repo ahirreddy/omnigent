@@ -55,6 +55,7 @@ struct CodeEditorTextView {
   var markdownDocument: MarkdownEditingDocument?
   var markdownBlock: MarkdownEditingBlock?
   var requestedSelection: MarkdownBlockSelection?
+  var citedLine: UInt64?
   /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
   @Environment(\.colorScheme) private var scheme
@@ -121,6 +122,26 @@ struct CodeEditorTextView {
       } else {
         onSelection(selection)
       }
+    }
+
+    private var appliedLine: UInt64?
+    func revealLine(_ line: UInt64?, in textView: PlatformTextView) {
+      guard appliedLine != line else { return }
+      appliedLine = line
+      guard let line else { return }
+      #if os(macOS)
+        let text = textView.string
+      #else
+        let text = textView.text ?? ""
+      #endif
+      guard let slice = FileTextSpan.range(ofLine: line, in: text) else { return }
+      let range = NSRange(slice, in: text)
+      #if os(macOS)
+        textView.setSelectedRange(range)
+      #else
+        textView.selectedRange = range
+      #endif
+      textView.scrollRangeToVisible(range)
     }
 
     private var appliedSelection: MarkdownBlockSelection?
@@ -198,6 +219,7 @@ struct CodeEditorTextView {
       controller.textView = textView
       unsafe context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
       context.coordinator.select(requestedSelection, in: textView)
+      context.coordinator.revealLine(citedLine, in: textView)
     }
   }
 
@@ -261,6 +283,7 @@ struct CodeEditorTextView {
       controller.textView = textView
       context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
       context.coordinator.select(requestedSelection, in: textView)
+      context.coordinator.revealLine(citedLine, in: textView)
     }
   }
 

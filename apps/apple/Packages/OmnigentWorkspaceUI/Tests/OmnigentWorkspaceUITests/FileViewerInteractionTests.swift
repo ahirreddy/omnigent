@@ -246,4 +246,65 @@
       }
     }
   }
+
+  extension FileViewerInteractionTests {
+    @Test("a Markdown citation opens Source without changing the preferred mode")
+    func citedMarkdown() throws {
+      UserDefaults.standard.set("preview", forKey: "workspace.fileViewMode")
+      let markdown = "# Title\n\nCited line"
+      let screen = OffscreenWindow(
+        FileViewerView(
+          file: Self.textFile("doc.md", markdown), line: 3, source: SampleWorkspaceDataSource(),
+          actions: canEdit(), editor: ReviewFixtures.editor(path: "doc.md", text: markdown)),
+        width: 700, height: 400)
+      defer { screen.close() }
+      let picker = try #require(screen.segmentedPickers.first)
+      #expect(picker.selectedSegment == 1)
+      #expect(UserDefaults.standard.string(forKey: "workspace.fileViewMode") == "preview")
+      try screen.clickSegment(0, of: picker)
+      #expect(picker.selectedSegment == 0)
+    }
+
+    @Test("large Markdown uses source editing per visit and skips expensive or incomplete previews")
+    func largeMarkdown() {
+      let text = String(repeating: "🐚", count: WorkspaceMarkdownFileRouting.richLimit / 4 + 1)
+      var file = Self.textFile("large.md", text)
+      let editor = ReviewFixtures.editor(path: file.path, text: text)
+      let routing = WorkspaceMarkdownFileRouting(file: file, editor: editor)
+      #expect(routing.modes == [.preview, .edit])
+      #expect(routing.mode(preference: .edit, visit: nil) == .preview)
+      #expect(routing.mode(preference: .source, visit: nil) == .edit)
+      #expect(routing.mode(preference: .preview, visit: .edit) == .edit)
+      #expect(WorkspaceMarkdownFileRouting(file: file, editor: nil).modes == [.preview, .source])
+      file.byteCount = UInt64(WorkspaceMarkdownFileRouting.previewLimit) + 1
+      #expect(WorkspaceMarkdownFileRouting(file: file, editor: nil).modes == [.source])
+      file.preview = .text(TextPreview(text: "# First", lineCount: 1, serverTruncated: true))
+      #expect(WorkspaceMarkdownFileRouting(file: file, editor: editor).modes == [.source])
+    }
+
+    @Test("Cancel keeps a dirty editor in Edit and Discard switches to the requested view")
+    func guardedMode() async throws {
+      let editor = ReviewFixtures.editor(path: "doc.md", text: "# Old")
+      let screen = OffscreenWindow(
+        FileViewerView(
+          file: Self.textFile("doc.md", editor.text), source: SampleWorkspaceDataSource(),
+          actions: canEdit(), editor: editor), width: 700, height: 400)
+      defer { screen.close() }
+      let picker = try #require(screen.segmentedPickers.first)
+      try screen.clickSegment(2, of: picker)
+      let view = try #require(editorShown(screen))
+      view.insertText("New", replacementRange: NSRange(location: 2, length: 3))
+      SystemSideEffects.answer(alert: .alertThirdButtonReturn)
+      try screen.clickSegment(0, of: picker)
+      await screen.settleTasks()
+      #expect(editorShown(screen) != nil && editor.isDirty)
+      #expect(
+        SystemSideEffects.record.alertMessages.contains("Save changes before switching views?"))
+      SystemSideEffects.answer(alert: .alertSecondButtonReturn)
+      try screen.clickSegment(0, of: picker)
+      await screen.settleTasks()
+      #expect(editorShown(screen) == nil && !editor.isDirty)
+      #expect(editor.text == "# Old")
+    }
+  }
 #endif

@@ -8,6 +8,7 @@ struct FileEditorView: View {
   let language: SyntaxLanguage?
   let isMarkdown: Bool
   let review: FileReviewContext?
+  var citedLine: UInt64?
   var focusedComment: FileCommentLine?
   let comment: (FileTextSpan) -> Void
   @Environment(\.workspaceMarkdownRenderer) private var renderer
@@ -39,7 +40,8 @@ struct FileEditorView: View {
         .id(ObjectIdentifier(editor))
       } else {
         CodeEditorTextView(
-          editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown
+          editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown,
+          citedLine: citedLine
         ) { range in
           if range != selection { selection = range }
         }
@@ -51,7 +53,8 @@ struct FileEditorView: View {
   }
 
   private var rich: Bool {
-    isMarkdown && renderer != nil && editor.initialByteCount <= 256 * 1024
+    isMarkdown && renderer != nil
+      && editor.initialByteCount <= WorkspaceMarkdownFileRouting.richLimit
   }
 
   /// The selection's lines and review actions.

@@ -138,6 +138,20 @@
       #expect(editor.status == .clean)
     }
 
+    @Test("a source editor selects the cited line, then leaves the user's caret alone")
+    func citedSource() {
+      let (editor, coordinator, view) = editorView("🐚\nCited\nLast")
+      unsafe coordinator.load(view.textStorage)
+      coordinator.revealLine(2, in: view)
+      #expect(view.selectedRange() == NSRange(location: 3, length: 5))
+      view.setSelectedRange(NSRange(location: 8, length: 0))
+      coordinator.revealLine(2, in: view)
+      #expect(view.selectedRange().length == 0)
+      coordinator.revealLine(3, in: view)
+      #expect(view.selectedRange() == NSRange(location: 9, length: 4))
+      #expect(!editor.isDirty)
+    }
+
     @Test("a replaced text reloads the view; a theme change recolors it")
     func sync() async throws {
       let (editor, coordinator, textView) = editorView("let a = 1\n")

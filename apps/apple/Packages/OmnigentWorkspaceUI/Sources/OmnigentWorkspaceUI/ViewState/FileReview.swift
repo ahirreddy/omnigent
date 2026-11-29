@@ -144,21 +144,26 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   ///   - path: The file.
   /// - Returns: The span.
   public static func line(_ line: UInt64, in text: String, path: String) -> Self? {
+    guard let range = range(ofLine: line, in: text) else { return nil }
+    let start = UInt64(text[..<range.lowerBound].unicodeScalars.count)
+    let content = text[range]
+    return Self(
+      path: path, start: start, end: start + UInt64(content.unicodeScalars.count),
+      firstLine: line, lastLine: line, text: String(content))
+  }
+
+  /// The source range for a 1-based line, excluding its terminator.
+  static func range(ofLine line: UInt64, in text: String) -> Range<String.Index>? {
     guard line > 0 else { return nil }
-    var start: UInt64 = 0
-    for (index, segment) in text.unicodeScalars
-      .split(separator: "\n", omittingEmptySubsequences: false).enumerated()
-    {
-      let length = UInt64(segment.count)
-      if UInt64(index) + 1 == line {
-        let content = String(segment.last == "\r" ? segment.dropLast() : segment)
-        return Self(
-          path: path, start: start, end: start + UInt64(content.unicodeScalars.count),
-          firstLine: line, lastLine: line, text: content)
-      }
-      start += length + 1
+    let scalars = text.unicodeScalars
+    var start = scalars.startIndex
+    for _ in 1..<line {
+      guard let newline = scalars[start...].firstIndex(of: "\n") else { return nil }
+      start = scalars.index(after: newline)
     }
-    return nil
+    let end = scalars[start...].firstIndex(of: "\n") ?? scalars.endIndex
+    let row = scalars[start..<end]
+    return start..<(row.last == "\r" ? scalars.index(before: end) : end)
   }
 
   /// The composer's reference to the span, as the web's "Attach to agent": `path:3-7`.

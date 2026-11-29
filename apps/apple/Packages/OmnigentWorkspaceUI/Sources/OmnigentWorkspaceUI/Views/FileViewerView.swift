@@ -19,6 +19,9 @@ public struct FileViewerView: View {
     forKey: Self.showsCommentsKey)
   @State private var selectedCommentID: String?
   @State private var width: CGFloat = 0
+  @State private var pendingMode: FileViewMode?
+  @State private var dismissedLine: UInt64?
+  @State private var largeFileMode: FileViewMode?
 
   /// The chosen mode, kept across files and launches.
   static let viewModeKey = "workspace.fileViewMode"
@@ -96,6 +99,11 @@ public struct FileViewerView: View {
         }
       }
     }
+    .modifier(FileModeChangeGuard(pending: $pendingMode, editor: editor, select: select))
+    .onChange(of: line, initial: true) {
+      dismissedLine = nil
+      if line != nil, routing.usesSourceEditor { largeFileMode = .edit }
+    }
     .sheet(item: $commenting) { span in
       if let review { CommentComposer(span: span, add: review.add) }
     }
@@ -115,7 +123,8 @@ public struct FileViewerView: View {
     if let editor, mode == .edit, actions.canEdit {
       FileEditorView(
         editor: editor, language: text.skipHighlighting ? nil : text.language,
-        isMarkdown: previewKind == .markdown && mode == .edit, review: review,
+        isMarkdown: previewKind == .markdown && !routing.usesSourceEditor, review: review,
+        citedLine: line != dismissedLine ? line : nil,
         focusedComment: review?.comments.first { $0.id == selectedCommentID }
       ) { commenting = $0 }
     } else if let previewKind, mode == .preview {
@@ -170,6 +179,8 @@ public struct FileViewerView: View {
   /// Preview for a previewable file, Source, and Edit when the viewer may edit it. A data file
   /// in another encoding keeps Source, which says it can't show the bytes, as the web's does.
   private var modes: [FileViewMode] {
+    let markdownModes = routing.modes
+    if !markdownModes.isEmpty { return markdownModes }
     var modes: [FileViewMode] = previewKind == nil ? [] : [.preview]
     if case .text = file.preview {
       modes.append(.source)
@@ -182,11 +193,34 @@ public struct FileViewerView: View {
 
   /// The chosen mode when this file offers it, else the first it offers.
   private var shownMode: FileViewMode {
-    modes.contains(viewMode) ? viewMode : (modes.first ?? .source)
+    if let line, line != dismissedLine {
+      let source: FileViewMode = routing.usesSourceEditor ? .edit : .source
+      if modes.contains(source) { return source }
+    }
+    let preferred = routing.mode(preference: viewMode, visit: largeFileMode)
+    return modes.contains(preferred) ? preferred : (modes.first ?? .source)
   }
 
   private var modeBinding: Binding<FileViewMode> {
-    Binding(get: { shownMode }, set: { if $0 != viewMode { viewMode = $0 } })
+    Binding(
+      get: { shownMode },
+      set: { choice in
+        guard choice != shownMode else { return }
+        if shownMode == .edit, editor?.isDirty == true {
+          pendingMode = choice
+        } else {
+          select(choice)
+        }
+      })
+  }
+
+  private func select(_ choice: FileViewMode) {
+    dismissedLine = line
+    if routing.isLarge { largeFileMode = choice } else { viewMode = choice }
+  }
+
+  private var routing: WorkspaceMarkdownFileRouting {
+    WorkspaceMarkdownFileRouting(file: file, editor: actions.canEdit ? editor : nil)
   }
 
   private func edited(_ preview: TextPreview, _ text: String) -> TextPreview {
@@ -314,53 +348,6 @@ private struct FileHeader: View {
     }
     parts.append(file.byteCount.formatted(.byteCount(style: .file)))
     return parts.joined(separator: "  ")
-  }
-}
-
-private struct ImagePreview: View {
-  let format: ImageFormat
-  let data: Data
-  let byteCount: UInt64
-
-  var body: some View {
-    if let decoded = WorkspacePlatform.image(from: data) {
-      VStack(spacing: 8) {
-        decoded.image
-          .resizable()
-          .interpolation(.none)
-          .scaledToFit()
-          .frame(maxWidth: max(decoded.size.width, 64) * 4, maxHeight: 420)
-          .background(Checkerboard())
-          .border(.separator)
-          .accessibilityLabel("Image preview")
-        Text("\(Int(decoded.size.width)) x \(Int(decoded.size.height)) \(format.rawValue)")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      .padding(24)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else {
-      ContentUnavailableView(
-        "Cannot Display Image", systemImage: "photo.badge.exclamationmark",
-        description: Text("This \(format.rawValue) image could not be decoded."))
-    }
-  }
-}
-
-/// The transparency checkerboard behind images.
-private struct Checkerboard: View {
-  var body: some View {
-    Canvas { context, size in
-      let cell: CGFloat = 8
-      for row in 0..<Int(size.height / cell) + 1 {
-        for column in 0..<Int(size.width / cell) + 1 where (row + column).isMultiple(of: 2) {
-          context.fill(
-            Path(
-              CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)),
-            with: .color(.gray.opacity(0.18)))
-        }
-      }
-    }
   }
 }
 

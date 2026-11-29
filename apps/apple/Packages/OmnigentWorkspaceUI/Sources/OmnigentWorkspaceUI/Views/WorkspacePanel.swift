@@ -116,7 +116,9 @@ public struct WorkspaceDocumentView: View {
       case .loaded(let file):
         FileViewerView(
           file: file, line: line, source: model.source, actions: actions,
-          editor: actions.canEdit ? model.editors[file.path] : nil, review: review(for: file))
+          editor: actions.canEdit ? model.editors[file.path] : nil, review: review(for: file)
+        )
+        .id(file.path)
       }
     case .diff:
       switch model.diff {
