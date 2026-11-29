@@ -134,8 +134,12 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   same page title, field value and greeting. [Remote browser instructions](../README.md#open-a-remote-browser-with-live-video)
 - All 1,235 Mac AppUI tests passed together, including launch refusal, retry in the original
   pane, restoration during a capability check and closing a tab during provisioning. The
-  goal and model backend suites passed 350 tests. The Rust core passed 2,439 tests with one
-  opt-in smoke test skipped, including concurrent capability reads and reconnect isolation.
+  goal and model backend suites passed 350 tests. The combined Rust run passed 3,233 tests
+  across the core, FFI and protocol with one opt-in server smoke test skipped.
+- The native sidebar requests newly watched rows when opening a folder or paging. Reconnect
+  restores the full watch set. Thirty server WebSocket tests and 27 native transport tests
+  covered this change. Claude and Devin permission approvals also advertise when a written
+  decline reaches the agent.
 
 ## Completion by priority
 
