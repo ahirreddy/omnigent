@@ -19,6 +19,7 @@ extension SessionSummary {
     summary.title = ""
     summary.status = .idle
     summary.pendingRequests = 0
+    summary.pendingMirrors = []
     summary.backgroundWorkRunning = false
     summary.blockedOn = nil
     summary.failureMessage = nil

@@ -3876,6 +3876,8 @@ class SessionListItem(BaseModel):
         passing through ``session_stream`` and decrements when a
         verdict is dispatched. ``0`` when the session has no
         outstanding elicitations.
+    :param pending_elicitation_mirrors: Counts within the pending total mirrored from each
+        known originating session. A persisted count from another replica has no origin metadata.
     :param background_work_running: ``True`` while work outlives the
         session's ended turn, such as a background shell or a Codex goal that
         keeps running between turns. The sidebar shows such a session as
@@ -3965,6 +3967,7 @@ class SessionListItem(BaseModel):
     shared_with_others: bool | None = None
     native_goal: NativeGoalSnapshot | None = None
     pending_elicitations_count: int = 0
+    pending_elicitation_mirrors: dict[str, int] = Field(default_factory=dict)
     background_work_running: bool = False
     blocked_on: str | None = None
     turns_started: int = 0

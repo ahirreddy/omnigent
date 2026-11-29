@@ -246,6 +246,21 @@ def test_counts_for_returns_zero_for_untracked_sessions() -> None:
     assert counts == {"conv_a": 1, "conv_b": 0, "conv_c": 0}
 
 
+def test_summaries_report_only_the_mirrors_carried_on_each_requested_row() -> None:
+    """Repeated requests from one child count individually, and its own row has no mirrors."""
+    for index, target in enumerate(["child", "child", "parent", None, "", 42]):
+        event = _elicit_event(f"elicit_{index}")
+        event["params"] = {"target_session_id": target}
+        pending_elicitations.record_publish("parent", event)
+    pending_elicitations.record_publish("child", _elicit_event("elicit_0"))
+    pending_elicitations.record_publish("unrelated", _elicit_event("other"))
+    assert pending_elicitations.summaries_for(["parent", "child", "empty"]) == {
+        "parent": (6, {"child": 2}),
+        "child": (1, {}),
+        "empty": (0, {}),
+    }
+
+
 def test_counts_for_handles_empty_input() -> None:
     """
     An empty session list returns an empty mapping, not a

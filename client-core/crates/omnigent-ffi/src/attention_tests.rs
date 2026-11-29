@@ -82,3 +82,14 @@ fn the_totals_count_each_field_and_read_the_unread_ids() {
         }
     );
 }
+
+#[test]
+fn mirrored_origin_survives_the_native_summary_round_trip() {
+    let parent = summary("parent", |row| {
+        row.pending_requests = 2;
+        row.pending_mirrors.insert("child".into(), 2);
+    });
+    let child = summary("child", |row| row.pending_requests = 2);
+    let counts = attention_totals(vec![parent, child], Vec::new());
+    assert_eq!((counts.sessions_needing_you, counts.requests), (1, 2));
+}

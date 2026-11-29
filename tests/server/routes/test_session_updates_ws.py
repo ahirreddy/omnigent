@@ -257,7 +257,7 @@ def test_child_busy_rollup_flows_through_updates_stream(
     fast_rescan: None,
 ) -> None:
     """
-    A watched parent row reflects direct child sub-agent busy status.
+    A watched parent row reflects a child's busy status and mirrored approval.
 
     The sidebar relies on this WebSocket stream after the initial list
     fetch, so the stream's shared list-item builder must pass the same
@@ -276,7 +276,12 @@ def test_child_busy_rollup_flows_through_updates_stream(
     )
     sessions_routes._session_status_cache.pop(parent_id, None)
     sessions_routes._session_status_cache[child.id] = "waiting"
+    event = {"type": "response.elicitation_request", "elicitation_id": "waiting"}
     try:
+        sessions_routes.session_stream.publish(child.id, event)
+        sessions_routes._publish_elicitation_request_to_ancestors(
+            conversation_store, child.id, event
+        )
         with TestClient(app).websocket_connect(
             "/v1/sessions/updates", headers={"X-Forwarded-Email": ALICE}
         ) as ws:
@@ -284,12 +289,15 @@ def test_child_busy_rollup_flows_through_updates_stream(
             snapshot = _recv_until(ws, {"snapshot"})
             snapshot_items = {item["id"]: item for item in snapshot["items"]}  # type: ignore[index]
             assert snapshot_items[parent_id]["status"] == "running"
+            assert snapshot_items[parent_id]["pending_elicitation_mirrors"] == {child.id: 1}
 
             sessions_routes._session_status_cache[child.id] = "idle"
             changed = _recv_until(ws, {"changed"})
             changed_items = {item["id"]: item for item in changed["items"]}  # type: ignore[index]
             assert changed_items[parent_id]["status"] == "idle"
     finally:
+        for session_id in (parent_id, child.id):
+            sessions_routes.pending_elicitations.resolve(session_id, "waiting")
         sessions_routes._session_status_cache.pop(parent_id, None)
         sessions_routes._session_status_cache.pop(child.id, None)
 

@@ -30,6 +30,15 @@ pub enum SessionListStatus {
     NeedsResponse,
 }
 
+/// Pending requests carried by another session on behalf of this one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct MirroredRequestCount {
+    /// Session that receives the answer.
+    pub session_id: String,
+    /// Pending requests from that session.
+    pub count: u32,
+}
+
 /// One session as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct SessionSummary {
@@ -48,6 +57,9 @@ pub struct SessionSummary {
     /// answer).
     #[uniffi(default)]
     pub pending_requests: u32,
+    /// Known origins of mirrored requests included in the count.
+    #[uniffi(default)]
+    pub pending_mirrors: Vec<MirroredRequestCount>,
     /// Unseen activity reported on this remote row, including rows outside the live list.
     #[uniffi(default)]
     pub reported_unseen: bool,
@@ -400,6 +412,11 @@ impl From<CoreSummary> for SessionSummary {
             preview: summary.preview,
             status: summary.status.into(),
             pending_requests: summary.pending_requests,
+            pending_mirrors: summary
+                .pending_mirrors
+                .into_iter()
+                .map(|(session_id, count)| MirroredRequestCount { session_id, count })
+                .collect(),
             background_work_running: summary.background_work_running,
             blocked_on: summary.blocked_on,
             is_read_only: summary.is_read_only,
@@ -437,6 +454,11 @@ impl From<&SessionSummary> for CoreSummary {
             goal_observation: summary.goal_observation.as_ref().map(Into::into),
             status: summary.status.into(),
             pending_requests: summary.pending_requests,
+            pending_mirrors: summary
+                .pending_mirrors
+                .iter()
+                .map(|origin| (origin.session_id.clone(), origin.count))
+                .collect(),
             background_work_running: summary.background_work_running,
             blocked_on: summary.blocked_on.clone(),
             is_read_only: summary.is_read_only,

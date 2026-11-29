@@ -395,6 +395,9 @@ pub struct SessionListItem {
     /// Outstanding approval prompts.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub pending_elicitations_count: Field<u64>,
+    /// Counts by originating session for the pending requests mirrored into this row.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub pending_elicitation_mirrors: Field<BTreeMap<String, u32>>,
     /// Work outlives the ended turn: a background shell, or a goal between turns.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub background_work_running: Field<bool>,
