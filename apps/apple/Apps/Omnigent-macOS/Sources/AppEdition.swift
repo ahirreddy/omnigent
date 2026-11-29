@@ -1,6 +1,7 @@
 import Foundation
 import OmnigentAppUI
 import OmnigentBrowser
+import OmnigentCoreFFI
 import OmnigentDesktop
 import OmnigentTerminalUI
 import OmnigentUIComponents
@@ -101,7 +102,13 @@ extension View {
       available
         ? RemoteHostProviderSource {
           guard let launcher = try RemoteHostLauncher.load() else { return nil }
-          let known = try launcher.instanceNaming?.knownInstances() ?? []
+          let known: [(name: String, hostname: String)]
+          if launcher.management?.inventory?.aliasDiscovery != nil {
+            // Alias sources can still be available when the selector cache cannot be read.
+            known = (try? launcher.instanceNaming?.knownInstances()) ?? []
+          } else {
+            known = try launcher.instanceNaming?.knownInstances() ?? []
+          }
           return RemoteHostProvider(
             name: launcher.name, instanceTypes: launcher.instanceTypes,
             knownInstances: Dictionary(uniqueKeysWithValues: known.map { ($0.name, $0.hostname) }),
@@ -273,6 +280,17 @@ extension RemoteHostLauncher {
       },
       preferences: inventory.preferences.map { options in
         .init(fields: options.fields) { key, value in try await preference(key, setting: value) }
+      },
+      aliases: inventory.aliasDiscovery.map { source in
+        RemoteHostInventory.AliasDiscovery(
+          configured: {
+            try await source.configuredAliases { document in
+              guard let keys = configuredHostAliases(document: document) else {
+                throw CocoaError(.fileReadCorruptFile)
+              }
+              return keys
+            }
+          }, sshFiles: { try await source.sshAliases() })
       },
       portHistory: readPorts, resources: readResources,
       discover: {
