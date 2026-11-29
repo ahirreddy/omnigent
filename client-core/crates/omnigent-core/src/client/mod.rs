@@ -72,6 +72,7 @@ pub mod projects;
 pub mod pull_request_detail;
 pub mod pull_request_edits;
 pub mod pull_request_lifecycle;
+pub mod pull_request_queue;
 pub mod pull_requests;
 mod recovery;
 mod remote_browsers;

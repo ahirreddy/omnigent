@@ -128,6 +128,9 @@ extension SessionPanelStore {
 
   private func clearReviewThreads() {
     failedHostReads = 0
+    queueGeneration += 1
+    queueReadScope = nil
+    queueRead = .idle
     stackReadGeneration += 1
     readStack = .idle
     readStackScope = nil
@@ -174,7 +177,9 @@ extension SessionPanelStore {
     }
     if let pullRequest = result.value?.pullRequest {
       setLive(pullRequest, for: url)
+      async let queue: Void = refreshMergeQueue()
       if refreshingFiles || pendingReview == .idle { await refreshPendingReview() }
+      await queue
       guard current == detailGeneration, openPullRequest == url else { return }
       let moved = files == .idle || filesHead != pullRequest.headSha
       if refreshingFiles || moved {

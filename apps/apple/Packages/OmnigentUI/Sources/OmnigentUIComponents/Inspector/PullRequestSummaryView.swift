@@ -22,10 +22,12 @@ struct PullRequestSummaryView: View {
         if showsChecks {
           PullRequestChecksSection(groups: state.checks, note: state.checksNote, open: open)
         }
-        if let merge = state.merge {
+        if let queue = extras.mergeQueue {
+          queue
+        } else if let merge = state.merge {
           PullRequestMergeSection(state: state, merge: merge, extras: extras)
         }
-        if showsChecks || state.merge != nil { Divider() }
+        if showsChecks || state.merge != nil || extras.mergeQueue != nil { Divider() }
         PullRequestDescriptionSection(state: state, extras: extras, draft: draft)
       }
       .padding(Theme.Spacing.medium)

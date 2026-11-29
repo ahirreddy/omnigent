@@ -117,10 +117,15 @@ extension SessionPanelStore {
   /// - Returns: Whether the provider accepted the merge.
   @discardableResult
   public func mergePullRequest(_ method: MergeMethod, as account: String? = nil) async -> Bool {
-    guard let url = openPullRequest, let head = detail.value?.pullRequest?.headSha else {
+    guard !replacesDirectMerge, let url = openPullRequest,
+      let head = detail.value?.pullRequest?.headSha
+    else {
       return false
     }
     let merged: Void? = await edit(.merge, evidence: .merged) { core, session in
+      guard !self.replacesDirectMerge, self.detail.value?.pullRequest?.headSha == head else {
+        throw CoreError.InvalidState(message: "The pull request changed. Refresh before merging.")
+      }
       if let account {
         try await core.mergePullRequestAs(
           sessionId: session, prUrl: url, method: method, expectedHead: head, account: account)

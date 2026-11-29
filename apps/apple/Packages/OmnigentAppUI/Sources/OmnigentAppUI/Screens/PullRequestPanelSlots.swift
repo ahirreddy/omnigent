@@ -35,15 +35,7 @@ enum PullRequestPanelSlots {
       extras.changes = PullRequestChangesAdapter.view(
         panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
     }
-    if panel.offersPullRequestStack || (canEdit && !panel.offeredLifecycleChanges.isEmpty) {
-      extras.lifecycle = AnyView(
-        PullRequestLifecycleMenu(
-          panel: panel, canEdit: canEdit,
-          open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
-    }
-    if panel.offersPendingReview {
-      extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))
-    }
+    addHostControls(to: &extras, panel: panel, canEdit: canEdit, openStackMember: openStackMember)
     extras.opensChanges = panel.opensChangesTab
     extras.labelChoices = choices(panel.repositoryLabels) {
       $0.labels.map(PullRequestDetailAdapter.label)
@@ -71,6 +63,24 @@ enum PullRequestPanelSlots {
     extras.error = panel.editError?.message
     extras.actions = actions(panel, canEdit: canEdit)
     return extras
+  }
+
+  private static func addHostControls(
+    to extras: inout PullRequestPanelExtras, panel: SessionPanelStore, canEdit: Bool,
+    openStackMember: (@MainActor (String) -> Void)?
+  ) {
+    if panel.offersPullRequestStack || (canEdit && !panel.offeredLifecycleChanges.isEmpty) {
+      extras.lifecycle = AnyView(
+        PullRequestLifecycleMenu(
+          panel: panel, canEdit: canEdit,
+          open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
+    }
+    if panel.offersPendingReview {
+      extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))
+    }
+    if panel.replacesDirectMerge {
+      extras.mergeQueue = AnyView(PullRequestMergeQueueControl(panel: panel, canEdit: canEdit))
+    }
   }
 
   private static func actions(_ panel: SessionPanelStore, canEdit: Bool) -> PullRequestPanelActions

@@ -48,6 +48,7 @@ fn read_method(resource: &str) -> Option<&'static str> {
         "labels" => "ListLabels",
         "reviewers" => "ListReviewerCandidates",
         "merge-options" => "GetMergeOptions",
+        "merge-queue" => "GetMergeQueue",
         _ if thread_id(resource).is_some() => "ListReviewThreadComments",
         _ => return None,
     })

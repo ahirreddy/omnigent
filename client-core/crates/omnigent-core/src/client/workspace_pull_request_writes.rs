@@ -10,6 +10,8 @@ use crate::http::{HttpHeader, HttpTransport};
 
 fn write_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
+        "merge-queue/add" => "EnqueuePullRequest",
+        "merge-queue/remove" => "DequeuePullRequest",
         "lifecycle/state" => "SetPullRequestState",
         "lifecycle/draft" => "SetPullRequestDraft",
         "pending-review/start" => "StartPendingReview",
@@ -53,6 +55,9 @@ fn write_body(resource: &str, original: &Value) -> Value {
 
 fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
     match method {
+        "EnqueuePullRequest" | "DequeuePullRequest" => {
+            super::pull_request_queue::confirmed(method, request, payload)
+        }
         "SetPullRequestState" => {
             payload["object"] == "session.github.pr_state"
                 && request["pr_url"] == payload["pr_url"]
@@ -108,7 +113,9 @@ impl<T: HttpTransport> ClientCore<T> {
         let epoch = lock(&self.state).epoch;
         let served = self.served_pr_method(session, method).await?;
         if !served
-            && (resource.starts_with("pending-review/") || resource.starts_with("lifecycle/"))
+            && (resource.starts_with("pending-review/")
+                || resource.starts_with("lifecycle/")
+                || resource.starts_with("merge-queue/"))
         {
             return Err(method_missing(method));
         }

@@ -76,6 +76,7 @@ pub mod project_driver;
 pub mod project_repository;
 pub mod pull_request_detail;
 pub mod pull_request_lifecycle;
+pub mod pull_request_queue;
 pub mod pull_requests;
 pub mod queue;
 pub mod remote_browser;

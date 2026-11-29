@@ -21,7 +21,8 @@ extension PullRequestPanelTests {
     #expect(try shown.shows("Check again"))
   }
 
-  func servePendingReview(on server: AppServer, detail: String) {
+  func servePendingReview(on server: AppServer, detail: String, queueMethods: Bool = false) {
+    let queue = queueMethods ? #","GetMergeQueue","EnqueuePullRequest","DequeuePullRequest""# : ""
     let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
     server.route(
       "/v1/info",
@@ -31,7 +32,7 @@ extension PullRequestPanelTests {
     server.route(
       prefix + "GetCapabilities", method: "POST",
       .json(
-        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","GetPendingReview","SubmitPendingReview","DiscardPendingReview","SetPullRequestDraft","SetPullRequestState","GetPullRequestNativeStack","GetPullRequestStack"]}"#
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","GetPendingReview","SubmitPendingReview","DiscardPendingReview","SetPullRequestDraft","SetPullRequestState","GetPullRequestNativeStack","GetPullRequestStack"\#(queue)]}"#
       ))
     server.route(prefix + "GetPullRequest", method: "POST", .json("{\"payload\":\(detail)}"))
     server.route(
@@ -40,6 +41,51 @@ extension PullRequestPanelTests {
         #"{"payload":{"object":"session.github.pr_pending_review","head_sha":"abc","review":{"id":"review-a","body":"","commit_oid":"abc","comment_count":4,"read_count":0},"threads":[],"unplaced":[],"complete":false}}"#
       ))
   }
+  @Test func hostMergeQueueBindsTheHeadAndReconcilesLostWritesWithoutReplayingThem() async throws {
+    let server = AppServer()
+    let url = "https://example.org/o/r/pull/7"
+    let info =
+      #"{"object":"session.github.info","available":true,"auth":{"authenticated":true},"pr":{"number":7,"title":"Fix","state":"OPEN","url":"\#(url)","head_sha":"abc","merge_state_status":"CLEAN"}}"#
+    servePendingReview(on: server, detail: info, queueMethods: true)
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    func membership(_ queued: Bool, head: String = "abc") -> String {
+      #"{"payload":{"object":"session.github.merge_queue","pr_url":"\#(url)","enabled":true,"queued":\#(queued),"position":2,"state":"AWAITING_CHECKS","head_sha":"\#(head)"}}"#
+    }
+    server.route(prefix + "GetMergeQueue", method: "POST", .json(membership(false)))
+    server.route(prefix + "EnqueuePullRequest", method: "POST", .json("{}", status: 500))
+    let connection = try await signedInStore(server)
+    let initial = try #require(connection.makePanelStore("conv_a"))
+    let suite = "MergeQueue-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let panel = SessionPanelStore(
+      sessionID: "conv_a", core: initial.core, preferences: defaults,
+      writeHolds: PullRequestWriteHolds(defaults: defaults))
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "reader") }
+    await panel.showPullRequest(url)
+    #expect(panel.replacesDirectMerge && panel.enqueueHead == "abc")
+    #expect(await panel.mergePullRequest(.squash) == false)
+    #expect(await panel.changeMergeQueue(on: url, addingHead: "older") == false)
+    #expect(await panel.changeMergeQueue(on: url, addingHead: "abc") == false)
+    #expect(panel.hasUnconfirmedPullRequestWrite)
+    server.route(prefix + "GetMergeQueue", method: "POST", .json(membership(true, head: "other")))
+    await panel.refreshMergeQueue()
+    #expect(panel.hasUnconfirmedPullRequestWrite)
+    server.route(prefix + "GetMergeQueue", method: "POST", .json(membership(true)))
+    await panel.refreshMergeQueue()
+    #expect(!panel.hasUnconfirmedPullRequestWrite && panel.canLeaveMergeQueue)
+    #expect(server.requests("POST", prefix + "EnqueuePullRequest").count == 1)
+    let readOnly = PullRequestMergeQueueControl(panel: panel, canEdit: false)
+    let shown = OffscreenWindow(readOnly, width: 500, height: 150)
+    defer { shown.close() }
+    #expect(try shown.shows("In the merge queue · Position 2 · Awaiting Checks"))
+    #expect(try !shown.shows("Remove from Queue"))
+    server.route(prefix + "DequeuePullRequest", method: "POST", .json(membership(false)))
+    #expect(await panel.changeMergeQueue(on: url, addingHead: nil))
+    #expect(panel.enqueueHead == "abc" && !panel.canLeaveMergeQueue)
+    #expect(server.requests("POST", prefix + "MergePullRequest").isEmpty)
+  }
+
   func checkLifecycle(server: AppServer, url: String, info: String) async throws {
     servePendingReview(on: server, detail: info)
     let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"

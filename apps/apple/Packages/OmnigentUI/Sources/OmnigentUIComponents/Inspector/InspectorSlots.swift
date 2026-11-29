@@ -273,6 +273,8 @@ public struct PullRequestPanelExtras {
   public var detail: PullRequestDetailContent?
   /// Host-backed lifecycle and stack controls.
   public var lifecycle: AnyView?
+  /// Queue controls replacing direct merge on provider-managed branches.
+  public var mergeQueue: AnyView?
   /// The private review menu for the current host account.
   public var pendingReview: AnyView?
   /// The Changes tab: the PR's files as a stacked diff.

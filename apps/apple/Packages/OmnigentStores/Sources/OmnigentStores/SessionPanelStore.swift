@@ -87,6 +87,9 @@ public final class SessionPanelStore {
   var readStack: CreationLoad<PullRequestStack?> = .idle
   var readStackScope: String?
   var stackReadGeneration = 0
+  var queueRead: CreationLoad<PullRequestMergeQueue> = .idle
+  var queueReadScope: String?
+  var queueGeneration = 0
   var privateReview: CreationLoad<PendingReviewPage> = .idle
   var privateReviewScope: String?
   var reviewReadGeneration = 0

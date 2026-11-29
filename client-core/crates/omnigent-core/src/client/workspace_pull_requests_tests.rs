@@ -511,3 +511,83 @@ fn host_pull_request_lifecycle_only_accepts_receipts_for_its_target_and_requeste
         );
     }
 }
+
+#[test]
+fn merge_queue_reads_and_changes_bind_receipts_to_membership_pr_and_head() {
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut methods = READS.to_vec();
+    methods.extend(["GetMergeQueue", "EnqueuePullRequest", "DequeuePullRequest"]);
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    let answer = |queued: bool, head: &str| json!({"object":"session.github.merge_queue","pr_url":URL,"enabled":true,"queued":queued,"head_sha":head,"position":3,"state":"QUEUED"});
+    for (method, head, queued) in [
+        ("EnqueuePullRequest", Some("head-a"), true),
+        ("DequeuePullRequest", None, false),
+    ] {
+        let wanted = answer(queued, "head-a");
+        let mut wrong = wanted.clone();
+        wrong["pr_url"] = "https://example.org/o/r/pull/8".into();
+        let mut attempts = vec![wrong, answer(!queued, "head-a")];
+        if queued {
+            attempts.push(answer(true, "head-b"));
+        }
+        let rejected = attempts.len();
+        attempts.push(wanted);
+        core.transport().enqueue(
+            "POST",
+            &format!("{PREFIX}{method}"),
+            attempts
+                .into_iter()
+                .map(|a| Reply::json(200, json!({"payload":a}).to_string()))
+                .collect(),
+        );
+        for _ in 0..rejected {
+            assert!(matches!(
+                block_on(core.change_pull_request_queue("conv_a", URL, head)),
+                Err(SessionError::DeliveryUncertain { .. })
+            ));
+        }
+        let receipt = block_on(core.change_pull_request_queue("conv_a", URL, head)).unwrap();
+        assert_eq!(receipt.queued, Some(queued));
+        assert_eq!(receipt.position, queued.then_some(3));
+        let request = body_json(core.transport().taken().last().unwrap());
+        assert_eq!(
+            request,
+            if queued {
+                json!({"pr_url":URL,"expected_head_oid":"head-a"})
+            } else {
+                json!({"pr_url":URL})
+            }
+        );
+    }
+    core.transport().enqueue("POST", &format!("{PREFIX}GetMergeQueue"),vec![
+        Reply::json(200,json!({"payload":answer(false,"head-a")}).to_string()),
+        Reply::json(200,json!({"payload":{"object":"session.github.merge_queue","pr_url":URL,"queued":"true"}}).to_string())
+    ]);
+    assert_eq!(
+        block_on(core.pull_request_merge_queue("conv_a", URL))
+            .unwrap()
+            .state,
+        None
+    );
+    assert!(matches!(
+        block_on(core.pull_request_merge_queue("conv_a", URL)),
+        Err(SessionError::MalformedResponse { .. })
+    ));
+    assert!(
+        !core
+            .transport()
+            .taken()
+            .iter()
+            .any(|r| r.url.contains(LEGACY))
+    );
+}

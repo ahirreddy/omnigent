@@ -10,6 +10,7 @@ enum PullRequestWriteEvidence: Codable, Equatable {
   case details(titleDigest: String?, bodyDigest: String?)
   case openState(open: Bool)
   case draftState(draft: Bool)
+  case queueMembership(queued: Bool, head: String?)
   case merged
   case autoMergeDisabled
   case account(String)
@@ -47,7 +48,7 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     case .autoMergeDisabled:
       return pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil
     case .account(let login): return info.selectedAccount == login
-    case .startedReview, .editedDraft, .deletedDraft, .checkProvider: return false
+    case .startedReview, .editedDraft, .deletedDraft, .queueMembership, .checkProvider: return false
     }
   }
   func confirmed(by page: PendingReviewPage, account: String?) -> Bool {
@@ -128,6 +129,14 @@ final class PullRequestWriteHolds {
   func reconcile(_ key: String, token: UUID, with page: PendingReviewPage, account: String?) {
     guard canReview(key), let record = read(key), record.token == token,
       record.evidence.confirmed(by: page, account: account)
+    else { return }
+    clear(key)
+  }
+
+  func reconcile(_ key: String, token: UUID, with queue: PullRequestMergeQueue) {
+    guard canReview(key), let record = read(key), record.token == token,
+      case .queueMembership(let queued, let head) = record.evidence,
+      queue.queued == queued, head == nil || queue.headSha == head
     else { return }
     clear(key)
   }
