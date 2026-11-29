@@ -83,6 +83,7 @@ struct ComposerSuggestions: View {
 /// What goes with the draft, over the editor in both styles: attached files, `@` paths and
 /// quote blocks.
 struct ComposerDraftAccessories: View {
+  @Environment(\.undoManager) private var undoManager
   let state: ComposerViewState
   let actions: ComposerActions
 
@@ -93,7 +94,11 @@ struct ComposerDraftAccessories: View {
         retry: actions.retryAttachment)
     }
     if !state.mentions.isEmpty {
-      MentionChips(paths: state.mentions, remove: actions.extras.removeMention)
+      if let remove = actions.extras.removeMentionWithUndo {
+        MentionChips(paths: state.mentions) { remove($0, undoManager) }
+      } else {
+        MentionChips(paths: state.mentions, remove: actions.extras.removeMention)
+      }
     }
     if !state.reviewComments.isEmpty {
       ComposerReviewChips(
@@ -135,5 +140,31 @@ extension View {
   /// Answers the composer's picker requests (approval mode, model) in either style.
   func composerPickerRequests(state: ComposerViewState, actions: ComposerActions) -> some View {
     modifier(ComposerPickerRequests(state: state, actions: actions))
+  }
+}
+
+extension View {
+  /// With an empty editor, Backspace removes the nearest tagged file ahead of it.
+  func deletesLastMention(draft: String, state: ComposerViewState, actions: ComposerActions)
+    -> some View
+  {
+    modifier(DeleteLastMention(draft: draft, state: state, actions: actions))
+  }
+}
+
+private struct DeleteLastMention: ViewModifier {
+  let draft: String
+  let state: ComposerViewState
+  let actions: ComposerActions
+  @Environment(\.undoManager) private var undoManager
+
+  func body(content: Content) -> some View {
+    content.onKeyPress(.delete, phases: .down) { key in
+      guard key.modifiers.isEmpty, state.availability.reason == nil, draft.isEmpty,
+        let path = state.mentions.last, let remove = actions.extras.removeMentionWithUndo
+      else { return .ignored }
+      remove(path, undoManager)
+      return .handled
+    }
   }
 }

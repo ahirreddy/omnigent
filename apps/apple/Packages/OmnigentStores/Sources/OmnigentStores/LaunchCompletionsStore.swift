@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
@@ -39,7 +39,8 @@ public final class LaunchCompletionsStore {
   /// Folder paths for the `@` menu, relative to the target's folder; folders end in `/`.
   public private(set) var mentionCandidates: [String] = []
   /// Paths tagged with `@`, shown as chips.
-  public private(set) var mentions: [String] = []
+  public internal(set) var mentions: [String] = []
+  @ObservationIgnored let mentionHistory = DraftMentionHistory()
   /// Why the `@` menu has no results.
   public private(set) var mentionProblem: String?
 
@@ -156,13 +157,16 @@ public final class LaunchCompletionsStore {
   }
 
   /// Untags `path`.
-  /// - Parameter path: The path.
-  public func removeMention(_ path: String) {
-    mentions.removeAll { $0 == path }
+  /// - Parameters:
+  ///   - path: The path to untag.
+  ///   - undoManager: The editing window's Undo manager, when removed by the user.
+  public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
+    mentionHistory.remove(path, from: self, using: undoManager)
   }
 
   /// Clears the tags after the session started.
   public func clearMentions() {
+    mentionHistory.reset()
     if !mentions.isEmpty { mentions = [] }
   }
 

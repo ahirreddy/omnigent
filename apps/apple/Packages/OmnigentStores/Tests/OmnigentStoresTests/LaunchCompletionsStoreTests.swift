@@ -16,6 +16,27 @@ struct LaunchCompletionsStoreTests {
     try #require(try await connectedStore(server).launchCompletions())
   }
 
+  @Test(
+    "Undo restores a removed mention in order, redo removes it, and a sent draft forgets the edit")
+  func undoMention() async throws {
+    let launch = try await completions(RouteServer())
+    let undo = UndoManager()
+    undo.groupsByEvent = false
+    launch.addMention("first.txt")
+    launch.addMention("second.txt")
+    undo.beginUndoGrouping()
+    launch.removeMention("first.txt", undoManager: undo)
+    undo.endUndoGrouping()
+    #expect(launch.mentions == ["second.txt"])
+    undo.undo()
+    #expect(launch.mentions == ["first.txt", "second.txt"])
+    #expect(launch.message("read", harness: "claude-native").contains("first.txt"))
+    undo.redo()
+    #expect(launch.mentions == ["second.txt"])
+    launch.clearMentions()
+    #expect(!undo.canUndo)
+  }
+
   private func routeSkills(_ server: RouteServer, warnings: String = "[]") {
     server.route(
       "/v1/skills",

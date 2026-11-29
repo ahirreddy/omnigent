@@ -260,7 +260,7 @@ struct NewSessionContainer: View {
     extras.setSmartRouting = { form.selection.smartRouting = $0 }
     if let launch {
       extras.attachMention = { launch.addMention($0) }
-      extras.removeMention = { launch.removeMention($0) }
+      extras.setMentionRemoval(launch.removeMention)
     }
     return extras
   }

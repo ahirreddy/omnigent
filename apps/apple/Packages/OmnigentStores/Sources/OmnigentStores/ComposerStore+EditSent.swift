@@ -46,6 +46,7 @@ extension ComposerStore {
     commandNotice = nil
     isRestoring = true
     quotes = []
+    mentionHistory.reset()
     mentions = recalled.mentions
     text = recalled.text
     isRestoring = false

@@ -7,6 +7,8 @@ public import OmnigentCoreFFI
 /// accepted. An uncertain send blocks the next one until the user reviews it.
 @Observable
 public final class ComposerStore {
+  @ObservationIgnored let mentionHistory = DraftMentionHistory()
+
   /// The draft text after the last quote. Changes are recorded in the core, so a late send
   /// result keeps newer text.
   public var text = "" {

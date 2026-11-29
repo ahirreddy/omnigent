@@ -249,6 +249,7 @@ public struct CLIComposer: View {
     .imagePaste(isActive: isFocused, state: state, actions: actions) { providers in
       Task { await loadProviders(providers) }
     }
+    .deletesLastMention(draft: draft, state: state, actions: actions)
     .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
     .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press) }
     .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) { press in

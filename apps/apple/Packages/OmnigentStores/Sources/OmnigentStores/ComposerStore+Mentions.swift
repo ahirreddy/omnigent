@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 import OmnigentCoreFFI
 
 extension ComposerStore {
@@ -21,9 +21,11 @@ extension ComposerStore {
   }
 
   /// Untags `path`.
-  /// - Parameter path: The path.
-  public func removeMention(_ path: String) {
-    mentions.removeAll { $0 == path }
+  /// - Parameters:
+  ///   - path: The path to untag.
+  ///   - undoManager: The editing window's Undo manager, when removed by the user.
+  public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
+    mentionHistory.remove(path, from: self, using: undoManager)
   }
 
   /// Searches the workspace when the typed mention changes, after a short pause, and clears

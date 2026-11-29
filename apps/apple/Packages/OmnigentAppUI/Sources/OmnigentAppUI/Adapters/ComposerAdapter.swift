@@ -188,7 +188,7 @@ enum ComposerAdapter {
     extras.history = history(composer, prompts: prompts)
     extras.stagePastedText = composer.stagePastedText
     extras.attachMention = { composer.addMention($0) }
-    extras.removeMention = { composer.removeMention($0) }
+    extras.setMentionRemoval(composer.removeMention)
     extras.quotes = ComposerQuoteActions(
       remove: { composer.removeQuote(at: $0) },
       editLead: { composer.editQuoteLead(at: $0, text: $1) })

@@ -51,6 +51,7 @@ extension ComposerStore {
     isRestoring = true
     quotes = draft.replyQuotes
     text = draft.text
+    mentionHistory.reset()
     mentions = draft.mentions
     isRestoring = false
     draftDidChange()
@@ -60,6 +61,7 @@ extension ComposerStore {
   func clearDraft() {
     quotes = []
     text = ""
+    mentionHistory.reset()
     mentions = []
   }
 

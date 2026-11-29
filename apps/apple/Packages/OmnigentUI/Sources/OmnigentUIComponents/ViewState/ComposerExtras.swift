@@ -249,6 +249,16 @@ public struct ComposerExtraActions {
   public var attachMention: (@MainActor (String) -> Void)?
   /// Untag a path (its chip's remove button).
   public var removeMention: (@MainActor (String) -> Void)?
+  /// Installs chip removal for programmatic commands and undoable user edits.
+  public mutating func setMentionRemoval(
+    _ remove: @escaping @MainActor (String, UndoManager?) -> Void
+  ) {
+    removeMention = { remove($0, nil) }
+    removeMentionWithUndo = remove
+  }
+
+  /// Removes a file mention and registers its restoration in this editor's Undo history.
+  public private(set) var removeMentionWithUndo: (@MainActor (String, UndoManager?) -> Void)?
   /// Opens an attached local review comment in the pull request's Changes tab, by id.
   public var openReviewComment: (@MainActor (String) -> Void)?
   /// Deletes an attached local review comment, by id.
