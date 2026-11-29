@@ -71,9 +71,9 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       commands.append(Self.shellCommand([executable] + stopArguments))
     }
     let origin = try ServerOrigin(url: server)
-    var ssh = [executable] + sshArguments + ["-t"]
     var host = hostCommand + ["--no-open"]
     var target = server.absoluteString
+    var mapping: String?
     let notice: String
     if origin.isLoopback {
       let port = origin.port ?? origin.scheme.defaultPort
@@ -84,28 +84,28 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
       components.port = remotePort
       guard let forwarded = components.url else { throw URLError(.badURL) }
       target = forwarded.absoluteString
-      // Bind only loopback on the remote machine. The foreground host shares the SSH tunnel.
-      ssh += [
-        "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
-        "-R", "\(origin.host):\(remotePort):\(origin.host):\(port)",
-      ]
-      notice =
-        "Keep Omni running to forward the remote host to the server on this Mac."
+      mapping = "\(origin.host):\(remotePort):\(origin.host):\(port)"
+      notice = "Keep Omni running to forward the remote host to the server on this Mac."
     } else {
-      ssh += ["-o", "ClearAllForwardings=yes"]
       host.append("--background")
       notice = "The host will run in the background after it registers with the server."
     }
     host += ["--server", target]
-    // SSH passes the command to a second shell on the remote host.
     let announce = #"printf '\033]2;omni-host:%s\007' "$(hostname)""#
-    ssh.append(announce + "\nexec " + Self.shellCommand(host))
+    let remoteCommand = announce + "\nexec " + Self.shellCommand(host)
     commands.append(Self.shellCommand(["echo", notice]))
     if !connectOnly {
       commands.append(
         Self.shellCommand([executable] + startArguments + [instanceType].compactMap { $0 }))
     }
-    commands.append("exec " + Self.shellCommand(ssh))
+    if let mapping {
+      commands.append(forwarding("-R", mapping: mapping, remoteCommand: remoteCommand))
+    } else {
+      commands.append(
+        "exec "
+          + Self.shellCommand(
+            [executable] + sshArguments + ["-t", "-o", "ClearAllForwardings=yes", remoteCommand]))
+    }
     return commands.joined(separator: "\n")
   }
 
@@ -133,14 +133,32 @@ nonisolated public struct RemoteHostLauncher: Decodable, Sendable {
     guard local != 0, remote != 0 else { throw LauncherError.invalidPort }
     let mapping =
       reverse ? "127.0.0.1:\(remote):127.0.0.1:\(local)" : "127.0.0.1:\(local):127.0.0.1:\(remote)"
-    let arguments =
-      [executable] + sshArguments + [
-        "-N", "-o", "ExitOnForwardFailure=yes",
-        "-o", "ServerAliveInterval=30", reverse ? "-R" : "-L", mapping,
-      ]
     return try scriptHeader(instanceName)
-      + "\necho 'End this terminal to disconnect the forward.'\nexec "
-      + Self.shellCommand(arguments)
+      + "\necho 'End this terminal to disconnect the forward.'\n"
+      + forwarding(reverse ? "-R" : "-L", mapping: mapping, remoteCommand: nil)
+  }
+
+  /// Opens the requested forward on a private master, independently of the provider's defaults.
+  private func forwarding(_ direction: String, mapping: String, remoteCommand: String?) -> String {
+    let provider = Self.shellCommand([executable] + sshArguments)
+    let channel =
+      remoteCommand.map { Self.shellCommand(["-t", "localhost", $0]) }
+      ?? "-T localhost cat >/dev/null"
+    return """
+      directory=$(mktemp -d /tmp/omni-ssh.XXXXXXXX) || exit 1
+      control="$directory/master"
+      mux() { ssh -F /dev/null -S "$control" -o BatchMode=yes -o ProxyCommand=false "$@"; }
+      cleanup() {
+        mux -O exit localhost </dev/null >/dev/null 2>&1 || :
+        rm -f "$control"
+        rmdir "$directory"
+      }
+      trap cleanup EXIT
+      trap 'exit 130' HUP INT TERM
+      \(provider) -MNf -S "$control" -o ClearAllForwardings=yes -o ControlPersist=30 -o ServerAliveInterval=30
+      mux -O forward \(Self.shellCommand([direction, mapping])) localhost
+      mux \(channel)
+      """
   }
 
   /// Runs a configured tool against the selected instance.

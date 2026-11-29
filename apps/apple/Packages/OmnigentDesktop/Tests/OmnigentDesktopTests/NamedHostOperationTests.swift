@@ -81,12 +81,12 @@ struct NamedHostOperationTests {
       instanceName: "node", local: 1, remote: 65535, reverse: false)
     #expect(
       direct.contains("export COMPUTE_NAME='node'")
-        && direct.hasSuffix("'-L' '127.0.0.1:1:127.0.0.1:65535'"))
+        && direct.contains("mux -O forward '-L' '127.0.0.1:1:127.0.0.1:65535' localhost"))
     let reverse = try launcher.forwardScript(
       instanceName: "", local: 8080, remote: 80, reverse: true)
     #expect(
       reverse.contains("unset COMPUTE_NAME")
-        && reverse.hasSuffix("'-R' '127.0.0.1:80:127.0.0.1:8080'"))
+        && reverse.contains("mux -O forward '-R' '127.0.0.1:80:127.0.0.1:8080' localhost"))
     #expect(throws: (any Error).self) {
       try launcher.forwardScript(instanceName: "", local: 0, remote: 80, reverse: true)
     }

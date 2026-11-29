@@ -227,22 +227,7 @@ struct RemoteHostLauncherTests {
       do { try FileManager.default.removeItem(at: root) } catch { Issue.record("\(error)") }
     }
     #expect(try RemoteHostLauncher.load(home: root) == nil)
-    let executable = directory.appending(path: "example provider")
-    // Model the provider handing SSH's final argument to the remote shell.
-    let stub = """
-      #!/bin/sh
-      if [ "$1" = start ]; then echo "$2" > size; exit "$START_STATUS"; fi
-      for last do printf '%s\\n' "$last" >> ssh; done
-      /bin/sh -c "$last"
-      """
-    try Data(stub.utf8).write(to: executable)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-    let config: [String: Any] = [
-      "name": "Example", "executable": executable.path, "instanceTypes": ["Small", "Large"],
-      "startArguments": ["start"], "sshArguments": ["ssh"], "hostCommand": ["printf", "%s\\n"],
-    ]
-    let file = directory.appending(path: "host-launcher.json")
-    try JSONSerialization.data(withJSONObject: config).write(to: file)
+    try installProvider(in: directory)
     let launcher = try #require(try RemoteHostLauncher.load(home: root))
     #expect(launcher.instanceTypes == ["Small", "Large"])
     let server = try #require(URL(string: "https://example.test/team?o=1&name=it's"))
@@ -269,10 +254,40 @@ struct RemoteHostLauncherTests {
     #expect(localStatus == 0)
     #expect(try read("ssh").contains("-R\n127.0.0.1:6767:127.0.0.1:6767\n"))
     #expect(localOutput.hasSuffix("--no-open\n--server\nhttp://127.0.0.1:6767\n"))
+    let (refused, failureOutput) = try run(
+      launcher, server: local, in: root, startStatus: "0", forwardStatus: "19")
+    #expect(refused == 19 && !failureOutput.contains("omni-host:"))
+  }
+
+  private func installProvider(in directory: URL) throws {
+    let executable = directory.appending(path: "example provider")
+    // Model the provider handing SSH's final argument to the remote shell.
+    let stub = """
+      #!/bin/sh
+      if [ "$1" = start ]; then echo "$2" > size; exit "$START_STATUS"; fi
+      for last do printf '%s\\n' "$last" >> ssh; done
+      case " $* " in
+        *" -MNf "*) case " $* " in *" ClearAllForwardings=yes "*) exit 0;; *) exit 17;; esac;;
+        *" -O forward "*) exit "$FORWARD_STATUS";;
+        *" -O exit "*) exit 0;;
+      esac
+      /bin/sh -c "$last"
+      """
+    try Data(stub.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    try FileManager.default.createSymbolicLink(
+      at: directory.appending(path: "ssh"), withDestinationURL: executable)
+    let config: [String: Any] = [
+      "name": "Example", "executable": executable.path, "instanceTypes": ["Small", "Large"],
+      "startArguments": ["start"], "sshArguments": ["ssh"], "hostCommand": ["printf", "%s\\n"],
+    ]
+    let file = directory.appending(path: "host-launcher.json")
+    try JSONSerialization.data(withJSONObject: config).write(to: file)
   }
 
   private func run(
-    _ launcher: RemoteHostLauncher, server: URL, in root: URL, startStatus: String
+    _ launcher: RemoteHostLauncher, server: URL, in root: URL, startStatus: String,
+    forwardStatus: String = "0"
   ) throws -> (Int32, String) {
     let script = try launcher.terminalScript(instanceType: "Large", server: server)
     let file = root.appending(path: "launch.command")
@@ -281,7 +296,10 @@ struct RemoteHostLauncherTests {
     process.executableURL = URL(filePath: "/bin/sh")
     process.arguments = [file.path]
     process.currentDirectoryURL = root
-    process.environment = ["START_STATUS": startStatus]
+    process.environment = [
+      "START_STATUS": startStatus, "FORWARD_STATUS": forwardStatus,
+      "PATH": root.appending(path: ".omnigent").path + ":/usr/bin:/bin",
+    ]
     let output = Pipe()
     process.standardOutput = output
     try process.run()
