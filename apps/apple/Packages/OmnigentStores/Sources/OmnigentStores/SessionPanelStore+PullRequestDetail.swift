@@ -76,6 +76,8 @@ nonisolated public enum PullRequestEdit: Equatable, Sendable {
   case details
   /// Replying to or starting a review thread.
   case reviewComment
+  /// Closing, reopening, or changing draft status.
+  case lifecycle
   /// Choosing the provider account.
   case account
 }
@@ -125,6 +127,9 @@ extension SessionPanelStore {
   }
 
   private func clearReviewThreads() {
+    stackReadGeneration += 1
+    readStack = .idle
+    readStackScope = nil
     privateReview = .idle
     privateReviewScope = nil
     reviewReadGeneration += 1

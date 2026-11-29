@@ -1,8 +1,10 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentTestSupport
+import Testing
 
 @testable import OmnigentAppUI
+@testable import OmnigentStores
 
 extension PullRequestPanelTests {
   func servePendingReview(on server: AppServer, detail: String) {
@@ -15,7 +17,7 @@ extension PullRequestPanelTests {
     server.route(
       prefix + "GetCapabilities", method: "POST",
       .json(
-        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","GetPendingReview","SubmitPendingReview","DiscardPendingReview"]}"#
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","GetPendingReview","SubmitPendingReview","DiscardPendingReview","SetPullRequestDraft","SetPullRequestState","GetPullRequestNativeStack","GetPullRequestStack"]}"#
       ))
     server.route(prefix + "GetPullRequest", method: "POST", .json("{\"payload\":\(detail)}"))
     server.route(
@@ -24,4 +26,47 @@ extension PullRequestPanelTests {
         #"{"payload":{"object":"session.github.pr_pending_review","head_sha":"abc","review":{"id":"review-a","body":"","commit_oid":"abc","comment_count":4,"read_count":0},"threads":[],"unplaced":[],"complete":false}}"#
       ))
   }
+  func checkLifecycle(server: AppServer, url: String, info: String) async throws {
+    servePendingReview(on: server, detail: info)
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    server.route(
+      prefix + "GetPullRequestNativeStack", method: "POST",
+      .json(#"{"payload":{"object":"pull_request_native_stack","supported":false}}"#))
+    server.route(
+      prefix + "GetPullRequestStack", method: "POST",
+      .json(
+        #"{"payload":{"object":"session.github.pr_stack","pr_url":"\#(url)","truncated":true,"members":[{"pr_url":"\#(url)","number":7,"title":"Current","state":"OPEN","is_draft":false}]}}"#
+      ))
+    server.route(prefix + "SetPullRequestDraft", method: "POST", .json("{}", status: 500))
+    let connection = try await signedInStore(server)
+    let initial = try #require(connection.makePanelStore("conv_a"))
+    let suite = "Lifecycle-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let panel = SessionPanelStore(
+      sessionID: "conv_a", core: initial.core,
+      preferences: defaults, writeHolds: PullRequestWriteHolds(defaults: defaults))
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "owner") }
+    await panel.showPullRequest(url)
+    #expect(panel.offeredLifecycleChanges == [.makeDraft, .close])
+    #expect(await panel.changeLifecycle(.reopen, on: url) == false)
+    await panel.refreshPullRequestStack()
+    let loaded = try #require(panel.pullRequestStack.value)
+    let stack = try #require(loaded)
+    #expect(!stack.native && stack.partial && stack.members.map(\.url) == [url])
+    #expect(await panel.changeLifecycle(.makeDraft, on: url) == false)
+    #expect(panel.hasUnconfirmedPullRequestWrite)
+    #expect(await panel.changeLifecycle(.close, on: url) == false)
+    #expect(server.requests("POST", prefix + "SetPullRequestState").isEmpty)
+    let applied = info.replacingOccurrences(
+      of: #""head_sha":"abc""#, with: #""is_draft":true,"head_sha":"abc""#)
+    server.route(prefix + "GetPullRequest", method: "POST", .json("{\"payload\":\(applied)}"))
+    await panel.reloadDetail()
+    #expect(!panel.hasUnconfirmedPullRequestWrite)
+    #expect(panel.offeredLifecycleChanges == [.markReady, .close])
+    #expect(server.requests("POST", prefix + "SetPullRequestDraft").count == 1)
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "other") }
+    #expect(panel.pullRequestStack == .idle)
+  }
+
 }

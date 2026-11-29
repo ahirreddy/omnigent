@@ -429,3 +429,85 @@ fn pending_review_write_cases() -> [(
         ),
     ]
 }
+
+#[test]
+fn host_pull_request_lifecycle_only_accepts_receipts_for_its_target_and_requested_state() {
+    use super::pull_request_lifecycle::Change;
+    let core = connected(RouteTransport::local());
+    core.transport()
+        .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
+    block_on(core.panel_features()).unwrap();
+    let mut methods = READS.to_vec();
+    methods.extend(["SetPullRequestState", "SetPullRequestDraft"]);
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}GetCapabilities"),
+        vec![Reply::json(
+            200,
+            json!({"capabilities":methods}).to_string(),
+        )],
+    );
+    for (change, method, name, value, answer) in [
+        (
+            Change::Close,
+            "SetPullRequestState",
+            "state",
+            json!("closed"),
+            json!({"object":"session.github.pr_state","pr_url":URL,"state":"CLOSED"}),
+        ),
+        (
+            Change::Reopen,
+            "SetPullRequestState",
+            "state",
+            json!("open"),
+            json!({"object":"session.github.pr_state","pr_url":URL,"state":"OPEN"}),
+        ),
+        (
+            Change::MarkReady,
+            "SetPullRequestDraft",
+            "draft",
+            json!(false),
+            json!({"object":"session.github.pr_draft","pr_url":URL,"is_draft":false}),
+        ),
+        (
+            Change::MakeDraft,
+            "SetPullRequestDraft",
+            "draft",
+            json!(true),
+            json!({"object":"session.github.pr_draft","pr_url":URL,"is_draft":true}),
+        ),
+    ] {
+        let path = format!("{PREFIX}{method}");
+        let mut wrong = answer.clone();
+        wrong["pr_url"] = "https://example.org/o/r/pull/9".into();
+        core.transport().enqueue(
+            "POST",
+            &path,
+            [wrong, answer]
+                .into_iter()
+                .map(|a| Reply::json(200, json!({"payload":a}).to_string()))
+                .collect(),
+        );
+        let send = || block_on(core.change_pull_request_lifecycle("conv_a", URL, change));
+        assert!(matches!(
+            send(),
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+        assert!(send().is_ok());
+        assert_eq!(
+            body_json(core.transport().taken().last().unwrap()),
+            json!({"pr_url":URL,name:value})
+        );
+    }
+    let calls = core.transport().taken();
+    assert!(!calls.iter().any(|r| r.url.contains(LEGACY)));
+    for method in ["SetPullRequestState", "SetPullRequestDraft"] {
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|request| request.url.ends_with(method))
+                .count(),
+            4
+        );
+    }
+}

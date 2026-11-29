@@ -8,6 +8,8 @@ enum PullRequestWriteEvidence: Codable, Equatable {
   case label(name: String, added: Bool)
   case reviewer(login: String, team: Bool, requested: Bool)
   case details(titleDigest: String?, bodyDigest: String?)
+  case openState(open: Bool)
+  case draftState(draft: Bool)
   case merged
   case autoMergeDisabled
   case account(String)
@@ -35,6 +37,12 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     case .details(let title, let body):
       return (title == nil || title == Self.digest(pullRequest.title))
         && (body == nil || body == Self.digest(pullRequest.body ?? ""))
+    case .openState(let open):
+      return open
+        ? pullRequest.status == .open || pullRequest.status == .draft
+        : pullRequest.status == .closed
+    case .draftState(let draft):
+      return pullRequest.status == (draft ? .draft : .open)
     case .merged: return pullRequest.status == .merged
     case .autoMergeDisabled:
       return pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil

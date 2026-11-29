@@ -75,6 +75,10 @@ struct PullRequestPanelTests {
     return try #require(connection.makePanelStore("conv_a"))
   }
 
+  @Test func hostLifecycleAndStack() async throws {
+    try await checkLifecycle(server: server(), url: pullRequestURL, info: githubInfo)
+  }
+
   @Test(
     "The host review control shows its authoritative total even when only some drafts were read")
   func pendingReviewCount() async throws {

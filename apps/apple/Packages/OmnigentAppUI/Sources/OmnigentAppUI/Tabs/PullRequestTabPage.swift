@@ -66,7 +66,8 @@ struct PullRequestTabPage: View {
 
   private func extras(_ panel: SessionPanelStore) -> PullRequestPanelExtras {
     let canEdit = session.connection.conversation(sessionID)?.header?.readOnly == false
-    var extras = PullRequestPanelSlots.extras(panel, canEdit: canEdit, openCommitInTab: openCommit)
+    var extras = PullRequestPanelSlots.extras(
+      panel, canEdit: canEdit, openCommitInTab: openCommit, openStackMember: { open($0) })
     extras.actions.select = { open($0) }
     extras.actions.showList = { open(nil) }
     return extras

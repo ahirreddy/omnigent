@@ -37,6 +37,8 @@ fn read_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
         "" => "GetPullRequest",
         "changes" => "ListPullRequestFiles",
+        "stack" => "GetPullRequestStack",
+        "native-stack" => "GetPullRequestNativeStack",
         "pending-review" => "GetPendingReview",
         "diff" => "GetPullRequestDiff",
         "commits" => "ListPullRequestCommits",

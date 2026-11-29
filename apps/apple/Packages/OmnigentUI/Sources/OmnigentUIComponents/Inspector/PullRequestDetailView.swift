@@ -78,6 +78,7 @@ struct PullRequestDetailView: View {
         .accessibilityIdentifier("pr-back")
       }
       Spacer(minLength: 0)
+      extras.lifecycle
       extras.pendingReview
       if let refresh = actions.refresh {
         Button(action: refresh) {

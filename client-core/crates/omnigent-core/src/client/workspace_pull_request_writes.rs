@@ -10,6 +10,8 @@ use crate::http::{HttpHeader, HttpTransport};
 
 fn write_method(resource: &str) -> Option<&'static str> {
     Some(match resource {
+        "lifecycle/state" => "SetPullRequestState",
+        "lifecycle/draft" => "SetPullRequestDraft",
         "pending-review/start" => "StartPendingReview",
         "pending-review/submit" => "SubmitPendingReview",
         "pending-review/discard" => "DiscardPendingReview",
@@ -51,6 +53,19 @@ fn write_body(resource: &str, original: &Value) -> Value {
 
 fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
     match method {
+        "SetPullRequestState" => {
+            payload["object"] == "session.github.pr_state"
+                && request["pr_url"] == payload["pr_url"]
+                && request["state"]
+                    .as_str()
+                    .zip(payload["state"].as_str())
+                    .is_some_and(|(wanted, got)| wanted.eq_ignore_ascii_case(got))
+        }
+        "SetPullRequestDraft" => {
+            payload["object"] == "session.github.pr_draft"
+                && request["pr_url"] == payload["pr_url"]
+                && request["draft"] == payload["is_draft"]
+        }
         "StartPendingReview"
         | "SubmitPendingReview"
         | "DiscardPendingReview"
@@ -92,7 +107,9 @@ impl<T: HttpTransport> ClientCore<T> {
         };
         let epoch = lock(&self.state).epoch;
         let served = self.served_pr_method(session, method).await?;
-        if !served && resource.starts_with("pending-review/") {
+        if !served
+            && (resource.starts_with("pending-review/") || resource.starts_with("lifecycle/"))
+        {
             return Err(method_missing(method));
         }
         let (target, body) = if served {

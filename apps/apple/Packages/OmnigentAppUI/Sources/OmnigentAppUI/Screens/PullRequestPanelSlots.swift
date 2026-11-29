@@ -15,10 +15,12 @@ enum PullRequestPanelSlots {
   ///   - canEdit: The caller can change the session; read-only viewers only browse.
   ///   - sandbox: The session's managed sandbox, for the offline wording.
   ///   - openCommitInTab: Opens a commit in its own native tab when the window supports it.
+  ///   - openStackMember: Opens a related PR in the current session.
   /// - Returns: The extras.
   static func extras(
     _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake,
-    openCommitInTab: (@MainActor (String) -> Void)? = nil
+    openCommitInTab: (@MainActor (String) -> Void)? = nil,
+    openStackMember: (@MainActor (String) -> Void)? = nil
   ) -> PullRequestPanelExtras {
     var extras = PullRequestPanelExtras()
     extras.detail = PullRequestDetailAdapter.content(panel, canEdit: canEdit, sandbox: sandbox)
@@ -32,6 +34,12 @@ enum PullRequestPanelSlots {
     if panel.openPullRequest != nil {
       extras.changes = PullRequestChangesAdapter.view(
         panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
+    }
+    if panel.offersPullRequestStack || (canEdit && !panel.offeredLifecycleChanges.isEmpty) {
+      extras.lifecycle = AnyView(
+        PullRequestLifecycleMenu(
+          panel: panel, canEdit: canEdit,
+          open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
     }
     if panel.offersPendingReview {
       extras.pendingReview = AnyView(PendingReviewMenu(panel: panel, canEdit: canEdit))

@@ -266,6 +266,8 @@ public struct PullRequestPanelExtras {
   public var showsLastLoadedDetail = false
   /// The PR shown in detail; `nil` shows the list.
   public var detail: PullRequestDetailContent?
+  /// Host-backed lifecycle and stack controls.
+  public var lifecycle: AnyView?
   /// The private review menu for the current host account.
   public var pendingReview: AnyView?
   /// The Changes tab: the PR's files as a stacked diff.
