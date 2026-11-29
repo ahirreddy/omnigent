@@ -67,13 +67,21 @@ struct SessionOverviewTests {
           actions: ConversationActions(), mode: .constant(.chat),
           showsInspector: .constant(workspace),
           inspectorTab: .constant(.files), fork: .constant(nil))
+        var contentWidth: CGFloat = 0
         let screen = transcriptScreen(
           Text("Conversation").frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.width
+            } action: {
+              contentWidth = $0
+            }
             .sessionChrome(chrome).modifier(SessionOverviewWindowWidth())
             .environment(\.offersSessionOverview, offered).defaultAppStorage(defaults),
           width: width, height: 540)
         defer { screen.close() }
-        return try screen.shows("Session overview")
+        let shown = try screen.shows("Session overview")
+        if !workspace { #expect(contentWidth == width - (shown ? 256 : 0)) }
+        return shown
       }
       #expect(try showsDock(width: 1_280))
       #expect(try !showsDock(width: 1_279))

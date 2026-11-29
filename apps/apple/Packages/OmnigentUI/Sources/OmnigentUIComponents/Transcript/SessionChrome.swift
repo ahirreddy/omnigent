@@ -154,17 +154,22 @@ struct SessionChromeParts: ViewModifier {
       get: { savedOverview != "closed" }, set: { savedOverview = $0 ? "open" : "closed" })
   }
 
+  private static let overviewWidth: CGFloat = 256
   private static let noSession = ConversationViewState(header: SessionHeader(id: "", title: ""))
 
   func body(content: Content) -> some View {
+    let dock = dockedOverview
+    let showsOverview = dock?.wrappedValue == true
+    // Reserve the dock's known width without asking the tabs to lay out at a zero-width inset.
     content
-      .safeAreaInset(edge: .trailing, spacing: 0) {
-        if let dock = dockedOverview, dock.wrappedValue, let chrome {
+      .padding(.trailing, showsOverview ? Self.overviewWidth : 0)
+      .overlay(alignment: .trailing) {
+        if showsOverview, let dock, let chrome {
           SessionOverviewView(
             state: chrome.state, costs: chrome.extras.agentCosts,
             changes: chrome.extras.overviewChanges, docked: true
           ) { dock.wrappedValue = false }
-          .frame(width: 256)
+          .frame(width: Self.overviewWidth)
           .id(chrome.state.header.id)
         }
       }
