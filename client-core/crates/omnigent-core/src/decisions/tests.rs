@@ -1753,3 +1753,23 @@ fn answering_a_card_needs_it_pending_and_known() {
         })
     );
 }
+
+#[test]
+fn browser_handoffs_bind_the_card_to_one_page() {
+    let page = json!({"tab_id": "tab_a", "backend": "remote"});
+    let handoff =
+        params(&json!({"message": "Sign in", "phase": "browser_handoff", "browser_handoff": page}));
+    assert_eq!(
+        handoff.browser_handoff,
+        Some(BrowserHandoff {
+            remote: true,
+            tab_id: "tab_a".into()
+        })
+    );
+    let unrelated = params(&json!({"message": "Approve?", "browser_handoff": page}));
+    assert_eq!(unrelated.browser_handoff, None);
+    let unknown = params(
+        &json!({"phase": "browser_handoff", "browser_handoff": {"backend":"new", "tab_id":"tab_a"}}),
+    );
+    assert_eq!(unknown.browser_handoff, None);
+}

@@ -304,6 +304,7 @@ _BUILTIN_REGISTRY: dict[str, _BuiltinFactory | None] = {
     # Registered in place of ``browser_*`` for a spec the runner gave Chrome
     # DevTools MCP; runner-dispatched like them.
     "browser_switch": None,
+    "browser_request_human": None,
     "ui_open_file": None,
 }
 

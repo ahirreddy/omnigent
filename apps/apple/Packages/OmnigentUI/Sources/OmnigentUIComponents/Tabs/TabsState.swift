@@ -50,6 +50,8 @@ nonisolated public enum TabAgentControl: Hashable, Sendable {
   case active
   /// The agent holds the page but has not acted recently.
   case idle
+  /// The agent requested a human step on this page.
+  case needsYou
   /// The user took over; the agent waits.
   case user
 
@@ -58,6 +60,7 @@ nonisolated public enum TabAgentControl: Hashable, Sendable {
     switch self {
     case .active, .idle: "Agent is controlling this tab"
     case .user: "You're in control"
+    case .needsYou: "Agent needs you in this tab"
     }
   }
 }

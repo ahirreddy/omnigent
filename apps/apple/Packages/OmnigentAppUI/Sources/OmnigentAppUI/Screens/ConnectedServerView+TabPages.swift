@@ -7,6 +7,36 @@ import SwiftUI
 // MARK: Tab pages
 
 extension ConnectedServerView {
+  /// Actions here answer the same request as the transcript and only for its own tab.
+  @ViewBuilder func browserHandoffBanner(
+    sessionID: String, tabID: String, remote: Bool, handBack: @escaping @MainActor () -> Void
+  ) -> some View {
+    if let decisions = connection.conversation(sessionID)?.decisions,
+      let card = decisions.browserHandoff(remote: remote, tabID: tabID)
+    {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(card.message ?? card.title).font(.callout).textSelection(.enabled)
+        HStack {
+          Button("Done") {
+            Task {
+              await decisions.resolve(card, with: .approve)
+              if decisions.errors[card.id] == nil { handBack() }
+            }
+          }
+          Button("I can’t") {
+            Task { await decisions.resolve(card, with: .decline) }
+          }
+        }
+        if let error = decisions.errors[card.id] {
+          Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(8).background(.bar)
+      .accessibilityIdentifier("browser.agent.handoff")
+    }
+  }
+
   /// The new-session page, or beside a source session its Add nested agent composer, which opens
   /// a created session whose setup didn't finish under `notify`'s notice.
   @ViewBuilder func newSessionPage(
@@ -90,6 +120,28 @@ extension ConnectedServerView {
     NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
   }
 
+  /// A local browser page and the human tasks for its owning session.
+  func localBrowser(
+    _ tab: AppTab, browserID: UUID, routes: WindowTabs, host: (any BrowserTabHosting)?
+  ) -> some View {
+    let tabs = session.tabs
+    return BrowserTabContainer(
+      host: host, tab: tab, browserID: browserID,
+      navigation: BrowserTabNavigation(
+        showSessions: { selectionBinding.wrappedValue = nil },
+        tabsButton: AnyView(tabsButton(routes))),
+      changed: { tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged() }
+    )
+    .safeAreaInset(edge: .top, spacing: 0) {
+      if let sessionID = tabs.tab(tab.id)?.sessionID {
+        browserHandoffBanner(sessionID: sessionID, tabID: tab.id, remote: false) {
+          host?.finishHandoff(on: browserID)
+        }
+      }
+    }
+    .titlebarTrailingItems(0)
+  }
+
   /// A session's remote browser tab. On iPhone it hides the navigation bar (Safari's layout),
   /// so it offers the session list and the tab overview itself.
   func remoteBrowser(
@@ -99,7 +151,18 @@ extension ConnectedServerView {
       session: session, tab: tab, sessionID: sessionID, tabID: tabID,
       reopen: reopenRemoteBrowser(tab, sessionID: sessionID, routes: routes),
       showSessions: { selectionBinding.wrappedValue = nil },
-      tabsButton: { tabsButton(routes) })
+      tabsButton: { tabsButton(routes) }
+    )
+    .safeAreaInset(edge: .top, spacing: 0) {
+      browserHandoffBanner(sessionID: sessionID, tabID: tabID, remote: true) {
+        if let store = session.remoteBrowsers?.existingStore(
+          sessionID: sessionID, tabID: tabID),
+          store.canSendInput
+        {
+          store.releaseControl()
+        }
+      }
+    }
   }
 
   /// A remote tab that ended opens again at a URL, in its place.

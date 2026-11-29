@@ -50,6 +50,7 @@ def _scoped_tab(record: Mapping[str, object]) -> ScopedTab:
         url=str(record.get("url") or ""),
         title=str(record.get("title") or ""),
         owner=cast(TabOwner, owner) if owner in ("agent", "user") else "agent",
+        supports_handoff=record.get("supports_handoff") is True,
     )
 
 
@@ -141,6 +142,22 @@ class HostTabDirectory:
                 "session_id": self._session_id,
             },
         )
+
+    async def set_handoff(self, tab: ScopedTab, request_id: str, reason: str | None) -> None:
+        """Display or clear a handoff on an owned session tab."""
+        try:
+            await host_request(
+                self._state.socket,
+                "tabs.handoff",
+                {
+                    "session_id": self._session_id,
+                    "tab_id": tab.tab_id,
+                    "id": request_id,
+                    "reason": reason,
+                },
+            )
+        except (BrowserHostError, HostProtocolError, OSError) as exc:
+            raise TabDirectoryError(f"The browser host refused the handoff: {exc}") from exc
 
     async def report_agent_state(self, target_id: str, state: AgentTabState) -> None:
         """Badge the host tab; hosts older than ``tabs.agent_state`` just skip the badge."""

@@ -337,6 +337,7 @@ def register_mcp_routes(
                 try:
                     dispatch_workspace = await _session_runtime_cwd(session_id)
                     output = await execute_tool(
+                        browser_devtools=app.state.browser_devtools,
                         tool_name=tool_name,
                         arguments=_json.dumps(arguments),
                         server_client=server_client,

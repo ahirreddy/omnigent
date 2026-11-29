@@ -38,6 +38,7 @@ class ScopedTab:
     url: str = ""
     title: str = ""
     owner: TabOwner = "agent"
+    supports_handoff: bool = False
 
 
 class TabDirectory(Protocol):
@@ -74,4 +75,8 @@ class TabDirectory(Protocol):
 
         :raises TabDirectoryError: When the backend fails.
         """
+        ...
+
+    async def set_handoff(self, tab: ScopedTab, request_id: str, reason: str | None) -> None:
+        """Display a handoff request on this tab, or clear the matching request."""
         ...

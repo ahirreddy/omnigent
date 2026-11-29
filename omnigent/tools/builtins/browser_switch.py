@@ -65,3 +65,49 @@ class BrowserSwitchTool(Tool):
                 },
             },
         }
+
+
+class BrowserRequestHumanTool(Tool):
+    """Ask a person to complete a task in one of this session's browser tabs."""
+
+    @classmethod
+    def name(cls) -> str:
+        """The runner-owned tool name."""
+        return "browser_request_human"
+
+    @classmethod
+    def description(cls) -> str:
+        """The agent-facing instructions."""
+        return (
+            "Ask the user to complete a browser step directly in a session tab. "
+            "Waits for completion or decline. Never ask for credentials in chat. "
+            "After completion take a fresh snapshot before continuing."
+        )
+
+    def get_schema(self) -> dict[str, Any]:
+        """Return the function schema."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name(),
+                "description": self.description(),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "reason": {
+                            "type": "string",
+                            "description": "The step the user should complete in the tab.",
+                        },
+                        "page": {
+                            "type": "string",
+                            "description": (
+                                "Session tab ID, exact URL or exact title. "
+                                "Optional if just one tab is open."
+                            ),
+                        },
+                    },
+                    "required": ["reason"],
+                    "additionalProperties": False,
+                },
+            },
+        }

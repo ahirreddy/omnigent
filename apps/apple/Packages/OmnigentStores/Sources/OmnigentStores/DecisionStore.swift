@@ -30,6 +30,14 @@ public final class DecisionStore {
   /// Cards the user has not answered.
   public var pending: [DecisionCard] { cards.filter { !$0.answered && answers[$0.id] == nil } }
 
+  /// The outstanding human task for this page, from its own session.
+  public func browserHandoff(remote: Bool, tabID: String) -> DecisionCard? {
+    pending.first { card in
+      card.targetSessionId == sessionID && card.browserHandoff?.remote == remote
+        && card.browserHandoff?.tabId == tabID
+    }
+  }
+
   /// Sends `response` for `card`, once. The answer shows at once (``answers``) and stays until
   /// the server retires the card; answering the last pending card also shows the session
   /// running in the list. A failure takes both back and is kept in ``errors``.

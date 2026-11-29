@@ -632,7 +632,8 @@ void BrowserHost::HandleRequest(uint64_t connection, const protocol::ControlRequ
     tab->WhenTargetKnown(answer);
     PostUiDelayed(answer, kCreateResponseTimeoutMs);
   } else if (op == "tabs.navigate" || op == "tabs.close" || op == "tabs.record" ||
-             op == "tabs.record_stop" || op == "tabs.stats" || op == "tabs.agent_state") {
+             op == "tabs.record_stop" || op == "tabs.stats" || op == "tabs.agent_state" ||
+             op == "tabs.handoff") {
     const std::string tab_id = args.GetString("tab_id").value_or("");
     CefRefPtr<Tab> tab = FindTab(tab_id);
     if (!tab || tab->closing()) {
@@ -646,6 +647,29 @@ void BrowserHost::HandleRequest(uint64_t connection, const protocol::ControlRequ
         return;
       }
       tab->Navigate(*url);
+      Respond(connection, request.id, protocol::ToJson(tab->Record()));
+    } else if (op == "tabs.handoff") {
+      const std::string id = args.GetString("id").value_or("");
+      const Json* reason = args.Find("reason");
+      if (tab->session_id() != args.GetString("session_id").value_or("")) {
+        RespondError(connection, request.id, "not_found", "no tab in this session");
+        return;
+      }
+      if (id.empty() || id.size() > 128 || !reason ||
+          (!reason->is_null() && (!reason->is_string() || reason->as_string().empty() ||
+                                  reason->as_string().size() > 4096))) {
+        RespondError(connection, request.id, "invalid_input", "handoff needs an id and reason or null");
+        return;
+      }
+      tab->SetHandoff(id, args.GetString("reason"));
+      if (!reason->is_null()) {
+        // An interrupted runner may be unable to clear its ten-minute request.
+        PostUiDelayed([this, tab_id, id] {
+          if (auto page = FindTab(tab_id)) {
+            page->SetHandoff(id, std::nullopt);
+          }
+        }, 11 * 60 * 1000);
+      }
       Respond(connection, request.id, protocol::ToJson(tab->Record()));
     } else if (op == "tabs.agent_state") {
       const std::string state = args.GetString("state").value_or("");

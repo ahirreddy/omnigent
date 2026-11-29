@@ -85,6 +85,7 @@ enum TabAdapter {
     // A session's tabs follow its primary chat, which only leaves with the session.
     item.groupID = tab.content.sessionID
     item.leadsGroup = tab.content.isPrimaryChat
+    if hasBrowserHandoff(tab, session: session) { item.agentControl = .needsYou }
     item.isClosable = !item.leadsGroup
     item.canMoveToNewWindow = tab.content.ownWindowSessionID != nil
     if item.leadsGroup { item.canDuplicate = false }
@@ -96,6 +97,7 @@ enum TabAdapter {
   /// reports through the host's control state.
   static func remoteAgentControl(_ control: RemoteBrowserControl?) -> TabAgentControl? {
     guard let control else { return nil }
+    if control.handoff != nil { return .needsYou }
     if control.owner == .user { return .user }
     switch control.agent {
     case .active: return .active
@@ -304,5 +306,21 @@ enum TabAdapter {
     case .exited: .exited
     case .idle, .unknown: .none
     }
+  }
+}
+
+extension TabAdapter {
+  /// Whether this exact session tab has a pending human task.
+  static func hasBrowserHandoff(_ tab: AppTab, session: ServerSession) -> Bool {
+    let tabID: String
+    let remote: Bool
+    switch tab.content {
+    case .browser: (tabID, remote) = (tab.id, false)
+    case .remoteBrowser(_, let id): (tabID, remote) = (id, true)
+    default: return false
+    }
+    guard let sessionID = session.tabs.tab(tab.id)?.sessionID else { return false }
+    return session.connection.openConversation(sessionID)?.decisions.browserHandoff(
+      remote: remote, tabID: tabID) != nil
   }
 }

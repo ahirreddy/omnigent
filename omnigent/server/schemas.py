@@ -5487,6 +5487,15 @@ class SessionPresenceEvent(_SSEEventBase):
     viewers: list[PresenceViewer]
 
 
+class BrowserHandoffPage(BaseModel):
+    """The session-owned page on which a human browser task takes place."""
+
+    backend: Literal["local", "remote"]
+    tab_id: str
+    url: str
+    title: str
+
+
 class ElicitationRequestParams(BaseModel):
     """
     Inner ``params`` block of a :class:`ElicitationRequestEvent`.

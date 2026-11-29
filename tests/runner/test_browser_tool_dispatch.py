@@ -212,7 +212,7 @@ def test_browser_names_reserved_framework_owned() -> None:
     the single source of truth: ToolManager, not the registry factory.
     """
     browser = {n for n in builtins_mod.BUILTIN_NAMES if n.startswith("browser_")}
-    assert browser == _EXPECTED_BROWSER_NAMES | {"browser_switch"}
+    assert browser == _EXPECTED_BROWSER_NAMES | {"browser_switch", "browser_request_human"}
     # Framework-owned → reserved but not user-instantiable.
     assert not (_EXPECTED_BROWSER_NAMES & set(builtins_mod.INSTANTIABLE_BUILTINS))
     for name in sorted(browser):
@@ -236,6 +236,7 @@ def test_toolmanager_always_registers_browser_tools() -> None:
         assert schema["function"]["name"] == name
         assert schema["function"]["description"]
     assert mgr.get_tool("browser_switch") is None
+    assert mgr.get_tool("browser_request_human") is None
 
 
 def test_devtools_specs_get_browser_switch_in_place_of_the_browser_tools() -> None:
@@ -249,10 +250,10 @@ def test_devtools_specs_get_browser_switch_in_place_of_the_browser_tools() -> No
         AgentSpec(spec_version=1), "ws://127.0.0.1:1/devtools/browser/conv_a.00"
     )
     names = set(ToolManager(devtools).get_tool_names())
-    assert "browser_switch" in names
+    assert {"browser_switch", "browser_request_human"} <= names
     assert not names & _EXPECTED_BROWSER_NAMES
     relay = {schema["name"] for schema in build_native_relay_tool_schemas(devtools)}
-    assert "browser_switch" in relay
+    assert {"browser_switch", "browser_request_human"} <= relay
 
     authored = AgentSpec(
         spec_version=1,

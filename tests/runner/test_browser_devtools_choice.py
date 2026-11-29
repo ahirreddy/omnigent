@@ -152,3 +152,79 @@ async def test_the_runner_dispatches_browser_switch_for_a_devtools_spec() -> Non
 
     assert result["switched"] is True
     assert server.patches == [{"labels": {BROWSER_TARGET_LABEL: "remote"}}]
+
+
+@pytest.mark.parametrize(
+    ("kind", "approved", "supports_handoff", "expected"),
+    [
+        ("local", True, False, "completed"),
+        ("remote", False, True, "declined"),
+        ("remote", None, True, "timed_out"),
+    ],
+)
+async def test_handoff_parks_on_the_scoped_page_and_clears_it(
+    kind: str,
+    approved: bool | None,
+    supports_handoff: bool,
+    expected: str,
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from omnigent.runner.browser_devtools.directory import ScopedTab
+    from omnigent.runner.browser_devtools.handoff import request_human
+    from omnigent.runner.browser_devtools.server import BrowserBackend, BrowserDevtoolsService
+
+    server = _Server()
+    tab = ScopedTab(
+        "mine", "target", "https://example.com", "Account", supports_handoff=supports_handoff
+    )
+    directory = AsyncMock()
+    directory.list_tabs.return_value = [tab]
+    service = BrowserDevtoolsService(Mock())
+    backend = BrowserBackend("", directory, kind)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(service, "connected_backend", AsyncMock(return_value=backend))
+        async with server.client() as client:
+            task = asyncio.create_task(
+                request_human(
+                    {"reason": "Sign in", "page": "mine"},
+                    server_client=client,
+                    session_id="conv_a",
+                    publish_event=server.publish,
+                    browser=service,
+                    timeout_s=0.02 if approved is None else 3,
+                )
+            )
+            if approved is not None:
+                await _answer("elicit_1", approved)
+            result = json.loads(await task)
+    assert result == {"status": expected, "tab_id": "mine"}
+    (question,) = server.questions
+    assert question["data"]["browser_handoff"] == {
+        "backend": kind,
+        "tab_id": "mine",
+        "url": tab.url,
+        "title": tab.title,
+    }
+    if supports_handoff:
+        assert [entry.args for entry in directory.set_handoff.await_args_list] == [
+            (tab, "elicit_1", "Sign in"),
+            (tab, "elicit_1", None),
+        ]
+    else:
+        directory.set_handoff.assert_not_awaited()
+    # The reservation cleared: a following request may use the same tab.
+    with service.handoff("conv_a", kind, "target"):
+        pass
+
+
+@pytest.mark.parametrize("page", ["other-session-tab", None, "Account"])
+def test_handoff_never_guesses_among_pages(page: str | None) -> None:
+    from omnigent.runner.browser_devtools.directory import ScopedTab
+    from omnigent.runner.browser_devtools.handoff import _select
+    from omnigent.runner.browser_devtools.server import BrowserUnavailableError
+
+    tabs = [ScopedTab("a", "A", title="Account"), ScopedTab("b", "B", title="Account")]
+    with pytest.raises(BrowserUnavailableError, match="Available tabs: a, b"):
+        _select(tabs, page)
+    assert _select(tabs, "b") == tabs[1]

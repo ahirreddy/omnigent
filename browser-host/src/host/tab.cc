@@ -197,6 +197,7 @@ void Tab::ConfigureWindowless(CefWindowInfo* window_info, CefBrowserSettings* se
 protocol::TabRecord Tab::Record() const {
   protocol::TabRecord record;
   record.id = id_;
+  record.supports_handoff = true;
   record.session_id = session_id_;
   record.url = nav_.url;
   record.title = nav_.title;
@@ -506,6 +507,7 @@ void Tab::SendStatsTick(uint64_t generation) {
 protocol::ControlState Tab::ControlFor(uint64_t connection) const {
   protocol::ControlState state;
   state.owner = owner_;
+  state.handoff = handoff_;
   if (owner_ == "user" && holder_ != 0) {
     state.holder = holder_ == connection ? "this" : "other";
   }
@@ -513,6 +515,17 @@ protocol::ControlState Tab::ControlFor(uint64_t connection) const {
     state.agent = agent_state_;
   }
   return state;
+}
+
+void Tab::SetHandoff(const std::string& id, const std::optional<std::string>& reason) {
+  if (reason) {
+    handoff_ = protocol::Handoff{id, *reason};
+  } else if (handoff_ && handoff_->id == id) {
+    handoff_.reset();
+  } else {
+    return;
+  }
+  BroadcastControl("handoff");
 }
 
 void Tab::SetAgentState(const std::string& state) {

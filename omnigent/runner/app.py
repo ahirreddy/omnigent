@@ -7879,6 +7879,7 @@ def create_runner_app(
                                         _dispatch_tasks.append(
                                             _asyncio.create_task(
                                                 dispatch_tool_locally(
+                                                    browser_devtools=app.state.browser_devtools,
                                                     tool_name=tool_name,
                                                     call_id=get_call_id(event),
                                                     invocation_id=get_item_id(event) or None,

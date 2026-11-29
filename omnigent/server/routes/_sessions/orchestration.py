@@ -543,11 +543,28 @@ def _mcp_elicitation_params(
             mode="url", message=message, url=url if isinstance(url, str) and url else None
         )
     schema = raw.get("requestedSchema")
-    return ElicitationRequestParams(
+    page = raw.get("browser_handoff")
+    fields = ("backend", "tab_id", "url", "title")
+    if (
+        isinstance(page, dict)
+        and page.get("backend") in ("local", "remote")
+        and all(isinstance(page.get(key), str) for key in fields)
+    ):
+        from omnigent.server.schemas import BrowserHandoffPage
+
+        handoff = BrowserHandoffPage.model_validate({key: page[key] for key in fields})
+    else:
+        handoff = None
+    params = ElicitationRequestParams(
         mode="form",
         message=message,
         requestedSchema=cast(dict[str, Any] | None, schema),
     )
+    if handoff is not None:
+        return params.model_copy(
+            update={"phase": "browser_handoff", "browser_handoff": handoff.model_dump()}
+        )
+    return params
 
 
 async def _publish_and_wait_for_harness_elicitation(

@@ -699,9 +699,13 @@ class ToolManager:
             from omnigent.browser_devtools_availability import has_browser_devtools
 
             if has_browser_devtools(self._spec):
-                from omnigent.tools.builtins.browser_switch import BrowserSwitchTool
+                from omnigent.tools.builtins.browser_switch import (
+                    BrowserRequestHumanTool,
+                    BrowserSwitchTool,
+                )
 
                 self._tools[BrowserSwitchTool.name()] = BrowserSwitchTool()
+                self._tools[BrowserRequestHumanTool.name()] = BrowserRequestHumanTool()
             return
         from omnigent.tools.builtins.browser import (
             BrowserClickTool,

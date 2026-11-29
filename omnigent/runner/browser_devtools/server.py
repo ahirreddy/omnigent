@@ -16,6 +16,8 @@ import hashlib
 import hmac
 import logging
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import urlsplit
@@ -193,7 +195,30 @@ class BrowserDevtoolsService:
         self.port: int | None = None
         self._server: Server | None = None
         self._start_lock = asyncio.Lock()
+        self._handoffs: set[tuple[str, str, str]] = set()
+        self._active_backends: dict[str, dict[ServerConnection, BrowserBackend]] = {}
         self._connections: dict[str, set[ServerConnection]] = {}
+
+    @contextmanager
+    def handoff(self, session_id: str, kind: str, target_id: str) -> Iterator[None]:
+        """Pause all proxy connections to this page while the human is working."""
+        key = (session_id, kind, target_id)
+        if key in self._handoffs:
+            raise BrowserUnavailableError("A human handoff is already pending on this tab.")
+        self._handoffs.add(key)
+        try:
+            yield
+        finally:
+            self._handoffs.discard(key)
+
+    async def connected_backend(self, session_id: str) -> BrowserBackend:
+        """Return the backend the session is currently using, without opening another browser."""
+        peers = self._active_backends.get(session_id, {})
+        candidates = {item.kind: item for item in peers.values()}
+        for backend in candidates.values():
+            if await self._resolver.still_selected(session_id, backend.kind):
+                return backend
+        raise BrowserUnavailableError("Open or list a page with chrome_devtools first.")
 
     def endpoint_for(self, session_id: str) -> str:
         """The WebSocket URL that *session_id*'s agent connects to. Thread-safe.
@@ -290,7 +315,12 @@ class BrowserDevtoolsService:
                 upstream=upstream,
                 directory=backend.directory,
                 label=f"{session_id}/{backend.kind}",
+                handoff_pending=lambda target: (
+                    (session_id, backend.kind, target) in self._handoffs
+                ),
             )
+            backends = self._active_backends.setdefault(session_id, {})
+            backends[connection] = backend
             watcher = asyncio.create_task(self._watch_selection(connection, session_id, backend))
             try:
                 await session.run()
@@ -304,6 +334,9 @@ class BrowserDevtoolsService:
                 _logger.warning("%s", exc, extra={"session_id": session_id})
                 await connection.close(code=1011, reason=str(exc)[:120])
             finally:
+                backends.pop(connection, None)
+                if not backends:
+                    self._active_backends.pop(session_id, None)
                 watcher.cancel()
 
     async def _watch_selection(

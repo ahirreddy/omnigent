@@ -396,6 +396,36 @@ fn codex_persist_modes(meta: Option<&Value>) -> Vec<PersistMode> {
     modes
 }
 
+/// The page on which the user completes a browser handoff. It is already open in the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserHandoff {
+    /// Whether this page runs on the agent's machine.
+    pub remote: bool,
+    /// The tab's session-scoped backend id.
+    pub tab_id: String,
+}
+
+impl BrowserHandoff {
+    fn from_request(request: &ElicitationRequest, kind: &DecisionKind) -> Option<Self> {
+        if request.params.phase.as_deref() != Some("browser_handoff")
+            || *kind != DecisionKind::Approval
+        {
+            return None;
+        }
+        let page = request.params.extra.get("browser_handoff")?;
+        let remote = match page.get("backend")?.as_str()? {
+            "local" => false,
+            "remote" => true,
+            _ => return None,
+        };
+        let tab_id = page.get("tab_id")?.as_str()?.trim();
+        (!tab_id.is_empty()).then(|| Self {
+            remote,
+            tab_id: tab_id.to_owned(),
+        })
+    }
+}
+
 /// One decision card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
@@ -415,6 +445,8 @@ pub struct Decision {
     /// The gated tool call's input formatted for display (the web's `formatPreview`), when the
     /// card shows it: not for forms, plan reviews or Codex commands, which show their own fields.
     pub tool_input: Option<String>,
+    /// The session browser tab to which this approval applies.
+    pub browser_handoff: Option<BrowserHandoff>,
     /// What the card asks for.
     pub kind: DecisionKind,
     /// Permission choices beyond approve and decline.
@@ -469,7 +501,10 @@ impl Decision {
             .native_delivery
             .as_ref()
             .map(|delivery| delivery.state);
-        let title = if permissions.plan.is_some() {
+        let browser_handoff = BrowserHandoff::from_request(request, &kind);
+        let title = if browser_handoff.is_some() {
+            "Agent needs you in the browser"
+        } else if permissions.plan.is_some() {
             "Review the plan"
         } else if delivery == Some(NativeDeliveryState::Sending) {
             "Waiting for the agent to confirm"
@@ -490,6 +525,7 @@ impl Decision {
             detail,
             message,
             tool_input,
+            browser_handoff,
             kind,
             permissions,
             phase: params.phase.clone(),

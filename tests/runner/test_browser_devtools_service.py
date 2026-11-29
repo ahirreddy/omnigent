@@ -53,6 +53,9 @@ class _Tabs:
     async def close_tab(self, target_id: str) -> None:
         raise AssertionError(f"unexpected close_tab({target_id})")
 
+    async def set_handoff(self, tab: ScopedTab, request_id: str, reason: str | None) -> None:
+        raise AssertionError("This test did not request a browser handoff.")
+
     async def report_agent_state(self, target_id: str, state: AgentTabState) -> None:
         return None
 

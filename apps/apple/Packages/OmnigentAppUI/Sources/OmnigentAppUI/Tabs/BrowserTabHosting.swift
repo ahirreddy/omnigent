@@ -145,6 +145,9 @@ public protocol BrowserTabHosting: AnyObject {
   /// - Returns: `true` when there is a page that way.
   func canStep(_ id: UUID, by offset: Int) -> Bool
 
+  /// Returns a page the user took over to the agent after completing a browser handoff.
+  func finishHandoff(on id: UUID)
+
   /// Steps a live page back (`-1`) or forward (`1`) through its history.
   /// - Parameters:
   ///   - id: The page.
@@ -153,6 +156,9 @@ public protocol BrowserTabHosting: AnyObject {
 }
 
 extension BrowserTabHosting {
+  /// Hosts without agent input have no page ownership to return.
+  public func finishHandoff(on id: UUID) {}
+
   /// A host whose pages have no design tools.
   public func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox) {}
 

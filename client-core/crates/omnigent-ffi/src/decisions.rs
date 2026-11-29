@@ -320,6 +320,18 @@ pub struct DecisionCard {
     /// not mean the agent is waiting for you.
     #[uniffi(default)]
     pub agent_keeps_working: bool,
+    /// The session-owned page where this user task takes place.
+    #[uniffi(default)]
+    pub browser_handoff: Option<BrowserHandoffPage>,
+}
+
+/// The page for a browser handoff request.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrowserHandoffPage {
+    /// Whether this page runs on the agent machine.
+    pub remote: bool,
+    /// The backend's tab id within the session.
+    pub tab_id: String,
 }
 
 /// One form answer.
@@ -746,6 +758,10 @@ impl DecisionCard {
             accepts_feedback,
             answered,
             agent_keeps_working: card.agent_keeps_working,
+            browser_handoff: card.browser_handoff.map(|page| BrowserHandoffPage {
+                remote: page.remote,
+                tab_id: page.tab_id,
+            }),
         }
     }
 }

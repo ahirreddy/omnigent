@@ -183,6 +183,9 @@ class _Directory:
         self.tabs = [tab for tab in self.tabs if tab.target_id != target_id]
         await self._browser.remove_target(target_id)
 
+    async def set_handoff(self, tab: ScopedTab, request_id: str, reason: str | None) -> None:
+        raise AssertionError("This test did not request a browser handoff.")
+
     async def report_agent_state(self, target_id: str, state: AgentTabState) -> None:
         self.states.append((target_id, state))
 
@@ -255,6 +258,7 @@ async def _proxy(
     *,
     clock: Any = None,
     refresh_interval_s: float = 0.02,
+    handoffs: set[str] | None = None,
 ) -> AsyncIterator[_Stack]:
     agent_side, proxy_client_side = _pipe()
     proxy_upstream_side, browser_side = _pipe()
@@ -267,6 +271,7 @@ async def _proxy(
         upstream=proxy_upstream_side,
         directory=directory,
         label="conv_test/remote",
+        handoff_pending=lambda target: handoffs is not None and target in handoffs,
         **kwargs,
     )
     browser_task = asyncio.create_task(browser.serve())
@@ -406,8 +411,11 @@ async def test_methods_that_reach_beyond_the_tab_are_refused(method: str, on_pag
         assert method not in stack.browser.methods(session_id)
 
 
-async def test_user_control_holds_actuating_calls_but_not_reads() -> None:
-    async with _proxy([_MINE], [_session_tab("MINE", owner="user")]) as stack:
+@pytest.mark.parametrize("human_requested", [False, True])
+async def test_user_control_holds_actuating_calls_but_not_reads(human_requested: bool) -> None:
+    handoffs = {"MINE"} if human_requested else set()
+    tab = _session_tab("MINE", owner="agent" if human_requested else "user")
+    async with _proxy([_MINE], [tab], handoffs=handoffs) as stack:
         attached = await stack.agent.request(
             "Target.attachToTarget", {"targetId": "MINE", "flatten": True}
         )
@@ -428,6 +436,7 @@ async def test_user_control_holds_actuating_calls_but_not_reads() -> None:
         assert "Input.dispatchMouseEvent" not in stack.browser.methods(session_id)
 
         # Handing back lets the agent act again.
+        handoffs.clear()
         stack.directory.tabs = [_session_tab("MINE", owner="agent")]
         # A listing already under way may predate the change; the one after it cannot.
         seen = stack.directory.listings

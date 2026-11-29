@@ -71,6 +71,8 @@ from omnigent.models.model_override import (
 from omnigent.native.native_coding_agents import public_agent_name
 from omnigent.policies.builtins.safety import scheduled_task_review_error
 from omnigent.runner.browser_devtools.choice import switch_browser
+from omnigent.runner.browser_devtools.handoff import request_human
+from omnigent.runner.browser_devtools.server import BrowserDevtoolsService
 from omnigent.runner.gadget_tools import GADGET_TOOL_NAMES, execute_gadget_tool
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.runner.journal_tools import (
@@ -92,7 +94,10 @@ from omnigent.tools.builtins.async_inbox import (
     SysReadInboxTool,
 )
 from omnigent.tools.builtins.browser import BROWSER_TOOL_NAMES
-from omnigent.tools.builtins.browser_switch import BROWSER_SWITCH_TOOL_NAME
+from omnigent.tools.builtins.browser_switch import (
+    BROWSER_SWITCH_TOOL_NAME,
+    BrowserRequestHumanTool,
+)
 from omnigent.tools.builtins.download_file import DownloadFileTool
 from omnigent.tools.builtins.list_comments import ListCommentsTool
 from omnigent.tools.builtins.list_files import ListFilesTool
@@ -525,7 +530,7 @@ def _memory_tool_on(agent_spec: object, tool_name: str) -> bool:
 # none. See omnigent/tools/builtins/browser.py and browser_agent_tools.py.
 _BROWSER_TOOLS = BROWSER_TOOL_NAMES | ADVANCED_BROWSER_TOOL_NAMES
 # A spec with Chrome DevTools MCP gets ``browser_switch`` in their place.
-_BROWSER_SWITCH_TOOLS = frozenset({BROWSER_SWITCH_TOOL_NAME})
+_BROWSER_SWITCH_TOOLS = frozenset({BROWSER_SWITCH_TOOL_NAME, BrowserRequestHumanTool.name()})
 
 # Runner-side outer HTTP read timeout for a browser action POST. The read
 # budget (60s) MUST exceed the server-side browser-action await (30s) so the
@@ -8380,6 +8385,7 @@ async def execute_tool(
     tool_name: str,
     arguments: str,
     server_client: httpx.AsyncClient | None = None,
+    browser_devtools: BrowserDevtoolsService | None = None,
     terminal_registry: TerminalRegistry | None = None,
     resource_registry: SessionResourceRegistry | None = None,
     agent_spec: AgentSpec | None = None,
@@ -8752,7 +8758,22 @@ async def execute_tool(
                 server_client=server_client,
                 conversation_id=conversation_id,
             )
-        elif tool_name in _BROWSER_SWITCH_TOOLS:
+        elif tool_name == BrowserRequestHumanTool.name():
+            from omnigent.browser_devtools_availability import has_browser_devtools
+
+            if not agent_spec or not has_browser_devtools(agent_spec):
+                output = json.dumps(
+                    {"error": "This session does not offer the browser handoff tool."}
+                )
+            else:
+                output = await request_human(
+                    args,
+                    server_client=server_client,
+                    session_id=conversation_id,
+                    publish_event=publish_event,
+                    browser=browser_devtools,
+                )
+        elif tool_name == BROWSER_SWITCH_TOOL_NAME:
             output = await switch_browser(
                 args,
                 server_client=server_client,
@@ -8872,6 +8893,7 @@ async def dispatch_tool_locally(
     response_id: str,
     harness_client: httpx.AsyncClient,
     server_client: httpx.AsyncClient | None = None,
+    browser_devtools: BrowserDevtoolsService | None = None,
     terminal_registry: TerminalRegistry | None = None,
     resource_registry: SessionResourceRegistry | None = None,
     agent_spec: AgentSpec | None = None,
@@ -8925,6 +8947,7 @@ async def dispatch_tool_locally(
             "harness session-keyed URL; got None/empty"
         )
     output = await execute_tool(
+        browser_devtools=browser_devtools,
         tool_name=tool_name,
         arguments=arguments,
         server_client=server_client,

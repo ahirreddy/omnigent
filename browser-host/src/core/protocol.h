@@ -345,6 +345,7 @@ struct TabRecord {
   bool can_go_forward = false;
   /// What the agent's DevTools proxy reports: "active", "idle", or empty when none holds the tab.
   std::string agent_state;
+  bool supports_handoff = false;
 };
 
 /// What the first frame of a host.sock connection asks for.

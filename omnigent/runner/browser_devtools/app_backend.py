@@ -56,6 +56,7 @@ def _scoped_tab(record: Mapping[str, object]) -> ScopedTab:
         url=str(record.get("url") or ""),
         title=str(record.get("title") or ""),
         owner=cast(TabOwner, owner) if owner in ("agent", "user") else "agent",
+        supports_handoff=record.get("supports_handoff") is True,
     )
 
 
@@ -125,6 +126,15 @@ class AppTabDirectory:
         """Close the session's tab for *target_id*."""
         await devtools_request(
             self._server_client, self._session_id, "tabs.close", {"target_id": target_id}
+        )
+
+    async def set_handoff(self, tab: ScopedTab, request_id: str, reason: str | None) -> None:
+        """Display or clear a handoff on an owned session tab."""
+        await devtools_request(
+            self._server_client,
+            self._session_id,
+            "tabs.handoff",
+            {"target_id": tab.target_id, "id": request_id, "reason": reason},
         )
 
     async def report_agent_state(self, target_id: str, state: AgentTabState) -> None:

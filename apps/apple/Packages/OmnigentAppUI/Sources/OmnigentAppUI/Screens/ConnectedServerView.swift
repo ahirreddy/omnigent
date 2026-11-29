@@ -357,20 +357,13 @@ extension ConnectedServerView {
       case .subagent(let parentID, let childID):
         detail(.session(childID), in: parentID)
       case .browser(let browserID):
-        BrowserTabContainer(
-          host: tabContext.browser, tab: tab, browserID: browserID,
-          // On iPhone the page hides the navigation bar and shows these beside its address.
-          navigation: BrowserTabNavigation(
-            showSessions: { selection = nil }, tabsButton: AnyView(tabsButton(routes))),
-          changed: { tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged() }
-        )
-        // A page has no toolbar items of its own, so its pane's tabs reach New Tab.
-        .titlebarTrailingItems(0)
+        localBrowser(tab, browserID: browserID, routes: routes, host: tabContext.browser)
       case .agentBrowser(let sessionID):
         AgentBrowserTabContainer(
           host: tabContext.browser, sessionID: sessionID, showChat: { tabs.showChat(sessionID) })
       case .remoteBrowser(let sessionID, let tabID):
         remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
+
       }
     }
     .id(tab.id)

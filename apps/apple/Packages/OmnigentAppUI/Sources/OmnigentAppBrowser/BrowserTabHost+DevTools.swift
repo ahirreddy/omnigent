@@ -131,6 +131,13 @@ extension BrowserTabHost {
     keepHeldSessionsOpen()
   }
 
+  /// Returns user control to the agent after a handoff completed in the page.
+  public func finishHandoff(on id: UUID) {
+    if let model = models[id], model.agentControl == .user {
+      model.performAgentControl(.handBack)
+    }
+  }
+
   /// Keeps each window's sessions open while an agent holds one of their browser tabs.
   func keepHeldSessionsOpen() {
     for groups in windows.values {

@@ -127,12 +127,14 @@ class ScopedCdpSession:
         directory: TabDirectory,
         label: str,
         clock: Callable[[], float] = time.monotonic,
+        handoff_pending: Callable[[str], bool] = lambda _: False,
     ) -> None:
         self._client = client
         self._upstream = upstream
         self._directory = directory
         self._label = label
         self._clock = clock
+        self._handoff_pending = handoff_pending
         self._next_upstream_id = 1
         self._internal: dict[int, tuple[str, asyncio.Future[JsonObject]]] = {}
         self._client_requests: dict[int, _ClientRequest] = {}
@@ -633,7 +635,7 @@ class ScopedCdpSession:
         if self._clock() - self._owners_at > _OWNER_MAX_AGE_S:
             self._apply_tabs(await self._directory.list_tabs())
             await self._show_user_control()
-        if self._owners.get(target_id) == "user":
+        if self._owners.get(target_id) == "user" or self._handoff_pending(target_id):
             if remind:
                 for session_id in self._root_sessions(target_id):
                     await self._open_user_dialog(session_id)
@@ -651,7 +653,8 @@ class ScopedCdpSession:
         for session_id, session in list(self._sessions.items()):
             if session.parent is not None:
                 continue
-            held = self._owners.get(session.root_target_id) == "user"
+            target = session.root_target_id
+            held = self._owners.get(target) == "user" or self._handoff_pending(target)
             if held and session_id not in self._user_dialogs:
                 dismissed = self._user_dialog_dismissed.get(session_id, float("-inf"))
                 if now - dismissed >= _USER_DIALOG_REOPEN_AFTER_S:

@@ -44,6 +44,8 @@ class Tab : public CefClient,
   /// Records what the agent's DevTools proxy reports ("active", "idle", "" once released).
   /// What the agent's DevTools proxy does on the tab: `active`, `idle`, or empty once it lets
   /// go. Viewers see it in their control state.
+  /// Updates the request shown to viewers. A stale completion cannot clear a newer request.
+  void SetHandoff(const std::string& id, const std::optional<std::string>& reason);
   void SetAgentState(const std::string& state);
   bool has_browser() const { return browser_ != nullptr; }
   bool target_known() const { return !target_id_.empty(); }
@@ -283,6 +285,7 @@ class Tab : public CefClient,
   protocol::TextInputState text_input_;
   std::string owner_ = "agent";
   std::string agent_state_;
+  std::optional<protocol::Handoff> handoff_;
   uint64_t holder_ = 0;
   uint64_t grace_generation_ = 0;
   std::map<std::string, OpenDialog> dialogs_;

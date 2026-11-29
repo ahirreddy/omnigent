@@ -11,7 +11,7 @@ and the runner waits on :mod:`omnigent.runner.pending_approvals`.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final
 
 import httpx
@@ -75,6 +75,8 @@ async def ask_owner(
     message: str,
     timeout_s: float,
     requested_schema: dict[str, Any] | None = None,
+    browser_handoff: dict[str, str] | None = None,
+    show_handoff: Callable[[str, bool], Awaitable[None]] | None = None,
 ) -> pending_approvals.Verdict:
     """Show the session an elicitation and wait for the answer.
 
@@ -88,6 +90,8 @@ async def ask_owner(
     :raises BrowserChoiceError: When the server cannot show the question.
     """
     data: dict[str, Any] = {"message": message}
+    if browser_handoff is not None:
+        data["browser_handoff"] = browser_handoff
     if requested_schema is not None:
         data["requestedSchema"] = requested_schema
     while True:
@@ -104,15 +108,24 @@ async def ask_owner(
         if not isinstance(elicitation_id, str) or not elicitation_id:
             raise BrowserChoiceError("The server did not open the browser question.")
         try:
+
+            async def show(current_id: str = elicitation_id) -> None:
+                if show_handoff is not None:
+                    await show_handoff(current_id, True)
+
             return await pending_approvals.wait_for_user_verdict(
                 elicitation_id=elicitation_id,
                 conversation_id=session_id,
                 publish_event=publish_event,
                 timeout_seconds=timeout_s,
                 retry_on_server_reconnect=True,
+                on_registered=show if show_handoff else None,
             )
         except pending_approvals.ServerReconnected:
             continue
+        finally:
+            if show_handoff is not None:
+                await show_handoff(elicitation_id, False)
 
 
 async def switch_browser(
