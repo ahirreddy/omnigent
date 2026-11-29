@@ -51,8 +51,16 @@ enum PaletteCatalog {
     // The pages the server offers, after Go to Inbox as in the sidebar.
     let inbox = (entries.firstIndex { $0.id == "inbox" } ?? entries.count - 1) + 1
     entries.insert(contentsOf: pages(state), at: inbox)
-    if state.quickPickAvailable { entries.append(featureCommand(enabled: state.usesFuzzySearch)) }
-    return entries + state.sidebarViewCommands
+    return entries + quickPickEntries(state, commands) + state.sidebarViewCommands
+  }
+
+  private static func quickPickEntries(
+    _ state: PaletteViewState, _ commands: SessionCommandActions
+  ) -> [PaletteEntry] {
+    guard state.quickPickAvailable else { return [] }
+    let feature = featureCommand(enabled: state.usesFuzzySearch)
+    return state.usesFuzzySearch
+      ? [feature] + FocusedPaletteCommand.entries(for: commands) : [feature]
   }
 
   private static func featureCommand(enabled: Bool) -> PaletteEntry {

@@ -1,5 +1,7 @@
 /// A destination or action offered by the command palette.
 nonisolated public enum PaletteTarget: Hashable, Sendable {
+  /// Run an action captured from the focused conversation.
+  case focusedCommand(String)
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
   /// Configure device-local UI features advertised by this server.

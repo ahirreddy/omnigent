@@ -217,7 +217,7 @@ struct PaletteAdapter: ViewModifier {
       #endif
     case .newSession, .inbox, .automations, .workflows, .usage, .session, .findSession,
       .switchServer,
-      .changes, .composer, .toggleTerminal, .toggleInspector:
+      .changes, .composer, .toggleTerminal, .toggleInspector, .focusedCommand:
       break
     }
   }

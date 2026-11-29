@@ -149,6 +149,7 @@ private struct PalettePresentation: ViewModifier {
     guard let target = pendingTarget else { return }
     pendingTarget = nil
     switch target {
+    case .focusedCommand(let id): FocusedPaletteCommand.perform(id, in: capturedCommands)
     case .composer: capturedCommands.focusComposer?()
     case .toggleTerminal: capturedCommands.toggleViewMode?()
     case .changes: capturedCommands.openChanges?()

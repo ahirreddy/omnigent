@@ -113,6 +113,37 @@
       #expect(ids(full).prefix(4) == ["new", "inbox", "automations", "usage"])
     }
 
+    @MainActor
+    @Test("QuickPick runs the captured conversation commands and omits unavailable actions")
+    func focusedActions() throws {
+      var calls: [String] = []
+      var commands = SessionCommandActions()
+      commands.rename = { calls.append("rename") }
+      commands.splitTerminalDown = { calls.append("split") }
+      var state = PaletteViewState(
+        scope: "Server", sessions: [], servers: [], hasNextRequest: false)
+      func contextualRows() -> [PaletteEntry] {
+        PaletteCatalog.entries(state: state, commands: commands).filter {
+          if case .focusedCommand = $0.target { return true }
+          return false
+        }
+      }
+      #expect(contextualRows().isEmpty)
+      state.quickPickAvailable = true
+      #expect(
+        contextualRows().map(\.target) == [
+          .focusedCommand("rename"), .focusedCommand("splitTerminalDown"),
+        ])
+      for row in contextualRows() {
+        guard case .focusedCommand(let id) = row.target else { continue }
+        FocusedPaletteCommand.perform(id, in: commands)
+      }
+      FocusedPaletteCommand.perform("archive", in: commands)
+      #expect(calls == ["rename", "split"])
+      state.usesFuzzySearch = false
+      #expect(contextualRows().isEmpty)
+    }
+
     @Test("results group as the web's, without repeats")
     func sections() {
       let state = PaletteViewState(
