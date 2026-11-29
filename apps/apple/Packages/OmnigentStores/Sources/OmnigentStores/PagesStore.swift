@@ -28,8 +28,8 @@ enum OfferedPagesRead: Equatable {
 /// and the Inbox's file comments and replies. Each failure stays with what it failed to load.
 @Observable
 public final class PagesStore {
-  /// The pages the server offers; `nil` until read. A failed read keeps the pages last read.
-  public private(set) var offered: ServerPages?
+  private(set) var advertisedPages: ServerPages?
+  let deviceFeatures: DeviceUIFeaturePreferences
   /// Why the last read of ``offered`` failed; `nil` once one succeeds.
   public private(set) var offeredError: CoreError?
   /// Why no pages show: the read failed and none were read before. Automations, Usage and
@@ -118,16 +118,9 @@ public final class PagesStore {
   init(core: ClientCore, defaults: UserDefaults = .standard) {
     self.core = core
     self.defaults = defaults
+    deviceFeatures =
+      defaults === UserDefaults.standard ? .shared : DeviceUIFeaturePreferences(defaults)
     feeds = InboxFeedsStore(core: core, defaults: defaults)
-  }
-
-  /// Reads which pages the server offers. A failure keeps the pages last read; with none, they
-  /// stay unoffered.
-  /// - Returns: The failure, if any; `nil` also when a newer read replaced this one.
-  @discardableResult
-  public func loadOffered() async -> CoreError? {
-    if case .failed(let error) = await readOffered() { return error }
-    return nil
   }
 
   /// Reads which pages the server offers. A failure keeps the pages last read, and a read that
@@ -139,7 +132,7 @@ public final class PagesStore {
     do {
       let pages = try await core.serverPages()
       guard read == offeredReads else { return .superseded }
-      offered = pages
+      advertisedPages = pages
       offeredError = nil
       // Every read that lands records the zone, whichever caller started it, without waiting.
       Task { await reportAutomationTimezone(TimeZone.current.identifier) }
@@ -159,7 +152,8 @@ public final class PagesStore {
     guard owner != offeredOwner else { return }
     offeredOwner = owner
     offeredReads += 1
-    offered = nil
+    advertisedPages = nil
+    if let featureServer { deviceFeatures.load(featureServer) }
     offeredError = nil
     feeds.reset()
   }

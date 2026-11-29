@@ -23,7 +23,7 @@ extension PlaygroundModel {
     PaletteActions { [weak self] target in
       guard let self else { return }
       switch target {
-      case .sidebarView: break
+      case .sidebarView, .featureOverrides, .enableQuickPick: break
       case .newSession: selection = .newSession
       case .session(let id): selection = .session(id)
       case .inbox: scenario = .inboxTriage

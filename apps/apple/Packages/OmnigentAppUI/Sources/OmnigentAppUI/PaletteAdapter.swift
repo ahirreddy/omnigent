@@ -15,6 +15,7 @@ struct PaletteAdapter: ViewModifier {
   @Binding var selection: SidebarDestination?
   var savedViews: [SidebarSavedView] = []
   var savedViewActions: SidebarSavedViewActions?
+  @State private var showsFeatureOverrides = false
   @Environment(\.openSettingsAt) private var openSettingsAt
   #if os(iOS)
     @State private var sidebarToggle = SidebarToggle()
@@ -27,7 +28,16 @@ struct PaletteAdapter: ViewModifier {
     return content.commandPalette(
       state: { state },
       actions: PaletteActions(
-        perform: perform, search: searchServer(_:limit:), recent: recentSessions))
+        perform: perform, search: searchServer(_:limit:), recent: recentSessions)
+    )
+    .sheet(isPresented: $showsFeatureOverrides) {
+      if let pages = session.connection.pages, pages.quickPickEnabled == true {
+        DeviceUIFeatureSheet(pages: pages)
+      }
+    }
+    .onChange(of: session.connection.pages?.quickPickEnabled) { _, enabled in
+      if enabled != true { showsFeatureOverrides = false }
+    }
   }
 
   var state: PaletteViewState {
@@ -60,6 +70,8 @@ struct PaletteAdapter: ViewModifier {
         }, servers: managed + recent,
       hasNextRequest: !connection.sessionList.needsResponse.isEmpty)
     // Gated as the sidebar rows are, on what the server offers.
+    state.quickPickAvailable = connection.pages?.featureDefault(.quickPick) != nil
+    state.usesFuzzySearch = !state.quickPickAvailable || connection.pages?.quickPickEnabled == true
     state.showsAutomations = connection.pages?.offered?.automations == true
     state.showsWorkflows = connection.pages?.offered?.workflows == true
     state.showsUsage = connection.pages?.offered?.usage == true
@@ -162,20 +174,33 @@ struct PaletteAdapter: ViewModifier {
     }
   }
 
+  private func nextRequest() {
+    let ids = session.connection.sessionList.needsResponse.map(\.id)
+    if let current = selection?.sessionID, let index = ids.firstIndex(of: current), !ids.isEmpty {
+      selection = .session(ids[(index + 1) % ids.count])
+    } else if let first = ids.first {
+      selection = .session(first)
+    }
+  }
+
+  private func featureCommand(_ target: PaletteTarget) {
+    guard let pages = session.connection.pages else { return }
+    if target == .enableQuickPick {
+      pages.setOverride(.enabled, for: .quickPick)
+    } else {
+      showsFeatureOverrides = pages.quickPickEnabled
+    }
+  }
+
   func perform(_ target: PaletteTarget) {
     if let destination = Self.destination(target) {
       selection = destination
       return
     }
     switch target {
+    case .featureOverrides, .enableQuickPick: featureCommand(target)
     case .sidebarView(let command): savedViewActions?.perform(command)
-    case .nextRequest:
-      let ids = session.connection.sessionList.needsResponse.map(\.id)
-      if let current = selection?.sessionID, let index = ids.firstIndex(of: current), !ids.isEmpty {
-        selection = .session(ids[(index + 1) % ids.count])
-      } else if let first = ids.first {
-        selection = .session(first)
-      }
+    case .nextRequest: nextRequest()
     case .server(let url):
       selection = nil
       session.signIn.connect(url)

@@ -7,9 +7,21 @@ use omnigent_core::schedule as rules;
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 
+/// One UI feature default explicitly advertised by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct UiFeatureDefault {
+    /// The feature key in the server's information response.
+    pub name: String,
+    /// The operator's default for this UI.
+    pub enabled: bool,
+}
+
 /// The top-level pages the server offers. Missing fields mean unsupported.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ServerPages {
+    /// Device-local UI preferences available for this server.
+    #[uniffi(default)]
+    pub ui_feature_defaults: Vec<UiFeatureDefault>,
     /// The Automations page.
     pub automations: bool,
     /// An automation can continue one session across runs.
@@ -1046,6 +1058,14 @@ impl ClientCore {
             .await
             .map_err(CoreError::from)?;
         Ok(ServerPages {
+            ui_feature_defaults: pages
+                .ui_feature_defaults
+                .advertised()
+                .map(|(name, enabled)| UiFeatureDefault {
+                    name: name.to_owned(),
+                    enabled,
+                })
+                .collect(),
             branding: branding.map(Into::into),
             automations: pages.automations,
             automation_session_modes: pages.automation_session_modes,

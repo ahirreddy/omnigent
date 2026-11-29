@@ -2,6 +2,10 @@
 nonisolated public enum PaletteTarget: Hashable, Sendable {
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
+  /// Configure device-local UI features advertised by this server.
+  case featureOverrides
+  /// Enable the advertised QuickPick palette on this device.
+  case enableQuickPick
   /// Search only sessions, by name.
   case findSession
   /// Start a session.
@@ -112,6 +116,10 @@ nonisolated public struct PaletteSearchResults: Hashable, Sendable {
 
 /// The palette's window-local search data.
 nonisolated public struct PaletteViewState: Hashable, Sendable {
+  /// The effective QuickPick flag. A server without one keeps native search.
+  public var quickPickAvailable = false
+  /// Use fuzzy matches for commands and session names.
+  public var usesFuzzySearch = true
   /// Current server's display name.
   public var scope: String
   /// Available sessions, newest first.

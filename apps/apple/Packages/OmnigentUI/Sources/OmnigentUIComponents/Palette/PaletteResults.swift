@@ -42,7 +42,12 @@ nonisolated enum PaletteResults {
     let sections: [PaletteSection]
     switch scope {
     case .servers:
-      sections = [PaletteSection(title: "Servers", entries: search(state.servers, query))]
+      sections = [
+        PaletteSection(
+          title: "Servers",
+          entries: PaletteSearch.results(
+            state.servers, query: query, fuzzy: state.usesFuzzySearch))
+      ]
     case .sessions:
       sections = [
         PaletteSection(
@@ -63,7 +68,10 @@ nonisolated enum PaletteResults {
         PaletteSection(
           title: "In messages", entries: found.messages.filter { shown.insert($0.target).inserted }
         ),
-        PaletteSection(title: "Actions", entries: search(commands, query)),
+        PaletteSection(
+          title: "Actions",
+          entries: PaletteSearch.results(
+            commands, query: query, fuzzy: state.usesFuzzySearch)),
       ]
     }
     return sections.filter { !$0.entries.isEmpty }
@@ -74,12 +82,10 @@ nonisolated enum PaletteResults {
     _ state: PaletteViewState, _ query: String, _ found: PaletteSearchResults,
     titlesOnly: Bool = false
   ) -> [PaletteEntry] {
-    let local = PaletteSearch.results(state.sessions, query: query, titlesOnly: titlesOnly)
+    let local = PaletteSearch.results(
+      state.sessions, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
     var shown = Set(local.map(\.target))
     return local + found.titles.filter { shown.insert($0.target).inserted }
   }
 
-  private static func search(_ entries: [PaletteEntry], _ query: String) -> [PaletteEntry] {
-    PaletteSearch.results(entries, query: query)
-  }
 }

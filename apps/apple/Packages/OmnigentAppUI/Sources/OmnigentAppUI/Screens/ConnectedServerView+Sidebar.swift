@@ -122,6 +122,8 @@ extension ConnectedServerView {
     return Binding(get: { list.searchText }, set: { list.searchText = $0 })
   }
 
+  var sidebarGroupingEnabled: Bool { connection.pages?.sidebarGroupingEnabled != false }
+
   var sidebarActions: SidebarActions {
     let model = sidebarModel
     var actions = SidebarActions(
@@ -191,7 +193,10 @@ extension ConnectedServerView {
     actions.loadProjectPage = { project in paging.loadProject(ProjectSummary(project)) }
     actions.setOpenProjects = { folderIDs in paging.setOpenFolders(folderIDs) }
     actions.deleteGrid = { [tabs = session.tabs] in tabs.deleteGrid($0) }
-    return withGroupSortActions(withProjectActions(actions))
+    actions = withProjectActions(actions)
+    if sidebarGroupingEnabled { return withGroupSortActions(actions) }
+    actions.setDisplay = nil
+    return actions
   }
 
   var sessionListActions: SessionListActions {

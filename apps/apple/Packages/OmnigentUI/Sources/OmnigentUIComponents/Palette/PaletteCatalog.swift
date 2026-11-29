@@ -51,7 +51,17 @@ enum PaletteCatalog {
     // The pages the server offers, after Go to Inbox as in the sidebar.
     let inbox = (entries.firstIndex { $0.id == "inbox" } ?? entries.count - 1) + 1
     entries.insert(contentsOf: pages(state), at: inbox)
+    if state.quickPickAvailable { entries.append(featureCommand(enabled: state.usesFuzzySearch)) }
     return entries + state.sidebarViewCommands
+  }
+
+  private static func featureCommand(enabled: Bool) -> PaletteEntry {
+    PaletteEntry(
+      id: enabled ? "feature-flags" : "enable-quick-pick",
+      title: enabled ? "Override UI feature flag…" : "Use QuickPick command palette",
+      detail: "This device", symbol: "flag",
+      keywords: ["flags", "features", "overrides", "palette"],
+      target: enabled ? .featureOverrides : .enableQuickPick)
   }
 
   /// Search settings…, as the web's ⌘K offers it.

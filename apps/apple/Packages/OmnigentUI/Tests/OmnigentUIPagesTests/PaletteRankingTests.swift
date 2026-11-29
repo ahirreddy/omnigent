@@ -13,6 +13,28 @@
         target: .session(title))
     }
 
+    @Test("Only advertised servers offer feature overrides or the QuickPick bootstrap command")
+    func deviceFeatureCommands() {
+      var state = PaletteViewState(scope: "Server", sessions: [])
+      let commands = SessionCommandActions()
+      #expect(
+        !PaletteCatalog.entries(state: state, commands: commands).contains {
+          $0.target == .featureOverrides || $0.target == .enableQuickPick
+        })
+      state.quickPickAvailable = true
+      state.usesFuzzySearch = false
+      #expect(
+        PaletteCatalog.entries(state: state, commands: commands).contains {
+          $0.target == .enableQuickPick
+        })
+      state.usesFuzzySearch = true
+      let entries = PaletteCatalog.entries(state: state, commands: commands)
+      #expect(entries.contains { $0.target == .featureOverrides })
+      let flags = entries.filter { $0.target == .featureOverrides }
+      #expect(!PaletteSearch.results(flags, query: "vrdflg", fuzzy: true).isEmpty)
+      #expect(PaletteSearch.results(flags, query: "vrdflg", fuzzy: false).isEmpty)
+    }
+
     @Test("exact and prefix matches lead, then contains, then scattered letters")
     func ranking() {
       let entries = [

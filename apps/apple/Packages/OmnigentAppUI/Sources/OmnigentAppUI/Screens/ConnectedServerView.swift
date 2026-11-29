@@ -171,7 +171,10 @@ public struct ConnectedServerView: View {
 
   var sidebarState: SidebarViewState {
     var state = sidebarMemo.state(
-      list: connection.sessionList, display: sidebar.display, savedFilters: savedFilters,
+      list: connection.sessionList,
+      display: sidebarGroupingEnabled
+        ? sidebar.display : SessionDisplayOptions(show: sidebar.display.show),
+      savedFilters: savedFilters,
       sorts: sidebar.groupSorts.sorts(for: groupSortAccount), server: connection.connectedServer,
       servers: serverSwitching?.choices ?? [])
     applyGrids(to: &state)

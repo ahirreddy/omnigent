@@ -12,6 +12,37 @@ use crate::http::HttpTransport;
 use crate::schedule::{describe_schedule_in, parse_iso8601};
 use crate::session_families::{SiblingDestinations, sibling_sessions_enabled};
 
+const UI_FEATURE_NAMES: [&str; 10] = [
+    "quick_pick_palette",
+    "sidebar_grouping_ui",
+    "grid_sessions_display_ui",
+    "splittable_terminal_view_ui",
+    "canvas",
+    "session_overview",
+    "project_kanban",
+    "project_repository_creation",
+    "floating_composer",
+    "import_review",
+];
+
+/// Advertised defaults for native device-local UI preferences. Missing flags stay unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct UiFeatureDefaults([Option<bool>; UI_FEATURE_NAMES.len()]);
+
+impl UiFeatureDefaults {
+    fn from_features(features: Option<&Map<String, Value>>) -> Self {
+        Self(UI_FEATURE_NAMES.map(|name| features?.get(name)?.as_bool()))
+    }
+
+    /// Features present on the server, including those it turned off.
+    pub fn advertised(self) -> impl Iterator<Item = (&'static str, bool)> {
+        UI_FEATURE_NAMES
+            .into_iter()
+            .zip(self.0)
+            .filter_map(|(name, value)| Some((name, value?)))
+    }
+}
+
 /// The top-level pages `GET /v1/info` advertises. Missing fields mean unsupported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[allow(
@@ -19,6 +50,8 @@ use crate::session_families::{SiblingDestinations, sibling_sessions_enabled};
     reason = "one flag per independent /v1/info feature"
 )]
 pub struct ServerPages {
+    /// Defaults for the flags the native UI lets this device override.
+    pub ui_feature_defaults: UiFeatureDefaults,
     /// `automations_enabled`: the Automations page.
     pub automations: bool,
     /// `scheduled_task_session_modes`: an automation can continue one session across runs.
@@ -165,6 +198,7 @@ impl ServerPages {
         });
         let workflows = feature("workflows")? && flag("workflows")?;
         Ok(Self {
+            ui_feature_defaults: UiFeatureDefaults::from_features(features),
             workflows,
             workflow_sharing: workflows && flag("workflow_sharing")? && !single_user,
             session_create_workflow_id: workflows && flag("session_create_workflow_id")?,

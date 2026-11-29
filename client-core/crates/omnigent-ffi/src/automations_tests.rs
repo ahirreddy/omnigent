@@ -23,10 +23,10 @@ use crate::automation_triggers::{
 use crate::automations::{
     Automation, AutomationDraft, AutomationFilter, AutomationRunStatus, AutomationSort,
     AutomationState, ScheduleEnd, ScheduleFrequency, ScheduleLimits, ScheduleModel, SchedulePreset,
-    ServerPages, Weekday, arrange_automations, build_schedule_rrule, default_schedule_model,
-    describe_schedule, format_next_run, maximum_schedule_interval, minimum_schedule_interval,
-    normalize_schedule_rule, parse_schedule_rrule, recurring_schedule_rrule,
-    schedule_needs_anchored_scheduling, validate_schedule,
+    ServerPages, UiFeatureDefault, Weekday, arrange_automations, build_schedule_rrule,
+    default_schedule_model, describe_schedule, format_next_run, maximum_schedule_interval,
+    minimum_schedule_interval, normalize_schedule_rule, parse_schedule_rrule,
+    recurring_schedule_rrule, schedule_needs_anchored_scheduling, validate_schedule,
 };
 use crate::automations::{
     RunPullRequestStatus, RunPullRequests, cost_limit_problem, describe_cost_limit,
@@ -410,6 +410,7 @@ fn server_pages_map_each_flag_to_its_own_field() {
             .unwrap()
     };
     let none = ServerPages {
+        ui_feature_defaults: vec![],
         automations: false,
         automation_session_modes: false,
         usage: false,
@@ -464,6 +465,23 @@ fn server_pages_map_each_flag_to_its_own_field() {
         sidebar_saved_views: false,
     };
     assert_eq!(read(&mut harness, r#"{"single_user":true}"#), none);
+    let flags = read(
+        &mut harness,
+        r#"{"features":{"quick_pick_palette":false,"session_overview":true,"other":true}}"#,
+    );
+    assert_eq!(
+        flags.ui_feature_defaults,
+        vec![
+            UiFeatureDefault {
+                name: "quick_pick_palette".to_owned(),
+                enabled: false
+            },
+            UiFeatureDefault {
+                name: "session_overview".to_owned(),
+                enabled: true
+            },
+        ]
+    );
     for (body, expected) in [
         (
             r#"{"scheduled_task_workflow_id":true,"single_user":true}"#,
@@ -518,6 +536,10 @@ fn server_pages_map_each_flag_to_its_own_field() {
             r#"{"single_user":true,"features":{"canvas":true}}"#,
             ServerPages {
                 canvas: true,
+                ui_feature_defaults: vec![UiFeatureDefault {
+                    name: "canvas".to_owned(),
+                    enabled: true,
+                }],
                 ..none.clone()
             },
         ),
@@ -535,6 +557,10 @@ fn server_pages_map_each_flag_to_its_own_field() {
             r#"{"single_user":true,"features":{"project_kanban":true}}"#,
             ServerPages {
                 project_kanban: true,
+                ui_feature_defaults: vec![UiFeatureDefault {
+                    name: "project_kanban".to_owned(),
+                    enabled: true,
+                }],
                 ..none.clone()
             },
         ),
