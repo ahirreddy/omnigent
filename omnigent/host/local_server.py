@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1043,6 +1044,16 @@ def register_local_server(port: int) -> None:
     _write_local_server_record(
         os.getpid(), port, server_config_signature(), _resolve_effective_base_path()
     )
+
+
+@contextlib.contextmanager
+def registered_local_server(port: int) -> Iterator[None]:
+    """Advertise the foreground server for the lifetime of its serving loop."""
+    register_local_server(port)
+    try:
+        yield
+    finally:
+        clear_local_server_record()
 
 
 def clear_local_server_record() -> None:

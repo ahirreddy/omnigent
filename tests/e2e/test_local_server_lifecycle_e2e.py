@@ -457,6 +457,23 @@ def test_orphan_stop_preserves_server_in_another_runtime(procs: _Procs, tmp_path
     assert not _health_ok(port)
 
 
+def test_foreground_server_releases_record_on_sigterm(procs: _Procs, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    pidfile = _pidfile_path(home)
+    procs.track_pidfile(pidfile)
+    procs.track_server_home(home)
+    log = tmp_path / "server.log"
+    server = procs.spawn(["server"], env=_isolated_env(home), cwd=home, log=log)
+    _wait_for_pidfile_server(home, server, log)
+
+    server.send_signal(signal.SIGTERM)
+    assert server.wait(timeout=15) in (0, -signal.SIGTERM)
+    assert not pidfile.exists()
+    assert not pidfile.with_suffix(".sig").exists()
+    assert not pidfile.with_suffix(".base_path").exists()
+
+
 def test_connect_reuses_foreground_server_without_killing_it(
     procs: _Procs,
     tmp_path: Path,

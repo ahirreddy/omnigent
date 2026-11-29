@@ -146,7 +146,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Runner restart:** after a server restart the newly bound runner resumes a stopped turn with
   no new user message (one extra model call), and the stopped reply's partial text is never
   saved to item history.
-- [ ] **CLI:** remove the pidfile on SIGTERM.
 - [x] **Session delete:** the server returns the runner's resource-cleanup failure and keeps the
   session and its files so deletion can be retried after the browser becomes available.
 - [x] **Message retry:** exact regular-session retries reuse a durable runner acceptance receipt.
@@ -608,6 +607,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Local server shutdown.** A foreground server releases its discovery record and
+  sidecars when it receives SIGTERM. The next launch can discover a new server.
 
 - [x] **Recently closed tabs.** Choosing an entry in the Mac tab overview reopens that tab.
   Reopen Closed Tab still selects the most recent entry.

@@ -5313,19 +5313,6 @@ def server(
             err=True,
         )
 
-    # Advertise this server in the shared pidfile so the run/host
-    # daemon discovers and reuses it (loopback only). Cleared on exit so
-    # a clean shutdown doesn't leave a stale record.
-    if _is_canonical_local_server:
-        from omnigent.host.local_server import (
-            register_local_server,
-        )
-
-        # Stamp the same config signature host/run compute so they reuse
-        # this foreground server instead of tearing it down on a spurious
-        # sig mismatch.
-        register_local_server(port)
-
     from omnigent.server.graceful_shutdown import (
         SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_S,
         ShutdownSignalingServer,
@@ -5359,6 +5346,10 @@ def server(
     )
     try:
         server_instance = ShutdownSignalingServer(_config)
+        if _is_canonical_local_server:
+            from omnigent.host.local_server import registered_local_server
+
+            server_instance.serving_context = registered_local_server(port)
         if listener is not None:
             server_instance.run(sockets=[listener])
         else:
@@ -5367,11 +5358,6 @@ def server(
         # uvicorn.run() swallows KeyboardInterrupt; match that behaviour so
         # a Ctrl-C exit doesn't print Click's "Aborted!" or exit non-zero.
         pass
-    finally:
-        if _is_canonical_local_server:
-            from omnigent.host.local_server import clear_local_server_record
-
-            clear_local_server_record()
 
 
 def _stop_local_server_and_daemon(*, force: bool) -> bool:

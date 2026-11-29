@@ -20,6 +20,7 @@ from uvicorn.main import STARTUP_FAILURE
 
 if TYPE_CHECKING:
     import socket
+    from collections.abc import Generator
 
 # Seconds uvicorn waits for active connections after SIGTERM before
 # force-closing them. SSE streams drain themselves in
@@ -44,6 +45,14 @@ class ShutdownSignalingServer(uvicorn.server.Server):
     already force-cancelled at step 3 (spurious ``CancelledError``). Draining
     before step 2 lets them exit cleanly within the graceful window.
     """
+
+    serving_context: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Generator[None, None, None]:
+        # Uvicorn re-raises SIGTERM after draining. Release process-owned resources first.
+        with super().capture_signals(), self.serving_context:
+            yield
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         import asyncio
