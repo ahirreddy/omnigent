@@ -180,9 +180,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **`/v1/info` once per connection:** the connect, the offered pages, skills, creation,
   pull requests and server settings each read it. One read per connection in the core would
   save those round trips on a remote server.
-- [ ] **Saved list at launch:** the saved session list shows only when the server cannot be
-  reached; showing it while a reachable remote server answers would paint the sidebar before
-  the first round trip.
 
 ## Apps
 
@@ -263,8 +260,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   to the fraction layout. Verify on hardware.
 - [ ] **Test data:** remove the two "Tabs fixture" sessions from the integration server's
   database.
-- [ ] **Share:** the session Share control isn't wired in the real app yet; there's no share store
-  or core API.
 - [ ] **Tabs:** the overview menu's "Recently Closed" entries are inert labels.
 - [ ] **Right panel, Pull Requests:** the PR detail (checks, reviewers, labels, stacked diff,
   merge, comments, link/unlink) is ported. Not yet: inline review threads in the diff (read,
@@ -276,21 +271,15 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Right panel, Agents:** a sub-agent's chat shows only its own children, not the root's
   tree (the web reads `GET /v1/sessions/{id}/child_sessions` from the root); no graph view or
   Add agent.
-- [ ] **Right panel, Pull Requests:** lists the server's stored PRs only. The web's PR view (the
-  runner's `/resources/github`: checks, reviewers, labels, the stacked diff, merge, comments,
-  linking and unlinking a PR) is not ported.
 - [ ] **Right panel, Agents:** no Add agent (the web renders its button hidden, so it is not
   offered); the agent rows show role icons, not each native harness's logo.
 - [ ] **Transcript selection popup:** SwiftUI selects within one text block, so Reply and Ask in
   side chat quote at most one paragraph or code block (the web can select across messages).
-- [ ] **Right panel, Open new:** no Side chat item; starting a new side chat has no route yet.
 - [ ] **Tabs:** the titlebar tab row reserves a fixed estimated width for the trailing controls.
   Four viewers may leave a gap or push items into overflow; measure it instead.
 - [ ] **Lint:** `SupportingScreens`, `AdapterTests` and `NativeAppE2EUITests` have pre-existing
   swift-format/lint findings.
 
-- [ ] **Decision forms:** wire `validateForm(fields:values:)` into `ConversationContainer` so the real
-  app shows field-keyed form errors (the playground already does).
 - [ ] **Mac sidebar:** with the window inactive, the Running and Needs you rows don't dim like the
   other rows (`QuickFilterRow` forces the primary color).
 - [ ] **iOS sidebar:** the swipe actions still use system orange (Pin) and indigo (Archive).
@@ -305,7 +294,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Mac sidebar:** "This Mac" in the Environment detail is a guess (the only online machine of a
   loopback server) until the app knows the host it runs; pass that id to `host_environments`.
 
-- [ ] **Palette:** add "Go to Automations" once the Mac app has an Automations page.
 - [ ] **CLI style:** the CLI composer has no host chip, and its status-line model menu duplicates
   `ConfigurationMenu`'s pickers (no agent switch).
 - [ ] **CLI style:** fold the non-message hover host (`cliActions`) into the shared
@@ -380,10 +368,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Sidebar edits, in a real window:** edits that show before the server answers are covered
   by store and offscreen tests only. Not yet run in a macOS VM: archive then Undo while the
   server is slow, and a refused edit's alert with Retry.
-- [ ] **Tests (Mac):** run the two remaining Mac UI tests (launch smoke, titlebar drags) in a
-  macOS VM so they never take the developer's mouse and keyboard: Tart
-  (`ghcr.io/cirruslabs/macos-tahoe-xcode:27.2`, 70.8 GB compressed) with the tests built on the
-  host and run there with `test-without-building`. Deferred; Tart 2.41.1 is installed locally.
 - [ ] **Tests (Mac):** with the Mac UI tests trimmed to what needs real input, two things have no
   automated check: message actions (Copy, Fork) appearing only on hover, and the pane-focus
   shortcuts (Option-Command-Arrow). Cover them with a render test that forces the hover state and
@@ -426,12 +410,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Preferences, partly native:** in-app links open a new browser tab rather than reusing one
   showing the same URL; the right panel has no pinned-tabs setting (its tabs are fixed).
 - [ ] **Composer:** `/mcp` lists the agent's MCP servers as text; the web's panel also shows the
-  host's own MCP servers for the harness and signs in to registry services. Queued messages still
-  can't carry attachments (the core stages attachments per session draft, not per message).
+  host's own MCP servers for the harness and signs in to registry services.
 - [ ] **Composer:** Up and Down recall history only from an empty field or while browsing it
   (SwiftUI's editor does not expose the caret, so the web's "caret on the first line" rule is out).
-- [ ] **Drafts:** a draft typed in the last half second before quitting can be lost; flush
-  `ComposerDraftArchive.shared` on termination.
 - [ ] **File comments:** the Comments panel (Open/Sent, Edit, Resolve, Reopen, Delete, Address
   All) is ported; per-comment "Copy link" and the web's inline thread popover on a marked line
   are not (a marker opens the panel at that comment). Seen comments are kept per device, as on
@@ -445,15 +426,13 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   server's 1,000-row page cap the rows beyond it fall out until Load more reads them again; a
   folder's pages are dropped on a reload (the folder reads its first page again); search and the
   quick filters still match loaded sessions only (the web's tabs query the server).
-- [ ] **Canvas:** archived or nested rows leave only at the next reload. After the sidebar's
-  rows paint, the rest of the list arrives in one read (the core reads every page before it
-  answers), not page by page as the web's. Return and Space open a card only with keyboard
+- [ ] **Canvas:** Return and Space open a card only with keyboard
   navigation on (System Settings), as a Mac's buttons take the focus.
 - [ ] **Toasts:** fork's "Session created [Open]" should use `TransientBanner` (fork flow).
 - [ ] **Host import review (Mac):** only "This Mac" onboarding asks for the review. The web
   also reviews a remote runner, which native onboarding doesn't offer (see Onboarding above).
-- [ ] **Session overview:** no docked overview beside the chat (it is a popover). Files changed
-  counts the Changes list as the host reports it, untracked lines not separately counted.
+- [ ] **Session overview:** Files changed counts the Changes list as the host reports it. Confirm
+  how untracked files contribute to the line counts.
 - [ ] **Terminal split, left:** a divider takes VoiceOver's adjust actions but not the arrow
   keys (a Mac divider isn't a key view).
 - [ ] **Settings › Archived (Mac):** retention uses a session's last change, not the server's
@@ -635,6 +614,18 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Sidebar startup and Canvas.** A saved session list appears while a server connects.
+  Canvas displays the next page as it arrives and removes archived or nested sessions on update.
+- [x] **Session actions.** Share opens from the session, Open New offers Side Chat, and Go to
+  Automations opens the Automations page from the command palette. Wide windows can dock the
+  session overview beside chat.
+- [x] **Composer and decisions.** Queued messages keep their own attachments. Quitting the Mac
+  app flushes the last draft edit. Invalid decision fields display their individual errors.
+- [x] **Pull requests.** The native workspace uses the host for PR details, checks, review,
+  diffs, comments, merge and session linking. See the November 29 handoff for coverage.
+- [x] **Mac launch and titlebar drags.** Both real-input workflows passed on a Mac guest as
+  part of the 130-workflow verification.
 
 - [x] **Remote H.264 keyframes (2026-11-29).** x264's qpfile scanner reads ahead into the
   sentinel after a forced IDR. A request on the immediately following frame can miss, so
