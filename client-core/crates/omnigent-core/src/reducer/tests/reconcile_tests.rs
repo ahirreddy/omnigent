@@ -243,10 +243,12 @@ fn hydrated_commit_replaces_live_preview_without_duplicating_text() {
 }
 
 #[test]
-fn native_goal_clear_wins_over_an_older_hydration_and_list_refresh() {
+fn native_goal_and_model_changes_survive_the_same_stale_hydration() {
     let active = json!({"source":"codex-native","reported_at":10,
         "goal":{"objective":"Finish the task","status":"active"}});
-    let previous = json!({"id":SESSION,"status":"idle","created_at":1,"native_goal":active});
+    let previous = json!({"id":SESSION,"status":"idle","created_at":1,"native_goal":active,
+        "harness":"codex-native","labels":{"omnigent.wrapper":"codex-native-ui"},
+        "reported_model":"before-switch","llm_model":"before-switch","model_override":"requested"});
     let stale = session(previous.clone());
     let mut sync = ConversationSync::new(SESSION);
     sync.adopt(ConversationSnapshot::new(
@@ -258,7 +260,14 @@ fn native_goal_clear_wins_over_an_older_hydration_and_list_refresh() {
         "source":"codex-native","reported_at":11,"goal":null}),
     )
     .unwrap();
+    sync.handle_event(
+        json!({"type":"session.model","conversation_id":SESSION,"model":"after-switch"}),
+    )
+    .unwrap();
     sync.finish_hydration(&request, &stale, &[]).unwrap();
+    let settings = sync.published().unwrap().header.settings.as_ref().unwrap();
+    assert_eq!(settings.base_model.as_deref(), Some("after-switch"));
+    assert_eq!(settings.model_override.value(), Some("requested"));
     let check_cleared = |sync: &ConversationSync| {
         let observed = sync
             .published()

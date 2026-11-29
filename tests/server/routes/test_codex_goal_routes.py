@@ -931,6 +931,15 @@ async def test_native_goal_snapshots_preserve_clear_and_reject_replaced_process(
     snapshot = (await client.get(path)).json()["native_goal"]
     assert snapshot["goal"]["objective"] == objective
     assert snapshot["goal"]["status"] == "paused"
+    model = await client.post(
+        path + "/events",
+        headers={RUNNER_TUNNEL_TOKEN_HEADER: token},
+        json={"type": "external_model_change", "data": {"model": "terminal-selected-model"}},
+    )
+    assert model.is_success, model.text
+    after_switch = (await client.get(path)).json()
+    assert after_switch["reported_model"] == "terminal-selected-model"
+    assert after_switch["native_goal"] == snapshot
     assert (await report(18, None)).is_success
     assert (await report(16, {"objective": "late message", "status": "active"})).is_success
     assert (await report(19, None, source="claude-native")).status_code == 400
@@ -942,7 +951,9 @@ async def test_native_goal_snapshots_preserve_clear_and_reject_replaced_process(
     store.replace_runner_id(codex_session, "replacement-runner", expected_runner_id=runner)
     assert (await report(22, {"objective": "stale", "status": "active"})).status_code == 403
     cleared = {"source": "codex-native", "reported_at": 18, "goal": None}
-    assert (await client.get(path)).json()["native_goal"] == cleared
+    after_clear = (await client.get(path)).json()
+    assert after_clear["native_goal"] == cleared
+    assert after_clear["reported_model"] == "terminal-selected-model"
     rows = (await client.get("/v1/sessions")).json()["data"]
     assert next(row for row in rows if row["id"] == codex_session)["native_goal"] == cleared
     assert [
