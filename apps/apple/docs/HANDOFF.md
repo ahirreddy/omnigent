@@ -19,7 +19,7 @@ Read `apps/apple/AGENTS.md` and `apps/apple/README.md` first, then `follow-ups.m
 
 ## Branches on the fork
 
-- `apple-native-scaffold` includes upstream main at `61902847de`, merged in `779d0ec256`.
+- `apple-native-scaffold` includes upstream main at `ddc1dfa2d6`, merged in `06a02c7193`.
   The merged Claude hooks, session resources, feature flags and database migrations passed
   their affected Python suites. The core tests include receipt reconciliation after reconnect.
 - `browser-tunnel` and `remote-browser-provision-2` merged in `2095b2525f`. The remote runner
@@ -76,10 +76,10 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 
 - All 130 named Mac UI workflows passed across the full run and focused reruns. These included
   attaching a photo from the system picker, opening a conversation from its notification, and
-  creating a saved-workflow automation. All 1,213 cases in the Mac application UI package
-  passed together on the integrated checkout at `0db4d49840`.
+  creating a saved-workflow automation. The Mac application UI package passed all 1,221
+  cases together on the integrated checkout at `09157b1e53`.
 - The affected Python suites passed 2,521 tests with 13 skips. The combined Rust suite passed
-  3,192 tests with one ignored. Newer changes also have focused host, rendering and editor tests.
+  3,218 tests with one ignored. Newer changes also have focused host, rendering and editor tests.
 - Reloading restores answered questions and plan cards. Projects can be muted, Inbox can mark
   all read, and session lists preserve nesting and show the creator. Chat shows messages sent
   to other sessions, linked PR references and attachment upload progress with Cancel and Retry.
@@ -88,6 +88,11 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   latest three tool rows retain their positions as tools finish.
 - On the Mac, right-click a tab for Split Right or Split Down, or drag a tab to any pane edge.
   Terminal links follow the pane’s link-opening preference. Control-0 resets text size.
+- A newly opened nested session routes file uploads to its inherited host. The native
+  workspace discovers side chats opened on other clients without moving focus and remembers
+  dismissed tabs on reopen.
+- The native Gadget library follows the selected server’s capabilities. On servers that check
+  shares one at a time, Shared with you lists previously opened links that still grant access.
 - Native pull requests cover the 50 operations served by the public workspace host. Changing
   the comparison base restores the corresponding discussions and viewed marks. Protected
   images follow the active viewer’s grants and share a bounded cache across open PR pages.
@@ -98,6 +103,12 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 - Agent control of the Mac browser passed with the real Chrome DevTools MCP, both locally and
   via the session tunnel. A signed Mac app displayed an H.264 stream from a remote Chromium
   host, accepted input while the user held control, and returned that exact tab to the agent.
+- In the native Video Settings popover, a viewer could inspect the stream. Taking control
+  enabled rate, quality, codec and scale changes. Switching H.264 to JPEG and back preserved
+  the page and its input. With a 60 fps target, the animated fixture delivered 58 fps at the
+  remote host and 21 fps during a separate native viewer run through the test tunnel.
+- The mounted Mac composer drew all 900 edited text states at about 120 per second. A
+  screen capture measured 105–109 visible glyph changes per second on the virtual display.
 - Local Chromium presented 2,502 frames on a 120 Hz virtual display with zero compositor
   drops. Active animation ran at 117–119 fps. Input reached a frame in 6 ms median and
   10 ms at the 95th percentile. A separate 60 Hz run presented 1,310 frames with zero

@@ -99,7 +99,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   the renderer logs the VideoToolbox probe at launch).
 - [x] Remote agent CDP and tab mapping, handoff and takeover. The Mac client displayed the
   remote tab, accepted native input under user control and returned it to the waiting agent.
-- [ ] Remaining remote-browser design work covers profiles, settings and hardware encoders.
+- [x] Native video controls show the delivered rate and host-confirmed stream settings. The
+  controlling viewer can change the frame-rate target, quality, codec and H.264 scale.
+- [ ] Remaining remote-browser design work covers profiles and hardware encoders.
 - [ ] **Share the CEF core between the OWL host and `browser-host/`.** M1 copied and adapted the
   portable parts of `WebHost/Sources` (popups, JS dialogs, IME, cursor mapping) instead of
   extracting them, to leave the Mac host untouched. Extract them into `browser-host/core` with
