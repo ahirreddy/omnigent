@@ -41,6 +41,7 @@ public final class WorkspaceFileLinks {
   @ObservationIgnored private let listFolder:
     @MainActor (String) async throws -> WorkspaceFolderListing
   @ObservationIgnored private let readImage: (@MainActor (String) async throws -> Data)?
+  @ObservationIgnored private let readFamilyImage: (@MainActor (String) async throws -> Data)?
   /// Reads recordings for the chat's players; `nil` shows a recording link as its title.
   @ObservationIgnored let videoSource: (any WorkspaceDataSource)?
   /// Saves a recording where the person picks; `nil` hides the players' Download.
@@ -57,6 +58,7 @@ public final class WorkspaceFileLinks {
   ///   - home: The home directory once known, to expand `~/`.
   ///   - listFolder: The files and subfolders of a workspace-relative folder, `""` for the root.
   ///   - readImage: An image file's bytes; `nil` shows workspace images as their alt text.
+  ///   - readFamilyImage: A host-absolute image from a server-authorized worker workspace.
   ///   - videoSource: Reads recordings for the chat's players; `nil` shows them as their title.
   ///   - downloadVideo: Saves a recording; `nil` hides the players' Download.
   ///   - open: Opens a file in the app.
@@ -64,6 +66,7 @@ public final class WorkspaceFileLinks {
     root: @escaping @MainActor () -> String?, home: @escaping @MainActor () -> String?,
     listFolder: @escaping @MainActor (String) async throws -> WorkspaceFolderListing,
     readImage: (@MainActor (String) async throws -> Data)? = nil,
+    readFamilyImage: (@MainActor (String) async throws -> Data)? = nil,
     videoSource: (any WorkspaceDataSource)? = nil,
     downloadVideo: ((String) -> Void)? = nil,
     open: @escaping @MainActor (WorkspaceFileTarget) -> Void
@@ -72,6 +75,7 @@ public final class WorkspaceFileLinks {
     self.home = home
     self.listFolder = listFolder
     self.readImage = readImage
+    self.readFamilyImage = readFamilyImage
     self.videoSource = videoSource
     self.downloadVideo = downloadVideo
     openFile = open
@@ -125,15 +129,27 @@ public final class WorkspaceFileLinks {
   /// Whether workspace images can be shown.
   var readsImages: Bool { readImage != nil }
 
-  /// An image's bytes, read once per path.
+  /// Distinguishes the same citation before and after the workspace root becomes known.
+  func imageKey(_ cited: String) -> String {
+    if cited.prefix(5).lowercased() == "data:" { return cited }
+    return (root() ?? "") + "\u{0}" + cited
+  }
+
+  /// An image's bytes, read once per path and workspace.
   func image(at cited: String) async throws -> Data {
-    guard let readImage, let path = WorkspacePaths.resolve(cited, root: root(), home: home())
+    var citation = cited[...]
+    while citation.hasPrefix("./") { citation = citation.dropFirst(2) }
+    guard
+      let path = WorkspacePaths.resolve(
+        String(citation), root: root(), home: home(), allowFamily: readFamilyImage != nil),
+      let read = path.hasPrefix("/") ? readFamilyImage : readImage
     else {
       throw WorkspaceImageError.notInWorkspace
     }
-    if let cached = images.cached(path) { return cached }
-    let data = try await readImage(path)
-    return images.value(for: path) { data }
+    let key = imageKey(path)
+    if let cached = images.cached(key) { return cached }
+    let data = try await read(path)
+    return images.value(for: key) { data }
   }
 
   private func candidate(_ cited: String, explicit: Bool) -> WorkspaceFileTarget? {

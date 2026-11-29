@@ -101,6 +101,24 @@ pub struct FileDownloadQuery {
     pub range: Option<ByteRange>,
 }
 
+/// The server-enforced boundary for an automatic chat image read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatImageScope {
+    /// A file under the displayed session's workspace.
+    Workspace,
+    /// An absolute path under a same-host worker's workspace, authorized by the server.
+    Family,
+}
+
+impl ChatImageScope {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Family => "family",
+        }
+    }
+}
+
 /// What to ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceOperation {
@@ -112,6 +130,13 @@ pub enum WorkspaceOperation {
     ListDirectory(DirectoryQuery),
     /// A file's content.
     ReadFile(WorkspacePath),
+    /// An inline image, with a scope the server must acknowledge.
+    ReadChatImage {
+        /// The canonical path segments, without a leading slash.
+        path: WorkspacePath,
+        /// The boundary the server must enforce.
+        scope: ChatImageScope,
+    },
     /// Replaces a file's content.
     WriteFile(FileWrite),
     /// Files by name.
@@ -238,6 +263,7 @@ impl WorkspaceRequest {
                 cursor(query.after.as_deref())?;
             }
             WorkspaceOperation::ReadFile(path)
+            | WorkspaceOperation::ReadChatImage { path, .. }
             | WorkspaceOperation::FileDiff(path)
             | WorkspaceOperation::WriteFile(FileWrite { path, .. })
             | WorkspaceOperation::DownloadFile(FileDownloadQuery { path, .. })
@@ -250,6 +276,14 @@ impl WorkspaceRequest {
             }) if range.length == 0 || range.offset.checked_add(range.length).is_none() => {
                 return Err(WorkspaceError::InvalidQuery {
                     reason: "Request at least one byte, within the file.".to_owned(),
+                });
+            }
+            WorkspaceOperation::ReadChatImage {
+                scope: ChatImageScope::Family,
+                ..
+            } if environment_id != DEFAULT_ENVIRONMENT_ID => {
+                return Err(WorkspaceError::InvalidQuery {
+                    reason: "Family image previews require the primary environment.".to_owned(),
                 });
             }
             WorkspaceOperation::SearchPaths(query) => query.validate()?,
@@ -315,6 +349,13 @@ impl WorkspaceRequest {
             }
             WorkspaceOperation::ReadFile(path) => {
                 route(format!("{environment}/filesystem"), segments(path), vec![])
+            }
+            WorkspaceOperation::ReadChatImage { path, scope } => {
+                let mut query = vec![("scope", scope.name().to_owned())];
+                if *scope == ChatImageScope::Family {
+                    query.push(("base", "host".to_owned()));
+                }
+                route(format!("{environment}/filesystem"), segments(path), query)
             }
             WorkspaceOperation::DownloadFile(query) => Route {
                 headers: query
@@ -441,6 +482,7 @@ impl WorkspaceRequest {
         match self.operation {
             WorkspaceOperation::ListDirectory(_)
             | WorkspaceOperation::ReadFile(_)
+            | WorkspaceOperation::ReadChatImage { .. }
             | WorkspaceOperation::WriteFile(_)
             | WorkspaceOperation::DownloadFile(_)
             | WorkspaceOperation::SearchPaths(_) => NotFoundMeaning::Path,
@@ -454,6 +496,7 @@ impl WorkspaceRequest {
         match &self.operation {
             WorkspaceOperation::ListDirectory(DirectoryQuery { path, .. })
             | WorkspaceOperation::ReadFile(path)
+            | WorkspaceOperation::ReadChatImage { path, .. }
             | WorkspaceOperation::WriteFile(FileWrite { path, .. })
             | WorkspaceOperation::FileDiff(path)
             | WorkspaceOperation::DownloadFile(FileDownloadQuery { path, .. })
@@ -475,6 +518,14 @@ impl WorkspaceRequest {
         if let WorkspaceOperation::DownloadFile(query) = &self.operation {
             return file_download(response, &query.path).map(WorkspaceResponse::Download);
         }
+        if let WorkspaceOperation::ReadChatImage { scope, .. } = self.operation
+            && (200..300).contains(&response.status)
+            && response.header("X-Omnigent-File-Scope") != Some(scope.name())
+        {
+            return Err(WorkspaceError::Unavailable {
+                message: "The server could not confirm the image read scope.".to_owned(),
+            });
+        }
         let subject = self.subject();
         let context = self.context();
         let value = check(response, self.not_found_meaning(), &subject, context)?;
@@ -488,6 +539,9 @@ impl WorkspaceRequest {
             WorkspaceOperation::ListDirectory(query) => WorkspaceResponse::Directory(
                 directory_page(&value, &query.path, query.after.as_deref())?,
             ),
+            WorkspaceOperation::ReadChatImage { path, .. } => {
+                WorkspaceResponse::File(super::chat_image::content(&value, path)?)
+            }
             WorkspaceOperation::ReadFile(path) => {
                 WorkspaceResponse::File(file_content(&value, path)?)
             }
@@ -521,7 +575,9 @@ impl WorkspaceRequest {
             WorkspaceOperation::ListEnvironments => "the environment list",
             WorkspaceOperation::GetEnvironment => "the environment",
             WorkspaceOperation::ListDirectory(_) => "the directory listing",
-            WorkspaceOperation::ReadFile(_) => "the file",
+            WorkspaceOperation::ReadFile(_) | WorkspaceOperation::ReadChatImage { .. } => {
+                "the file"
+            }
             WorkspaceOperation::WriteFile(_) => "the file save",
             WorkspaceOperation::SearchPaths(_) => "the file search",
             WorkspaceOperation::SearchContent(_) => "the content search",

@@ -26,6 +26,7 @@
 //! runner's `omnigent/runner/resource_routes.py`, `environment_filesystem.py` and
 //! `content_search.py`. Recorded responses are in `client-core/fixtures/workspace/`.
 
+mod chat_image;
 mod client;
 pub mod content;
 pub mod data_table;
@@ -63,8 +64,9 @@ pub use model::{
 };
 pub use path::{MAX_PATH_BYTES, PathError, WorkspacePath, absolute_location};
 pub use request::{
-    DEFAULT_ENVIRONMENT_ID, DirectoryQuery, FileDownloadQuery, FileWrite, MAX_DIRECTORY_LIMIT,
-    SessionFilesQuery, WorkspaceOperation, WorkspaceRequest, WorkspaceResponse,
+    ChatImageScope, DEFAULT_ENVIRONMENT_ID, DirectoryQuery, FileDownloadQuery, FileWrite,
+    MAX_DIRECTORY_LIMIT, SessionFilesQuery, WorkspaceOperation, WorkspaceRequest,
+    WorkspaceResponse,
 };
 pub use search::{
     ContentMatch, ContentSearchFile, ContentSearchQuery, ContentSearchResult, MAX_QUERY_CHARS,

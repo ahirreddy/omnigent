@@ -17,16 +17,19 @@ enum MarkdownLinksAdapter {
     _ workspace: WorkspaceBrowserModel, report: @escaping @MainActor (String) -> Void = { _ in }
   ) -> WorkspaceFileLinks {
     let source = workspace.source
+    let store = source as? WorkspaceStore
     return WorkspaceFileLinks(
       root: { source.absoluteLocation(of: "") },
       home: { (source as? WorkspaceStore)?.environment?.home },
       listFolder: { folder in try await listing(of: folder, source: source) },
       readImage: { path in
+        if let store { return try await store.readChatImage(path) }
         guard case .image(_, let data) = try await source.readFile(path).preview else {
           throw WorkspaceImageError.notAnImage
         }
         return data
       },
+      readFamilyImage: store.map { store in { path in try await store.readChatImage(path) } },
       videoSource: source,
       downloadVideo: WorkspaceActionsAdapter.actions(workspace, mention: nil, report: report)
         .download,

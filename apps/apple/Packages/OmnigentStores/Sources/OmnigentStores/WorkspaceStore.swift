@@ -23,7 +23,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// The signed-in user, who may edit and delete their own comments.
   @ObservationIgnored public var viewerID: () -> String? = { nil }
 
-  private let core: ClientCore
+  let core: ClientCore
 
   init(sessionID: String, environmentID: String, core: ClientCore) {
     self.sessionID = sessionID
@@ -80,15 +80,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
         sessionId: sessionID, environmentId: environmentID, path: path)
     }
     return await WorkspaceMapping.file(file)
-  }
-
-  /// The table of a data file's unsaved text, as the core parses it.
-  /// - Parameters:
-  ///   - text: The edited text.
-  ///   - path: The file.
-  /// - Returns: The table, or `nil` without rows.
-  public func dataTable(_ text: String, path: String) -> DataTablePreview? {
-    workspaceDataTable(text: text, path: path).map(WorkspaceMapping.dataTable)
   }
 
   /// Where text selected in an HTML file's preview is in its source, as the core matches it.
@@ -371,7 +362,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
 
   // MARK: Mapping
 
-  private func call<Value>(_ body: () async throws -> Value) async throws(WorkspaceFailure)
+  func call<Value>(_ body: () async throws -> Value) async throws(WorkspaceFailure)
     -> Value
   {
     do {

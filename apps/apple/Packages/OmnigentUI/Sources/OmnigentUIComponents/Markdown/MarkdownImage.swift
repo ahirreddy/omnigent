@@ -63,7 +63,7 @@ struct MarkdownImageView: View {
   @Environment(\.workspaceFileLinks) private var links
 
   var body: some View {
-    LoadedImageView(id: source, alt: alt, load: load) { reason in
+    LoadedImageView(id: links?.imageKey(source) ?? source, alt: alt, load: load) { reason in
       Label(alt.isEmpty ? "Image" : alt, systemImage: "photo")
         .font(.callout)
         .foregroundStyle(.secondary)

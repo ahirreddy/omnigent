@@ -81,6 +81,32 @@
       #expect(try refused.shows("A chart"))
     }
 
+    @Test(
+      "A worker image uses only the family reader; in-workspace images keep their relative paths")
+    func workerImageScope() async throws {
+      var reads: [String] = []
+      let links = WorkspaceFileLinks(
+        root: { "/main" }, home: { "/home" },
+        listFolder: { _ in WorkspaceFolderListing(files: []) },
+        readImage: {
+          reads.append("workspace \($0)")
+          return Data([1])
+        },
+        readFamilyImage: {
+          reads.append("family \($0)")
+          return Data([2])
+        },
+        open: { _ in })
+      #expect(try await links.image(at: "/main/chart.png") == Data([1]))
+      #expect(try await links.image(at: "./chart.png") == Data([1]))
+      #expect(try await links.image(at: "/worker/chart.png") == Data([2]))
+      #expect(try await links.image(at: "/worker/chart.png") == Data([2]))
+      await #expect(throws: WorkspaceImageError.self) {
+        try await links.image(at: "/worker/../chart.png")
+      }
+      #expect(reads == ["workspace chart.png", "family /worker/chart.png"])
+    }
+
     @Test("A workspace image reads through the host's links")
     func workspaceImage() async throws {
       var read: [String] = []

@@ -96,7 +96,9 @@ nonisolated enum WorkspacePaths {
   /// `text` as a workspace-relative path: a relative path as is, an absolute or `~` path under
   /// `root` without the root. `nil` for URLs, Windows paths, traversal, the root itself and
   /// anything outside it.
-  static func resolve(_ text: String, root: String?, home: String?) -> String? {
+  static func resolve(_ text: String, root: String?, home: String?, allowFamily: Bool = false)
+    -> String?
+  {
     if text.isEmpty || text.contains("://") || text.contains("?") || text.contains("#")
       || text.contains("\\") || text.firstMatch(of: /^[A-Za-z]:/) != nil
     {
@@ -111,7 +113,10 @@ nonisolated enum WorkspacePaths {
     }
     guard let root else { return nil }
     let prefix = trimmingSlashes(root) + "/"
-    guard path.hasPrefix(prefix) else { return nil }
+    guard path.hasPrefix(prefix) else {
+      guard allowFamily, path != root, isCanonical(String(path.dropFirst())) else { return nil }
+      return path
+    }
     let relative = String(path.dropFirst(prefix.count))
     return isCanonical(relative) ? relative : nil
   }

@@ -1262,6 +1262,23 @@ impl ClientCore {
         })
     }
 
+    /// The bytes of an automatically previewed chat image.
+    ///
+    /// # Errors
+    ///
+    /// The server must authorize the file and confirm its read scope.
+    pub async fn read_chat_image(
+        &self,
+        session_id: String,
+        environment_id: String,
+        path: String,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.sessions()
+            .read_chat_image(&session_id, &environment_id, &path)
+            .await
+            .map_err(workspace_error)
+    }
+
     /// The file `path`'s content as bytes, for sharing it or opening it in another app.
     ///
     /// # Errors

@@ -145,6 +145,48 @@ fn subdirectory_listing_is_root_relative() {
 }
 
 #[test]
+fn chat_images_require_the_server_to_acknowledge_the_requested_scope() {
+    for (scope, boundary, base) in [
+        (ChatImageScope::Workspace, "workspace", None),
+        (ChatImageScope::Family, "family", Some("host")),
+    ] {
+        let request = request(WorkspaceOperation::ReadChatImage {
+            path: path("worker/chart.png"),
+            scope,
+        });
+        let http = request
+            .build_for_endpoint(&ServerEndpoint::new(LOCAL).unwrap(), None)
+            .unwrap();
+        assert!(path_of(&http).ends_with("/filesystem/worker/chart.png"));
+        assert_eq!(query_value(&http, "scope").as_deref(), Some(boundary));
+        assert_eq!(query_value(&http, "base").as_deref(), base);
+        let mut answer = response(&fixture("recorded-file-binary"));
+        assert!(request.decode(&answer).is_err());
+        answer
+            .headers
+            .push(HttpHeader::new("X-Omnigent-File-Scope", "other"));
+        assert!(request.decode(&answer).is_err());
+        answer.headers.pop();
+        answer
+            .headers
+            .push(HttpHeader::new("X-Omnigent-File-Scope", boundary));
+        assert!(matches!(
+            request.decode(&answer),
+            Ok(WorkspaceResponse::File(_))
+        ));
+        let mut body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        body["truncated"] = true.into();
+        answer.body = serde_json::to_vec(&body).unwrap();
+        assert!(request.decode(&answer).is_err());
+    }
+    let op = WorkspaceOperation::ReadChatImage {
+        path: path("worker/chart.png"),
+        scope: ChatImageScope::Family,
+    };
+    assert!(WorkspaceRequest::new(SESSION, "another", op).is_err());
+}
+
+#[test]
 fn text_binary_and_non_ascii_files() {
     let WorkspaceResponse::File(text) = exchange(
         "recorded-file-text",
