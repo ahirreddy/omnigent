@@ -393,7 +393,7 @@ int BrowserHost::Run(int argc, char* argv[]) {
     Log("warning: CefShutdown did not finish in " + std::to_string(kCefShutdownTimeoutSeconds) +
         " s; killing helper processes and exiting");
     SignalDescendants(getpid(), SIGKILL);
-    _exit(0);
+    _exit(3);
   }).detach();
   Log("shutting down CEF");
   CefShutdown();

@@ -117,7 +117,8 @@ Exit codes: 0 clean exit, 64 bad arguments, 69 cannot start (lock held, no encod
 Shutdown (SIGTERM, SIGINT, `host.shutdown`, idle exit): every tab sends `tab_closed`
 (`host_exit`) and closes with 4404, browsers close, the socket closes, `host.json` is removed,
 `CefShutdown` runs (bounded to 5 s), and any remaining child process (CEF helpers, the network
-service, encoders, Xvfb) is killed before the host exits 0. `tools/shutdown_test.py` checks it.
+service, encoders, Xvfb) is killed. The host exits 0 after normal teardown, or 3 on a timeout.
+`tools/shutdown_test.py` checks both outcomes.
 
 ## Socket protocol
 
@@ -213,7 +214,8 @@ rest of the host. The stdout shim is our own code, preloaded into the encoder pr
 - `tools/smoke_test.py --host <binary>`: the end-to-end check (start the host, create a tab,
   attach, IDR first, idle page encodes nothing, click and typing change the page, the stream
   decodes with ffmpeg to the expected pixels, tab close sends 4404, clean shutdown).
-- `tools/shutdown_test.py --host <binary>`: SIGTERM leaves no child process and no `host.json`.
+- `tools/shutdown_test.py --host <binary>`: SIGTERM exits cleanly, leaving no child process or
+  `host.json`. Add `--stall-network-service` to verify the watchdog exit status and cleanup.
 - `tools/click_test.py --host <binary> --runs 20`: clicks right after load land every time.
 - `tools/back_test.py --host <binary> --leftover 25`: Back repaints the first page even with
   many other tabs open on the same site (macOS; decodes JPEG frames with `sips`).

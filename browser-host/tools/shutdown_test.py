@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""SIGTERM test for omnigent-browser-host: the host exits 0, removes host.json and leaves no
-child process behind (CEF helpers, the network service, the encoder).
+"""Verify SIGTERM and the CEF timeout both remove host.json and leave no child processes.
 
-    shutdown_test.py --host build/host/omnigent-browser-host [--encoder PATH]
+shutdown_test.py --host <host> [--encoder PATH] [--stall-network-service]
 """
 
 from __future__ import annotations
@@ -52,10 +51,26 @@ def alive(pid: int) -> bool:
     return True
 
 
+def pause_network_service(children: set[int]) -> None:
+    """Pause only the network utility belonging to this test host."""
+    output = subprocess.check_output(
+        ["ps", "-p", ",".join(str(pid) for pid in children), "-o", "pid=,command="], text=True
+    )
+    for line in output.splitlines():
+        pid, *args = line.split()
+        if "--utility-sub-type=network.mojom.NetworkService" in args:
+            os.kill(int(pid), signal.SIGSTOP)
+            return
+    raise RuntimeError("the test host has no network service to pause")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--host", required=True)
     parser.add_argument("--encoder")
+    parser.add_argument(
+        "--stall-network-service", action="store_true", help="exercise the CEF shutdown watchdog"
+    )
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(prefix="rb-term-"))
     profile_dir = work / "p"
@@ -64,7 +79,7 @@ def main() -> int:
     if args.encoder:
         command += ["--encoder", args.encoder]
     log = (work / "host.log").open("wb")
-    host = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+    host = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     failures: list[str] = []
     try:
         deadline = time.monotonic() + 60
@@ -83,15 +98,24 @@ def main() -> int:
         print(f"host {host.pid} has {len(children)} descendant processes before SIGTERM")
         if len(children) < 2:
             failures.append(f"expected CEF helpers and an encoder, found {sorted(children)}")
+        if args.stall_network_service:
+            pause_network_service(children)
         host.send_signal(signal.SIGTERM)
         try:
             host.wait(timeout=30)
         except subprocess.TimeoutExpired:
             failures.append("the host did not exit within 30 s of SIGTERM")
-            host.kill()
+            os.killpg(host.pid, signal.SIGKILL)
             host.wait()
-        if host.returncode != 0:
-            failures.append(f"the host exited with {host.returncode}")
+        expected_status = 3 if args.stall_network_service else 0
+        if host.returncode != expected_status:
+            failures.append(f"the host exited with {host.returncode}, expected {expected_status}")
+        output = (work / "host.log").read_text(errors="replace")
+        expected_message = (
+            "CefShutdown did not finish" if args.stall_network_service else "exited cleanly"
+        )
+        if expected_message not in output:
+            failures.append(f"missing CEF shutdown diagnostic: {expected_message}")
         if (profile_dir / "host.json").exists():
             failures.append("host.json was left behind")
         time.sleep(1)
@@ -102,7 +126,8 @@ def main() -> int:
                 os.kill(pid, signal.SIGKILL)
     finally:
         if host.poll() is None:
-            host.kill()
+            os.killpg(host.pid, signal.SIGKILL)
+            host.wait()
         log.close()
     if failures:
         for failure in failures:
@@ -110,7 +135,9 @@ def main() -> int:
         print(f"host log: {work / 'host.log'}")
         return 1
     shutil.rmtree(work)
-    print("PASS: SIGTERM exits 0, removes host.json and leaves no child processes")
+    print(
+        f"PASS: SIGTERM exits {expected_status}, removes host.json and leaves no child processes"
+    )
     return 0
 
 
