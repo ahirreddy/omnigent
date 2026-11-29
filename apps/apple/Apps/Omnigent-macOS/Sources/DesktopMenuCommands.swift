@@ -9,11 +9,13 @@ import SwiftUI
 /// redraws the menu bar, not the whole window.
 struct DesktopMenuCommands: Commands {
   @FocusedValue(\.showHostManager) private var showHostManager
+  @FocusedValue(\.serverWindow) private var serverWindow
   let actions: DesktopCommandActions
   @FocusedValue(\.dataTableFind) private var tableFind
 
   var body: some Commands {
     OmnigentDesktopCommands(actions: actions, find: tableFind.map(ServerWindowRoot.find))
+    TranscriptCommands(textSizeShortcuts: serverWindow?.actions.zoom == nil)
     if AppEdition.current == .developerID {
       CommandGroup(after: .newItem) {
         Button("Manage Hosts…") { showHostManager?.open() }.disabled(showHostManager == nil)

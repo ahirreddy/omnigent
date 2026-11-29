@@ -179,13 +179,17 @@ private struct TranscriptAppearanceHost: ViewModifier {
 public struct TranscriptCommands: Commands {
   @FocusedValue(\.transcriptWindow) private var window
 
-  /// Creates the commands.
-  public init() {}
+  private let textSizeShortcuts: Bool
+
+  /// Creates the commands. Disable text-size shortcuts while the focused content handles zoom.
+  public init(textSizeShortcuts: Bool = true) {
+    self.textSizeShortcuts = textSizeShortcuts
+  }
 
   /// The menu items.
   public var body: some Commands {
     CommandGroup(before: .toolbar) {
-      if let window { TranscriptMenuItems(window: window) }
+      if let window { TranscriptMenuItems(window: window, textSizeShortcuts: textSizeShortcuts) }
     }
   }
 }
@@ -193,6 +197,7 @@ public struct TranscriptCommands: Commands {
 /// The View menu's transcript pickers for the key window.
 struct TranscriptMenuItems: View {
   let window: TranscriptWindowControls
+  var textSizeShortcuts = true
 
   var body: some View {
     Picker(
@@ -220,9 +225,9 @@ struct TranscriptMenuItems: View {
     #if os(macOS)
       Divider()
       Button("Increase Text Size") { window.adjustTextSize(by: 1) }
-        .keyboardShortcut("+", modifiers: .command)
+        .keyboardShortcut(textSizeShortcuts ? KeyboardShortcut("+", modifiers: .command) : nil)
       Button("Decrease Text Size") { window.adjustTextSize(by: -1) }
-        .keyboardShortcut("-", modifiers: .command)
+        .keyboardShortcut(textSizeShortcuts ? KeyboardShortcut("-", modifiers: .command) : nil)
     #endif
     Divider()
   }

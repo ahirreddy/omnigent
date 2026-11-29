@@ -199,10 +199,10 @@ struct ViewMenuItems: View {
       .keyboardShortcut("0", modifiers: .command)
       .disabled(window?.zoom == nil)
     Button("Zoom In") { window?.zoom?.zoomIn() }
-      .keyboardShortcut("+", modifiers: .command)
+      .keyboardShortcut(window?.zoom == nil ? nil : KeyboardShortcut("+", modifiers: .command))
       .disabled(window?.zoom == nil)
     Button("Zoom Out") { window?.zoom?.zoomOut() }
-      .keyboardShortcut("-", modifiers: .command)
+      .keyboardShortcut(window?.zoom == nil ? nil : KeyboardShortcut("-", modifiers: .command))
       .disabled(window?.zoom == nil)
   }
 }
