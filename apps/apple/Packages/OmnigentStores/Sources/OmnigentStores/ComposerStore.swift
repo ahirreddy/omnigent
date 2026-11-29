@@ -33,8 +33,18 @@ public final class ComposerStore {
   public internal(set) var lastError: CoreError?
   /// The session's harness, model and effort, once ``loadConfiguration()`` read them.
   public internal(set) var configuration: SessionConfiguration? {
-    didSet { if configuration != oldValue { refreshRules() } }
+    didSet {
+      if configuration?.harness != oldValue?.harness || configuration?.wrapper != oldValue?.wrapper
+      {
+        nativeSubmissionModes = nil
+      }
+      if configuration != oldValue { refreshRules() }
+    }
   }
+  /// Timing modes reported by the live native terminal.
+  public internal(set) var nativeSubmissionModes: NativeSubmissionModes?
+  /// Transfers waiting behind the current send; each id is owned by exactly one queue.
+  @ObservationIgnored var nativeTransfers: [Int: NativeTiming] = [:]
   /// Their display labels.
   public internal(set) var configurationLabels: ConfigurationLabels?
   /// What the session may switch to, and the host's model preview.

@@ -249,7 +249,7 @@ def trace_delivery(
                             "leading_blank_line": bool(normalized)
                             and not normalized.split("\n", 1)[0].strip(),
                             **_content_shape(content),
-                            **_claude_code_version(bridge_dir),
+                            **claude_code_version(bridge_dir),
                             "outcome": outcome,
                             "verification": verification,
                             "delivery_outcome": (
@@ -311,7 +311,7 @@ def _content_shape(content: str) -> dict[str, object]:
     }
 
 
-def _claude_code_version(bridge_dir: Path) -> dict[str, object]:
+def claude_code_version(bridge_dir: Path) -> dict[str, object]:
     """Return the Claude Code version the statusLine last reported, when one is on disk."""
     with contextlib.suppress(OSError, ValueError, AttributeError):
         version = json.loads((bridge_dir / _CONTEXT_FILE).read_text(encoding="utf-8")).get(

@@ -293,6 +293,8 @@ class ExecutorAdapter(HarnessApp):
             effort = request.reasoning.get("effort")
             if effort:
                 extra["reasoning_effort"] = effort
+        if request.native_submission_mode is not None:
+            extra["native_submission_mode"] = request.native_submission_mode
         if request.max_output_tokens is not None:
             extra["max_tokens"] = int(request.max_output_tokens)
         # model_override is the per-request override; takes precedence over the spec default.

@@ -191,6 +191,61 @@ def _collect_turn_events(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_native_queue_transfers_once_without_steering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm: bool
+) -> None:
+    class QueueClient(_FakeCodexNativeClient):
+        requests = []
+
+        async def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            self.requests.append((method, params))
+            if not confirm:
+                raise TimeoutError("lost queue acknowledgement")
+            return {
+                "result": {
+                    "queuedSubmission": {
+                        "id": "queued-1",
+                        "clientUserMessageId": params["clientUserMessageId"],
+                    }
+                }
+            }
+
+    monkeypatch.setattr(
+        "omnigent.harnesses.codex_native.app_server.CodexAppServerClient", QueueClient
+    )
+    _start_state(tmp_path)
+    state = read_bridge_state(tmp_path)
+    assert state is not None
+    write_bridge_state(tmp_path, replace(state, active_turn_id="turn_active"))
+    with input_delivery_scope({"input_stable_id": "b" * 32}):
+        events = [
+            event
+            async for event in CodexNativeExecutor(bridge_dir=tmp_path).run_turn(
+                [{"role": "user", "content": "after the turn"}],
+                [],
+                "",
+                ExecutorConfig(extra={"native_submission_mode": "queue"}),
+            )
+        ]
+    assert QueueClient.requests == [
+        (
+            "thread/queue/add",
+            {
+                "threadId": state.thread_id,
+                "clientUserMessageId": "b" * 32,
+                "input": [{"type": "text", "text": "after the turn"}],
+            },
+        )
+    ]
+    if confirm:
+        assert len(events) == 1 and isinstance(events[0], TurnComplete)
+    else:
+        assert len(events) == 1 and isinstance(events[0], ExecutorError)
+        assert not events[0].undelivered and events[0].preserve_session
+
+
+@pytest.mark.asyncio
 async def test_side_command_attachment_is_undelivered(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

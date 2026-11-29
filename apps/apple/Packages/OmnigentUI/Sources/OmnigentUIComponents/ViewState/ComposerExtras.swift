@@ -227,6 +227,8 @@ public struct ComposerExtraActions {
   public var recallPrevious: (@MainActor () -> String?)?
   /// Queue the draft to send after the current turn, instead of steering it in now.
   public var queueDraft: (@MainActor () -> Void)?
+  /// Transfers the draft to a supported harness timing mode; false leaves it with the composer.
+  public var submitToHarness: (@MainActor (ComposerSendIntent) -> Bool)?
   /// Put the messages that were not sent back in the field, after what was typed since.
   public var restoreUnsent: (@MainActor () -> Void)?
   /// Reconnect the session's stream (the connection notice's button).

@@ -117,6 +117,71 @@ async def test_native_shell_authorization_stays_with_each_buffered_message() -> 
 
 
 @pytest.mark.asyncio
+async def test_native_submissions_are_probed_and_preserved_through_the_running_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.harnesses.codex_native import bridge, submission
+    from omnigent.runtime.harnesses._scaffold import MessageEvent
+
+    session_id = "submission-modes"
+    path = f"/v1/sessions/{session_id}/events"
+    gate = asyncio.Event()
+    app, _, harness = _build_native_app(gate)
+    state = bridge.CodexNativeBridgeState(
+        session_id=session_id,
+        thread_id="thread",
+        codex_home=str(tmp_path),
+        socket_path=str(tmp_path / "socket"),
+        cwd=str(tmp_path),
+        active_turn_id="turn",
+    )
+    monkeypatch.setattr(bridge, "read_bridge_state", lambda _dir: state)
+
+    async def supports_queue(_state: bridge.CodexNativeBridgeState) -> bool:
+        return True
+
+    monkeypatch.setattr(submission, "supports_native_queue", supports_queue)
+
+    def message(text: str) -> dict[str, object]:
+        return {
+            "type": "message",
+            "role": "user",
+            "agent_id": "agent",
+            "content": [{"type": "input_text", "text": text}],
+        }
+
+    async with _runner_client(app) as client:
+        try:
+            assert (await client.post(path, json=message("first"))).status_code == 202
+            await poll_until_async(lambda: bool(harness.posted_bodies), timeout_s=budget(5))
+            modes = await client.post(path, json={"type": "native_submission_modes"})
+            assert modes.json() == {"modes": ["queue", "steer"]}
+            for mode in ("queue", "steer"):
+                body = {
+                    **message(mode),
+                    "type": "native_submission",
+                    "native_submission_mode": mode,
+                }
+                assert (await client.post(path, json=body)).status_code == 202
+            unsupported = {
+                **message("never"),
+                "type": "native_submission",
+                "native_submission_mode": "unknown",
+            }
+            assert (await client.post(path, json=unsupported)).status_code == 409
+        finally:
+            gate.set()
+        await poll_until_async(
+            lambda: len(harness.posted_bodies) == 3 and not app.state.active_turns,
+            timeout_s=budget(5),
+        )
+    assert [
+        MessageEvent.model_validate(body).to_create_request().native_submission_mode
+        for body in harness.posted_bodies
+    ] == [None, "queue", "steer"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["claude-native", "codex-native"])
 async def test_native_input_identity_reaches_the_harness_request(harness: str) -> None:
     from omnigent.runtime.harnesses._scaffold import MessageEvent

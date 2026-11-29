@@ -1455,7 +1455,25 @@ class CodexNativeExecutor(Executor):
                 else:
                     try:
                         _require_codex_binding(self._bridge_dir, state)
-                        if shell_command is not None:
+                        if (
+                            config is not None
+                            and config.extra.get("native_submission_mode") == "queue"
+                        ):
+                            from omnigent.harnesses.codex_native.submission import queue_input
+
+                            identity = current_input_attributes()
+                            message_id = identity.get("input_stable_id") or identity.get(
+                                "pending_id"
+                            )
+                            if not isinstance(message_id, str):
+                                raise _CodexNativeInputUndelivered(
+                                    CodexStartupFailure(
+                                        message="The queued message has no submission ID."
+                                    ),
+                                    preserve_session=True,
+                                )
+                            await queue_input(client, state.thread_id, message_id, input_items)
+                        elif shell_command is not None:
                             await _run_codex_shell_command(
                                 client,
                                 bridge_dir=self._bridge_dir,

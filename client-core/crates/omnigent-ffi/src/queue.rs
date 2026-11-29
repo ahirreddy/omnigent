@@ -17,6 +17,15 @@ pub struct HeldAttachments {
     pub items: Vec<DraftAttachment>,
 }
 
+/// Explicit timing choices confirmed by the session's running native harness.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct NativeSubmissionModes {
+    /// The harness holds the next turn.
+    pub can_queue: bool,
+    /// The harness accepts immediate steering.
+    pub can_steer: bool,
+}
+
 /// A file a message from outside the composer carries (a design tool's screenshot).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExternalAttachment {
@@ -181,6 +190,51 @@ impl ClientCore {
     #[must_use]
     pub fn confirm_received_send(&self, session_id: String) -> bool {
         self.sessions().confirm_received_send(&session_id)
+    }
+
+    /// Reads the live terminal's supported submission modes.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`] on a failed or malformed read.
+    pub async fn native_submission_modes(
+        &self,
+        session_id: String,
+    ) -> Result<NativeSubmissionModes, CoreError> {
+        let (can_queue, can_steer) = self.sessions().native_submission_modes(&session_id).await?;
+        Ok(NativeSubmissionModes {
+            can_queue,
+            can_steer,
+        })
+    }
+
+    /// Sends held composer contents to the harness's own queue or live turn.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`]; check `delivery_uncertain`.
+    pub async fn submit_native_message(
+        &self,
+        session_id: String,
+        text: String,
+        hold: Option<u64>,
+        harness: Option<String>,
+        paths: Vec<String>,
+        queue_after_turn: bool,
+    ) -> Result<MessageSent, CoreError> {
+        let sent = self
+            .sessions()
+            .submit_native_message(
+                &session_id,
+                &text,
+                hold.map(HoldId::new),
+                harness.as_deref(),
+                &paths,
+                queue_after_turn,
+            )
+            .await;
+        self.events_published().await;
+        Ok(sent?.into())
     }
 
     /// Sends a queued message: `text` with the files of `hold` and the `@`-tagged `paths` ahead

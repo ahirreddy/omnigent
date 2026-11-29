@@ -4652,6 +4652,40 @@ def create_runner_app(
             else _native_runtime.codex_native_bridge_dir(conv_id)
         )
 
+    async def _native_submission_modes(conv_id: str) -> list[str]:
+        harness = _session_harness_name(conv_id)
+        if harness == "claude-native":
+            from omnigent.harnesses.claude_native.bridge import read_active_session_id
+            from omnigent.harnesses.claude_native.submission import submission_keys
+
+            bridge_dir = await _claude_prompt_bridge_dir(conv_id)
+            if read_active_session_id(bridge_dir) == conv_id:
+                return [
+                    mode
+                    for mode in ("queue", "steer")
+                    if await asyncio.to_thread(submission_keys, bridge_dir, mode)
+                ]
+        if harness == "codex-native":
+            from websockets.exceptions import WebSocketException
+
+            from omnigent.harnesses.codex_native.app_server import CodexAppServerResponseError
+            from omnigent.harnesses.codex_native.submission import supports_native_queue
+
+            state = await _codex_native_bridge_state_for_session(
+                conv_id, action="submission capabilities"
+            )
+            if state is not None:
+                try:
+                    if await supports_native_queue(state):
+                        return ["queue", "steer"]
+                except CodexAppServerResponseError as error:
+                    if error.code == -32601:
+                        return ["steer"]
+                    _logger.debug("Codex queue capability probe rejected", exc_info=True)
+                except (OSError, RuntimeError, WebSocketException, ValueError):
+                    _logger.debug("Codex queue capability probe unavailable", exc_info=True)
+        return []
+
     def _codex_goal_bridge_is_inactive(conv_id: str, state: CodexNativeBridgeState) -> bool:
         """Recognize an unloaded bridge without a recorded startup failure."""
         from omnigent.harnesses.codex_native.bridge import (
@@ -6588,6 +6622,8 @@ def create_runner_app(
             "role": "user",
             "model": msg_body.get("model", ""),
         }
+        if msg_body.get("native_submission_mode") in ("queue", "steer"):
+            harness_body["native_submission_mode"] = msg_body["native_submission_mode"]
         _authorized_shell = msg_body.get("authorized_native_shell_command")
         if isinstance(_authorized_shell, str):
             harness_body["authorized_native_shell_command"] = _authorized_shell
@@ -8205,6 +8241,16 @@ def create_runner_app(
             body.get("model_override") if isinstance(body, dict) else None,
             extra={"session_id": conversation_id},
         )
+        if body_type == "native_submission_modes":
+            return JSONResponse({"modes": await _native_submission_modes(conversation_id)})
+        if body_type == "native_submission":
+            if body.get("native_submission_mode") not in await _native_submission_modes(
+                conversation_id
+            ):
+                return JSONResponse(
+                    status_code=409, content={"error": "unsupported_submission_mode"}
+                )
+            body_type = body["type"] = "message"
         if body_type == "codex_side_chat_resume":
             from websockets.exceptions import WebSocketException
 

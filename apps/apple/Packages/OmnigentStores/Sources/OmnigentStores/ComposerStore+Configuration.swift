@@ -93,7 +93,14 @@ extension ComposerStore {
   public var approvalModeMenu: ApprovalModeMenu? { rules.approvalModeMenu }
 
   /// Whether a message sent mid-turn steers the running turn.
-  public var supportsSteering: Bool { rules.supportsSteering }
+  public var supportsSteering: Bool {
+    if configuration?.harness == "claude-native"
+      || configuration?.wrapper == "claude-code-native-ui"
+    {
+      return nativeSubmissionModes?.canSteer == true
+    }
+    return rules.supportsSteering
+  }
 
   /// Why nothing can run in this session now, or `nil` (the core's rule).
   public var executionUnavailableReason: String? { rules.executionUnavailableReason }
@@ -127,9 +134,23 @@ extension ComposerStore {
       let summary = try await core.configurationSnapshot(sessionId: sessionID)
       adopt(summary)
       configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
+      try await loadNativeSubmissionModes()
       configurationError = nil
     } catch {
       configurationError = coreError(error)
+    }
+  }
+
+  private func loadNativeSubmissionModes() async throws {
+    let configured = configuration
+    if configured?.harness == "claude-native" || configured?.harness == "codex-native"
+      || configured?.wrapper == "claude-code-native-ui"
+      || configured?.wrapper == "codex-native-ui"
+    {
+      let modes = try await core.nativeSubmissionModes(sessionId: sessionID)
+      if configuration == configured { nativeSubmissionModes = modes }
+    } else {
+      nativeSubmissionModes = nil
     }
   }
 
@@ -174,6 +195,7 @@ extension ComposerStore {
         sessionId: sessionID, targetId: agentID, baseline: baseline)
       adopt(summary)
       configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
+      try await loadNativeSubmissionModes()
       configurationError = nil
     } catch {
       configurationError = coreError(error)

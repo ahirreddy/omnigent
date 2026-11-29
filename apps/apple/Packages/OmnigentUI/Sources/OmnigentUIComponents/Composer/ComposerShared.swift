@@ -34,6 +34,7 @@ extension ComposerActions {
   @MainActor @discardableResult
   func perform(_ intent: ComposerSendIntent, rules: ComposerSendRules) -> Bool {
     guard rules.blockedReason(for: intent) == nil else { return false }
+    if intent != .send, extras.submitToHarness?(intent) == true { return true }
     if intent == .queue, let queueDraft = extras.queueDraft {
       queueDraft()
     } else {

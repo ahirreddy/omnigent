@@ -24,7 +24,7 @@ struct ComposerKeyboard {
   @Binding var modeHUD: ApprovalModeOption?
   let perform: (ComposerSendIntent) -> Void
 
-  /// The steer-all chord: ⌘Return, or ⇧⌘Return when ⌘Return is the send chord.
+  /// The alternate send chord, including when Command-Return is the primary chord.
   private func isSendAll(_ press: KeyPress) -> Bool {
     let chord: EventModifiers = state.submitWithCommandReturn ? [.command, .shift] : .command
     return press.modifiers == chord
@@ -66,17 +66,31 @@ struct ComposerKeyboard {
       perform(alternative)
       return .handled
     }
-    if isSendAll(press), !state.queue.isEmpty, let sendAll = actions.extras.history.sendAllQueued {
-      if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        guard let queueDraft = actions.extras.queueDraft else { return .ignored }
-        queueDraft()
-      }
-      sendAll()
-      return .handled
-    }
+    if isSendAll(press), state.isRunning { return alternateWhileRunning() }
     if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
     if state.submitWithCommandReturn, !press.modifiers.contains(.command) { return .ignored }
     perform(rules.intent)
+    return .handled
+  }
+
+  private func alternateWhileRunning() -> KeyPress.Result {
+    let hasDraft = rules.hasContent
+    if hasDraft, state.prefersSteer || !state.canSteer {
+      guard actions.extras.queueDraft != nil else { return .ignored }
+      perform(.queue)
+      return .handled
+    }
+    guard state.canSteer else { return .handled }
+    if !state.queue.isEmpty, let sendAll = actions.extras.history.sendAllQueued {
+      if hasDraft {
+        guard rules.blockedReason(for: .queue) == nil, let queueDraft = actions.extras.queueDraft
+        else { return .handled }
+        queueDraft()
+      }
+      sendAll()
+    } else if hasDraft {
+      perform(.steer)
+    }
     return .handled
   }
 

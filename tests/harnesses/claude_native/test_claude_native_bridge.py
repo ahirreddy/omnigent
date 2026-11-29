@@ -6406,10 +6406,12 @@ def test_inject_user_message_verifies_submit_after_transient_capture_loss(
         pytest.param("  Task: ship the pa\n  ste submit fix\n", id="wrapped-mid-word"),
     ],
 )
+@pytest.mark.parametrize("submit_keys", [("Enter",), ("C-x", "Enter"), ("C-x", "C-s")])
 def test_inject_user_message_retries_enter_for_a_draft_below_the_prompt_row(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     draft_rows: str,
+    submit_keys: tuple[str, ...],
 ) -> None:
     """
     A draft rendered under a blank ``❯`` is still verified and resubmitted.
@@ -6451,14 +6453,19 @@ def test_inject_user_message_retries_enter_for_a_draft_below_the_prompt_row(
             return SimpleNamespace(returncode=0, stdout=tui["pane"], stderr="")
         if "paste-buffer" in cmd:
             tui["pane"] = pasted_pane
-        if cmd[-1] == "Enter":
+        if cmd[-1] in ("Enter", "C-s"):
+            assert tuple(cmd[-len(submit_keys) :]) == submit_keys
             tui["enters"] += 1
             if tui["enters"] > 1:
                 tui["pane"] = _composer_pane()
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("subprocess.run", _fake_run)
-    inject_user_message(bridge_dir, content="Task: ship the paste submit fix and verify\n" * 8)
+    inject_user_message(
+        bridge_dir,
+        content="Task: ship the paste submit fix and verify\n" * 8,
+        submit_keys=submit_keys,
+    )
 
     assert tui["pane"] == _composer_pane(), "The draft was left unsent in the input box."
     assert tui["enters"] == 2

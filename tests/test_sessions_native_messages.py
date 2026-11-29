@@ -65,6 +65,21 @@ def test_codex_native_session_uses_codex_harness_for_web_messages() -> None:
     }
 
 
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+def test_native_submission_timing_and_identity_reach_the_runner(mode: str) -> None:
+    from omnigent.server.routes import sessions as sessions_routes
+
+    message = _message_event()
+    message.data.update(native_submission_mode=mode, stable_id="a" * 32)
+    event = sessions_routes._build_native_terminal_message_event(
+        _conversation_with_wrapper("codex-native-ui"), message
+    )
+    assert event["type"] == "native_submission"
+    assert event["native_submission_mode"] == mode
+    assert event["stable_id"] == "a" * 32
+    assert event["content"] == message.data["content"]
+
+
 def test_kiro_native_session_uses_kiro_harness_for_web_messages() -> None:
     """Kiro-native web messages use the native bypass, like Codex."""
     from omnigent.server.routes import sessions as sessions_routes

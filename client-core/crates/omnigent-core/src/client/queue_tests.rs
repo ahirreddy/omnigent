@@ -177,3 +177,44 @@ fn lost_ack_needs_an_exact_receipt_in_its_own_session() {
     assert!(!core.confirm_received_send("conv_a"));
     assert_eq!(core.transport().writes().len(), 1);
 }
+
+
+#[test]
+fn native_modes_and_explicit_message_preserve_ordering_intent() {
+    const MODES: &str = "/v1/sessions/conv_a/native_submission_modes";
+    let old = transport();
+    old.respond(Some("GET"), MODES, None, Reply::json(404, "{}"));
+    assert_eq!(
+        block_on(live(old).native_submission_modes("conv_a")).unwrap(),
+        (false, false)
+    );
+    let current = transport();
+    current.ok("/v1/info", r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message","steer_message"]}"#);
+    current.ok(MODES, r#"{"modes":["queue","steer"]}"#);
+    let core = live(current);
+    assert_eq!(
+        block_on(core.native_submission_modes("conv_a")).unwrap(),
+        (true, true)
+    );
+    for (queue_after_turn, kind) in [(true, "queue_message"), (false, "steer_message")] {
+        let item = core.add_attachment("conv_a", file("plan.txt")).unwrap();
+        block_on(core.upload_attachment("conv_a", item, "boundary")).unwrap();
+        let (hold, _) = core.hold_attachments("conv_a").unwrap().unwrap();
+        block_on(core.submit_native_message(
+            "conv_a",
+            "follow up",
+            Some(hold),
+            None,
+            &["README.md".into()],
+            queue_after_turn,
+        ))
+        .unwrap();
+        let body = body_json(core.transport().writes().last().unwrap());
+        assert_eq!(body["type"], kind);
+        assert_eq!(body["data"]["content"][0]["file_id"], "file_1");
+        assert_eq!(
+            body["data"]["content"][1]["text"],
+            "[Attached: README.md]\n\nfollow up"
+        );
+    }
+}

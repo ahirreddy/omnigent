@@ -119,6 +119,9 @@
       return state
     }
 
+  }
+
+  extension ComposerKeyTests {
     // MARK: While the agent works
 
     @Test("mid-turn Return steers; Option-Command-Return queues instead")
@@ -167,6 +170,8 @@
       actions.extras.history = log.history
       let state = with {
         $0.isRunning = true
+        $0.canSteer = true
+        $0.prefersSteer = false
         $0.queue = [QueuedMessage(id: "q", text: "first")]
       }
       let model = ComposerScreenModel(draft: "typed", state: state)
@@ -187,6 +192,8 @@
       actions.extras.history = log.history
       let state = with {
         $0.isRunning = true
+        $0.canSteer = true
+        $0.prefersSteer = false
         $0.submitWithCommandReturn = true
         $0.queue = [QueuedMessage(id: "q", text: "first")]
       }
@@ -204,6 +211,8 @@
       actions.extras.queueDraft = nil
       let state = with {
         $0.isRunning = true
+        $0.canSteer = true
+        $0.prefersSteer = false
         $0.queue = [QueuedMessage(id: "q", text: "first")]
       }
       let model = ComposerScreenModel(draft: "typed", state: state)
@@ -212,6 +221,47 @@
       try screen.pressReturn(.command)
       #expect(log.events.isEmpty)
       #expect(model.draft.hasPrefix("typed"))
+    }
+
+    @Test("Command-Return queues the draft when Always Steer is on, and steers an empty backlog")
+    func alternateWithAlwaysSteer() throws {
+      var actions = log.actions
+      actions.extras.history = log.history
+      let state = with {
+        $0.isRunning = true
+        $0.canSteer = true
+        $0.prefersSteer = true
+        $0.queue = [QueuedMessage(id: "q", text: "first")]
+      }
+      let model = ComposerScreenModel(draft: "later", state: state)
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      try screen.pressReturn(.command)
+      #expect(log.events == ["queueDraft"])
+      model.draft = ""
+      screen.settle()
+      try screen.pressReturn(.command)
+      #expect(log.events == ["queueDraft", "sendAll"])
+    }
+
+    @Test("A harness without steering leaves the backlog queued")
+    func alternateWithoutSteering() throws {
+      var actions = log.actions
+      actions.extras.history = log.history
+      let state = with {
+        $0.isRunning = true
+        $0.canSteer = false
+        $0.queue = [QueuedMessage(id: "q", text: "first")]
+      }
+      let model = ComposerScreenModel(draft: "later", state: state)
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      try screen.pressReturn(.command)
+      #expect(log.events == ["queueDraft"])
+      model.draft = ""
+      screen.settle()
+      try screen.pressReturn(.command)
+      #expect(log.events == ["queueDraft"])
     }
 
     // MARK: Esc

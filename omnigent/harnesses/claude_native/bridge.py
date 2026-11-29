@@ -5006,6 +5006,7 @@ def inject_user_message(
     bridge_dir: Path,
     *,
     content: str,
+    submit_keys: tuple[str, ...] = ("Enter",),
     timeout_s: float = _TMUX_READY_TIMEOUT_S,
 ) -> None:
     r"""
@@ -5057,6 +5058,7 @@ def inject_user_message(
 
     :param bridge_dir: Bridge directory path.
     :param content: User text from the Omnigent web UI. Must be non-empty.
+    :param submit_keys: Verified key sequence for this submission.
     :param timeout_s: Seconds to wait for each readiness gate
         (``tmux.json`` advertised, then prompt rendered), e.g. ``30.0``.
         The prompt-rendered gate extends past this budget while the
@@ -5122,7 +5124,14 @@ def inject_user_message(
         rejection_baseline = _count_unknown_command_rejections(
             _capture_pane(socket_path, tmux_target), rejection_needle
         )
-    _paste_and_submit(bridge_dir, socket_path, tmux_target, text=injected_text, needle=needle)
+    _paste_and_submit(
+        bridge_dir,
+        socket_path,
+        tmux_target,
+        text=injected_text,
+        needle=needle,
+        submit_keys=submit_keys,
+    )
     if rejection_needle is None:
         return
     if not _unknown_command_rejection_appeared(
@@ -5146,6 +5155,7 @@ def inject_user_message(
         socket_path,
         tmux_target,
         text=_escape_slash_command_text(content),
+        submit_keys=submit_keys,
         needle=needle,
     )
 
@@ -5157,6 +5167,7 @@ def _paste_and_submit(
     *,
     text: str,
     needle: str,
+    submit_keys: tuple[str, ...] = ("Enter",),
 ) -> None:
     r"""
     Deliver *text* into Claude's input box as one paste plus a verified Enter.
@@ -5170,6 +5181,7 @@ def _paste_and_submit(
     :param bridge_dir: Bridge directory path (hosts the paste temp file).
     :param socket_path: Absolute path to the tmux socket.
     :param tmux_target: tmux pane target string, e.g. ``"main"``.
+    :param submit_keys: Keys used for the first submit and any verified retry.
     :param text: Exact text to paste (already escaped as needed).
     :param needle: Draft marker from :func:`_submit_needle`; empty skips
         draft-visibility verification (blind submit).
@@ -5268,7 +5280,7 @@ def _paste_and_submit(
         if transcript_path is not None and native_session_id is not None
         else None
     )
-    _run_tmux(socket_path, "send-keys", "-t", tmux_target, "Enter")
+    _run_tmux(socket_path, "send-keys", "-t", tmux_target, *submit_keys)
     delivery_diagnostics.record_details(submit_sent=True)
     if not draft_seen:
         delivery_diagnostics.record_details(verification="unverified")
@@ -5292,6 +5304,7 @@ def _paste_and_submit(
             bridge_dir=bridge_dir,
             submit_boundary=submit_boundary,
             submitted_text=text,
+            submit_keys=submit_keys,
         )
     except ClaudeUserPromptPending as exc:
         # The Enter already went out, so the prompt may belong to this message's own turn.
@@ -5386,6 +5399,7 @@ def _verify_submit_accepted(
     bridge_dir: Path | None = None,
     submit_boundary: SubmitBoundary | None = None,
     submitted_text: str | None = None,
+    submit_keys: tuple[str, ...] = ("Enter",),
 ) -> bool:
     """
     Wait for a submitted draft to leave the input box, re-sending Enter.
@@ -5407,6 +5421,7 @@ def _verify_submit_accepted(
     :param tail_needle: End-of-draft marker from :func:`_submit_tail_needle`.
     :param bridge_dir: Bridge whose pending questions protect submit retries.
     :param submit_boundary: Native transcript boundary captured before Enter.
+    :param submit_keys: Original submit sequence to repeat while the draft is still present.
     :param submitted_text: Full submitted text; a marker alone cannot identify a refusal.
     :returns: ``True`` when the draft left the input box (accepted),
         ``False`` when it is still there after the full window.
@@ -5480,7 +5495,7 @@ def _verify_submit_accepted(
             )
         if now - last_enter >= retry_interval:
             _raise_if_user_prompt_pending(bridge_dir, pane)
-            _run_tmux(socket_path, "send-keys", "-t", tmux_target, "Enter")
+            _run_tmux(socket_path, "send-keys", "-t", tmux_target, *submit_keys)
             retries += 1
             delivery_diagnostics.record_details(retries=retries)
             last_enter = now

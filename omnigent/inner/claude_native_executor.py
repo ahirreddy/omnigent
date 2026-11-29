@@ -194,6 +194,7 @@ class ClaudeNativeExecutor(Executor):
         notices: list[str],
         wanted_model: str | None,
         wanted_model_arg: str | None,
+        submit_keys: tuple[str, ...] = ("Enter",),
     ) -> None:
         """Apply a routed ``/model`` switch, then inject the message, in one lock hold."""
         async with self._inject_lock:
@@ -218,7 +219,7 @@ class ClaudeNativeExecutor(Executor):
                 # Track the routed id, not the alias: the next turn's
                 # comparison is against what routing asked for.
                 self._applied_model = wanted_model
-            await self._inject_prompt(text, notices)
+            await self._inject_prompt(text, notices, submit_keys)
 
     async def _hold_message(self, refusal: RuntimeError, deadline: float) -> bool:
         """
@@ -348,7 +349,9 @@ class ClaudeNativeExecutor(Executor):
             ),
         )
 
-    async def _inject_prompt(self, text: str, notices: list[str]) -> None:
+    async def _inject_prompt(
+        self, text: str, notices: list[str], submit_keys: tuple[str, ...] = ("Enter",)
+    ) -> None:
         """Inject user text with one-shot context while holding the injection lock."""
         self._require_active_session()
         context_path = self._bridge_dir / CLAUDE_FRAMEWORK_CONTEXT_FILE
@@ -356,7 +359,10 @@ class ClaudeNativeExecutor(Executor):
         if notices:
             context_path.write_text("\n\n".join(notices), encoding="utf-8")
         try:
-            await self._inject(partial(inject_user_message, self._bridge_dir, content=text))
+            operation = partial(inject_user_message, self._bridge_dir, content=text)
+            if submit_keys != ("Enter",):
+                operation = partial(operation, submit_keys=submit_keys)
+            await self._inject(operation)
         except BaseException:
             context_path.unlink(missing_ok=True)
             raise
@@ -455,12 +461,28 @@ class ClaudeNativeExecutor(Executor):
         # ``/model`` only accepts this session's picker values, aliases, and
         # custom slot; anything else is ignored and the pane keeps its model.
         wanted_model_arg = self._model_command_arg(wanted_model)
+        mode = config.extra.get("native_submission_mode") if config else None
+        submit_keys = ("Enter",)
+        if isinstance(mode, str):
+            from omnigent.harnesses.claude_native.submission import submission_keys
+
+            keys = await asyncio.to_thread(submission_keys, self._bridge_dir, mode)
+            if keys is None:
+                yield ExecutorError(
+                    message="Claude Code no longer supports this submission mode.",
+                    undelivered=True,
+                    preserve_session=True,
+                )
+                return
+            submit_keys = keys
         try:
             with telemetry.span("claude_native.inject"):
                 hold_deadline: float | None = None
                 while True:
                     try:
-                        await self._inject_turn(text, notices, wanted_model, wanted_model_arg)
+                        await self._inject_turn(
+                            text, notices, wanted_model, wanted_model_arg, submit_keys
+                        )
                         break
                     except (
                         ClaudeUserPromptPending,

@@ -31,6 +31,31 @@ struct ComposerQueueTests {
     #expect(texts(composer) == ["one"])
   }
 
+  @Test("The live harness owns queued messages and receives each chosen timing once")
+  func nativeTiming() async throws {
+    let live = try await LiveComposer()
+    live.acceptMessages()
+    let composer = live.composer
+    composer.nativeSubmissionModes = .init(canQueue: true, canSteer: true)
+    composer.text = "wait"
+    #expect(composer.submitDraftToHarness(queueAfterTurn: true))
+    composer.text = "now"
+    #expect(composer.submitDraftToHarness(queueAfterTurn: false))
+    try await eventually("both native submissions") { composer.queue.items.isEmpty }
+    let posts = live.server.requests(to: "/v1/sessions/conv_a/events", method: "POST")
+    let kinds = try posts.map { try live.server.body(of: $0)["type"] as? String }
+    #expect(kinds == ["queue_message", "steer_message"])
+    await composer.drainQueue(isRunning: false)
+    #expect(live.postedTexts == ["wait", "now"])
+    composer.text = "/help"
+    #expect(!composer.submitDraftToHarness(queueAfterTurn: false))
+    #expect(composer.text == "/help")
+    composer.nativeSubmissionModes = nil
+    composer.text = "local"
+    #expect(!composer.submitDraftToHarness(queueAfterTurn: true))
+    #expect(composer.text == "local")
+  }
+
   @Test("A queued message can be edited, moved and removed; stale ids say so")
   func edits() async throws {
     let live = try await queued("one", "two")

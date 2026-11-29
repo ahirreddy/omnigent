@@ -181,6 +181,9 @@ enum ComposerAdapter {
       },
       reconnect: reconnect,
       dismissCommandNotice: { composer.dismissCommandNotice() })
+    extras.submitToHarness = { intent in
+      isRunning() && composer.submitDraftToHarness(queueAfterTurn: intent == .queue)
+    }
     extras.restoreUnsent = { composer.restoreUnsent() }
     extras.history = history(composer, prompts: prompts)
     extras.attachMention = { composer.addMention($0) }
@@ -195,6 +198,9 @@ enum ComposerAdapter {
     return extras
   }
 
+}
+
+extension ComposerAdapter {
   static func availability(_ store: ConversationStore) -> ComposerAvailability {
     if store.isClosed { return .unavailable(reason: "This session is no longer available.") }
     if let settings = store.header?.settings, settings.closed {

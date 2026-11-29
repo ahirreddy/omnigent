@@ -102,6 +102,10 @@ fn acknowledgement(value: &Value) -> Result<Acknowledgement, String> {
 
 /// The `message` event body: attachment blocks first, then the text unless it is blank.
 fn message_body(text: &str, attachments: &[UploadedAttachment]) -> Value {
+    timed_message_body("message", text, attachments)
+}
+
+fn timed_message_body(kind: &str, text: &str, attachments: &[UploadedAttachment]) -> Value {
     let mut content: Vec<Value> = attachments
         .iter()
         .map(|attachment| {
@@ -116,7 +120,7 @@ fn message_body(text: &str, attachments: &[UploadedAttachment]) -> Value {
     if !text.trim().is_empty() {
         content.push(json!({"type": "input_text", "text": text}));
     }
-    json!({"type": "message", "data": {"role": "user", "content": content}})
+    json!({"type": kind, "data": {"role": "user", "content": content}})
 }
 
 fn changed_files(value: &Value) -> Result<Vec<ChangedFile>, String> {
@@ -152,6 +156,13 @@ pub enum SendPayload {
         /// The marker lines.
         preamble: String,
     },
+    /// A native harness submission with its explicit timing and optional mention preamble.
+    NativeMessage {
+        /// True for the harness's next-turn queue, false for live steering.
+        queue_after_turn: bool,
+        /// Marker lines for workspace mentions.
+        preamble: String,
+    },
     /// A skill run on the server (`slash_command`); the text is its typed invocation.
     Skill {
         /// The skill name.
@@ -166,12 +177,15 @@ pub enum SendPayload {
 impl SendPayload {
     /// A user message (with or without tagged paths), rather than a command.
     const fn is_message(&self) -> bool {
-        matches!(self, Self::Message | Self::Mentioning { .. })
+        matches!(
+            self,
+            Self::Message | Self::Mentioning { .. } | Self::NativeMessage { .. }
+        )
     }
 
     /// Whether it carries content of its own beyond the text.
     fn has_preamble(&self) -> bool {
-        matches!(self, Self::Mentioning { preamble } if !preamble.trim().is_empty())
+        matches!(self, Self::Mentioning { preamble } | Self::NativeMessage { preamble, .. } if !preamble.trim().is_empty())
     }
 
     fn body(&self, text: &str, attachments: &[UploadedAttachment]) -> Value {
@@ -179,6 +193,17 @@ impl SendPayload {
             Self::Message => message_body(text, attachments),
             Self::Mentioning { preamble } => {
                 message_body(&format!("{preamble}{text}"), attachments)
+            }
+            Self::NativeMessage {
+                queue_after_turn,
+                preamble,
+            } => {
+                let kind = if *queue_after_turn {
+                    "queue_message"
+                } else {
+                    "steer_message"
+                };
+                timed_message_body(kind, &format!("{preamble}{text}"), attachments)
             }
             Self::Skill { name, arguments } => json!({
                 "type": "slash_command",
@@ -621,6 +646,66 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
+    /// Reads the live harness's explicit queue and steer capabilities.
+    ///
+    /// # Errors
+    ///
+    /// The normal read errors. Older servers without this route advertise neither mode.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn native_submission_modes(
+        &self,
+        session_id: &str,
+    ) -> Result<(bool, bool), SessionError> {
+        validate_identifier(session_id)?;
+        let info = self.get_json("/v1/info", &[]).await?;
+        let advertised = info.get("session_event_types").and_then(Value::as_array);
+        if !advertised.is_some_and(|events| events.iter().any(|kind| kind == "queue_message")) {
+            return Ok((false, false));
+        }
+        let path = format!("/v1/sessions/{session_id}/native_submission_modes");
+        let value = match self.get_json(&path, &[]).await {
+            Err(SessionError::HttpStatus { status: 404 | 405 }) => return Ok((false, false)),
+            read => read?,
+        };
+        let modes = value
+            .get("modes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| SessionError::MalformedResponse {
+                detail: format!("{path}: expected an array of submission modes"),
+            })?;
+        Ok((
+            modes.iter().any(|v| v == "queue"),
+            modes.iter().any(|v| v == "steer"),
+        ))
+    }
+
+    /// Submits a queued composer's contents directly with a harness-native timing choice.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::send_queued_message`].
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn submit_native_message(
+        &self,
+        session_id: &str,
+        text: &str,
+        hold: Option<HoldId>,
+        harness: Option<&str>,
+        paths: &[String],
+        queue_after_turn: bool,
+    ) -> Result<MessageSent, SessionError> {
+        let payload = SendPayload::NativeMessage {
+            queue_after_turn,
+            preamble: crate::mentions::mention_preamble(harness, paths),
+        };
+        let attachments = hold.map_or(AttachmentSource::Nothing, AttachmentSource::Held);
+        let result = self
+            .send_payload(session_id, text, &payload, true, attachments)
+            .await;
+        self.dispatch();
+        result
+    }
+
     /// Sends the composer `text` as `payload` through the same gate as
     /// [`Self::send_message`]. A skill or compact control never carries attachments.
     ///
@@ -891,7 +976,14 @@ impl<T: HttpTransport> ClientCore<T> {
     /// conversation shows working (see [`ClientEvent::TurnExpected`]). Returns the expectation;
     /// `None` for a compact, which shows its own progress and may start no turn.
     fn expect_turn(&self, session_id: &str, payload: &SendPayload) -> Option<u64> {
-        if matches!(payload, SendPayload::Compact) {
+        if matches!(
+            payload,
+            SendPayload::Compact
+                | SendPayload::NativeMessage {
+                    queue_after_turn: true,
+                    ..
+                }
+        ) {
             return None;
         }
         let expectation = {

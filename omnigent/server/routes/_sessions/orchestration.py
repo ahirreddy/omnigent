@@ -7702,6 +7702,10 @@ def _build_native_terminal_message_event(
         # which always includes it.
         "agent_id": conv.agent_id,
     }
+    mode = body.data.get("native_submission_mode")
+    if mode in ("queue", "steer"):
+        event["type"] = "native_submission"
+        event["native_submission_mode"] = mode
     if agent_revision is not None:
         event["agent_revision"] = agent_revision
     # The web's stable id for this message rides along so the runner can name

@@ -456,7 +456,7 @@ def test_unreadable_status_snapshot_omits_the_claude_version(
 ) -> None:
     if context is not None:
         (tmp_path / "context.json").write_text(context)
-    assert delivery_diagnostics._claude_code_version(tmp_path) == {}
+    assert delivery_diagnostics.claude_code_version(tmp_path) == {}
 
 
 @pytest.mark.parametrize(
@@ -524,3 +524,40 @@ def test_an_uncleared_composer_logs_its_shape_without_text(
     assert attrs["composer_capture_empty"] == "False"
     assert attrs["error_type"] == "ClaudeComposerNotCleared"
     assert "private" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(
+    ("version", "mode", "expected"),
+    [
+        ("2.1.246", "queue", None),
+        ("2.1.247", "queue", ("C-x", "Enter")),
+        ("2.1.274", "steer", None),
+        ("2.1.275", "steer", ("C-x", "C-s")),
+    ],
+)
+def test_claude_submission_keys_match_the_live_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    mode: str,
+    expected: tuple[str, ...] | None,
+) -> None:
+    from omnigent.harnesses.claude_native.submission import submission_keys
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "context.json").write_text(json.dumps({"claude_code_version": version}))
+    assert submission_keys(tmp_path, mode) == expected
+    (tmp_path / "keybindings.json").write_text(
+        json.dumps(
+            {
+                "bindings": [
+                    {
+                        "context": "Chat",
+                        "bindings": {"ctrl+x ctrl+s": None, "ctrl+g": "chat:sendNow"},
+                    },
+                ]
+            }
+        )
+    )
+    if mode == "steer" and expected:
+        assert submission_keys(tmp_path, mode) == ("C-g",)

@@ -7,6 +7,7 @@ import base64
 import binascii
 import contextlib
 import itertools
+import json
 import secrets
 import time
 import weakref
@@ -1013,7 +1014,11 @@ _RUNNER_EVENT_TYPES = frozenset(
 # ends, and is refused while ``/clear`` moves the session.
 _TURN_STARTING_EVENT_TYPES = frozenset({"message", "session_message", _SLASH_COMMAND_TYPE})
 # Also given ``in_flight``: a claude-sdk ``/compact`` runs a harness turn.
-_IN_FLIGHT_EVENT_TYPES = _TURN_STARTING_EVENT_TYPES | {_COMPACT_TYPE}
+_IN_FLIGHT_EVENT_TYPES = _TURN_STARTING_EVENT_TYPES | {
+    _COMPACT_TYPE,
+    "queue_message",
+    "steer_message",
+}
 
 
 def _legacy_side_chat_attachment(
@@ -1173,6 +1178,41 @@ def register_events_routes(
                 "session is not bound to this runner", code=ErrorCode.FORBIDDEN
             )
         return user_id, conv
+
+    @event_router.get("/sessions/{session_id}/native_submission_modes", include_in_schema=False)
+    async def native_submission_modes(request: Request, session_id: str) -> dict[str, list[str]]:
+        """Report only the modes the connected runner can deliver for this session."""
+        access = await _require_access_and_level(
+            _get_user_id(request, auth_provider),
+            session_id,
+            LEVEL_READ,
+            permission_store,
+            conversation_store,
+        )
+        if access.level is not None and access.level < LEVEL_EDIT:
+            return {"modes": []}
+        conv = access.conversation or await asyncio.to_thread(
+            conversation_store.get_conversation, session_id
+        )
+        if conv is None:
+            raise _session_not_found()
+        if not _is_native_terminal_session(conv) or _codex_side_chat_thread_id(conv) is not None:
+            return {"modes": []}
+        result = await _forward_session_change_to_runner(
+            session_id, runner_router, {"type": "native_submission_modes"}
+        )
+        if result is None or result.status_code != 200:
+            return {"modes": []}
+        try:
+            payload = json.loads(result.body)
+        except ValueError:
+            return {"modes": []}
+        modes = payload.get("modes") if isinstance(payload, dict) else None
+        return {
+            "modes": [
+                mode for mode in ("queue", "steer") if isinstance(modes, list) and mode in modes
+            ]
+        }
 
     @event_router.post("/sessions/{session_id}/recovery/admit", include_in_schema=False)
     async def admit_recovery_turn(
@@ -1503,6 +1543,26 @@ def register_events_routes(
         from omnigent.server.session_journal import require_current_workflow_run
 
         await require_current_workflow_run(conversation_store, session_id, body.workflow_run_id)
+        if body.type in ("queue_message", "steer_message"):
+            if (
+                not _is_native_terminal_session(conv)
+                or _codex_side_chat_thread_id(conv) is not None
+            ):
+                raise OmnigentError(
+                    "This conversation does not support native submissions.",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            body = body.model_copy(
+                update={
+                    "type": "message",
+                    "data": {
+                        **body.data,
+                        "native_submission_mode": "queue"
+                        if body.type == "queue_message"
+                        else "steer",
+                    },
+                }
+            )
         native_harness = (
             await asyncio.to_thread(
                 _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
