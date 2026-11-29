@@ -742,6 +742,8 @@ class _CodexForwarderState:
     model: str | None = None
     posted_model: str | None = None
     posted_model_session_id: str | None = None
+    pending_model_session_id: str | None = None
+    model_observations: int = 0
     model_post_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # The running thread’s live selection, from a settings push or an observed TUI edit.
     settings_model: str | None = None
@@ -1118,6 +1120,7 @@ class _CodexForwarderState:
         self.settings_model = None
         self.posted_model = None
         self.posted_model_session_id = None
+        self.pending_model_session_id = None
         self.pending_child_threads.clear()
         self.lineage_checked_threads.clear()
         # The new thread has its own goal and terminals, read when it is
@@ -1474,6 +1477,7 @@ class _CodexForwarderState:
         """
         model = payload.get("model")
         if isinstance(model, str) and model:
+            self.model_observations += 1
             self.model = model
 
     def _note_developer_instructions_fields(self, payload: _JsonObject) -> None:
@@ -3676,6 +3680,10 @@ async def _subscribe_until_ready(
                 await _sleep(_SUBSCRIBE_RETRY_DELAY_SECONDS)
                 continue
             if not saw_not_ready:
+                if forwarder_state is not None and forwarder_state.model is None:
+                    await _report_idle_thread_model(
+                        client, ap_client, bridge_dir, thread_id, session_id, forwarder_state
+                    )
                 _logger.info(
                     "Codex thread %s is not ready yet (no/empty rollout); retrying subscription",
                     thread_id,
@@ -3693,6 +3701,39 @@ async def _subscribe_until_ready(
                 await _sleep(_SUBSCRIBE_RETRY_DELAY_SECONDS)
     if on_subscribed is not None:
         await on_subscribed()
+
+
+async def _report_idle_thread_model(
+    codex: CodexAppServerClient,
+    ap: httpx.AsyncClient,
+    bridge_dir: Path,
+    thread_id: str,
+    session_id: str,
+    state: _CodexForwarderState,
+    *,
+    rewritten_model: str | None = None,
+) -> None:
+    """Confirm the model of an idle thread, including same-value config rewrites."""
+    observations = state.model_observations
+    revision = codex_config_revision(bridge_dir)
+    thread = await _read_codex_thread(codex, thread_id)
+    if (
+        thread is None
+        or thread.get("id") != thread_id
+        or thread.get("ephemeral") is True
+        or (isinstance(source := thread.get("source"), dict) and "subAgent" in source)
+        or state.parent_session_id != session_id
+        or state.model_observations != observations
+        or codex_config_revision(bridge_dir) != revision
+        or read_codex_config_model(bridge_dir) != state.last_config_model
+    ):
+        return
+    model = thread.get("model")
+    if isinstance(model, str) and model.strip() and rewritten_model in (None, model):
+        state.model = model
+        state.settings_model = model
+        state.model_observations += 1
+        await _sync_model_change(ap, session_id=session_id, forwarder_state=state)
 
 
 async def _finish_subscription(
@@ -4593,6 +4634,7 @@ def _adopt_config_model(
 ) -> None:
     if model and model != state.last_config_model:
         if observed_edit or state.last_config_model is not None:
+            state.model_observations += 1
             state.settings_model = model
         state.last_config_model = model
         state.model = model
@@ -4609,7 +4651,6 @@ async def _watch_terminal_model(
     """Mirror an idle TUI model change without waiting for its next turn."""
     revision: tuple[int, int] | None = None
     previous = state.last_config_model
-    pending: str | None = None
     while True:
         await asyncio.sleep(_MODEL_CONFIG_POLL_SECONDS)
         stamp = codex_config_revision(bridge_dir)
@@ -4620,11 +4661,21 @@ async def _watch_terminal_model(
                 if model != previous:
                     previous = model
                     _adopt_config_model(state, model, observed_edit=True)
-                    pending = target.session_id
-        if pending is not None and pending == target.session_id:
-            await _sync_model_change(client, session_id=pending, forwarder_state=state)
-            if state.model == state.posted_model:
-                pending = None
+                    state.pending_model_session_id = target.session_id
+                elif state.codex_client is not None and state.model not in (None, model):
+                    # A launch override can differ from the file; choosing the file's existing
+                    # model rewrites it just like an unrelated preference edit.
+                    await _report_idle_thread_model(
+                        state.codex_client,
+                        client,
+                        bridge_dir,
+                        target.thread_id,
+                        target.session_id,
+                        state,
+                        rewritten_model=model,
+                    )
+        if state.pending_model_session_id == target.session_id:
+            await _sync_model_change(client, session_id=target.session_id, forwarder_state=state)
 
 
 def _refresh_effort_from_config(bridge_dir: Path, forwarder_state: _CodexForwarderState) -> None:
@@ -4725,19 +4776,33 @@ async def _sync_model_change(
     :returns: None.
     """
     async with forwarder_state.model_post_lock:
+        if forwarder_state.parent_session_id not in (None, session_id):
+            return
         model = forwarder_state.model
         if not model or (
             model == forwarder_state.posted_model
             and forwarder_state.posted_model_session_id in (None, session_id)
         ):
+            if forwarder_state.pending_model_session_id == session_id:
+                forwarder_state.pending_model_session_id = None
             return
+        forwarder_state.pending_model_session_id = session_id
         response = await _post_session_event(
             client, session_id, event_type="external_model_change", data={"model": model}
         )
         _log_failed_session_event_post("external_model_change", response)
+        if forwarder_state.parent_session_id not in (None, session_id):
+            return
         if response is not None and response.is_success:
             forwarder_state.posted_model = model
             forwarder_state.posted_model_session_id = session_id
+        if (
+            forwarder_state.pending_model_session_id == session_id
+            and forwarder_state.model == model
+            and response is not None
+            and response.status_code not in _POST_RETRY_STATUS_CODES
+        ):
+            forwarder_state.pending_model_session_id = None
 
 
 async def _sync_reasoning_effort_change(

@@ -624,6 +624,120 @@ async def test_subscribe_parked_on_a_not_ready_thread_does_not_block_live_posts(
     ]
 
 
+@pytest.mark.parametrize(
+    ("thread_fields", "race", "reported"),
+    [
+        ({}, None, "native-startup-model"),
+        ({"id": "foreign-thread"}, None, None),
+        ({"ephemeral": True}, None, None),
+        ({"source": {"subAgent": {"thread_spawn": {}}}}, None, None),
+        ({"model": None}, None, None),
+        ({}, "live", None),
+        ({}, "config", None),
+        ({}, "rotation", None),
+    ],
+)
+async def test_only_current_idle_thread_can_supply_initial_model(
+    tmp_path: Path, thread_fields: dict, race: str | None, reported: str | None
+) -> None:
+    native = MagicMock()
+    state = fwd._CodexForwarderState(parent_session_id="conv_x")
+    client = _RecordingClient()
+
+    async def read(method: str, params: dict) -> dict:
+        assert (method, params) == ("thread/read", {"threadId": "thread_1", "includeTurns": False})
+        if race == "live":
+            state.note_thread_settings_updated({"threadSettings": {"model": "new-terminal-model"}})
+        if race == "config":
+            home = tmp_path / "codex-home"
+            home.mkdir()
+            (home / "config.toml").write_text('model = "changed-during-read"\n')
+        if race == "rotation":
+            state.note_parent_rotation("new-owner")
+        return {
+            "result": {
+                "thread": {"id": "thread_1", "model": "native-startup-model", **thread_fields}
+            }
+        }
+
+    native.request = read
+    await fwd._report_idle_thread_model(native, client, tmp_path, "thread_1", "conv_x", state)
+    assert [body["data"]["model"] for _, body in client.posts] == ([reported] if reported else [])
+    if race == "live":
+        assert state.model == "new-terminal-model"
+
+
+@pytest.mark.parametrize("effective", ["file-model", "runtime-override"])
+async def test_same_value_rewrite_needs_confirmation_from_idle_codex(
+    tmp_path: Path, effective: str
+) -> None:
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text('model = "file-model"\n')
+    client = _RecordingClient()
+    state = fwd._CodexForwarderState(
+        parent_session_id="session", model="runtime-override", last_config_model="file-model"
+    )
+    native = MagicMock()
+    native.request = AsyncMock(
+        return_value={"result": {"thread": {"id": "thread", "model": effective}}}
+    )
+    await fwd._report_idle_thread_model(
+        native, client, tmp_path, "thread", "session", state, rewritten_model="file-model"
+    )
+    assert state.model == effective
+    assert len(client.posts) == (1 if effective == "file-model" else 0)
+
+
+async def test_waiting_startup_model_post_cannot_cross_a_rotated_session() -> None:
+    client = _RecordingClient()
+    state = fwd._CodexForwarderState(parent_session_id="original", model="old-model")
+    async with state.model_post_lock:
+        report = asyncio.create_task(
+            fwd._sync_model_change(client, session_id="original", forwarder_state=state)
+        )
+        await asyncio.sleep(0)
+        state.note_parent_rotation("replacement")
+        state.model = "new-model"
+    await report
+    assert client.posts == []
+    assert state.posted_model is None
+
+
+async def test_idle_model_retries_transient_delivery_only_for_original_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _RecordingClient()
+    state = fwd._CodexForwarderState(parent_session_id="parent", model="native-model")
+    delivered = asyncio.Event()
+    calls = []
+
+    async def post(_, session_id, **kwargs):
+        calls.append(session_id)
+        if len(calls) == 1:
+            return httpx.Response(503)
+        delivered.set()
+        return httpx.Response(200)
+
+    monkeypatch.setattr(fwd, "_post_session_event", post)
+    monkeypatch.setattr(fwd, "_MODEL_CONFIG_POLL_SECONDS", 0.01)
+    await fwd._sync_model_change(client, session_id="parent", forwarder_state=state)
+    assert state.pending_model_session_id == "parent"
+    target = MagicMock(session_id="replacement")
+    watcher = asyncio.create_task(fwd._watch_terminal_model(client, tmp_path, target, state))
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(delivered.wait(), 0.05)
+        target.session_id = "parent"
+        await asyncio.wait_for(delivered.wait(), 2)
+        assert calls == ["parent", "parent"]
+        assert state.posted_model == "native-model" and state.pending_model_session_id is None
+    finally:
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
+
+
 @pytest.mark.asyncio
 async def test_unanswered_subscribe_resume_times_out_and_unblocks_live_posts(
     monkeypatch: pytest.MonkeyPatch,
