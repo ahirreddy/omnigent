@@ -136,10 +136,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Gate remote browser tabs on the server.** `/v1/info.remote_browser` (on with
   `agent_browser_devtools`) offers them; `OmnigentRemoteBrowser` still forces them for
   development.
-- [ ] **iOS remote tab input (E3):** on-screen keyboard driven by `text_input`, marked text, and
-  pinch to zoom the video. M1 has taps, long press, pan or trackpad scroll and hardware keys.
-- [ ] **macOS IME caret:** place the candidate window at the host's `text_input.caret` instead of
-  the page's bottom-left.
+- [x] **iOS remote tab input (E3).** Tapping a remote field opens its keyboard. Marked text,
+  selection and committed input reach Chromium, and pinch zooms the video.
+- [x] **macOS IME caret.** The candidate window follows the visible remote caret. When the host
+  has no visible caret, it opens at the bottom of the page.
 - [ ] **Video off the main thread:** frames hop to the main actor before
   `AVSampleBufferDisplayLayer` enqueue; move enqueue to a dedicated queue if main-thread stalls
   show up in frame age.

@@ -25,6 +25,7 @@
     func textInputChanged() {
       let mode = store.snapshot.textInput.mode
       guard mode != .none, store.canSendInput else {
+        keyboardProxy.cancelComposition()
         hideKeyboardIfStillUnfocused()
         return
       }

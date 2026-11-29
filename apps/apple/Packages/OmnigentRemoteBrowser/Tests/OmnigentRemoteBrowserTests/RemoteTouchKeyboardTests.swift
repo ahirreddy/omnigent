@@ -152,6 +152,36 @@
       #expect(keys.allSatisfy { $0.modifiers == 0 && !$0.repeat && $0.text == nil })
     }
 
+    @Test(
+      "the input method previews, replaces, commits and cancels marked text in the remote field")
+    func markedText() async throws {
+      let page = try await TouchPage()
+      defer { page.finish() }
+      page.tap(100, 350)
+      await focus(.text, on: page)
+      let proxy = page.view.keyboardProxy
+      let end = NSRange(location: 1, length: 0)
+      proxy.setMarkedText("か", selectedRange: end)
+      proxy.setMarkedText("かにな", selectedRange: NSRange(location: 1, length: 1))
+      proxy.deleteBackward()
+      proxy.insertText("仮")
+      proxy.unmarkText()
+      proxy.setMarkedText("な", selectedRange: end)
+      proxy.unmarkText()
+      proxy.setMarkedText("か", selectedRange: end)
+      proxy.setMarkedText(nil, selectedRange: .init())
+      let messages = page.hosted.connector.driver.ime
+      #expect(
+        messages.map(\.op) == [
+          .setComposition, .setComposition, .setComposition, .commit, .setComposition, .finish,
+          .setComposition, .cancel,
+        ])
+      #expect(messages.map(\.text) == ["か", "かにな", "かな", "仮", "な", nil, "か", nil])
+      #expect(messages[0].selection == ImeRange(start: 1, end: 1))
+      #expect(proxy.markedTextRange == nil)
+      #expect(proxy.text?.isEmpty != false)
+    }
+
     @Test("a proxy with no page types nothing")
     func orphanProxy() {
       let proxy = RemoteKeyboardProxy(frame: .zero)

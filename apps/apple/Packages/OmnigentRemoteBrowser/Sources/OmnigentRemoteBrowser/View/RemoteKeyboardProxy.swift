@@ -5,20 +5,19 @@
   /// The software keyboard for a remote text field: an invisible first responder that takes
   /// over while the page's focused field is editable (after the user tapped the page), typing
   /// committed text and named keys into the remote page. Hardware keys go to the view.
-  final class RemoteKeyboardProxy: UIView, UIKeyInput {
+  final class RemoteKeyboardProxy: UITextField {
     weak var owner: RemoteBrowserView?
-
-    var keyboardType = UIKeyboardType.default
-    var returnKeyType = UIReturnKeyType.default
-    var autocorrectionType = UITextAutocorrectionType.no
-    var autocapitalizationType = UITextAutocapitalizationType.none
-    var spellCheckingType = UITextSpellCheckingType.no
-    var smartQuotesType = UITextSmartQuotesType.no
-    var smartDashesType = UITextSmartDashesType.no
-    var smartInsertDeleteType = UITextSmartInsertDeleteType.no
 
     override init(frame: CGRect) {
       super.init(frame: frame)
+      autocorrectionType = .no
+      autocapitalizationType = .none
+      spellCheckingType = .no
+      smartQuotesType = .no
+      smartDashesType = .no
+      smartInsertDeleteType = .no
+      textColor = .clear
+      tintColor = .clear
       isAccessibilityElement = false
       accessibilityIdentifier = "remote-browser.keyboard"
     }
@@ -31,14 +30,61 @@
     override var canBecomeFirstResponder: Bool { true }
 
     /// Always true, so Delete stays enabled: the page owns the text.
-    var hasText: Bool { true }
+    override var hasText: Bool { true }
 
-    func insertText(_ text: String) {
+    override func insertText(_ text: String) {
+      clearMarkedText()
       owner?.typeText(text)
     }
 
-    func deleteBackward() {
-      owner?.pressNamedKey("Backspace", hidUsage: 0x2A)
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+      guard let markedText, !markedText.isEmpty else {
+        cancelComposition()
+        return
+      }
+      super.setMarkedText(markedText, selectedRange: selectedRange)
+      owner?.store.send(
+        ImeInput(
+          op: .setComposition, text: markedText, selection: ImeRange(selectedRange),
+          replacement: nil))
+    }
+
+    override func unmarkText() {
+      guard markedTextRange != nil else { return }
+      clearMarkedText()
+      owner?.store.send(ImeInput(op: .finish, text: nil, selection: nil, replacement: nil))
+    }
+
+    func cancelComposition() {
+      guard markedTextRange != nil else { return }
+      clearMarkedText()
+      owner?.store.send(ImeInput(op: .cancel, text: nil, selection: nil, replacement: nil))
+    }
+
+    private func clearMarkedText() {
+      super.unmarkText()
+      text = ""
+    }
+
+    override func deleteBackward() {
+      guard let marked = markedTextRange, let composing = text(in: marked),
+        let selection = selectedTextRange
+      else {
+        owner?.pressNamedKey("Backspace", hidUsage: 0x2A)
+        return
+      }
+      let start = min(
+        max(0, offset(from: marked.start, to: selection.start)), composing.utf16.count)
+      let end = min(
+        max(start, offset(from: marked.start, to: selection.end)), composing.utf16.count)
+      guard let selected = Range(NSRange(location: start, length: end - start), in: composing),
+        !selected.isEmpty || selected.lowerBound != composing.startIndex
+      else { return }
+      let lower =
+        selected.isEmpty ? composing.index(before: selected.lowerBound) : selected.lowerBound
+      setMarkedText(
+        composing.replacingCharacters(in: lower..<selected.upperBound, with: ""),
+        selectedRange: NSRange(location: lower.utf16Offset(in: composing), length: 0))
     }
 
     /// Matches the keyboard to the remote field.
