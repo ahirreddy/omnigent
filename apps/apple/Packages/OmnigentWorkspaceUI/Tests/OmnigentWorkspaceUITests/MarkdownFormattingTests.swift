@@ -23,6 +23,30 @@ struct MarkdownFormattingTests {
       in: NSRange(location: edit.selection.location, length: 0), with: "«")
   }
 
+  @Test(
+    "Editable blocks retain Markdown separators, tables, code fences and Unicode source offsets")
+  func richBlocks() throws {
+    let original =
+      "\n# Note 🐚\n\n| Field | Value |\n|---|---|\n| A | B |\n\n~~~mermaid\nflowchart LR\nA --> B\n~~~\n\nEnd.\n"
+    let document = MarkdownEditingDocument(original)
+    #expect(document.source == original && document.blocks.count == 4)
+    let candidate = document.blocks.first(where: \.isDiagram)
+    let diagram = try #require(candidate)
+    #expect(diagram.isCode && !diagram.startsInSource)
+    #expect(MarkdownEditingDocument("~~~mermaid\n~~~").blocks.first?.startsInSource == true)
+    #expect(MarkdownEditingDocument("~~~mermaid\na").blocks.first?.startsInSource == false)
+    diagram.source = diagram.source.replacingOccurrences(of: "A --> B", with: "B --> C")
+    #expect(document.source == original.replacingOccurrences(of: "A --> B", with: "B --> C"))
+    let match = try #require(document.nextMatch("B -->", after: nil))
+    #expect(match.block == diagram.id)
+    let selected = document.rangeInDocument(match.range, block: diagram)
+    #expect((document.source as NSString).substring(with: selected) == "B -->")
+    let comment = FileCommentLine(id: "c", line: 10, body: "Check", anchor: "B -->")
+    #expect(document.selection(for: comment) == match)
+    diagram.source = ""
+    #expect(document.source.contains("| A | B |\n\n\n\nEnd."))
+  }
+
   @Test("inline formats wrap the selection, and wrapping again unwraps it")
   func inline() {
     #expect(apply(.bold, "a «word» b") == "a **«word»** b")

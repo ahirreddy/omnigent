@@ -85,6 +85,37 @@
       #expect(editorShown(screen) != nil)
     }
 
+    @Test("Edit renders Markdown blocks and updates a diagram while its source is being edited")
+    func liveDiagram() throws {
+      let markdown = "# Plan\n\n~~~mermaid\n\n~~~\n"
+      let file = Self.textFile("notes/plan.md", markdown)
+      let editor = ReviewFixtures.editor(path: file.path, text: markdown)
+      var rendered: [String] = []
+      let renderer = WorkspaceMarkdownRenderer(id: "test") { block in
+        rendered.append(block)
+        return AnyView(Text(verbatim: block))
+      }
+      let screen = OffscreenWindow(
+        FileViewerView(
+          file: file, source: SampleWorkspaceDataSource(), actions: canEdit(), editor: editor
+        )
+        .environment(\.workspaceMarkdownRenderer, renderer), width: 900, height: 600)
+      defer { screen.close() }
+      try screen.clickSegment(2, of: try #require(screen.segmentedPickers.first))
+      let view = try #require(editorShown(screen))
+      #expect(rendered.contains("# Plan"))
+      #expect(view.string == "~~~mermaid\n\n~~~")
+      view.insertText("flowchart LR", replacementRange: NSRange(location: 11, length: 0))
+      screen.settle()
+      #expect(rendered.contains("~~~mermaid\nflowchart LR\n~~~"))
+      #expect(editor.text == "# Plan\n\n~~~mermaid\nflowchart LR\n~~~\n")
+      #expect(try screen.shows("Diagram"))
+      // The diagram is the last block and its action follows the preview.
+      let action = try #require(screen.controlFrames.last)
+      try screen.click(CGPoint(x: action.midX, y: action.midY))
+      #expect(editorShown(screen) == nil)
+    }
+
     @Test("Comments shows the panel and its close button hides it")
     func commentsToggle() throws {
       let spy = ReviewSpy()

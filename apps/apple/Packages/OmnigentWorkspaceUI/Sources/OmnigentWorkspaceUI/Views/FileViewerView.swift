@@ -112,10 +112,11 @@ public struct FileViewerView: View {
 
   @ViewBuilder private func content(_ text: TextPreview) -> some View {
     let mode = shownMode
-    if let editor, mode == .edit {
+    if let editor, mode == .edit, actions.canEdit {
       FileEditorView(
         editor: editor, language: text.skipHighlighting ? nil : text.language,
-        isMarkdown: previewKind == .markdown, review: review
+        isMarkdown: previewKind == .markdown && mode == .edit, review: review,
+        focusedComment: review?.comments.first { $0.id == selectedCommentID }
       ) { commenting = $0 }
     } else if let previewKind, mode == .preview {
       FilePreviewView(

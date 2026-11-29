@@ -76,6 +76,55 @@
       #expect(color(storage, at: typedLine) == keyword, "the typed line is colored again")
     }
 
+    @Test("native Markdown typography retains source offsets for mixed Unicode and inline marks")
+    func markdownTypesetting() throws {
+      let text = "# Title\n🐚 **bold** `code` [link](https://example.org)"
+      let storage = NSTextStorage(string: text)
+      let font = NSFont.systemFont(ofSize: 14)
+      MarkdownBlockStyle.apply(
+        to: storage, range: NSRange(location: 0, length: storage.length), font: font)
+      func attribute(_ key: NSAttributedString.Key, _ word: String) -> Any? {
+        unsafe storage.attribute(
+          key, at: (text as NSString).range(of: word).location, effectiveRange: nil)
+      }
+      #expect(try #require(attribute(.font, "Title") as? NSFont).pointSize > font.pointSize)
+      let bold = try #require(attribute(.font, "bold") as? NSFont)
+      #expect(NSFontManager.shared.traits(of: bold).contains(.boldFontMask))
+      #expect(try #require(attribute(.font, "code") as? NSFont).isFixedPitch)
+      #expect(attribute(.underlineStyle, "link") as? Int == NSUnderlineStyle.single.rawValue)
+      #expect(storage.string == text)
+    }
+
+    @Test("A Mermaid source edit saves the entire Markdown file and maps its native selection")
+    func diagramEdit() async throws {
+      let source = "# Status 🐚\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nMore.\n"
+      var writes: [String] = []
+      let editor = FileEditor(path: "diagram.md", text: source, lineEnding: .lf) { text, _ in
+        writes.append(text)
+        return .saved
+      }
+      editor.autosaveDelay = nil
+      let document = MarkdownEditingDocument(source)
+      let candidate = document.blocks.first(where: \.isDiagram)
+      let block = try #require(candidate)
+      var selected: NSRange?
+      let coordinator = CodeEditorTextView.Coordinator(
+        editor: editor, language: .markdown, scheme: .light,
+        onSelection: { selected = $0 }, markdownDocument: document, markdownBlock: block)
+      let view = NSTextView()
+      view.delegate = coordinator
+      unsafe coordinator.load(view.textStorage)
+      let range = (view.string as NSString).range(of: "B")
+      view.insertText("Beta", replacementRange: range)
+      let beta = (view.string as NSString).range(of: "Beta")
+      coordinator.selectionChanged(beta)
+      let global = try #require(selected)
+      #expect((editor.text as NSString).substring(with: global) == "Beta")
+      await editor.save()
+      #expect(writes == [source.replacingOccurrences(of: "A --> B", with: "A --> Beta")])
+      #expect(!editor.isDirty)
+    }
+
     @Test("typing back to the saved text saves nothing")
     func typedBack() async {
       let (editor, coordinator, textView) = editorView("let a = 1\n")

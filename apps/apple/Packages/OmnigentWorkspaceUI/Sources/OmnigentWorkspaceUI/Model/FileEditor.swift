@@ -33,6 +33,8 @@ public final class FileEditor {
 
   /// The file.
   public let path: String
+  /// Surface selection for this visit remains stable when an autosave changes the length.
+  let initialByteCount: Int
   /// The text being edited. Text views read it once and again only when ``textRevision``
   /// changes, so typing never observes it.
   public var text: String {
@@ -90,6 +92,7 @@ public final class FileEditor {
     write: @escaping (String, String?) async throws(WorkspaceFailure) -> FileSaveResult
   ) {
     self.path = path
+    initialByteCount = text.utf8.count
     crlf = lineEnding == .crlf
     serverText = text
     let editable = crlf ? text.replacingOccurrences(of: "\r\n", with: "\n") : text

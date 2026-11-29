@@ -52,6 +52,9 @@ struct CodeEditorTextView {
   let language: SyntaxLanguage?
   let controller: CodeEditorController
   var copiesMarkdown = false
+  var markdownDocument: MarkdownEditingDocument?
+  var markdownBlock: MarkdownEditingBlock?
+  var requestedSelection: MarkdownBlockSelection?
   /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
   @Environment(\.colorScheme) private var scheme
@@ -59,6 +62,8 @@ struct CodeEditorTextView {
   /// Keeps the text view and the editor in step.
   final class Coordinator: NSObject {
     let highlighter: EditorHighlighter
+    let markdownDocument: MarkdownEditingDocument?
+    let markdownBlock: MarkdownEditingBlock?
     var editor: FileEditor
     var revision: Int
     var onSelection: (NSRange?) -> Void
@@ -70,9 +75,13 @@ struct CodeEditorTextView {
 
     init(
       editor: FileEditor, language: SyntaxLanguage?, scheme: ColorScheme,
-      onSelection: @escaping (NSRange?) -> Void
+      onSelection: @escaping (NSRange?) -> Void, markdownDocument: MarkdownEditingDocument? = nil,
+      markdownBlock: MarkdownEditingBlock? = nil
     ) {
-      highlighter = EditorHighlighter(language: language, scheme: scheme)
+      self.markdownDocument = markdownDocument
+      self.markdownBlock = markdownBlock
+      highlighter = EditorHighlighter(
+        language: language, scheme: scheme, markdownEditing: markdownBlock?.isCode == false)
       self.editor = editor
       revision = editor.textRevision
       self.onSelection = onSelection
@@ -83,12 +92,21 @@ struct CodeEditorTextView {
       guard let storage else { return }
       storage.delegate = highlighter
       storage.replaceCharacters(
-        in: NSRange(location: 0, length: storage.length), with: editor.text)
+        in: NSRange(location: 0, length: storage.length), with: markdownBlock?.source ?? editor.text
+      )
     }
 
     /// Typing: the editor reads `storage` (kept alive here) only when it needs the text.
     func textChanged(_ storage: NSTextStorage?) {
       guard let storage else { return }
+      if let block = markdownBlock, let document = markdownDocument {
+        guard document.blocks.indices.contains(block.id), document.blocks[block.id] === block else {
+          return
+        }
+        block.source = storage.string
+        editor.textEdited { document.source }
+        return
+      }
       // A native copy: a bridged string would be slow to compare and hash.
       // swiftlint:disable:next optional_data_string_conversion
       editor.textEdited { String(decoding: Array(storage.string.utf8), as: UTF8.self) }
@@ -98,7 +116,27 @@ struct CodeEditorTextView {
       let selection = range.length > 0 ? range : nil
       guard selection != lastSelection else { return }
       lastSelection = selection
-      onSelection(selection)
+      if let selection, let document = markdownDocument, let block = markdownBlock {
+        onSelection(document.rangeInDocument(selection, block: block))
+      } else {
+        onSelection(selection)
+      }
+    }
+
+    private var appliedSelection: MarkdownBlockSelection?
+    func select(_ request: MarkdownBlockSelection?, in textView: PlatformTextView) {
+      guard request != appliedSelection else { return }
+      appliedSelection = request
+      guard let request, request.block == markdownBlock?.id,
+        NSMaxRange(request.range) <= (markdownBlock?.source.utf16.count ?? 0)
+      else { return }
+      #if os(macOS)
+        textView.setSelectedRange(request.range)
+        textView.scrollRangeToVisible(request.range)
+      #else
+        textView.selectedRange = request.range
+        textView.scrollRangeToVisible(request.range)
+      #endif
     }
 
     /// Loads the editor's text into `storage` when it was replaced, or recolors after a theme
@@ -110,7 +148,8 @@ struct CodeEditorTextView {
         revision = editor.textRevision
         // The storage's delegate colors the replaced text.
         storage.replaceCharacters(
-          in: NSRange(location: 0, length: storage.length), with: editor.text)
+          in: NSRange(location: 0, length: storage.length),
+          with: markdownBlock?.source ?? editor.text)
       } else if highlighter.update(scheme: scheme) {
         highlighter.highlightInBackground(storage)
       }
@@ -118,7 +157,9 @@ struct CodeEditorTextView {
   }
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(editor: editor, language: language, scheme: scheme, onSelection: onSelection)
+    Coordinator(
+      editor: editor, language: language, scheme: scheme, onSelection: onSelection,
+      markdownDocument: markdownDocument, markdownBlock: markdownBlock)
   }
 }
 
@@ -128,6 +169,8 @@ struct CodeEditorTextView {
       let scrollView = MarkdownCopyTextView.scrollableTextView()
       guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
       (textView as? MarkdownCopyTextView)?.copiesMarkdown = copiesMarkdown
+      (textView as? MarkdownCopyTextView)?.focusWhenAttached =
+        markdownBlock != nil && requestedSelection == nil
       textView.isRichText = false
       textView.importsGraphics = false
       textView.allowsUndo = true
@@ -154,6 +197,7 @@ struct CodeEditorTextView {
       guard let textView = scrollView.documentView as? NSTextView else { return }
       controller.textView = textView
       unsafe context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
+      context.coordinator.select(requestedSelection, in: textView)
     }
   }
 
@@ -183,7 +227,9 @@ struct CodeEditorTextView {
         manager === textView.undoManager
       else { return }
       // Another view's undo in the same window leaves this text as the editor has it.
-      guard let storage = unsafe textView.textStorage, storage.string != editor.text else { return }
+      guard let storage = unsafe textView.textStorage,
+        storage.string != (markdownBlock?.source ?? editor.text)
+      else { return }
       textChanged(storage)
     }
   }
@@ -192,6 +238,7 @@ struct CodeEditorTextView {
     func makeUIView(context: Context) -> UITextView {
       let textView = MarkdownCopyTextView()
       textView.copiesMarkdown = copiesMarkdown
+      textView.focusWhenAttached = markdownBlock != nil && requestedSelection == nil
       textView.autocorrectionType = .no
       textView.autocapitalizationType = .none
       textView.spellCheckingType = .no
@@ -213,6 +260,7 @@ struct CodeEditorTextView {
       context.coordinator.onSelection = onSelection
       controller.textView = textView
       context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
+      context.coordinator.select(requestedSelection, in: textView)
     }
   }
 

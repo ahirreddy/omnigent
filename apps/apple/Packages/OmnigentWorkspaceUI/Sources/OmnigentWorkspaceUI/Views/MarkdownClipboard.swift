@@ -67,6 +67,22 @@ enum MarkdownClipboard {
   }
 
   static func renderedHTML(_ text: String) -> String? {
+    unsafe WorkspaceMarkdownParser.read(text) { parser, document in
+      guard
+        let html = unsafe cmark_render_html(
+          document, CMARK_OPT_DEFAULT, cmark_parser_get_syntax_extensions(parser))
+      else { return nil }
+      defer { unsafe free(html) }
+      return unsafe String(cString: html)
+    }
+  }
+}
+
+enum WorkspaceMarkdownParser {
+  static func read<Value>(
+    _ text: String,
+    _ read: (UnsafeMutablePointer<cmark_parser>, UnsafeMutablePointer<cmark_node>) -> Value?
+  ) -> Value? {
     cmark_gfm_core_extensions_ensure_registered()
     guard let parser = unsafe cmark_parser_new(CMARK_OPT_DEFAULT) else { return nil }
     defer { unsafe cmark_parser_free(parser) }
@@ -78,18 +94,22 @@ enum MarkdownClipboard {
     unsafe cmark_parser_feed(parser, text, text.utf8.count)
     guard let document = unsafe cmark_parser_finish(parser) else { return nil }
     defer { unsafe cmark_node_free(document) }
-    guard
-      let html = unsafe cmark_render_html(
-        document, CMARK_OPT_DEFAULT, cmark_parser_get_syntax_extensions(parser))
-    else { return nil }
-    defer { unsafe free(html) }
-    return unsafe String(cString: html)
+    return unsafe read(parser, document)
   }
 }
 
 #if os(macOS)
   final class MarkdownCopyTextView: NSTextView {
     var copiesMarkdown = false
+    var focusWhenAttached = false
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if focusWhenAttached, let window = unsafe self.window {
+        focusWhenAttached = false
+        window.makeFirstResponder(self)
+      }
+    }
 
     override func copy(_ sender: Any?) {
       guard copiesMarkdown, selectedRange().length > 0 else {
@@ -102,6 +122,15 @@ enum MarkdownClipboard {
 #else
   final class MarkdownCopyTextView: UITextView {
     var copiesMarkdown = false
+    var focusWhenAttached = false
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      if focusWhenAttached, window != nil {
+        focusWhenAttached = false
+        becomeFirstResponder()
+      }
+    }
 
     override func copy(_ sender: Any?) {
       guard copiesMarkdown, selectedRange.length > 0 else {

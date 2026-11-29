@@ -8,7 +8,9 @@ struct FileEditorView: View {
   let language: SyntaxLanguage?
   let isMarkdown: Bool
   let review: FileReviewContext?
+  var focusedComment: FileCommentLine?
   let comment: (FileTextSpan) -> Void
+  @Environment(\.workspaceMarkdownRenderer) private var renderer
   /// The selected characters, in UTF-16 offsets; `nil` for a caret.
   @State private var selection: NSRange?
   @State private var controller = CodeEditorController()
@@ -21,7 +23,7 @@ struct FileEditorView: View {
       }
       SaveBar(editor: editor)
       Divider()
-      if isMarkdown {
+      if isMarkdown && !rich {
         MarkdownToolbar(controller: controller)
         Divider()
       }
@@ -29,15 +31,27 @@ struct FileEditorView: View {
         // Above the text, where the keyboard never covers it.
         selectionBar
       #endif
-      CodeEditorTextView(
-        editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown
-      ) { range in
-        if range != selection { selection = range }
+      if rich, let renderer {
+        WorkspaceRichMarkdownEditor(
+          editor: editor, renderer: renderer, focusedComment: focusedComment,
+          onSelection: { selection = $0 }
+        )
+        .id(ObjectIdentifier(editor))
+      } else {
+        CodeEditorTextView(
+          editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown
+        ) { range in
+          if range != selection { selection = range }
+        }
       }
       #if os(macOS)
         selectionBar
       #endif
     }
+  }
+
+  private var rich: Bool {
+    isMarkdown && renderer != nil && editor.initialByteCount <= 256 * 1024
   }
 
   /// The selection's lines and review actions.
@@ -75,8 +89,9 @@ struct FileEditorView: View {
 }
 
 /// The web's Markdown formatting buttons over the source: inline marks and block markers.
-private struct MarkdownToolbar: View {
+struct MarkdownToolbar: View {
   let controller: CodeEditorController
+  var copyDocument: (() -> Void)?
 
   private static let groups: [[MarkdownFormat]] = [
     [.paragraph, .heading1, .heading2, .heading3, .quote],
@@ -93,6 +108,10 @@ private struct MarkdownToolbar: View {
         }
         Divider().frame(height: 16)
         Button("Copy Markdown", systemImage: "doc.on.doc") {
+          if let copyDocument {
+            copyDocument()
+            return
+          }
           guard let textView = controller.textView else { return }
           #if os(macOS)
             MarkdownClipboard.copy(textView.string, selection: textView.selectedRange())

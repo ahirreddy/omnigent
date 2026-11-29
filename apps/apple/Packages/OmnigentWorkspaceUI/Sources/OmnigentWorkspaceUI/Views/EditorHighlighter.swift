@@ -26,6 +26,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   /// Edits longer than this (UTF-16 units) are colored in the background.
   static let backgroundThreshold = 4_000
 
+  private let markdownEditing: Bool
   private var highlighter: SyntaxHighlighter?
   private var font: PlatformFont
   private var colors: [SyntaxToken: PlatformColor] = [:]
@@ -35,9 +36,12 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   private var background: Task<Void, Never>?
 
   /// A highlighter for `language` (plain text when `nil`).
-  init(language: SyntaxLanguage?, scheme: ColorScheme) {
+  init(language: SyntaxLanguage?, scheme: ColorScheme, markdownEditing: Bool = false) {
+    self.markdownEditing = markdownEditing
     highlighter = language.map { SyntaxHighlighter(language: $0) }
-    font = Self.codeFont
+    font =
+      markdownEditing
+      ? .systemFont(ofSize: (14 * CodeTypography.shared.scale).rounded()) : Self.codeFont
     self.scheme = scheme
     super.init()
     colors = Self.colors(scheme)
@@ -106,6 +110,10 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
 
   private func highlight(_ storage: NSTextStorage, in range: NSRange) {
     storage.setAttributes(baseAttributes, range: range)
+    if markdownEditing {
+      MarkdownBlockStyle.apply(to: storage, range: range, font: font)
+      return
+    }
     guard let highlighter else { return }
     let text = storage.mutableString
     unsafe text.enumerateSubstrings(in: range, options: [.byLines]) { line, lineRange, _, _ in
@@ -123,7 +131,8 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     let whole = NSRange(location: 0, length: storage.length)
     storage.beginEditing()
     storage.setAttributes(baseAttributes, range: whole)
-    for span in colored where NSMaxRange(span.range) <= whole.length {
+    if markdownEditing { MarkdownBlockStyle.apply(to: storage, range: whole, font: font) }
+    for span in colored where !markdownEditing && NSMaxRange(span.range) <= whole.length {
       guard let color = colors[span.token] else { continue }
       storage.addAttribute(.foregroundColor, value: color, range: span.range)
     }

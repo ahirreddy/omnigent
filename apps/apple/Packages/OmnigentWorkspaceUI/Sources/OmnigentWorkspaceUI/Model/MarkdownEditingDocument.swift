@@ -1,0 +1,137 @@
+import Foundation
+import Observation
+import cmark_gfm
+
+/// Editable source for one top-level Markdown block, including its original separator.
+@Observable
+final class MarkdownEditingBlock: Identifiable {
+  let id: Int
+  var source: String
+  let separator: String
+  var fullSource: String { source + separator }
+  let isDiagram: Bool
+  let isCode: Bool
+  let startsInSource: Bool
+
+  init(id: Int, source: String, isDiagram: Bool, isCode: Bool = false, startsInSource: Bool = false)
+  {
+    self.id = id
+    let end = source.lastIndex { $0 != "\n" }.map { source.index(after: $0) } ?? source.startIndex
+    self.source = String(source[..<end])
+    separator = String(source[end...])
+    self.isDiagram = isDiagram
+    self.isCode = isCode
+    self.startsInSource = startsInSource
+  }
+}
+
+/// A selection in one native text view, identified independently of the current caret.
+struct MarkdownBlockSelection: Equatable {
+  var block: Int
+  var range: NSRange
+}
+
+/// The document keeps the exact source as its blocks are edited. A fresh parse happens on
+/// leaving a block, so typing a new heading or list never replaces the active text view.
+@Observable
+final class MarkdownEditingDocument {
+  private(set) var blocks: [MarkdownEditingBlock]
+  var source: String { blocks.map(\.fullSource).joined() }
+  init(_ text: String = "") { blocks = text.isEmpty ? [] : Self.parse(text) }
+
+  func replace(_ source: String) { blocks = Self.parse(source) }
+
+  func rangeInDocument(_ range: NSRange, block: MarkdownEditingBlock) -> NSRange {
+    let before = blocks.prefix { $0 !== block }.reduce(0) { $0 + $1.fullSource.utf16.count }
+    return NSRange(location: before + range.location, length: range.length)
+  }
+
+  func nextMatch(_ query: String, after previous: MarkdownBlockSelection?)
+    -> MarkdownBlockSelection?
+  {
+    guard !query.isEmpty else { return nil }
+    var first: MarkdownBlockSelection?
+    for block in blocks {
+      var remaining = block.source.startIndex..<block.source.endIndex
+      while let range = block.source.range(of: query, options: .caseInsensitive, range: remaining) {
+        let hit = MarkdownBlockSelection(block: block.id, range: NSRange(range, in: block.source))
+        if first == nil { first = hit }
+        guard let previous else { return hit }
+        if block.id > previous.block
+          || (block.id == previous.block && hit.range.location >= NSMaxRange(previous.range))
+        {
+          return hit
+        }
+        remaining = range.upperBound..<block.source.endIndex
+      }
+    }
+    return first
+  }
+
+  func selection(for comment: FileCommentLine) -> MarkdownBlockSelection? {
+    guard let line = comment.line, line > 0 else { return nil }
+    var first: UInt64 = 1
+    for block in blocks {
+      let text = block.fullSource
+      let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+      let count = UInt64(lines.count - (text.hasSuffix("\n") ? 1 : 0))
+      if line >= first && line - first < count {
+        let index = Int(line - first)
+        let offset = lines.prefix(index).reduce(0) { $0 + $1.utf16.count + 1 }
+        let target = String(lines[index])
+        let range = comment.anchor.flatMap { target.range(of: $0) }.map { NSRange($0, in: target) }
+        return MarkdownBlockSelection(
+          block: block.id,
+          range: NSRange(
+            location: offset + (range?.location ?? 0), length: range?.length ?? target.utf16.count))
+      }
+      first += count
+    }
+    return nil
+  }
+
+  private struct ParsedBlock {
+    var line: Int
+    var diagram: Bool
+    var code: Bool
+    var startsInSource: Bool
+  }
+
+  private static func parse(_ source: String) -> [MarkdownEditingBlock] {
+    let rows = source.split(separator: "\n", omittingEmptySubsequences: false)
+    let nodes: [ParsedBlock] =
+      unsafe WorkspaceMarkdownParser.read(source) { _, root in
+        var result: [ParsedBlock] = []
+        var current = unsafe cmark_node_first_child(root)
+        while let node = unsafe current {
+          let line = Int(unsafe cmark_node_get_start_line(node)) - 1
+          let info = unsafe cmark_node_get_fence_info(node).map { unsafe String(cString: $0) }
+          if rows.indices.contains(line), result.last?.line != line {
+            let code = unsafe cmark_node_get_type(node) == CMARK_NODE_CODE_BLOCK
+            let diagram =
+              info?.lowercased().split(whereSeparator: \.isWhitespace).first == "mermaid"
+            var empty = false
+            if diagram, let literal = unsafe cmark_node_get_literal(node) {
+              empty = unsafe String(cString: literal).trimmingCharacters(
+                in: .whitespacesAndNewlines
+              ).isEmpty
+            }
+            result.append(.init(line: line, diagram: diagram, code: code, startsInSource: empty))
+          }
+          unsafe current = cmark_node_next(node)
+        }
+        return result
+      } ?? []
+    guard !nodes.isEmpty else {
+      return [MarkdownEditingBlock(id: 0, source: source, isDiagram: false)]
+    }
+    return nodes.enumerated().map { index, node in
+      let start = index == 0 ? 0 : node.line
+      let end = index + 1 < nodes.count ? nodes[index + 1].line : rows.count
+      let suffix = end < rows.count ? "\n" : ""
+      return MarkdownEditingBlock(
+        id: index, source: rows[start..<end].joined(separator: "\n") + suffix,
+        isDiagram: node.diagram, isCode: node.code, startsInSource: node.startsInSource)
+    }
+  }
+}
