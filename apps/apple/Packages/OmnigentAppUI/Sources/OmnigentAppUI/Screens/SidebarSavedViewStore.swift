@@ -126,6 +126,7 @@ extension ConnectedServerView {
     let store = sidebarModel.savedViews
     state.savedViews = store.views(account)
     state.savedFilters = store.filters(account)
+    guard state.savedFilters != SidebarSessionFilters() else { return }
     state.list.sessions = state.savedFilters.matching(state, keeping: session.tabs.currentSessionID)
   }
 

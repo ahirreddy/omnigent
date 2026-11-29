@@ -254,6 +254,8 @@ public struct SessionListActions {
   public var leave: (@MainActor (SessionSummary) -> Void)?
   /// Open in a new window or tab.
   public var gridTargets: [SidebarGrid] = []
+  /// Resolves the current window's cells when the row menu opens.
+  public var gridTargetsForMenu: (@MainActor () -> [SidebarGrid])?
   /// Split a chosen session beside one of the visible grid cells.
   public var openInGrid: (@MainActor (String, String, TabPaneEdge) -> Void)?
   /// Opens a session in its own window.

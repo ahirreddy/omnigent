@@ -257,11 +257,12 @@ struct SessionRowMenu {
     if let open = actions.openInNewWindow {
       Button("Open in New Window", systemImage: "macwindow.badge.plus") { open(session) }
     }
-    if let open = actions.openInGrid, !session.isArchived, !actions.gridTargets.isEmpty,
-      !actions.gridTargets.contains(where: { $0.id == session.id })
+    let gridTargets = actions.gridTargetsForMenu?() ?? actions.gridTargets
+    if let open = actions.openInGrid, !session.isArchived, !gridTargets.isEmpty,
+      !gridTargets.contains(where: { $0.id == session.id })
     {
       Menu("Open in Grid", systemImage: "square.grid.2x2") {
-        ForEach(actions.gridTargets) { target in
+        ForEach(gridTargets) { target in
           Menu(target.title) {
             ForEach(TabPaneEdge.allCases, id: \.self) { edge in
               Button("Split \(edge.label)") { open(session.id, target.id, edge) }

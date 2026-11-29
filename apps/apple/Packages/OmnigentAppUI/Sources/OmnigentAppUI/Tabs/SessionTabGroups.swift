@@ -29,7 +29,14 @@ public final class SessionTabGroups {
   @ObservationIgnored public var liveLimit = SessionTabGroups.liveLimit
 
   /// What the window shows: a session's tabs or a session-less page; `nil` for nothing.
-  public private(set) var page: SidebarDestination?
+  public private(set) var page: SidebarDestination? {
+    didSet {
+      let grid: String? = if case .grid(let id) = page { id } else { nil }
+      if grid != currentGridID { currentGridID = grid }
+    }
+  }
+  /// The grid the window shows. Sidebar rows observe it independently of ordinary navigation.
+  private(set) var currentGridID: String?
   /// Each session's tabs, made the first time the session shows in this window.
   public private(set) var groups: [String: TabStore] = [:]
   /// Sessions in the order they were last shown, the most recent first.

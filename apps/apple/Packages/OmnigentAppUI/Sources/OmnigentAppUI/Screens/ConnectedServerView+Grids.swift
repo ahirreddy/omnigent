@@ -32,10 +32,13 @@ extension ConnectedServerView {
 
   func configureGridMenu(_ actions: inout SessionListActions) {
     let tabs = session.tabs
-    guard tabs.gridAccount != nil, let active = tabs.currentSessionID else { return }
-    let cells = tabs.currentGrid?.sessions ?? [active]
-    guard cells.count < 4 else { return }
-    actions.gridTargets = cells.map { SidebarGrid(id: $0, title: sessionTitle($0) ?? $0) }
+    guard tabs.gridAccount != nil else { return }
+    actions.gridTargetsForMenu = {
+      guard let active = tabs.currentSessionID else { return [] }
+      let cells = tabs.currentGrid?.sessions ?? [active]
+      guard cells.count < 4 else { return [] }
+      return cells.map { SidebarGrid(id: $0, title: sessionTitle($0) ?? $0) }
+    }
     actions.openInGrid = tabs.gridSplit
   }
 

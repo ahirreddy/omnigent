@@ -74,7 +74,7 @@ extension SessionTabGroups {
   var savedGrids: [SessionGrid] { gridLibrary.grids(gridAccount) }
 
   var currentGrid: SessionGrid? {
-    guard case .grid(let id) = page else { return nil }
+    guard let id = currentGridID else { return nil }
     return savedGrids.first { $0.id == id }
   }
 
