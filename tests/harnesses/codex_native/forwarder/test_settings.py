@@ -219,6 +219,26 @@ def test_refresh_model_from_config_updates_state(tmp_path: Path) -> None:
     assert state.model == "gpt-5.4"
 
 
+def test_replacing_thread_keeps_its_own_model_across_config_refresh(tmp_path: Path) -> None:
+    """A replacement thread may resume a different model under the same private config."""
+    _write_codex_config(tmp_path, 'model = "launch-pin"\n')
+    state = fwd._CodexForwarderState(parent_session_id="previous", last_config_model="launch-pin")
+    state.note_thread_settings_updated({"threadSettings": {"model": "previous-selection"}})
+    state.note_parent_rotation("replacement")
+    fwd._refresh_model_from_config(tmp_path, state)
+    assert state.model is None
+
+    state.note_resume_response({"result": {"model": "replacement-selection"}})
+    fwd._refresh_model_from_config(tmp_path, state)
+    assert state.model == "replacement-selection"
+
+    _write_codex_config(tmp_path, 'model = "replacement-edit"\n')
+    fwd._refresh_model_from_config(tmp_path, state)
+    state.note_resume_response({"result": {"model": "late-resume"}})
+    fwd._refresh_model_from_config(tmp_path, state)
+    assert state.model == "replacement-edit"
+
+
 def test_refresh_prefers_pushed_settings_model_over_stale_config(tmp_path: Path) -> None:
     """An unchanged config.toml must not roll back a live thread-settings model.
 

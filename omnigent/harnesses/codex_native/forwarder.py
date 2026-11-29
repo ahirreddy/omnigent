@@ -743,8 +743,7 @@ class _CodexForwarderState:
     posted_model: str | None = None
     posted_model_session_id: str | None = None
     model_post_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # The running thread's authoritative model, from a live
-    # ``thread/settings/updated``; beats a stale config.toml re-read.
+    # The running thread’s live selection, from a settings push or an observed TUI edit.
     settings_model: str | None = None
     # The config.toml model as of the last _refresh_model_from_config read,
     # so the refresh can tell an unchanged file from a rewritten one.
@@ -902,19 +901,11 @@ class _CodexForwarderState:
         result = response.get("result")
         if not isinstance(result, dict):
             return
-        self._note_model_fields(result)
+        if self.settings_model is None:
+            self._note_model_fields(result)
         self._note_approval_mode_fields(result)
-        # Do NOT seed ``posted_model`` here. Omnigent must learn the session's
-        # ACTUAL model — including the spawn default — because the cost-budget
-        # gate resolves the model as ``conv.model_override or spec.llm.model``,
-        # and for codex the spawn model (read from ``config.toml`` / the
-        # ``--model`` flag) is frequently NOT ``spec.llm.model``. If we seeded
-        # the baseline to the spawn model, an unchanged session would never
-        # post ``external_model_change``, ``model_override`` would stay
-        # ``None``, and the gate would mis-resolve a cheap session as the
-        # (possibly expensive/absent) spec model and wrongly DENY it. Leaving
-        # ``posted_model`` ``None`` makes the first ``_sync_model_change``
-        # mirror the real model; the dedupe still suppresses re-posts after.
+        # Only a successful report seeds posted_model. A resumed thread must report
+        # even its launch model when the server has not seen it yet.
 
     def note_thread_settings_updated(self, params: _JsonObject) -> None:
         """
@@ -1121,6 +1112,12 @@ class _CodexForwarderState:
         :returns: None.
         """
         self.parent_session_id = session_id
+        # The config file survives a thread switch. Only a new edit or the replacement
+        # thread’s own report supplies its model.
+        self.model = None
+        self.settings_model = None
+        self.posted_model = None
+        self.posted_model_session_id = None
         self.pending_child_threads.clear()
         self.lineage_checked_threads.clear()
         # The new thread has its own goal and terminals, read when it is
@@ -3737,10 +3734,7 @@ async def _finish_subscription(
     """
     if forwarder_state is not None:
         forwarder_state.note_resume_response(response)
-        # Source of truth for the cost policy is config.toml's model (what
-        # /model writes). Read it now so model_override reflects it from
-        # the first tool call, not a turn later. Falls back to the resume
-        # response's model when config.toml has none.
+        # A terminal edit during the resume takes precedence over its returned model.
         _refresh_model_from_config(bridge_dir, forwarder_state)
         _refresh_developer_instructions_from_config(bridge_dir, forwarder_state)
         _refresh_effort_from_config(bridge_dir, forwarder_state)
@@ -4582,19 +4576,9 @@ def _refresh_model_from_config(bridge_dir: Path, forwarder_state: _CodexForwarde
 
     Reads the ``model`` key an in-TUI ``/model`` writes via the shared
     :func:`~omnigent.harnesses.codex_native.bridge.read_codex_config_model` and stores
-    the freshest value on ``forwarder_state.model`` so a following
-    ``_sync_model_change`` mirrors it to Omnigent as ``model_override``. This
-    mirror is a fallback to the codex hook, which stamps the live model onto
-    the evaluation request at gate time; the gate prefers the hook's value.
-
-    Precedence: a config.toml value that CHANGED since the last read wins
-    (an in-TUI ``/model`` or the executor's mirror write — the freshest
-    signal). An unchanged config defers to the last live
-    ``thread/settings/updated`` model when one was seen: an
-    Omnigent-initiated ``thread/settings/update`` switches the running
-    thread without touching config.toml, so re-adopting the stale file
-    would revert a routed model one turn after it applied. No-op when
-    nothing is known, leaving the prior value.
+    the freshest value on ``forwarder_state.model`` for the next report.
+    A changed setting selects the model. An unchanged file preserves the
+    current thread’s own settings or resume result, including across thread switches.
 
     :param bridge_dir: The session's native-Codex bridge directory.
     :param forwarder_state: Mutable forwarder state whose ``model`` is
@@ -4604,13 +4588,16 @@ def _refresh_model_from_config(bridge_dir: Path, forwarder_state: _CodexForwarde
     _adopt_config_model(forwarder_state, read_codex_config_model(bridge_dir))
 
 
-def _adopt_config_model(state: _CodexForwarderState, model: str | None) -> None:
+def _adopt_config_model(
+    state: _CodexForwarderState, model: str | None, *, observed_edit: bool = False
+) -> None:
     if model and model != state.last_config_model:
+        if observed_edit or state.last_config_model is not None:
+            state.settings_model = model
         state.last_config_model = model
-        state.settings_model = None
         state.model = model
-    elif state.settings_model or model:
-        state.model = state.settings_model or model
+    elif state.settings_model:
+        state.model = state.settings_model
 
 
 async def _watch_terminal_model(
@@ -4632,7 +4619,7 @@ async def _watch_terminal_model(
                 revision = stamp
                 if model != previous:
                     previous = model
-                    _adopt_config_model(state, model)
+                    _adopt_config_model(state, model, observed_edit=True)
                     pending = target.session_id
         if pending is not None and pending == target.session_id:
             await _sync_model_change(client, session_id=pending, forwarder_state=state)
