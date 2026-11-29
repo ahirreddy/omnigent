@@ -229,9 +229,10 @@ public struct AutomationEditorContext {
   public var workflows: [AutomationOption] = []
   /// The server runs saved workflows.
   public var offersWorkflows = false
-  /// Each run follows a saved workflow, which needs a session of its own: a schedule can't
-  /// continue one session, nor a trigger send every match to one.
+  /// Each scheduled run needs a new session to run its workflow.
   public var workflowNeedsNewSessions = false
+  /// Each trigger match needs a new worker to run its workflow.
+  public var workflowNeedsNewWorkers = false
 
   /// Creates a context.
   public init(

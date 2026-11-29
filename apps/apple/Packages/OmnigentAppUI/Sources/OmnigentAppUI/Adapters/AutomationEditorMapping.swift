@@ -276,7 +276,8 @@ enum AutomationEditorMapping {
     }
     var context = AutomationTriggerMapping.context(draft, sessionLink: sessionLink, budget: budget)
     // Each match's session starts as a run of the workflow its instructions run.
-    context.workflowIds = pages.offered?.sessionCreateWorkflowId == true
+    context.workflowIds =
+      pages.offered?.workflows == true && pages.offered?.sessionCreateWorkflowId == true
     return AutomationTriggerMapping.prompt(
       config, context: context, withHeader: pages.offered?.automationTriggerHeaders == true)
   }

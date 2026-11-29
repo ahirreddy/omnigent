@@ -966,3 +966,52 @@ fn a_match_starts_as_a_run_of_the_workflow_its_instructions_run() {
         assert!(!prompt.contains("workflow_id"), "{prompt}");
     }
 }
+
+#[test]
+fn legacy_worker_call_tracks_only_the_workflow_its_instructions_run() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let other = "1123456789abcdef0123456789abcdef";
+    let run = crate::workflows::saved_workflow_message("/", id, "First", "", false);
+    let updated = crate::workflows::saved_workflow_message("/", other, "Next", "", false);
+    let render = |instructions: &str, enabled: bool| {
+        render_trigger_prompt(
+            TriggerSource::Jira,
+            &TriggerFields {
+                instructions: instructions.into(),
+                ..fields()
+            },
+            &TriggerPromptContext {
+                workflow_ids: enabled,
+                ..context()
+            },
+        )
+    };
+    let saved = render(&run, true);
+    let parts = split_trigger_prompt(&saved);
+    let changed = combine_trigger_prompt(&updated, parts.system_prompt.as_deref());
+    assert_eq!(
+        sync_trigger_workflow_id(&changed, true),
+        render(&updated, true)
+    );
+    assert_eq!(sync_trigger_workflow_id(&saved, false), render(&run, false));
+    let cleared = combine_trigger_prompt("Review.", parts.system_prompt.as_deref());
+    assert_eq!(
+        sync_trigger_workflow_id(&cleared, true),
+        render("Review.", true)
+    );
+    let mixed = saved.replacen(
+        "For each other",
+        "Use sys_session_create again. For each other",
+        1,
+    );
+    assert_eq!(sync_trigger_workflow_id(&mixed, false), mixed);
+    let duplicate = format!("{run}{}Read later.", PER_ITEM_HEADINGS.instructions);
+    let unsplit = render(&duplicate, true);
+    assert!(split_trigger_prompt(&unsplit).system_prompt.is_none());
+    assert!(prompt_may_run_saved_workflow(&unsplit));
+    assert_eq!(
+        sync_trigger_workflow_id(&unsplit, false),
+        render(&duplicate, false)
+    );
+    assert!(!prompt_may_run_saved_workflow(&cleared));
+}

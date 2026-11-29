@@ -147,6 +147,9 @@ pub struct ServerPages {
     /// A trigger's workers can start as runs of the saved workflow their instructions run.
     #[uniffi(default)]
     pub session_create_workflow_id: bool,
+    /// Schedules accept a saved workflow and its run details as structured fields.
+    #[uniffi(default)]
+    pub scheduled_task_workflow_id: bool,
     /// The server keeps each viewer's mute to themselves, so Mute is offered (`session_mute`).
     #[uniffi(default)]
     pub session_mute: bool,
@@ -183,6 +186,12 @@ pub struct Automation {
     pub name: String,
     /// The prompt each run sends.
     pub prompt: String,
+    /// The workflow each scheduled run starts, when reported by the server.
+    #[uniffi(default)]
+    pub workflow_id: Option<String>,
+    /// Additional instructions for that workflow run.
+    #[uniffi(default)]
+    pub workflow_details: Option<String>,
     /// The RFC 5545 rule.
     pub rrule: String,
     /// The rule as text ("Weekdays at 8:00 AM").
@@ -448,6 +457,9 @@ pub struct AutomationDraft {
     pub name: String,
     /// Prompt.
     pub prompt: String,
+    /// A structured association change on a supporting server. Otherwise send the prompt.
+    #[uniffi(default)]
+    pub workflow: Option<AutomationWorkflowChange>,
     /// The RFC 5545 rule.
     pub rrule: String,
     /// The agent.
@@ -495,6 +507,20 @@ pub struct AutomationDraft {
     /// Create it from this session: each run starts from a copy of it.
     #[uniffi(default)]
     pub source_session_id: Option<String>,
+}
+
+/// How a scheduled task changes the saved workflow each run starts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum AutomationWorkflowChange {
+    /// Run the saved workflow with these additional instructions.
+    Run {
+        /// The saved workflow id.
+        id: String,
+        /// Additional instructions, empty when the workflow runs as saved.
+        details: String,
+    },
+    /// Stop running the stored workflow and use the draft's prompt.
+    Clear,
 }
 
 /// When a schedule stops firing.
@@ -717,6 +743,8 @@ macro_rules! automation_record {
             id: $source.id,
             name: $source.name,
             prompt: $source.prompt,
+            workflow_id: $source.workflow_id,
+            workflow_details: $source.workflow_details,
             rrule: $source.rrule,
             schedule_text: $source.schedule_text,
             agent_id: $source.agent_id,
@@ -774,6 +802,12 @@ impl From<AutomationDraft> for core::AutomationDraft {
         Self {
             name: draft.name,
             prompt: draft.prompt,
+            workflow: draft.workflow.map(|change| match change {
+                AutomationWorkflowChange::Run { id, details } => {
+                    core::AutomationWorkflowChange::Run { id, details }
+                }
+                AutomationWorkflowChange::Clear => core::AutomationWorkflowChange::Clear,
+            }),
             rrule: draft.rrule,
             agent_id: draft.agent_id,
             timezone: draft.timezone,
@@ -1055,6 +1089,7 @@ impl ClientCore {
             workflows: pages.workflows,
             workflow_sharing: pages.workflow_sharing,
             session_create_workflow_id: pages.session_create_workflow_id,
+            scheduled_task_workflow_id: pages.scheduled_task_workflow_id,
             session_mute: pages.session_mute,
             project_mute: pages.project_mute,
             session_grids: pages.session_grids,

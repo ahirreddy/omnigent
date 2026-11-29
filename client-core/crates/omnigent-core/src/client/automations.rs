@@ -120,6 +120,8 @@ pub struct ServerPages {
     /// `session_create_workflow_id` with workflows on: a trigger's workers can start as runs of
     /// the saved workflow their instructions run.
     pub session_create_workflow_id: bool,
+    /// Schedules accept a saved workflow and its run details as structured fields.
+    pub scheduled_task_workflow_id: bool,
     /// `session_mute`: the server keeps each viewer's mute to themselves, so Mute is offered.
     pub session_mute: bool,
     /// The server reports which projects the viewer muted.
@@ -164,6 +166,7 @@ impl ServerPages {
             workflows,
             workflow_sharing: workflows && flag("workflow_sharing")? && !single_user,
             session_create_workflow_id: workflows && flag("session_create_workflow_id")?,
+            scheduled_task_workflow_id: flag("scheduled_task_workflow_id")?,
             automation_subhour: flag("scheduled_task_subhour")?,
             automation_subhour_new_sandbox: flag("scheduled_task_subhour_new_sandbox")?,
             automation_trigger_headers: flag("scheduled_task_trigger_headers")?,
@@ -243,6 +246,10 @@ pub struct Automation {
     pub name: String,
     /// The prompt each run sends.
     pub prompt: String,
+    /// The workflow each scheduled run starts, when reported by the server.
+    pub workflow_id: Option<String>,
+    /// Additional instructions for that workflow run.
+    pub workflow_details: Option<String>,
     /// The RFC 5545 rule.
     pub rrule: String,
     /// The rule as text ("Weekdays at 8:00 AM").
@@ -321,6 +328,8 @@ pub struct AutomationDraft {
     pub name: String,
     /// Prompt.
     pub prompt: String,
+    /// A structured association change on a supporting server. Otherwise send the prompt.
+    pub workflow: Option<AutomationWorkflowChange>,
     /// The RFC 5545 rule.
     pub rrule: String,
     /// The agent.
@@ -356,6 +365,20 @@ pub struct AutomationDraft {
     pub max_cost_usd: String,
     /// Create the automation from this session: each run starts from a copy of it.
     pub source_session_id: Option<String>,
+}
+
+/// How a scheduled task changes the saved workflow each run starts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AutomationWorkflowChange {
+    /// Run the saved workflow with these additional instructions.
+    Run {
+        /// The saved workflow id.
+        id: String,
+        /// Additional instructions, empty when the workflow runs as saved.
+        details: String,
+    },
+    /// Stop running the stored workflow and use the draft's prompt.
+    Clear,
 }
 
 /// What one run of an automation did.
@@ -769,6 +792,8 @@ fn automation_from(value: &Value) -> Result<Automation, String> {
         id: req_str(object, "id")?,
         name: req_str(object, "name")?,
         is_trigger: continues_session && is_trigger_prompt(&prompt),
+        workflow_id: opt_str(object, "workflow_id")?.filter(|id| !id.is_empty()),
+        workflow_details: opt_str(object, "workflow_details")?,
         prompt,
         schedule_text: describe_schedule_in(&rrule, Some(&timezone)),
         rrule,
@@ -826,8 +851,9 @@ fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Val
     // A session copy carries the work, so its prompt only adds instructions.
     let from_session = draft.source_session_id.is_some()
         || saved.is_some_and(|saved| saved.source_session_id.is_some());
+    let runs_workflow = matches!(&draft.workflow, Some(AutomationWorkflowChange::Run { id, .. }) if !id.trim().is_empty());
     if name.is_empty()
-        || (draft.prompt.trim().is_empty() && !from_session)
+        || (draft.prompt.trim().is_empty() && !from_session && !runs_workflow)
         || draft.agent_id.is_empty()
     {
         return Err(rejected(
@@ -845,16 +871,7 @@ fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Val
     }
     let mut body = Map::new();
     body.insert("name".into(), json!(name));
-    // A rendered template prompt is sent as it is; a typed one trimmed. An edit leaves an
-    // unchanged prompt out, so the server doesn't re-check one it already holds.
-    let prompt = if is_trigger_prompt(&draft.prompt) {
-        draft.prompt.as_str()
-    } else {
-        draft.prompt.trim()
-    };
-    if saved.is_none_or(|saved| saved.prompt != prompt && saved.prompt.trim() != prompt) {
-        body.insert("prompt".into(), json!(prompt));
-    }
+    write_workflow_or_prompt(draft, saved, &mut body)?;
     body.insert("rrule".into(), json!(draft.rrule));
     body.insert("timezone".into(), json!(draft.timezone));
     let saved_cost = saved
@@ -896,6 +913,48 @@ fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Val
         Some(saved) => edit_fields(draft, saved, &mut body),
     }
     Ok(Value::Object(body))
+}
+
+/// A workflow selection lets the server write its prompt. Editing only metadata leaves the
+/// association untouched even if the workflow has since been renamed or removed.
+fn write_workflow_or_prompt(
+    draft: &AutomationDraft,
+    saved: Option<&Automation>,
+    body: &mut Map<String, Value>,
+) -> Result<(), SessionError> {
+    match &draft.workflow {
+        Some(AutomationWorkflowChange::Run { id, details }) => {
+            if id.trim().is_empty() {
+                return Err(rejected("Pick a saved workflow."));
+            }
+            let details = details.trim();
+            if saved.is_none_or(|task| {
+                task.workflow_id.as_deref() != Some(id.as_str())
+                    || task.workflow_details.as_deref().unwrap_or_default() != details
+            }) {
+                body.insert("workflow_id".into(), json!(id));
+                body.insert("workflow_details".into(), json!(details));
+            }
+            return Ok(());
+        }
+        Some(AutomationWorkflowChange::Clear)
+            if saved.and_then(|task| task.workflow_id.as_ref()).is_some() =>
+        {
+            body.insert("workflow_id".into(), Value::Null);
+        }
+        _ => {}
+    }
+    // A rendered template prompt is sent as it is; a typed one trimmed. An edit leaves an
+    // unchanged prompt out, so the server doesn't re-check one it already holds.
+    let prompt = if is_trigger_prompt(&draft.prompt) {
+        draft.prompt.as_str()
+    } else {
+        draft.prompt.trim()
+    };
+    if saved.is_none_or(|saved| saved.prompt != prompt && saved.prompt.trim() != prompt) {
+        body.insert("prompt".into(), json!(prompt));
+    }
+    Ok(())
 }
 
 fn create_fields(draft: &AutomationDraft, body: &mut Map<String, Value>) {

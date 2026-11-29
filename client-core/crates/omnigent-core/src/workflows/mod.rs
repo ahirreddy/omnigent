@@ -553,7 +553,7 @@ pub struct SavedWorkflowRun {
     pub details: String,
 }
 
-fn is_workflow_id(id: &str) -> bool {
+pub(crate) fn is_workflow_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()

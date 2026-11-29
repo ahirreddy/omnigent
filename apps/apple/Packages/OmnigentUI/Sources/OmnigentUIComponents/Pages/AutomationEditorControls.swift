@@ -260,7 +260,10 @@ extension AutomationEditorSheet {
   }
 
   private var sessionPicker: some View {
-    Picker("Session continuity", selection: newForWorkflow($draft.continuesSession)) {
+    Picker(
+      "Session continuity",
+      selection: newForWorkflow($draft.continuesSession, required: context.workflowNeedsNewSessions)
+    ) {
       Text("New session each run").tag(false)
       Text("Continue one session").tag(true)
     }
@@ -273,20 +276,23 @@ extension AutomationEditorSheet {
   private var taskSessionPicker: some View {
     let shared = Binding(
       get: { draft.trigger?.taskSession ?? false }, set: { draft.trigger?.taskSession = $0 })
-    return Picker("Session continuity", selection: newForWorkflow(shared)) {
+    return Picker(
+      "Session continuity",
+      selection: newForWorkflow(shared, required: context.workflowNeedsNewWorkers)
+    ) {
       Text("New session for each match").tag(false)
       Text("One task session for all matches").tag(true)
     }
     .labelsHidden()
     .fixedSize()
-    .disabled(context.workflowNeedsNewSessions)
+    .disabled(context.workflowNeedsNewWorkers)
     .accessibilityIdentifier("automation-trigger-session-mode")
   }
 
   /// Each run of a workflow needs its own session, so the choice shows a new one, fixed.
-  private func newForWorkflow(_ shared: Binding<Bool>) -> Binding<Bool> {
+  private func newForWorkflow(_ shared: Binding<Bool>, required: Bool) -> Binding<Bool> {
     Binding(
-      get: { shared.wrappedValue && !context.workflowNeedsNewSessions },
+      get: { shared.wrappedValue && !required },
       set: { shared.wrappedValue = $0 })
   }
 

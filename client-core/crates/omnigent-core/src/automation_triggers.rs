@@ -2452,6 +2452,15 @@ pub struct TriggerPromptParts {
     pub system_prompt: Option<String>,
 }
 
+fn starts_like_template(prompt: &str) -> bool {
+    TriggerSource::ALL.into_iter().any(|source| {
+        prompt.starts_with(&format!(
+            "This automation watches {} ",
+            source.service_name()
+        ))
+    })
+}
+
 /// Separates saved template instructions without guessing at free-form prompts.
 #[must_use]
 pub fn split_trigger_prompt(prompt: &str) -> TriggerPromptParts {
@@ -2459,13 +2468,7 @@ pub fn split_trigger_prompt(prompt: &str) -> TriggerPromptParts {
         user_prompt: prompt.to_owned(),
         system_prompt: None,
     };
-    let starts_like_template = TriggerSource::ALL.into_iter().any(|source| {
-        prompt.starts_with(&format!(
-            "This automation watches {} ",
-            source.service_name()
-        ))
-    });
-    if !starts_like_template {
+    if !starts_like_template(prompt) {
         return unsplit();
     }
     let headings = prompt_headings(prompt);
@@ -2553,6 +2556,107 @@ pub fn trigger_prompt_display(prompt: &str, is_trigger: bool) -> TriggerPromptDi
         text: strip_trigger_header(prompt).to_owned(),
         instructions_only: false,
     }
+}
+
+fn workflow_opening(text: &str) -> Option<crate::workflows::SavedWorkflowRun> {
+    crate::workflows::parse_saved_workflow_run(text.trim_start().split('\n').next()?)
+}
+
+/// Whether a prompt could run a saved workflow, including raw templates whose headings repeat.
+#[must_use]
+pub fn prompt_may_run_saved_workflow(prompt: &str) -> bool {
+    let body = strip_trigger_header(prompt);
+    let parts = split_trigger_prompt(body);
+    if parts.system_prompt.is_some() || !starts_like_template(body) {
+        return crate::workflows::parse_saved_workflow_run(&parts.user_prompt).is_some();
+    }
+    body.split(prompt_headings(body).instructions)
+        .skip(1)
+        .any(|s| workflow_opening(s).is_some())
+}
+
+fn after_quoted_value(text: &str) -> Option<&str> {
+    let mut reader = serde_json::Deserializer::from_str(text).into_iter::<String>();
+    reader.next()?.ok()?;
+    text.get(reader.byte_offset()..)
+}
+
+/// The exact workflow-argument span of the template's single generated worker call.
+fn workflow_argument(manager: &str) -> Option<std::ops::Range<usize>> {
+    const OPENING: &str = "call sys_session_create with agent_id ";
+    let (before, after) = manager.split_once(OPENING)?;
+    let agent = after
+        .strip_prefix("set to your agent ID")
+        .or_else(|| after_quoted_value(after))?;
+    let placement = agent.strip_prefix(", placement ")?;
+    let title = placement
+        .strip_prefix("\"same_host\"")
+        .or_else(|| placement.strip_prefix("\"managed\""))?
+        .strip_prefix(", title ")?;
+    let after_title = after_quoted_value(title)?;
+    let after_workflow = if let Some(argument) = after_title.strip_prefix(", workflow_id \"") {
+        let (id, rest) = argument.split_once('"')?;
+        if !crate::workflows::is_workflow_id(id) {
+            return None;
+        }
+        rest
+    } else {
+        after_title
+    };
+    let mut rest = after_workflow;
+    for setting in [", model ", ", reasoning_effort ", ", permission_mode "] {
+        if let Some(value) = rest.strip_prefix(setting) {
+            rest = after_quoted_value(value)?;
+        }
+    }
+    let budget = rest.strip_prefix(", and a message under ")?;
+    let digits = budget.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let following = budget.get(digits..)?.strip_prefix(" characters.")?;
+    // Result references may mention the tool again. A second call makes editing ambiguous.
+    let outside = format!("{before} {following}")
+        .to_ascii_lowercase()
+        .replace('`', "");
+    let words = outside.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words
+        .replace("that sys_session_create returned", "")
+        .contains("sys_session_create")
+    {
+        return None;
+    }
+    Some(manager.len() - after_title.len()..manager.len() - after_workflow.len())
+}
+
+/// Updates only a recognized legacy poller's generated workflow argument when its instructions change.
+#[must_use]
+pub fn sync_trigger_workflow_id(prompt: &str, supported: bool) -> String {
+    if !starts_like_template(prompt) {
+        return prompt.to_owned();
+    }
+    let heading = prompt_headings(prompt).instructions;
+    let Some((manager, instructions)) = prompt.split_once(heading) else {
+        return prompt.to_owned();
+    };
+    let Some(argument) = workflow_argument(manager) else {
+        return prompt.to_owned();
+    };
+    let mut replacement = String::new();
+    if supported && !is_task_session_trigger_prompt(prompt) {
+        let parts = split_trigger_prompt(prompt);
+        let run = if parts.system_prompt.is_some() {
+            crate::workflows::parse_saved_workflow_run(&parts.user_prompt)
+        } else {
+            workflow_opening(instructions.split(heading).next().unwrap_or_default())
+        };
+        if let Some(run) = run {
+            replacement = format!(", workflow_id {}", json_string(&run.id));
+        }
+    }
+    let mut prompt = prompt.to_owned();
+    prompt.replace_range(argument, &replacement);
+    prompt
 }
 
 /// The message limit a saved prompt's creation call asks for, e.g. 32000.

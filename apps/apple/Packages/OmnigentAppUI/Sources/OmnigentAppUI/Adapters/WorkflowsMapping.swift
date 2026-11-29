@@ -57,8 +57,14 @@ enum WorkflowsMapping {
 
   /// The names of the automations that run `workflowID`, in list order.
   static func automationNames(_ automations: [Automation], running workflowID: String) -> [String] {
-    automations.filter { promptRunsWorkflow(prompt: $0.prompt, workflowId: workflowID) }
+    automations.filter { runsWorkflow($0, id: workflowID) }
       .map(\.name)
+  }
+
+  /// Stored associations name a schedule's workflow. Older tasks and trigger workers carry it in their prompt.
+  private static func runsWorkflow(_ automation: Automation, id: String) -> Bool {
+    if let stored = automation.workflowId { return stored == id }
+    return promptRunsWorkflow(prompt: automation.prompt, workflowId: id)
   }
 
   // MARK: The steps
@@ -181,7 +187,7 @@ enum WorkflowsMapping {
     case .loaded(let automations):
       let seconds = Int64(now.timeIntervalSince1970)
       let rows = automations.filter {
-        promptRunsWorkflow(prompt: $0.prompt, workflowId: workflowID)
+        runsWorkflow($0, id: workflowID)
       }
       .map { automation -> WorkflowAutomationRowState in
         var schedule = automation.isTrigger ? "Runs when new items match" : automation.scheduleText

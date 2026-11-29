@@ -9,8 +9,8 @@ use super::super::test_support::{
 };
 use super::{
     Automation, AutomationDraft, AutomationFilter, AutomationGrant, AutomationRunStatus,
-    AutomationSort, AutomationState, RunPullRequestStatus, ServerPages, arrange_automations,
-    automation_clone_failure, automation_clone_message, automation_from,
+    AutomationSort, AutomationState, AutomationWorkflowChange, RunPullRequestStatus, ServerPages,
+    arrange_automations, automation_clone_failure, automation_clone_message, automation_from,
     automation_share_disabled_reason, describe_run_failure, draft_body, format_cost_usd,
     format_run_duration, parse_cost_limit, run_from, run_pull_requests_summary,
 };
@@ -22,6 +22,8 @@ fn automation(id: &str, name: &str, state: AutomationState, next: Option<i64>) -
         id: id.into(),
         name: name.into(),
         prompt: String::new(),
+        workflow_id: None,
+        workflow_details: None,
         rrule: String::new(),
         schedule_text: String::new(),
         agent_id: String::new(),
@@ -234,6 +236,51 @@ fn draft() -> AutomationDraft {
         timezone: "UTC".into(),
         ..AutomationDraft::default()
     }
+}
+
+#[test]
+fn structured_workflow_create_edit_keep_clear_and_legacy_prompt() {
+    let mut record = serde_json::from_str::<serde_json::Value>(TASK).unwrap();
+    let workflow = "0123456789abcdef0123456789abcdef";
+    record["workflow_id"] = json!(workflow);
+    record["workflow_details"] = json!("prior details");
+    let stored = automation_from(&record).unwrap();
+    assert_eq!(stored.workflow_id.as_deref(), Some(workflow));
+    assert_eq!(stored.workflow_details.as_deref(), Some("prior details"));
+    let mut selection = AutomationDraft {
+        runs_in_sandbox: true,
+        workflow: Some(AutomationWorkflowChange::Run {
+            id: workflow.into(),
+            details: " fresh details ".into(),
+        }),
+        ..draft()
+    };
+    selection.prompt.clear();
+    for previous in [None, Some(&stored)] {
+        let body = draft_body(&selection, previous).unwrap();
+        assert_eq!(body.get("workflow_id"), Some(&json!(workflow)));
+        assert_eq!(body.get("workflow_details"), Some(&json!("fresh details")));
+        assert!(body.get("prompt").is_none());
+    }
+    selection.workflow = Some(AutomationWorkflowChange::Run {
+        id: workflow.into(),
+        details: "prior details".into(),
+    });
+    let unchanged = draft_body(&selection, Some(&stored)).unwrap();
+    for field in ["prompt", "workflow_id", "workflow_details"] {
+        assert!(!unchanged.as_object().unwrap().contains_key(field));
+    }
+    selection.workflow = Some(AutomationWorkflowChange::Clear);
+    selection.prompt = "new instructions".into();
+    let cleared = draft_body(&selection, Some(&stored)).unwrap();
+    assert_eq!(cleared.get("workflow_id"), Some(&serde_json::Value::Null));
+    assert_eq!(cleared.get("prompt"), Some(&json!("new instructions")));
+    assert!(cleared.get("workflow_details").is_none());
+    selection.workflow = None;
+    let legacy = draft_body(&selection, Some(&stored)).unwrap();
+    assert_eq!(legacy.get("prompt"), Some(&json!("new instructions")));
+    assert!(legacy.get("workflow_id").is_none());
+    assert!(legacy.get("workflow_details").is_none());
 }
 
 #[test]
@@ -487,12 +534,13 @@ fn session_grids_follow_the_server_feature() {
 fn pages_follow_what_the_server_advertises() {
     let current = json!({"automations_enabled": true, "scheduled_task_session_modes": true,
         "features": {"usage_page": true, "canvas": true}, "archive_worktree_cleanup": true,
-        "single_user": false, "sharing_mode": "on"});
+        "single_user": false, "sharing_mode": "on", "scheduled_task_workflow_id": true});
     assert_eq!(
         ServerPages::from_value(&current),
         Ok(ServerPages {
             automations: true,
             automation_session_modes: true,
+            scheduled_task_workflow_id: true,
             usage: true,
             archive_worktree_cleanup: true,
             sharing: true,

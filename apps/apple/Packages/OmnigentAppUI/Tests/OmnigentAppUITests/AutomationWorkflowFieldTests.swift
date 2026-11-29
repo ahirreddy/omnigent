@@ -60,6 +60,37 @@ struct AutomationWorkflowFieldTests {
     #expect(plain.workflow == nil && plain.prompt == message)
   }
 
+  @Test("Stored workflow IDs survive edits and take precedence over stale prompt text")
+  func storedWorkflow() {
+    let otherID = String(repeating: "f", count: 32)
+    let oldPrompt = savedWorkflowMessage(
+      skillPrefix: "/", workflowId: otherID, workflowName: "Earlier", details: "",
+      reviewPlanFirst: false)
+    var saved = automation(prompt: oldPrompt)
+    saved.workflowId = workflowID
+    saved.workflowDetails = "Only P1s."
+    var draft = AutomationsMapping.draft(saved, workflows: true)
+    #expect(draft.workflow?.id == workflowID && draft.showsInstructions)
+    #expect(draft.prompt == "Only P1s.")
+    #expect(WorkflowsMapping.automationNames([saved], running: workflowID) == [saved.name])
+    #expect(WorkflowsMapping.automationNames([saved], running: otherID).isEmpty)
+    func change(_ supported: Bool) -> AutomationWorkflowChange? {
+      let prompt = AutomationsMapping.prompt(draft, triggerPrompt: "", skillPrefix: "/")
+      return AutomationsMapping.request(
+        draft, prompt: prompt, saved: saved, sessionModes: true, sendsOverrides: false,
+        storesWorkflow: supported
+      ).workflow
+    }
+    #expect(change(true) == .run(id: workflowID, details: "Only P1s."))
+    #expect(change(false) == nil)
+    draft.prompt = "  Only open items.  "
+    #expect(change(true) == .run(id: workflowID, details: "Only open items."))
+    draft.workflow = nil
+    #expect(change(true) == .clear)
+    draft.prompt = oldPrompt
+    #expect(change(true) == nil, "A typed workflow command still runs as entered")
+  }
+
   @Test("The field lists the caller's workflows where the server runs them")
   func offered() async throws {
     let server = newSessionServer()
@@ -91,7 +122,7 @@ struct AutomationWorkflowFieldTests {
     server.route(
       "/v1/info",
       .json(
-        #"{"single_user":true,"automations_enabled":true,"workflows":true,"scheduled_task_trigger_headers":true,"features":{"workflows":true}}"#
+        #"{"single_user":true,"automations_enabled":true,"workflows":true,"scheduled_task_trigger_headers":true,"session_create_workflow_id":true,"scheduled_task_workflow_id":true,"features":{"workflows":true}}"#
       ))
     let pages = try #require(connection.pages)
     _ = await pages.loadOffered()
@@ -106,9 +137,22 @@ struct AutomationWorkflowFieldTests {
       ).isEmpty, "without a workflow the instructions are required")
     draft.workflow = AutomationOption(id: workflowID, name: "Triage")
     #expect(!draft.showsInstructions)
+    draft.trigger?.taskSession = true
+    let saving = AutomationEditorMapping.withWorkflowSessions(draft)
+    #expect(saving.continuesSession && saving.trigger?.taskSession == false)
+    let inputs = AutomationEditorMapping.Inputs(draft: draft, sessionLink: "")
+    let context = AutomationEditorMapping.context(pages: pages, inputs: inputs)
+    #expect(!context.workflowNeedsNewSessions && context.workflowNeedsNewWorkers)
     let saved = AutomationEditorMapping.triggerPrompt(
       pages: pages, draft: draft, saved: nil, sessionLink: "")
     #expect(saved.contains("Run the saved workflow") && saved.contains("(ID \(workflowID))"))
+    #expect(saved.contains("workflow_id \"\(workflowID)\""))
+    var previousSchedule = automation(prompt: "Server prompt")
+    previousSchedule.workflowId = workflowID
+    #expect(
+      AutomationsMapping.workflowChange(
+        saving, prompt: saved, saved: previousSchedule, supported: true) == .clear)
+    checkLegacyTaskSession(draft, pages: pages)
     var trigger = automation(prompt: saved)
     trigger.isTrigger = true
     let reopened = AutomationsMapping.draft(trigger, workflows: true)
@@ -116,5 +160,23 @@ struct AutomationWorkflowFieldTests {
     #expect(reopened.trigger?.instructions.isEmpty == true)
     #expect(!reopened.showsInstructions)
     #expect(reopened.trigger?.scope == "ES")
+  }
+
+  private func checkLegacyTaskSession(_ draft: AutomationDraftState, pages: PagesStore) {
+    // A pre-header poller sending all matches to one session cannot change that behavior on save.
+    var legacy = draft
+    legacy.workflow = nil
+    legacy.trigger?.instructions = "Check each item."
+    let old = AutomationEditorMapping.triggerPrompt(
+      pages: pages, draft: legacy, saved: nil, sessionLink: "")
+    var oldTask = automation(prompt: stripTriggerHeader(prompt: old))
+    oldTask.isTrigger = true
+    oldTask.continuesSession = true
+    var oldDraft = AutomationsMapping.draft(oldTask, workflows: true)
+    oldDraft.workflow = AutomationOption(id: workflowID, name: "Triage")
+    let inputs = AutomationEditorMapping.Inputs(draft: oldDraft, sessionLink: "")
+    let oldContext = AutomationEditorMapping.context(pages: pages, inputs: inputs)
+    #expect(oldContext.blocker?.contains("Remove the workflow") == true)
+    #expect(AutomationEditorMapping.withWorkflowSessions(oldDraft).continuesSession)
   }
 }

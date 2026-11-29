@@ -95,7 +95,8 @@ enum AutomationTriggerMapping {
   /// The editor's draft of a saved trigger's header, as the form reopens it; where the server
   /// runs `workflows`, instructions that run a saved workflow reopen as its Workflow.
   static func editDraft(
-    _ config: TriggerConfig, base: AutomationDraftState, workflows: Bool = false
+    _ config: TriggerConfig, base: AutomationDraftState, workflows: Bool = false,
+    saved: Automation? = nil
   ) -> AutomationDraftState {
     var draft = base
     draft.prompt = ""
@@ -108,7 +109,8 @@ enum AutomationTriggerMapping {
       model: config.worker.model, effort: config.worker.effort,
       permissionMode: config.worker.permissionMode)
     if workflows {
-      trigger.instructions = AutomationsMapping.openWorkflow(trigger.instructions, in: &draft)
+      trigger.instructions = AutomationsMapping.openWorkflow(
+        trigger.instructions, stored: saved, in: &draft)
     }
     draft.trigger = trigger
     return draft

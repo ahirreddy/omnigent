@@ -112,7 +112,8 @@ enum AutomationsMapping {
     draft.isTrigger = automation.isTrigger
     restoreOverrides(&draft, from: automation)
     if automation.isTrigger, let config = decodeTriggerPrompt(prompt: automation.prompt) {
-      return AutomationTriggerMapping.editDraft(config, base: draft, workflows: workflows)
+      return AutomationTriggerMapping.editDraft(
+        config, base: draft, workflows: workflows, saved: automation)
     }
     let withoutHeader = stripTriggerHeader(prompt: automation.prompt)
     if withoutHeader != automation.prompt {
@@ -125,7 +126,7 @@ enum AutomationsMapping {
     }
     if workflows {
       let prompt = draft.prompt
-      let details = openWorkflow(prompt, in: &draft)
+      let details = openWorkflow(prompt, stored: automation, in: &draft)
       draft.prompt = details
     }
     return draft
@@ -133,13 +134,17 @@ enum AutomationsMapping {
 
   /// The prompt to save: a trigger's, the instructions put back into an older trigger's text,
   /// or the typed one; with a workflow, the message that runs it.
-  static func prompt(_ draft: AutomationDraftState, triggerPrompt: String, skillPrefix: String)
+  static func prompt(
+    _ draft: AutomationDraftState, triggerPrompt: String, skillPrefix: String,
+    workerWorkflowIDs: Bool = false
+  )
     -> String
   {
     if draft.trigger != nil { return triggerPrompt }
-    return combineTriggerPrompt(
+    let combined = combineTriggerPrompt(
       userPrompt: withWorkflow(draft.prompt, draft: draft, skillPrefix: skillPrefix),
       systemPrompt: draft.systemPrompt)
+    return syncTriggerWorkflowId(prompt: combined, supported: workerWorkflowIDs)
   }
 
   /// What to save. Without an editable schedule the edited automation's rule is kept as it is.
@@ -150,10 +155,11 @@ enum AutomationsMapping {
   ///   - sessionModes: Whether the server takes a session mode.
   ///   - sendsOverrides: Whether the agent takes a model, effort and permission mode.
   ///   - sendsMcpServices: Whether the server takes the runs' MCP services.
+  ///   - storesWorkflow: Whether the server accepts a structured workflow selection.
   /// - Returns: The draft the core saves.
   static func request(
     _ draft: AutomationDraftState, prompt: String, saved: Automation?, sessionModes: Bool,
-    sendsOverrides: Bool, sendsMcpServices: Bool = false
+    sendsOverrides: Bool, sendsMcpServices: Bool = false, storesWorkflow: Bool = false
   ) -> AutomationDraft {
     let filled = { (text: String) -> String? in
       let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -161,6 +167,7 @@ enum AutomationsMapping {
     }
     return AutomationDraft(
       name: draft.name, prompt: prompt,
+      workflow: workflowChange(draft, prompt: prompt, saved: saved, supported: storesWorkflow),
       rrule: draft.schedule.map { rule($0, saved: saved) } ?? saved?.rrule ?? "",
       agentId: draft.agentID, timezone: draft.timezone,
       continuesSession: sessionModes ? draft.continuesSession : nil,

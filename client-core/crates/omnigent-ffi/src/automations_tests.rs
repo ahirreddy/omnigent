@@ -54,6 +54,8 @@ fn saved(id: &str, name: &str, state: AutomationState, next_run_at: Option<i64>)
         id: id.into(),
         name: name.into(),
         prompt: "P".into(),
+        workflow_id: Some("workflow".into()),
+        workflow_details: Some("details".into()),
         rrule: "R".into(),
         schedule_text: "S".into(),
         agent_id: "A".into(),
@@ -88,6 +90,7 @@ fn draft() -> AutomationDraft {
     AutomationDraft {
         name: " Standup ".into(),
         prompt: "Summarize".into(),
+        workflow: None,
         rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0".into(),
         agent_id: "a1".into(),
         timezone: "UTC".into(),
@@ -373,8 +376,13 @@ fn a_draft_converts_each_field() {
     let converted = core::AutomationDraft::from(AutomationDraft {
         start_new_session: true,
         runs_in_sandbox: true,
+        workflow: Some(crate::automations::AutomationWorkflowChange::Clear),
         ..draft()
     });
+    assert_eq!(
+        converted.workflow,
+        Some(core::AutomationWorkflowChange::Clear)
+    );
     assert_eq!(converted.name, " Standup ");
     assert_eq!(converted.prompt, "Summarize");
     assert_eq!(converted.rrule, "FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
@@ -448,6 +456,7 @@ fn server_pages_map_each_flag_to_its_own_field() {
         workflows: false,
         workflow_sharing: false,
         session_create_workflow_id: false,
+        scheduled_task_workflow_id: false,
         session_mute: false,
         project_mute: false,
         session_grids: false,
@@ -455,6 +464,13 @@ fn server_pages_map_each_flag_to_its_own_field() {
     };
     assert_eq!(read(&mut harness, r#"{"single_user":true}"#), none);
     for (body, expected) in [
+        (
+            r#"{"scheduled_task_workflow_id":true,"single_user":true}"#,
+            ServerPages {
+                scheduled_task_workflow_id: true,
+                ..none.clone()
+            },
+        ),
         (
             r#"{"single_user":true,"automations_enabled":true}"#,
             ServerPages {

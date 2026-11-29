@@ -633,6 +633,27 @@ pub fn is_trigger_prompt(prompt: String) -> bool {
     core::is_trigger_prompt(&prompt)
 }
 
+/// Whether a polling trigger sends every match to the same task session.
+#[must_use]
+#[uniffi::export]
+pub fn is_task_session_trigger_prompt(prompt: String) -> bool {
+    core::is_task_session_trigger_prompt(&prompt)
+}
+
+/// Whether a prompt could run a saved workflow, including older trigger templates.
+#[must_use]
+#[uniffi::export]
+pub fn prompt_may_run_saved_workflow(prompt: String) -> bool {
+    core::prompt_may_run_saved_workflow(&prompt)
+}
+
+/// Keeps an older trigger's generated worker call in sync with its run instructions.
+#[must_use]
+#[uniffi::export]
+pub fn sync_trigger_workflow_id(prompt: String, supported: bool) -> String {
+    core::sync_trigger_workflow_id(&prompt, supported)
+}
+
 /// `prompt` without its header line.
 #[must_use]
 #[uniffi::export]

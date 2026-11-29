@@ -339,11 +339,14 @@ extension AutomationsAdapter {
         pages: pages, draft: saving, saved: saved, sessionLink: sessionLink)
     let prompt = AutomationsMapping.prompt(
       saving, triggerPrompt: triggerPrompt,
-      skillPrefix: AutomationEditorMapping.skillPrefix(pages, agentID: saving.agentID))
+      skillPrefix: AutomationEditorMapping.skillPrefix(pages, agentID: saving.agentID),
+      workerWorkflowIDs: pages.offered?.workflows == true
+        && pages.offered?.sessionCreateWorkflowId == true)
     let request = AutomationsMapping.request(
       saving, prompt: prompt, saved: saved,
       sessionModes: pages.offered?.automationSessionModes == true, sendsOverrides: sendsOverrides,
-      sendsMcpServices: AutomationEditorMapping.showsMcpServices(pages.offered, draft: saving))
+      sendsMcpServices: AutomationEditorMapping.showsMcpServices(pages.offered, draft: saving),
+      storesWorkflow: pages.offered?.scheduledTaskWorkflowId == true)
     let fromSession = saved == nil && draft.sourceSessionID != nil
     Task {
       guard let request = await filed(request, draft: saving, pages: pages) else { return }

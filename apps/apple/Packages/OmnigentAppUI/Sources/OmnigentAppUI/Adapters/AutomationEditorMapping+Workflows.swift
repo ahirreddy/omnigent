@@ -1,3 +1,4 @@
+import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
@@ -19,11 +20,16 @@ extension AutomationsMapping {
 
   /// A saved workflow's run reopens as its Workflow, with any additional instructions: the
   /// workflow goes in `draft`, and the instructions left are returned (`text` when it runs none).
-  static func openWorkflow(_ text: String, in draft: inout AutomationDraftState) -> String {
-    guard let run = parseSavedWorkflowMessage(text: text) else { return text }
-    draft.workflow = AutomationOption(id: run.id, name: run.name)
-    draft.workflowDetailsID = run.details.isEmpty ? nil : run.id
-    return run.details
+  static func openWorkflow(
+    _ text: String, stored: Automation? = nil, in draft: inout AutomationDraftState
+  ) -> String {
+    let parsed = parseSavedWorkflowMessage(text: text)
+    guard let id = stored?.workflowId ?? parsed?.id else { return text }
+    let name = parsed?.id == id ? parsed?.name : nil
+    let details = stored?.workflowId == nil ? parsed?.details ?? "" : stored?.workflowDetails ?? ""
+    draft.workflow = AutomationOption(id: id, name: name ?? "Saved workflow")
+    draft.workflowDetailsID = details.isEmpty ? nil : id
+    return details
   }
 
   /// `text` as the message that runs the draft's workflow, which keeps it as additional
@@ -37,11 +43,27 @@ extension AutomationsMapping {
       details: draft.showsInstructions ? text : "", reviewPlanFirst: false)
   }
 
+  /// A polling trigger keeps its own prompt. Its workers can still run the workflow for each match.
+  static func workflowChange(
+    _ draft: AutomationDraftState, prompt: String, saved: Automation?, supported: Bool
+  ) -> AutomationWorkflowChange? {
+    guard supported else { return nil }
+    let stop: AutomationWorkflowChange? = saved?.workflowId == nil ? nil : .clear
+    if draft.trigger != nil || isTriggerPrompt(prompt: prompt) { return stop }
+    let hasHeader = saved.map { stripTriggerHeader(prompt: $0.prompt) != $0.prompt } == true
+    guard let workflow = draft.workflow, draft.systemPrompt == nil, !hasHeader else {
+      return parseSavedWorkflowMessage(text: prompt) == nil ? stop : nil
+    }
+    let details =
+      draft.showsInstructions ? draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    return .run(id: workflow.id, details: details)
+  }
+
   /// Whether each run follows a saved workflow, chosen or typed as its message, which needs a
   /// session of its own.
   static func runsSavedWorkflow(_ draft: AutomationDraftState) -> Bool {
     let instructions = draft.trigger?.instructions ?? draft.prompt
-    return draft.workflow != nil || parseSavedWorkflowMessage(text: instructions) != nil
+    return draft.workflow != nil || promptMayRunSavedWorkflow(prompt: instructions)
   }
 }
 
@@ -55,15 +77,30 @@ extension AutomationEditorMapping {
     guard pages.offered?.workflows == true else { return }
     context.offersWorkflows = true
     context.workflows = inputs.workflows.map { AutomationOption(id: $0.id, name: $0.name) }
-    context.workflowNeedsNewSessions = AutomationsMapping.runsSavedWorkflow(inputs.draft)
+    let draft = inputs.draft
+    guard AutomationsMapping.runsSavedWorkflow(draft) else { return }
+    context.workflowNeedsNewWorkers = true
+    context.workflowNeedsNewSessions = workflowStartsScheduleSession(draft)
+    if draft.trigger == nil, isTaskSessionTriggerPrompt(prompt: freeTextPrompt(draft)) {
+      context.blocker =
+        "Remove the workflow to save. This trigger sends every match to one task session."
+    }
   }
 
-  /// `draft` as it saves: each run of a saved workflow gets a session of its own, so it
-  /// neither continues one session nor sends every match to one task session.
+  private static func freeTextPrompt(_ draft: AutomationDraftState) -> String {
+    AutomationsMapping.prompt(draft, triggerPrompt: "", skillPrefix: "/")
+  }
+
+  private static func workflowStartsScheduleSession(_ draft: AutomationDraftState) -> Bool {
+    draft.trigger == nil && !isTriggerPrompt(prompt: freeTextPrompt(draft))
+  }
+
+  /// A schedule starts a new workflow run. A trigger keeps polling in its chosen session
+  /// and starts a separate workflow run for each match.
   static func withWorkflowSessions(_ draft: AutomationDraftState) -> AutomationDraftState {
     guard AutomationsMapping.runsSavedWorkflow(draft) else { return draft }
     var saving = draft
-    saving.continuesSession = false
+    if workflowStartsScheduleSession(draft) { saving.continuesSession = false }
     saving.trigger?.taskSession = false
     return saving
   }
