@@ -485,6 +485,7 @@ include = ["omnigent*"]
 "omnigent.resources.pi_gateway" = ["*.js"]
 "omnigent.resources.scripts" = ["*.sh"]
 "omnigent.resources.skills" = ["*/SKILL.md"]
+"omnigent.runner.browser_provisioning" = ["host_release.json"]
 # include UI assets in build, plus the static API-only landing page served
 # at "/" when no web UI bundle is present
 "omnigent.server" = ["static/web-ui/**/*", "static/api_only_landing.html"]

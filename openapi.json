@@ -8270,6 +8270,11 @@
             "title": "Public Sharing Max Level",
             "type": "string"
           },
+          "remote_browser": {
+            "default": false,
+            "title": "Remote Browser",
+            "type": "boolean"
+          },
           "request_managed_sandbox_host_id": {
             "default": true,
             "title": "Request Managed Sandbox Host Id",

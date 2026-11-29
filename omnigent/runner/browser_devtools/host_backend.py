@@ -36,6 +36,8 @@ _logger = logging.getLogger(__name__)
 
 # Host tab listing is a local socket round trip, cheap enough to poll each second.
 _HOST_REFRESH_INTERVAL_S: Final[float] = 1.0
+# Under Puppeteer's 180 s protocol timeout, so the agent reads the install's progress.
+AGENT_INSTALL_WAIT_S: Final[float] = 150.0
 
 PublishEvent = Callable[[str, Mapping[str, object]], None]
 
@@ -178,15 +180,16 @@ async def host_backend(
 ) -> BrowserBackend:
     """Start (or reuse) *profile*'s host and return it as *session_id*'s backend.
 
-    :raises BrowserUnavailableError: When hosts cannot run here or the host has no CDP port.
+    Installs the host runtime first when it is missing, waiting up to
+    :data:`AGENT_INSTALL_WAIT_S`; a longer install answers with its progress.
+
+    :raises BrowserUnavailableError: When hosts cannot run here, are still
+        installing, or the host has no CDP port.
     """
-    availability = await manager.availability()
-    if availability.status != "available":
-        raise BrowserUnavailableError(f"This runner has no agent browser: {availability.message}")
     try:
-        state = await manager.ensure_host(profile)
+        state = await manager.ensure_host(profile, install_wait_s=AGENT_INSTALL_WAIT_S)
     except BrowserHostError as exc:
-        raise BrowserUnavailableError(f"The browser host did not start: {exc}") from exc
+        raise BrowserUnavailableError(exc.message) from exc
     if state.cdp_port is None:
         raise BrowserUnavailableError("The browser host did not open a DevTools port.")
     return BrowserBackend(
