@@ -103,7 +103,7 @@ nonisolated struct ToolRunPresentation {
 }
 
 extension ToolEntry {
-  fileprivate var isPersistent: Bool {
+  nonisolated fileprivate var isPersistent: Bool {
     guard let name = call?.activity?.title else { return false }
     if SmartRoutingPlan.toolNames.contains(name) { return true }
     let nameWithoutServer = JournalWrite.ownTool(name)

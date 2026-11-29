@@ -387,12 +387,6 @@ extension ConversationActions: FocusedActions {
 }
 
 extension TranscriptView {
-  /// The transcript after turn folding.
-  static func segments(for state: ConversationViewState) -> [TurnSegment] {
-    TurnLayout.segments(
-      TranscriptLayout.items(for: state.rows), isRunning: state.header.status == .running)
-  }
-
   /// The last settled assistant answer, whose actions stay visible while idle.
   static func lastAnswerID(_ rows: [Row]) -> String? {
     rows.last { $0.role == .assistant && !$0.isStreaming && !$0.text.isEmpty }?.id
