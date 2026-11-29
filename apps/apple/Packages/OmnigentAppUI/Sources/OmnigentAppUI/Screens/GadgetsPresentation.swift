@@ -12,21 +12,25 @@ struct GadgetsPresentation: ViewModifier {
   @State private var webSession: GadgetWebSession?
   @State private var shelfRevision = 0
 
+  private var account: String? {
+    connection.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
+  }
+
   func body(content: Content) -> some View {
-    let server = connection.connectedServer
     let enabled = connection.pages?.offered?.gadgets == true
-    let account = server.map { $0.baseUrl + "\n" + $0.userId }
     content
       .environment(\.openGadgets, enabled ? account.map(opener) : nil)
       .sheet(item: $request, onDismiss: refreshShelf) { request in
-        if enabled, let server, let core = connection.core, let url = URL(string: server.baseUrl),
-          let webSession, webSession.account == account, request.account == account
+        if request.webSession.account == account, let offered = connection.pages?.offered,
+          offered.gadgets, let server = connection.connectedServer, let core = connection.core,
+          let url = URL(string: server.baseUrl)
         {
           GadgetsSheet(
-            core: core, server: url, sessionID: request.sessionID, websiteData: webSession.data,
+            core: core, server: url, sessionID: request.sessionID,
+            websiteData: request.webSession.data,
             gadgetID: request.gadgetID,
-            sharedAvailable: connection.pages?.offered?.gadgetSharedList == true,
-            sharedFromOpened: connection.pages?.offered?.gadgetSharedFromOpened == true)
+            sharedAvailable: offered.gadgetSharedList,
+            sharedFromOpened: offered.gadgetSharedFromOpened)
         }
       }
       .onChange(of: account) { clear() }
@@ -48,8 +52,15 @@ struct GadgetsPresentation: ViewModifier {
   }
 
   private func present(_ account: String, sessionID: String?, gadgetID: String?) {
-    if webSession?.account != account { webSession = GadgetWebSession(account: account) }
-    request = GadgetRequest(account: account, sessionID: sessionID, gadgetID: gadgetID)
+    guard account == self.account, connection.pages?.offered?.gadgets == true else { return }
+    let session: GadgetWebSession
+    if let webSession, webSession.account == account {
+      session = webSession
+    } else {
+      session = GadgetWebSession(account: account)
+      webSession = session
+    }
+    request = GadgetRequest(webSession: session, sessionID: sessionID, gadgetID: gadgetID)
   }
 
   private func refreshShelf() {
@@ -68,7 +79,7 @@ private struct GadgetWebSession {
 }
 
 private struct GadgetRequest: Identifiable {
-  let account: String
+  let webSession: GadgetWebSession
   let id = UUID()
   let sessionID: String?
   let gadgetID: String?
