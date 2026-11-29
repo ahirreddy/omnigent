@@ -69,18 +69,25 @@ struct SupportingScreensTests {
 
   @Test("A cited file opens in the viewer; a cited folder shows in the Files tree")
   func links() async throws {
-    let workspace = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
+    let source = SampleWorkspaceDataSource()
+    let workspace = WorkspaceBrowserModel(source: source)
     MarkdownLinksAdapter.links(workspace).open(
       WorkspaceFileTarget(path: "README.md", line: 3, isFolder: false))
     try await eventually("the file") { workspace.document?.path == "README.md" }
 
     workspace.tab = .changes
     await MarkdownLinksAdapter.open(
-      WorkspaceFileTarget(path: "Sources", line: nil, isFolder: true), in: workspace)
+      WorkspaceFileTarget(path: "src/util", line: nil, isFolder: true), in: workspace)
     #expect(workspace.tab == .files)
     #expect(workspace.document == nil)
-    #expect(workspace.tree.selection == "Sources")
-    #expect(workspace.tree.expanded.contains("Sources"))
+    #expect(workspace.tree.selection == "src/util")
+    #expect(workspace.tree.expanded.isSuperset(of: ["src", "src/util"]))
+
+    await MarkdownLinksAdapter.open(
+      WorkspaceFileTarget(path: "moved-folder", line: nil, isFolder: true), in: workspace)
+    #expect(workspace.tree.selection == "src/util")
+    #expect(!workspace.tree.expanded.contains("moved-folder"))
+    #expect(!source.requests.contains { $0.contains("moved-folder") })
   }
 
   @Test("A cited text file isn't an image")

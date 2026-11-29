@@ -53,8 +53,7 @@ enum MarkdownLinksAdapter {
     }
     workspace.hideDocument()
     if workspace.tab != .files { workspace.tab = .files }
-    await workspace.tree.reveal(target.path)
-    await workspace.tree.expand(target.path)
+    await workspace.tree.reveal(target.path, expandingFolder: true)
   }
 
   /// The files and subfolders of `folder`, across its pages.

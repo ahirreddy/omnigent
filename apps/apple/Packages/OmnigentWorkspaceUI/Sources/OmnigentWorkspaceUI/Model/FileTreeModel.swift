@@ -353,8 +353,8 @@ extension FileTreeModel {
   }
 
   /// Expands every ancestor of `path` and selects it.
-  /// - Parameter path: An entry path.
-  public func reveal(_ path: String) async {
+  /// A folder citation also opens the selected folder in the current tree scope.
+  public func reveal(_ path: String, expandingFolder: Bool = false) async {
     if isSearching {
       filter = ""
       await searchNow()
@@ -373,11 +373,14 @@ extension FileTreeModel {
         await loadMore(folder)
         if cursors[folder] == cursor { break }
       }
-      guard root == start, children[folder]?.contains(where: { $0.path == next }) == true else {
+      guard root == start, let entry = children[folder]?.first(where: { $0.path == next }) else {
         return
       }
       if component.hasPrefix(".") { showsHidden = true }
-      if next != path { await expand(next) }
+      if next != path || expandingFolder {
+        guard entry.kind.isDirectory else { return }
+        await expand(next)
+      }
       folder = next
     }
     if root == start { selection = path }

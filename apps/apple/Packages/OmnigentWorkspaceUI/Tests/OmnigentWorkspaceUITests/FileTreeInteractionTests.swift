@@ -265,8 +265,10 @@
     func ownerFolder() async throws {
       let folder = WorkspaceEntry(path: "/work/repo", kind: .directory)
       let notes = WorkspaceEntry(path: "/work/repo/notes.md", kind: .file)
+      let docs = WorkspaceEntry(path: "/work/repo/docs", kind: .directory)
       let source = ListedSource(
-        ["": [], "/": [], "/work": [folder], folder.path: [notes]], absoluteRoot: "/work/repo")
+        ["": [], "/": [], "/work": [folder], folder.path: [notes, docs], docs.path: []],
+        absoluteRoot: "/work/repo")
       let model = FileTreeModel(source: source)
       await model.loadRoot()
       #expect(model.parentFolder == nil)
@@ -285,6 +287,9 @@
       var opened = ""
       await model.activateSelection { opened = $0.path }
       #expect(opened == "notes.md")
+      await model.reveal("docs", expandingFolder: true)
+      #expect(model.selection == docs.path && model.expanded.contains(docs.path))
+      #expect(!model.expanded.contains("docs"))
       #expect(
         WorkspaceFileBreadcrumbs.segments("/other/notes.md") == ["/other", "/other/notes.md"])
       await model.showFolder("/")
