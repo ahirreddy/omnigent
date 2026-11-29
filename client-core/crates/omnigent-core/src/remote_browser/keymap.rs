@@ -176,6 +176,7 @@ const HID: &[(u16, &str)] = &[
     (0x2F, "BracketLeft"),
     (0x30, "BracketRight"),
     (0x31, "Backslash"),
+    // ISO keyboards can report this usage for the same physical key as 0x31.
     (0x32, "Backslash"),
     (0x33, "Semicolon"),
     (0x34, "Quote"),
@@ -242,6 +243,7 @@ const HID: &[(u16, &str)] = &[
     (0x71, "F22"),
     (0x72, "F23"),
     (0x73, "F24"),
+    (0x74, "Open"),
     (0x75, "Help"),
     (0x77, "Select"),
     (0x79, "Again"),
@@ -264,6 +266,18 @@ const HID: &[(u16, &str)] = &[
     (0x92, "Lang3"),
     (0x93, "Lang4"),
     (0x94, "Lang5"),
+    (0x9B, "Abort"),
+    (0xA3, "Props"),
+    (0xB6, "NumpadParenLeft"),
+    (0xB7, "NumpadParenRight"),
+    (0xBB, "NumpadBackspace"),
+    (0xD0, "NumpadMemoryStore"),
+    (0xD1, "NumpadMemoryRecall"),
+    (0xD2, "NumpadMemoryClear"),
+    (0xD3, "NumpadMemoryAdd"),
+    (0xD4, "NumpadMemorySubtract"),
+    (0xD8, "NumpadClear"),
+    (0xD9, "NumpadClearEntry"),
     (0xE0, "ControlLeft"),
     (0xE1, "ShiftLeft"),
     (0xE2, "AltLeft"),
@@ -414,6 +428,10 @@ mod tests {
         assert_eq!(dom_code_for_mac(0x34), None);
         assert_eq!(dom_code_for_hid(0x04), Some("KeyA"));
         assert_eq!(dom_code_for_hid(0x0007_0004), Some("KeyA"));
+        assert_eq!(dom_code_for_hid(0x32), dom_code_for_hid(0x31));
+        assert_eq!(dom_code_for_hid(0x74), Some("Open"));
+        assert_eq!(dom_code_for_hid(0x0007_00b6), Some("NumpadParenLeft"));
+        assert_eq!(dom_code_for_hid(0x0007_00d9), Some("NumpadClearEntry"));
         assert_eq!(dom_code_for_hid(0x000C_00E9), None);
         let mac: std::collections::BTreeSet<&str> = MAC.iter().map(|(_, name)| *name).collect();
         let hid: std::collections::BTreeSet<&str> = HID.iter().map(|(_, name)| *name).collect();

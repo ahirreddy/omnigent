@@ -97,9 +97,9 @@ Details: [agent-browser-mcp-design.md](agent-browser-mcp-design.md).
 
 Details: [remote-browser-design.md](remote-browser-design.md).
 
-- [ ] Diff the core's macOS keycode and USB-HID to DOM `code` tables line by line against
-  Chromium's (`ui/events/keycodes/dom/dom_code_data.inc`); HID 0x32 maps to `Backslash` per the
-  W3C spec, Chromium may use `IntlHash`.
+- [x] Compared every native remote keyboard code against Chromium 156.0.8078.80. The tables
+  cover all 119 named Mac scancodes and 154 named USB keyboard-page usages. AppKit also sends
+  Fn, and ISO keyboards can report usage 0x32 for the physical Backslash position.
 - [ ] Host: x264 sometimes ignores a qpfile IDR request ("switching to encoder restarts"); the
   restart fallback works, but find out why the in-stream IDR path is skipped.
 - [ ] Confirm hardware H.264 decode on a physical iPhone/iPad (simulators have no hardware decoder;
