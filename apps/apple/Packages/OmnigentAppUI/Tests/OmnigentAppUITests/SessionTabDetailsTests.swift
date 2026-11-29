@@ -125,14 +125,16 @@ struct SessionTabDetailsTests {
     }
   }
 
-  @Test("A remote tab's page: off until offered, then waiting for its session, then the page")
+  @Test("A restored remote tab waits for confirmed availability and its session")
   func remotePage() async throws {
-    // The server isn't asked here, so remote tabs aren't offered.
     let off = try await session()
     let tab = AppTab(content: .remoteBrowser(sessionID: "conv_a", tabID: "tab_1"))
     let build = OffscreenWindow(
       remotePage(off, tab: tab) { _, _ in }, width: 500, height: 400)
     defer { build.close() }
+    try await settle(build, untilShowing: "Opening the remote browser…")
+    #expect(try !build.shows("Remote Browser Unavailable"))
+    await off.loadRemoteBrowserProfiles(nil)
     try await settle(build, untilShowing: "Remote Browser Unavailable")
 
     let session = try await session(remote: FixtureRemoteBrowser(latency: .milliseconds(1)))

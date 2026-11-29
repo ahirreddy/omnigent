@@ -98,7 +98,7 @@ struct RemoteBrowserTabContainer: View {
           store: store,
           reopen: { url in reopen(url, RemoteBrowserTabRecord(url: url, profile: store.profile)) },
           showSessions: showSessions, tabsButton: tabsButton)
-      } else if session.remoteBrowsers?.offered != true {
+      } else if session.remoteBrowserUnavailable {
         ContentUnavailableView(
           "Remote Browser Unavailable", systemImage: TabKind.remoteBrowser.systemImage,
           description: Text("This server doesn't offer remote browser tabs."))
