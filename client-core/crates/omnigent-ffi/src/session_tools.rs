@@ -207,6 +207,18 @@ pub fn reply_quote(draft: String, selection: String) -> String {
 
 #[uniffi::export]
 impl ClientCore {
+    /// Side chats visible to this viewer in the parent session's workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns the session read error.
+    pub async fn list_side_chats(&self, session_id: String) -> Result<Vec<String>, CoreError> {
+        self.sessions()
+            .list_side_chats(&session_id)
+            .await
+            .map_err(Into::into)
+    }
+
     /// Sends a new side chat's first message, `text`, the way the harness of `session_id` takes
     /// it: by forking on the server and sending to the fork (a failed first message is reported
     /// in the result once the side chat exists), or by asking the session's own agent to fork.

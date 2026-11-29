@@ -55,6 +55,48 @@ fn side_chat_transport(source: &Value) -> RouteTransport {
 }
 
 #[test]
+fn side_chat_discovery_uses_the_owner_filtered_page_and_accepts_an_older_server() {
+    let transport = RouteTransport::local();
+    let path = "/v1/sessions/conv_a/side_chats";
+    transport.enqueue(
+        "GET",
+        path,
+        vec![
+            Reply::json(
+                200,
+                r#"{"data":[{"id":"side_2"},{"id":"side_2"},{"id":"side_3"}]}"#,
+            ),
+            Reply::json(404, "{}"),
+            Reply::json(403, "{}"),
+            Reply::json(200, r#"{"data":[{"id":"side_4"},{}]}"#),
+        ],
+    );
+    let core = connected(transport);
+    assert_eq!(
+        block_on(core.list_side_chats("conv_a")).unwrap(),
+        ["side_2", "side_3"]
+    );
+    assert_eq!(lock(&core.state).routing.parent("side_2"), Some("conv_a"));
+    assert_eq!(
+        block_on(core.list_side_chats("conv_a")).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(matches!(
+        block_on(core.list_side_chats("conv_a")),
+        Err(SessionError::Forbidden)
+    ));
+    assert!(block_on(core.list_side_chats("conv_a")).is_err());
+    assert!(!lock(&core.state).side_chats.contains("side_4"));
+    assert!(
+        core.transport
+            .taken()
+            .iter()
+            .filter(|r| path_of(r) == path)
+            .all(|r| r.url.ends_with("?limit=20"))
+    );
+}
+
+#[test]
 fn a_side_chat_forks_on_its_first_message_and_binds_the_parents_runner() {
     let core = connected(side_chat_transport(
         &json!({"runner_id": "run_1", "runner_online": true, "host_id": "host_1"}),

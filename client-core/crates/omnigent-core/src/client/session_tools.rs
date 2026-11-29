@@ -342,6 +342,53 @@ fn decode_goal(value: &Value) -> Result<Option<SessionGoal>, String> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
+    /// The first page of side chats the server lets this viewer discover for the parent.
+    /// Servers predating discovery return an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns session read errors or a malformed list.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn list_side_chats(&self, parent_id: &str) -> Result<Vec<String>, SessionError> {
+        validate_identifier(parent_id)?;
+        let epoch = lock(&self.state).epoch;
+        let path = format!("/v1/sessions/{parent_id}/side_chats");
+        let value = match self.get_json(&path, &[("limit", "20".into())]).await {
+            Err(SessionError::HttpStatus { status: 404 }) => return Ok(Vec::new()),
+            result => result?,
+        };
+        let malformed = || SessionError::MalformedResponse {
+            detail: format!("{path}: expected a list of side chat ids"),
+        };
+        let rows = value
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        let mut children = Vec::new();
+        for row in rows.iter().take(20) {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(malformed)?;
+            validate_identifier(id)?;
+            if id != parent_id && !children.iter().any(|existing| existing == id) {
+                children.push(id.to_owned());
+            }
+        }
+        let mut state = lock(&self.state);
+        if state.epoch != epoch || !state.is_connected() {
+            return Err(SessionError::NotConnected);
+        }
+        for child in &children {
+            state.routing.record_parent(child, parent_id);
+            state.side_chats.insert(child.clone());
+        }
+        Ok(children)
+    }
+
     /// Sends a new side chat's first message, `text`, the way the harness of `source_id` takes
     /// it ([`side_chat_start`]): by forking on the server and sending to the fork, or by asking
     /// the session's own agent to fork. The second posts to `source_id` outside its composer:
