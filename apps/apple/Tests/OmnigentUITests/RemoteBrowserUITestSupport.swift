@@ -51,6 +51,11 @@ struct RemoteBrowserUITestSupport {
       "-omnigent.lastServer", server, "-OmnigentRemoteBrowser", "YES",
       "-remoteBrowser.viewportMode", #""{\"keep\":{}}""#,
     ]
+    if let link = LiveServerUITestSupport.sessionLink(server: server, sessionID: sessionID) {
+      app.launchArguments += ["-OmnigentOpenURL", link]
+    }
+    let tabs = FileManager.default.temporaryDirectory.appending(path: "remote-tabs-\(UUID())")
+    app.launchArguments += ["-OmnigentTabsDirectory", tabs.path]
     app.launch()
     return app
   }
@@ -60,9 +65,56 @@ struct RemoteBrowserUITestSupport {
   /// session's tab switcher (iPhone).
   /// - Parameters:
   ///   - app: The app.
+  ///   - test: Owns the remote tab through teardown.
   ///   - shot: Records a step.
   /// - Throws: A failed screenshot write.
-  func openRemoteTab(_ app: XCUIApplication, shot: (String) throws -> Void) throws {
+  func openRemoteTab(
+    _ app: XCUIApplication, in test: XCTestCase, shot: (String) throws -> Void
+  ) throws {
+    let (launcher, profile) = try remoteTabLauncher(app, shot: shot)
+    let prefix = "remote-browser-tab/\(sessionID)/"
+    let tabs = app.descendants(matching: .any).matching(
+      NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+    let existing = tabs.allElementsBoundByIndex.map(\.identifier)
+    let created = tabs.matching(NSPredicate(format: "NOT (identifier IN %@)", existing)).firstMatch
+    var ownedID: String?
+    test.addTeardownBlock { @MainActor in
+      // A failing tap or profile selection can unwind before it returns the created tab.
+      if ownedID == nil, created.waitForExistence(timeout: 5) {
+        ownedID = String(created.identifier.dropFirst(prefix.count))
+      }
+      if let ownedID {
+        try await closeRemoteTab(ownedID)
+      }
+    }
+    launcher.tap()
+    chooseDefaultProfile(app, identifier: profile)
+    guard created.waitForExistence(timeout: 60) else {
+      XCTFail("the new remote tab did not open")
+      return
+    }
+    ownedID = String(created.identifier.dropFirst(prefix.count))
+  }
+
+  /// Deletes this test's exact host resource even if the app is on another screen or has exited.
+  private func closeRemoteTab(_ tabID: String) async throws {
+    let base = try XCTUnwrap(URL(string: server))
+    let url = base.appending(path: "v1/sessions").appending(component: sessionID)
+      .appending(path: "resources/browsers").appending(component: tabID)
+    var request = URLRequest(url: url)
+    request.httpMethod = "DELETE"
+    if let token = ProcessInfo.processInfo.environment["OMNIGENT_E2E_BEARER_TOKEN"] {
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
+    let (_, response) = try await URLSession.shared.data(for: request)
+    let status = try XCTUnwrap(response as? HTTPURLResponse).statusCode
+    XCTAssertTrue(
+      (200..<300).contains(status) || status == 404, "closing \(tabID) returned HTTP \(status)")
+  }
+
+  private func remoteTabLauncher(_ app: XCUIApplication, shot: (String) throws -> Void) throws
+    -> (XCUIElement, String)
+  {
     let launcher = app.buttons["newtab-remote-browser"].firstMatch
     if !launcher.waitForExistence(timeout: 20) {
       let newTab = app.buttons["tab-new"].firstMatch
@@ -74,16 +126,13 @@ struct RemoteBrowserUITestSupport {
             format: "identifier == 'tab-new-remote-browser' OR label == 'Remote Browser'")
         ).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 10), "the + menu has no Remote Browser")
-        item.tap()
-        chooseDefaultProfile(app, identifier: "tab-new-remote-browser-default")
-        return
+        return (item, "tab-new-remote-browser-default")
       }
       openNewTabPage(app)
     }
     XCTAssertTrue(launcher.waitForExistence(timeout: 20), "the new-tab page has no Remote Browser")
     try shot("new-tab")
-    launcher.tap()
-    chooseDefaultProfile(app, identifier: "newtab-remote-browser-default")
+    return (launcher, "newtab-remote-browser-default")
   }
 
   /// Several profiles are a menu; the machine's only profile opens at once.

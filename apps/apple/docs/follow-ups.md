@@ -104,9 +104,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   restart fallback works, but find out why the in-stream IDR path is skipped.
 - [ ] Confirm hardware H.264 decode on a physical iPhone/iPad (simulators have no hardware decoder;
   the renderer logs the VideoToolbox probe at launch).
-- [ ] Add a reconnect-after-unexpected-close case (with backoff) to the headless e2e gate.
-- [ ] Remote browser UI tests should close the remote tabs they open, so runs don't pile up tabs
-  on the shared host.
 - [ ] M2 to M5 from the design doc: agent CDP and tab mapping, handoff and takeover, profiles,
   settings and hardware encoders.
 - [ ] **Share the CEF core between the OWL host and `browser-host/`.** M1 copied and adapted the
@@ -644,6 +641,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] The headless remote browser gate exercises a server restart and an abrupt socket drop, timed backoff,
+  reattachment and resumed H.264 frames on one driver. The live package and touch UI suites
+  close the remote tabs they create during teardown, including when a test fails.
 
 - [x] **Canvas, sweep G** (2026-11-20): a resize keeps the middle of a view the user moved (a
   fitted one refits), a dragged card is drawn on the grid point it lands on as it moves, a

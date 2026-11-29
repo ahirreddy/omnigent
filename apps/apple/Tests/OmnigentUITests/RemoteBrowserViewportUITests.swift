@@ -155,7 +155,7 @@ final class RemoteBrowserViewportUITests: XCTestCase {
     XCUIApplication, XCUIElement
   ) {
     let app = support.launch()
-    try support.openRemoteTab(app) { try shot($0) }
+    try support.openRemoteTab(app, in: self) { try shot($0) }
     let surface = app.descendants(matching: .any)["remote-browser.surface"]
     XCTAssertTrue(surface.waitForExistence(timeout: 60), "the remote tab did not attach")
     let takeOver = app.buttons["remote-browser.takeOver"]

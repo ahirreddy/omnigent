@@ -19,7 +19,7 @@ final class RemoteBrowserChromeUITests: XCTestCase {
   func testChromeHeightPerViewportMode() throws {
     let support = try RemoteBrowserUITestSupport.live()
     let app = support.launch()
-    try support.openRemoteTab(app) { _ in }
+    try support.openRemoteTab(app, in: self) { _ in }
     let surface = app.descendants(matching: .any)["remote-browser.surface"]
     XCTAssertTrue(surface.waitForExistence(timeout: 60), "the remote tab did not attach")
     let takeOver = app.buttons["remote-browser.takeOver"]

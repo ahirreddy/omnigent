@@ -74,6 +74,13 @@ public final class MockWebSocketServer: Sendable {
     }
   }
 
+  /// Sends one binary frame to every connected client.
+  public func sendBinary(_ bytes: Data) async throws {
+    for box in core.connections.withLock({ $0 }) {
+      try await box.sendFrame(opcode: .binary, content: bytes)
+    }
+  }
+
   /// Sends a close frame to every connected client.
   /// - Parameters:
   ///   - code: The application close code.
@@ -82,6 +89,13 @@ public final class MockWebSocketServer: Sendable {
   public func sendClose(code: UInt16, reason: String) async throws {
     for box in core.connections.withLock({ $0 }) {
       try await box.sendFrame(opcode: .close, content: Data(reason.utf8), closeCode: code)
+    }
+  }
+
+  /// Drops the underlying connections without a WebSocket close handshake.
+  public func disconnectClients() {
+    for box in core.connections.withLock({ $0 }) {
+      box.connection.forceCancel()
     }
   }
 
@@ -111,6 +125,7 @@ private final class WebSocketConnectionCore: Sendable {
   }
 
   func serve(_ box: ConnectionBox) async {
+    defer { connections.withLock { $0.removeAll { $0 === box } } }
     box.connection.start(queue: queue)
     while true {
       let frame: ConnectionBox.Frame

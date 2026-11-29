@@ -82,3 +82,32 @@ nonisolated final class RecordingConnector: RemoteBrowserConnecting {
     return driver
   }
 }
+
+/// Records what a remote browser driver delivers across threads.
+nonisolated final class RecordingBrowserListener: RemoteBrowserListener {
+  private let states = Mutex<[RemoteBrowserSnapshot]>([])
+  private let keyframes = Mutex<[UInt32]>([])
+  private let notices = Mutex<[RemoteBrowserNotice]>([])
+
+  var keyframeStreams: [UInt32] { keyframes.withLock { $0 } }
+  var lastState: RemoteBrowserSnapshot? { states.withLock { $0.last } }
+  var noticeMessages: [String] { notices.withLock { $0.map(\.message) } }
+
+  func retryDelay(after failures: UInt32) -> UInt64? {
+    states.withLock { snapshots in
+      for snapshot in snapshots.reversed() {
+        if case .reconnecting(_, failures, let delay) = snapshot.connection { return delay }
+      }
+      return nil
+    }
+  }
+
+  func onState(snapshot: RemoteBrowserSnapshot) { states.withLock { $0.append(snapshot) } }
+  func onVideo(frame: VideoFrame) {
+    if frame.keyframe { keyframes.withLock { $0.append(frame.streamId) } }
+  }
+  func onStill(still: StillImage) {}
+  func onClosed(reason: RemoteTabClosedReason?) {}
+  func onNotice(notice: RemoteBrowserNotice) { notices.withLock { $0.append(notice) } }
+  func onClipboard(op operation: RemoteEditOp, text: String) {}
+}

@@ -10,56 +10,58 @@ import Testing
 /// core's real `RemoteBrowserDriver`; and hardware VideoToolbox decoding of every frame, whose
 /// pixels are checked against the fixture page (`apps/apple/Tests/Fixtures/remote-browser`).
 ///
-/// Runs when `OMNIGENT_E2E_SERVER_URL`, `OMNIGENT_E2E_REMOTE_SESSION_ID` (a session whose runner
+/// The two live-host cases run when `OMNIGENT_E2E_SERVER_URL`, `OMNIGENT_E2E_REMOTE_SESSION_ID` (a session whose runner
 /// has the remote browser on) and `OMNIGENT_E2E_REMOTE_PAGE_URL` (the fixture page over HTTP) are
-/// set; skipped otherwise.
+/// set. The reconnect and cleanup cases can run on loopback.
 @MainActor
-@Suite("Remote browser end to end", .enabled(if: LiveHost.current != nil), .serialized)
+@Suite("Remote browser end to end", .serialized)
 struct RemoteBrowserE2ETests {
   private let toggleBox = (x: 1050.0, y: 190.0)
 
-  @Test func videoInputNavigationAndControl() async throws {
+  @Test(.enabled(if: LiveHost.current != nil)) func videoInputNavigationAndControl() async throws {
     let live = try #require(LiveHost.current)
     let core = try Self.core()
     defer { core.shutdown() }
     let phase = try await core.connect(serverUrl: live.server, expectedUserId: nil)
     guard case .connected = phase else { throw E2EError("not connected: \(phase)") }
     let connector = CoreRemoteBrowserConnector(core: core)
-    let tab = try await connector.createTab(sessionID: live.sessionID, url: live.page, profile: nil)
-    let session = E2ESession(core: core, sessionID: live.sessionID, tabID: tab.id)
-    defer { session.driver.stop() }
+    var closing: E2ESession?
+    defer { closing?.driver.stop() }
+    try await live.withTab(using: connector, url: live.page) { tab in
+      let session = E2ESession(core: core, sessionID: live.sessionID, tabID: tab.id)
+      defer { session.driver.stop() }
 
-    try await session.waitForPage()
-    let hardware = try #require(session.listener.hardware)
-    #expect(hardware.usingHardware, "\(hardware)")
-    try await checkControl(session)
-    let latencies = try await clickLatencies(session, clicks: 10)
-    try await checkTyping(session)
-    try await checkNavigation(session)
-    try await checkRelease(session)
-    let errors = session.listener.errors
-    #expect(errors.isEmpty, "decode errors: \(errors)")
-    print(
-      "remote-browser-e2e: \(hardware); \(session.listener.frames.count) frames decoded;",
-      "click to decoded frame \(Self.summary(latencies))")
+      try await session.waitForPage()
+      let hardware = try #require(session.listener.hardware)
+      #expect(hardware.usingHardware, "\(hardware)")
+      try await checkControl(session)
+      let latencies = try await clickLatencies(session, clicks: 10)
+      try await checkTyping(session)
+      try await checkNavigation(session)
+      try await checkRelease(session)
+      let errors = session.listener.errors
+      #expect(errors.isEmpty, "decode errors: \(errors)")
+      print(
+        "remote-browser-e2e: \(hardware); \(session.listener.frames.count) frames decoded;",
+        "click to decoded frame \(Self.summary(latencies))")
 
-    // Reattach: a new connection gets its own IDR of the same page.
-    session.driver.stop()
-    let again = E2ESession(core: core, sessionID: live.sessionID, tabID: tab.id)
-    defer { again.driver.stop() }
-    #expect(try await eventually(seconds: 20) { again.listener.frames.first?.keyframe == true })
-    #expect(again.listener.frames.first.map { $0.box.isRed || $0.box.isGreen } == true)
-
+      // Reattach: a new connection gets its own IDR of the same page.
+      session.driver.stop()
+      let again = E2ESession(core: core, sessionID: live.sessionID, tabID: tab.id)
+      closing = again
+      #expect(try await eventually(seconds: 20) { again.listener.frames.first?.keyframe == true })
+      #expect(again.listener.frames.first.map { $0.box.isRed || $0.box.isGreen } == true)
+    }
     // Closing the tab over REST ends the attach.
-    try await connector.closeTab(sessionID: live.sessionID, tabID: tab.id)
-    #expect(try await eventually(seconds: 20) { again.listener.closed != nil })
+    #expect(try await eventually(seconds: 20) { closing?.listener.closed != nil })
   }
 
   /// Protocol v1.1 on the real host (design doc section 16): Mobile Size resizes the remote to
   /// a phone viewport the page sees (CSS size, DPR, touch support) and the video follows; wheel
   /// deltas scroll and come back as scroll reports; copy, select all and paste round-trip
   /// through `on_clipboard` without the host's clipboard; hand-back restores the agent's size.
-  @Test func mobileViewportScrollAndClipboard() async throws {
+  @Test(.enabled(if: LiveHost.current != nil)) func mobileViewportScrollAndClipboard() async throws
+  {
     let live = try #require(LiveHost.current)
     let page = try #require(live.page(named: "mobile.html"))
     let core = try Self.core()
@@ -67,27 +69,26 @@ struct RemoteBrowserE2ETests {
     let phase = try await core.connect(serverUrl: live.server, expectedUserId: nil)
     guard case .connected = phase else { throw E2EError("not connected: \(phase)") }
     let connector = CoreRemoteBrowserConnector(core: core)
-    let tab = try await connector.createTab(sessionID: live.sessionID, url: page, profile: nil)
-    let session = E2ESession(core: core, sessionID: live.sessionID, tabID: tab.id)
-    defer { session.driver.stop() }
-    #expect(try await eventually(seconds: 30) { session.titleHas("w=1280", "touch=0") })
-    let capabilities = try #require(session.listener.snapshot?.capabilities)
-    #expect(capabilities.viewportScope && capabilities.edit && capabilities.scrollMetrics)
+    try await live.withTab(using: connector, url: page) { tab in
+      let session = E2ESession(core: core, sessionID: live.sessionID, tabID: tab.id)
+      defer { session.driver.stop() }
+      #expect(try await eventually(seconds: 30) { session.titleHas("w=1280", "touch=0") })
+      let capabilities = try #require(session.listener.snapshot?.capabilities)
+      #expect(capabilities.viewportScope && capabilities.edit && capabilities.scrollMetrics)
 
-    let resized = try await checkMobileSize(session)
-    let scrollLatency = try await checkScrollReports(session)
-    try await checkClipboard(session)
+      let resized = try await checkMobileSize(session)
+      let scrollLatency = try await checkScrollReports(session)
+      try await checkClipboard(session)
 
-    // Hand-back gives the agent its size and a desktop page back.
-    session.driver.releaseControl()
-    #expect(try await eventually(seconds: 15) { session.titleHas("w=1280", "dpr=1", "touch=0") })
-    #expect(session.listener.snapshot?.viewportScope == .tab)
-    #expect(session.listener.userNotices.isEmpty, "\(session.listener.userNotices)")
-    session.driver.stop()
-    try await connector.closeTab(sessionID: live.sessionID, tabID: tab.id)
-    print(
-      "remote-browser-e2e v1.1: phone viewport \(resized.width)x\(resized.height);",
-      "wheel to scroll report \(scrollLatency)")
+      // Hand-back gives the agent its size and a desktop page back.
+      session.driver.releaseControl()
+      #expect(try await eventually(seconds: 15) { session.titleHas("w=1280", "dpr=1", "touch=0") })
+      #expect(session.listener.snapshot?.viewportScope == .tab)
+      #expect(session.listener.userNotices.isEmpty, "\(session.listener.userNotices)")
+      print(
+        "remote-browser-e2e v1.1: phone viewport \(resized.width)x\(resized.height);",
+        "wheel to scroll report \(scrollLatency)")
+    }
   }
 
   /// Mobile Size, asked for before control and applied on gaining it: the page sees a phone
@@ -214,9 +215,12 @@ struct RemoteBrowserE2ETests {
     #expect(later.allSatisfy { $0.box.isRed == wasRed }, "a click reached the page after Hand Back")
   }
 
-  static func core() throws -> ClientCore {
+  static func core(
+    http: any HttpTransport = URLSessionHttpTransport(),
+    streams: any EventStreamTransport = URLSessionEventStreamTransport()
+  ) throws -> ClientCore {
     try ClientCore(
-      http: URLSessionHttpTransport(), streams: URLSessionEventStreamTransport(),
+      http: http, streams: streams,
       sockets: URLSessionWebSocketTransport(), clock: SystemClock(), scheduler: TaskScheduler(),
       secureStore: InMemorySecureStore(), entropy: SystemEntropySource(),
       config: HostConfig(
@@ -351,6 +355,30 @@ nonisolated struct LiveHost: Sendable {
     else { return nil }
     return Self(server: server, sessionID: sessionID, page: page)
   }()
+
+  /// Keep the tab alive for the body and await its deletion, including when a test throws.
+  @MainActor
+  func withTab(
+    using connector: any RemoteBrowserConnecting, url: String,
+    _ body: (RemoteBrowserTab) async throws -> Void
+  ) async throws {
+    let tab = try await connector.createTab(sessionID: sessionID, url: url, profile: nil)
+    // A cancelled test still needs a live task to send the DELETE before the core shuts down.
+    func close() async throws {
+      try await Task { try await connector.closeTab(sessionID: sessionID, tabID: tab.id) }.value
+    }
+    do {
+      try await body(tab)
+    } catch {
+      do {
+        try await close()
+      } catch let cleanupError {
+        Issue.record("Could not close remote tab \(tab.id): \(cleanupError)")
+      }
+      throw error
+    }
+    try await close()
+  }
 
   /// Another fixture page beside the configured one.
   func page(named name: String) -> String? {

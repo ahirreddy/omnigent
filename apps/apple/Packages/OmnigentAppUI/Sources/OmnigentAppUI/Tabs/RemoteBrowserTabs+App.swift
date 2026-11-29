@@ -108,7 +108,7 @@ struct RemoteBrowserTabContainer: View {
     .onChange(of: header != nil, initial: true) { attach() }
     .onChange(of: session.remoteBrowsers?.offered == true) { attach() }
     .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("remote-browser-tab")
+    .accessibilityIdentifier("remote-browser-tab/\(sessionID)/\(tabID)")
   }
 
   /// Attaches once the server offers remote tabs and the session's header is known: owners

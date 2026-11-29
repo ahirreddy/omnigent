@@ -6,7 +6,9 @@ import XCTest
 ///
 /// Skipped unless the runner gets `OMNIGENT_E2E_SERVER_URL`, `OMNIGENT_E2E_REMOTE_SESSION_ID` and
 /// `OMNIGENT_E2E_REMOTE_PAGE_URL` (the page in `Tests/Fixtures/remote-browser`), all with the
-/// `TEST_RUNNER_` prefix. `TEST_RUNNER_OMNIGENT_E2E_SHOTS_DIR` also writes each step as a PNG.
+/// `TEST_RUNNER_` prefix. On a server requiring authentication, provide
+/// `TEST_RUNNER_OMNIGENT_E2E_BEARER_TOKEN` for tab teardown.
+/// `TEST_RUNNER_OMNIGENT_E2E_SHOTS_DIR` also writes each step as a PNG.
 final class RemoteBrowserTouchUITests: XCTestCase {
   override func setUp() {
     super.setUp()
@@ -24,7 +26,7 @@ final class RemoteBrowserTouchUITests: XCTestCase {
     let app = support.launch()
     let toggleBox = RemoteBrowserUITestSupport.toggleBox
 
-    try support.openRemoteTab(app) { try shot($0) }
+    try support.openRemoteTab(app, in: self) { try shot($0) }
     let surface = app.descendants(matching: .any)["remote-browser.surface"]
     XCTAssertTrue(surface.waitForExistence(timeout: 60), "the remote tab did not attach")
     let takeOver = app.buttons["remote-browser.takeOver"]

@@ -39,6 +39,7 @@ nonisolated final class ScriptedConnector: RemoteBrowserConnecting {
   }
 
   func closeTab(sessionID: String, tabID: String) throws {
+    try Task.checkCancellation()
     try check()
     closed.withLock { $0.append(tabID) }
   }

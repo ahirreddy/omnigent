@@ -2,7 +2,6 @@ import CoreMedia
 import Foundation
 import OmnigentCoreFFI
 import SwiftUI
-import Synchronization
 import Testing
 
 @testable import OmnigentRemoteBrowser
@@ -10,22 +9,6 @@ import Testing
 #if os(macOS)
   import OmnigentViewTesting
 #endif
-
-/// What a fixture driver told its listener.
-nonisolated private final class FixtureEvents: RemoteBrowserListener {
-  private let states = Mutex<[RemoteBrowserSnapshot]>([])
-  private let notices = Mutex<[RemoteBrowserNotice]>([])
-
-  var lastState: RemoteBrowserSnapshot? { states.withLock { $0.last } }
-  var noticeMessages: [String] { notices.withLock { $0.map(\.message) } }
-
-  func onState(snapshot: RemoteBrowserSnapshot) { states.withLock { $0.append(snapshot) } }
-  func onVideo(frame: VideoFrame) {}
-  func onStill(still: StillImage) {}
-  func onClosed(reason: RemoteTabClosedReason?) {}
-  func onNotice(notice: RemoteBrowserNotice) { notices.withLock { $0.append(notice) } }
-  func onClipboard(op operation: RemoteEditOp, text: String) {}
-}
 
 /// A folder read as a resource bundle, so a fixture's files can be absent or unreadable.
 private struct FixtureFolder {
@@ -84,7 +67,7 @@ struct FixtureResourceFailureTests {
   }
 
   /// A driver over `folder` for a tab that exists.
-  private func driver(_ resources: Bundle, events: FixtureEvents)
+  private func driver(_ resources: Bundle, events: RecordingBrowserListener)
     -> any RemoteBrowserDriverProtocol
   {
     let host = FixtureRemoteBrowser(profiles: [], latency: .milliseconds(1), resources: resources)
@@ -96,7 +79,7 @@ struct FixtureResourceFailureTests {
   func noStream() async throws {
     let folder = try FixtureFolder()
     defer { folder.remove() }
-    let events = FixtureEvents()
+    let events = RecordingBrowserListener()
     let driver = driver(try folder.bundle, events: events)
     defer { driver.stop() }
     driver.start()
@@ -115,12 +98,12 @@ struct FixtureResourceFailureTests {
   func noThumbnail() throws {
     let folder = try FixtureFolder()
     defer { folder.remove() }
-    let absent = FixtureEvents()
+    let absent = RecordingBrowserListener()
     driver(try folder.bundle, events: absent).requestStill(kind: .thumbnail)
     #expect(absent.noticeMessages.first?.contains("thumbnail_320x200.jpg") == true)
 
     try folder.addUnreadable("thumbnail_320x200.jpg")
-    let unreadable = FixtureEvents()
+    let unreadable = RecordingBrowserListener()
     driver(try FixtureFolder.readAgain(folder), events: unreadable).requestStill(kind: .thumbnail)
     #expect(unreadable.noticeMessages.count == 1)
     #expect(unreadable.noticeMessages != absent.noticeMessages)
@@ -131,7 +114,7 @@ struct FixtureResourceFailureTests {
     let folder = try FixtureFolder()
     defer { folder.remove() }
     try folder.addStream(FixtureVideoStream.large)
-    let events = FixtureEvents()
+    let events = RecordingBrowserListener()
     let driver = driver(try folder.bundle, events: events)
     defer { driver.stop() }
     driver.start()

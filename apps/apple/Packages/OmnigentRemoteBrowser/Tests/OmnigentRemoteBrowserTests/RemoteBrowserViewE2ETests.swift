@@ -22,52 +22,49 @@
       let phase = try await core.connect(serverUrl: live.server, expectedUserId: nil)
       guard case .connected = phase else { throw E2EError("not connected: \(phase)") }
       let connector = CoreRemoteBrowserConnector(core: core)
-      let tab = try await connector.createTab(
-        sessionID: live.sessionID, url: live.page, profile: nil)
+      try await live.withTab(using: connector, url: live.page) { tab in
+        let store = RemoteBrowserStore(sessionID: live.sessionID, tabID: tab.id)
+        let surface = HiddenSurface(store: store)
+        store.attach(using: connector, mode: .control, hostID: nil)
+        defer { store.detach() }
+        #expect(
+          try await eventually(seconds: 30) { store.navigation.title == "RB test page" },
+          "the page did not load: \(store.navigation.title)")
+        store.takeControl()
+        #expect(try await eventually(seconds: 10) { store.canSendInput }, "control was not taken")
 
-      let store = RemoteBrowserStore(sessionID: live.sessionID, tabID: tab.id)
-      let surface = HiddenSurface(store: store)
-      store.attach(using: connector, mode: .control, hostID: nil)
-      defer { store.detach() }
-      #expect(
-        try await eventually(seconds: 30) { store.navigation.title == "RB test page" },
-        "the page did not load: \(store.navigation.title)")
-      store.takeControl()
-      #expect(try await eventually(seconds: 10) { store.canSendInput }, "control was not taken")
+        // Click the field, type, then click the button.
+        try surface.click(css: CGPoint(x: 300, y: 70))
+        try surface.type("hello", keyCodes: [4, 14, 37, 37, 31])
+        #expect(
+          try await eventually(seconds: 10) { store.navigation.title.hasSuffix("typed:hello") },
+          "typing did not reach the page: \(store.navigation.title)")
+        try surface.click(css: CGPoint(x: 700, y: 70))
+        #expect(
+          try await eventually(seconds: 10) { store.navigation.title.hasSuffix("clicked:1") },
+          "the click did not reach the page: \(store.navigation.title)")
 
-      // Click the field, type, then click the button.
-      try surface.click(css: CGPoint(x: 300, y: 70))
-      try surface.type("hello", keyCodes: [4, 14, 37, 37, 31])
-      #expect(
-        try await eventually(seconds: 10) { store.navigation.title.hasSuffix("typed:hello") },
-        "typing did not reach the page: \(store.navigation.title)")
-      try surface.click(css: CGPoint(x: 700, y: 70))
-      #expect(
-        try await eventually(seconds: 10) { store.navigation.title.hasSuffix("clicked:1") },
-        "the click did not reach the page: \(store.navigation.title)")
+        // A wheel over the list scrolls it.
+        try surface.scroll(css: CGPoint(x: 400, y: 500), pixels: -400)
+        #expect(
+          try await eventually(seconds: 10) { store.navigation.title.contains("scrolled:") },
+          "the scroll did not reach the page: \(store.navigation.title)")
 
-      // A wheel over the list scrolls it.
-      try surface.scroll(css: CGPoint(x: 400, y: 500), pixels: -400)
-      #expect(
-        try await eventually(seconds: 10) { store.navigation.title.contains("scrolled:") },
-        "the scroll did not reach the page: \(store.navigation.title)")
-
-      // Handed back, clicks stay here; taken again, they reach the page.
-      store.releaseControl()
-      #expect(try await eventually(seconds: 10) { !store.canSendInput }, "control stayed here")
-      try surface.click(css: CGPoint(x: 700, y: 70))
-      try await Task.sleep(for: .seconds(1))
-      #expect(
-        !store.navigation.title.hasSuffix("clicked:2"), "a click reached the page after Hand Back")
-      store.takeControl()
-      #expect(try await eventually(seconds: 10) { store.canSendInput }, "control was not retaken")
-      try surface.click(css: CGPoint(x: 700, y: 70))
-      #expect(
-        try await eventually(seconds: 10) { store.navigation.title.hasSuffix("clicked:2") },
-        "a click after Take Over did not reach the page: \(store.navigation.title)")
-
-      store.detach()
-      try await connector.closeTab(sessionID: live.sessionID, tabID: tab.id)
+        // Handed back, clicks stay here; taken again, they reach the page.
+        store.releaseControl()
+        #expect(try await eventually(seconds: 10) { !store.canSendInput }, "control stayed here")
+        try surface.click(css: CGPoint(x: 700, y: 70))
+        try await Task.sleep(for: .seconds(1))
+        #expect(
+          !store.navigation.title.hasSuffix("clicked:2"), "a click reached the page after Hand Back"
+        )
+        store.takeControl()
+        #expect(try await eventually(seconds: 10) { store.canSendInput }, "control was not retaken")
+        try surface.click(css: CGPoint(x: 700, y: 70))
+        #expect(
+          try await eventually(seconds: 10) { store.navigation.title.hasSuffix("clicked:2") },
+          "a click after Take Over did not reach the page: \(store.navigation.title)")
+      }
     }
   }
 
