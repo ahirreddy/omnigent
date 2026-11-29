@@ -18,6 +18,43 @@ struct WorkspaceMarkdownTableTests {
     #expect(MarkdownTableSource(table.source)?.text(at: cell) == "**ok** \\| 値")
   }
 
+  @Test(
+    "a chosen table size creates one Markdown table, preserving adjacent paragraphs and delimiter padding"
+  )
+  func insertAndAlign() throws {
+    let text = "前\n\nreplace me\n後"
+    let range = NSRange(try #require(text.range(of: "replace me")), in: text)
+    let change = try #require(
+      MarkdownTableSource.insertion(rows: 3, columns: 2, into: text, at: range))
+    let full = text.replacingCharacters(
+      in: try #require(Range(change.range, in: text)), with: change.text)
+    let document = MarkdownEditingDocument(full)
+    #expect(document.blocks.count == 3 && document.blocks[1].isTable)
+    let table = try #require(MarkdownTableSource(document.blocks[1].source))
+    #expect(table.width == 2 && table.rows.count == 3)
+    let selected = document.rangeInDocument(
+      .init(location: 1, length: 0), block: document.blocks[1])
+    let inserted = try #require(
+      document.insertTable(
+        rows: 2, columns: 3, editing: nil, selection: nil, selectedSource: selected))
+    #expect(document.blocks.count == 4 && document.blocks[2] === inserted && inserted.isTable)
+    #expect(MarkdownTableSource(inserted.source)?.width == 3)
+    var padded = try #require(MarkdownTableSource("| A | B |\n| --- |   -----  |"))
+    padded.align(column: 1, to: .center)
+    #expect(padded.source.hasSuffix("| --- |   :-----:  |"))
+    padded.align(column: 1, to: .right)
+    #expect(padded.alignment(of: 1) == .right && padded.source.hasSuffix("| --- |   -----:  |"))
+    padded.align(column: 1, to: .left)
+    #expect(padded.alignment(of: 1) == .left && padded.source.hasSuffix("| --- |   :-----  |"))
+    padded.align(column: 1, to: nil)
+    #expect(padded.alignment(of: 1) == nil && padded.source.hasSuffix("| --- |   -----  |"))
+    let one = try #require(
+      MarkdownTableSource.insertion(
+        rows: 1, columns: 1, into: "", at: .init(location: 0, length: 0)))
+    #expect(MarkdownTableSource(one.text)?.width == 1)
+    #expect(MarkdownTableSource.insertion(rows: 0, columns: 1, into: "", at: range) == nil)
+  }
+
   @Test("rows, columns and their alignment move together and a one-column table stays Markdown")
   func structure() throws {
     var table = try #require(MarkdownTableSource("A | B\n:--- | ---:\nα | β\none"))

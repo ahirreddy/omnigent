@@ -95,6 +95,7 @@ struct FileEditorView: View {
 struct MarkdownToolbar: View {
   let controller: CodeEditorController
   var copyDocument: (() -> Void)?
+  var insertTable: ((Int, Int) -> Void)?
 
   private static let groups: [[MarkdownFormat]] = [
     [.paragraph, .heading1, .heading2, .heading3, .quote],
@@ -110,6 +111,7 @@ struct MarkdownToolbar: View {
           ForEach(group) { format in button(format) }
         }
         Divider().frame(height: 16)
+        MarkdownTablePicker(insert: insertTable ?? controller.insertTable)
         Button("Copy Markdown", systemImage: "doc.on.doc") {
           if let copyDocument {
             copyDocument()

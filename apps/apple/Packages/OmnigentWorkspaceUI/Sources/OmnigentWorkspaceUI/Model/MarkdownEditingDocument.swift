@@ -147,6 +147,37 @@ final class MarkdownEditingDocument {
 }
 
 extension MarkdownEditingDocument {
+  /// Insert at the active prose caret. A selected table or code block keeps its contents intact.
+  func insertTable(
+    rows: Int, columns: Int, editing: MarkdownEditingBlock?, selection: NSRange?,
+    selectedSource: NSRange?
+  ) -> MarkdownEditingBlock? {
+    let text = source
+    var range = NSRange(location: text.utf16.count, length: 0)
+    if let block = editing ?? selectedSource.flatMap({ block(containing: $0.location) }) {
+      let end = NSRange(location: block.source.utf16.count, length: 0)
+      let local = editing != nil && !block.isCode && !block.isTable ? (selection ?? end) : end
+      range = rangeInDocument(local, block: block)
+    }
+    guard
+      let change = MarkdownTableSource.insertion(
+        rows: rows, columns: columns, into: text, at: range),
+      let replacement = Range(range, in: text)
+    else { return nil }
+    replace(text.replacingCharacters(in: replacement, with: change.text))
+    return block(containing: change.selection.location)
+  }
+
+  private func block(containing offset: Int) -> MarkdownEditingBlock? {
+    var start = 0
+    for block in blocks {
+      let end = start + block.fullSource.utf16.count
+      if (start..<end).contains(offset) { return block }
+      start = end
+    }
+    return nil
+  }
+
   /// Makes a finished cell or structural edit part of the window's undo history.
   func rememberTableChange(from previous: String, editor: FileEditor, undo: UndoManager?) {
     let expected = source

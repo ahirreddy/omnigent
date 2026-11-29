@@ -7,6 +7,7 @@ struct WorkspaceRichMarkdownEditor: View {
   let focusedComment: FileCommentLine?
   let onSelection: (NSRange?) -> Void
   @State private var requestedSelection: MarkdownBlockSelection?
+  @Environment(\.undoManager) private var undo
   @State private var document = MarkdownEditingDocument()
   @State private var hasLoaded = false
   @State private var active: Int?
@@ -18,11 +19,15 @@ struct WorkspaceRichMarkdownEditor: View {
 
   var body: some View {
     ScrollViewReader { proxy in
+      let insert: (Int, Int) -> Void = { rows, columns in
+        insertTable(rows: rows, columns: columns, using: proxy)
+      }
       VStack(spacing: 0) {
         HStack {
           if active != nil {
-            MarkdownToolbar(controller: controller, copyDocument: copy)
+            MarkdownToolbar(controller: controller, copyDocument: copy, insertTable: insert)
           } else {
+            MarkdownTablePicker(insert: insert)
             Button("Copy Markdown", systemImage: "doc.on.doc", action: copy)
               .labelStyle(.iconOnly).accessibilityIdentifier("workspace.editor.copyMarkdown")
           }
@@ -145,6 +150,22 @@ struct WorkspaceRichMarkdownEditor: View {
   private func setSelection(_ range: NSRange?) {
     selected = range
     onSelection(range)
+  }
+
+  private func insertTable(rows: Int, columns: Int, using proxy: ScrollViewProxy) {
+    let before = document.source
+    let block = document.blocks.first { $0.id == active }
+    guard
+      let table = document.insertTable(
+        rows: rows, columns: columns, editing: block, selection: controller.selectedRange,
+        selectedSource: selected)
+    else { return }
+    active = nil
+    requestedSelection = nil
+    editor.textEdited { document.source }
+    document.rememberTableChange(from: before, editor: editor, undo: undo)
+    setSelection(nil)
+    Task { @MainActor in proxy.scrollTo(table.id, anchor: .center) }
   }
 
   private func copy() {

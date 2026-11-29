@@ -67,9 +67,11 @@ struct WorkspaceMarkdownTable: View {
   }
 
   private func alignment(_ table: MarkdownTableSource, column: Int) -> Alignment {
-    let rule = table.delimiter.text(column)
-    if rule.hasSuffix(":") { return rule.hasPrefix(":") ? .center : .trailing }
-    return .leading
+    switch table.alignment(of: column) {
+    case .center: .center
+    case .right: .trailing
+    default: .leading
+    }
   }
 
   @ViewBuilder private func cell(_ cell: Cell, table: MarkdownTableSource) -> some View {
@@ -215,6 +217,10 @@ struct WorkspaceMarkdownTable: View {
         move(axis, from: index, to: index + 1)
       }.disabled(index + 1 >= count)
       Divider()
+      if !row {
+        alignmentPicker(column: index)
+        Divider()
+      }
       Button(row ? "Delete Row" : "Delete Column", role: .destructive) {
         remove(axis, at: index)
       }
@@ -232,6 +238,22 @@ struct WorkspaceMarkdownTable: View {
       else { return false }
       move(axis, from: from, to: index)
       return true
+    }
+  }
+
+  private func alignmentPicker(column: Int) -> some View {
+    Picker(
+      "Column Alignment",
+      selection: Binding(
+        get: { table?.alignment(of: column) },
+        set: { alignment in
+          change { $0.align(column: column, to: alignment) }
+        })
+    ) {
+      Text("Default").tag(MarkdownTableSource.ColumnAlignment?.none)
+      ForEach(MarkdownTableSource.ColumnAlignment.allCases, id: \.self) { alignment in
+        Text(alignment.rawValue.capitalized).tag(Optional(alignment))
+      }
     }
   }
 

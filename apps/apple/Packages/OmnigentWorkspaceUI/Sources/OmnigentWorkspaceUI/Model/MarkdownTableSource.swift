@@ -69,6 +69,28 @@ struct MarkdownTableSource: Equatable {
   }
 
   enum Axis: String, CaseIterable { case row, column }
+  enum ColumnAlignment: String, CaseIterable { case left, center, right }
+  static let sizes = 1...6
+
+  /// Insert a block at the caret, keeping blank lines between it and neighboring paragraphs.
+  static func insertion(rows: Int, columns: Int, into source: String, at selection: NSRange)
+    -> TextReplacement?
+  {
+    guard sizes.contains(rows), sizes.contains(columns), let range = Range(selection, in: source)
+    else { return nil }
+    let row = "|" + String(repeating: "  |", count: columns)
+    let delimiter = "|" + String(repeating: " --- |", count: columns)
+    let table = ([row, delimiter] + Array(repeating: row, count: rows - 1)).joined(separator: "\n")
+    let before = source[..<range.lowerBound]
+    let after = source[range.upperBound...]
+    let prefix =
+      before.isEmpty || before.hasSuffix("\n\n") ? "" : (before.hasSuffix("\n") ? "\n" : "\n\n")
+    let suffix =
+      after.isEmpty || after.hasPrefix("\n\n") ? "" : (after.hasPrefix("\n") ? "\n" : "\n\n")
+    return TextReplacement(
+      range: selection, text: prefix + table + suffix,
+      selection: NSRange(location: selection.location + prefix.utf16.count + 2, length: 0))
+  }
   var rows: [MarkdownTableRow]
   var delimiter: MarkdownTableRow
   private let before: [String]
@@ -119,6 +141,20 @@ struct MarkdownTableSource: Equatable {
   }
 
   mutating func set(_ text: String, at cell: Cell) { rows[cell.row].setCell(cell.column, to: text) }
+
+  func alignment(of column: Int) -> ColumnAlignment? {
+    let rule = delimiter.text(column)
+    if rule.hasSuffix(":") { return rule.hasPrefix(":") ? .center : .right }
+    return rule.hasPrefix(":") ? .left : nil
+  }
+
+  mutating func align(column: Int, to alignment: ColumnAlignment?) {
+    let dashes = delimiter.text(column).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+    let leading = alignment == .left || alignment == .center
+    let trailing = alignment == .right || alignment == .center
+    let rule = (leading ? ":" : "") + dashes + (trailing ? ":" : "")
+    delimiter.setCell(column, to: rule)
+  }
 
   mutating func insert(_ axis: Axis, at index: Int) {
     if axis == .row {

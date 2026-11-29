@@ -16,10 +16,25 @@ final class CodeEditorController {
 
   /// Applies `format` to the selection.
   func apply(_ format: MarkdownFormat) {
-    guard let textView else { return }
+    replace { MarkdownFormatting.apply(format, to: $0, selection: $1) }
+  }
+
+  var selectedRange: NSRange? {
     #if os(macOS)
-      let replacement = MarkdownFormatting.apply(
-        format, to: textView.string, selection: textView.selectedRange())
+      textView?.selectedRange()
+    #else
+      textView?.selectedRange
+    #endif
+  }
+
+  func insertTable(rows: Int, columns: Int) {
+    replace { MarkdownTableSource.insertion(rows: rows, columns: columns, into: $0, at: $1) }
+  }
+
+  private func replace(_ action: (String, NSRange) -> TextReplacement?) {
+    guard let textView, let selectedRange else { return }
+    #if os(macOS)
+      guard let replacement = action(textView.string, selectedRange) else { return }
       guard textView.shouldChangeText(in: replacement.range, replacementString: replacement.text)
       else { return }
       unsafe textView.textStorage?.replaceCharacters(in: replacement.range, with: replacement.text)
@@ -27,8 +42,7 @@ final class CodeEditorController {
       textView.setSelectedRange(replacement.selection)
       unsafe textView.window?.makeFirstResponder(textView)
     #else
-      let replacement = MarkdownFormatting.apply(
-        format, to: textView.text, selection: textView.selectedRange)
+      guard let replacement = action(textView.text, selectedRange) else { return }
       guard
         let start = textView.position(
           from: textView.beginningOfDocument, offset: replacement.range.location),
