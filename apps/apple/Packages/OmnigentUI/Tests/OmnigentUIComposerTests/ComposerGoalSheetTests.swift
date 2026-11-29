@@ -88,6 +88,20 @@
       #expect(log.events == ["clear", "active:false", "dismiss", "submit:Ship it:100"])
     }
 
+    @Test("A goal arriving after the sheet opens updates untouched fields and preserves an edit")
+    func lateGoalWhileEditing() throws {
+      let screen = open(GoalSheetState(mode: .managed(goal: nil)))
+      defer { screen.close() }
+      try screen.type("My new objective", intoField: 0)
+      let goal = ComposerGoal(objective: "Remote objective", status: "paused", tokenBudget: 500)
+      screen.host.rootView = GoalSheet(
+        state: GoalSheetState(mode: .managed(goal: goal)),
+        actions: GoalSheetActions(submit: { _, _ in }, dismiss: {}))
+      screen.settle()
+      #expect(try screen.shows("Paused"))
+      #expect(screen.fields.map(\.stringValue) == ["My new objective", "500"])
+    }
+
     @Test("a paused goal offers Resume; one that can do neither offers only Clear")
     func pausedGoal() throws {
       let paused = open(
@@ -118,6 +132,29 @@
       try screen.type("Done", intoField: 0)
       try screen.tapButton(fromEnd: 0)
       #expect(log.events == ["submit:Done:none"])
+    }
+
+    @Test("A reported Claude goal shows its status and clears through the command control")
+    func reportedCommandGoal() throws {
+      let goal = ComposerGoal(objective: "Finish the review", status: "active")
+      let state = GoalSheetState(mode: .command(backend: "Claude", goal: goal))
+      let screen = open(state)
+      defer { screen.close() }
+      #expect(try screen.shows("Claude goal"))
+      #expect(try screen.shows("Active"))
+      #expect(try !screen.shows("Pause"))
+      #expect(try !screen.shows("Token budget"))
+      #expect(screen.fields.first?.stringValue == goal.objective)
+      try screen.tapButton(fromEnd: 2)
+      #expect(log.events == ["clear"])
+
+      var readOnly = state
+      readOnly.isReadOnly = true
+      let viewer = open(readOnly)
+      defer { viewer.close() }
+      #expect(try viewer.shows("Active"))
+      #expect(try !viewer.shows("Clear Goal"))
+      #expect(viewer.buttons.count == 1)
     }
 
     @Test("while busy nothing saves, and a failure says why")

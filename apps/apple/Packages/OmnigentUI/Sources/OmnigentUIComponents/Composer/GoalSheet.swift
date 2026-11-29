@@ -7,7 +7,7 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
     /// Set, pause and clear through the server, with progress; `goal` is the current one.
     case managed(goal: ComposerGoal?)
     /// Started as a `/goal` message to `backend` ("Claude", "Codex").
-    case command(backend: String)
+    case command(backend: String, goal: ComposerGoal? = nil)
   }
 
   /// The mode.
@@ -34,10 +34,11 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
     self.isReadOnly = isReadOnly
   }
 
-  /// The current goal, for a managed goal that has one.
+  /// The current goal the host reported.
   public var goal: ComposerGoal? {
-    if case .managed(let goal) = mode { return goal }
-    return nil
+    switch mode {
+    case .managed(let goal), .command(_, let goal): goal
+    }
   }
 }
 
@@ -110,12 +111,14 @@ public struct GoalSheet: View {
         TextField(fieldTitle, text: $objective, axis: .vertical)
           .lineLimit(2...6)
           .accessibilityIdentifier("goal-objective")
-        if case .managed(let goal) = state.mode {
+        if case .managed = state.mode {
           TextField("Token budget", text: $budget, prompt: Text("No limit"))
             .accessibilityIdentifier("goal-token-budget")
-          if let goal {
-            LabeledContent("Status", value: goal.status)
-            if !goal.usage.isEmpty { LabeledContent("Used", value: goal.usage) }
+        }
+        if let goal = state.goal {
+          LabeledContent("Status", value: goal.statusLabel)
+          if case .managed = state.mode, !goal.usage.isEmpty {
+            LabeledContent("Used", value: goal.usage)
           }
         }
       }
@@ -129,12 +132,19 @@ public struct GoalSheet: View {
     .padding(Theme.Spacing.extraLarge)
     .frame(minWidth: 420)
     .accessibilityIdentifier("goal-sheet")
+    .onChange(of: state.goal) { old, new in
+      if objective == old?.objective ?? "" { objective = new?.objective ?? "" }
+      if budget == old?.tokenBudget.map(String.init) ?? "" {
+        budget = new?.tokenBudget.map(String.init) ?? ""
+      }
+    }
   }
 
   private var title: String {
     switch state.mode {
     case .managed(let goal): goal == nil ? "Set a goal" : "Goal"
-    case .command(let backend): "Start a \(backend) goal"
+    case .command(let backend, let goal):
+      goal == nil ? "Start a \(backend) goal" : "\(backend) goal"
     }
   }
 
@@ -168,7 +178,7 @@ public struct GoalSheet: View {
   private var submitTitle: String {
     switch state.mode {
     case .managed(let goal): goal == nil ? "Set Goal" : "Update Goal"
-    case .command: "Start Goal"
+    case .command(_, let goal): goal == nil ? "Start Goal" : "Update Goal"
     }
   }
 }

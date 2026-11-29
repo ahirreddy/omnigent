@@ -5,10 +5,6 @@ import SwiftUI
 struct ComposerIndicatorsView: View {
   let indicators: ComposerTaskIndicators
   let actions: ComposerIndicatorActions
-  /// The goal's objective beside its glyph; the CLI status line shows the glyph alone, as the web
-  /// does, with the objective in the tooltip.
-  var showsGoalObjective = true
-
   var body: some View {
     HStack(spacing: Theme.Spacing.small) {
       if indicators.backgroundTasks > 0 {
@@ -18,29 +14,36 @@ struct ComposerIndicatorsView: View {
         SubagentsButton(indicators: indicators, open: actions.openSubagent)
       }
       if let goal = indicators.goal {
-        goalPill(goal)
+        ComposerGoalButton(goal: goal, open: actions.openGoal)
       }
     }
   }
 
-  private func goalPill(_ goal: ComposerGoal) -> some View {
+}
+
+/// Opens the current session's goal, keeping the objective and status visible in both chat styles.
+struct ComposerGoalButton: View {
+  let goal: ComposerGoal
+  let open: (@MainActor () -> Void)?
+
+  var body: some View {
     Button {
-      actions.openGoal?()
+      open?()
     } label: {
-      Label {
-        Text(goal.objective).lineLimit(1).truncationMode(.tail)
+      HStack(spacing: Theme.Spacing.tiny) {
+        Image(systemName: goal.symbol)
+        Text(goal.statusLabel).fontWeight(.medium)
+        Text(verbatim: goal.objective)
+          .lineLimit(1).truncationMode(.tail)
           .frame(maxWidth: Theme.Control.serverNameWidth, alignment: .leading)
           .fixedSize(horizontal: true, vertical: false)
-      } icon: {
-        Image(systemName: goal.canResume ? "pause.circle" : "target")
       }
-      .labelStyle(GoalLabelStyle(showsTitle: showsGoalObjective))
       .foregroundStyle(.secondary)
       .contentShape(Rectangle())
     }
-    .disabled(actions.openGoal == nil)
-    .help("Goal (\(goal.status)): \(goal.objective)")
-    .accessibilityLabel("Goal, \(goal.status)")
+    .disabled(open == nil)
+    .help(goal.detail)
+    .accessibilityLabel("Goal, \(goal.statusLabel)")
     .accessibilityValue(goal.objective)
     .accessibilityIdentifier("composer-goal")
   }
@@ -321,14 +324,5 @@ private struct SubagentStatusLabel: View {
     case .failed: Theme.failure
     default: ThemeColor.secondary
     }
-  }
-}
-
-/// The goal pill's glyph with or without its objective.
-private struct GoalLabelStyle: LabelStyle {
-  let showsTitle: Bool
-
-  @ViewBuilder func makeBody(configuration: Configuration) -> some View {
-    if showsTitle { Label(configuration) } else { configuration.icon }
   }
 }

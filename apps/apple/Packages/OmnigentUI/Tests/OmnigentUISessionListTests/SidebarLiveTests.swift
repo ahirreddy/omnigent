@@ -89,6 +89,31 @@ struct SidebarArrangementTests {
       try screen.shownText().filter { $0 == "Needs you" }.count
     }
 
+    @Test("Sidebar goals follow the reporting session and disappear on an explicit clear")
+    func goalBySession() throws {
+      let spy = SidebarSpy(Self.state)
+      let source = SidebarLiveSource()
+      let beta = try #require(Self.state.list.sessions.first)
+      source.rows[beta.id] = SidebarRowContent(session: beta)
+      let screen = sidebar(spy, source)
+      defer { screen.close() }
+      let objective = "Rebuild the index"
+      let active = ComposerGoal(objective: objective, status: "active")
+      source.rows[beta.id]?.info.goal = active
+      screen.settle()
+      #expect(try screen.shownText().contains("Active · Rebuild the index"))
+      let info = try #require(source.rows[beta.id]?.info)
+      #expect(SessionRowTooltip.text(beta, info: info, now: .now).contains(active.detail))
+
+      source.rows[beta.id]?.info.goal?.status = "complete"
+      screen.settle()
+      #expect(try screen.shownText().contains("Complete · Rebuild the index"))
+      source.rows[beta.id]?.info.goal = nil
+      screen.settle()
+      #expect(try !screen.shownText().contains { $0.contains(objective) })
+      #expect(try screen.shownText().contains("Gamma"))
+    }
+
     @Test("A row draws its session as it is now, and the state's where the host has none")
     func rowDrawsTheLiveSession() throws {
       let spy = SidebarSpy(Self.state)

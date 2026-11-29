@@ -35,6 +35,28 @@ nonisolated public struct ComposerGoal: Hashable, Sendable {
     self.canResume = canResume
   }
 
+  /// The current status in the sidebar, composer and goal sheet.
+  public var statusLabel: String {
+    switch status {
+    case "budgetLimited": "Budget limited"
+    case "usageLimited": "Usage limited"
+    default: status.prefix(1).uppercased() + status.dropFirst()
+    }
+  }
+
+  /// The goal mark also distinguishes completed and paused goals without color.
+  public var symbol: String {
+    switch status {
+    case "complete", "completed": "checkmark.circle"
+    case "paused": "pause.circle"
+    case "blocked", "budgetLimited", "usageLimited": "exclamationmark.circle"
+    default: "target"
+    }
+  }
+
+  /// Status and objective, including when the sidebar truncates the objective.
+  public var detail: String { "Goal (\(statusLabel)): \(objective)" }
+
   /// "1,200 / 40,000 tokens · 3 min" (web `formatGoalUsage`).
   /// - Parameters:
   ///   - tokensUsed: Tokens spent.

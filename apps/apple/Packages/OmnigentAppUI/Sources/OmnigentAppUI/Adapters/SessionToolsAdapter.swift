@@ -63,7 +63,7 @@ enum SessionToolsAdapter {
     extras.newSideChat = sideChat(store, routes: routes)
     switch goalControl(store, summary: summary) {
     case .managed: extras.setGoal = routes.showGoal
-    case .command: if !readOnly { extras.setGoal = routes.showGoal }
+    case .command: if !readOnly || tools.goal != nil { extras.setGoal = routes.showGoal }
     case nil: break
     }
     // Every viewer sees the Plan mode badge; only a writer can switch it.
@@ -244,7 +244,7 @@ enum SessionToolsAdapter {
     let mode: GoalSheetState.Mode
     switch goalControl(store, summary: summary) {
     case .managed: mode = .managed(goal: tools.goal.map(goal))
-    case .command(let backend): mode = .command(backend: backend)
+    case .command(let backend): mode = .command(backend: backend, goal: tools.goal.map(goal))
     case nil: return nil
     }
     return GoalSheetState(
@@ -258,20 +258,29 @@ enum SessionToolsAdapter {
     dismiss: @escaping @MainActor () -> Void, report: @escaping @MainActor (String) -> Void
   ) -> GoalSheetActions {
     let tools = store.tools
-    guard case .managed = goalControl(store, summary: summary) else {
-      return GoalSheetActions(
-        submit: { condition, _ in
-          guard let command = goalCommand(condition: condition) else { return }
-          let composer = store.composer
-          // The goal goes out as a message; a draft in progress is never sent with it.
-          guard composer.text.isEmpty, composer.attachments.items.isEmpty else {
-            report("Send or clear the message you are writing before starting a goal.")
-            return
-          }
-          composer.text = command
-          dismiss()
-          Task { await composer.send() }
-        }, dismiss: dismiss)
+    if case .command = goalControl(store, summary: summary) {
+      let send: @MainActor (String) -> Void = { condition in
+        guard !ComposerAdapter.isReadOnly(store), let command = goalCommand(condition: condition)
+        else { return }
+        let composer = store.composer
+        guard composer.text.isEmpty, composer.attachments.items.isEmpty, composer.quotes.isEmpty,
+          composer.mentions.isEmpty, composer.reviewComments.isEmpty
+        else {
+          report("Send or clear the message you are writing before changing the goal.")
+          return
+        }
+        composer.text = command
+        dismiss()
+        Task { await composer.send() }
+      }
+      var actions = GoalSheetActions(submit: { condition, _ in send(condition) }, dismiss: dismiss)
+      // A native Claude control accepts clear. A framework agent named Polly only starts goals.
+      if goalControl(store, summary: nil) == .command(backend: "Claude"),
+        !ComposerAdapter.isReadOnly(store)
+      {
+        actions.clear = { send("clear") }
+      }
+      return actions
     }
     return GoalSheetActions(
       submit: { objective, budget in
@@ -293,37 +302,5 @@ enum SessionToolsAdapter {
         tools.dismissError()
         dismiss()
       })
-  }
-}
-
-/// Reads a managed goal once the session's harness is known, and presents the goal sheet.
-struct SessionGoalPresenter: ViewModifier {
-  let conversation: ConversationStore
-  let summary: OmnigentCoreFFI.SessionSummary?
-  @Binding var isPresented: Bool
-  let report: @MainActor (String) -> Void
-
-  func body(content: Content) -> some View {
-    content
-      .task(id: conversation.header?.settings?.wrapper) {
-        if case .managed = SessionToolsAdapter.goalControl(conversation, summary: summary) {
-          await conversation.tools.loadGoal()
-        }
-      }
-      // A session with a Goal control takes `/goal` as the sheet's command.
-      .onChange(
-        of: SessionToolsAdapter.goalControl(conversation, summary: summary) != nil, initial: true
-      ) { _, offers in conversation.composer.offersGoal = offers }
-      .sheet(isPresented: $isPresented) {
-        if let goal = SessionToolsAdapter.goalSheet(conversation, summary: summary) {
-          GoalSheet(
-            state: goal,
-            actions: SessionToolsAdapter.goalActions(
-              conversation, summary: summary, dismiss: { isPresented = false }, report: report)
-          )
-          // The fields start from the goal, so they refill once it has been read.
-          .id(conversation.tools.isGoalLoaded)
-        }
-      }
   }
 }

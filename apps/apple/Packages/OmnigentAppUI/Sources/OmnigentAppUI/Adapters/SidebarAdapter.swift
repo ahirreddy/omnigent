@@ -3,10 +3,8 @@ import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
 
-/// Builds the sidebar's view state from the session list. Ordering, search and filtering stay the
-/// core's (its session index); every attention glyph and count comes from the list's shared
-/// attention model (`SessionListStore.attention(of:)` and `attentionTotals`), so the row, the
-/// Running and Needs you counts and the Inbox badge agree with the Dock and menu bar.
+/// Builds sidebar rows from the core's session index. Counts and attention marks use the
+/// same model as the Dock and menu bar.
 enum SidebarAdapter {
   static func creatorLookup(_ connection: ConnectionStore) -> SessionCreatorLookup? {
     guard !connection.isOffline, let creation = connection.creationStore else { return nil }
@@ -118,27 +116,38 @@ enum SidebarAdapter {
     attention.state == .needsYou ? Int(attention.requests) : nil
   }
 
-  /// The sidebar's readers of `list` as it is now. Each reads one session, or the totals, so
-  /// the view that calls one is drawn again for that session or those totals alone.
-  static func live(_ list: SessionListStore, pages: PagesStore? = nil) -> SidebarLive {
+  /// Each sidebar row observes its own session apart from the totals.
+  static func live(
+    _ list: SessionListStore, pages: PagesStore? = nil,
+    openConversation: @escaping @MainActor (String) -> ConversationStore? = { _ in nil }
+  ) -> SidebarLive {
     SidebarLive(
-      row: { id, showsDraft in row(id, list: list, showsDraft: showsDraft) },
+      row: { id, showsDraft in
+        row(id, list: list, showsDraft: showsDraft, openConversation: openConversation)
+      },
       counts: { counts(list.attentionTotals, list: list, pages: pages) })
   }
 
-  /// One session's row from the list; `nil` for a session it does not have.
-  static func row(_ id: String, list: SessionListStore, showsDraft: Bool) -> SidebarRowContent? {
+  static func row(
+    _ id: String, list: SessionListStore, showsDraft: Bool,
+    openConversation: (String) -> ConversationStore? = { _ in nil }
+  ) -> SidebarRowContent? {
     guard let session = list.session(id) else { return nil }
     let attention = list.attention(of: id)
     // A child's parents without their activity, so a message to one does not redraw it.
-    let info = rowInfo(
+    var info = rowInfo(
       session, isOwned: list.isOwned(session), environments: list.hostEnvironments,
       hasDraft: showsDraft && list.hasDraft(id), lookup: list.sessionWithoutActivity)
+    if let tools = openConversation(id)?.tools, tools.isGoalLoaded,
+      (tools.lastGoalObservation?.reportedAt ?? .min)
+        >= (session.goalObservation?.reportedAt ?? .min)
+    {
+      info.goal = tools.goal.map(SessionToolsAdapter.goal)
+    }
     return SidebarRowContent(
       session: summary(session, attention: attention, list: list), info: info,
       isUnread: list.isUnread(id), requests: requests(attention))
   }
-
 }
 
 extension SidebarAdapter {
@@ -251,6 +260,7 @@ extension SidebarAdapter {
       isDisconnected: configuration.map { executionUnavailableReason(configuration: $0) != nil }
         ?? false)
     info.createdBy = isOwned ? (session.owner == nil ? nil : "You") : session.owner
+    info.goal = session.goalObservation?.goal.map(SessionToolsAdapter.goal)
     info.backgroundOnly = session.backgroundWorkRunning && session.status == .idle
     info.projectID = session.projectId
     info.projectLabel = session.projectLabel

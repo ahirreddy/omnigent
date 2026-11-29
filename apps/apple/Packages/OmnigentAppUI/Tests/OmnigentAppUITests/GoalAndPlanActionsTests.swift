@@ -1,3 +1,4 @@
+import Observation
 import OmnigentCoreFFI
 import OmnigentTestSupport
 import OmnigentUIComponents
@@ -17,7 +18,9 @@ struct GoalAndPlanActionsTests {
   private let goal =
     #"{"goal":{"thread_id":"t","objective":"Ship it","status":"active","token_budget":40000,"tokens_used":1200,"time_used_seconds":180}}"#
 
-  private func codexStore(_ server: AppServer) async throws -> ConversationStore {
+  private func codexStore(
+    _ server: AppServer, harness: String = "codex-native", wrapper: String = "codex-native-ui"
+  ) async throws -> ConversationStore {
     let connection = try await signedInStore(server)
     let store = ConversationStore(sessionID: "conv", core: try #require(connection.core))
     store.apply(
@@ -25,7 +28,7 @@ struct GoalAndPlanActionsTests {
       change: TranscriptChange(
         rows: [],
         header: Fixtures.header(
-          settings: Fixtures.settings(harness: "codex-native", wrapper: "codex-native-ui")),
+          settings: Fixtures.settings(harness: harness, wrapper: wrapper)),
         sections: [Fixtures.section("collaboration", summary: "Plan")]))
     store.hydrated()
     return store
@@ -33,7 +36,8 @@ struct GoalAndPlanActionsTests {
 
   private func server() -> AppServer {
     let server = AppServer()
-    server.route("/v1/sessions/conv/codex_goal", method: "GET", .json(#"{"goal":null}"#))
+    server.route(
+      "/v1/sessions/conv/codex_goal", method: "GET", .json(#"{"available":true,"goal":null}"#))
     server.route("/v1/sessions/conv/codex_goal", method: "PUT", .json(goal))
     server.route(
       "/v1/sessions/conv/codex_goal", method: "DELETE", .json(#"{"cleared":true}"#))
@@ -102,6 +106,131 @@ struct GoalAndPlanActionsTests {
     #expect(try screen.shownText().contains { $0.localizedCaseInsensitiveContains("goal") })
   }
 
+  @Observable final class Place {
+    var summary = OmnigentCoreFFI.SessionSummary(
+      id: "conv", title: "Conversation", preview: "", status: .idle, isReadOnly: false,
+      updatedAt: 0, workspace: "", agentName: "", isPinned: false, isArchived: false,
+      permissionLevel: nil, failureMessage: nil, canRename: false, canPin: false, canArchive: false)
+    var hidden = false
+    var selectedStore: ConversationStore?
+    let health = ConnectionHealth()
+  }
+
+  private struct GoalHost: View {
+    let store: ConversationStore
+    let place: Place
+    var body: some View {
+      let store = place.selectedStore ?? self.store
+      Text(store.tools.goal?.objective ?? "No goal")
+        .modifier(
+          SessionGoalPresenter(
+            conversation: store, summary: place.summary, isPresented: .constant(false),
+            health: place.health, report: { _ in })
+        )
+        .environment(\.isTabContentHidden, place.hidden)
+        .environment(\.scenePhase, .active)
+    }
+  }
+
+  @Test("A native Claude report reaches the mounted chat and sidebar without Codex requests")
+  func reportedGoalLifecycle() async throws {
+    let server = server()
+    let store = try await codexStore(
+      server, harness: "claude-native", wrapper: "claude-code-native-ui")
+    let place = Place()
+    let screen = OffscreenWindow(GoalHost(store: store, place: place), width: 400, height: 300)
+    defer { screen.close() }
+    let goal = SessionGoal(
+      objective: "Ship the fix", status: "active", tokenBudget: nil, tokensUsed: 0,
+      timeUsedSeconds: 0, canPause: false, canResume: false)
+    place.summary.goalObservation = SessionGoalObservation(
+      source: "claude-native", reportedAt: 1, goal: goal)
+    try await settle(screen, until: "the reported goal") { store.tools.goal == goal }
+    #expect(try screen.shows("Ship the fix"))
+    #expect(SidebarAdapter.rowInfo(place.summary, isOwned: true).goal?.objective == goal.objective)
+    let sheet = SessionToolsAdapter.goalSheet(store, summary: place.summary)
+    #expect(sheet?.goal?.objective == goal.objective)
+    #expect(
+      SessionToolsAdapter.goalActions(store, summary: place.summary, dismiss: {}, report: { _ in })
+        .clear != nil)
+    place.summary.goalObservation = SessionGoalObservation(
+      source: "claude-native", reportedAt: 2, goal: nil)
+    try await settle(screen, until: "the clear") { store.tools.goal == nil }
+    #expect(try screen.shows("No goal"))
+    #expect(SidebarAdapter.rowInfo(place.summary, isOwned: true).goal == nil)
+    #expect(server.requests("GET", "/v1/sessions/conv/codex_goal").isEmpty)
+
+    place.summary.goalObservation = SessionGoalObservation(
+      source: "claude-native", reportedAt: 3, goal: goal)
+    try await settle(screen, until: "the first account's goal") { store.tools.goal == goal }
+    let other = try await codexStore(
+      AppServer(), harness: "claude-native", wrapper: "claude-code-native-ui")
+    place.summary.goalObservation = nil
+    place.selectedStore = other
+    try await pause(screen)
+    #expect(!other.tools.isGoalLoaded)
+    #expect(try screen.shows("No goal"))
+    #expect(try !screen.shows("Ship the fix"))
+    place.summary.id = "another-session"
+    place.summary.goalObservation = SessionGoalObservation(
+      source: "claude-native", reportedAt: 4, goal: goal)
+    try await pause(screen)
+    #expect(!other.tools.isGoalLoaded)
+  }
+
+  @Test("An open goal's local clear wins over an old sidebar snapshot until a newer report arrives")
+  func openSidebarGoal() async throws {
+    let store = try await codexStore(server())
+    let place = Place()
+    let goal = SessionGoal(
+      objective: "Check the index", status: "active", tokenBudget: nil, tokensUsed: 0,
+      timeUsedSeconds: 0, canPause: true, canResume: false)
+    let first = SessionGoalObservation(source: "codex-native", reportedAt: 1, goal: goal)
+    let list = SidebarBenchmarks.list(0)
+    place.summary.goalObservation = first
+    list.apply(.upsert(sessions: [place.summary]))
+    let live = SidebarAdapter.live(list, openConversation: { $0 == store.sessionID ? store : nil })
+    #expect(live.row(store.sessionID, false)?.info.goal?.objective == goal.objective)
+    store.tools.observeGoal(first)
+    await store.tools.clearGoal()
+    #expect(live.row(store.sessionID, false)?.info.goal == nil)
+    place.summary.goalObservation = SessionGoalObservation(
+      source: "codex-native", reportedAt: 2, goal: goal)
+    list.apply(.upsert(sessions: [place.summary]))
+    #expect(live.row(store.sessionID, false)?.info.goal?.objective == goal.objective)
+  }
+
+  @Test("A hidden legacy Codex tab reads when it becomes visible and rereads on return")
+  func visibleLegacyGoal() async throws {
+    let server = server()
+    let store = try await codexStore(server)
+    let place = Place()
+    place.hidden = true
+    let screen = OffscreenWindow(GoalHost(store: store, place: place), width: 400, height: 300)
+    defer { screen.close() }
+    try await pause(screen)
+    let path = "/v1/sessions/conv/codex_goal"
+    #expect(server.requests("GET", path).isEmpty)
+    place.hidden = false
+    try await settle(screen, until: "the first visible read") { store.tools.isGoalLoaded }
+    place.hidden = true
+    try await pause(screen)
+    server.route(path, method: "GET", .json(goal))
+    place.hidden = false
+    try await settle(screen, until: "the native terminal's goal") {
+      store.tools.goal?.objective == "Ship it"
+    }
+    #expect(try screen.shows("Ship it"))
+    #expect(server.requests("GET", path).count == 2)
+    _ = place.health.observe(server: "https://example.com", signal: .disrupted(.offline))
+    try await pause(screen)
+    #expect(try screen.shows("Ship it"))
+    server.route(path, method: "GET", .json(#"{"available":true,"goal":null}"#))
+    _ = place.health.observe(server: "https://example.com", signal: .reachable)
+    try await settle(screen, until: "the recovered server's clear") { store.tools.goal == nil }
+    #expect(try screen.shows("No goal"))
+  }
+
   @Test("Plan mode turns on from the Add menu; a refusal says which way it failed")
   func planMode() async throws {
     let server = server()
@@ -127,5 +256,34 @@ struct GoalAndPlanActionsTests {
     toggle()
     try await eventually("the report") { !reported.messages.isEmpty }
     #expect(reported.messages.first?.hasPrefix("Could not exit Plan mode") == true)
+  }
+}
+
+extension ChildTabsTests {
+  @Test("Claude Clear preserves a draft and sends only the native /goal clear command")
+  func clearCommand() async throws {
+    let window = try await window(
+      labels: #"{"omnigent.wrapper":"claude-code-native-ui"}"#, harness: "claude-native")
+    let store = window.conversation
+    let server = window.server
+    let path = "/v1/sessions/conv_a/events"
+    var errors: [String] = []
+    let actions = SessionToolsAdapter.goalActions(
+      store, summary: nil, dismiss: {}, report: { errors.append($0) })
+    let clear = try #require(actions.clear)
+    #expect(actions.setActive == nil)
+    store.composer.text = "draft"
+    clear()
+    #expect(store.composer.text == "draft")
+    #expect(errors.count == 1)
+    #expect(server.requests("POST", path).isEmpty)
+    store.composer.text = ""
+    clear()
+    try await eventually("the clear command") { !server.requests("POST", path).isEmpty }
+    let event = try #require(try server.posted(path).first)
+    let data = try #require(event["data"] as? [String: Any])
+    let content = try #require(data["content"] as? [[String: Any]])
+    #expect(content.first?["text"] as? String == "/goal clear")
+    #expect(server.requests("DELETE", "/v1/sessions/conv_a/codex_goal").isEmpty)
   }
 }

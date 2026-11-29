@@ -15,6 +15,9 @@ struct CLIStatusLine: View {
   var body: some View {
     // A phone puts the indicators on their own line rather than truncating the status away.
     VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
+      if let goal = state.tray?.indicators.goal {
+        ComposerGoalButton(goal: goal, open: actions.extras.indicators.openGoal).buttonStyle(.plain)
+      }
       statusRow
       if layoutWidth == .compact {
         CLIStatusIndicators(state: state, actions: actions)
@@ -118,12 +121,18 @@ private struct CLIStatusIndicators: View {
   private var showsPlan: Bool { actions.extras.isPlanOn && state.purpose == .session }
 
   var body: some View {
-    let tray = state.tray ?? ComposerTray()
+    let tray = statusTray
     if showsPlan || !tray.indicators.isEmpty || tray.pullRequest != nil
       || tray.contextFraction != nil
     {
       items(tray)
     }
+  }
+
+  private var statusTray: ComposerTray {
+    var tray = state.tray ?? ComposerTray()
+    tray.indicators.goal = nil
+    return tray
   }
 
   private func items(_ tray: ComposerTray) -> some View {
@@ -134,13 +143,9 @@ private struct CLIStatusIndicators: View {
           .accessibilityIdentifier("composer-plan-mode")
       }
       if !tray.indicators.isEmpty {
-        // The goal as its glyph alone, as the web's bar shows it; the objective is its tooltip.
-        ComposerIndicatorsView(
-          indicators: tray.indicators, actions: actions.extras.indicators,
-          showsGoalObjective: false
-        )
-        .buttonStyle(.plain)
-        .menuStyle(.button)
+        ComposerIndicatorsView(indicators: tray.indicators, actions: actions.extras.indicators)
+          .buttonStyle(.plain)
+          .menuStyle(.button)
       }
       if let pullRequest = tray.pullRequest {
         ComposerPullRequestChip(

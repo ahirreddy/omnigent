@@ -90,6 +90,13 @@ struct SessionRow: View {
             .foregroundStyle(session.isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
         }
+        if let goal = info.goal {
+          Label("\(goal.statusLabel) · \(goal.objective)", systemImage: goal.symbol)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .accessibilityHidden(true)
+        }
         if project != nil || detailLine != nil {
           HStack(spacing: Theme.Spacing.tiny) {
             if let project {
@@ -270,6 +277,7 @@ struct SessionRow: View {
     case .working: parts.append(workMarker.accessibilityText)
     case .idle: break
     }
+    if let goal = info.goal { parts.append(goal.detail) }
     if info.isDisconnected { parts.append(info.disconnectedLabel) }
     if session.isPinned { parts.append("Pinned") }
     if session.isMuted { parts.append("Muted") }

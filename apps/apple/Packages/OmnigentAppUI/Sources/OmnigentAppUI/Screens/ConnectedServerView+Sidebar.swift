@@ -188,7 +188,9 @@ extension ConnectedServerView {
     actions.creatorLookup = SidebarAdapter.creatorLookup(connection)
     actions.dropSession = { session, action in drop(session, action) }
     actions.retryPages = { connection.reloadOfferedPages() }
-    actions.live = SidebarAdapter.live(connection.sessionList, pages: connection.pages)
+    actions.live = SidebarAdapter.live(
+      connection.sessionList, pages: connection.pages, openConversation: connection.openConversation
+    )
     let paging = connection.sessionList.paging
     actions.loadMoreSessions = { paging.loadMore() }
     actions.loadProjectPage = { project in paging.loadProject(ProjectSummary(project)) }

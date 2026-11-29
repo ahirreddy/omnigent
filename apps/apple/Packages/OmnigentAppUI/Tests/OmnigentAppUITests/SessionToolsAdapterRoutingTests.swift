@@ -180,6 +180,19 @@ struct SessionToolsAdapterRoutingTests {
     #expect(sheet?.mode == .command(backend: "Claude"))
   }
 
+  @Test("A wrapperless native Claude harness can clear goals; a read-only viewer cannot")
+  func customClaudeGoalControl() async throws {
+    for readOnly in [false, true] {
+      let conversation = try await store(harness: "claude-native", readOnly: readOnly)
+      #expect(
+        SessionToolsAdapter.goalControl(conversation, summary: nil) == .command(backend: "Claude"))
+      let actions = SessionToolsAdapter.goalActions(
+        conversation, summary: nil, dismiss: {}, report: { _ in })
+      #expect((actions.clear != nil) == !readOnly)
+      #expect(actions.setActive == nil)
+    }
+  }
+
   @Test("A command goal goes out as a message, never along with a draft")
   func commandGoalSubmit() async throws {
     let polly = summary(agent: "polly")

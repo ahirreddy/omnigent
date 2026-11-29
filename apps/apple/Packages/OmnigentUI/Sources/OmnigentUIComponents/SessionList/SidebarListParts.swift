@@ -194,6 +194,7 @@ nonisolated enum SessionRowTooltip {
     creatorTitle: String? = nil
   ) -> String {
     var lines = [session.title, "Updated \(RelativeTime.short(session.updatedDate, now: now)) ago"]
+    if let goal = info.goal { lines.append(goal.detail) }
     if let harness = info.harness { lines.append(HarnessAppearance(harness: harness).label) }
     if let environment = info.environment { lines.append(environment) }
     let creator = info.creatorSessionID

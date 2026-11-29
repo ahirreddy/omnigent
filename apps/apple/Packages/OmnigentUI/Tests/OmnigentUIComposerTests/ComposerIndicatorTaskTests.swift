@@ -19,20 +19,43 @@
       openComposer(ComposerScreenModel(state: ComposerViewState(tray: tray)), log.actions)
     }
 
-    @Test("the goal pill opens the goal, with a pause glyph when it can resume")
+    @Test("the goal pill opens the current goal and distinguishes each reported status")
     func goal() throws {
-      for canResume in [false, true] {
+      for (status, symbol) in [
+        ("active", "target"), ("paused", "pause.circle"), ("complete", "checkmark.circle"),
+        ("budgetLimited", "exclamationmark.circle"),
+      ] {
         log.events = []
         var tray = ComposerTray()
-        tray.indicators = ComposerTaskIndicators(
-          goal: ComposerGoal(objective: "Ship it", status: "active", canResume: canResume))
+        let goal = ComposerGoal(objective: "Ship it", status: status)
+        #expect(goal.symbol == symbol)
+        #expect(goal.detail.contains(goal.statusLabel))
+        tray.indicators = ComposerTaskIndicators(goal: goal)
         let screen = self.tray(tray)
         defer { screen.close() }
         #expect(try screen.shows("Ship it"))
+        #expect(try screen.shows(goal.statusLabel))
         let pill = try #require(screen.chips.first)
         try screen.click(screen.clickPoint(pill))
         #expect(log.events == ["openGoal"])
       }
+    }
+
+    @Test("CLI chat shows the current goal and opens its controls in a narrow pane")
+    func cliGoal() throws {
+      var tray = ComposerTray()
+      tray.indicators.goal = ComposerGoal(
+        objective: "Restore sync", status: "paused", canResume: true)
+      let screen = OffscreenWindow(
+        CLIStatusLine(
+          state: ComposerViewState(tray: tray), actions: log.actions, warnings: [],
+          showsWarnings: .constant(false)),
+        width: 390, height: 120)
+      defer { screen.close() }
+      #expect(try screen.shows("Restore sync"))
+      #expect(try screen.shows("Paused"))
+      try screen.tapButton(fromEnd: 0)
+      #expect(log.events == ["openGoal"])
     }
 
     @Test("the background-task count opens its list, and an emptied list closes it")

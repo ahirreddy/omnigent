@@ -170,6 +170,7 @@ struct ConversationContainer: View {
     .modifier(
       SessionGoalPresenter(
         conversation: conversation, summary: summary, isPresented: $showsGoal,
+        health: connectionHealth,
         report: { failures.append($0) })
     )
     .modifier(
@@ -260,10 +261,7 @@ struct ConversationContainer: View {
       openNewSideChat: tabRoutes?.openNewSideChat,
       awaitForkedSideChat: tabRoutes?.awaitForkedSideChat,
       showPullRequests: showPullRequests,
-      showGoal: {
-        showsGoal = true
-        Task { await conversation.tools.loadGoal() }
-      },
+      showGoal: { showsGoal = true },
       report: { failures.append($0) },
       showPullRequest: { [panel] url in
         if showPullRequestTab(url) { return }

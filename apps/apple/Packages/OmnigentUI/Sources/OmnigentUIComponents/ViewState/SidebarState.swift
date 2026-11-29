@@ -117,6 +117,8 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   public var isDisconnected: Bool
   /// What the disconnected mark says: "Disconnected", or why a sandbox launch failed.
   public var disconnectedLabel = "Disconnected"
+  /// The current goal for this session.
+  public var goal: ComposerGoal?
   /// A background task is still running between turns.
   public var backgroundOnly = false
   /// The session’s first-class project ID.
