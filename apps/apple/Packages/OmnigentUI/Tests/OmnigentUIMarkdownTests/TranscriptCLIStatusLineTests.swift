@@ -237,7 +237,7 @@
         actions: ComposerActions(send: {}, selectModel: { _ in }, extras: extras))
       defer { screen.close() }
       #expect(try screen.shows(title))
-      let opened = try menu(holding: title, on: screen)
+      let opened = try menu(holding: ComposerConfiguration.smartRoutingTitle, on: screen)
       try screen.choose(ComposerConfiguration.smartRoutingTitle, in: opened)
       #expect(turnedOn == [false])
     }
