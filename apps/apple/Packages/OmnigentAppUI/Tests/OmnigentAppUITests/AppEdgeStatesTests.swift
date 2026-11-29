@@ -201,7 +201,9 @@ struct AppEdgeStatesTests {
     let found = Found()
     let screen = OffscreenWindow(
       AttachmentPreviewsProbe { found.previews = $0 }
-        .modifier(MessageMediaEnvironment(fileLinks: nil, conversation: store)),
+        .modifier(
+          MessageMediaEnvironment(
+            workspace: nil, viewer: nil, conversation: store, report: { _ in })),
       width: 100, height: 100)
     defer { screen.close() }
     try await settle(screen, until: "the previews") { found.previews != nil }

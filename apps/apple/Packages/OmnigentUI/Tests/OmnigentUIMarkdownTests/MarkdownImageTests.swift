@@ -26,21 +26,26 @@
       #expect(ChatImageExport(data: Data("invalid".utf8), suggestedName: "image.png") == nil)
     }
 
-    private func links(readImage: (@MainActor (String) async throws -> Data)?) -> WorkspaceFileLinks
-    {
+    private func links(
+      readImage: (@MainActor (String) async throws -> Data)?,
+      open: @escaping @MainActor (WorkspaceFileTarget) -> Void = { _ in }
+    ) -> WorkspaceFileLinks {
       WorkspaceFileLinks(
         root: { "/repo" }, home: { "/home" },
         listFolder: { _ in WorkspaceFolderListing(files: []) },
-        readImage: readImage, open: { _ in })
+        readImage: readImage, open: open)
     }
 
     private func imageScreen(
-      _ source: String, alt: String = "A chart", links: WorkspaceFileLinks? = nil
+      _ source: String, alt: String = "A chart", links: WorkspaceFileLinks? = nil,
+      viewer: WorkspaceFileLinks? = nil
     )
       -> OffscreenWindow<AnyView>
     {
       transcriptScreen(
-        MarkdownImageView(source: source, alt: alt).environment(\.workspaceFileLinks, links))
+        MarkdownImageView(source: source, alt: alt)
+          .environment(\.workspaceImageLinks, links)
+          .environment(\.workspaceFileLinks, viewer ?? links))
     }
 
     @Test("A data image draws and opens large; Done closes it")
@@ -61,6 +66,9 @@
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
     }
 
+  }
+
+  extension MarkdownImageTests {
     @Test("Bytes that aren't an image, or a read that fails, become the chip")
     func failures() async throws {
       struct ReadFailed: LocalizedError {
@@ -71,11 +79,22 @@
       try await letTasksRun(garbage)
       #expect(try garbage.shows("A chart"))
 
-      let unreadable = imageScreen(
-        "images/p.png", links: links(readImage: { _ in throw ReadFailed() }))
+      var opened: [WorkspaceFileTarget] = []
+      let workspace = links(readImage: { _ in throw ReadFailed() }, open: { opened.append($0) })
+      let unreadable = imageScreen("/repo/images/p.png", links: workspace)
       defer { unreadable.close() }
       try await letTasksRun(unreadable)
-      #expect(try unreadable.shows("A chart"))
+      #expect(try unreadable.shows("p.png"))
+      #expect(opened.isEmpty)
+      try unreadable.clickControl(at: 0)
+      #expect(opened == [WorkspaceFileTarget(path: "images/p.png")])
+
+      let child = imageScreen(
+        "images/p.png", links: links(readImage: { _ in throw ReadFailed() }), viewer: workspace)
+      defer { child.close() }
+      try await letTasksRun(child)
+      #expect(try child.shows("A chart"))
+      #expect(child.controlFrames.isEmpty)
 
       let noReader = imageScreen("images/p.png", alt: "", links: links(readImage: nil))
       defer { noReader.close() }
@@ -87,18 +106,22 @@
       try await letTasksRun(noLinks)
       #expect(try noLinks.shows("A chart"))
 
-      let refused = imageScreen("https://example.com/p.png")
+      let refused = imageScreen("https://example.com/p.png", links: workspace)
       defer { refused.close() }
       try await letTasksRun(refused)
       #expect(try refused.shows("A chart"))
+      #expect(refused.controlFrames.isEmpty)
     }
 
     @Test(
       "A worker image uses only the family reader; in-workspace images keep their relative paths")
     func workerImageScope() async throws {
       var reads: [String] = []
+      @MainActor final class Access { var owner = false }
+      let access = Access()
+      var opened: [String] = []
       let links = WorkspaceFileLinks(
-        root: { "/main" }, home: { "/home" },
+        root: { "/main" }, home: { "/home" }, canBrowseHost: { access.owner },
         listFolder: { _ in WorkspaceFolderListing(files: []) },
         readImage: {
           reads.append("workspace \($0)")
@@ -108,7 +131,17 @@
           reads.append("family \($0)")
           return Data([2])
         },
-        open: { _ in })
+        open: { opened.append($0.path) })
+      #expect(links.imageTarget("./chart.PNG") == WorkspaceFileTarget(path: "chart.PNG"))
+      for path in ["../chart.png", "/worker/chart.png", "diagram.svg", "notes.md"] {
+        #expect(links.imageTarget(path) == nil)
+      }
+      access.owner = true
+      let target = try #require(links.imageTarget("/worker/chart.png"))
+      links.open(target)
+      access.owner = false
+      links.open(target)
+      #expect(opened == ["/worker/chart.png"])
       #expect(try await links.image(at: "/main/chart.png") == Data([1]))
       #expect(try await links.image(at: "./chart.png") == Data([1]))
       #expect(try await links.image(at: "/worker/chart.png") == Data([2]))

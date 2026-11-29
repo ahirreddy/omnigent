@@ -95,7 +95,6 @@ struct ConversationContainer: View {
   @State var export: TranscriptExport?
   @State private var shareStore: ShareStore?
   @State private var composerPreferences = StoredComposerPreferences.stored()
-  @State private var fileLinks: WorkspaceFileLinks?
   // The liveness row's open sheet; a send can open Resume on a Machine.
   // swiftlint:disable:next private_swiftui_state
   @State var livenessSheets = SessionLivenessSheets()
@@ -122,7 +121,11 @@ struct ConversationContainer: View {
       harnessTerminal
     }
     .modifier(ChatPullRequestEnvironment(panel: panel, conversation: conversation))
-    .modifier(MessageMediaEnvironment(fileLinks: fileLinks, conversation: conversation))
+    .modifier(
+      MessageMediaEnvironment(
+        workspace: workspace, viewer: linkedWorkspace, conversation: conversation,
+        report: { failures.append($0) })
+    )
     .environment(\.taskMarkerLinks, taskMarkerLinks)
     .environment(\.answerSessionDirectory, answerSessions)
     .environment(\.openDecisionBrowser, decisionBrowserAction)
@@ -133,11 +136,6 @@ struct ConversationContainer: View {
         known: TasksAdapter.tasksKnown(tasks, conversation: conversation),
         hasTasks: { TasksAdapter.hasTasks(tasks, conversation: conversation) }, show: showTasks)
     )
-    .task(id: (linkedWorkspace ?? workspace).map(ObjectIdentifier.init)) {
-      fileLinks = (linkedWorkspace ?? workspace).map { workspace in
-        MarkdownLinksAdapter.links(workspace) { failures.append($0) }
-      }
-    }
     .fileExporter(
       isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }),
       document: export, contentType: TranscriptExport.contentType,

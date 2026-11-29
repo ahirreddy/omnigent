@@ -216,13 +216,27 @@ public final class WorkspaceFileLinks {
     return (root() ?? "") + "\u{0}" + cited
   }
 
-  /// An image's bytes, read once per path and workspace.
-  func image(at cited: String) async throws -> Data {
+  private func imagePath(_ cited: String, allowHost: Bool) -> String? {
     var citation = cited[...]
     while citation.hasPrefix("./") { citation = citation.dropFirst(2) }
-    guard
-      let path = WorkspacePaths.resolve(
-        String(citation), root: root(), home: home(), allowHost: readFamilyImage != nil),
+    return WorkspacePaths.resolve(
+      String(citation), root: root(), home: home(), allowHost: allowHost)
+  }
+
+  /// The viewer may open an unpreviewable raster path on an explicit click.
+  func imageTarget(_ cited: String) -> WorkspaceFileTarget? {
+    guard readsImages, root() != nil, let path = imagePath(cited, allowHost: canBrowseHost()) else {
+      return nil
+    }
+    switch URL(filePath: path).pathExtension.lowercased() {
+    case "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp": return WorkspaceFileTarget(path: path)
+    default: return nil
+    }
+  }
+
+  /// An image's bytes, read once per path and workspace.
+  func image(at cited: String) async throws -> Data {
+    guard let path = imagePath(cited, allowHost: readFamilyImage != nil),
       let read = path.hasPrefix("/") ? readFamilyImage : readImage
     else {
       throw WorkspaceImageError.notInWorkspace
@@ -255,25 +269,12 @@ nonisolated struct CitedPath: Hashable, Sendable {
   var explicit: Bool
 }
 
-/// Why a markdown image could not be shown.
-nonisolated public enum WorkspaceImageError: LocalizedError {
-  /// The source is not a path inside the session's workspace.
-  case notInWorkspace
-  /// The file is not an image the platform decodes.
-  case notAnImage
-
-  /// What the image's placeholder says.
-  public var errorDescription: String? {
-    switch self {
-    case .notInWorkspace: "The image is not a file in this session's workspace."
-    case .notAnImage: "The file is not an image this app can show."
-    }
-  }
-}
-
 extension EnvironmentValues {
   /// The session's workspace file links; `nil` leaves paths as plain text.
   @Entry public var workspaceFileLinks: WorkspaceFileLinks?
+
+  /// Reads images as the displayed conversation, even if its parent hosts the Files panel.
+  @Entry public var workspaceImageLinks: WorkspaceFileLinks?
 }
 
 extension WorkspaceFileLinks {

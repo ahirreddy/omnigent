@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 import OmnigentWorkspaceUI
 import SwiftUI
 
@@ -39,6 +39,22 @@ nonisolated enum MarkdownImageSource: Hashable {
   }
 }
 
+/// Why a markdown image could not be shown.
+nonisolated public enum WorkspaceImageError: LocalizedError {
+  /// The source is not a path inside the session's workspace.
+  case notInWorkspace
+  /// The file is not an image the platform decodes.
+  case notAnImage
+
+  /// What the image's placeholder says.
+  public var errorDescription: String? {
+    switch self {
+    case .notInWorkspace: "The image is not a file in this session's workspace."
+    case .notAnImage: "The file is not an image this app can show."
+    }
+  }
+}
+
 /// Why an inline image is not shown.
 nonisolated enum MarkdownImageError: LocalizedError {
   case tooLarge
@@ -58,7 +74,8 @@ nonisolated enum MarkdownImageError: LocalizedError {
 struct MarkdownImageView: View {
   let source: String
   let alt: String
-  @Environment(\.workspaceFileLinks) private var links
+  @Environment(\.workspaceFileLinks) private var viewer
+  @Environment(\.workspaceImageLinks) private var links
 
   var body: some View {
     if let attachment = PullRequestMarkdownAttachment(source) {
@@ -72,15 +89,35 @@ struct MarkdownImageView: View {
     LoadedImageView(
       id: links?.imageKey(source) ?? source, alt: alt, suggestedName: savedName, load: load
     ) { reason in
-      Label(alt.isEmpty ? "Image" : alt, systemImage: "photo")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.small)
-        .background(ThemeColor.hover, in: .rect(cornerRadius: Theme.Radius.small))
+      if let viewer, viewer === links, let path = savedName,
+        WorkspacePaths.isFileDestination(source),
+        let target = viewer.imageTarget(path)
+      {
+        Button {
+          viewer.open(target)
+        } label: {
+          imageLabel(URL(filePath: target.path).lastPathComponent)
+        }
+        .buttonStyle(.plain)
         .help(reason)
-        .accessibilityLabel("\(alt.isEmpty ? "Image" : alt), not shown: \(reason)")
+        .accessibilityLabel("Open \(target.path)")
+        .accessibilityIdentifier("chat-image-open-file")
+      } else {
+        imageLabel(alt.isEmpty ? "Image" : alt)
+          .help(reason)
+          .accessibilityLabel("\(alt.isEmpty ? "Image" : alt), not shown: \(reason)")
+      }
     }
+    .id(links.map(ObjectIdentifier.init))
+  }
+
+  private func imageLabel(_ title: String) -> some View {
+    Label(title, systemImage: "photo")
+      .font(.callout)
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, Theme.Spacing.medium)
+      .padding(.vertical, Theme.Spacing.small)
+      .background(ThemeColor.hover, in: .rect(cornerRadius: Theme.Radius.small))
   }
 
   private var savedName: String? {

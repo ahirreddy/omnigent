@@ -84,14 +84,27 @@ enum MarkdownLinksAdapter {
 
 /// A conversation's message media: workspace file links and uploaded image previews.
 struct MessageMediaEnvironment: ViewModifier {
-  let fileLinks: WorkspaceFileLinks?
+  let workspace: WorkspaceBrowserModel?
+  let viewer: WorkspaceBrowserModel?
   let conversation: ConversationStore
+  let report: @MainActor (String) -> Void
+  @State private var fileLinks: WorkspaceFileLinks?
+  @State private var imageLinks: WorkspaceFileLinks?
   @State private var previews: AttachmentPreviews?
 
   func body(content: Content) -> some View {
     content
       .environment(\.workspaceFileLinks, fileLinks)
+      .environment(\.workspaceImageLinks, imageLinks)
       .environment(\.attachmentPreviews, previews)
+      .task(id: [workspace, viewer].map { $0.map(ObjectIdentifier.init) }) {
+        imageLinks = workspace.map { MarkdownLinksAdapter.links($0, report: report) }
+        if let viewer, viewer !== workspace {
+          fileLinks = MarkdownLinksAdapter.links(viewer, report: report)
+        } else {
+          fileLinks = imageLinks
+        }
+      }
       .task(id: conversation.sessionID) {
         previews = AttachmentPreviews { [conversation] reference in
           try await conversation.attachmentPreview(reference: reference)
