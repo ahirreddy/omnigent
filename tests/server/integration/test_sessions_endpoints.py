@@ -781,16 +781,18 @@ async def test_native_transcript_preserves_browser_title_preference(
 
 
 @pytest.mark.parametrize(
-    "harness,message_text,rejected_auth,active_turn",
+    "harness,message_text,rejected_auth,active_turn,event_type",
     [
-        ("claude-native", "set up the worktree", False, False),
-        ("claude-native", "/login", True, False),
-        ("claude-native", "/logout", True, False),
-        ("claude-native", " \n/login workspace", True, False),
-        ("claude-native", "/login-help", False, False),
-        ("claude-native", "Explain /login", False, False),
-        ("codex-native", "/login", False, False),
-        ("claude-native", "/login", True, True),
+        ("claude-native", "set up the worktree", False, False, "message"),
+        ("claude-native", "/login", True, False, "message"),
+        ("claude-native", "/logout", True, False, "message"),
+        ("claude-native", " \n/login workspace", True, False, "message"),
+        ("claude-native", "/login-help", False, False, "message"),
+        ("claude-native", "Explain /login", False, False, "message"),
+        ("codex-native", "/login", False, False, "message"),
+        ("claude-native", "/login", True, True, "message"),
+        ("claude-native", "next turn", False, True, "queue_message"),
+        ("codex-native", "right away", False, True, "steer_message"),
     ],
 )
 async def test_native_message_repeat_with_same_stable_id_forwards_once(
@@ -801,6 +803,7 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
     message_text: str,
     rejected_auth: bool,
     active_turn: bool,
+    event_type: str,
 ) -> None:
     """
     A resend that reuses the web client's stable message id is answered with
@@ -826,7 +829,7 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
         sessions_module, "_ensure_runner_session_initialized", AsyncMock(return_value=True)
     )
     message = {
-        "type": "message",
+        "type": event_type,
         "data": {
             "role": "user",
             "content": [{"type": "input_text", "text": message_text}],
@@ -899,6 +902,11 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
             forwarded_body = json.loads(
                 next(r for r in forwarded if r.url.path.endswith("/events")).content
             )
+            if event_type != "message":
+                assert forwarded_body["type"] == "native_submission"
+                assert forwarded_body["native_submission_mode"] == event_type.removesuffix(
+                    "_message"
+                )
             assert forwarded_body["stable_id"] == "7f3a9c1e5b2d4f6a8c0e1d2b3a4f5c6d"
 
             second = await client.post(f"/v1/sessions/{session_id}/events", json=message)
