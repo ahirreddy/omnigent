@@ -595,9 +595,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
     project's board: list rows carry no labels, so the core can't tell a shared run.
   - Left and Right on a selected project row don't collapse and expand its folder; its button
     does.
-- [ ] **Parquet previews:** `BIT_PACKED` levels and the `GROUP_VAR_INT` encoding show the
-  unsupported-encoding message. Zstandard, raw LZO1X, and Hadoop-framed LZO1X have full-file
-  fixtures. Brotli and LZ4 currently have block tests only.
+- [x] **Parquet previews:** v1 pages support both legacy `BIT_PACKED` and RLE definition and
+  repetition levels. File tests cover Brotli, LZ4_RAW and Hadoop-framed LZ4. Encoding ID 1
+  retains the unsupported-encoding message. Apache's Format IDL records that `GROUP_VAR_INT`
+  was never used and omits it from the enum.
 - [ ] **Browser Annotate and Draw, left** (web `63915cd179`; the Mac, iPhone and iPad tools
   are done, below):
   - Not ported from the outbox: matching a native terminal session's delivery receipts

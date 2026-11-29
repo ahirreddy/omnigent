@@ -43,6 +43,29 @@ nonisolated struct ParquetCursor {
 
 /// Parquet's value and level encodings.
 nonisolated enum ParquetEncodings {
+  /// Legacy v1 levels start at the high bit and pad only the last byte. No length prefix.
+  static func bitPackedLevels(_ cursor: inout ParquetCursor, maximum: Int, count: Int)
+    throws(ParquetMalformed) -> [Int]
+  {
+    let width = ParquetPageReader.bitWidth(maximum)
+    guard width > 0, count >= 0, count <= (Int.max - 7) / width else { throw ParquetMalformed() }
+    let bytes = try cursor.take((count * width + 7) / 8)
+    var result: [Int] = []
+    result.reserveCapacity(count)
+    var bit = 0
+    for _ in 0..<count {
+      var level = 0
+      for _ in 0..<width {
+        let byte = bytes[bytes.startIndex + bit / 8]
+        level = (level << 1) | Int((byte >> (7 - bit % 8)) & 1)
+        bit += 1
+      }
+      guard level <= maximum else { throw ParquetMalformed() }
+      result.append(level)
+    }
+    return result
+  }
+
   /// The RLE and bit-packed hybrid (levels, dictionary indices and booleans).
   /// - Parameters:
   ///   - bytes: The encoded runs, without a length prefix.

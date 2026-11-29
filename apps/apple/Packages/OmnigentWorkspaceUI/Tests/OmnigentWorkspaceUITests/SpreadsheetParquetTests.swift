@@ -15,8 +15,10 @@ struct SpreadsheetParquetTests {
   }
 
   @Test(
-    "Snappy and Zstandard files preserve schema, cells and summary",
-    arguments: ["sales.snappy.parquet", "sales.zstd.parquet"])
+    "Snappy, Zstandard, Brotli and LZ4_RAW files preserve schema, cells and summary",
+    arguments: [
+      "sales.snappy.parquet", "sales.zstd.parquet", "sales.brotli.parquet", "sales.lz4.parquet",
+    ])
   func sales(filename: String) throws {
     let table = try #require(try Self.table(filename))
     #expect(
@@ -30,6 +32,47 @@ struct SpreadsheetParquetTests {
         ["North", "", "0.5", "", "2026-02-01T08:05:00Z", "true", ""],
       ])
     #expect(table.summary == "3 rows \u{00B7} 7 columns \u{00B7} Parquet")
+  }
+
+  @Test("Hadoop-framed LZ4 from the Apache parquet-testing corpus preserves every row")
+  func hadoopLZ4() throws {
+    // apache/parquet-testing data/hadoop_lz4_compressed.parquet, written by parquet-mr.
+    let table = try #require(try Self.table("hadoop-lz4.parquet"))
+    #expect(table.columns.map(\.name) == ["c0", "c1", "v11"])
+    #expect(
+      table.rows == [
+        ["1593604800", "(3 bytes)", "42"], ["1593604800", "(3 bytes)", "7.7"],
+        ["1593604801", "(3 bytes)", "42.125"], ["1593604801", "(3 bytes)", "7.7"],
+      ])
+  }
+
+  @Test(
+    "v1 pages independently encode repeated and optional levels, including lists split across pages"
+  )
+  func legacyLevels() throws {
+    // The three pages use BIT_PACKED/RLE, RLE/BIT_PACKED, then BIT_PACKED for both level streams.
+    let table = try #require(try Self.table("legacy-levels.parquet"))
+    #expect(table.columns.map(\.name) == ["items"])
+    #expect(
+      table.rows.map { $0.first } == [
+        "", "[]", "[10,null,20]", "[30]", "[null]", "[]", "[40,50]", "", "[60]",
+      ])
+  }
+
+  @Test(
+    "legacy levels follow the format's three-bit example and reject truncated or impossible levels")
+  func legacyBitOrder() throws {
+    var cursor = ParquetCursor([0x05, 0x39, 0x77, 0xAA][...])
+    #expect(try ParquetEncodings.bitPackedLevels(&cursor, maximum: 7, count: 8) == Array(0...7))
+    #expect(Array(cursor.rest) == [0xAA])
+    var short = ParquetCursor([0x05, 0x39][...])
+    #expect(throws: ParquetMalformed.self) {
+      try ParquetEncodings.bitPackedLevels(&short, maximum: 7, count: 6)
+    }
+    var invalid = ParquetCursor([0xC0][...])
+    #expect(throws: ParquetMalformed.self) {
+      try ParquetEncodings.bitPackedLevels(&invalid, maximum: 2, count: 1)
+    }
   }
 
   @Test("binary columns show their size while annotated strings decode")

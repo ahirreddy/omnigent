@@ -32,10 +32,16 @@ nonisolated struct ParquetLeafColumn {
 
 /// Reads a column chunk's pages: dictionary, data pages v1 and v2, decompressed and decoded.
 nonisolated struct ParquetPageReader {
-  static let encodingNames = [
+  private static let encodingNames = [
     "PLAIN", "GROUP_VAR_INT", "PLAIN_DICTIONARY", "RLE", "BIT_PACKED", "DELTA_BINARY_PACKED",
     "DELTA_LENGTH_BYTE_ARRAY", "DELTA_BYTE_ARRAY", "RLE_DICTIONARY", "BYTE_STREAM_SPLIT",
   ]
+  static func unsupported(_ encoding: Int64) -> ParquetPageFailure {
+    .unsupportedEncoding(
+      encodingNames.indices.contains(Int(encoding))
+        ? encodingNames[Int(encoding)] : "encoding \(encoding)")
+  }
+
   /// The most a page may decompress to.
   static let maxPageBytes = 64 * 1024 * 1024
 
@@ -138,9 +144,10 @@ nonisolated struct ParquetPageReader {
     let count = try valueCount(page.int(1))
     let body = try decompress(bytes, size: header.int(2))
     var cursor = ParquetCursor(body)
-    // Each level run is prefixed with its length; only the RLE hybrid is read.
-    let repetitions = try prefixedLevels(&cursor, max: column.maxRepetition, count: count)
-    let definitions = try prefixedLevels(&cursor, max: column.maxDefinition, count: count)
+    let repetitions = try pageV1Levels(
+      &cursor, encoding: page.int(4), max: column.maxRepetition, count: count)
+    let definitions = try pageV1Levels(
+      &cursor, encoding: page.int(3), max: column.maxDefinition, count: count)
     return PageLevels(
       count: count, encoding: page.int(2) ?? -1, definitions: definitions,
       repetitions: repetitions, values: cursor.rest)
@@ -192,17 +199,29 @@ nonisolated struct ParquetPageReader {
     return Int(count)
   }
 
-  private func prefixedLevels(_ cursor: inout ParquetCursor, max: Int, count: Int)
+  private func pageV1Levels(_ cursor: inout ParquetCursor, encoding: Int64?, max: Int, count: Int)
     throws(ParquetPageFailure) -> [Int]
   {
     guard max > 0 else { return [] }
-    let bytes: ArraySlice<UInt8>
-    do {
-      bytes = try cursor.take(Int(try cursor.number(bytes: 4)))
-    } catch {
-      throw .malformed
+    guard let encoding else { throw .malformed }
+    switch encoding {
+    case 3:
+      let bytes: ArraySlice<UInt8>
+      do {
+        bytes = try cursor.take(Int(try cursor.number(bytes: 4)))
+      } catch {
+        throw .malformed
+      }
+      return try levels(bytes, max: max, count: count)
+    case 4:
+      do {
+        return try ParquetEncodings.bitPackedLevels(&cursor, maximum: max, count: count)
+      } catch {
+        throw .malformed
+      }
+    default:
+      throw Self.unsupported(encoding)
     }
-    return try levels(bytes, max: max, count: count)
   }
 
   /// Bits that hold every level up to `max`.

@@ -34,10 +34,7 @@ nonisolated extension ParquetPageReader {
       case 9:
         return try streamSplit(bytes, count: count)
       default:
-        let name =
-          Self.encodingNames.indices.contains(Int(encoding))
-          ? Self.encodingNames[Int(encoding)] : "encoding \(encoding)"
-        throw ParquetPageFailure.unsupportedEncoding(name)
+        throw Self.unsupported(encoding)
       }
     } catch let failure as ParquetPageFailure {
       throw failure
