@@ -287,7 +287,7 @@ impl ConversationSync {
 
     /// The history held, for this device's saved copy.
     pub(crate) fn history_items_raw(&self) -> core::HistoryItems {
-        lock(&self.inner).history_items()
+        lock(&self.inner).history_for_cache()
     }
 
     /// Shows this device's saved copy before the first hydration.

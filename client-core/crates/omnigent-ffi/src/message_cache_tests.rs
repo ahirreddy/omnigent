@@ -164,6 +164,44 @@ fn a_failed_write_is_reported_once() {
 }
 
 #[test]
+fn independent_windows_keep_a_joining_prefix_and_authoritative_edits_on_disk() {
+    let folder = TempFolder::new("shared-history");
+    let (deep, mut deep_errors) = store(&folder.0, cache::MAX_CACHE_BYTES);
+    let (shallow, mut shallow_errors) = store(&folder.0, cache::MAX_CACHE_BYTES);
+    let scope = scope("local");
+    let mut prior = conversation("conv_a", 1);
+    let mut older = prior.newest[0].clone();
+    older.id = "older".to_owned();
+    prior.older.push(older.clone());
+    deep.save_conversation(&scope, "conv_a", prior);
+    deep.flush();
+
+    let mut recent = conversation("conv_a", 2);
+    recent.newest[0] = ConversationItem::from_json(
+        br#"{"id":"msg_1","type":"message","role":"assistant","content":"Edited"}"#,
+    )
+    .unwrap();
+    recent.older_cursor = Some("msg_1".to_owned());
+    shallow.save_conversation(&scope, "conv_a", recent.clone());
+    shallow.flush();
+    let restored = deep.read_conversation(&scope, "conv_a").unwrap().unwrap();
+    assert_eq!(restored.older, [older]);
+    assert_eq!(restored.newest, recent.newest);
+    assert_eq!(restored.older_cursor, None);
+
+    // An authoritative complete page can remove the prefix, even from another window.
+    recent.older_cursor = None;
+    shallow.save_conversation(&scope, "conv_a", recent.clone());
+    shallow.flush();
+    assert_eq!(
+        deep.read_conversation(&scope, "conv_a").unwrap(),
+        Some(recent)
+    );
+    no_failures(&mut deep_errors);
+    no_failures(&mut shallow_errors);
+}
+
+#[test]
 fn eviction_keeps_the_cap_dropping_the_least_recently_opened() {
     let folder = TempFolder::new("cache-evict");
     let size = u64::try_from(

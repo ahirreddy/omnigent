@@ -702,6 +702,7 @@ dependencies = [
  "insta",
  "omnigent-protocol",
  "proptest",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror",

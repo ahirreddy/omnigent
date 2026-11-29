@@ -39,7 +39,7 @@ final class TranscriptScrollState {
   /// The width the rows are laid out at, which follows the viewport's.
   let rowWidth = TranscriptRowWidth()
   /// The scroll view is at its top.
-  private var isAtTop = false
+  private(set) var isAtTop = false
   /// The scroll view against its content's end, and a return to it by edge.
   var end = TranscriptEnd()
   /// The row under the viewport's middle.

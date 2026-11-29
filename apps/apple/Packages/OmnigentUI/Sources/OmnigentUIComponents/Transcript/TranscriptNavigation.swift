@@ -42,6 +42,26 @@ nonisolated enum TranscriptNavigation {
   }
 }
 
+/// Refill the history above a viewport once for each new first row. A failed read leaves the
+/// same frontier, so scrolling in place cannot start a retry loop.
+struct TranscriptHistoryPrefetch {
+  var requestedTop: String?
+
+  static func needsPage(distanceToStart: CGFloat, viewportHeight: CGFloat) -> Bool {
+    viewportHeight > 0 && distanceToStart < viewportHeight * 8
+  }
+
+  mutating func shouldRead(nearStart: Bool, firstRow: String?) -> Bool {
+    guard nearStart else {
+      requestedTop = nil
+      return false
+    }
+    guard let firstRow, firstRow != requestedTop else { return false }
+    requestedTop = firstRow
+    return true
+  }
+}
+
 /// Where the reads of older history stand, for the transcript to act when one ends.
 struct HistoryRead: Equatable {
   var isLoading: Bool
@@ -53,6 +73,8 @@ struct HistoryRead: Equatable {
 /// not re-render the rows.
 @MainActor
 final class TranscriptReadingPosition {
+  var historyPrefetch = TranscriptHistoryPrefetch()
+  var nearHistoryStart = false
   /// The segment ids on screen.
   var visible: Set<String> = []
   /// The top segment when older history was requested; it is put back at the top once the
@@ -70,6 +92,7 @@ final class TranscriptReadingPosition {
   /// Another session opened.
   func reset() {
     visible = []
+    historyPrefetch = TranscriptHistoryPrefetch()
     topBeforePage = nil
     endSeekingTop()
   }

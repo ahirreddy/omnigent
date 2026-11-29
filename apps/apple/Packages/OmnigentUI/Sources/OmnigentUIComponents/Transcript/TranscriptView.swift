@@ -31,8 +31,6 @@ public struct TranscriptView: View {
 
   static let bottomID = "transcript-bottom"
   static let topID = "transcript-top"
-  /// How close to the top, in points, reading starts loading older history.
-  private static let olderHistoryReach: CGFloat = 400
 
   /// Creates the transcript.
   /// - Parameters:
@@ -108,8 +106,7 @@ public struct TranscriptView: View {
           proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }
       }
-      // The one scroll path while following: new output and late-sizing rows both grow the
-      // content. A revision only updates the follow state and pays for those scrolls.
+      // Following responds to both output and late-sizing rows.
       .onScrollGeometryChange(for: CGFloat.self) { geometry in
         geometry.contentSize.height
       } action: { previous, current in
@@ -118,8 +115,7 @@ public struct TranscriptView: View {
           proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }
       }
-      // The dock growing after layout (the composer replacing the loading notice, a request,
-      // the keyboard) would cover the newest rows of a following reader.
+      // Keep the newest rows visible when the composer or keyboard grows.
       .onScrollGeometryChange(for: CGFloat.self) {
         $0.contentInsets.bottom
       } action: { old, new in
@@ -129,17 +125,21 @@ public struct TranscriptView: View {
       .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
         scroll.probe("transcript visible rows", "\(ids.count): \(ids.prefix(3)) ...")
         position.visible = Set(ids)
+        if position.awaitsPage, !position.seeksTop, position.topBeforePage == sourceTopRowID {
+          position.prependAnchor = readingAnchor()
+        }
         updateActiveTurn()
       }
       .onScrollGeometryChange(for: Bool.self) { geometry in
-        geometry.visibleRect.minY - geometry.contentInsets.top < Self.olderHistoryReach
-      } action: { _, isNearTop in
-        scroll.probe("transcript near top", "\(isNearTop), \(follow)")
-        // Only a reader moving up asks for more: not a short transcript that fits, nor a width
-        // change passing through the top.
-        if isNearTop, scroll.rowWidth.passage == nil, follow.isUserScrolling || !follow.follows {
-          loadOlder()
-        }
+        TranscriptHistoryPrefetch.needsPage(
+          distanceToStart: geometry.visibleRect.minY - geometry.contentInsets.top,
+          viewportHeight: geometry.visibleRect.height)
+      } action: { _, nearStart in
+        position.nearHistoryStart = nearStart
+        prefetchOlder()
+      }
+      .onChange(of: state.hasMoreHistory) { _, available in
+        if available { prefetchOlder() } else { position.historyPrefetch.requestedTop = nil }
       }
       // The count too: a read that starts and ends between two renders never shows as loading.
       .onChange(of: HistoryRead(isLoading: state.isLoadingHistory, ended: state.historyReads)) {
@@ -158,6 +158,7 @@ public struct TranscriptView: View {
         // Lazy rows size themselves after the first layout; anchor once they have.
         await Task.yield()
         await frameLatestTurn(proxy)
+        prefetchOlder()
       }
       .modifier(
         MessageNavigationKeys(
@@ -170,8 +171,7 @@ public struct TranscriptView: View {
           isLoading: state.isLoadingHistory, jump: { jumpToTop(proxy) })
       )
       .transcriptSelectionPopup(reply: actions.replyWithSelection, ask: actions.askInSideChat)
-      // After the scroll observers above: the rail is a scroll view of its own, and with two in
-      // reach they watch whichever SwiftUI finds first.
+      // Register the transcript's observers before the rail's own scroll view.
       .modifier(turnRail(proxy))
       .overlay(alignment: .bottom) {
         if pill.isShown {
@@ -198,7 +198,10 @@ public struct TranscriptView: View {
         scroll.contentChanged()
         _ = follow.contentChanged()
       },
-      firstRowChanged: { holdReadingPosition(proxy) },
+      firstRowChanged: { previous in
+        holdReadingPosition(proxy, previousTop: previous)
+        prefetchOlder()
+      },
       hasUserMessagesChanged: { hasUser in
         if hasUserMessages != hasUser { hasUserMessages = hasUser }
       },
@@ -227,31 +230,24 @@ public struct TranscriptView: View {
     }
   }
 
-  /// Asks for the page above the loaded rows, remembering the top row to keep in place.
-  private func loadOlder() {
-    guard state.hasMoreHistory, !state.isLoadingHistory, let loadOlder = actions.loadOlder else {
-      return
-    }
-    let order = layout.entries(for: shown).map(\.id)
-    position.prependAnchor = order.first { position.visible.contains($0) }
-    position.awaitsPage = true
-    position.topBeforePage = sourceTopRowID
-    loadOlder()
-  }
-
   /// The first loaded row, read from the source: the list shows its rows a tick later.
   private var sourceTopRowID: String? { (liveRows?.read().rows ?? state.rows).first?.id }
 
   /// Older rows landed above: put the row that was on top back at the top.
-  private func holdReadingPosition(_ proxy: ScrollViewProxy) {
+  private func holdReadingPosition(_ proxy: ScrollViewProxy, previousTop: String?) {
     scroll.firstRowChanged()
     if position.seeksTop {
       arriveAtTop(proxy)
       return
     }
-    guard position.awaitsPage else { return }
+    let previous =
+      scroll.isAtTop
+      ? previousTop.flatMap { row in
+        TranscriptFocus.entryID(forMessage: row, in: layout.entries(for: shown).map(\.segment))
+      } : nil
+    guard position.awaitsPage || previous != nil else { return }
     position.awaitsPage = false
-    if let anchor = position.prependAnchor { proxy.scrollTo(anchor, anchor: .top) }
+    if let anchor = previous ?? position.prependAnchor { proxy.scrollTo(anchor, anchor: .top) }
   }
 
   /// Jump to top pages in the rest of the history first, as the web does.
@@ -275,7 +271,7 @@ public struct TranscriptView: View {
   private func olderHistoryEnded(_ proxy: ScrollViewProxy) {
     let hasMore = state.hasMoreHistory && actions.loadOlder != nil
     switch position.pageEnded(sourceTop: sourceTopRowID, hasMore: hasMore) {
-    case .settled: break
+    case .settled: prefetchOlder()
     case .readNext: loadOlder()
     case .arrive:
       pacer.release()
@@ -325,9 +321,32 @@ extension TranscriptView {
       for: state.rows, timestamps: state.timestamps, isRunning: state.header.status == .running)
   }
 
-  /// The last settled assistant answer, whose actions stay visible while idle.
-  static func lastAnswerID(_ rows: [Row]) -> String? {
-    rows.last { $0.role == .assistant && !$0.isStreaming && !$0.text.isEmpty }?.id
+  /// Asks for the page above the loaded rows, remembering the top row to keep in place.
+  private func loadOlder() {
+    guard state.hasMoreHistory, !state.isLoadingHistory, let loadOlder = actions.loadOlder else {
+      return
+    }
+    position.prependAnchor = readingAnchor()
+    position.awaitsPage = true
+    position.topBeforePage = sourceTopRowID
+    position.historyPrefetch.requestedTop = sourceTopRowID
+    loadOlder()
+  }
+
+  private func readingAnchor() -> String? {
+    guard !follow.follows else { return nil }
+    return layout.entries(for: shown).first { position.visible.contains($0.id) }?.id
+  }
+
+  private func prefetchOlder() {
+    guard !scroll.isHidden, scroll.rowWidth.passage == nil, !position.seeksTop,
+      !position.awaitsPage,
+      focus?.messageID(in: state.header.id) == nil,
+      !state.isHydrating, !state.isLoadingHistory, state.hasMoreHistory, actions.loadOlder != nil,
+      position.historyPrefetch.shouldRead(
+        nearStart: position.nearHistoryStart, firstRow: sourceTopRowID)
+    else { return }
+    loadOlder()
   }
 
   /// The turn rail at the leading edge: a tick scrolls to its turn and flashes it.

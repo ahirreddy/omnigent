@@ -6,22 +6,26 @@
     // MARK: Older history
 
     func checkOlderHistory() {
-      let top = clipView.bounds.minY + insets.top
-      guard top < Self.olderHistoryReach else {
-        olderRequested = false
+      guard let state, state.hasMoreHistory else {
+        historyPrefetch.requestedTop = nil
         return
       }
-      if follow.isUserScrolling || !follow.follows { requestOlder() }
+      guard isShown, !needsFraming, !seeksLinkedMessage(), !state.isHydrating,
+        !state.isLoadingHistory,
+        actions.loadOlder != nil, !position.seeksTop
+      else { return }
+      let near = TranscriptHistoryPrefetch.needsPage(
+        distanceToStart: clipView.bounds.minY + insets.top, viewportHeight: clipView.bounds.height)
+      if historyPrefetch.shouldRead(nearStart: near, firstRow: state.rows.first?.id) {
+        actions.loadOlder?()
+      }
     }
 
-    /// Asks for the page above the loaded rows; the reader stays on the row they were reading
-    /// when it lands.
+    /// Explicit navigation can retry the same page after a failed read.
     func requestOlder() {
-      guard let state, state.hasMoreHistory, !state.isLoadingHistory, !olderRequested,
-        let loadOlder = actions.loadOlder
-      else { return }
-      olderRequested = true
-      loadOlder()
+      guard let state, state.hasMoreHistory, !state.isLoadingHistory else { return }
+      historyPrefetch.requestedTop = state.rows.first?.id
+      actions.loadOlder?()
     }
 
     // MARK: Rows on screen

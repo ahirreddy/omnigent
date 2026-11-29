@@ -18,7 +18,7 @@ use super::{
     ConversationSync, Link, SyncError, SyncUpdate, header_from_snapshot, history_rows_with_newer,
     history_snapshot,
 };
-use crate::message_cache::SavedConversation;
+use crate::message_cache::{MAX_SAVED_ITEMS, SavedConversation};
 
 /// Whether older history exists and whether a page of it is loading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,11 +121,26 @@ impl OlderHistory {
         self.items.iter().chain(page).cloned().collect()
     }
 
-    fn items(&self) -> HistoryItems {
+    fn items(&self, limit: usize) -> HistoryItems {
+        let newest_start = self.newest.len().saturating_sub(limit);
+        let older_start = self
+            .items
+            .len()
+            .saturating_sub(limit.saturating_sub(self.newest.len()));
+        let older = self.items.get(older_start..).unwrap_or_default();
+        let newest = self.newest.get(newest_start..).unwrap_or_default();
+        let cursor = if older_start > 0 || newest_start > 0 {
+            older
+                .first()
+                .or_else(|| newest.first())
+                .map(|item| item.id.clone())
+        } else {
+            self.cursor.clone()
+        };
         HistoryItems {
-            older: self.items.clone(),
-            newest: self.newest.clone(),
-            cursor: self.cursor.clone(),
+            older: older.to_vec(),
+            newest: newest.to_vec(),
+            cursor,
         }
     }
 
@@ -165,7 +180,13 @@ impl ConversationSync {
     /// The history held: the newest page as last read, the pages above it and their cursor.
     #[must_use]
     pub fn history_items(&self) -> HistoryItems {
-        self.older.items()
+        self.older.items(usize::MAX)
+    }
+
+    /// The contiguous suffix that fits in the device cache, with its continuation cursor.
+    #[must_use]
+    pub fn history_for_cache(&self) -> HistoryItems {
+        self.older.items(MAX_SAVED_ITEMS)
     }
 
     /// Shows the device's saved copy of the session before its first hydration, as a hydration

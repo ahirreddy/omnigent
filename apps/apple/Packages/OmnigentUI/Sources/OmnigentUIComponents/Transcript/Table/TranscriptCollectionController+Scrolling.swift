@@ -222,11 +222,12 @@
     }
 
     /// The anchor the viewport would have at content offset `offset`.
-    func readingAnchor(atOffset offset: CGFloat) -> ReadingAnchor? {
+    func readingAnchor(atOffset offset: CGFloat, belowHeader: Bool = false) -> ReadingAnchor? {
       let top = offset + insets.top
       guard !offsets.isEmpty, offsets.count == model.rows.count,
-        let row = offsets.row(at: max(0, top))
+        let topRow = offsets.row(at: max(0, top))
       else { return nil }
+      let row = belowHeader && topRow == 0 && model.rows.count > 1 ? 1 : topRow
       let into = top - offsets.top(of: row)
       let height = offsets.height(of: row)
       return ReadingAnchor(
@@ -387,12 +388,12 @@
       keyboardAnimation = (curve, CACurrentMediaTime() + duration)
     }
 
-    /// The tab hid or shows: a hidden transcript measures nothing while idle.
     func setShown(_ isShown: Bool) {
       guard isShown != self.isShown else { return }
       self.isShown = isShown
       guard isShown else { return }
       collectionView.setNeedsLayout()
+      checkOlderHistory()
       schedulePrefetch()
     }
   }

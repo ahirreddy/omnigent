@@ -298,6 +298,24 @@ fn a_saved_copy_keeps_the_newest_items_and_pages_on_from_the_oldest_kept() {
 }
 
 #[test]
+fn a_byte_limited_history_round_trips_with_a_resumable_contiguous_suffix() {
+    let prior = saved(
+        &["old_1", "old_2", "old_3"],
+        &["msg_1", "msg_2"],
+        Some("old_1"),
+    );
+    let limit = encode_conversation(&prior).unwrap().len() - 20;
+    let bytes = encode_conversation_with_limit(&prior, limit).unwrap();
+    assert!(bytes.len() <= limit);
+    let restored = decode_conversation(&bytes, "conv_a").unwrap();
+    let kept: Vec<_> = restored.items().collect();
+    let original: Vec<_> = prior.items().collect();
+    assert!(!kept.is_empty() && kept.len() < original.len());
+    assert!(original.ends_with(&kept));
+    assert_eq!(restored.older_cursor.as_deref(), Some(kept[0].id.as_str()));
+}
+
+#[test]
 fn items_the_stream_committed_join_the_newest_page_by_id() {
     let history = HistoryItems {
         older: Vec::new(),

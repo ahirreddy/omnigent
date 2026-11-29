@@ -27,9 +27,11 @@ use crate::server_url;
 /// The file format this build writes and reads; files of another version are discarded.
 pub const FORMAT_VERSION: u64 = 1;
 /// The most the saved conversations of every server and account may take on disk.
-pub const MAX_CACHE_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum bytes of one conversation, including its header and cursor.
+const MAX_CONVERSATION_BYTES: usize = 64 * 1024 * 1024;
 /// The most items one saved conversation keeps; the oldest go first.
-pub const MAX_SAVED_ITEMS: usize = 2_000;
+pub const MAX_SAVED_ITEMS: usize = 10_000;
 /// The folder of an account's saved conversations.
 pub const CONVERSATIONS_DIR: &str = "conversations";
 /// The session list's file in an account's folder.
@@ -240,6 +242,38 @@ impl SavedConversation {
         self.older.iter().chain(&self.newest)
     }
 
+    /// Retains a contiguous older prefix another window already saved. This snapshot owns
+    /// everything from its first item onward, including edits, removals and the newest page.
+    pub fn retain_older_from(&mut self, prior: &Self) {
+        if self.session.id != prior.session.id || self.older_cursor.is_none() {
+            return;
+        }
+        let room = MAX_SAVED_ITEMS.saturating_sub(self.older.len() + self.newest.len());
+        let Some(first) = self.items().next() else {
+            return;
+        };
+        let Some(overlap) = prior.items().position(|item| item.id == first.id) else {
+            return;
+        };
+        if room == 0 || overlap == 0 {
+            return;
+        }
+        let skipped = overlap.saturating_sub(room);
+        let mut prefix: Vec<_> = prior
+            .items()
+            .skip(skipped)
+            .take(overlap - skipped)
+            .cloned()
+            .collect();
+        self.older_cursor = if skipped == 0 {
+            prior.older_cursor.clone()
+        } else {
+            prefix.first().map(|item| item.id.clone())
+        };
+        prefix.append(&mut self.older);
+        self.older = prefix;
+    }
+
     /// Drops the oldest items past [`MAX_SAVED_ITEMS`]. Paging then goes on from the oldest
     /// kept item: the server's `after` cursor is the id of a page's oldest item.
     fn capped(mut self) -> Self {
@@ -400,29 +434,61 @@ fn decode_list_of<T: FromWire>(
 ///
 /// [`CacheError::Encode`] when a part does not encode.
 pub fn encode_conversation(saved: &SavedConversation) -> Result<Vec<u8>, CacheError> {
-    let what = CONVERSATION_ROLE;
-    let mut fields = envelope(saved.saved_at_ms);
-    let encoded = |error: serde_json::Error| encode_error(what, &error);
-    fields.insert(
-        "session".to_owned(),
-        serde_json::to_value(&saved.session).map_err(encoded)?,
-    );
-    fields.insert(
-        "older".to_owned(),
-        serde_json::to_value(&saved.older).map_err(encoded)?,
-    );
-    fields.insert(
-        "newest".to_owned(),
-        serde_json::to_value(&saved.newest).map_err(encoded)?,
-    );
-    fields.insert(
-        "older_cursor".to_owned(),
-        saved
-            .older_cursor
-            .as_ref()
-            .map_or(Value::Null, |cursor| Value::String(cursor.clone())),
-    );
-    to_bytes(what, fields)
+    encode_conversation_with_limit(saved, MAX_CONVERSATION_BYTES)
+}
+
+fn encode_conversation_with_limit(
+    saved: &SavedConversation,
+    limit: usize,
+) -> Result<Vec<u8>, CacheError> {
+    #[derive(serde::Serialize)]
+    struct File<'a> {
+        version: u64,
+        saved_at_ms: u64,
+        session: &'a SessionSnapshot,
+        older: &'a [ConversationItem],
+        newest: &'a [ConversationItem],
+        older_cursor: Option<&'a str>,
+    }
+    let mut skipped = 0;
+    let count = saved.older.len() + saved.newest.len();
+    loop {
+        let older = saved.older.get(skipped..).unwrap_or_default();
+        let newest = saved
+            .newest
+            .get(skipped.saturating_sub(saved.older.len())..)
+            .unwrap_or_default();
+        let older_cursor = if skipped == 0 {
+            saved.older_cursor.as_deref()
+        } else {
+            older
+                .first()
+                .or_else(|| newest.first())
+                .map(|item| item.id.as_str())
+        };
+        let file = File {
+            version: FORMAT_VERSION,
+            saved_at_ms: saved.saved_at_ms,
+            session: &saved.session,
+            older,
+            newest,
+            older_cursor,
+        };
+        let bytes =
+            serde_json::to_vec(&file).map_err(|error| encode_error(CONVERSATION_ROLE, &error))?;
+        if bytes.len() <= limit {
+            return Ok(bytes);
+        }
+        let remaining = count - skipped;
+        if remaining == 0 {
+            return Err(CacheError::Encode {
+                what: CONVERSATION_ROLE.to_owned(),
+                cause: "session metadata exceeds the cache limit".to_owned(),
+            });
+        }
+        let keep = remaining.saturating_mul(limit) / bytes.len();
+        skipped = count - keep.min(remaining - 1);
+    }
 }
 
 /// Decodes `session_id`'s saved conversation.

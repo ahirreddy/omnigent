@@ -199,6 +199,7 @@
         return
       }
       self.isShown = true
+      defer { checkOlderHistory() }
       let anchor = hiddenAnchor
       hiddenAnchor = nil
       if syncWidth() {

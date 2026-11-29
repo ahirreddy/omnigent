@@ -20,8 +20,6 @@
       var offset: CGFloat
     }
 
-    /// How close to the top, in points, reading starts loading older history.
-    static let olderHistoryReach: CGFloat = 400
     /// How close to the end counts as at the bottom.
     static let bottomReach: CGFloat = Theme.Spacing.extraLarge + 16
     /// Of a viewport, how far ahead of a scroll rows are measured before they show.
@@ -94,8 +92,8 @@
     var sessionID: String?
     var needsFraming = false
     var pendingShow: (id: String, placement: Placement)?
-    var olderRequested = false
-    var historyReads = 0
+    var historyPrefetch = TranscriptHistoryPrefetch()
+    var seeksLinkedMessage: () -> Bool = { false }
     var isShown = true
     /// The window whose cursor rects a reader's scroll paused (``pauseCursorRects(_:)``).
     weak var cursorRectsWindow: NSWindow?
@@ -223,7 +221,6 @@
       let previous = self.state
       self.state = state
       if state.header.id != sessionID { sessionOpened(state.header.id) }
-      historyChanged(state)
       _ = scrollView
       // A hidden tab's rows keep their width until it shows.
       if isShown { syncWidth() }
@@ -248,6 +245,7 @@
       if let pendingShow, model.index(of: pendingShow.id) != nil {
         show(pendingShow.id, at: pendingShow.placement)
       }
+      checkOlderHistory()
       reportVisibleRows()
       reportFooterViewport()
       if !change.inserted.isEmpty || !change.removed.isEmpty {
@@ -279,6 +277,7 @@
       else { return false }
       needsFraming = false
       frameLatestTurn()
+      checkOlderHistory()
       return true
     }
 
@@ -359,20 +358,13 @@
   extension TranscriptTableController {
     // MARK: Sessions and history
 
-    /// A read of older history ended: the reader near the top may ask for the next.
-    func historyChanged(_ state: ConversationViewState) {
-      guard state.historyReads != historyReads || !state.isLoadingHistory else { return }
-      if state.historyReads != historyReads { olderRequested = false }
-      historyReads = state.historyReads
-    }
-
     /// Another session's rows are coming: it opens at its latest turn.
     func sessionOpened(_ id: String) {
       sessionID = id
       follow.reset()
       needsFraming = true
       pendingShow = nil
-      olderRequested = false
+      historyPrefetch = TranscriptHistoryPrefetch()
       position.reset()
       cancelJump()
       disclosures.reset()

@@ -137,6 +137,9 @@
 
     /// Hands the controller the callbacks that reach this view's state.
     private func wireController() {
+      controller.seeksLinkedMessage = { [focus, session = state.header.id] in
+        focus?.messageID(in: session) != nil
+      }
       #if os(macOS)
         controller.animatesJumps = Theme.Motion.isEnabled && !reduceMotion
         controller.sourceTopRow = { [liveRows, state] in

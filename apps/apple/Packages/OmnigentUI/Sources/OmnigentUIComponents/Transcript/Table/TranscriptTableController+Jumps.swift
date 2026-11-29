@@ -118,7 +118,7 @@
       else { return }
       position.awaitsPage = true
       position.topBeforePage = sourceTopRowID
-      olderRequested = true
+      historyPrefetch.requestedTop = state.rows.first?.id
       loadOlder()
     }
 

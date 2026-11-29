@@ -28,8 +28,6 @@
       var fraction: CGFloat
     }
 
-    /// How close to the top, in points, reading starts loading older history.
-    static let olderHistoryReach: CGFloat = 400
     /// How close to the end counts as at the bottom.
     static let bottomReach: CGFloat = Theme.Spacing.extraLarge + 16
     /// Of a viewport, how far ahead of a scroll rows are measured before they show.
@@ -102,8 +100,8 @@
     var sessionID: String?
     var needsFraming = false
     var pendingShow: (id: String, placement: Placement)?
-    var olderRequested = false
-    var historyReads = 0
+    var historyPrefetch = TranscriptHistoryPrefetch()
+    var seeksLinkedMessage: () -> Bool = { false }
     var isShown = true
 
     var isAdjusting = false
@@ -180,6 +178,7 @@
       let widthAnchor = readingAnchor(atOffset: laidOutOffset)
       if syncWidth() { widthChanged(keeping: widthAnchor) }
       let anchor = readingAnchor()
+      let pageAnchor = readingAnchor(atOffset: collectionView.contentOffset.y, belowHeader: true)
       let change = model.replaceRows(rows)
       if !change.isEmpty { apply(change) }
       if frameIfReady() {
@@ -189,12 +188,13 @@
         if isNewOutput ? follow.contentChanged() : follow.layoutGrew() {
           pinBottom()
         } else {
-          restore(anchor)
+          restore(change.inserted.lowerBound == 1 && !change.inserted.isEmpty ? pageAnchor : anchor)
         }
       }
       if let pendingShow, model.index(of: pendingShow.id) != nil {
         show(pendingShow.id, at: pendingShow.placement)
       }
+      checkOlderHistory()
       reportVisibleRows()
       if !change.inserted.isEmpty || !change.removed.isEmpty { schedulePrefetch() }
     }
@@ -208,11 +208,7 @@
         follow.reset()
         needsFraming = true
         pendingShow = nil
-        olderRequested = false
-      }
-      if state.historyReads != historyReads || !state.isLoadingHistory {
-        if state.historyReads != historyReads { olderRequested = false }
-        historyReads = state.historyReads
+        historyPrefetch = TranscriptHistoryPrefetch()
       }
     }
 
@@ -266,6 +262,7 @@
       else { return false }
       needsFraming = false
       frameLatestTurn()
+      checkOlderHistory()
       return true
     }
 

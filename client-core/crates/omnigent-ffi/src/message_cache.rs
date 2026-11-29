@@ -347,6 +347,9 @@ impl MessageCache {
     }
 }
 
+// Each server window owns a core. Serialize their disk mutations and invalidate stale LRU totals.
+static DISK_GENERATION: Mutex<u64> = Mutex::new(0);
+
 /// The writer thread's state.
 struct Writer {
     root: PathBuf,
@@ -357,6 +360,8 @@ struct Writer {
     /// The last failure reported; the same one again is not repeated until a write succeeds.
     last_failure: Option<CacheError>,
     temp_counter: u64,
+    disk_generation: u64,
+    last_frontier: Option<(String, String)>,
 }
 
 impl Writer {
@@ -368,6 +373,8 @@ impl Writer {
             total: None,
             last_failure: None,
             temp_counter: 0,
+            disk_generation: 0,
+            last_frontier: None,
         }
     }
 
@@ -391,12 +398,32 @@ impl Writer {
     }
 
     fn handle(&mut self, job: Job) {
+        let mut generation = lock(&DISK_GENERATION);
+        if self.disk_generation != *generation {
+            self.total = None;
+            self.last_frontier = None;
+        }
+        let changes_conversations = matches!(
+            &job,
+            Job::Conversation { .. }
+                | Job::Discard { .. }
+                | Job::ForgetAccount { .. }
+                | Job::ForgetServer { .. }
+        );
+        self.handle_locked(job);
+        if changes_conversations {
+            *generation = generation.wrapping_add(1);
+        }
+        self.disk_generation = *generation;
+    }
+
+    fn handle_locked(&mut self, job: Job) {
         match job {
             Job::Conversation {
                 scope,
                 session_id,
                 saved,
-            } => self.write_conversation(&scope, &session_id, &saved),
+            } => self.write_conversation(&scope, &session_id, *saved),
             Job::List { scope, list } => {
                 let result = cache::encode_list(&list).and_then(|bytes| {
                     self.write(
@@ -471,16 +498,42 @@ impl Writer {
         &mut self,
         scope: &CacheScope,
         session_id: &str,
-        saved: &SavedConversation,
+        mut saved: SavedConversation,
     ) {
         let path = scope.conversation_path(session_id);
-        let result = cache::encode_conversation(saved).and_then(|bytes| {
+        let covers_prior = self.last_frontier.as_ref().is_some_and(|(file, first)| {
+            file == &path && saved.items().any(|item| &item.id == first)
+        });
+        if saved.older_cursor.is_some()
+            && !covers_prior
+            && saved.items().count() < cache::MAX_SAVED_ITEMS
+        {
+            match fs::read(self.root.join(&path)) {
+                Ok(bytes) => match cache::decode_conversation(&bytes, session_id) {
+                    Ok(prior) => saved.retain_older_from(&prior),
+                    // Replace the damaged prior copy with this live snapshot.
+                    Err(error) => {
+                        self.report(CacheFailureScope::Session(session_id.to_owned()), error);
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    self.report(
+                        CacheFailureScope::Session(session_id.to_owned()),
+                        read_error(cache::CONVERSATION_ROLE, &error),
+                    );
+                    return;
+                }
+            }
+        }
+        let result = cache::encode_conversation(&saved).and_then(|bytes| {
             self.write(&path, &bytes, saved.saved_at_ms, cache::CONVERSATION_ROLE)
         });
         match result {
             Ok((previous, written)) => {
                 self.succeeded();
                 self.account_for(&path, previous, written);
+                self.last_frontier = saved.items().next().map(|item| (path, item.id.clone()));
             }
             Err(error) => self.report(CacheFailureScope::Session(session_id.to_owned()), error),
         }

@@ -16,7 +16,7 @@ struct TranscriptRowEvents {
   /// The rows' revision changed.
   var revisionChanged: () -> Void
   /// The first row changed (older history landed above).
-  var firstRowChanged: () -> Void
+  var firstRowChanged: (String?) -> Void
   /// Whether there are user messages to move between, for the previous and next message keys.
   var hasUserMessagesChanged: (Bool) -> Void
   /// The user turns changed, for the turn rail.
@@ -105,7 +105,7 @@ struct TranscriptRowsContent<Header: View>: View {
     // CLI rows set their own column, so user bands reach the edges.
     .transcriptStackColumn()
     .onChange(of: state.revision) { _, _ in events.revisionChanged() }
-    .onChange(of: state.rows.first?.id) { _, _ in events.firstRowChanged() }
+    .onChange(of: state.rows.first?.id) { previous, _ in events.firstRowChanged(previous) }
     // Previous and next need a second message to move between.
     .onChange(of: state.rows.count { $0.role == .user } > 1, initial: true) { _, hasSeveral in
       events.hasUserMessagesChanged(hasSeveral)

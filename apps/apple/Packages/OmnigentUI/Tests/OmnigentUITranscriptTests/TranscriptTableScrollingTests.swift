@@ -207,6 +207,9 @@
       #expect(host.areCursorRectsEnabled)
     }
 
+  }
+
+  extension TranscriptTableScrollingTests {
     @Test(
       "Older rows landing above keep the reader on the row they were reading",
       arguments: [MessageTextRenderer.swiftUI, .textKit])
@@ -232,6 +235,38 @@
       // The new rows are measured as the reader scrolls up into them, and the row read stays.
       rest(window)
       #expect(isReading(anchor, controller))
+    }
+
+    @Test("Scrolling refills several screens ahead and continues only when an older page advances")
+    func refillsOlderHistoryAheadOfReading() async throws {
+      let conversation = session(turns: 60, hasMore: true)
+      let (driver, controller) = try await screen(conversation, actions: pagingActions)
+      let window = driver.screen
+      defer { window.close() }
+      #expect(log.entries.isEmpty)
+      let top = controller.minimumOffset + controller.clipView.bounds.height * 3
+      try scroll(window, driver, to: top)
+      #expect(log.entries == ["older"])
+      let anchor = try #require(controller.readingAnchor())
+      conversation.state.isLoadingHistory = true
+      window.settle()
+      conversation.state.rows.insert(TranscriptFixture.user("earlier", "Earlier"), at: 0)
+      conversation.state.revision += 1
+      conversation.state.isLoadingHistory = false
+      conversation.state.historyReads += 1
+      window.settle()
+      #expect(isReading(anchor, controller))
+      #expect(log.entries == ["older", "older"])
+      // A failed or nonadvancing page stops the refill until another deliberate attempt.
+      conversation.state.isLoadingHistory = true
+      window.settle()
+      conversation.state.isLoadingHistory = false
+      conversation.state.historyReads += 1
+      window.settle()
+      controller.checkOlderHistory()
+      #expect(log.entries == ["older", "older"])
+      controller.requestOlder()
+      #expect(log.entries == ["older", "older", "older"])
     }
 
     @Test("A page landing above a reader at the top keeps the rows they were reading in place")
