@@ -9,6 +9,7 @@ struct RemoteHostList: View {
   let run: (RemoteHostOperation, String) -> Void
   @State private var readings: RemoteHostReadings
   @State private var search = ""
+  @State private var showsArchived = false
   @State private var refreshID = 0
   @State private var pending: Confirmation?
   @State private var forwardHost: String?
@@ -38,50 +39,47 @@ struct RemoteHostList: View {
   var body: some View {
     let names = historical.union(readings.discovered.keys).sorted()
     let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    let aliases = readings.aliases
+    let unmatched = aliases.matching(term)
     let matches =
       term.isEmpty
       ? names
       : names.filter { name in
-        [displayName(name), hostname(for: name)].compactMap { $0 }
+        [displayName(name), hostname(for: name), aliases.byHost[name]?.id].compactMap { $0 }
           .contains { $0.localizedCaseInsensitiveContains(term) }
       }
     if !names.isEmpty || provider.live != nil || !search.isEmpty {
       Section {
         if let error = readings.discoveryError { Text(error).foregroundStyle(.secondary) }
-        if !names.isEmpty || !search.isEmpty {
+        if let error = aliases.configError {
+          Text("Configured hosts: \(error)").foregroundStyle(.secondary)
+        }
+        if let error = aliases.sshError {
+          Text("SSH aliases: \(error)").foregroundStyle(.secondary)
+        }
+        if !names.isEmpty || !aliases.unmatched.isEmpty || !search.isEmpty {
           TextField("Find hosts by name or hostname", text: $search)
         }
-        if matches.isEmpty {
+        if matches.isEmpty && unmatched.isEmpty {
           Text(term.isEmpty ? "No hosts found on this Mac." : "No matching hosts.")
             .foregroundStyle(.secondary)
         }
-        ForEach(matches, id: \.self) { name in
-          HStack(alignment: .top) {
-            VStack(alignment: .leading) {
-              details(name)
-              if readings.reports[name]?.state.lowercased() == "running",
-                let read = provider.live?.resources
-              {
-                RemoteHostResources(name: name, read: read)
-              }
-              if let load = provider.live?.portHistory {
-                RemoteHostPortHistory(name: name, load: load) { local, remote in
-                  run(.forward(local: local, remote: remote, reverse: false), name)
-                }
-              }
+        if term.isEmpty {
+          let archivedNames = matches.filter { aliases.byHost[$0]?.state == .archived }
+          let archivedAliases = unmatched.filter { $0.state == .archived }
+          hostRows(
+            matches.filter { aliases.byHost[$0]?.state != .archived },
+            aliases: unmatched.filter { $0.state != .archived })
+          if !archivedNames.isEmpty || !archivedAliases.isEmpty {
+            DisclosureGroup(
+              "Archived hosts (\(archivedNames.count + archivedAliases.count))",
+              isExpanded: $showsArchived
+            ) {
+              hostRows(archivedNames, aliases: archivedAliases)
             }
-            Spacer()
-            actions(name).fixedSize()
-              .popover(
-                isPresented: Binding(
-                  get: { forwardHost == name }, set: { if !$0 { forwardHost = nil } })
-              ) {
-                RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
-                  forwardHost = nil
-                  run(.forward(local: local, remote: remote, reverse: reverse), name)
-                }
-              }
           }
+        } else {
+          hostRows(matches, aliases: unmatched)
         }
       } header: {
         HStack {
@@ -117,6 +115,42 @@ struct RemoteHostList: View {
         Text(action.message)
       }
     }
+  }
+
+  @ViewBuilder
+  private func hostRows(_ names: [String], aliases: [RemoteHostAlias]) -> some View {
+    ForEach(names, id: \.self) { name in
+      HStack(alignment: .top) {
+        VStack(alignment: .leading) {
+          details(name)
+          if let alias = readings.aliases.byHost[name] {
+            RemoteHostAliasDetail(alias: alias, showsName: false)
+          }
+          if readings.reports[name]?.state.lowercased() == "running",
+            let read = provider.live?.resources
+          {
+            RemoteHostResources(name: name, read: read)
+          }
+          if let load = provider.live?.portHistory {
+            RemoteHostPortHistory(name: name, load: load) { local, remote in
+              run(.forward(local: local, remote: remote, reverse: false), name)
+            }
+          }
+        }
+        Spacer()
+        actions(name).fixedSize()
+          .popover(
+            isPresented: Binding(
+              get: { forwardHost == name }, set: { if !$0 { forwardHost = nil } })
+          ) {
+            RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
+              forwardHost = nil
+              run(.forward(local: local, remote: remote, reverse: reverse), name)
+            }
+          }
+      }
+    }
+    ForEach(aliases) { alias in RemoteHostAliasDetail(alias: alias) }
   }
 
   private func hostname(for name: String) -> String? {
@@ -223,14 +257,14 @@ struct RemoteHostList: View {
   }
 
   private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }
+}
 
-  private func localTime(_ raw: String) -> String {
-    // Providers can return an offset and optional fractional seconds.
-    let formatter = ISO8601DateFormatter()
-    if let date = formatter.date(from: raw) {
-      return date.formatted(date: .abbreviated, time: .shortened)
-    }
-    formatter.formatOptions.insert(.withFractionalSeconds)
-    return formatter.date(from: raw)?.formatted(date: .abbreviated, time: .shortened) ?? raw
+private func localTime(_ raw: String) -> String {
+  // Providers can return an offset and optional fractional seconds.
+  let formatter = ISO8601DateFormatter()
+  if let date = formatter.date(from: raw) {
+    return date.formatted(date: .abbreviated, time: .shortened)
   }
+  formatter.formatOptions.insert(.withFractionalSeconds)
+  return formatter.date(from: raw)?.formatted(date: .abbreviated, time: .shortened) ?? raw
 }

@@ -154,6 +154,13 @@ command returns JSON with `status`, optional `ssh_host_name` and `region`, and a
 `instance` object with `instance_type`, `launch_time`, and `shutdown_time`. Linux resource
 gauges use Python 3 over SSH.
 
+Set `aliasDiscovery` to include the host names from `[instance.<name>]` tables in the
+provider's TOML configuration and matching `<name>.ssh` files. Paths are relative to the
+user's home. Host Manager marks configured names whose SSH file is missing and groups files
+older than ten days under **Archived hosts**. Search includes archived hosts. An alias joins
+a managed row when exactly one successful provider status reports that SSH destination.
+Other aliases appear as read-only rows.
+
 ```json
 {
   "name": "Compute",
@@ -174,6 +181,11 @@ gauges use Python 3 over SSH.
     "extensionModes": ["default", "overnight", "workweek"],
     "inventory": {
       "statusArguments": ["status", "--json"],
+      "aliasDiscovery": {
+        "configPath": ".compute-client.toml",
+        "sshDirectory": ".ssh",
+        "prefix": "compute"
+      },
       "linuxResources": true,
       "tools": [{ "id": "shell", "title": "Open Terminal", "arguments": ["ssh", "-t"] }],
       "preferences": {
