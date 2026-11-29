@@ -41,7 +41,7 @@ enum PullRequestPanelSlots {
       $0.labels.map(PullRequestDetailAdapter.label)
     }
     extras.labelsTruncated = panel.repositoryLabels.value?.hasMore == true
-    extras.reviewerChoices = choices(panel.reviewCandidates) { candidates in
+    extras.reviewerChoices = choices(panel.availableReviewerChoices) { candidates in
       candidates.candidates.map {
         PullRequestChip(
           id: PullRequestDetailAdapter.reviewerID(login: $0.login, kind: $0.kind),
@@ -74,6 +74,15 @@ enum PullRequestPanelSlots {
         PullRequestLifecycleMenu(
           panel: panel, canEdit: canEdit,
           open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
+    }
+    if panel.usesHostPullRequests {
+      extras.discovery = AnyView(
+        PullRequestDiscoveryControl(
+          panel: panel,
+          open: openStackMember ?? { url in Task { await panel.showPullRequest(url) } }))
+      if canEdit, panel.servesPullRequestMethod("SearchReviewers") {
+        extras.searchReviewers = { await panel.searchReviewers($0) }
+      }
     }
     extras.commentTools = { id in
       PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: id)

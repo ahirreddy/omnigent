@@ -11,6 +11,7 @@ struct PullRequestReviewerPicker: View {
   let author: String?
   /// The provider lists more candidates than were read.
   let truncated: Bool
+  var search: (@MainActor (String) async -> Void)?
   let toggle: (String, Bool) -> Void
 
   @State private var filter = ""
@@ -33,6 +34,11 @@ struct PullRequestReviewerPicker: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
+    }
+    .task(id: filter) {
+      guard let search else { return }
+      if !filter.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+      if !Task.isCancelled { await search(filter) }
     }
     .padding(Theme.Spacing.medium)
     .frame(width: 300, height: 340, alignment: .top)

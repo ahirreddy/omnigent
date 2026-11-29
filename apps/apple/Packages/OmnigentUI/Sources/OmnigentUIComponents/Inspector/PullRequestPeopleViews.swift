@@ -32,7 +32,7 @@ struct PullRequestReviewersSection: View {
           .popover(isPresented: $picking, arrowEdge: .bottom) {
             PullRequestReviewerPicker(
               choices: extras.reviewerChoices, requested: requested, author: author,
-              truncated: extras.reviewersTruncated,
+              truncated: extras.reviewersTruncated, search: extras.searchReviewers,
               toggle: { id, add in actions.setReviewer?(id, add) })
           }
         }

@@ -70,6 +70,7 @@ pub mod project_repository;
 pub mod project_settings;
 pub mod projects;
 pub mod pull_request_detail;
+pub mod pull_request_discovery;
 pub mod pull_request_edits;
 pub mod pull_request_lifecycle;
 pub mod pull_request_publication;

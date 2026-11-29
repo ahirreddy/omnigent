@@ -271,6 +271,10 @@ public struct PullRequestPanelExtras {
   public var showsLastLoadedDetail = false
   /// The PR shown in detail; `nil` shows the list.
   public var detail: PullRequestDetailContent?
+  /// Host-backed branch picker, lookup and list sort.
+  public var discovery: AnyView?
+  /// Searches allowed people and teams in the active repository.
+  public var searchReviewers: (@MainActor (String) async -> Void)?
   /// Host-backed lifecycle and stack controls.
   public var lifecycle: AnyView?
   /// Queue controls replacing direct merge on provider-managed branches.

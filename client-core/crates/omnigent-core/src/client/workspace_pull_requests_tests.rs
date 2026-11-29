@@ -649,17 +649,15 @@ fn publication_receipts() -> [(
     ]
 }
 
-#[test]
-fn published_actions_only_accept_the_exact_provider_receipt() {
-    use super::pull_request_edits::MergeMethod;
-    use super::pull_request_publication::Change;
+fn host_with_additional_pr_methods(
+    extra: impl IntoIterator<Item = &'static str>,
+) -> super::ClientCore<RouteTransport> {
     let core = connected(RouteTransport::local());
     core.transport()
         .enqueue("GET", "/v1/info", vec![Reply::json(200, ENABLED)]);
     block_on(core.panel_features()).unwrap();
-    let cases = publication_receipts();
     let mut methods = READS.to_vec();
-    methods.extend(cases.iter().map(|(method, _, _)| *method));
+    methods.extend(extra);
     core.transport().enqueue(
         "POST",
         &format!("{PREFIX}GetCapabilities"),
@@ -668,6 +666,15 @@ fn published_actions_only_accept_the_exact_provider_receipt() {
             json!({"capabilities":methods}).to_string(),
         )],
     );
+    core
+}
+
+#[test]
+fn published_actions_only_accept_the_exact_provider_receipt() {
+    use super::pull_request_edits::MergeMethod;
+    use super::pull_request_publication::Change;
+    let cases = publication_receipts();
+    let core = host_with_additional_pr_methods(cases.iter().map(|(method, _, _)| *method));
     for (method, change, answer) in cases {
         let path = format!("{PREFIX}{method}");
         let mut wrong = answer.clone();
@@ -749,4 +756,103 @@ fn comment_rights_require_exact_provider_ids_and_authorization() {
     assert_eq!(partial.reactions[0].count, 2);
     item["database_id"] = json!(1_u64 << 53);
     assert!(rights(&item).is_none());
+}
+
+fn answer_pr_read(
+    core: &super::ClientCore<RouteTransport>,
+    method: &str,
+    value: &serde_json::Value,
+) {
+    core.transport().enqueue(
+        "POST",
+        &format!("{PREFIX}{method}"),
+        vec![Reply::json(200, json!({"payload":value}).to_string())],
+    );
+}
+
+#[test]
+fn discovered_branch_references_and_stats_bind_to_the_host_request() {
+    let core = host_with_additional_pr_methods([
+        "ListBranchPullRequests",
+        "LookupPullRequest",
+        "GetPullRequestListStats",
+    ]);
+    let row = json!({"url":URL,"number":7,"state":"OPEN","title":"Matching","is_draft":true});
+    answer_pr_read(
+        &core,
+        "ListBranchPullRequests",
+        &json!({"object":"list","data":[row,{"url":"https://example.org/r/7","number":7}],"has_more":false}),
+    );
+    let found = block_on(core.branch_pull_requests("conv_a", "topic")).unwrap();
+    assert!(found.has_more);
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(
+        found.items[0].status,
+        super::pull_requests::PullRequestStatus::Draft
+    );
+    assert_eq!(
+        body_json(core.transport().taken().last().unwrap()),
+        json!({"branch":"topic"})
+    );
+    let mut lookup = row;
+    lookup["object"] = "session.github.pull_request_lookup".into();
+    answer_pr_read(&core, "LookupPullRequest", &lookup);
+    assert_eq!(
+        block_on(core.lookup_pull_request("conv_a", URL))
+            .unwrap()
+            .number,
+        7
+    );
+    lookup["url"] = "https://example.org/o/r/pull/8".into();
+    answer_pr_read(&core, "LookupPullRequest", &lookup);
+    assert!(block_on(core.lookup_pull_request("conv_a", URL)).is_err());
+    for rogue in [false, true] {
+        let url = if rogue {
+            "https://example.org/o/r/pull/8"
+        } else {
+            URL
+        };
+        answer_pr_read(
+            &core,
+            "GetPullRequestListStats",
+            &json!({"object":"list","data":[{"url":url,"additions":12,"deletions":3}]}),
+        );
+        let stats = block_on(core.pull_request_list_stats("conv_a", &[URL.to_owned()]));
+        if rogue {
+            assert!(stats.is_err());
+        } else {
+            assert_eq!(stats.unwrap()[0].additions, Some(12));
+        }
+    }
+    assert!(
+        block_on(core.pull_request_list_stats(
+            "conv_a",
+            &[URL.to_owned(), "https://example.com/a/b/pull/2".into()]
+        ))
+        .is_err()
+    );
+    assert!(
+        !core
+            .transport()
+            .taken()
+            .iter()
+            .any(|r| r.url.contains(LEGACY))
+    );
+}
+
+#[test]
+fn reviewer_search_uses_the_host_list_envelope_and_scope() {
+    let core = host_with_additional_pr_methods(["SearchReviewers"]);
+    answer_pr_read(
+        &core,
+        "SearchReviewers",
+        &json!({"object":"list","data":[{"login":"team-a","kind":"team","name":"Team A"}],"has_more":true}),
+    );
+    let candidates = block_on(core.search_pull_request_reviewers("conv_a", URL, "team")).unwrap();
+    assert_eq!(candidates.items[0].login, "team-a");
+    assert!(candidates.has_more);
+    assert_eq!(
+        body_json(core.transport().taken().last().unwrap()),
+        json!({"pr_url":URL,"text":"team","page_size":20})
+    );
 }

@@ -696,7 +696,7 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-fn decode_candidates(value: &Value) -> Result<Capped<ReviewCandidate>, String> {
+pub(super) fn decode_candidates(value: &Value) -> Result<Capped<ReviewCandidate>, String> {
     let object = as_object(value, "list")?;
     let mut items = Vec::new();
     for candidate in opt_array(object, "data")?.into_iter().flatten() {

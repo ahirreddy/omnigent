@@ -41,6 +41,7 @@ public struct PullRequestsPanel: View {
             toolbar
             Divider()
           }
+          extras.discovery
           if linking, let link = actions.link {
             PullRequestLinkField(
               isBusy: extras.isBusy, link: link, close: { linking = false },
@@ -238,6 +239,9 @@ struct PullRequestRowBadges: View {
   var body: some View {
     if let extras, !extras.isEmpty {
       HStack(spacing: Theme.Spacing.extraSmall) {
+        if let size = extras.diffSize { Text(size).help("Added and removed lines") }
+        if let files = extras.changedFiles { Text("\(files) files") }
+        if let time = extras.updatedAt { Text(time, style: .relative).help(time.formatted()) }
         if let offline = extras.offline {
           Label(offline.title, systemImage: "moon.zzz")
             .foregroundStyle(.secondary)

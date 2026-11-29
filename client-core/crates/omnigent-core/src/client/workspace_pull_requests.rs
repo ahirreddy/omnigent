@@ -109,7 +109,7 @@ impl<T: HttpTransport> ClientCore<T> {
             state.epoch
         };
         let result = self
-            .workspace_unary_read(session, "GetCapabilities", &json!({}))
+            .workspace_unary_read_at_epoch(session, "GetCapabilities", &json!({}), epoch)
             .await;
         let served = match result {
             Ok(value) => {
@@ -188,15 +188,28 @@ impl<T: HttpTransport> ClientCore<T> {
         let Some(method) = read_method(resource) else {
             return Ok(None);
         };
+        self.read_served_pull_request(
+            session,
+            method,
+            &resource_request(resource, segments, query),
+        )
+        .await
+    }
+
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn read_served_pull_request(
+        &self,
+        session: &str,
+        method: &str,
+        body: &Value,
+    ) -> Result<Option<Value>, SessionError> {
+        validate_identifier(session)?;
+        let epoch = lock(&self.state).epoch;
         if !self.served_pr_method(session, method).await? {
             return Ok(None);
         }
         let answer = self
-            .workspace_unary_read(
-                session,
-                method,
-                &resource_request(resource, segments, query),
-            )
+            .workspace_unary_read_at_epoch(session, method, body, epoch)
             .await?;
         let payload = answer
             .get("payload")

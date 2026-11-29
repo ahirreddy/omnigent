@@ -3,7 +3,7 @@ use base64::Engine as _;
 use serde_json::Value;
 
 use super::requests::validate_identifier;
-use super::{ClientCore, SessionError};
+use super::{ClientCore, SessionError, lock};
 use crate::http::{HttpHeader, HttpTransport};
 
 pub(super) const SERVICE: &str = "omnigent.api.workspace.v1alpha1.WorkspaceService";
@@ -30,9 +30,25 @@ impl<T: HttpTransport> ClientCore<T> {
         method: &str,
         body: &Value,
     ) -> Result<Value, SessionError> {
+        let epoch = lock(&self.state).epoch;
+        self.workspace_unary_read_at_epoch(session, method, body, epoch)
+            .await
+    }
+
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn workspace_unary_read_at_epoch(
+        &self,
+        session: &str,
+        method: &str,
+        body: &Value,
+        epoch: u64,
+    ) -> Result<Value, SessionError> {
         validate_identifier(session)?;
         let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
         let mut request = self.prepare("POST", &path, &[], Some(body))?;
+        if request.epoch != epoch {
+            return Err(SessionError::NotConnected);
+        }
         request
             .request
             .headers

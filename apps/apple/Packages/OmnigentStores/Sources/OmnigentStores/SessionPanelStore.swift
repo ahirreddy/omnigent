@@ -19,6 +19,19 @@ public final class SessionPanelStore {
   public internal(set) var hostPullRequestMethods: CreationLoad<Set<String>> = .idle
   /// The last host read failed while an earlier detail is still on screen.
   public internal(set) var detailRefreshError: CoreError?
+  var observedListScope: String?
+  var discoveredBranch: String?
+  var branchReader: String?
+  var discoveredPulls: CreationLoad<BranchPullRequests> = .idle
+  var branchGeneration = 0
+  var statsViewer: PullRequestViewedScope?
+  var currentStats: [String: PullRequestListStat] = [:]
+  var statsGeneration = 0
+  var reviewerSearchScope: String?
+  var reviewerSearchResult: ReviewCandidates?
+  var reviewerSearchGeneration = 0
+  /// The current list sort.
+  public var listOrder: PullRequestListOrder = .session
   var failedHostReads = 0
   var lastHostAvailability: SessionHostAvailability = .unknown
   var hostReturnedAt: Date?
@@ -196,7 +209,11 @@ public final class SessionPanelStore {
       result = .failed(coreError(error))
     }
     if current == generation, pullRequests != result { pullRequests = result }
-    return await refreshLiveConditions()
+    guard current == generation else { return false }
+    async let live = refreshLiveConditions()
+    await refreshBranchCandidates()
+    await refreshListStats()
+    return await live
   }
 
   /// Re-reads the pull requests when they were read before, and the open one, for example

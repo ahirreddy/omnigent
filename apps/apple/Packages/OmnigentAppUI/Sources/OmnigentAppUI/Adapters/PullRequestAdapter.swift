@@ -18,7 +18,7 @@ enum PullRequestAdapter {
   static func state(_ panel: SessionPanelStore, now: Date = .now) -> PullRequestsPanelState {
     state(
       features: panel.features, featuresError: panel.featuresError,
-      pullRequests: panel.pullRequests, live: panel.liveConditions, now: now)
+      pullRequests: panel.displayedPullRequests, live: panel.liveConditions, now: now)
   }
 
   /// The tab's state from the store's values.

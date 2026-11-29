@@ -34,7 +34,7 @@ extension PullRequestAdapter {
   static func rows(_ panel: SessionPanelStore, sandbox: PullRequestSandbox)
     -> [String: PullRequestRowExtras]
   {
-    let linked = panel.pullRequests.value?.pullRequests ?? []
+    let linked = panel.displayedPullRequests.value?.pullRequests ?? []
     let offline = panel.linkedHostOffline || sandbox != .awake
     var rows: [String: PullRequestRowExtras] = [:]
     for pullRequest in linked {
@@ -47,6 +47,13 @@ extension PullRequestAdapter {
         row.pending = Int(clamping: checks.pending)
       } else if panel.liveConditions[pullRequest.url] != nil, pullRequest.status == .open {
         row.checksUnavailable = true
+      }
+      if let stats = panel.listStats[pullRequest.url] {
+        if let added = stats.additions, let deleted = stats.deletions {
+          row.diffSize = "+\(added) −\(deleted)"
+        }
+        row.updatedAt = stats.updatedAt.flatMap { try? Date($0, strategy: .iso8601) }
+        row.changedFiles = stats.changedFiles
       }
       if !row.isEmpty { rows[pullRequest.url] = row }
     }

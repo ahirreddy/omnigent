@@ -780,6 +780,23 @@ pub struct ReviewCandidates {
     pub has_more: bool,
 }
 
+impl From<edits::Capped<edits::ReviewCandidate>> for ReviewCandidates {
+    fn from(candidates: edits::Capped<edits::ReviewCandidate>) -> Self {
+        Self {
+            candidates: candidates
+                .items
+                .into_iter()
+                .map(|candidate| ReviewCandidate {
+                    login: candidate.login,
+                    kind: candidate.kind.into(),
+                    name: candidate.name,
+                })
+                .collect(),
+            has_more: candidates.has_more,
+        }
+    }
+}
+
 #[uniffi::export]
 impl ClientCore {
     /// The session's linked PRs and the live detail of `pr_url` (the host's default when
@@ -892,18 +909,7 @@ impl ClientCore {
             .pull_request_review_candidates(&session_id, &pr_url)
             .await
             .map_err(CoreError::from)?;
-        Ok(ReviewCandidates {
-            candidates: candidates
-                .items
-                .into_iter()
-                .map(|candidate| ReviewCandidate {
-                    login: candidate.login,
-                    kind: candidate.kind.into(),
-                    name: candidate.name,
-                })
-                .collect(),
-            has_more: candidates.has_more,
-        })
+        Ok(candidates.into())
     }
 
     /// Requests reviews from `add` and withdraws `remove`; answers the reviewers.

@@ -149,6 +149,10 @@ extension SessionPanelStore {
       try await core.setPullRequestAccount(sessionId: session, prUrl: url, account: account)
     }
     guard info != nil, openPullRequest == url else { return }
+    reviewCandidates = .idle
+    repositoryLabels = .idle
+    reviewerSearchResult = nil
+    statsViewer = nil
     // Merge options name the account's last-used method.
     mergeOptions = .idle
     await reloadDetail()

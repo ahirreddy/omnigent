@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 /// An account the provider's CLI is signed in as on the host, to pick from.
 nonisolated public struct PullRequestAccountChoice: Hashable, Sendable, Identifiable {
@@ -53,12 +53,21 @@ nonisolated public struct PullRequestRowExtras: Hashable, Sendable {
   public var checksUnavailable = false
   /// The host can't read it now.
   public var offline: PullRequestOfflineNote?
+  /// Added and removed lines on the provider.
+  public var diffSize: String?
+  /// Number of changed files.
+  public var changedFiles: UInt64?
+  /// Last provider update.
+  public var updatedAt: Date?
 
   /// Creates extras with nothing to show.
   public init() {}
 
   /// Whether the row has anything to show.
-  public var isEmpty: Bool { failing == 0 && pending == 0 && !checksUnavailable && offline == nil }
+  public var isEmpty: Bool {
+    failing == 0 && pending == 0 && !checksUnavailable && offline == nil && diffSize == nil
+      && updatedAt == nil && changedFiles == nil
+  }
 }
 
 /// What the session's git provider calls things, as the web's `gitProviderCopy`.
