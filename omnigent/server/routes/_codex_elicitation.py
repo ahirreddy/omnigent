@@ -132,8 +132,12 @@ def parse_codex_elicitation_request(payload: dict[str, Any]) -> CodexElicitation
             f"Unsupported Codex elicitation request method: {method!r}",
             code=ErrorCode.INVALID_INPUT,
         )
+    elicitation = adapter.build_params(typed_request_id, method, params)
+    files = payload.get("file_changes")
+    if method == _CODEX_FILE_CHANGE_REQUEST_APPROVAL_METHOD and isinstance(files, list) and files:
+        elicitation = elicitation.model_copy(update={"file_changes": files})
     return CodexElicitationRequest(
-        params=adapter.build_params(typed_request_id, method, params),
+        params=elicitation,
         method=method,
         request_id=typed_request_id,
         codex_params=params,

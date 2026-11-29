@@ -71,6 +71,7 @@ from omnigent.harnesses.codex_native.elicitation import (
 from omnigent.harnesses.codex_native.elicitation import (
     is_codex_request_id as _is_codex_request_id,
 )
+from omnigent.harnesses.codex_native.file_change_approvals import FileChangeApprovals
 from omnigent.harnesses.codex_native.goals import codex_goal_to_api
 from omnigent.inner.databricks_executor import DatabricksAuthError
 from omnigent.native._native_forwarder_health import (
@@ -2448,6 +2449,7 @@ class _CodexElicitationTaskTracker:
         """
         self._pending: dict[asyncio.Task[None], _PendingCodexElicitation] = {}
         self._posted_resolutions: set[str] = set()
+        self.file_changes = FileChangeApprovals()
         self._started_async_questions: set[str] = set()
         self._unanswered_async_questions: dict[str, asyncio.Task[None]] = {}
         # Whether ``GET /v1/info`` advertised async question cards; ``None`` until read.
@@ -2704,6 +2706,12 @@ class _CodexElicitationTaskTracker:
         :returns: None.
         """
         try:
+            if event.get("method") == _CODEX_FILE_CHANGE_REQUEST_APPROVAL_METHOD:
+                params = event.get("params")
+                if isinstance(params, dict):
+                    files = await self.file_changes.for_request(session_id, params, codex_client)
+                    if files:
+                        event = {**event, "file_changes": files}
             await _handle_codex_elicitation_request(
                 client,
                 codex_client,
@@ -4294,6 +4302,13 @@ async def _handle_event(
         event_state = child_stream.state
         delta_coalescer = child_stream.delta_coalescer
         child_usage_baseline = forwarder_state.child_usage_baselines.get(child_thread_id)
+    if method in (
+        "item/started",
+        "item/completed",
+        "item/fileChange/patchUpdated",
+        "turn/completed",
+    ):
+        elicitation_tracker.file_changes.observe(route_session_id, method, params)
     # First model-produced item settles the synthesized MCP startup round
     # mid-turn — codex defers turn execution until the round ends, so
     # assistant-side output proves startup is over before the idle edge.

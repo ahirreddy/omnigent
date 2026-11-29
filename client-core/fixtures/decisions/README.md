@@ -213,4 +213,4 @@ request it came from (`pi`, `opencode`, `agy`, `devin`, `cursor`, `kiro`, `acp`,
     `old.rs` delete +0 −1.
   - `codex-apply-patch-cut`: cut inside `big.rs`: `a.rs` modify +1 −1, `big.rs` create without
     counts, `z.rs` with no kind or counts (listed only in `files`).
-  - `codex-file-change`: no files.
+  - `codex-file-change`: a request without matching item evidence has no file list.

@@ -500,3 +500,172 @@ def test_forwarder_logs_unsupported_codex_server_request(
     assert (
         "Codex forwarder ignored unsupported server request: method=item/tool/call" in caplog.text
     )
+
+
+@pytest.mark.parametrize("source", ["started", "updated", "missing"])
+@pytest.mark.asyncio
+async def test_file_change_approval_uses_the_latest_scoped_patch_and_only_forwards_metadata(
+    tmp_path: Path,
+    source: str,
+) -> None:
+    from omnigent.server.routes._codex_elicitation import parse_codex_elicitation_request
+
+    fake = _FakeCodexAppServerClient()
+    route = {"threadId": "thread_a", "turnId": "turn_a"}
+    request = {
+        "id": 38,
+        "method": "item/fileChange/requestApproval",
+        "params": {**route, "itemId": "patch_a"},
+    }
+    initial = [{"path": "old.txt", "kind": {"type": "add"}, "diff": "before\n"}]
+    updated = [{"path": "new.txt", "kind": {"type": "add"}, "diff": "proposed\nsecond\n"}]
+    posted = []
+
+    def handle(envelope: httpx.Request) -> httpx.Response:
+        assert envelope.url.path == "/v1/sessions/conv_123/hooks/codex-elicitation-request"
+        payload = json.loads(envelope.content)
+        assert payload["params"] == request["params"]
+        assert b"proposed" not in envelope.content
+        posted.append(parse_codex_elicitation_request(payload).params.model_dump())
+        return httpx.Response(200, json={"decision": "decline"})
+
+    async with httpx.AsyncClient(
+        base_url="http://localhost", transport=httpx.MockTransport(handle)
+    ) as client:
+        context = _forwarder_context(client, tmp_path)
+        context.update(codex_client=fake, expected_thread_id="thread_a")
+        if source != "missing":
+            await codex_native_forwarder._handle_event(
+                client,
+                **context,
+                event={
+                    "method": "item/started",
+                    "params": {
+                        **route,
+                        "item": {"type": "fileChange", "id": "patch_a", "changes": initial},
+                    },
+                },
+            )
+        if source == "updated":
+            await codex_native_forwarder._handle_event(
+                client,
+                **context,
+                event={
+                    "method": "item/fileChange/patchUpdated",
+                    "params": {**route, "itemId": "patch_a", "changes": updated},
+                },
+            )
+        await codex_native_forwarder._handle_event(client, **context, event=request)
+        await context["elicitation_tracker"].drain()
+
+    assert bool(fake.requests) == (source == "missing")
+    assert fake.responses == [(38, {"decision": "decline"})]
+    if source == "missing":
+        assert "file_changes" not in posted[0]
+    else:
+        path, added = ("old.txt", 1) if source == "started" else ("new.txt", 2)
+        assert posted[0]["file_changes"] == [
+            {"path": path, "kind": "create", "lines_added": added, "lines_removed": 0}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_file_change_approval_replay_reads_only_the_matching_live_item() -> None:
+    from omnigent.harnesses.codex_native.file_change_approvals import FileChangeApprovals
+
+    tracker = FileChangeApprovals()
+    key = {"threadId": "thread_a", "turnId": "turn_a", "itemId": "same_id"}
+    patch = {"type": "fileChange", "id": "same_id", "status": "inProgress"}
+
+    def changes(path):
+        return [{"path": path, "kind": {"type": "add"}, "diff": "text\n"}]
+
+    def started(session, thread, turn, item_id):
+        tracker.observe(
+            session,
+            "item/started",
+            {
+                "threadId": thread,
+                "turnId": turn,
+                "item": {**patch, "id": item_id, "changes": changes("other.txt")},
+            },
+        )
+
+    started("other_session", "thread_a", "turn_a", "same_id")
+    started("session_a", "other_thread", "turn_a", "same_id")
+    started("session_a", "thread_a", "other_turn", "same_id")
+    started("session_a", "thread_a", "turn_a", "other_id")
+    item = {**patch, "changes": changes("actual.txt")}
+    other = {**patch, "changes": changes("other.txt")}
+    fake = _FakeCodexAppServerClient(
+        response={
+            "result": {
+                "data": [
+                    {"id": "other_turn", "status": "inProgress", "items": [other]},
+                    {
+                        "id": "turn_a",
+                        "status": "inProgress",
+                        "items": [
+                            {**other, "type": "commandExecution"},
+                            {**other, "id": "other_id"},
+                            {**other, "status": "completed"},
+                            item,
+                        ],
+                    },
+                ]
+            }
+        }
+    )
+    files = await tracker.for_request("session_a", key, fake)
+    assert [row["path"] for row in files] == ["actual.txt"]
+    assert fake.requests == [
+        (
+            "thread/turns/list",
+            {
+                "threadId": "thread_a",
+                "limit": 1,
+                "sortDirection": "desc",
+                "itemsView": "full",
+            },
+        )
+    ]
+    fake.error = RuntimeError("method unavailable")
+    assert await tracker.for_request("session_a", key, fake) == []
+    assert await tracker.for_request("session_a", {**key, "threadId": ""}, fake) == []
+    assert len(fake.requests) == 2
+    started("session_a", "thread_a", "turn_a", "same_id")
+    tracker.observe("session_a", "item/completed", {**key, "item": patch})
+    assert await tracker.for_request("session_a", key, fake) == []
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_file_change_approval_uses_an_update_received_during_replay_lookup() -> None:
+    from omnigent.harnesses.codex_native.file_change_approvals import FileChangeApprovals
+
+    tracker = FileChangeApprovals()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    key = {"threadId": "thread_a", "turnId": "turn_a", "itemId": "patch"}
+
+    class DeferredRead(_FakeCodexAppServerClient):
+        async def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            started.set()
+            await release.wait()
+            raise RuntimeError("history unavailable")
+
+    pending = asyncio.create_task(tracker.for_request("session_a", key, DeferredRead()))
+    await started.wait()
+    tracker.observe(
+        "session_a",
+        "item/fileChange/patchUpdated",
+        {**key, "changes": [{"path": "late.txt", "kind": {"type": "delete"}, "diff": "old\n"}]},
+    )
+    release.set()
+    assert await pending == [
+        {"path": "late.txt", "kind": "delete", "lines_added": 0, "lines_removed": 1}
+    ]
+    tracker.observe(
+        "session_a", "turn/completed", {"threadId": "thread_a", "turn": {"id": "turn_a"}}
+    )
+    assert await tracker.for_request("session_a", key, DeferredRead()) == []

@@ -143,8 +143,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Edit approvals:** permission hooks, SDK tools and tool-call policy gates attach bounded
   path and line summaries before truncating the preview. Whole-file writes have no prior line
   count. Replace-all operations and comparisons beyond the work budget retain the reported path.
-- [ ] **Codex `item/fileChange/requestApproval`:** attach the `changes` from the matching
-  `fileChange` item; today the approval lists no files.
+- [x] **Codex file-change approvals.** The native card lists the proposed files from the
+  matching session, thread, turn and item. A replayed request can recover its live item from
+  Codex. The card stays actionable when the app-server cannot supply the proposed files.
 - [x] **Approval feedback:** harness hook cards advertise `params.accepts_feedback`. Claude and
   Devin permission approvals deliver denial text. Native clients keep the known hook and plan
   behavior for older servers and honor an explicit false on newer cards.
