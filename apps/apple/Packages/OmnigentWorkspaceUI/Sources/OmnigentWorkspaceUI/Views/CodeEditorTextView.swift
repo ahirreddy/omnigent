@@ -51,6 +51,7 @@ struct CodeEditorTextView {
   let editor: FileEditor
   let language: SyntaxLanguage?
   let controller: CodeEditorController
+  var copiesMarkdown = false
   /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
   @Environment(\.colorScheme) private var scheme
@@ -124,8 +125,9 @@ struct CodeEditorTextView {
 #if os(macOS)
   extension CodeEditorTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
-      let scrollView = NSTextView.scrollableTextView()
+      let scrollView = MarkdownCopyTextView.scrollableTextView()
       guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
+      (textView as? MarkdownCopyTextView)?.copiesMarkdown = copiesMarkdown
       textView.isRichText = false
       textView.importsGraphics = false
       textView.allowsUndo = true
@@ -188,7 +190,8 @@ struct CodeEditorTextView {
 #else
   extension CodeEditorTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
-      let textView = UITextView()
+      let textView = MarkdownCopyTextView()
+      textView.copiesMarkdown = copiesMarkdown
       textView.autocorrectionType = .no
       textView.autocapitalizationType = .none
       textView.spellCheckingType = .no

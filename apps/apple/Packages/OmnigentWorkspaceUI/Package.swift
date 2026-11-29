@@ -24,6 +24,7 @@ let package = Package(
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [.library(name: "OmnigentWorkspaceUI", targets: ["OmnigentWorkspaceUI"])],
   dependencies: [
+    .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
     // The shared loading caption.
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentViewTesting"),
@@ -31,7 +32,11 @@ let package = Package(
   targets: [
     .target(
       name: "OmnigentWorkspaceUI",
-      dependencies: [.product(name: "OmnigentPlatform", package: "OmnigentPlatform")],
+      dependencies: [
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+        .product(name: "cmark-gfm", package: "swift-cmark"),
+        .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
+      ],
       // The HTML preview's comment script.
       resources: [.copy("Resources/HTMLCommentBridge.js")],
       swiftSettings: mainActorSwiftSettings

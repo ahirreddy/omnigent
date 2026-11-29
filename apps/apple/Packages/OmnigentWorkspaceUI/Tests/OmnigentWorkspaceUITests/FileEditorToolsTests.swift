@@ -58,6 +58,18 @@
       try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
     }
 
+    @Test("Copy in the editor writes Markdown and formatted content from the current selection")
+    func copyMarkdown() throws {
+      let editor = ReviewFixtures.editor(path: "a.md", text: "**bold**")
+      let screen = hosted(editor, markdown: true)
+      defer { screen.close() }
+      let text = try textView(screen)
+      text.setSelectedRange(NSRange(location: 3, length: 3))
+      text.copy(nil)
+      #expect(NSPasteboard.general.string(forType: .string) == "**old**")
+      #expect(NSPasteboard.general.string(forType: .html)?.contains("<strong>old</strong>") == true)
+    }
+
     @Test("the Markdown toolbar's Bold wraps the selection")
     func markdownToolbar() async throws {
       let editor = ReviewFixtures.editor(path: "a.md", text: "word\n")

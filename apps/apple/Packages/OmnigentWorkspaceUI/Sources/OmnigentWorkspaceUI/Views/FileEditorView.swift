@@ -30,7 +30,7 @@ struct FileEditorView: View {
         selectionBar
       #endif
       CodeEditorTextView(
-        editor: editor, language: language, controller: controller
+        editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown
       ) { range in
         if range != selection { selection = range }
       }
@@ -91,6 +91,18 @@ private struct MarkdownToolbar: View {
           if index > 0 { Divider().frame(height: 16).padding(.horizontal, 4) }
           ForEach(group) { format in button(format) }
         }
+        Divider().frame(height: 16)
+        Button("Copy Markdown", systemImage: "doc.on.doc") {
+          guard let textView = controller.textView else { return }
+          #if os(macOS)
+            MarkdownClipboard.copy(textView.string, selection: textView.selectedRange())
+          #else
+            MarkdownClipboard.copy(textView.text, selection: textView.selectedRange)
+          #endif
+        }
+        .buttonStyle(.borderless)
+        .help("Copy the selection, or the whole Markdown file")
+        .accessibilityIdentifier("workspace.editor.copyMarkdown")
       }
       .padding(.horizontal, 8)
       .padding(.vertical, 4)
