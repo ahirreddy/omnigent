@@ -595,11 +595,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
     project's board: list rows carry no labels, so the core can't tell a shared run.
   - Left and Right on a selected project row don't collapse and expand its folder; its button
     does.
-- [ ] **Excel and Parquet previews, left:** a ZSTD or LZO Parquet file shows the web's
-  "compressed with …" message (Apple's Compression framework has neither; the app reads
-  uncompressed, Snappy, gzip, Brotli, LZ4 and LZ4_RAW, four codecs more than the web);
-  `BIT_PACKED` levels and the `GROUP_VAR_INT` encoding are named as unsupported. No fixture file
-  is in Brotli or LZ4, so those codecs are checked on hand-made blocks only.
+- [ ] **Parquet previews:** `BIT_PACKED` levels and the `GROUP_VAR_INT` encoding show the
+  unsupported-encoding message. Zstandard, raw LZO1X, and Hadoop-framed LZO1X have full-file
+  fixtures. Brotli and LZ4 currently have block tests only.
 - [ ] **Browser Annotate and Draw, left** (web `63915cd179`; the Mac, iPhone and iPad tools
   are done, below):
   - Not ported from the outbox: matching a native terminal session's delivery receipts

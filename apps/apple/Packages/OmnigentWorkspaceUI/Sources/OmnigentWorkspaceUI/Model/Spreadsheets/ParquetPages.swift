@@ -1,3 +1,5 @@
+import Foundation
+
 /// Why a column chunk's pages can't be read.
 nonisolated enum ParquetPageFailure: Error {
   case malformed
@@ -40,6 +42,7 @@ nonisolated struct ParquetPageReader {
   let file: [UInt8]
   let chunk: ParquetColumnChunk
   let column: ParquetLeafColumn
+  let decompressLZO: ParquetLZODecoder?
 
   /// The chunk's levels and values, until `rows` rows are complete or the chunk ends.
   func read(rows: Int) throws(ParquetPageFailure) -> ParquetLeafData {
@@ -223,12 +226,17 @@ nonisolated struct ParquetPageReader {
 
   private func decodeBlock(_ page: ArraySlice<UInt8>, size: Int) throws -> [UInt8] {
     switch chunk.codec {
-    case 1: try Snappy.decompress(page, limit: size)
-    case 2: try Decompression.gunzip(page, limit: size)
-    case 4: try Decompression.decode(page, size: size, format: .brotli)
-    case 5: try Decompression.hadoopLZ4(page, size: size)
-    case 6: try Decompression.zstandard(page, size: size)
-    case 7: try Decompression.decode(page, size: size, format: .lz4)
+    case 1: return try Snappy.decompress(page, limit: size)
+    case 2: return try Decompression.gunzip(page, limit: size)
+    case 3:
+      guard let bytes = decompressLZO?(Data(page), UInt64(size)) else {
+        throw ParquetPageFailure.malformed
+      }
+      return Array(bytes)
+    case 4: return try Decompression.decode(page, size: size, format: .brotli)
+    case 5: return try Decompression.hadoopLZ4(page, size: size)
+    case 6: return try Decompression.zstandard(page, size: size)
+    case 7: return try Decompression.decode(page, size: size, format: .lz4)
     default: throw ParquetPageFailure.malformed
     }
   }

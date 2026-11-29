@@ -88,7 +88,9 @@ nonisolated public enum WorkspaceMapping {
       let kind: OmnigentWorkspaceUI.SpreadsheetFormat = format == .xlsx ? .xlsx : .parquet
       return .spreadsheet(
         format: kind,
-        preview: SpreadsheetReader.read(data, format: kind, truncated: truncated) {
+        preview: SpreadsheetReader.read(
+          data, format: kind, truncated: truncated, decompressLZO: workspaceDecompressLzo
+        ) {
           spreadsheetTable($0)
         })
     case .video:

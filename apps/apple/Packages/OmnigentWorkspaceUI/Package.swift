@@ -39,8 +39,9 @@ let package = Package(
         .product(name: "cmark-gfm", package: "swift-cmark"),
         .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
       ],
-      // The HTML preview's comment script.
-      resources: [.copy("Resources/HTMLCommentBridge.js")],
+      resources: [
+        .copy("Resources/HTMLCommentBridge.js"), .copy("Resources/ParquetCodecs-LICENSE.txt"),
+      ],
       swiftSettings: mainActorSwiftSettings
     ),
     .testTarget(

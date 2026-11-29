@@ -23,12 +23,12 @@ extension SweepLookFixtures {
       source: SampleWorkspaceDataSource())
   }
 
-  /// A Parquet file in a compression the preview can't read, offering Download.
+  /// A Parquet file with an encoding the preview can't read, offering Download.
   static var spreadsheetUnreadable: some View {
     var actions = WorkspaceActions.none
     actions.download = { _ in }
     let message =
-      "This file is compressed with LZO, which the preview can't read yet. Download it to open it."
+      "This file uses an encoding the preview can't read yet (GROUP_VAR_INT). Download it to open it."
     return FileViewerView(
       file: WorkspaceFile(
         path: "exports/events.parquet", byteCount: 2_241,

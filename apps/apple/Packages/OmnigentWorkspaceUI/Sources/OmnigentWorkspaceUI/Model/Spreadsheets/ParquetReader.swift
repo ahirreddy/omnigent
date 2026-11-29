@@ -16,23 +16,31 @@ nonisolated struct ParquetReader {
     message: "Reading this file would exceed the preview's memory limit. Download it to open it.")
 
   let bytes: [UInt8]
+  let decompressLZO: ParquetLZODecoder?
   let metadata: ParquetMetadata
 
   /// The records of the Parquet file `bytes`, or `nil` for a file with no columns.
   /// - Parameters:
   ///   - bytes: The whole file.
   ///   - maxValues: The most values the chunks read may hold.
+  ///   - decompressLZO: The host's decoder for LZO1X pages.
   /// - Returns: The records.
   /// - Throws: ``SpreadsheetFailure`` with the message to show.
-  static func read(_ bytes: [UInt8], maxValues: Int = Self.maxValues) throws(SpreadsheetFailure)
+  static func read(
+    _ bytes: [UInt8], maxValues: Int = Self.maxValues, decompressLZO: ParquetLZODecoder? = nil
+  ) throws(SpreadsheetFailure)
     -> SpreadsheetRecords?
   {
-    let reader = Self(bytes: bytes, metadata: try footer(bytes))
+    let reader = Self(
+      bytes: bytes, decompressLZO: decompressLZO,
+      metadata: try footer(bytes, hasLZO: decompressLZO != nil))
     return try reader.records(maxValues: maxValues)
   }
 
   /// The footer: `PAR1`, the file, the Thrift footer, its length and `PAR1` again.
-  private static func footer(_ bytes: [UInt8]) throws(SpreadsheetFailure) -> ParquetMetadata {
+  private static func footer(_ bytes: [UInt8], hasLZO: Bool) throws(SpreadsheetFailure)
+    -> ParquetMetadata
+  {
     let magic = Array("PAR1".utf8)
     guard bytes.count >= 12, bytes.starts(with: magic), bytes.suffix(4).elementsEqual(magic)
     else { throw notParquet }
@@ -47,7 +55,8 @@ nonisolated struct ParquetReader {
       throw notParquet
     }
     let codecs = metadata.rowGroups.flatMap { $0.columns.map(\.codec) }
-    if let codec = codecs.first(where: { !readableCodecs.contains($0) }) {
+    let supported = hasLZO ? readableCodecs.union([3]) : readableCodecs
+    if let codec = codecs.first(where: { !supported.contains($0) }) {
       let names = ParquetMetadata.codecNames
       let name = names.indices.contains(Int(codec)) ? names[Int(codec)] : "codec \(codec)"
       throw SpreadsheetFailure(
@@ -153,8 +162,10 @@ nonisolated struct ParquetReader {
         guard let column = ParquetLeafColumn(chain: chain), let chunk = chunks[column.node.key],
           !chunk.external
         else { throw ParquetPageFailure.malformed }
-        let leaf = try ParquetPageReader(file: bytes, chunk: chunk, column: column)
-          .read(rows: needed)
+        let leaf = try ParquetPageReader(
+          file: bytes, chunk: chunk, column: column, decompressLZO: decompressLZO
+        )
+        .read(rows: needed)
         data[column.node.key] = try ParquetAssembly.lists(leaf, path: column.repetitionPath)
       }
       try ParquetAssembly.nested(&data, field, depth: 0)

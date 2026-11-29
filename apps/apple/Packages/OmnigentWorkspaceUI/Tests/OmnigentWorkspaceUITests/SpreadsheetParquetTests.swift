@@ -96,6 +96,18 @@ struct SpreadsheetParquetTests {
     }
   }
 
+  @Test("standalone previews name LZO when the host supplies no decoder")
+  func missingLZO() throws {
+    let result = SpreadsheetReader.read(
+      Data(try Fixtures.bytes("counts-raw.lzo.parquet")), format: .parquet, truncated: false,
+      makeTable: Fixtures.table)
+    #expect(
+      result
+        == .unreadable(
+          "This file is compressed with LZO, which the preview can't read yet. Download it to open it."
+        ))
+  }
+
   @Test("a file that isn't Parquet says so")
   func unreadable() {
     let other = SpreadsheetReader.read(

@@ -1,5 +1,8 @@
 public import Foundation
 
+/// Decodes an LZO1X page with the app's Rust codec, using the exact size in its header.
+public typealias ParquetLZODecoder = @Sendable (Data, UInt64) -> Data?
+
 /// A binary data file read into tables (`workspace::SpreadsheetFormat`).
 nonisolated public enum SpreadsheetFormat: Hashable, Sendable {
   /// An Excel workbook (`.xlsx`): a table per visible sheet.
@@ -113,11 +116,12 @@ nonisolated public enum SpreadsheetReader {
   ///   - data: The bytes the server returned.
   ///   - format: The file's format.
   ///   - truncated: The server returned only the start of the file.
+  ///   - decompressLZO: Reads LZO pages when the host supplies its decoder.
   ///   - makeTable: Builds a table from records.
   /// - Returns: The sheets, or why the file can't be read.
   public static func read(
     _ data: Data, format: SpreadsheetFormat, truncated: Bool,
-    makeTable: SpreadsheetTableBuilder
+    decompressLZO: ParquetLZODecoder? = nil, makeTable: SpreadsheetTableBuilder
   ) -> SpreadsheetPreview {
     // Both formats keep their index at the end of the file, which a partial read lacks.
     guard !truncated else {
@@ -131,7 +135,7 @@ nonisolated public enum SpreadsheetReader {
       case .xlsx:
         return .sheets(try WorkbookReader.read(bytes, makeTable: makeTable))
       case .parquet:
-        let table = try ParquetReader.read(bytes).flatMap(makeTable)
+        let table = try ParquetReader.read(bytes, decompressLZO: decompressLZO).flatMap(makeTable)
         return .sheets([SpreadsheetSheet(id: 0, name: format.title, table: table)])
       }
     } catch {

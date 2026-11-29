@@ -109,7 +109,7 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
    - finish extensions phase 2, or drop it;
    - the `browser_request_human` hand-off, where the agent asks a person to take over the
      browser; not started.
-5. **Follow-ups** (`follow-ups.md`): Parquet ZSTD and LZO, the docked overview panel, Canvas edge
+5. **Follow-ups** (`follow-ups.md`): legacy Parquet encodings, the docked overview panel, Canvas edge
    cases, iOS browser-tool tests.
 
 ## How to build and verify
