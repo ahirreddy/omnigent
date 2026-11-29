@@ -6,9 +6,8 @@ use serde_json::{Map, Value, json};
 
 use super::requests::validate_identifier;
 use super::{ClientCore, SessionError, lock};
-use crate::http::{HttpHeader, HttpTransport};
+use crate::http::HttpTransport;
 
-pub(super) const SERVICE: &str = "omnigent.api.workspace.v1alpha1.WorkspaceService";
 const PAGE_READS: [&str; 6] = [
     "GetPullRequest",
     "ListPullRequestFiles",
@@ -106,7 +105,7 @@ impl<T: HttpTransport> ClientCore<T> {
             state.epoch
         };
         let result = self
-            .workspace_pr_read(session, "GetCapabilities", &json!({}))
+            .workspace_unary_read(session, "GetCapabilities", &json!({}))
             .await;
         let served = match result {
             Ok(value) => {
@@ -189,7 +188,7 @@ impl<T: HttpTransport> ClientCore<T> {
             return Ok(None);
         }
         let answer = self
-            .workspace_pr_read(
+            .workspace_unary_read(
                 session,
                 method,
                 &resource_request(resource, segments, query),
@@ -202,31 +201,5 @@ impl<T: HttpTransport> ClientCore<T> {
                 detail: format!("{method}: missing payload"),
             })?;
         Ok(Some(payload.clone()))
-    }
-
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
-    async fn workspace_pr_read(
-        &self,
-        session: &str,
-        method: &str,
-        body: &Value,
-    ) -> Result<Value, SessionError> {
-        let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
-        let mut request = self.prepare("POST", &path, &[], Some(body))?;
-        request
-            .request
-            .headers
-            .push(HttpHeader::new("Connect-Protocol-Version", "1"));
-        let response = match self.read(request).await {
-            Err(SessionError::HttpStatus { status: 503 }) => {
-                return Err(SessionError::HostOffline {
-                    message: "Can’t reach this session’s machine right now.".to_owned(),
-                });
-            }
-            other => other?,
-        };
-        serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
-            detail: format!("{method}: {error}"),
-        })
     }
 }

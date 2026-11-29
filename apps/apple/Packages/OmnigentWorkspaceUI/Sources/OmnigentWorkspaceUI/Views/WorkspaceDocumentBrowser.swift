@@ -87,7 +87,7 @@ struct WorkspaceDocumentBrowser<Content: View>: View {
       }
       Spacer()
       if showsDiff {
-        if let path = model.diff.value?.newPath {
+        if let path = workingFile {
           Button("View File", systemImage: "doc") {
             Task { await model.open(.file(path: path, line: nil)) }
           }
@@ -102,6 +102,12 @@ struct WorkspaceDocumentBrowser<Content: View>: View {
     .buttonStyle(.borderless)
     .padding(.horizontal, 12)
     .padding(.vertical, 5)
+  }
+
+  private var workingFile: String? {
+    guard let diff = model.diff.value else { return nil }
+    if model.changes.snapshot?.workingCopy == false { return model.document?.path }
+    return diff.newPath
   }
 
   @ViewBuilder private var rail: some View {

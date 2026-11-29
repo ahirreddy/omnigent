@@ -1,0 +1,158 @@
+//! Session-scoped reads through the host’s capability-filtered Connect service.
+use base64::Engine as _;
+use serde_json::Value;
+
+use super::requests::validate_identifier;
+use super::{ClientCore, SessionError};
+use crate::http::{HttpHeader, HttpTransport};
+
+pub(super) const SERVICE: &str = "omnigent.api.workspace.v1alpha1.WorkspaceService";
+const MAX_BLOB: usize = 10 * 1024 * 1024;
+
+pub(super) fn malformed(detail: impl Into<String>) -> SessionError {
+    SessionError::MalformedResponse {
+        detail: detail.into(),
+    }
+}
+
+pub(super) fn refused(message: impl Into<String>) -> SessionError {
+    SessionError::Rejected {
+        status: 422,
+        message: message.into(),
+    }
+}
+
+impl<T: HttpTransport> ClientCore<T> {
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn workspace_unary_read(
+        &self,
+        session: &str,
+        method: &str,
+        body: &Value,
+    ) -> Result<Value, SessionError> {
+        validate_identifier(session)?;
+        let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
+        let mut request = self.prepare("POST", &path, &[], Some(body))?;
+        request
+            .request
+            .headers
+            .push(HttpHeader::new("Connect-Protocol-Version", "1"));
+        let response = match self.read(request).await {
+            Err(SessionError::HttpStatus { status: 503 }) => {
+                return Err(SessionError::HostOffline {
+                    message: "Can’t reach this session’s machine right now.".to_owned(),
+                });
+            }
+            other => other?,
+        };
+        serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
+            detail: format!("{method}: {error}"),
+        })
+    }
+
+    /// Reads the length-prefixed Connect stream including its terminal status.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn workspace_text_stream(
+        &self,
+        session: &str,
+        method: &str,
+        body: &Value,
+    ) -> Result<String, SessionError> {
+        validate_identifier(session)?;
+        let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
+        let mut prepared = self.prepare("POST", &path, &[], Some(body))?;
+        prepared.request.headers.retain(|h| {
+            !h.name.eq_ignore_ascii_case("Content-Type") && !h.name.eq_ignore_ascii_case("Accept")
+        });
+        for header in ["Content-Type", "Accept"] {
+            prepared
+                .request
+                .headers
+                .push(HttpHeader::new(header, "application/connect+json"));
+        }
+        prepared
+            .request
+            .headers
+            .push(HttpHeader::new("Connect-Protocol-Version", "1"));
+        let bytes = prepared
+            .request
+            .body
+            .take()
+            .ok_or_else(|| malformed("Missing Connect request"))?;
+        let mut frame = vec![0];
+        let len = u32::try_from(bytes.len()).map_err(|_| malformed("Excessive Connect request"))?;
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame.extend(bytes);
+        prepared.request.body = Some(frame);
+        let response = self.read(prepared).await?;
+        decode_text(&response.body)
+    }
+}
+
+pub(super) fn decode_text(mut input: &[u8]) -> Result<String, SessionError> {
+    let mut data = Vec::new();
+    let mut size = None;
+    while let Some((&[flag, a, b, c, d], rest)) = input.split_first_chunk::<5>() {
+        let count = usize::try_from(u32::from_be_bytes([a, b, c, d]))
+            .map_err(|_| malformed("Excessive Connect frame"))?;
+        let (message, remaining) = rest
+            .split_at_checked(count)
+            .ok_or_else(|| malformed("Truncated Connect frame"))?;
+        input = remaining;
+        let frame: Value = serde_json::from_slice(message).map_err(|e| malformed(e.to_string()))?;
+        if !frame.is_object() {
+            return Err(malformed("Invalid Connect message"));
+        }
+        match flag {
+            2 => {
+                if let Some(error) = frame.get("error") {
+                    return Err(refused(
+                        error["message"]
+                            .as_str()
+                            .unwrap_or("The host could not read this revision."),
+                    ));
+                }
+                if !input.is_empty() || size != Some(data.len()) {
+                    return Err(malformed("Incomplete comparison file"));
+                }
+                return String::from_utf8(data)
+                    .map_err(|_| refused("This binary file has no text diff."));
+            }
+            0 if size.is_none() => {
+                let meta = frame
+                    .get("metadata")
+                    .filter(|v| v.is_object())
+                    .ok_or_else(|| malformed("Missing file metadata"))?;
+                let length = usize::try_from(
+                    super::workspace_comparison::wire_count(meta.get("size"))?.unwrap_or(0),
+                )
+                .map_err(|_| refused("This file exceeds the platform size limit."))?;
+                if length > MAX_BLOB || meta.get("truncated").and_then(Value::as_bool) == Some(true)
+                {
+                    return Err(refused("This file is too large for a text diff."));
+                }
+                if meta["encoding"] == "CONTENT_ENCODING_BINARY" || meta["encoding"] == 2 {
+                    return Err(refused("This binary file has no text diff."));
+                }
+                size = Some(length);
+            }
+            0 => {
+                let chunk = frame
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| malformed("Missing file data"))?;
+                if chunk.len() > MAX_BLOB.div_ceil(3) * 4 {
+                    return Err(malformed("Excessive comparison chunk"));
+                }
+                base64::engine::general_purpose::STANDARD
+                    .decode_vec(chunk, &mut data)
+                    .map_err(|e| malformed(e.to_string()))?;
+                if Some(data.len()) > size {
+                    return Err(malformed("Excessive comparison file data"));
+                }
+            }
+            _ => return Err(malformed("Unexpected Connect frame")),
+        }
+    }
+    Err(malformed("Missing terminal Connect frame"))
+}

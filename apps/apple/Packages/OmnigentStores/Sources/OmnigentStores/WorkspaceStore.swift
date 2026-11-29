@@ -23,6 +23,8 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// The signed-in user, who may edit and delete their own comments.
   @ObservationIgnored public var viewerID: () -> String? = { nil }
 
+  /// The server used to scope comparison preferences.
+  var comparisonServer: String?
   let core: ClientCore
 
   init(sessionID: String, environmentID: String, core: ClientCore) {
@@ -226,18 +228,7 @@ public final class WorkspaceStore: WorkspaceDataSource {
     let list = try await call {
       try await core.workspaceChanges(sessionId: sessionID, environmentId: environmentID)
     }
-    return OmnigentWorkspaceUI.ChangesList(
-      files: list.files.map { file in
-        OmnigentWorkspaceUI.ChangedFile(
-          path: file.path, status: WorkspaceMapping.status(file.status),
-          linesAdded: file.linesAdded,
-          linesRemoved: file.linesRemoved, modifiedAt: WorkspaceMapping.date(file.modifiedAt))
-      },
-      totals: OmnigentWorkspaceUI.ChangeTotals(
-        created: list.totals.created, modified: list.totals.modified,
-        deleted: list.totals.deleted, linesAdded: list.totals.linesAdded,
-        linesRemoved: list.totals.linesRemoved),
-      hasMore: list.hasMore)
+    return WorkspaceMapping.changes(list)
   }
 
   /// The diff of the changed file `path`.

@@ -140,6 +140,55 @@
       #expect(await settle(screen) { failing.reads > requests && model.state.failure == nil })
     }
 
+    @Test(
+      "the comparison menu changes the reader, persists the choice and reopens the visible diff")
+    func comparisons() async throws {
+      let source = FailingChanges(source: ListedSource([:]))
+      let key = "test.workspace.comparison." + UUID().uuidString
+      source.comparisonPreferenceKey = key
+      defer { UserDefaults.standard.removeObject(forKey: key) }
+      source.features = .init(branchPoint: true, revisions: true, refs: true)
+      source.fails = false
+      let browser = WorkspaceBrowserModel(source: source)
+      let model = browser.changes
+      let screen = hosted(model, source: source)
+      defer { screen.close() }
+      #expect(await settle(screen) { model.snapshot != nil })
+      let menu = try screen.menu(ofPopUp: 0)
+      #expect(menu.items.contains { $0.title == "Custom Comparison…" })
+      try screen.choose("Last Commit", in: menu)
+      let chosen = WorkspaceComparisonChoice.revisions(base: "HEAD~1", head: "HEAD")
+      #expect(await settle(screen) { source.choice == chosen })
+      await browser.open(.diff(path: "a.txt"))
+      #expect(browser.diff.value == WorkspaceSamples.mainDiff)
+      #expect(source.comparedPaths == ["a.txt"])
+      let reloaded = ChangesModel(source: source)
+      await reloaded.reload()
+      #expect(reloaded.choice == chosen)
+      source.comparisonFailure = .init(.server, message: "No common history")
+      await model.choose(.revisions(base: "other", head: "topic"))
+      #expect(model.state.failure?.message == "No common history")
+      #expect(browser.diff.failure?.message == "No common history")
+      #expect(source.reads == 0)
+    }
+
+    @Test(
+      "Automatic identifies its fallback while a denied comparison cannot read ordinary changes")
+    func comparisonFallback() async {
+      let source = FailingChanges(source: ListedSource([:]))
+      source.features = .init(branchPoint: true)
+      source.fails = false
+      source.comparisonFailure = .init(.unavailable, message: "No branch point")
+      let model = ChangesModel(source: source)
+      await model.reload()
+      #expect(model.state.value == source.list)
+      #expect(model.fallback == "No branch point")
+      source.comparisonFailure = .init(.forbidden, message: "No file access")
+      await model.reload()
+      #expect(model.state.failure?.kind == .forbidden)
+      #expect(source.reads == 1)
+    }
+
     @Test("no changes says so; a long list says it's cut")
     func emptyAndCut() async throws {
       let source = ListedSource([:])
@@ -171,11 +220,30 @@
   @MainActor
   final class FailingChanges: WorkspaceDataSource {
     private let source: ListedSource
+    var features = WorkspaceComparisonFeatures()
+    var comparisonFailure: WorkspaceFailure?
+    var comparedPaths: [String] = []
+    var choice: WorkspaceComparisonChoice?
+    var comparisonPreferenceKey: String?
     var fails = true
     var reads = 0
     var list = WorkspaceSamples.changes
 
     init(source: ListedSource) { self.source = source }
+
+    func comparisonCapabilities() async throws(WorkspaceFailure) -> WorkspaceComparisonFeatures {
+      features
+    }
+    func comparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure)
+      -> WorkspaceComparisonResult
+    {
+      if let comparisonFailure { throw comparisonFailure }
+      self.choice = choice
+      return .init(files: list, title: "main → topic", workingCopy: false) { path in
+        self.comparedPaths.append(path)
+        return WorkspaceSamples.mainDiff
+      }
+    }
 
     func changes() async throws(WorkspaceFailure) -> ChangesList {
       reads += 1

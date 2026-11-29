@@ -94,6 +94,7 @@ pub mod terminal;
 pub mod transcript;
 pub mod workflows;
 pub mod workspace;
+pub mod workspace_comparison;
 
 mod cache_driver;
 pub mod client;

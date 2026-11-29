@@ -26,11 +26,20 @@ public struct ChangedFilesList: View {
 
   /// The view.
   public var body: some View {
-    content
-      .task {
-        if case .idle = model.state { await model.reload() }
+    VStack(spacing: 0) {
+      if model.features.branchPoint || model.choice != .automatic {
+        WorkspaceComparisonPicker(model: model)
+        if let reason = model.fallback {
+          NoticeBar(symbol: "info.circle", text: "Showing uncommitted changes. " + reason)
+        }
+        Divider()
       }
-      .accessibilityIdentifier("workspace.changes")
+      content
+    }
+    .task {
+      if case .idle = model.state { await model.reload() }
+    }
+    .accessibilityIdentifier("workspace.changes")
   }
 
   @ViewBuilder private var content: some View {
@@ -41,7 +50,7 @@ public struct ChangedFilesList: View {
     case .failed(let failure):
       FailureView(failure: failure) { Task { await model.reload() } }
     case .loaded(let list):
-      if list.files.isEmpty {
+      if list.files.isEmpty && !list.hasMore {
         ContentUnavailableView(
           "No Changes", systemImage: "checkmark.circle",
           description: Text("Files the agent creates, edits or deletes appear here."))
@@ -59,7 +68,11 @@ public struct ChangedFilesList: View {
             if let file = list.files.first(where: { $0.path == selection }) { onOpen(file) }
           }
           if list.hasMore {
-            NoticeBar(symbol: "ellipsis", text: "The server listed the first \(list.files.count).")
+            let note =
+              model.snapshot == nil
+              ? "The server listed the first \(list.files.count)."
+              : "Some file names could not be displayed."
+            NoticeBar(symbol: "ellipsis", text: note)
           }
         }
       }

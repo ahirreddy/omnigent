@@ -70,54 +70,6 @@ public final class ContentSearchModel {
   }
 }
 
-/// The changed-files list.
-@Observable
-public final class ChangesModel {
-  private let source: any WorkspaceDataSource
-  private var generation = 0
-
-  /// The list.
-  public private(set) var state: LoadState<ChangesList> = .idle
-  /// The selected path.
-  public var selection: String?
-
-  /// A list over `source`.
-  /// - Parameter source: Where changes come from.
-  public init(source: any WorkspaceDataSource) {
-    self.source = source
-  }
-
-  /// Reads the list, keeping the previous one on screen while it loads.
-  public func reload() async {
-    generation += 1
-    let current = generation
-    if state.value == nil { state = .loading }
-    let result: LoadState<ChangesList>
-    do {
-      result = .loaded(try await source.changes())
-    } catch {
-      result = .failed(error)
-    }
-    guard current == generation else { return }
-    state = result
-    if let selection, result.value?.files.contains(where: { $0.path == selection }) != true {
-      self.selection = nil
-    }
-  }
-
-  /// Moves the selection `offset` files, clamped to the ends.
-  /// - Parameter offset: Positive moves down.
-  public func moveSelection(by offset: Int) {
-    let files = state.value?.files ?? []
-    guard !files.isEmpty else { return }
-    guard let selection, let index = files.firstIndex(where: { $0.path == selection }) else {
-      self.selection = files.first?.path
-      return
-    }
-    self.selection = files[min(max(index + offset, 0), files.count - 1)].path
-  }
-}
-
 /// What the document area shows.
 nonisolated public enum WorkspaceDocument: Hashable, Sendable {
   /// A file, optionally scrolled to a 1-based line.
@@ -216,6 +168,11 @@ public final class WorkspaceBrowserModel {
     tree = FileTreeModel(source: source)
     search = ContentSearchModel(source: source)
     changes = ChangesModel(source: source)
+    changes.onListingChanged = { [weak self] in
+      if let self, case .diff = self.document, let document = self.document {
+        await self.open(document)
+      }
+    }
     tree.onOpen = { [weak self] entry in
       Task { await self?.open(.file(path: entry.path, line: nil)) }
     }
@@ -258,7 +215,7 @@ public final class WorkspaceBrowserModel {
       diff = .loading
       let result: LoadState<FileDiff>
       do {
-        result = .loaded(try await source.diff(path))
+        result = .loaded(try await changes.fileDiff(path))
       } catch {
         result = .failed(error)
       }

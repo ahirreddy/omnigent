@@ -959,7 +959,7 @@ fn environment(environment: core::WorkspaceEnvironment) -> WorkspaceEnvironment 
     }
 }
 
-fn changes(list: &core::ChangesList) -> WorkspaceChanges {
+pub(crate) fn changes(list: &core::ChangesList) -> WorkspaceChanges {
     let totals = list.totals();
     WorkspaceChanges {
         files: list

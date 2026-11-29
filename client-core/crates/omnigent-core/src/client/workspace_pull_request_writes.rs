@@ -3,7 +3,8 @@
 use serde_json::Value;
 
 use super::requests::acknowledgement;
-use super::workspace_pull_requests::{SERVICE, github_path};
+use super::workspace_connect::SERVICE;
+use super::workspace_pull_requests::github_path;
 use super::{ClientCore, SessionError, lock};
 use crate::http::{HttpHeader, HttpTransport};
 

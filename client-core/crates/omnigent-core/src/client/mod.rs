@@ -93,6 +93,8 @@ mod terminals;
 pub mod usage;
 pub mod user_settings;
 mod workflows;
+pub mod workspace_comparison;
+mod workspace_connect;
 pub mod workspace_file_link;
 mod workspace_pull_request_writes;
 mod workspace_pull_requests;
@@ -813,6 +815,8 @@ mod agent_info_tests;
 #[path = "pull_requests_tests.rs"]
 mod pull_requests_tests;
 
+#[cfg(test)]
+mod workspace_comparison_tests;
 #[cfg(test)]
 mod workspace_pull_requests_tests;
 

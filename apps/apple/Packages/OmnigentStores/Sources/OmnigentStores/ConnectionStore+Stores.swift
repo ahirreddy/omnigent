@@ -89,6 +89,7 @@ extension ConnectionStore {
     guard let core else { return nil }
     let store = WorkspaceStore(sessionID: sessionID, environmentID: environmentID, core: core)
     store.viewerID = { [weak self] in self?.sessionList.viewerID }
+    store.comparisonServer = state.serverURL
     workspaceStores[sessionID] = store
     return store
   }

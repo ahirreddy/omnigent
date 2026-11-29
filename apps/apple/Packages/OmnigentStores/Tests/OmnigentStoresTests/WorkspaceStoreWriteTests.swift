@@ -86,6 +86,32 @@ struct WorkspaceStoreWriteTests {
     #expect(scoped.entries.map(\.path) == ["src/lib.rs"])
   }
 
+  @Test("host comparison capabilities, snapshot counts and ref suggestions reach the workspace")
+  func comparisonListing() async throws {
+    let server = RouteServer()
+    let scope = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    let store = try await workspace(server)
+    server.route("/v1/info", .json(#"{"features":{"workspace_api_server_access":true}}"#))
+    server.route(
+      scope + "GetCapabilities", method: "POST",
+      .json(
+        #"{"capabilities":["ReadFile","ReadBaseFile","ListWorkingCopyChanges","revision_comparison","ListRepositoryRefs"]}"#
+      ))
+    server.route(
+      scope + "ListWorkingCopyChanges", method: "POST",
+      .json(
+        #"{"base":{"kind":3,"base":"b","head":"h","baseDisplay":"main","headDisplay":"topic"},"files":[{"path":"doc.md","status":1,"committed":{"object":"h1"},"linesAdded":"2"}]}"#
+      ))
+    server.route(scope + "ListRepositoryRefs", method: "POST", .json(#"{"refs":["main","topic"]}"#))
+    let caps = try await store.comparisonCapabilities()
+    #expect(caps.revisions && caps.refs && !caps.commits)
+    let listing = try await store.comparison(.revisions(base: "main", head: "topic"))
+    #expect(listing.title == "main → topic" && !listing.workingCopy)
+    #expect(listing.files.totals.linesAdded == 2)
+    #expect(
+      try await store.revisionSuggestions(commits: false).map(\.revision) == ["main", "topic"])
+  }
+
   @Test("A content search groups lines by file and keeps the match's range")
   func contentSearch() async throws {
     let server = RouteServer()

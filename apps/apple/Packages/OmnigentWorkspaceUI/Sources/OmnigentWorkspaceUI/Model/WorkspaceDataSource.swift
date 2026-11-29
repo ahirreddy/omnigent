@@ -49,6 +49,16 @@ public protocol WorkspaceDataSource: AnyObject {
   func searchContent(_ query: ContentSearchQuery) async throws(WorkspaceFailure)
     -> ContentSearchResult
 
+  /// The revision choices granted by the session host.
+  func comparisonCapabilities() async throws(WorkspaceFailure) -> WorkspaceComparisonFeatures
+  /// The changed files and their exact comparison reader.
+  func comparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure)
+    -> WorkspaceComparisonResult
+  /// Revisions available for selection on the host.
+  func revisionSuggestions(commits: Bool) async throws(WorkspaceFailure) -> [WorkspaceRevision]
+  /// A server-, account- and workspace-specific key for saved revision choices.
+  var comparisonPreferenceKey: String? { get }
+
   /// The session's changed files.
   /// - Returns: The list.
   /// - Throws: The failure to show.
