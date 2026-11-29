@@ -137,7 +137,7 @@ private struct PullRequestTreeRow: View {
           .accessibilityHidden(true)
         Text(name)
           .lineLimit(1)
-          .truncationMode(.head)
+          .truncationMode(.middle)
           .foregroundStyle(viewed ? .secondary : .primary)
         Spacer(minLength: 0)
         PullRequestDiffStat(added: file.added, removed: file.removed)
