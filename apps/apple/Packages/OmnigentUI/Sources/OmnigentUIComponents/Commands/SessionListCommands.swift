@@ -8,6 +8,7 @@ struct SessionListCommandActions {
     let options: SessionDisplayOptions
     let showsShared: Bool
     let groups: [GroupSortChoice]
+    let saved: SidebarSavedMenuState?
   }
 
   /// The options in effect.
@@ -16,6 +17,8 @@ struct SessionListCommandActions {
   var showsShared: Bool
   /// Pinned and each project with its sort; empty where the sidebar cannot sort them.
   var groups: [GroupSortChoice] = []
+  var saved: SidebarSavedMenuState?
+  var savedActions: SidebarSavedViewActions?
   /// Writes new options.
   var set: @MainActor (SessionDisplayOptions) -> Void
   /// Chooses a group's sort; `nil` where the sidebar cannot sort them.
@@ -24,12 +27,19 @@ struct SessionListCommandActions {
 
 extension SessionListCommandActions: FocusedActions {
   var menuSignature: MenuSignature {
-    MenuSignature(options: options, showsShared: showsShared, groups: groups)
+    MenuSignature(options: options, showsShared: showsShared, groups: groups, saved: saved)
   }
 
   func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     var copy = Self(
       options: options, showsShared: showsShared, groups: groups, set: { latest()?.set($0) })
+    copy.saved = saved
+    if savedActions != nil {
+      copy.savedActions = SidebarSavedViewActions(
+        choose: { latest()?.savedActions?.choose($0) }, save: { latest()?.savedActions?.save() },
+        apply: { latest()?.savedActions?.apply($0) }, delete: { latest()?.savedActions?.delete($0) }
+      )
+    }
     if setGroupSort != nil { copy.setGroupSort = { latest()?.setGroupSort?($0, $1) } }
     return copy
   }
@@ -50,6 +60,8 @@ extension View {
           SessionListCommandActions(
             options: state.display, showsShared: state.showsSharedScope,
             groups: actions.setGroupSort == nil ? [] : GroupSortChoice.choices(state),
+            saved: actions.savedViews.map { _ in SidebarSavedMenuState(state) },
+            savedActions: actions.savedViews,
             set: setDisplay, setGroupSort: actions.setGroupSort)
         }))
   }
@@ -74,6 +86,9 @@ struct SessionListMenuItems: View {
       Menu("Session List") {
         DisplayMenuItems(
           options: display.options, showsShared: display.showsShared, set: display.set)
+        if let saved = display.saved, let actions = display.savedActions {
+          SidebarSavedViewMenu(state: saved, actions: actions)
+        }
         if let setGroupSort = display.setGroupSort {
           GroupSortMenuItems(groups: display.groups, set: setGroupSort)
         }

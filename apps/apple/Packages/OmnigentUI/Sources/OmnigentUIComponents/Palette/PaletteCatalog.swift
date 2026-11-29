@@ -51,7 +51,7 @@ enum PaletteCatalog {
     // The pages the server offers, after Go to Inbox as in the sidebar.
     let inbox = (entries.firstIndex { $0.id == "inbox" } ?? entries.count - 1) + 1
     entries.insert(contentsOf: pages(state), at: inbox)
-    return entries
+    return entries + state.sidebarViewCommands
   }
 
   /// Search settings…, as the web's ⌘K offers it.

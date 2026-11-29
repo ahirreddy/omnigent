@@ -189,8 +189,7 @@ public struct SidebarView: View {
             SessionsHeaderButtons(newSession: actions.sessions.newSession) { bulk.begin() }
           }
           if let setDisplay = actions.setDisplay {
-            DisplayMenu(
-              options: state.display, showsShared: state.showsSharedScope, set: setDisplay)
+            DisplayMenu(state: state, actions: actions, set: setDisplay)
           }
         }
         // After the controls: the list's disclosure arrow takes the trailing edge on hover.

@@ -113,6 +113,8 @@ pub struct SessionSummary {
     pub family: Option<SessionFamily>,
     /// The first PR the server stores for it (`pull_request`), for its row's tooltip.
     pub pull_request: Option<RowPullRequest>,
+    /// The server has finished importing pull requests for this session.
+    pub pull_requests_synced: bool,
     /// An automation's run made it, or a run's session tree launched it (the
     /// `omnigent.scheduled_task_origin` with `_initial_run` labels, or `_launch`).
     pub is_automation_run: bool,
@@ -250,6 +252,7 @@ impl SessionSummary {
             automation_source_id: None,
             family: None,
             pull_request: None,
+            pull_requests_synced: false,
             is_automation_run: false,
             archived_at: None,
         }
@@ -465,6 +468,7 @@ pub(crate) struct SessionProjection {
     family: Field<SessionFamily>,
     /// A list row's stored PR; a snapshot does not carry it.
     pull_request: Field<PullRequestSummary>,
+    pull_requests_synced: Field<bool>,
 }
 
 impl SessionProjection {
@@ -542,6 +546,7 @@ impl SessionProjection {
             // A list row omits `family` only when it has none (update rows send `null`).
             family: reported_or_null(&row.family),
             pull_request: reported_or_null(&row.pull_request),
+            pull_requests_synced: row.pull_requests_synced.clone(),
         }
     }
 
@@ -594,6 +599,7 @@ impl SessionProjection {
             comments_count: Field::Absent,
             family: snapshot.family.clone(),
             pull_request: Field::Absent,
+            pull_requests_synced: Field::Absent,
         }
     }
 
@@ -781,6 +787,11 @@ impl SessionProjection {
                 Field::Absent => previous.and_then(|previous| previous.pull_request.clone()),
                 Field::Null => None,
                 Field::Present(pull_request) => Some(RowPullRequest::from_summary(pull_request)),
+            },
+            pull_requests_synced: match self.pull_requests_synced {
+                Field::Absent => previous.is_some_and(|row| row.pull_requests_synced),
+                Field::Null => false,
+                Field::Present(value) => value,
             },
             is_automation_run: match &self.labels {
                 Field::Absent => previous.is_some_and(|previous| previous.is_automation_run),

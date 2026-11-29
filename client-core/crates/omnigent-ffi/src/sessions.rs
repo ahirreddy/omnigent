@@ -124,6 +124,9 @@ pub struct SessionSummary {
     /// The first PR the server stores for it, for its row's tooltip.
     #[uniffi(default)]
     pub pull_request: Option<RowPullRequest>,
+    /// The server has finished importing pull requests for this session.
+    #[uniffi(default)]
+    pub pull_requests_synced: bool,
     /// An automation's run made it, or a run's session tree launched it.
     #[uniffi(default)]
     pub is_automation_run: bool,
@@ -408,6 +411,7 @@ impl From<CoreSummary> for SessionSummary {
             automation_source_id: summary.automation_source_id,
             family: summary.family.map(Into::into),
             pull_request: summary.pull_request.clone().map(Into::into),
+            pull_requests_synced: summary.pull_requests_synced,
             is_automation_run: summary.is_automation_run,
             archived_at: summary.archived_at,
         }
@@ -443,6 +447,7 @@ impl From<&SessionSummary> for CoreSummary {
             automation_source_id: summary.automation_source_id.clone(),
             family: summary.family.clone().map(Into::into),
             pull_request: summary.pull_request.clone().map(Into::into),
+            pull_requests_synced: summary.pull_requests_synced,
             is_automation_run: summary.is_automation_run,
             archived_at: summary.archived_at,
             ..Self::new(
@@ -817,6 +822,22 @@ impl ClientCore {
             .search_sessions(&query, scope, limit)
             .await
             .map(|found| found.into_iter().map(Into::into).collect())
+            .map_err(CoreError::from)
+    }
+
+    /// Recent updated sessions for the command palette, including archived ones.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`]: the read errors.
+    pub async fn recent_palette_sessions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<SessionSummary>, CoreError> {
+        self.sessions()
+            .recent_palette_sessions(limit)
+            .await
+            .map(|rows| rows.into_iter().map(Into::into).collect())
             .map_err(CoreError::from)
     }
 

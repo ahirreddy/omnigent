@@ -21,6 +21,7 @@ final class SidebarStateMemo: SessionListFollower {
     var environments: [String: SessionEnvironment]
     var phase: SessionListPhase
     var display: SessionDisplayOptions
+    var savedFilters: SidebarSessionFilters
     var sorts: SessionGroupSorts
     var server: ConnectedServer?
     var servers: [ServerChoice]
@@ -40,6 +41,7 @@ final class SidebarStateMemo: SessionListFollower {
   /// changes.
   func state(
     list: SessionListStore, display: SessionDisplayOptions,
+    savedFilters: SidebarSessionFilters = SidebarSessionFilters(),
     sorts: SessionGroupSorts = SessionGroupSorts(), server: ConnectedServer?,
     servers: [ServerChoice] = []
   ) -> SidebarViewState {
@@ -52,7 +54,8 @@ final class SidebarStateMemo: SessionListFollower {
     let current = Inputs(
       placement: list.placementRevision, filter: list.filter, projects: list.projects,
       viewerID: list.viewerID, environments: list.hostEnvironments,
-      phase: SidebarAdapter.phase(list), display: display, sorts: sorts, server: server,
+      phase: SidebarAdapter.phase(list), display: display, savedFilters: savedFilters, sorts: sorts,
+      server: server,
       servers: servers)
     // Paging is a store of its own and cheap to read, so a reused state takes it afresh.
     if var cached, !isStale, current == inputs {
@@ -77,13 +80,22 @@ final class SidebarStateMemo: SessionListFollower {
     // A list this no longer reads still tells it.
     guard list === followed else { return }
     isStale = true
-    guard let inputs, let cached, Self.followsRows(inputs.display, sorts: inputs.sorts) else {
+    guard let inputs, let cached,
+      inputs.savedFilters != SidebarSessionFilters()
+        || Self.followsRows(inputs.display, sorts: inputs.sorts)
+    else {
       return
     }
     let next = SidebarAdapter.state(
       list: list, display: inputs.display, sorts: inputs.sorts, server: inputs.server,
       servers: inputs.servers)
-    if SidebarArrangement(next) != SidebarArrangement(cached) { rearrangements += 1 }
+    let filters = inputs.savedFilters
+    if SidebarArrangement(next) != SidebarArrangement(cached)
+      || (filters != SidebarSessionFilters()
+        && filters.matching(next).map(\.id) != filters.matching(cached).map(\.id))
+    {
+      rearrangements += 1
+    }
   }
 
   /// Marks "sidebar drawn" once the main thread has laid out and committed the frame this state

@@ -1,28 +1,6 @@
 import Foundation
 public import OmnigentAuthUI
 
-/// The web's sidebar "Show" choice.
-nonisolated public enum SessionShowScope: String, Hashable, Sendable, CaseIterable, Codable {
-  /// All sessions.
-  case all
-  /// Sessions I created.
-  case mine
-  /// Sessions shared with me.
-  case shared
-  /// Archived sessions.
-  case archived
-
-  /// The menu title.
-  public var title: String {
-    switch self {
-    case .all: "All sessions"
-    case .mine: "My sessions"
-    case .shared: "Shared sessions"
-    case .archived: "Archived sessions"
-    }
-  }
-}
-
 /// The web's sidebar "Group by" choice.
 nonisolated public enum SessionGrouping: String, Hashable, Sendable, CaseIterable, Codable {
   /// Pinned, Projects, Shared, Sessions.
@@ -145,6 +123,8 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   public var hasLiveSandbox = false
   /// The PR the server stores for it, for the tooltip.
   public var pullRequest: SessionRowPullRequest?
+  /// A completed import can distinguish no PR from one that hasn’t been fetched yet.
+  public var pullRequestsSynced = false
 
   /// Creates row info.
   /// - Parameters:
@@ -176,6 +156,10 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
 nonisolated public struct SidebarViewState: Hashable, Sendable {
   /// The sessions (core-ordered) with unread, attention, counts and load state.
   public var list: SessionListViewState
+  /// Named views saved by this account on this device.
+  public var savedViews: [SidebarSavedView] = []
+  /// The active sidebar filters.
+  public var savedFilters = SidebarSessionFilters()
   /// Facts per session id that the summary lacks.
   public var rowInfo: [String: SessionRowInfo]
   /// Projects.
@@ -295,6 +279,8 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
 
 /// Sidebar actions. `nil` hides or disables the matching item.
 public struct SidebarActions {
+  /// Filter and saved-view management on a supporting server.
+  public var savedViews: SidebarSavedViewActions?
   /// Session row and title-menu actions.
   public var sessions: SessionListActions
   /// Forget a saved grid; its sessions stay available.

@@ -22,6 +22,9 @@ struct SidebarEmptyState: View {
   /// folders; otherwise folders alone are a list, with nothing to explain.
   static func content(state: SidebarViewState, searchText: String) -> Content {
     guard state.list.sessions.isEmpty else { return .nothing }
+    if state.savedFilters != SidebarSessionFilters() {
+      return .empty("No sessions match these filters")
+    }
     if searchText.isEmpty {
       switch state.quickFilter {
       case .running: return .filteredOut("Nothing is running")

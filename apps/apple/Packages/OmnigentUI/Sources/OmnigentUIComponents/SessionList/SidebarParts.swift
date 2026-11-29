@@ -213,11 +213,13 @@ struct QuickFilterRow: View {
 struct DisplayMenu: View {
   let options: SessionDisplayOptions
   var showsShared = true
+  var savedViews: SidebarSavedViewMenu?
   let set: @MainActor (SessionDisplayOptions) -> Void
 
   var body: some View {
     Menu {
       DisplayMenuItems(options: options, showsShared: showsShared, set: set)
+      savedViews
     } label: {
       Label("Group, sort, and filter sessions", systemImage: "line.3.horizontal.decrease")
         .labelStyle(.iconOnly)

@@ -156,6 +156,8 @@ pub struct ServerPages {
     /// Desktop grids of independent sessions are offered.
     #[uniffi(default)]
     pub session_grids: bool,
+    /// The sidebar offers device-local named views and filters.
+    pub sidebar_saved_views: bool,
 }
 
 /// Whether an automation fires.
@@ -1056,6 +1058,7 @@ impl ClientCore {
             session_mute: pages.session_mute,
             project_mute: pages.project_mute,
             session_grids: pages.session_grids,
+            sidebar_saved_views: pages.sidebar_saved_views,
         })
     }
 

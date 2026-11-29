@@ -13,6 +13,8 @@ import SwiftUI
 struct PaletteAdapter: ViewModifier {
   let session: ServerSession
   @Binding var selection: SidebarDestination?
+  var savedViews: [SidebarSavedView] = []
+  var savedViewActions: SidebarSavedViewActions?
   @Environment(\.openSettingsAt) private var openSettingsAt
   #if os(iOS)
     @State private var sidebarToggle = SidebarToggle()
@@ -23,7 +25,9 @@ struct PaletteAdapter: ViewModifier {
       let content = content.environment(\.sidebarToggle, sidebarToggle)
     #endif
     return content.commandPalette(
-      state: { state }, actions: PaletteActions(perform: perform, search: searchServer(_:limit:)))
+      state: { state },
+      actions: PaletteActions(
+        perform: perform, search: searchServer(_:limit:), recent: recentSessions))
   }
 
   var state: PaletteViewState {
@@ -61,7 +65,35 @@ struct PaletteAdapter: ViewModifier {
     state.showsUsage = connection.pages?.offered?.usage == true
     state.offersNestedAgents = NestedAgentGate.offered(connection)
     state.offersTerminalSplit = connection.pages?.offered?.splittableTerminalView == true
+    if savedViewActions != nil { state.sidebarViewCommands = sidebarViewCommands }
     return state
+  }
+
+  private var sidebarViewCommands: [PaletteEntry] {
+    var entries = [
+      PaletteEntry(
+        id: "save-sidebar-view", title: "Save sidebar view…", symbol: "bookmark",
+        keywords: ["filter", "save view"], target: .sidebarView(.save))
+    ]
+    for view in savedViews {
+      entries.append(
+        PaletteEntry(
+          id: "apply-sidebar-view-\(view.id)", title: "Sidebar view: \(view.name)",
+          symbol: "bookmark",
+          keywords: ["apply", "filter"], target: .sidebarView(.apply(view.id))))
+      entries.append(
+        PaletteEntry(
+          id: "delete-sidebar-view-\(view.id)", title: "Delete sidebar view: \(view.name)",
+          symbol: "trash",
+          target: .sidebarView(.delete(view.id))))
+    }
+    return entries
+  }
+
+  func recentSessions(limit: Int) async -> PaletteSearchResults? {
+    let list = session.connection.sessionList
+    guard let rows = try? await list.paletteRecents(limit: UInt32(limit)) else { return nil }
+    return PaletteSearchResults(titles: rows.map { entry($0, detail: nil, prefix: "session") })
   }
 
   /// Server matches: titles, and message content ("In messages") with its snippet.
@@ -136,6 +168,7 @@ struct PaletteAdapter: ViewModifier {
       return
     }
     switch target {
+    case .sidebarView(let command): savedViewActions?.perform(command)
     case .nextRequest:
       let ids = session.connection.sessionList.needsResponse.map(\.id)
       if let current = selection?.sessionID, let index = ids.firstIndex(of: current), !ids.isEmpty {

@@ -126,6 +126,8 @@ pub struct ServerPages {
     pub project_mute: bool,
     /// Desktop grids of independent sessions are offered.
     pub session_grids: bool,
+    /// The sidebar offers device-local named views and filters.
+    pub sidebar_saved_views: bool,
 }
 
 impl ServerPages {
@@ -207,6 +209,7 @@ impl ServerPages {
             session_mute: flag("session_mute")?,
             project_mute: flag("project_mute")?,
             session_grids: feature("grid_sessions_display_ui")?,
+            sidebar_saved_views: feature("sidebar_saved_views")?,
             floating_composer: feature("floating_composer")?,
             splittable_terminal_view: feature("splittable_terminal_view_ui")?,
         })

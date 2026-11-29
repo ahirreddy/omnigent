@@ -1,5 +1,7 @@
 /// A destination or action offered by the command palette.
 nonisolated public enum PaletteTarget: Hashable, Sendable {
+  /// Manage a saved sidebar view.
+  case sidebarView(SidebarViewCommand)
   /// Search only sessions, by name.
   case findSession
   /// Start a session.
@@ -34,6 +36,16 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case session(String)
   /// Connect to a configured server.
   case server(String)
+}
+
+/// A palette action for this account’s saved views.
+nonisolated public enum SidebarViewCommand: Hashable, Sendable {
+  /// Name the current display settings.
+  case save
+  /// Apply a saved view by identifier.
+  case apply(String)
+  /// Delete a saved view by identifier.
+  case delete(String)
 }
 
 /// One searchable palette result.
@@ -104,6 +116,8 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var scope: String
   /// Available sessions, newest first.
   public var sessions: [PaletteEntry]
+  /// Saved view commands for this server account.
+  public var sidebarViewCommands: [PaletteEntry] = []
   /// Configured servers, in preference order.
   public var servers: [PaletteEntry]
   /// Whether the shared attention model has a next request.
@@ -140,15 +154,21 @@ public struct PaletteActions {
   /// sessions.
   public var search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)?
 
+  /// Loads archive-inclusive recent sessions without changing the sidebar.
+  public var recent: (@MainActor (_ limit: Int) async -> PaletteSearchResults?)?
+
   /// Creates navigation actions.
   /// - Parameters:
   ///   - perform: Executes a destination.
   ///   - search: Server-side session search.
+  ///   - recent: Server-side recent sessions.
   public init(
     perform: @escaping @MainActor (PaletteTarget) -> Void,
-    search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)? = nil
+    search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)? = nil,
+    recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil
   ) {
     self.perform = perform
     self.search = search
+    self.recent = recent
   }
 }

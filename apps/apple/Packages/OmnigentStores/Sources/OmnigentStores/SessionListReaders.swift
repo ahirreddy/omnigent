@@ -32,6 +32,21 @@ extension SessionSummary {
 }
 
 extension SessionListStore {
+  /// The newest sessions on the server, archived included, without changing the sidebar’s page.
+  /// - Parameter limit: Maximum number of sessions.
+  /// - Returns: Recent sessions in updated order.
+  /// - Throws: The core’s connection or read error.
+  public func paletteRecents(limit: UInt32) async throws(CoreError) -> [SessionSummary] {
+    guard let core else {
+      throw .InvalidState(message: "Connect to a server before reading sessions.")
+    }
+    do {
+      return try await core.recentPaletteSessions(limit: limit)
+    } catch {
+      throw coreError(error)
+    }
+  }
+
   /// How many of `project`'s sessions, archived included, have an agent still working, which
   /// deleting the project stops.
   /// - Parameter project: The project.

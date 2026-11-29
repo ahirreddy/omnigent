@@ -45,7 +45,25 @@ impl<T: HttpTransport> ClientCore<T> {
         scope: SearchScope,
         limit: u32,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let result = self.search(query, scope, true, None, limit).await;
+        let result = self.search(Some((query, scope)), true, None, limit).await;
+        self.dispatch();
+        result.map(|page| page.sessions)
+    }
+
+    /// The latest sessions for the palette, including archived sessions, without changing the sidebar.
+    ///
+    /// # Errors
+    ///
+    /// Returns page validation, transport, or projection errors.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub async fn recent_palette_sessions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<SessionSummary>, SessionError> {
+        let result = self.search(None, true, None, limit).await;
         self.dispatch();
         result.map(|page| page.sessions)
     }
@@ -71,7 +89,7 @@ impl<T: HttpTransport> ClientCore<T> {
         limit: u32,
     ) -> Result<SessionSearchPage, SessionError> {
         let result = self
-            .search(query, scope, include_archived, after, limit)
+            .search(Some((query, scope)), include_archived, after, limit)
             .await;
         self.dispatch();
         result
@@ -83,22 +101,22 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     async fn search(
         &self,
-        query: &str,
-        scope: SearchScope,
+        filter: Option<(&str, SearchScope)>,
         include_archived: bool,
         after: Option<&str>,
         limit: u32,
     ) -> Result<SessionSearchPage, SessionError> {
-        let query = query.trim();
         let mut parameters = page_query(after, limit)?;
-        if query.is_empty() {
-            return Ok(SessionSearchPage::default());
+        if let Some((query, scope)) = filter {
+            if query.trim().is_empty() {
+                return Ok(SessionSearchPage::default());
+            }
+            parameters.push(("search_query", query.trim().to_owned()));
+            parameters.push(("search_scope", scope.wire().to_owned()));
         }
         parameters.push(("sort_by", "updated_at".to_owned()));
         parameters.push(("include_archived", include_archived.to_string()));
         parameters.push(("visibility", "all".to_owned()));
-        parameters.push(("search_query", query.to_owned()));
-        parameters.push(("search_scope", scope.wire().to_owned()));
         let response = self
             .read(self.prepare("GET", "/v1/sessions", &parameters, None)?)
             .await?;
@@ -159,6 +177,29 @@ mod tests {
             query_value(&request, "search_scope").as_deref(),
             Some("title")
         );
+    }
+
+    #[test]
+    fn palette_recents_include_archived_and_do_not_search_for_an_empty_string() {
+        let transport = RouteTransport::local();
+        transport.ok(
+            "/v1/sessions",
+            r#"{"data":[{"id":"a","title":"Archived","archived":true,"status":"idle","created_at":1,"pull_requests_synced":true}],"has_more":false}"#,
+        );
+        let core = connected(transport);
+        let recent = block_on(core.recent_palette_sessions(5)).unwrap();
+        assert!(recent[0].is_archived && recent[0].pull_requests_synced);
+        let request = core.transport().taken().pop().unwrap();
+        assert_eq!(
+            query_value(&request, "include_archived").as_deref(),
+            Some("true")
+        );
+        assert_eq!(query_value(&request, "limit").as_deref(), Some("5"));
+        assert_eq!(
+            query_value(&request, "sort_by").as_deref(),
+            Some("updated_at")
+        );
+        assert_eq!(query_value(&request, "search_query"), None);
     }
 
     #[test]

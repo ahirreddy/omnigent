@@ -41,6 +41,8 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
     case pinned
     /// "Archived N session(s)", with View archived.
     case archived(count: Int)
+    /// The user deleted a saved sidebar view.
+    case deletedView(String)
   }
 
   /// Stable id.
@@ -64,6 +66,7 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
   /// The banner text, in the web's words.
   public var message: String {
     switch kind {
+    case .deletedView(let name): "Deleted view “\(name)”"
     case .unpinned: "Unpinned session"
     case .pinned: "Pinned session"
     case .archived(let count): count == 1 ? "Archived 1 session" : "Archived \(count) sessions"

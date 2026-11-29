@@ -32,10 +32,11 @@ nonisolated enum PaletteResults {
   ///   - commands: The actions.
   ///   - state: Loaded sessions and servers.
   ///   - found: Server matches for the query.
+  ///   - recent: Archive-inclusive recent sessions, when loaded.
   /// - Returns: Non-empty groups, in display order.
   static func sections(
     scope: PaletteScope, query: String, commands: [PaletteEntry], state: PaletteViewState,
-    found: PaletteSearchResults
+    found: PaletteSearchResults, recent: PaletteSearchResults? = nil
   ) -> [PaletteSection] {
     let typing = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let sections: [PaletteSection]
@@ -50,7 +51,8 @@ nonisolated enum PaletteResults {
     case .all where !typing:
       sections = [
         PaletteSection(
-          title: "Sessions", entries: Array(state.sessions.prefix(idleSessionLimit))),
+          title: "Sessions",
+          entries: Array((recent?.titles ?? state.sessions).prefix(idleSessionLimit))),
         PaletteSection(title: "Actions", entries: commands),
       ]
     case .all:

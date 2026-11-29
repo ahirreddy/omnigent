@@ -63,52 +63,15 @@ extension ServerChoice {
   }
 }
 
-/// The sidebar's display options, kept across launches under the web's key.
-enum SidebarDisplayDefaults {
-  static let key = "omnigent:sidebar-view"
-
-  /// The saved options, or the defaults.
-  static func load(_ defaults: UserDefaults = .standard) -> SessionDisplayOptions {
-    guard let data = defaults.data(forKey: key) else { return SessionDisplayOptions() }
-    do {
-      return try JSONDecoder().decode(SessionDisplayOptions.self, from: data)
-    } catch {
-      // Options saved by an older build that no longer decode fall back to the defaults.
-      defaults.removeObject(forKey: key)
-      return SessionDisplayOptions()
-    }
-  }
-
-  /// Saves `options`.
-  static func save(
-    _ options: SessionDisplayOptions, _ defaults: UserDefaults = .standard,
-    encode: (SessionDisplayOptions) throws -> Data = { try JSONEncoder().encode($0) }
-  ) {
-    do {
-      defaults.set(try encode(options), forKey: key)
-    } catch {
-      // The last saved options stay; the choice lasts until the window closes.
-      Logger(subsystem: "ai.omnigent.app", category: "sidebar").error(
-        "Could not encode the sidebar display options: \(String(describing: error), privacy: .public)"
-      )
-    }
-  }
-}
-
-extension SessionDisplayOptions {
-  /// A copy showing `show`.
-  func with(show: SessionShowScope) -> Self {
-    var copy = self
-    copy.show = show
-    return copy
-  }
-}
-
 /// The sidebar's state that outlives a view update: display options, the undo banner, and the
 /// fork, share and archive-worktree dialogs.
 @Observable
 final class SidebarModel {
   var display = SidebarDisplayDefaults.load()
+  var savedViews = SidebarSavedViewStore.shared
+  var savedViewName = ""
+  var namingViewFor: String?
+  var deletedView: DeletedSidebarView?
   /// How Pinned and each project sort their sessions, per server.
   let groupSorts: SidebarGroupSortStore
   var undo: SidebarUndo?
@@ -165,7 +128,19 @@ extension ConnectedServerView {
       sessions: sessionListActions,
       setDisplay: { setDisplay($0) },
       setQuickFilter: { setQuickFilter($0) },
-      undo: { _ in
+      undo: { banner in
+        if case .deletedView = banner.kind, let deleted = model.deletedView,
+          savedViewAccount == deleted.account
+        {
+          if !model.savedViews.save(deleted.view, in: deleted.account, at: deleted.index) {
+            let problem =
+              model.savedViews.problem(deleted.view.name, in: deleted.account)
+              ?? "Couldn’t restore this view."
+            connection.sessionList.reportFailure(.InvalidState(message: problem))
+          }
+          model.deletedView = nil
+          return
+        }
         guard let undo = model.undo else { return }
         model.undo = nil
         edit(undo.inverse, recordUndo: false)
@@ -173,8 +148,12 @@ extension ConnectedServerView {
           connection.sessionList.reportFailure(.InvalidState(message: warning))
         }
       },
-      dismissUndo: { model.undo = nil },
+      dismissUndo: {
+        model.undo = nil
+        model.deletedView = nil
+      },
       viewArchived: { setDisplay(model.display.with(show: .archived)) })
+    actions.savedViews = savedViewActions
     if let serverSwitching {
       actions.switchServer = { choice in
         if let url = URL(string: choice.url) { serverSwitching.switchTo(url) }

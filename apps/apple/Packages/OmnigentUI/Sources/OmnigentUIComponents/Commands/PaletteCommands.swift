@@ -125,7 +125,7 @@ private struct PalettePresentation: ViewModifier {
         let state = state()
         CommandPalette(
           state: state, commands: PaletteCatalog.entries(state: state, commands: opening.commands),
-          findsSessions: opening.scope == .sessions, search: actions.search
+          findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent
         ) { target in
           pendingTarget = target
           palette = nil

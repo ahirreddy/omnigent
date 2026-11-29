@@ -112,7 +112,13 @@ public struct ConnectedServerView: View {
     .environment(\.tabStatusDetails, TabAdapter.statusDetails(session))
     .environment(\.tabOverviewPresenter, overviewPresenter)
     .onAppear { overviewPresenter.open = { showsTabOverview = true } }
-    .modifier(PaletteAdapter(session: session, selection: $selection))
+    .modifier(
+      PaletteAdapter(
+        session: session, selection: $selection,
+        savedViews: savedViewAccount.map(sidebar.savedViews.views) ?? [],
+        savedViewActions: savedViewActions)
+    )
+    .modifier(SidebarSavedViewPrompt(model: sidebar, account: savedViewAccount))
     .background { SidebarSessionShortcuts(open: openNumberedSession) }
     .modifier(recentSessionsSwitching)
     .modifier(groupSortPruning)
@@ -164,11 +170,11 @@ public struct ConnectedServerView: View {
 
   var sidebarState: SidebarViewState {
     var state = sidebarMemo.state(
-      list: connection.sessionList, display: sidebar.display,
+      list: connection.sessionList, display: sidebar.display, savedFilters: savedFilters,
       sorts: sidebar.groupSorts.sorts(for: groupSortAccount), server: connection.connectedServer,
       servers: serverSwitching?.choices ?? [])
     applyGrids(to: &state)
-    state.undo = sidebar.undo?.banner
+    state.undo = sidebar.undo?.banner ?? savedViewUndo
     state.collapsedFamilies = sidebar.collapsedFamilies
     state = SidebarNestedDraftRows.applied(
       to: state, creation: connection.creationStore, list: connection.sessionList)
@@ -180,6 +186,7 @@ public struct ConnectedServerView: View {
     }
     state.account = signOutAccount
     state.savedListNotice = SidebarAdapter.savedListNotice(connection)
+    applySidebarFilters(to: &state)
     return state
   }
 

@@ -6,9 +6,11 @@ public struct CommandPalette: View {
   private let commands: [PaletteEntry]
   private let perform: (PaletteTarget) -> Void
   private let search: (@MainActor (String, Int) async -> PaletteSearchResults)?
+  private let recent: (@MainActor (Int) async -> PaletteSearchResults?)?
   @State private var query = ""
   /// Server matches for the current query, beyond the loaded sessions.
   @State private var found = PaletteSearchResults()
+  @State private var recentSessions: PaletteSearchResults?
   /// How many server matches of each kind to ask for; Show more raises it.
   @State private var searchLimit = PaletteResults.searchPageSize
   /// Bumped by Retry, to search again.
@@ -25,22 +27,26 @@ public struct CommandPalette: View {
   ///   - commands: Commands.
   ///   - findsSessions: Opens scoped to sessions, searching by name (Option-Command-S).
   ///   - search: Server-side session search, debounced as the query changes.
+  ///   - recent: Server-side archive-inclusive recent sessions.
   ///   - perform: Executes a destination.
   public init(
     state: PaletteViewState, commands: [PaletteEntry], findsSessions: Bool = false,
     search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil,
+    recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil,
     perform: @escaping (PaletteTarget) -> Void
   ) {
     self.state = state
     self.commands = commands
     self.search = search
+    self.recent = recent
     self.perform = perform
     _scope = State(initialValue: findsSessions ? .sessions : .all)
   }
 
   private var sections: [PaletteSection] {
     PaletteResults.sections(
-      scope: scope, query: query, commands: commands, state: state, found: found)
+      scope: scope, query: query, commands: commands, state: state, found: found,
+      recent: recentSessions)
   }
 
   private var results: [PaletteEntry] { sections.flatMap(\.entries) }
@@ -131,6 +137,12 @@ public struct CommandPalette: View {
     }
     .task(id: PaletteSearchRequest(query: query, limit: searchLimit, attempt: searchAttempt)) {
       await searchServer()
+    }
+    .task(id: scope) {
+      guard scope == .all, let recent else { return }
+      let rows = await recent(PaletteResults.idleSessionLimit)
+      guard !Task.isCancelled else { return }
+      recentSessions = rows
     }
     .onChange(of: scope) { resetSelection(results) }
     .onKeyPress(.downArrow) {

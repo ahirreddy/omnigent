@@ -244,6 +244,7 @@ enum SidebarAdapter {
     info.creatorSessionID = session.createdBySessionId
     info.runsOnHost = configuration?.hostId != nil
     info.pullRequest = session.pullRequest.map(pullRequest)
+    info.pullRequestsSynced = session.pullRequestsSynced
     info.hasLiveSandbox = SandboxAdapter.isAlive(
       session, environments: environments, lookup: lookup)
     if let launch = SandboxAdapter.launchNote(configuration?.sandboxLaunch) {
@@ -256,21 +257,6 @@ enum SidebarAdapter {
       }
     }
     return info
-  }
-
-  /// The tooltip's PR: its number, and its stored state when its host fetched one.
-  static func pullRequest(_ pullRequest: RowPullRequest) -> SessionRowPullRequest {
-    let status: String? =
-      switch pullRequest.status {
-      case .open: "Open"
-      case .draft: "Draft"
-      case .merged: "Merged"
-      case .closed: "Closed"
-      case .unknown: nil
-      }
-    return SessionRowPullRequest(
-      number: pullRequest.number, status: status,
-      checkedAt: pullRequest.checkedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) })
   }
 
   /// The Environment detail: a session without a host runs on the server's own machine.
@@ -369,5 +355,22 @@ extension ProjectSummary {
   /// The core's project for a sidebar folder.
   init(_ project: SessionProject) {
     self.init(id: project.projectID, name: project.name, icon: project.icon, muted: project.isMuted)
+  }
+}
+
+extension SidebarAdapter {
+  /// The tooltip's PR: its number, and its stored state when its host fetched one.
+  static func pullRequest(_ pullRequest: RowPullRequest) -> SessionRowPullRequest {
+    let status: String? =
+      switch pullRequest.status {
+      case .open: "Open"
+      case .draft: "Draft"
+      case .merged: "Merged"
+      case .closed: "Closed"
+      case .unknown: nil
+      }
+    return SessionRowPullRequest(
+      number: pullRequest.number, status: status,
+      checkedAt: pullRequest.checkedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) })
   }
 }
