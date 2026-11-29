@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import cmark_gfm
 
-/// Editable source for one top-level Markdown block, including its original separator.
+/// Editable source for a prose section, code block or table, including its original separator.
 @Observable
 final class MarkdownEditingBlock: Identifiable {
   let id: Int
@@ -100,6 +100,7 @@ final class MarkdownEditingDocument {
     var code: Bool
     var table: Bool
     var startsInSource: Bool
+    var isProse: Bool { !code && !table }
   }
 
   private static func parse(_ source: String) -> [MarkdownEditingBlock] {
@@ -124,8 +125,12 @@ final class MarkdownEditingDocument {
             let table =
               unsafe cmark_node_get_type_string(node).map { unsafe String(cString: $0) == "table" }
               ?? false
-            result.append(
-              .init(line: line, diagram: diagram, code: code, table: table, startsInSource: empty))
+            // TextKit can select across adjoining prose. Tables and code keep their own controls.
+            if code || table || result.last?.isProse != true {
+              result.append(
+                .init(line: line, diagram: diagram, code: code, table: table, startsInSource: empty)
+              )
+            }
           }
           unsafe current = cmark_node_next(node)
         }

@@ -15,6 +15,7 @@ struct FileEditorView: View {
   /// The selected characters, in UTF-16 offsets; `nil` for a caret.
   @State private var selection: NSRange?
   @State private var controller = CodeEditorController()
+  @State private var editsMarkdownSource = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -22,9 +23,9 @@ struct FileEditorView: View {
         ConflictBanner(editor: editor, conflict: conflict)
         Divider()
       }
-      SaveBar(editor: editor)
+      SaveBar(editor: editor, sourceMode: rich ? $editsMarkdownSource : nil)
       Divider()
-      if isMarkdown && !rich {
+      if isMarkdown && (!rich || editsMarkdownSource) {
         MarkdownToolbar(controller: controller)
         Divider()
       }
@@ -32,7 +33,7 @@ struct FileEditorView: View {
         // Above the text, where the keyboard never covers it.
         selectionBar
       #endif
-      if rich, let renderer {
+      if rich, !editsMarkdownSource, let renderer {
         WorkspaceRichMarkdownEditor(
           editor: editor, renderer: renderer, focusedComment: focusedComment,
           onSelection: { selection = $0 }
@@ -41,7 +42,7 @@ struct FileEditorView: View {
       } else {
         CodeEditorTextView(
           editor: editor, language: language, controller: controller, copiesMarkdown: isMarkdown,
-          citedLine: citedLine
+          citedLine: focusedComment?.line ?? citedLine
         ) { range in
           if range != selection { selection = range }
         }
@@ -50,6 +51,7 @@ struct FileEditorView: View {
         selectionBar
       #endif
     }
+    .onChange(of: editsMarkdownSource) { selection = nil }
   }
 
   private var rich: Bool {
@@ -162,11 +164,22 @@ struct MarkdownToolbar: View {
 /// The edit's status ("Unsaved", "Saving…", "Saved", "Save failed") with Save and Revert.
 private struct SaveBar: View {
   let editor: FileEditor
+  let sourceMode: Binding<Bool>?
 
   var body: some View {
     HStack(spacing: 8) {
       status
       Spacer(minLength: 8)
+      if let sourceMode {
+        Button(sourceMode.wrappedValue ? "Formatted Editor" : "Edit Markdown Source") {
+          sourceMode.wrappedValue.toggle()
+        }
+        .help(
+          sourceMode.wrappedValue
+            ? "Return to formatted editing" : "Select and edit across the entire Markdown file"
+        )
+        .accessibilityIdentifier("workspace.editor.sourceMode")
+      }
       Button("Revert") { editor.revert() }
         .disabled(!editor.isDirty || editor.status == .saving)
         .help("Discard unsaved changes")

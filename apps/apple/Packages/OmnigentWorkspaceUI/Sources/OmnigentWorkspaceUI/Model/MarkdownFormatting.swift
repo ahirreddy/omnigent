@@ -143,6 +143,7 @@ nonisolated public enum MarkdownFormatting {
   {
     let width = (marker as NSString).length
     let selected = text.substring(with: selection)
+    if selected.contains("\n") { return wrapLines(text, selection, marker) }
     let before = NSRange(location: selection.location - width, length: width)
     let after = NSRange(location: NSMaxRange(selection), length: width)
     if before.location >= 0, NSMaxRange(after) <= text.length,
@@ -162,6 +163,51 @@ nonisolated public enum MarkdownFormatting {
     return TextReplacement(
       range: selection, text: marker + selected + marker,
       selection: NSRange(location: selection.location + width, length: selection.length))
+  }
+
+  /// A paragraph's inline marks end at its boundary. Keep heading/list prefixes and blank lines.
+  private static func wrapLines(_ text: NSString, _ selection: NSRange, _ marker: String)
+    -> TextReplacement
+  {
+    var edits: [NSRange] = []
+    var start = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+    while start < NSMaxRange(selection) {
+      let line = text.lineRange(for: NSRange(location: start, length: 0))
+      let source = text.substring(with: line).trimmingCharacters(in: .newlines)
+      var body = source[...]
+      while let prefix = body.prefixMatch(of: blockMarker) {
+        body = body[prefix.range.upperBound...]
+      }
+      let visible = body.trimmingCharacters(in: .whitespaces)
+      if !visible.isEmpty {
+        let prefix =
+          source.utf16.count - body.utf16.count + body.prefix { $0.isWhitespace }.utf16.count
+        let range = NSIntersectionRange(
+          NSRange(location: start + prefix, length: visible.utf16.count), selection)
+        if range.length > 0 { edits.append(range) }
+      }
+      start = NSMaxRange(line)
+    }
+    let result = NSMutableString(string: text.substring(with: selection))
+    let remove =
+      !edits.isEmpty
+      && edits.allSatisfy {
+        let content = text.substring(with: $0)
+        return $0.length >= 2 * marker.utf16.count && content.hasPrefix(marker)
+          && content.hasSuffix(marker)
+      }
+    for range in edits.reversed() {
+      let content = text.substring(with: range)
+      let replacement =
+        remove
+        ? String(content.dropFirst(marker.count).dropLast(marker.count)) : marker + content + marker
+      result.replaceCharacters(
+        in: NSRange(location: range.location - selection.location, length: range.length),
+        with: replacement)
+    }
+    return .init(
+      range: selection, text: result as String,
+      selection: .init(location: selection.location, length: result.length))
   }
 
   private static func link(_ text: NSString, _ selection: NSRange) -> TextReplacement {

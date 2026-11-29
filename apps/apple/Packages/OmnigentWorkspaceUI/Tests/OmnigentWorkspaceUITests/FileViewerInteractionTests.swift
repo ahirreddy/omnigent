@@ -307,4 +307,46 @@
       #expect(editor.text == "# Old")
     }
   }
+
+  extension FileViewerInteractionTests {
+    @Test("a real text selection crosses prose; the editable source crosses tables and diagrams")
+    func continuousMarkdownSelection() throws {
+      let prose = "# Heading\n\n🐚 First.\n\n- Second."
+      let widgets = "| A | B |\n|---|---|\n| 1 | 2 |\n\n~~~mermaid\nflowchart LR\n~~~"
+      let markdown = prose + "\n\n" + widgets
+      let editor = ReviewFixtures.editor(path: "notes.md", text: markdown)
+      let screen = OffscreenWindow(
+        FileEditorView(
+          editor: editor, language: .markdown, isMarkdown: true, review: nil,
+          focusedComment: .init(id: "comment", line: 1, body: "Heading", anchor: "Heading"),
+          comment: { _ in }
+        )
+        .environment(
+          \.workspaceMarkdownRenderer, .init(id: "test") { AnyView(Text(verbatim: $0)) }),
+        width: 950, height: 800)
+      defer { screen.close() }
+      let formatted = try #require(editorShown(screen))
+      #expect(formatted.string == prose)
+      formatted.selectAll(nil)
+      #expect(formatted.selectedRange().length == prose.utf16.count)
+      formatted.insertText("Updated.", replacementRange: formatted.selectedRange())
+      #expect(editor.text == "Updated.\n\n" + widgets)
+      func clickMode(_ title: String) throws {
+        let visible = try screen.shows(title)
+        try #require(visible)
+        // The save bar leads with the source toggle, then Revert and Save.
+        let toggle = try #require(screen.controlFrames.first)
+        try screen.click(CGPoint(x: toggle.midX, y: toggle.midY))
+      }
+      try clickMode("Edit Markdown Source")
+      let source = try #require(editorShown(screen))
+      #expect(source.string == editor.text && source !== formatted)
+      source.selectAll(nil)
+      #expect(source.selectedRange().length == editor.text.utf16.count)
+      source.insertText(markdown, replacementRange: source.selectedRange())
+      try clickMode("Formatted Editor")
+      #expect(editor.text == markdown && editorShown(screen)?.string == prose)
+      #expect(try screen.shows("Source"))
+    }
+  }
 #endif

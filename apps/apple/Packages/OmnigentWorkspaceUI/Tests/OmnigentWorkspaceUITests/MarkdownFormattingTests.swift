@@ -57,6 +57,21 @@ struct MarkdownFormattingTests {
     #expect(apply(.strikethrough, "«»") == "~~«»~~")
   }
 
+  @Test(
+    "continuous prose selections preserve heading and list markers when formatted or unformatted")
+  func crossBlockFormat() {
+    let original = "«# Heading\n\n🐚 one\n\n- two»"
+    let formatted = "«# **Heading**\n\n**🐚 one**\n\n- **two**»"
+    #expect(apply(.bold, original) == formatted)
+    #expect(apply(.bold, formatted) == original)
+    #expect(apply(.bold, "«> ## A\n\n> - B»") == "«> ## **A**\n\n> - **B**»")
+    #expect(apply(.italic, "start «here\n\nend» here") == "start «*here*\n\n*end*» here")
+    let document = MarkdownEditingDocument("# Heading\n\n🐚 one\n\n- two\n\n~~~\nx\n~~~\n\nAfter")
+    #expect(document.blocks.count == 3)
+    #expect(document.blocks.first?.source == "# Heading\n\n🐚 one\n\n- two")
+    #expect(document.blocks[1].isCode)
+  }
+
   @Test("a link takes the selection as its text and selects the address")
   func link() {
     #expect(apply(.link, "see «docs» now") == "see [docs](«https://») now")
