@@ -34,11 +34,12 @@ public protocol WorkspaceDataSource: AnyObject {
   /// Files whose name or path contains `query`, anywhere in the workspace.
   /// - Parameters:
   ///   - query: The text to find.
+  ///   - folder: The folder to search, relative to the working folder.
   ///   - include: Comma-separated globs a match must match; empty for any.
   ///   - exclude: Comma-separated globs a match must not match.
   /// - Returns: The matches.
   /// - Throws: The failure to show.
-  func searchPaths(_ query: String, include: String, exclude: String)
+  func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> PathSearchResult
 
   /// Lines whose text matches `query`.
@@ -164,12 +165,17 @@ extension WorkspaceDataSource {
   /// Data sources without a repository do not offer this action.
   public func repositoryLink(for path: String) -> RepositoryFileLink? { nil }
 
-  /// Files whose name or path contains `query`, without glob filters.
-  /// - Parameter query: The text to find.
+  /// Files whose name or path contains `query` throughout the workspace.
+  /// - Parameters:
+  ///   - query: The text to find.
+  ///   - include: Comma-separated globs to include.
+  ///   - exclude: Comma-separated globs to exclude.
   /// - Returns: The matches.
   /// - Throws: The failure to show.
-  public func searchPaths(_ query: String) async throws(WorkspaceFailure) -> PathSearchResult {
-    try await searchPaths(query, include: "", exclude: "")
+  public func searchPaths(_ query: String, include: String = "", exclude: String = "")
+    async throws(WorkspaceFailure) -> PathSearchResult
+  {
+    try await searchPaths(query, under: "", include: include, exclude: exclude)
   }
 
   /// The content from the viewer's preview: complete text or a complete image. A source that

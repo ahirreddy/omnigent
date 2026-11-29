@@ -63,6 +63,10 @@ public final class FileTreeModel {
   var searchGeneration = 0
   var pendingSearch: Task<Void, Never>?
 
+  /// The browsed folder, relative to the session workspace.
+  public private(set) var root = ""
+  /// The last viewed document still open in this workspace.
+  public internal(set) var activePath: String?
   /// Expanded directories.
   public private(set) var expanded: Set<String> = []
   /// The visible rows, in order.
@@ -107,7 +111,7 @@ public final class FileTreeModel {
 
   /// The root failure, when the root could not be read.
   public var rootFailure: WorkspaceFailure? {
-    if case .failed(let failure) = listings[""] { return failure }
+    if case .failed(let failure) = listings[root] { return failure }
     return nil
   }
 
@@ -119,8 +123,8 @@ public final class FileTreeModel {
 
   /// Reads the root's first page, once.
   public func loadRoot() async {
-    guard listings[""] == nil else { return }
-    await load("", after: nil)
+    guard listings[root] == nil else { return }
+    await load(root, after: nil)
   }
 
   /// Expands or collapses `path`.
@@ -173,7 +177,8 @@ public final class FileTreeModel {
   /// `session.changed_files.invalidated`, and runs a search again. Collapsed directories are
   /// forgotten and reload when expanded again.
   public func refresh() async {
-    let directories = [""] + expanded.sorted()
+    let directories =
+      [root] + expanded.filter { $0 != root && (root.isEmpty || $0.hasPrefix(root + "/")) }.sorted()
     for directory in children.keys where !directories.contains(directory) {
       children[directory] = nil
       cursors[directory] = nil
@@ -183,17 +188,6 @@ public final class FileTreeModel {
       await load(directory, after: nil)
     }
     if isSearching { await searchNow() }
-  }
-
-  /// Expands every ancestor of `path` and selects it.
-  /// - Parameter path: An entry path.
-  public func reveal(_ path: String) async {
-    var ancestor = ""
-    for segment in path.split(separator: "/").dropLast() {
-      ancestor = ancestor.isEmpty ? String(segment) : "\(ancestor)/\(segment)"
-      await expand(ancestor)
-    }
-    selection = path
   }
 
   // MARK: Keyboard
@@ -232,7 +226,7 @@ public final class FileTreeModel {
       return
     }
     let parent = WorkspacePaths.directory(of: selection)
-    if !parent.isEmpty { self.selection = parent }
+    if parent != root && !parent.isEmpty { self.selection = parent }
   }
 
   /// Return: opens a file or toggles a directory; a folder found by a search is shown in the
@@ -285,7 +279,7 @@ public final class FileTreeModel {
     if isSearching {
       appendMatches(into: &result)
     } else {
-      append(directory: "", depth: 0, into: &result)
+      append(directory: root, depth: 0, into: &result)
     }
     rows = result
   }
@@ -326,5 +320,50 @@ public final class FileTreeModel {
       result.append(
         Row(id: directory + "#more", directory: directory, depth: depth, content: .loadMore))
     }
+  }
+}
+
+extension FileTreeModel {
+  /// Shows a folder as the root of the tree and any filename search.
+  public func showFolder(_ path: String) async {
+    guard root != path else { return }
+    root = path
+    selection = nil
+    pendingSearch?.cancel()
+    searchGeneration += 1
+    search = .idle
+    rebuild()
+    await loadRoot()
+    if root == path && isSearching { await searchNow() }
+  }
+
+  /// Expands every ancestor of `path` and selects it.
+  /// - Parameter path: An entry path.
+  public func reveal(_ path: String) async {
+    if isSearching {
+      filter = ""
+      await searchNow()
+    }
+    if !root.isEmpty && !path.hasPrefix(root + "/") { await showFolder("") }
+    let start = root
+    let tail = start.isEmpty ? path[...] : path.dropFirst(start.count + 1)
+    var folder = start
+    await loadRoot()
+    for component in tail.split(separator: "/") {
+      let next = folder.isEmpty ? String(component) : "\(folder)/\(component)"
+      while children[folder]?.contains(where: { $0.path == next }) != true,
+        let cursor = cursors[folder], !loadingMore.contains(folder)
+      {
+        await loadMore(folder)
+        if cursors[folder] == cursor { break }
+      }
+      guard root == start, children[folder]?.contains(where: { $0.path == next }) == true else {
+        return
+      }
+      if component.hasPrefix(".") { showsHidden = true }
+      if next != path { await expand(next) }
+      folder = next
+    }
+    if root == start { selection = path }
   }
 }

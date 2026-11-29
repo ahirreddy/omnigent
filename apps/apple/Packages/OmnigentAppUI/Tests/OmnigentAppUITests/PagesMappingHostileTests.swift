@@ -33,7 +33,7 @@ final class EndlessDirectory: WorkspaceDataSource {
   func readFile(_ path: String) throws(OmnigentWorkspaceUI.WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFile
   { throw failure }
-  func searchPaths(_ query: String, include: String, exclude: String)
+  func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     throws(OmnigentWorkspaceUI.WorkspaceFailure) -> OmnigentWorkspaceUI.PathSearchResult
   { throw failure }
   func searchContent(_ query: OmnigentWorkspaceUI.ContentSearchQuery)

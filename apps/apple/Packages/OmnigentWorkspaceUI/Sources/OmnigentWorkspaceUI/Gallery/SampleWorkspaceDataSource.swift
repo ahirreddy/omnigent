@@ -64,14 +64,15 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
   }
 
   /// See `WorkspaceDataSource`.
-  public func searchPaths(_ query: String, include: String, exclude: String)
+  public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> PathSearchResult
   {
     requests.append("search-paths \(query)")
     let needle = query.lowercased()
     let excluded = exclude.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     let entries = WorkspaceSamples.directories.values.joined().filter { entry in
-      !entry.kind.isDirectory && entry.path.lowercased().contains(needle)
+      (folder.isEmpty || entry.path.hasPrefix(folder + "/"))
+        && !entry.kind.isDirectory && entry.path.lowercased().contains(needle)
         && !excluded.contains { !$0.isEmpty && entry.path.hasPrefix($0) }
     }
     return PathSearchResult(entries: entries.sorted { $0.path < $1.path })

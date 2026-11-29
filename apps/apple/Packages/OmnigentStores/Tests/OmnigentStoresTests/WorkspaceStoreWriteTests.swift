@@ -81,6 +81,9 @@ struct WorkspaceStoreWriteTests {
     #expect(!result.entries.isEmpty)
     let request = try #require(server.requests(to: "\(base)/search").last)
     #expect(request.url.contains("include"))
+    server.route("\(base)/search/src", .json(try recorded("workspace/recorded-search-src.json")))
+    let scoped = try await workspace.searchPaths("lib", under: "src", include: "", exclude: "")
+    #expect(scoped.entries.map(\.path) == ["src/lib.rs"])
   }
 
   @Test("A content search groups lines by file and keeps the match's range")

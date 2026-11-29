@@ -189,9 +189,9 @@
     func readFile(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFile {
       try await source.readFile(path)
     }
-    func searchPaths(_ query: String, include: String, exclude: String)
+    func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
       async throws(WorkspaceFailure) -> PathSearchResult
-    { try await source.searchPaths(query, include: include, exclude: exclude) }
+    { try await source.searchPaths(query, under: folder, include: include, exclude: exclude) }
     func searchContent(_ query: ContentSearchQuery) async throws(WorkspaceFailure)
       -> ContentSearchResult
     { try await source.searchContent(query) }

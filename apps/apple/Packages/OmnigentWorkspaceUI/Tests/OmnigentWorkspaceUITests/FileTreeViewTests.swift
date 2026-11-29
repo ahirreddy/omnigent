@@ -24,6 +24,7 @@
     var commentsFailure: WorkspaceFailure?
     /// Runs before a content search answers, to hold one in flight.
     var beforeContentSearch: (() async -> Void)?
+    var searchedFolders: [String] = []
     var matches = PathSearchResult(entries: [])
     private let sample = SampleWorkspaceDataSource()
 
@@ -44,11 +45,12 @@
     func readFile(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFile {
       try await sample.readFile(path)
     }
-    func searchPaths(_ query: String, include: String, exclude: String)
+    func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
       async throws(WorkspaceFailure) -> PathSearchResult
     {
       requests.append("search \(query)")
       pathSearches.append([query, include, exclude])
+      searchedFolders.append(folder)
       if let failure { throw failure }
       return matches
     }

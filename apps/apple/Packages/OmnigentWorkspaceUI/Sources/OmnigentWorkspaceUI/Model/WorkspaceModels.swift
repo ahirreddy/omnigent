@@ -229,6 +229,7 @@ public final class WorkspaceBrowserModel {
       openDocuments.append(document)
     }
     self.document = document
+    tree.activePath = document.path
     // Left selected under another document, the row couldn't be clicked to open its diff again.
     if case .diff(changes.selection ?? "") = document {} else { changes.selection = nil }
     switch document {
@@ -272,6 +273,7 @@ public final class WorkspaceBrowserModel {
   /// Closes the shown document's tab and shows the panel.
   public func close() {
     if let document { openDocuments.removeAll { $0.tabID == document.tabID } }
+    tree.activePath = openDocuments.last?.path
     hideDocument()
   }
 
@@ -287,6 +289,7 @@ public final class WorkspaceBrowserModel {
       return
     }
     openDocuments.remove(at: index)
+    if tree.activePath == document.path { tree.activePath = openDocuments.last?.path }
     guard self.document?.tabID == document.tabID else { return }
     if let next = openDocuments.indices.contains(index) ? openDocuments[index] : openDocuments.last
     {

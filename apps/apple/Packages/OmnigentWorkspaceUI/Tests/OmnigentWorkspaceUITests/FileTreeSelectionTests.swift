@@ -40,6 +40,26 @@ struct FileTreeSelectionTests {
     #expect(tree.expanded.isEmpty)
   }
 
+  @Test("A folder becomes the search and browsing root until another file is revealed")
+  func scopedTree() async {
+    let source = ListedSource(Self.entries)
+    let tree = FileTreeModel(source: source)
+    await tree.showFolder("src")
+    #expect(tree.rows.compactMap(\.entry).map(\.path) == ["src/alpha.rs", "src/zeta.rs"])
+    tree.selection = "src/alpha.rs"
+    tree.stepOut()
+    #expect(tree.selection == "src/alpha.rs")
+    tree.filter = "alpha"
+    await tree.searchNow()
+    #expect(source.searchedFolders == ["src"])
+    await tree.reveal("src/.hidden")
+    #expect(tree.root == "src" && tree.selection == "src/.hidden" && !tree.isSearching)
+    #expect(tree.rows.contains { $0.id == "src/.hidden" })
+    await tree.reveal("z.txt")
+    #expect(tree.root.isEmpty && tree.selection == "z.txt")
+    #expect(tree.rows.contains { $0.id == "z.txt" })
+  }
+
   @Test("a browser opens the file its tree activates")
   func browserOpensFile() async throws {
     let browser = WorkspaceBrowserModel(source: SampleWorkspaceDataSource())
@@ -48,6 +68,9 @@ struct FileTreeSelectionTests {
     await browser.tree.activateSelection()
     for _ in 0..<100 where browser.document == nil { await Task.yield() }
     #expect(browser.document == .file(path: "README.md", line: nil))
+    #expect(browser.tree.activePath == "README.md")
+    browser.close()
+    #expect(browser.tree.activePath == nil)
   }
 
   @Test("activating nothing, or a selection that's gone, does nothing")

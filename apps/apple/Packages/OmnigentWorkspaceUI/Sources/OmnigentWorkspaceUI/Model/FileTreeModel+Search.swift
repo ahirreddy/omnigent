@@ -9,6 +9,7 @@ extension FileTreeModel {
   /// Searches the current filter now, skipping the pause.
   public func searchNow() async {
     pendingSearch?.cancel()
+    pendingSearch = nil
     searchGeneration += 1
     let current = searchGeneration
     let (query, include, exclude) = (query, include, exclude)
@@ -21,7 +22,8 @@ extension FileTreeModel {
     rebuild()
     let result: LoadState<PathSearchResult>
     do {
-      result = .loaded(try await source.searchPaths(query, include: include, exclude: exclude))
+      result = .loaded(
+        try await source.searchPaths(query, under: root, include: include, exclude: exclude))
     } catch {
       result = .failed(error)
     }
@@ -32,6 +34,7 @@ extension FileTreeModel {
 
   func searchChanged() {
     pendingSearch?.cancel()
+    searchGeneration += 1
     let delay = searchDelay
     pendingSearch = Task { [weak self] in
       do {
@@ -39,6 +42,7 @@ extension FileTreeModel {
       } catch {
         return  // A newer keystroke replaced this search.
       }
+      self?.pendingSearch = nil
       await self?.searchNow()
     }
   }

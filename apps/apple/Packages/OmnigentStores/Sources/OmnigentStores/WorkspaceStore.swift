@@ -170,15 +170,16 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// Files whose name or path contains `query`, anywhere in the environment.
   /// - Parameters:
   ///   - query: The text to find.
+  ///   - folder: The folder to search, relative to the working folder.
   ///   - include: Comma-separated globs a match must match.
   ///   - exclude: Comma-separated globs a match must not match.
   /// - Returns: The matches.
   /// - Throws: The failure to show.
-  public func searchPaths(_ query: String, include: String, exclude: String)
+  public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.PathSearchResult
   {
     let search = OmnigentCoreFFI.PathSearchQuery(
-      query: query, include: splitWorkspaceGlobs(raw: include),
+      query: query, under: folder, include: splitWorkspaceGlobs(raw: include),
       exclude: splitWorkspaceGlobs(raw: exclude))
     let result = try await call {
       try await core.searchWorkspacePaths(
