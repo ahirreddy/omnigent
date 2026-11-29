@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentRemoteBrowser
+import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import Testing
