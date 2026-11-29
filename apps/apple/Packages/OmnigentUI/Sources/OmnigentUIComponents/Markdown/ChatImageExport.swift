@@ -48,6 +48,7 @@ struct SaveChatImageButton: View {
   var body: some View {
     Button("Save Image…", systemImage: "square.and.arrow.down") { saving = true }
       .help("Save the original image")
+      .accessibilityIdentifier("chat-image-save")
       .fileExporter(
         isPresented: $saving, document: document, contentType: document.type,
         defaultFilename: document.filename

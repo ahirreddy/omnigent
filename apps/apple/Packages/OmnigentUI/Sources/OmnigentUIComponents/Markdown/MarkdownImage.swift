@@ -63,7 +63,9 @@ struct MarkdownImageView: View {
   @Environment(\.workspaceFileLinks) private var links
 
   var body: some View {
-    LoadedImageView(id: links?.imageKey(source) ?? source, alt: alt, load: load) { reason in
+    LoadedImageView(
+      id: links?.imageKey(source) ?? source, alt: alt, suggestedName: savedName, load: load
+    ) { reason in
       Label(alt.isEmpty ? "Image" : alt, systemImage: "photo")
         .font(.callout)
         .foregroundStyle(.secondary)
@@ -124,21 +126,23 @@ struct LoadedImageView<Unavailable: View>: View {
         .overlay { ProgressView().controlSize(.small) }
         .accessibilityLabel("Loading image \(alt)")
     case .loaded(let image, let size, let document):
-      Button {
-        showsLightbox = true
-      } label: {
-        image.resizable().scaledToFit()
-          .frame(maxWidth: min(size.width, 560), maxHeight: 256, alignment: .leading)
-          .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
-      }
-      .buttonStyle(.plain)
-      .help("Click to enlarge")
-      .accessibilityLabel(alt.isEmpty ? "Image" : alt)
-      .accessibilityHint("Opens the image larger")
-      .overlay(alignment: .topTrailing) {
+      HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
+        Button {
+          showsLightbox = true
+        } label: {
+          image.resizable().scaledToFit()
+            .frame(maxWidth: min(size.width, 560), maxHeight: 256, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
+            .frame(minWidth: 28, minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Click to enlarge")
+        .accessibilityLabel(alt.isEmpty ? "Image" : alt)
+        .accessibilityHint("Opens the image larger")
+        .accessibilityIdentifier("chat-image-preview")
         if let document {
           SaveChatImageButton(document: document).labelStyle(.iconOnly).buttonStyle(.bordered)
-            .padding(Theme.Spacing.tiny)
         }
       }
       .sheet(isPresented: $showsLightbox) {
@@ -203,6 +207,7 @@ struct ImageLightbox: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
+            .accessibilityIdentifier("chat-image-done")
         }
       }
     }

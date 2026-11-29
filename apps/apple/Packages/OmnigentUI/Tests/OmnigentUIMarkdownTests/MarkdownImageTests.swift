@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -48,15 +49,15 @@
       defer { screen.close() }
       try await letTasksRun(screen)
       #expect(try !screen.shows("A chart"))
-      try screen.clickControl(at: 0)
-      #expect(screen.window.attachedSheet != nil)
+      let preview = try #require(control("chat-image-preview", on: screen))
+      #expect(control("chat-image-save", on: screen) != nil)
+      try screen.click(preview)
+      #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
       _ = try MainLoop.settle(until: { try screen.shows("Done") })
-      for title in ["Zoom Out", "Fit to Window", "Zoom In", "Done"] {
+      for title in ["Save Image…", "Zoom Out", "Fit to Window", "Zoom In", "Done"] {
         #expect(try screen.shows(title), "\(title)")
       }
-      let frames = screen.controlFrames
-      #expect(frames.count == 5)
-      try screen.clickControl(at: 4)
+      try screen.click(try #require(control("chat-image-done", on: screen)))
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
     }
 
@@ -132,7 +133,35 @@
       try await letTasksRun(screen)
       #expect(read == ["images/p.png"])
       #expect(try !screen.shows("A chart"))
-      #expect(screen.controlFrames.count == 1)
+      #expect(control("chat-image-preview", on: screen) != nil)
+      #expect(control("chat-image-save", on: screen) != nil)
+    }
+
+    /// The native button when exposed. Offscreen SwiftUI hosts expose focus frames even when
+    /// they omit the accessibility subtree. The preview leads Save and Done is the trailing action.
+    private func control(_ id: String, on screen: OffscreenWindow<AnyView>) -> CGPoint? {
+      let frames = screen.controlFrames
+      let window = screen.activeWindow
+      guard let content = window.contentView else { return nil }
+      for view in screen.allViews {
+        let title = (view as? NSButton)?.title
+        if view.accessibilityIdentifier() == id || (id == "chat-image-done" && title == "Done") {
+          let rect = view.convert(view.bounds, to: content)
+          return CGPoint(x: rect.midX, y: rect.midY)
+        }
+      }
+      if id == "chat-image-done" {
+        guard window === screen.window.attachedSheet, (try? screen.shows("Done")) == true else {
+          return nil
+        }
+        return frames.max { $0.midX < $1.midX }.map { CGPoint(x: $0.midX, y: $0.midY) }
+      }
+      guard frames.count == 2, let preview = frames.min(by: { $0.midX < $1.midX }),
+        let save = frames.max(by: { $0.midX < $1.midX }), preview.maxX <= save.minX
+      else { return nil }
+      guard id == "chat-image-preview" || id == "chat-image-save" else { return nil }
+      let rect = id == "chat-image-preview" ? preview : save
+      return CGPoint(x: rect.midX, y: rect.midY)
     }
 
     @Test("A slow image shows its placeholder while it loads")
