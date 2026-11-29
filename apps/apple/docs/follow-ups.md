@@ -147,10 +147,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   no new user message (one extra model call), and the stopped reply's partial text is never
   saved to item history.
 - [ ] **CLI:** remove the pidfile on SIGTERM.
-- [ ] **Session delete:** the server's `DELETE /v1/sessions/{sid}` ignores the runner's response
-  status (only transport errors are caught, then it deletes server-side anyway), so a runner
-  `resource_cleanup_failed` 500 (for example a browser host that failed to close tabs) is not
-  surfaced (`omnigent/server/routes/sessions/routes_events.py`, around line 3835).
+- [x] **Session delete:** the server returns the runner's resource-cleanup failure and keeps the
+  session and its files so deletion can be retried after the browser becomes available.
 - [x] **Message retry:** exact regular-session retries reuse a durable runner acceptance receipt.
   A confirmed refusal permits another attempt. An unknown delivery stays unresolved until the
   user can check the session. Concurrent retries share a dispatch, and an edited body gets a new item.

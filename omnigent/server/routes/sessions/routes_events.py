@@ -22,7 +22,7 @@ from fastapi import (
     Query,
     Request,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.datastructures import Headers
 from starlette.types import Message, Receive, Scope, Send
@@ -4478,7 +4478,7 @@ def register_events_routes(
         session_id: str,
         delete_branch: bool = False,
         capture_logs: bool = False,
-    ) -> ConversationDeleted:
+    ) -> ConversationDeleted | JSONResponse:
         """Delete a session and all associated resources.
 
         Requires owner-level access. Tears down tasks, runner-side
@@ -4507,7 +4507,8 @@ def register_events_routes(
             log tails before terminating it, so a client that saw a turn fail
             keeps the evidence. Ignored for sessions without a managed
             sandbox. Defaults to ``False``.
-        :returns: A :class:`ConversationDeleted` confirmation.
+        :returns: A deletion confirmation, or HTTP 409 with the runner's resource-cleanup
+            details when teardown must be retried.
         :raises OmnigentError: 404 if no session or no access,
             403 if insufficient permissions, 409 if
             ``delete_branch=true`` and the host is offline so
@@ -4533,11 +4534,8 @@ def register_events_routes(
             raise _session_not_found()
         # Capture relay IDs before subtree deletion removes parent links.
         descendant_ids = await _best_effort_stop(session_id, conversation_store, runner_router)
-        # Runner-side resource cleanup is best-effort: if the bound
-        # runner is offline or unbound, the session must still be
-        # deletable. Server-owned records (files and conversation row
-        # below) live independently of the runner, and runner-side
-        # resources are gone with the runner anyway.
+        # A missing runner cannot do local cleanup. A live runner can report
+        # resources still open; retain the session so their teardown can be retried.
         runner_client: httpx.AsyncClient | None = None
         try:
             runner_client = await _get_runner_client(
@@ -4552,10 +4550,16 @@ def register_events_routes(
         if runner_client is not None:
             try:
                 # Allow initialization, forwarder, and resource cleanup to finish.
-                await runner_client.delete(
-                    f"/v1/sessions/{session_id}",
-                    timeout=60.0,
-                )
+                cleanup = await runner_client.delete(f"/v1/sessions/{session_id}", timeout=60.0)
+                if cleanup.is_error and cleanup.status_code != 404:
+                    try:
+                        payload = cleanup.json()
+                    except ValueError:
+                        payload = None
+                    error = payload.get("error") if isinstance(payload, dict) else None
+                    if isinstance(error, dict) and error.get("code") == "resource_cleanup_failed":
+                        # The runner answered definitively and the session still exists.
+                        return JSONResponse(status_code=409, content={"error": error})
             except (httpx.HTTPError, ConnectionError):
                 _logger.warning(
                     "Runner cleanup failed for %s, falling back",

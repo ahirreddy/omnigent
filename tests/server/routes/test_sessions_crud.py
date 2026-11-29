@@ -1070,10 +1070,61 @@ async def test_delete_proceeds_when_stop_fails(
         sessions_module._session_status_cache.pop(session_id, None)
 
 
+async def test_delete_keeps_session_and_files_when_runner_reports_unclosed_resources(
+    client: httpx.AsyncClient,
+    session_id: str,
+    db_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
+
+    file_store = SqlAlchemyFileStore(db_uri)
+    url = f"/v1/sessions/{session_id}"
+    uploaded = await client.post(f"{url}/resources/files", files={"file": ("notes.txt", b"notes")})
+    assert uploaded.status_code == 201
+    file_id = uploaded.json()["id"]
+    blob = tmp_path / "artifacts" / file_id
+    error = {
+        "code": "resource_cleanup_failed",
+        "message": "One browser profile could not close its tabs.",
+        "resource_type": "browser",
+        "failures": {"example": "Browser unavailable"},
+        "closed": ["tab_a"],
+    }
+    deletes = []
+
+    def teardown(request: httpx.Request) -> httpx.Response:
+        assert request.method == "DELETE"
+        deletes.append(request.url.path)
+        if len(deletes) == 1:
+            return httpx.Response(500, json={"object": "session.deleted", "error": error})
+        return httpx.Response(200, json={"deleted": True})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(teardown), base_url="http://runner"
+    ) as runner:
+        monkeypatch.setattr(sessions_module, "_get_runner_client", AsyncMock(return_value=runner))
+        refused = await client.delete(url)
+        assert refused.status_code == 409
+        assert refused.json() == {"error": error}
+        assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is not None
+        assert [item.id for item in file_store.list(session_id).data] == [file_id]
+        assert blob.read_bytes() == b"notes"
+        removed = await client.delete(url)
+        assert removed.status_code == 200 and removed.json()["deleted"]
+    assert deletes == [url, url]
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is None
+    assert file_store.list(session_id).data == []
+    assert not blob.exists()
+
+
+@pytest.mark.parametrize("outcome", ["closed", "missing", "offline"])
 async def test_delete_session_calls_full_runner_teardown(
     client: httpx.AsyncClient,
     session_id: str,
     monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
 ) -> None:
     """Server-side delete calls DELETE /v1/sessions/{id} on the runner.
 
@@ -1087,6 +1138,10 @@ async def test_delete_session_calls_full_runner_teardown(
     def _capture(request: httpx.Request) -> httpx.Response:
         if request.method == "DELETE":
             deleted_paths.append(request.url.path)
+            if outcome == "offline":
+                raise httpx.ConnectError("offline", request=request)
+            if outcome == "missing":
+                return httpx.Response(404)
         return httpx.Response(200, json={"deleted": True})
 
     fake_runner = httpx.AsyncClient(
