@@ -5,17 +5,36 @@ public import SwiftUI
 public struct PullRequestImageReader {
   let scope: [String]
   let readsThroughHost: Bool
-  let read: @MainActor (String) async throws -> Data
+  let isCurrent: @MainActor () -> Bool
+  var generation: UUID?
+  var forget: (@MainActor (String) -> Void)?
+  var read: @MainActor (String) async throws -> Data
 
   /// Creates a reader scoped to the account, session and currently displayed PR.
   public init(
     server: String, user: String, session: String, pullRequest: String,
-    readsThroughHost: Bool = true, read: @escaping @MainActor (String) async throws -> Data
+    readsThroughHost: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true },
+    read: @escaping @MainActor (String) async throws -> Data
   ) {
-    scope = [server, user, session, pullRequest, readsThroughHost ? "host" : "public"]
+    scope = [
+      server, user, session, Self.pageURL(pullRequest), readsThroughHost ? "host" : "public",
+    ]
     self.readsThroughHost = readsThroughHost
+    self.isCurrent = isCurrent
     self.read = read
   }
+  private static func pageURL(_ address: String) -> String {
+    guard let page = URLComponents(string: address), page.scheme?.lowercased() == "https",
+      let host = page.host?.lowercased(), page.user == nil, page.password == nil,
+      page.port == nil || page.port == 443
+    else { return address }
+    let path = page.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+    guard path.count >= 5, path[0].isEmpty, !path[1].isEmpty, !path[2].isEmpty, path[3] == "pull",
+      !path[4].isEmpty, path[4].utf8.allSatisfy({ (48...57).contains($0) })
+    else { return address }
+    return "https://\(host)/\(path[1])/\(path[2])/pull/\(path[4])"
+  }
+
 }
 
 extension EnvironmentValues {
@@ -95,12 +114,15 @@ struct PullRequestMarkdownImage: View {
           HStack {
             link.help(reason)
             if reader.readsThroughHost {
-              Button("Try Again") { attempt += 1 }.buttonStyle(.borderless)
+              Button("Try Again") {
+                reader.forget?(address)
+                attempt += 1
+              }.buttonStyle(.borderless)
             }
           }
         }
       )
-      .id(reader.scope + [address, String(attempt)])
+      .id(reader.scope + [reader.generation?.uuidString ?? "", address, String(attempt)])
     } else {
       link
     }

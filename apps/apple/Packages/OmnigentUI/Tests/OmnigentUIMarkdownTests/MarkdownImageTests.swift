@@ -279,4 +279,49 @@
       #expect(try !open.shows("Diagram"))
     }
   }
+  extension MarkdownImageTests {
+    @Test("Two PR pages share the loaded image until the last page closes")
+    func pagesSharePullRequestImages() async {
+      let address =
+        "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
+      let cache = PullRequestImageCache()
+      let bytes = pixel
+      var reads: [String] = []
+      func opened(user: String = "owner", session: String = "a", route: String = "") async
+        -> OffscreenWindow<
+          AnyView
+        >
+      {
+        let reader = PullRequestImageReader(
+          server: "https://example.org", user: user, session: session,
+          pullRequest: "https://github.com/o/r/pull/7" + route
+        ) { _ in
+          reads.append(user + "/" + session)
+          return bytes
+        }
+        let screen = transcriptScreen(
+          MarkdownView("![Chart](\(address))").modifier(
+            PullRequestImagePage(reader: reader, cache: cache)))
+        let drawn = await screen.waitUntil { control("chat-image-preview", on: screen) != nil }
+        #expect(drawn)
+        return screen
+      }
+      let first = await opened()
+      let second = await opened()
+      first.close()
+      let revisit = await opened(route: "/files?view=unified#discussion")
+      #expect(reads == ["owner/a"])
+      let otherAccount = await opened(user: "viewer")
+      let otherSession = await opened(session: "b")
+      #expect(reads == ["owner/a", "viewer/a", "owner/b"])
+      second.close()
+      revisit.close()
+      let reopened = await opened()
+      #expect(reads == ["owner/a", "viewer/a", "owner/b", "owner/a"])
+      reopened.close()
+      otherAccount.close()
+      otherSession.close()
+    }
+
+  }
 #endif

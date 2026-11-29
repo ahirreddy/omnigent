@@ -18,6 +18,10 @@ enum PullRequestPanelSlots {
     return PullRequestImageReader(
       server: scope.server, user: scope.user, session: panel.sessionID, pullRequest: url,
       readsThroughHost: usesHost,
+      isCurrent: {
+        panel.attachmentViewer(for: url) == scope
+          && (panel.imageScope(for: url) == scope) == usesHost
+      },
       read: { image in
         try await panel.readPullRequestImage(
           image, on: url, scope: scope, readsThroughHost: usesHost,

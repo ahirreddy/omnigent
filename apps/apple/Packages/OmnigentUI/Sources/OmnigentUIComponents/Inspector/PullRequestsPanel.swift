@@ -36,7 +36,7 @@ public struct PullRequestsPanel: View {
         PullRequestDetailView(
           content: detail, extras: extras, listCount: listCount, open: open
         )
-        .environment(\.pullRequestImageReader, extras.imageReader)
+        .modifier(PullRequestImagePage(reader: extras.imageReader))
       } else {
         VStack(spacing: 0) {
           if actions.link != nil || refresh != nil {
