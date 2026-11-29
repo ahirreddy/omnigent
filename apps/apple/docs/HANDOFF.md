@@ -118,6 +118,16 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 
 ## Completion by priority
 
+**Goals and the running model.** In a Claude Code or Codex native session, enter
+`/goal` in chat to open its controls, or `/goal <objective>` to set one. The
+conversation and its sidebar row show the confirmed goal. A terminal clear removes
+both indicators. Changing the model in the terminal updates the chat picker and
+session inspector. To verify, switch between two sessions, then reopen the first
+after changing its model or clearing its goal in the terminal. Each conversation
+should recover its own latest state. Use an updated server and owning runner for
+durable goal and model reports. An older server can return a configured model on
+first open before a terminal report arrives.
+
 1. **Requested native workflows.** The signed Mac build at `09157b1e53` covers live Classic
    host management, the local and remote agent browsers, recursive pane splits, link handling,
    nested-session permissions, text sizing, and conversation rendering. The verification above

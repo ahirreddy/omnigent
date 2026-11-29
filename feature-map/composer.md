@@ -232,7 +232,7 @@ apply only to that side chat. See the [side-chat settings recipe](sessions.md).
   same older runner cannot resolve this ambiguity. With older servers, an
   unavailable session can also appear to have no goal. See the
   [Goal API compatibility notes](../omnigent/server/codex-API.md) for version
-  requirements. In Claude Code native sessions, **+ → Goal** and `/goal`
+  requirements. In the web client for Claude Code native sessions, **+ → Goal** and `/goal`
   send Claude Code's built-in `/goal <condition>`; the composer shows no goal
   indicator, and progress appears as ordinary agent work in the conversation.
 - In the native Apple app, a confirmed Claude Code or Codex goal appears in chat and in
@@ -241,6 +241,11 @@ apply only to that side chat. See the [side-chat settings recipe](sessions.md).
   Native Claude offers its supported clear command. An unavailable background read keeps
   the last confirmed goal. Reopening the conversation restores the goal reported by its
   runner, including a confirmed clear.
+- The Apple chat model picker and session inspector follow the model reported by the
+  running Claude Code or Codex session. Changing the model in the terminal updates the
+  open chat. Reopening chat reads the persisted report, including changes made while
+  disconnected. An updated server explicitly distinguishes an unreported model from a
+  requested model. Older servers can return only the legacy model field on first open.
 - `slash-rewind`: in claude-sdk and Claude Code native sessions, `/rewind` opens
   a searchable list of the session's prompts, newest first. Choosing one
   continues the conversation in a new session holding only the history before
