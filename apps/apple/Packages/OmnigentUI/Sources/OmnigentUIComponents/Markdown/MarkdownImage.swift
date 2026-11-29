@@ -75,6 +75,11 @@ struct MarkdownImageView: View {
     }
   }
 
+  private var savedName: String? {
+    if case .workspace(let path) = MarkdownImageSource(source) { return path }
+    return nil
+  }
+
   private func load() async throws -> Data {
     switch MarkdownImageSource(source) {
     case .data(_, let base64): return try MarkdownImageSource.decode(base64)
@@ -93,6 +98,7 @@ struct LoadedImageView<Unavailable: View>: View {
   /// Identifies the bytes: a new id loads again.
   let id: String
   let alt: String
+  var suggestedName: String?
   let load: @MainActor () async throws -> Data
   @ViewBuilder let unavailable: (String) -> Unavailable
   @State private var phase = Phase.loading
@@ -100,7 +106,7 @@ struct LoadedImageView<Unavailable: View>: View {
 
   private enum Phase {
     case loading
-    case loaded(Image, CGSize)
+    case loaded(Image, CGSize, ChatImageExport?)
     case failed(String)
   }
 
@@ -117,7 +123,7 @@ struct LoadedImageView<Unavailable: View>: View {
         .frame(width: 160, height: 120)
         .overlay { ProgressView().controlSize(.small) }
         .accessibilityLabel("Loading image \(alt)")
-    case .loaded(let image, let size):
+    case .loaded(let image, let size, let document):
       Button {
         showsLightbox = true
       } label: {
@@ -129,8 +135,14 @@ struct LoadedImageView<Unavailable: View>: View {
       .help("Click to enlarge")
       .accessibilityLabel(alt.isEmpty ? "Image" : alt)
       .accessibilityHint("Opens the image larger")
+      .overlay(alignment: .topTrailing) {
+        if let document {
+          SaveChatImageButton(document: document).labelStyle(.iconOnly).buttonStyle(.bordered)
+            .padding(Theme.Spacing.tiny)
+        }
+      }
       .sheet(isPresented: $showsLightbox) {
-        ImageLightbox(image: image, size: size, title: alt)
+        ImageLightbox(image: image, size: size, title: alt, document: document)
       }
     case .failed(let reason):
       unavailable(reason)
@@ -143,7 +155,9 @@ struct LoadedImageView<Unavailable: View>: View {
       guard let decoded = WorkspacePlatform.image(from: data) else {
         throw WorkspaceImageError.notAnImage
       }
-      phase = .loaded(decoded.image, decoded.size)
+      try Task.checkCancellation()
+      phase = .loaded(
+        decoded.image, decoded.size, ChatImageExport(data: data, suggestedName: suggestedName))
     } catch is CancellationError {
       // Scrolled away mid-read; the next appearance reads again.
     } catch {
@@ -157,6 +171,7 @@ struct ImageLightbox: View {
   let image: Image
   let size: CGSize
   let title: String
+  var document: ChatImageExport?
   @Environment(\.dismiss) private var dismiss
   @State private var zoom: CGFloat = 1
   @GestureState(initialValue: 1) private var pinch: CGFloat
@@ -178,6 +193,7 @@ struct ImageLightbox: View {
       .navigationTitle(title.isEmpty ? "Image" : title)
       .toolbar {
         ToolbarItemGroup {
+          if let document { SaveChatImageButton(document: document) }
           Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = clamped(zoom / 1.5) }
             .keyboardShortcut("-", modifiers: .command)
           Button("Fit to Window", systemImage: "arrow.down.right.and.arrow.up.left") { zoom = 1 }

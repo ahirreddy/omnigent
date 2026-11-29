@@ -14,6 +14,17 @@
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
     private var pixel: Data { Data(base64Encoded: Self.pixelBase64) ?? Data() }
 
+    @Test("Saving retains the loaded bytes and a filename with the actual image format")
+    func saveOriginalImage() throws {
+      let image = try #require(ChatImageExport(data: pixel, suggestedName: "/folder/chart.PNG"))
+      #expect(image.data == pixel)
+      #expect(image.filename == "chart.PNG")
+      #expect(
+        ChatImageExport(data: pixel, suggestedName: "diagram.html")?.filename == "diagram.html.png")
+      #expect(ChatImageExport(data: pixel, suggestedName: nil)?.filename == "image.png")
+      #expect(ChatImageExport(data: Data("invalid".utf8), suggestedName: "image.png") == nil)
+    }
+
     private func links(readImage: (@MainActor (String) async throws -> Data)?) -> WorkspaceFileLinks
     {
       WorkspaceFileLinks(

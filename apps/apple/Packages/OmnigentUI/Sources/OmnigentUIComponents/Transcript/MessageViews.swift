@@ -221,7 +221,7 @@ struct AttachmentStrip: View {
       FlowLayout(spacing: Theme.Spacing.small) {
         ForEach(attachments) { attachment in
           if let previews, let reference = attachment.previewableImage {
-            LoadedImageView(id: reference, alt: attachment.title) {
+            LoadedImageView(id: reference, alt: attachment.title, suggestedName: attachment.title) {
               try await previews.data(for: reference)
             } unavailable: { reason in
               AttachmentChip(attachment: attachment, open: actions.openAttachment)
