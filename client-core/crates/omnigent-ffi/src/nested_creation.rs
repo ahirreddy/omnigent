@@ -48,6 +48,17 @@ impl From<NestedRequest> for core::NestedRequest {
     }
 }
 
+/// The parent's equivalent permission mode offered by this agent at this destination.
+#[must_use]
+#[uniffi::export]
+pub fn nested_inherited_approval_mode(
+    parent: crate::configuration::SessionConfiguration,
+    child: crate::creation::CreationAgent,
+    same_host: bool,
+) -> Option<String> {
+    core::inherited_approval_mode(&parent.into(), &child.into(), same_host)
+}
+
 /// The label a nested create carries, so a list row that arrives first is recognised.
 #[must_use]
 #[uniffi::export]

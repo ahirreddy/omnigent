@@ -558,6 +558,9 @@ pub struct SessionSnapshot {
     /// Runtime-native session id.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub external_session_id: Field<String>,
+    /// Effective permission mode resolved by the server from the session and its launch settings.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub permission_mode: Field<String>,
     /// Native terminal launch args.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub terminal_launch_args: Field<Vec<String>>,

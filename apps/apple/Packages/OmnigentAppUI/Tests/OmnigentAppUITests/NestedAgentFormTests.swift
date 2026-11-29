@@ -14,6 +14,29 @@ import Testing
 struct NestedAgentFormTests {
   private let sandboxRow = NewSessionAdapter.sandboxHostID("modal")
 
+  @Test("The permission picker inherits the source or starts the child with the chosen override")
+  func inheritedMode() async throws {
+    let server = nestedServer()
+    let source =
+      #"{"id":"conv_src","status":"idle","created_at":1,"host_id":"mac","permission_level":4,"harness":"claude-native","permission_mode":"auto","labels":{"omnigent.wrapper":"claude-code-native-ui"}}"#
+    server.route("/v1/sessions/conv_src", .json(source))
+    let loaded = try await loadedNestedForm(server)
+    let form = loaded.form
+    let creation = loaded.creation
+    let agent = try #require(form.selectedAgent(creation))
+    #expect(form.approvalChoices(agent)?.selected?.label == "Inherit from parent")
+    #expect(form.startingSelection(creation).approvalMode == "inherit")
+    form.selection.approvalMode = "plan"
+    #expect(form.startingSelection(creation).approvalMode == "plan")
+    form.selection.approvalMode = nil
+    form.startNested(creation, text: "Review this")
+    try await eventually("create with the parent's mode") {
+      !server.requests("POST", "/v1/sessions").isEmpty
+    }
+    let posted = try #require(try server.posted("/v1/sessions").first)
+    #expect(posted["terminal_launch_args"] as? [String] == ["--permission-mode", "auto"])
+  }
+
   @Test("Each policy offers its hosts: any host, the source's only, or it and a new sandbox")
   func hostsPerPolicy() async throws {
     let any = try await loadedNestedForm(nestedServer(sandboxes: true))

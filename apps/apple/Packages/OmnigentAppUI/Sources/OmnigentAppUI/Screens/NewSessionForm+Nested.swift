@@ -79,10 +79,30 @@ extension NewSessionForm {
     selection.smartRouting = smartRouting(creation.catalog.value) == .enabled
     // The mode shown is the mode asked for: with none, the harness's own config decides.
     if selection.approvalMode == nil, let agent = selectedAgent(creation) {
-      selection.approvalMode = creationApprovalModeMenu(agent: agent)?.selected
+      selection.approvalMode = approvalChoices(agent)?.selectedID
     }
     return selection
   }
+
+  /// A nested composer defaults to the source's reported mode when the child can run in it.
+  func approvalChoices(_ agent: OmnigentCoreFFI.CreationAgent?) -> ApprovalModes? {
+    guard var menu = NewSessionAdapter.approvalModes(agent, selected: selection.approvalMode)
+    else { return nil }
+    guard let agent, let parent = nested?.source?.configuration,
+      let inherited = nestedInheritedApprovalMode(
+        parent: parent, child: agent,
+        sameHost: !isSandbox && parent.hostId == selection.hostId),
+      let option = menu.options.first(where: { $0.id == inherited })
+    else { return menu }
+    menu.options.insert(
+      ApprovalModeOption(
+        id: Self.inheritMode, label: "Inherit from parent", detail: option.label,
+        harnessLabel: option.harnessLabel, risk: option.risk), at: 0)
+    menu.selectedID = selection.approvalMode ?? Self.inheritMode
+    return menu
+  }
+
+  static let inheritMode = "inherit"
 
   /// The heading: a nested agent's, the project's name, else the web's question.
   var heading: String { heading(branded: nil) }

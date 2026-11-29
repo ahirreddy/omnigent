@@ -124,6 +124,63 @@ fn the_create_names_the_source_and_token_and_files_no_project() {
 }
 
 #[test]
+fn inheriting_reads_the_source_mode_at_create_and_respects_the_destination() {
+    for (harness, mode, host, expected_arg) in [
+        ("codex-native", "read-only", "box", Some("read-only")),
+        (
+            "codex-native",
+            "ask-for-approval",
+            "mac",
+            Some("approvals_reviewer=\"user\""),
+        ),
+        (
+            "codex-native",
+            "full-access",
+            "mac",
+            Some("danger-full-access"),
+        ),
+        (
+            "claude-native",
+            "auto",
+            "mac",
+            Some("approvals_reviewer=\"auto_review\""),
+        ),
+        ("codex-native", "full-access", "box", None),
+        ("claude-native", "bypassPermissions", "mac", None),
+    ] {
+        let transport = server("any_host");
+        transport.ok(
+            "/v1/sessions/conv_source",
+            serde_json::json!({
+                "id":"conv_source", "host_id":"mac", "created_at":1, "status":"idle",
+                "harness":harness,"permission_mode":mode,"permission_level":4
+            })
+            .to_string(),
+        );
+        let core = connected(transport);
+        let selection = CreationSelection {
+            approval_mode: Some("inherit".into()),
+            ..selection(host)
+        };
+        let result = block_on(core.create_nested_session(&selection, &request("mac"), "", None));
+        if let Some(expected_arg) = expected_arg {
+            result.unwrap();
+            let writes = core.transport().write_bodies();
+            assert!(
+                writes[0]["terminal_launch_args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg == expected_arg)
+            );
+        } else {
+            assert!(result.is_err());
+            assert_eq!(posts(&core), 0);
+        }
+    }
+}
+
+#[test]
 fn the_source_sandbox_is_reused_and_a_pinned_model_is_checked() {
     let core = connected(server("any_host"));
     block_on(core.create_nested_session(&selection("sbx"), &request("sbx"), "", None)).unwrap();

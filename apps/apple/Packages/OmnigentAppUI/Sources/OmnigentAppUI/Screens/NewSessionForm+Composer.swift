@@ -39,7 +39,7 @@ extension NewSessionForm {
       configuration: configuration,
       placeholder: placeholder,
       hosts: ComposerHosts(hosts: hostRows(creation), selectedID: hostID),
-      approvalModes: NewSessionAdapter.approvalModes(agent, selected: selection.approvalMode),
+      approvalModes: approvalChoices(agent),
       purpose: .start, context: context(creation, connection: connection))
     state.submitWithCommandReturn = submitWithCommandReturn
     state.sendsWithoutText = sendsWorkflowWithoutText

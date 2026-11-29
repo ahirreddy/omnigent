@@ -188,7 +188,13 @@ fn launch_modes_offer_launch_only_modes_and_send_flags_only_off_default() {
     let values: Vec<_> = codex.options.iter().map(|o| o.value.as_str()).collect();
     assert_eq!(
         values,
-        ["ask-for-approval", "read-only", "full-access", "bypass"]
+        [
+            "ask-for-approval",
+            "approve-for-me",
+            "read-only",
+            "full-access",
+            "bypass"
+        ]
     );
     // Bypass is a launch label, never flags, and only Codex has it.
     assert_eq!(
@@ -216,7 +222,18 @@ fn launch_modes_offer_launch_only_modes_and_send_flags_only_off_default() {
     );
     assert_eq!(
         launch_approval_args(Some("codex-native-ui"), "approve-for-me"),
-        None
+        Some(
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
+                "-c",
+                "approvals_reviewer=\"auto_review\""
+            ]
+            .map(String::from)
+            .to_vec()
+        )
     );
     assert_eq!(launch_approval_mode_menu(Some("pi-native-ui")), None);
     assert_eq!(

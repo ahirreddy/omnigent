@@ -253,7 +253,7 @@ struct NewSessionContainer: View {
       selectHost: { host in form.chooseHostRow(host.id, creation) },
       connectHost: connectHost,
       selectApprovalMode: { option in
-        form.selection.approvalMode = option.id
+        form.selection.approvalMode = option.id == NewSessionForm.inheritMode ? nil : option.id
       },
       togglePlan: form.planToggle(creation), isPlanOn: form.isPlanOn,
       createAgent: createAgent, importAgentBundle: importBundle)

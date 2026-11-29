@@ -31,7 +31,11 @@ impl<T: HttpTransport> ClientCore<T> {
     pub async fn nested_source(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
         let result = async {
             let (decoded, epoch) = self.fetch_snapshot(session_id).await?;
-            lock(&self.state).accept_projection(&decoded.projection, epoch)
+            let mut source = lock(&self.state).accept_projection(&decoded.projection, epoch)?;
+            if let Some(config) = source.configuration.as_mut() {
+                config.approval_mode = decoded.snapshot.permission_mode.value().cloned();
+            }
+            Ok(source)
         }
         .await;
         self.dispatch();
@@ -126,20 +130,23 @@ impl<T: HttpTransport> ClientCore<T> {
             validate_identifier(&selection.agent_id)?;
             let name = checked_title(title, request)?;
             let catalog = self.catalog().await?;
-            catalog.validate_nested_sandbox(
-                selection,
-                target,
-                request.source_host_id.as_deref(),
-            )?;
             let agent = catalog
                 .agent(&selection.agent_id)
                 .ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?
                 .clone();
+            let selection = self
+                .nested_selection(selection, request, &agent, false)
+                .await?;
+            catalog.validate_nested_sandbox(
+                &selection,
+                target,
+                request.source_host_id.as_deref(),
+            )?;
             let mut target = target.clone();
             if !catalog.capabilities.mints_sandbox_host_id {
                 target.host_id = None;
             }
-            let body = nested_sandbox_creation_body(selection, &target, name, &agent, request);
+            let body = nested_sandbox_creation_body(&selection, &target, name, &agent, request);
             self.submit_nested_creation(&body).await
         }
         .await;
@@ -163,22 +170,47 @@ impl<T: HttpTransport> ClientCore<T> {
         let name = checked_title(title, request)?;
         let catalog = self.catalog().await?;
         let source_host = request.source_host_id.as_deref();
+        let agent = catalog
+            .agent(&selection.agent_id)
+            .ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?
+            .clone();
+        let selection = self
+            .nested_selection(selection, request, &agent, true)
+            .await?;
         // Everything but the model first, so a refused host reads no model list.
         let unpinned = CreationSelection {
             model: None,
             ..selection.clone()
         };
         catalog.validate_nested(&unpinned, &[], source_host)?;
-        let agent = catalog
-            .agent(&selection.agent_id)
-            .ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?
-            .clone();
         if selection.model.is_some() && !selection.smart_routing {
             let models = self.models_for(&agent, &selection.host_id).await?;
-            catalog.validate_nested(selection, &models, source_host)?;
+            catalog.validate_nested(&selection, &models, source_host)?;
         }
-        let body = nested_creation_body(selection, name, &agent, first_message, request);
+        let body = nested_creation_body(&selection, name, &agent, first_message, request);
         self.submit_nested_creation(&body).await
+    }
+
+    #[allow(clippy::future_not_send, reason = "the host supplies the transport")]
+    async fn nested_selection(
+        &self,
+        selection: &CreationSelection,
+        request: &NestedRequest,
+        agent: &crate::creation::CreationAgent,
+        on_source_host: bool,
+    ) -> Result<CreationSelection, SessionError> {
+        let mut selection = selection.clone();
+        if selection.approval_mode.as_deref()
+            == Some(crate::nested_creation::INHERIT_PERMISSION_MODE)
+        {
+            let source = self.nested_source(&request.source_id).await?;
+            let mode = source.configuration.as_ref().and_then(|parent| {
+                let same_host = on_source_host && parent.host_id.as_deref() == Some(selection.host_id.as_str());
+                crate::nested_creation::inherited_approval_mode(parent, agent, same_host)
+            }).ok_or_else(|| CreationError::Unavailable("The parent's permission mode is unavailable for this agent. Choose a mode to continue.".into()))?;
+            selection.approval_mode = Some(mode);
+        }
+        Ok(selection)
     }
 
     /// Sends a nested `POST /v1/sessions`: a `403` or `409` is a refusal like a `400`.

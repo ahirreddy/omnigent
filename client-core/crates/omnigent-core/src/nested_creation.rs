@@ -21,6 +21,46 @@ use crate::creation::{
 };
 use crate::session_families::SiblingDestinations;
 
+/// Picker choice resolved against the fresh parent snapshot before starting a nested session.
+pub const INHERIT_PERMISSION_MODE: &str = "inherit";
+
+/// An equivalent launch mode of the child for the parent's server-resolved approval stance.
+#[must_use]
+pub fn inherited_approval_mode(
+    parent: &crate::config::session::SessionConfiguration,
+    child: &CreationAgent,
+    same_host: bool,
+) -> Option<String> {
+    use crate::config::approval::launch_approval_mode_menu;
+
+    let mode = parent.approval_mode.as_deref()?;
+    let wrapper = child.wrapper()?;
+    let parent_is_same = parent.wrapper.as_ref() == Some(&wrapper)
+        || parent.harness.as_deref() == Some(child.harness_id().as_str());
+    let mapped = if parent_is_same {
+        if !same_host
+            && matches!(
+                mode,
+                "full-access" | "bypass" | "bypassPermissions" | "dangerous" | "dontAsk"
+            )
+        {
+            return None;
+        }
+        mode
+    } else {
+        match (parent.harness.as_deref(), mode, child.harness_id().as_str()) {
+            (Some("claude-native"), "auto", "codex-native") => "approve-for-me",
+            (Some("codex-native"), "approve-for-me", "claude-native") => "auto",
+            _ => return None,
+        }
+    };
+    launch_approval_mode_menu(Some(&wrapper))?
+        .options
+        .into_iter()
+        .find(|option| option.value == mapped)
+        .map(|option| option.value)
+}
+
 /// The label that ties a create to the list row the server pushes for it.
 pub const CLIENT_CREATE_TOKEN_LABEL: &str = "omnigent.client_create_token";
 
@@ -199,6 +239,8 @@ pub(crate) fn nested_creation_body(
     with_sibling_fields(
         creation_body(&unfiled, title, agent, first_message),
         request,
+        selection,
+        agent,
     )
 }
 
@@ -219,6 +261,8 @@ pub(crate) fn nested_sandbox_creation_body(
     let mut body = with_sibling_fields(
         sandbox_creation_body(&unfiled, target, title, agent),
         request,
+        selection,
+        agent,
     );
     if let Value::Object(object) = &mut body {
         object.insert("workspace".into(), Value::Null);
@@ -227,10 +271,20 @@ pub(crate) fn nested_sandbox_creation_body(
     body
 }
 
-fn with_sibling_fields(body: Value, request: &NestedRequest) -> Value {
+fn with_sibling_fields(
+    body: Value,
+    request: &NestedRequest,
+    selection: &CreationSelection,
+    agent: &CreationAgent,
+) -> Value {
     let Value::Object(mut object) = body else {
         return body;
     };
+    if let Some(args) = selection.approval_mode.as_deref().and_then(|mode| {
+        crate::config::approval::explicit_launch_approval_args(agent.wrapper().as_deref(), mode)
+    }) {
+        object.insert("terminal_launch_args".into(), serde_json::json!(args));
+    }
     object.insert(
         "sibling_source_id".into(),
         Value::String(request.source_id.clone()),

@@ -215,7 +215,7 @@ fn the_body_adds_the_source_and_token_and_never_a_project() {
     assert_eq!(sandbox["git"], Value::Null);
     assert!(sandbox.get("project_id").is_none(), "{sandbox}");
     assert_eq!(
-        with_sibling_fields(json!("not an object"), &request()),
+        with_sibling_fields(json!("not an object"), &request(), &filed, &agent),
         json!("not an object")
     );
 }

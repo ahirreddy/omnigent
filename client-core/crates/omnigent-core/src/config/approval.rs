@@ -468,8 +468,29 @@ pub fn is_codex_bypass(wrapper: Option<&str>, mode: Option<&str>) -> bool {
 }
 
 /// Codex launch presets (`web/src/lib/nativeHarnessModes.ts`), the default first.
-const CODEX_LAUNCH_PRESETS: [(&str, &[&str]); 3] = [
-    ("ask-for-approval", &[]),
+const CODEX_LAUNCH_PRESETS: [(&str, &[&str]); 4] = [
+    (
+        "ask-for-approval",
+        &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            "approvals_reviewer=\"user\"",
+        ],
+    ),
+    (
+        "approve-for-me",
+        &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            "approvals_reviewer=\"auto_review\"",
+        ],
+    ),
     (
         "read-only",
         &["--sandbox", "read-only", "--ask-for-approval", "on-request"],
@@ -490,7 +511,19 @@ const CODEX_LAUNCH_PRESETS: [(&str, &[&str]); 3] = [
 #[must_use]
 pub fn launch_approval_args(wrapper: Option<&str>, mode: &str) -> Option<Vec<String>> {
     let menu = launch_approval_mode_menu(wrapper)?;
-    if menu.selected.as_deref() == Some(mode) || !menu.options.iter().any(|o| o.value == mode) {
+    if menu.selected.as_deref() == Some(mode) {
+        return None;
+    }
+    explicit_launch_approval_args(wrapper, mode)
+}
+
+/// Pins even the normal launch mode when a child must preserve the parent's stance.
+pub(crate) fn explicit_launch_approval_args(
+    wrapper: Option<&str>,
+    mode: &str,
+) -> Option<Vec<String>> {
+    let menu = launch_approval_mode_menu(wrapper)?;
+    if !menu.options.iter().any(|option| option.value == mode) {
         return None;
     }
     let args: Vec<String> = match wrapper? {
