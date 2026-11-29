@@ -16,14 +16,18 @@ struct DesktopMenuCommands: Commands {
     OmnigentDesktopCommands(actions: actions, find: tableFind.map(ServerWindowRoot.find))
     if AppEdition.current == .developerID {
       CommandGroup(after: .newItem) {
-        Button("Manage Hosts…") { showHostManager?() }.disabled(showHostManager == nil)
+        Button("Manage Hosts…") { showHostManager?.open() }.disabled(showHostManager == nil)
       }
     }
   }
 }
 
+struct HostManagerAction {
+  let open: @MainActor () -> Void
+}
+
 extension FocusedValues {
-  @Entry var showHostManager: (@MainActor @Sendable () -> Void)?
+  @Entry var showHostManager: HostManagerAction?
 }
 
 struct HostManagerPresentation: ViewModifier {
@@ -43,9 +47,9 @@ struct HostManagerPresentation: ViewModifier {
       .focusedSceneValue(\.showHostManager, show)
   }
 
-  private var show: (@MainActor @Sendable () -> Void)? {
+  private var show: HostManagerAction? {
     guard server != nil else { return nil }
-    return { presented = true }
+    return HostManagerAction { presented = true }
   }
 
   private func connect(_ server: URL) -> (@MainActor () async -> String?)? {
