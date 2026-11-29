@@ -647,13 +647,17 @@ async def test_reset_state_rematerializes_env_from_new_agent_spec(tmp_path: Path
         name="agent_a",
         os_env=OSEnvSpec(type="caller_process", cwd=".", sandbox=OSEnvSandboxSpec(type="none")),
     )
+    from omnigent.inner.sandbox import _default_sandbox_for_platform
+
+    new_sandbox = _default_sandbox_for_platform()
+    assert new_sandbox.type != "none"
     spec_b = AgentSpec(
         spec_version=1,
         name="agent_b",
         os_env=OSEnvSpec(
             type="caller_process",
             cwd=".",
-            sandbox=OSEnvSandboxSpec(type="linux_bwrap"),
+            sandbox=new_sandbox,
         ),
     )
 
@@ -710,11 +714,11 @@ async def test_reset_state_rematerializes_env_from_new_agent_spec(tmp_path: Path
         resp2 = await c.get(env_path)
         assert resp2.status_code == 200, resp2.text
 
-    # After the reset the next access resolved agent_b (sandbox=linux_bwrap).
+    # After the reset the next access resolved agent_b with the platform sandbox.
     # If reset-state had NOT dropped the spec/snapshot caches, this would
     # still be agent_a/"none" — the cross-agent sandbox leak this guards.
     assert captured_specs[-1].name == "agent_b"
-    assert captured_specs[-1].os_env.sandbox.type == "linux_bwrap"
+    assert captured_specs[-1].os_env.sandbox.type == new_sandbox.type
 
 
 @pytest.mark.asyncio
