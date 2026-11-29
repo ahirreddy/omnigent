@@ -100,8 +100,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] Compared every native remote keyboard code against Chromium 156.0.8078.80. The tables
   cover all 119 named Mac scancodes and 154 named USB keyboard-page usages. AppKit also sends
   Fn, and ISO keyboards can report usage 0x32 for the physical Backslash position.
-- [ ] Host: x264 sometimes ignores a qpfile IDR request ("switching to encoder restarts"); the
-  restart fallback works, but find out why the in-stream IDR path is skipped.
 - [ ] Confirm hardware H.264 decode on a physical iPhone/iPad (simulators have no hardware decoder;
   the renderer logs the VideoToolbox probe at launch).
 - [x] Remote agent CDP and tab mapping, handoff and takeover. The Mac client displayed the
@@ -640,6 +638,13 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Remote H.264 keyframes (2026-11-29).** x264's qpfile scanner reads ahead into the
+  sentinel after a forced IDR. A request on the immediately following frame can miss, so
+  the streamer requests another keyframe on its next submission. The two forced-IDR cases
+  in `rb_core_tests` ran against x264 r3222 in in-stream mode and FFmpeg 7.1.2 in restart
+  mode. Each emitted 26 timestamp-matched access units and checked SPS, PPS and the
+  Constrained Baseline profile on keyframes.
 
 - [x] The headless remote browser gate exercises a server restart and an abrupt socket drop, timed backoff,
   reattachment and resumed H.264 frames on one driver. The live package and touch UI suites
