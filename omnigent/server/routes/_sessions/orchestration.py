@@ -1895,6 +1895,7 @@ def _build_session_response(
         parent_session_id=conv.parent_conversation_id,
         root_conversation_id=conv.root_conversation_id,
         llm_model=llm_model,
+        reported_model=concrete_reported_model(conv.reported_model),
         harness=harness,
         permission_mode=session_permission_mode(conv, harness) if harness else None,
         model_override=conv.model_override,

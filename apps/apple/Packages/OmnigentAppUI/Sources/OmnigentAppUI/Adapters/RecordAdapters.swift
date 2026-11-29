@@ -131,6 +131,21 @@ nonisolated extension OmnigentUIComponents.SessionSettings {
       runnerOnline: settings.runnerOnline, runnerBound: settings.runnerBound,
       hostResumable: settings.hostResumable, parentId: settings.parentId,
       sideChatSourceId: settings.sideChatSourceId, routingMode: settings.routingMode)
+    if usesHarnessModelReport(harness: harness, wrapper: wrapper) {
+      terminalModelLabel =
+        modelOptions.option(reported: baseModel)?.label ?? baseModel ?? "Model not reported"
+    }
+  }
+}
+
+nonisolated extension Array where Element == OmnigentUIComponents.ModelOption {
+  func option(reported model: String?) -> Element? {
+    guard let model, !isEmpty,
+      let index = reportedModelOptionIndex(
+        report: model, ids: map { $0.catalogID ?? $0.id }, models: map(\.model)),
+      let position = Int(exactly: index), indices.contains(position)
+    else { return nil }
+    return self[position]
   }
 }
 

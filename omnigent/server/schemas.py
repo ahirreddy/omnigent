@@ -2460,6 +2460,8 @@ class SessionResponse(BaseModel):
         bound agent spec's model, e.g.
         ``"anthropic/claude-sonnet-4-6"``. ``None`` when neither
         exists.
+    :param reported_model: The concrete model observed by the harness, or
+        ``None`` until it reports one. Excludes spec and catalog defaults.
     :param harness: The bound agent's canonical harness, e.g.
         ``"claude-sdk"`` or ``"openai-agents"``. Lets the client
         render the active credential for the correct provider
@@ -2664,6 +2666,7 @@ class SessionResponse(BaseModel):
     parent_session_id: str | None = None
     root_conversation_id: str | None = None
     llm_model: str | None = None
+    reported_model: str | None = None
     harness: str | None = None
     permission_mode: str | None = None
     model_override: str | None = None

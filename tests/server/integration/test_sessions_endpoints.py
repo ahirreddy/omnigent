@@ -9234,6 +9234,8 @@ async def test_post_external_model_change_publishes_session_model(
     _capture_published(monkeypatch, published)
     agent = await create_test_agent(client)
     session = await _create_session(client, agent["id"])
+    assert session["llm_model"] == agent["name"]
+    assert session["reported_model"] is None
 
     resp = await client.post(
         f"/v1/sessions/{session['id']}/events",
@@ -9249,6 +9251,7 @@ async def test_post_external_model_change_publishes_session_model(
     # Persisted verbatim so a reload restores the display; the request
     # slot is untouched.
     snapshot = (await client.get(f"/v1/sessions/{session['id']}")).json()
+    assert snapshot["reported_model"] == "claude-opus-4-8[1m]"
     assert snapshot["llm_model"] == "claude-opus-4-8[1m]"
     assert snapshot["model_override"] is None
 
@@ -9297,6 +9300,7 @@ async def test_snapshot_ignores_legacy_synthetic_model(
     snapshot = (await client.get(f"/v1/sessions/{sid}")).json()
     assert snapshot["llm_model"] == original["llm_model"]
     assert snapshot["llm_model"] != sentinel
+    assert snapshot["reported_model"] is None
 
 
 async def test_post_external_model_change_dedupes_when_unchanged(

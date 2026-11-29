@@ -299,14 +299,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let mut attempted = false;
         let mut saved_model = false;
         let result = self
-            .apply_patches(
-                edit,
-                &current,
-                summary,
-                session_id,
-                &mut attempted,
-                &mut saved_model,
-            )
+            .apply_patches(edit, summary, session_id, &mut attempted, &mut saved_model)
             .await;
         if attempted {
             lock(&self.state).request_rehydration(session_id);
@@ -330,20 +323,19 @@ impl<T: HttpTransport> ClientCore<T> {
     async fn apply_patches(
         &self,
         edit: &ConfigurationEdit,
-        current: &SessionConfiguration,
         mut summary: SessionSummary,
         session_id: &str,
         attempted: &mut bool,
         saved_model: &mut bool,
     ) -> Result<SessionSummary, SessionError> {
-        if edit.model != current.model_override {
+        if edit.changes_model() {
             *attempted = true;
             summary = self
                 .patch_configuration(session_id, "model_override", edit.model.as_deref())
                 .await?;
             *saved_model = true;
         }
-        if edit.effort != current.effort {
+        if edit.effort != edit.baseline.effort {
             let latest = self.config_snapshot(session_id).await?;
             self.mutation_allowed(&latest)?;
             let consistent = latest

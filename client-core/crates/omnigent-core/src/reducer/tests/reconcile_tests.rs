@@ -352,6 +352,77 @@ fn configuration_snapshot() -> SessionSnapshot {
 }
 
 #[test]
+fn native_model_reports_survive_a_crossed_read_and_reconnect_without_changing_the_request() {
+    for harness in ["claude-native", "codex-native"] {
+        let mut sync = ConversationSync::new(SESSION);
+        let snapshot = |report: &str| {
+            minimal_session(&json!({
+                "harness": harness, "model_override": "requested", "llm_model": "legacy-default",
+                "reported_model": report
+            }))
+        };
+        let unreported = minimal_session(&json!({
+            "harness": harness, "model_override": "requested", "llm_model": "legacy-default",
+            "reported_model": null
+        }));
+        let empty = sync.open_stream();
+        sync.finish_hydration(&empty, &unreported, &[]).unwrap();
+        assert_eq!(
+            reducer_header(&sync)
+                .unwrap()
+                .settings
+                .as_ref()
+                .unwrap()
+                .base_model,
+            None
+        );
+        let first = sync.open_stream();
+        sync.finish_hydration(&first, &snapshot("launch"), &[])
+            .unwrap();
+        let read = sync.request_hydration().unwrap();
+        send(
+            &mut sync,
+            &[
+                json!({"type":"session.model","model":"from-terminal"}),
+                json!({"type":"session.model","conversation_id":"other","model":"wrong-session"}),
+            ],
+        );
+        sync.finish_hydration(&read, &snapshot("launch"), &[])
+            .unwrap();
+        let settings = reducer_header(&sync).unwrap().settings.as_ref().unwrap();
+        assert_eq!(settings.base_model.as_deref(), Some("from-terminal"));
+        assert_eq!(settings.model_override.value(), Some("requested"));
+        let legacy = minimal_session(&json!({
+            "harness": harness, "model_override": "requested", "llm_model": "legacy-default"
+        }));
+        let read = sync.begin_configuration_read(SESSION);
+        let (header, _) = sync.finish_configuration_read(&read, &legacy).unwrap();
+        assert_eq!(
+            header.settings.unwrap().base_model.as_deref(),
+            Some("from-terminal")
+        );
+        let reconnect = sync.open_stream();
+        sync.finish_hydration(&reconnect, &legacy, &[]).unwrap();
+        assert_eq!(
+            reducer_header(&sync)
+                .unwrap()
+                .settings
+                .as_ref()
+                .unwrap()
+                .base_model
+                .as_deref(),
+            Some("from-terminal")
+        );
+        let reconnect = sync.open_stream();
+        sync.finish_hydration(&reconnect, &snapshot("changed-offline"), &[])
+            .unwrap();
+        let settings = reducer_header(&sync).unwrap().settings.as_ref().unwrap();
+        assert_eq!(settings.base_model.as_deref(), Some("changed-offline"));
+        assert_eq!(settings.model_override.value(), Some("requested"));
+    }
+}
+
+#[test]
 fn stream_event_crossing_snapshot_read_rejects_stale_configuration() {
     let mut sync = ConversationSync::new(SESSION);
     let read = sync.begin_configuration_read(SESSION);

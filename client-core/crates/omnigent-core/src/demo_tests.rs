@@ -975,6 +975,7 @@ fn patching_labels_and_overrides_clears_and_sets() {
         Some(&json!({"model_override": "m1"})),
     );
     assert_eq!(model["model_override"], json!("m1"));
+    assert_eq!(model["reported_model"], json!("m1"));
     for clearing in [json!("default"), json!("off"), json!("reset"), Value::Null] {
         raw(
             &transport,
@@ -990,6 +991,7 @@ fn patching_labels_and_overrides_clears_and_sets() {
         );
         assert_eq!(status, 200);
         assert_eq!(cleared["model_override"], Value::Null);
+        assert_eq!(cleared["reported_model"], json!("sample-balanced"));
     }
     let (_, mode) = raw(
         &transport,

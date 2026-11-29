@@ -123,6 +123,7 @@ struct SettingsPatch {
     labels: Field<BTreeMap<String, String>>,
     model_override: Field<String>,
     base_model: Field<String>,
+    reported_model: Field<String>,
     reasoning_effort: Field<String>,
     model_options: Field<Vec<omnigent_protocol::sessions::NativeModelOption>>,
     host_id: Field<String>,
@@ -193,7 +194,18 @@ impl SettingsPatch {
             settings.closed = crate::session_tools::is_closed(label);
         }
         reported(&self.model_override, &mut settings.model_override);
-        self.base_model.apply_to(&mut settings.base_model);
+        if crate::config::session::uses_harness_model_report(
+            settings.harness.as_deref(),
+            settings.wrapper.as_deref(),
+        ) {
+            if self.reported_model.is_reported() {
+                settings.observe_model(&self.reported_model);
+            } else if !settings.has_model_report {
+                self.base_model.apply_to(&mut settings.base_model);
+            }
+        } else {
+            self.base_model.apply_to(&mut settings.base_model);
+        }
         reported(&self.reasoning_effort, &mut settings.reasoning_effort);
         if self.model_options.is_reported() {
             settings.model_options = self.model_options.into_value().unwrap_or_default();
@@ -326,6 +338,7 @@ pub fn header_from_snapshot(
             labels: session.labels.clone(),
             model_override: session.model_override.clone(),
             base_model: session.llm_model.clone(),
+            reported_model: session.reported_model.clone(),
             reasoning_effort: session.reasoning_effort.clone(),
             model_options: session.model_options.clone(),
             host_id: session.host_id.clone(),
@@ -533,6 +546,21 @@ pub struct MetadataLedger {
     revision: u64,
 }
 
+fn scoped_model<'a>(event: &'a ServerStreamEvent, session_id: &str) -> Option<&'a Field<String>> {
+    match event {
+        ServerStreamEvent::SessionModel(report)
+            if report
+                .conversation_id
+                .as_deref()
+                .is_none_or(|scope| scope == session_id)
+                && report.model.is_reported() =>
+        {
+            Some(&report.model)
+        }
+        _ => None,
+    }
+}
+
 impl MetadataLedger {
     /// The session's current epoch.
     #[must_use]
@@ -569,6 +597,18 @@ impl MetadataLedger {
                     Some(&report.observation),
                 )
                 .cloned();
+            }
+        }
+        if matches!(event, ServerStreamEvent::SessionModel(_)) {
+            let Some(model) = scoped_model(event, session_id) else {
+                return;
+            };
+            if let Some(settings) = self
+                .headers
+                .get_mut(session_id)
+                .and_then(|h| h.settings.as_mut())
+            {
+                settings.observe_model(model);
             }
         }
         if METADATA_EVENTS.contains(&event.event_type()) {
@@ -1179,6 +1219,15 @@ impl ConversationSync {
         .cloned();
         if self.buffered.iter().any(reports_turn) {
             header.status = current.snapshot().header.status;
+        }
+        if let Some(settings) = &mut header.settings
+            && let Some(report) = self
+                .buffered
+                .iter()
+                .rev()
+                .find_map(|event| scoped_model(event, &self.session_id))
+        {
+            settings.observe_model(report);
         }
         let header = self.ledger.record(header);
         self.ledger.cache(header.clone());

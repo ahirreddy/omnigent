@@ -49,6 +49,26 @@ fn efforts(values: &[&str]) -> Vec<ReasoningChoice> {
 }
 
 #[test]
+fn terminal_reports_match_exact_options_before_provider_aliases() {
+    let rows = [
+        ("test-model-1-1", None),
+        ("large", Some("test-model.1.1[1m]")),
+    ];
+    let match_row = |report| reported_model_option(&rows, report, |row| (row.0, row.1));
+    assert_eq!(match_row("test-model.1.1[1m]"), Some(1));
+    assert_eq!(match_row("system.ai.test-model.1.1"), Some(0));
+    assert_eq!(match_row("future"), None);
+    assert_eq!(match_row(" "), None);
+    for (harness, wrapper) in [
+        (Some("claude-native"), None),
+        (None, Some("codex-native-ui")),
+    ] {
+        assert!(uses_harness_model_report(harness, wrapper));
+    }
+    assert!(!uses_harness_model_report(Some("claude-sdk"), None));
+}
+
+#[test]
 fn missing_identifiers_are_not_defaults_or_model_matches() {
     let model = choice("m1");
     assert!(!model.matches(None));
@@ -79,6 +99,7 @@ fn missing_identifiers_are_not_defaults_or_model_matches() {
 fn unknown_i_ds_remain_visible_and_unchanged_selection_is_valid() {
     let mut current = demo_configuration();
     current.harness = Some("future-harness".into());
+    current.wrapper = None;
     current.model_override = Some("provider.unlisted-model".into());
     current.effort = Some("future-effort".into());
     assert_eq!(

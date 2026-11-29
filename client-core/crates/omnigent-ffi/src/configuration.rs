@@ -99,6 +99,9 @@ pub struct SessionConfiguration {
 /// A pending model and effort choice against the configuration it started from.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ConfigurationEdit {
+    /// Whether the edit explicitly selects a model.
+    #[uniffi(default = false)]
+    pub model_selected: bool,
     /// The configuration the edit started from.
     pub baseline: SessionConfiguration,
     /// The chosen model override; `None` resets to the harness default.
@@ -302,6 +305,7 @@ impl From<core::ConfigurationEdit> for ConfigurationEdit {
     fn from(edit: core::ConfigurationEdit) -> Self {
         Self {
             baseline: edit.baseline.into(),
+            model_selected: edit.model_selected,
             model: edit.model,
             effort: edit.effort,
         }
@@ -312,6 +316,7 @@ impl From<ConfigurationEdit> for core::ConfigurationEdit {
     fn from(edit: ConfigurationEdit) -> Self {
         Self {
             baseline: edit.baseline.into(),
+            model_selected: edit.model_selected,
             model: edit.model,
             effort: edit.effort,
         }
@@ -428,6 +433,28 @@ impl From<ConfigurationCatalog> for core::ConfigurationCatalog {
             model_options_identity: catalog.model_options_identity.map(Into::into),
         }
     }
+}
+
+/// Finds the displayed picker row for a terminal report, preserving its wire spelling.
+#[must_use]
+#[uniffi::export]
+pub fn reported_model_option_index(
+    report: String,
+    ids: Vec<String>,
+    models: Vec<Option<String>>,
+) -> Option<u64> {
+    let rows: Vec<_> = ids.iter().zip(&models).collect();
+    core::reported_model_option(&rows, &report, |(id, model)| {
+        (id.as_str(), model.as_deref())
+    })
+    .map(|index| u64::try_from(index).unwrap_or(u64::MAX))
+}
+
+/// Whether the session's terminal supplies the model shown in chat.
+#[must_use]
+#[uniffi::export]
+pub fn uses_harness_model_report(harness: Option<String>, wrapper: Option<String>) -> bool {
+    core::uses_harness_model_report(harness.as_deref(), wrapper.as_deref())
 }
 
 /// The display labels of `configuration`.

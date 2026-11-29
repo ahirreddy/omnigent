@@ -21,6 +21,7 @@ fn codex() -> SessionConfiguration {
         harness: Some("codex-native".into()),
         wrapper: Some("codex-native-ui".into()),
         model_override: Some("fast".into()),
+        base_model: Some("balanced".into()),
         effort: Some("high".into()),
         host_id: Some("demo-host".into()),
         host_online: Some(true),
@@ -95,6 +96,7 @@ fn a_reasoning_choice_and_a_model_keep_every_field_both_ways() {
 #[test]
 fn a_configuration_edit_and_a_harness_choice_keep_every_field_both_ways() {
     let edit = ConfigurationEdit {
+        model_selected: true,
         baseline: codex(),
         model: Some("balanced".into()),
         effort: Some("low".into()),
@@ -185,9 +187,9 @@ fn every_readiness_and_a_host_and_catalog_map_both_ways() {
 fn the_rules_read_the_configuration() {
     let labels = configuration_labels(codex());
     assert_eq!(labels.harness, "Codex");
-    assert_eq!(labels.model, "fast");
+    assert_eq!(labels.model, "balanced");
     assert_eq!(labels.effort, "High");
-    assert_eq!(labels.identity, "Codex \u{b7} fast");
+    assert_eq!(labels.identity, "Codex \u{b7} balanced");
 
     assert_eq!(
         configuration_efforts(codex(), Some("balanced".into())),
@@ -380,6 +382,7 @@ fn applying_patches_the_effort_and_reports_a_guard() {
         .configuration
         .unwrap();
     let edit = ConfigurationEdit {
+        model_selected: false,
         model: baseline.model_override.clone(),
         effort: Some("low".into()),
         baseline,

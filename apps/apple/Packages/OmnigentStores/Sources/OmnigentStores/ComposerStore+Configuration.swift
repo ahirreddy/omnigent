@@ -122,7 +122,8 @@ extension ComposerStore {
 
   func refreshRules() {
     rules = ConfigurationRules(
-      configuration: configuration, catalog: configurationCatalog, skills: skills,
+      configuration: withTerminalModel(configuration), catalog: configurationCatalog,
+      skills: skills,
       options: commandOptions)
   }
 
@@ -285,6 +286,22 @@ extension ComposerStore {
     if configuration?.approvalMode != mode { configuration?.approvalMode = mode }
   }
 
+  /// Keeps a picker edit's baseline aligned with model changes made in the terminal.
+  func adoptModelReport(_ settings: SessionSettings?) {
+    terminalModelSettings = settings
+    let updated = withTerminalModel(configuration)
+    if updated != configuration { configuration = updated }
+  }
+
+  private func withTerminalModel(_ value: SessionConfiguration?) -> SessionConfiguration? {
+    guard let settings = terminalModelSettings, var value,
+      value.harness == settings.harness, value.agentId == settings.agentId,
+      usesHarnessModelReport(harness: settings.harness, wrapper: settings.wrapper)
+    else { return value }
+    value.baseModel = settings.baseModel
+    return value
+  }
+
   /// The harness reported its approval mode on the stream. A session that never switched has no
   /// label for its configuration to read, so this is the only word on its mode.
   /// - Parameter mode: The mode's raw value; `nil` when none was reported.
@@ -297,7 +314,7 @@ extension ComposerStore {
   /// Takes the server's `summary` as the session's configuration. A choice already shown is
   /// usually what comes back, so only what differs is assigned.
   private func adopt(_ summary: SessionSummary) {
-    var read = summary.configuration
+    var read = withTerminalModel(summary.configuration)
     if read?.approvalMode == nil { read?.approvalMode = reportedApprovalMode }
     if configuration != read { configuration = read }
     if workspace != summary.workspace { workspace = summary.workspace }

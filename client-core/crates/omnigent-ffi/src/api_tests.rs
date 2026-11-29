@@ -275,7 +275,7 @@ fn edits_publish_list_upserts_and_pins_carry_the_host_clock() {
     assert_eq!(configuration.model_reported, Some(true));
     let labels = crate::configuration::configuration_labels(configuration);
     assert_eq!(labels.harness, "Codex");
-    assert_eq!(labels.model, "Harness default");
+    assert_eq!(labels.model, "Model not reported");
 }
 
 fn route_workspace(harness: &Harness) {

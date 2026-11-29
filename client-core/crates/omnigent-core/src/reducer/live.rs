@@ -436,7 +436,7 @@ impl LiveReducer {
         };
         if let Some(settings) = &mut self.snap.header.settings {
             if model {
-                settings.model_override = reported;
+                settings.observe_model(value);
             } else {
                 settings.reasoning_effort = reported;
             }

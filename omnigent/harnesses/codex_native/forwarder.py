@@ -166,6 +166,7 @@ _CODEX_RESUME_POSITION_ITEM_ID = re.compile(r"item-\d+")
 # The executor writes one and returns, so this is the delay before the side chat
 # starts; a fork is cheap, so poll fast enough to feel immediate.
 _SIDE_CHAT_POLL_SECONDS = 0.5
+_MODEL_CONFIG_POLL_SECONDS = 1.0
 # Transient reasoning (chain-of-thought) delta — the reasoning analogue of
 # ``external_output_text_delta``. Nothing is persisted; it publishes
 # ``response.reasoning_text.delta`` (preceded by ``response.reasoning.started``
@@ -740,6 +741,8 @@ class _CodexForwarderState:
 
     model: str | None = None
     posted_model: str | None = None
+    posted_model_session_id: str | None = None
+    model_post_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # The running thread's authoritative model, from a live
     # ``thread/settings/updated``; beats a stale config.toml re-read.
     settings_model: str | None = None
@@ -2960,6 +2963,7 @@ async def supervise_forwarder(
         forwarder_state = _CodexForwarderState(
             parent_session_id=session_id,
             goal_reports=NativeGoalReports("codex-native", runner_id),
+            last_config_model=read_codex_config_model(bridge_dir),
             codex_client=client,
             child_usage_baseline_dir=bridge_dir,
         )
@@ -2987,6 +2991,10 @@ async def supervise_forwarder(
                 ready_signal=thread_active,
             ),
             name="codex-native-forwarder-subscribe",
+        )
+        model_watch = asyncio.create_task(
+            _watch_terminal_model(ap_client, bridge_dir, target, forwarder_state),
+            name="codex-native-forwarder-model",
         )
         side_chat_task = asyncio.create_task(
             _drive_side_chat_requests(
@@ -3104,7 +3112,7 @@ async def supervise_forwarder(
             forwarder_state.goal_reports.cancel()
             side_chat.unregister_side_chat_forwarder(bridge_dir, client)
             # Stop producers before draining their output while the HTTP client is open.
-            background_tasks = [subscribe_task, side_chat_task]
+            background_tasks = [subscribe_task, side_chat_task, model_watch]
             if mcp_settle_timer is not None:
                 background_tasks.append(mcp_settle_timer)
             if forwarder_state.background_terminal_poll is not None:
@@ -4593,16 +4601,43 @@ def _refresh_model_from_config(bridge_dir: Path, forwarder_state: _CodexForwarde
         updated in place.
     :returns: None.
     """
-    config_model = read_codex_config_model(bridge_dir)
-    config_changed = bool(config_model) and config_model != forwarder_state.last_config_model
-    if config_model:
-        forwarder_state.last_config_model = config_model
-    if config_changed:
-        forwarder_state.model = config_model
-    elif forwarder_state.settings_model:
-        forwarder_state.model = forwarder_state.settings_model
-    elif config_model:
-        forwarder_state.model = config_model
+    _adopt_config_model(forwarder_state, read_codex_config_model(bridge_dir))
+
+
+def _adopt_config_model(state: _CodexForwarderState, model: str | None) -> None:
+    if model and model != state.last_config_model:
+        state.last_config_model = model
+        state.settings_model = None
+        state.model = model
+    elif state.settings_model or model:
+        state.model = state.settings_model or model
+
+
+async def _watch_terminal_model(
+    client: httpx.AsyncClient,
+    bridge_dir: Path,
+    target: _ForwarderTarget,
+    state: _CodexForwarderState,
+) -> None:
+    """Mirror an idle TUI model change without waiting for its next turn."""
+    revision: tuple[int, int] | None = None
+    previous = state.last_config_model
+    pending: str | None = None
+    while True:
+        await asyncio.sleep(_MODEL_CONFIG_POLL_SECONDS)
+        stamp = codex_config_revision(bridge_dir)
+        if stamp is not None and stamp != revision:
+            model = read_codex_config_model(bridge_dir)
+            if model is not None:
+                revision = stamp
+                if model != previous:
+                    previous = model
+                    _adopt_config_model(state, model)
+                    pending = target.session_id
+        if pending is not None and pending == target.session_id:
+            await _sync_model_change(client, session_id=pending, forwarder_state=state)
+            if state.model == state.posted_model:
+                pending = None
 
 
 def _refresh_effort_from_config(bridge_dir: Path, forwarder_state: _CodexForwarderState) -> None:
@@ -4691,8 +4726,7 @@ async def _sync_model_change(
     emits one. When that differs from the last-mirrored ``posted_model``
     baseline, POST an
     ``external_model_change`` event so the Omnigent server persists
-    ``conv.model_override`` — which keeps the web model dropdown in sync and
-    lets the cost-budget policy re-evaluate against the new model. Codex
+    ``conv.reported_model`` and streams the report to chat. Codex
     model ids are stable per model (unlike Claude's per-turn concrete id),
     so the raw id is posted as-is. Best-effort: a failed post leaves the
     baseline unchanged so the next settings update retries.
@@ -4703,18 +4737,20 @@ async def _sync_model_change(
         model and the last-mirrored baseline.
     :returns: None.
     """
-    model = forwarder_state.model
-    if not model or model == forwarder_state.posted_model:
-        return
-    response = await _post_session_event(
-        client,
-        session_id,
-        event_type="external_model_change",
-        data={"model": model},
-    )
-    _log_failed_session_event_post("external_model_change", response)
-    if response is not None and response.status_code < 400:
-        forwarder_state.posted_model = model
+    async with forwarder_state.model_post_lock:
+        model = forwarder_state.model
+        if not model or (
+            model == forwarder_state.posted_model
+            and forwarder_state.posted_model_session_id in (None, session_id)
+        ):
+            return
+        response = await _post_session_event(
+            client, session_id, event_type="external_model_change", data={"model": model}
+        )
+        _log_failed_session_event_post("external_model_change", response)
+        if response is not None and response.is_success:
+            forwarder_state.posted_model = model
+            forwarder_state.posted_model_session_id = session_id
 
 
 async def _sync_reasoning_effort_change(

@@ -15,8 +15,11 @@ only an already-mirrored value is not re-posted.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from omnigent.harnesses.codex_native import forwarder as fwd
@@ -66,6 +69,93 @@ async def test_sync_model_change_posts_on_change() -> None:
     ]
     # Baseline advanced → the same model won't re-post on the next update.
     assert state.posted_model == "gpt-5.4"
+
+
+@pytest.mark.asyncio
+async def test_idle_terminal_model_edit_reaches_chat_without_a_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fwd, "_MODEL_CONFIG_POLL_SECONDS", 0.01)
+    _write_codex_config(tmp_path, 'model = "initial"\n')
+    state = _state(model="initial", posted_model="initial")
+    fwd._refresh_model_from_config(tmp_path, state)
+    state.note_thread_settings_updated({"threadSettings": {"model": "pushed"}})
+    state.posted_model = "pushed"
+    delivered = asyncio.Event()
+    posts = []
+
+    async def receive(request: httpx.Request) -> httpx.Response:
+        posts.append((request.url.path, json.loads(request.content)))
+        delivered.set()
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(
+        base_url="http://example.test", transport=httpx.MockTransport(receive)
+    ) as client:
+        target = fwd._ForwarderTarget(
+            session_id="conv_parent",
+            thread_id="thread_parent",
+            delta_coalescer=fwd._OutputTextDeltaCoalescer(client, "conv_parent"),
+            usage_coalescer=fwd._SessionUsageCoalescer(client, "conv_parent"),
+            elicitation_tracker=fwd._CodexElicitationTaskTracker(),
+        )
+        watcher = asyncio.create_task(fwd._watch_terminal_model(client, tmp_path, target, state))
+        try:
+            await asyncio.sleep(0)
+            _write_codex_config(tmp_path, 'model = "from-terminal"\n')
+            await asyncio.wait_for(delivered.wait(), timeout=3)
+            # A later turn re-reads the same file, after the previous settings push.
+            fwd._refresh_model_from_config(tmp_path, state)
+            await fwd._sync_model_change(
+                client, session_id=target.session_id, forwarder_state=state
+            )
+            assert state.model == state.posted_model == "from-terminal"
+            assert posts == [
+                (
+                    "/v1/sessions/conv_parent/events",
+                    {"type": "external_model_change", "data": {"model": "from-terminal"}},
+                )
+            ]
+            await fwd._sync_model_change(
+                client, session_id="conv_replacement", forwarder_state=state
+            )
+            assert posts[-1][0] == "/v1/sessions/conv_replacement/events"
+        finally:
+            watcher.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await watcher
+
+
+@pytest.mark.asyncio
+async def test_slow_model_receipt_cannot_revert_a_newer_observation() -> None:
+    held, release = asyncio.Event(), asyncio.Event()
+    posts: list[str] = []
+
+    async def receive(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["data"]["model"]
+        if model == "previous":
+            held.set()
+            await asyncio.wait_for(release.wait(), timeout=3)
+        posts.append(model)
+        return httpx.Response(200)
+
+    state = _state(model="previous", posted_model=None)
+    async with httpx.AsyncClient(
+        base_url="http://example.test", transport=httpx.MockTransport(receive)
+    ) as client:
+        first = asyncio.create_task(
+            fwd._sync_model_change(client, session_id="conv_x", forwarder_state=state)
+        )
+        await asyncio.wait_for(held.wait(), timeout=3)
+        state.model = "current"
+        second = asyncio.create_task(
+            fwd._sync_model_change(client, session_id="conv_x", forwarder_state=state)
+        )
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, second)
+    assert posts == ["previous", "current"]
+    assert state.posted_model == "current"
 
 
 @pytest.mark.asyncio

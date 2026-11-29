@@ -63,6 +63,38 @@ fn stub_session(transport: &RouteTransport, fields: &Value) {
 }
 
 #[test]
+fn reselecting_the_saved_request_after_a_terminal_switch_sends_it_to_the_runner() {
+    let snapshot = merged(&json!({"llm_model":"launch-default", "reported_model":"sample-fast"}));
+    let transport = RouteTransport::local();
+    // A legacy configuration read can still name the launch default while chat has a live report.
+    stub_session(&transport, &merged(&json!({"llm_model":"launch-default"})));
+    transport.respond(
+        Some("PATCH"),
+        PATH,
+        None,
+        Reply::json(200, wire(&snapshot, true).to_string()),
+    );
+    let core = live(transport);
+    let mut edit = edit_from(&snapshot);
+    assert!(
+        !edit.has_changes(),
+        "an effort-only edit never reselects the model"
+    );
+    edit.select_model(Some("sample-balanced".into()));
+    let saved = block_on(core.apply_configuration(&edit, "conv_a")).unwrap();
+    assert_eq!(
+        mutation_bodies(core.transport()),
+        [json!({"model_override":"sample-balanced"})]
+    );
+    let config = saved.configuration.unwrap();
+    assert_eq!(
+        config.effective_model(),
+        Some("sample-fast"),
+        "the PATCH only acknowledges the request"
+    );
+}
+
+#[test]
 fn model_and_effort_patch_are_ordered_and_use_explicit_reset_sentinels() {
     let transport = RouteTransport::local();
     transport.script(&format!(

@@ -185,7 +185,10 @@ fn configuration_events_retain_unknown_values_and_distinguish_null_from_missing(
     harness.send(lines[5].clone());
     assert_eq!(effort_label(&settings(&harness)), "Harness default");
     harness.send(lines[6].clone());
-    assert_eq!(model_label(&settings(&harness)), "Harness default");
+    let cleared = settings(&harness);
+    assert_eq!(cleared.base_model, None);
+    assert_eq!(cleared.model_override, original.model_override);
+    assert_eq!(model_label(&cleared), "Model not reported");
 }
 
 #[test]

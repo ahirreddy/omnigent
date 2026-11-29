@@ -60,6 +60,18 @@ extension ConversationStore {
     digestRows()
   }
 
+  /// A new terminal model report also updates the baseline of the composer's next edit.
+  func relayModelReport(after previous: SessionHeader?) {
+    let settings = header?.settings
+    guard
+      settings?.baseModel != previous?.settings?.baseModel
+        || settings?.agentId != previous?.settings?.agentId
+        || settings?.harness != previous?.settings?.harness
+        || settings?.wrapper != previous?.settings?.wrapper
+    else { return }
+    composer.adoptModelReport(settings)
+  }
+
   /// Tells the composer the mode the harness last reported, which its chip shows.
   func relayReportedMode() {
     let section = sections.first { $0.id == "approval" } ?? sections.first { $0.id == "permission" }

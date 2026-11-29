@@ -241,6 +241,53 @@ const STEERING_HARNESSES: [&str; 13] = [
     "pi",
 ];
 
+/// Matches a harness spelling to its catalog row. Prefer exact matches, including the
+/// context-window suffix, before comparing the gateway and terminal spellings.
+pub fn reported_model_option<T>(
+    rows: &[T],
+    report: &str,
+    names: impl Fn(&T) -> (&str, Option<&str>),
+) -> Option<usize> {
+    fn key(raw: &str) -> String {
+        let raw = raw.trim().to_ascii_lowercase();
+        let raw = raw.strip_suffix("[1m]").unwrap_or(&raw);
+        raw.strip_prefix("databricks-")
+            .or_else(|| raw.strip_prefix("system.ai."))
+            .unwrap_or(raw)
+            .replace('.', "-")
+    }
+    let report = report.trim();
+    if report.is_empty() {
+        return None;
+    }
+    rows.iter()
+        .position(|row| {
+            let (id, model) = names(row);
+            id == report || model == Some(report)
+        })
+        .or_else(|| {
+            let target = key(report);
+            rows.iter().position(|row| {
+                let (id, model) = names(row);
+                key(id) == target || model.is_some_and(|value| key(value) == target)
+            })
+        })
+}
+
+/// Whether the model display follows reports from the terminal. Older servers may send
+/// only the wrapper or only the harness.
+#[must_use]
+pub fn uses_harness_model_report(harness: Option<&str>, wrapper: Option<&str>) -> bool {
+    match wrapper {
+        Some("claude-code-native-ui" | "codex-native-ui") => true,
+        Some(_) => false,
+        None => matches!(
+            harness,
+            Some("claude-native" | "native-claude" | "codex-native" | "native-codex")
+        ),
+    }
+}
+
 impl SessionConfiguration {
     /// Why a message cannot run now, or `None` when it can.
     ///
@@ -274,12 +321,16 @@ impl SessionConfiguration {
         harness_label(self.harness.as_deref())
     }
 
-    /// The override, else the base model.
+    /// The terminal's reported model, or the configured model for other harnesses.
     #[must_use]
     pub fn effective_model(&self) -> Option<&str> {
-        self.model_override
-            .as_deref()
-            .or(self.base_model.as_deref())
+        if uses_harness_model_report(self.harness.as_deref(), self.wrapper.as_deref()) {
+            self.base_model.as_deref()
+        } else {
+            self.model_override
+                .as_deref()
+                .or(self.base_model.as_deref())
+        }
     }
 
     /// The model display label.
@@ -289,16 +340,24 @@ impl SessionConfiguration {
             return "Smart routing".to_owned();
         }
         let Some(value) = self.effective_model() else {
-            return if self.model_reported == Some(true) {
+            return if !uses_harness_model_report(self.harness.as_deref(), self.wrapper.as_deref())
+                && self.model_reported == Some(true)
+            {
                 "Harness default".to_owned()
             } else {
                 "Model not reported".to_owned()
             };
         };
-        self.models
-            .iter()
-            .find(|choice| choice.matches(Some(value)))
-            .map_or_else(|| value.to_owned(), |choice| choice.title().to_owned())
+        let choice = if uses_harness_model_report(self.harness.as_deref(), self.wrapper.as_deref())
+        {
+            reported_model_option(&self.models, value, |row| (&row.id, row.model.as_deref()))
+                .and_then(|index| self.models.get(index))
+        } else {
+            self.models
+                .iter()
+                .find(|choice| choice.matches(Some(value)))
+        };
+        choice.map_or_else(|| value.to_owned(), |choice| choice.title().to_owned())
     }
 
     /// `"<harness> · <model>"`.
@@ -388,7 +447,8 @@ impl SessionConfiguration {
             && self.harness == other.harness
             && self.wrapper == other.wrapper
             && self.model_override == other.model_override
-            && self.base_model == other.base_model
+            && (uses_harness_model_report(self.harness.as_deref(), self.wrapper.as_deref())
+                || self.base_model == other.base_model)
             && self.effort == other.effort
             && self.routing_mode == other.routing_mode
             && self.host_id == other.host_id
@@ -598,6 +658,8 @@ pub enum ConfigurationError {
 /// A pending model and effort choice against the configuration it started from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigurationEdit {
+    /// The user explicitly chose a model, including reselecting an unapplied request.
+    pub model_selected: bool,
     /// The configuration the edit started from.
     pub baseline: SessionConfiguration,
     /// The chosen model override; `None` resets to the harness default.
@@ -612,6 +674,7 @@ impl ConfigurationEdit {
     pub fn new(baseline: SessionConfiguration) -> Self {
         Self {
             model: baseline.model_override.clone(),
+            model_selected: false,
             effort: baseline.effort.clone(),
             baseline,
         }
@@ -620,11 +683,37 @@ impl ConfigurationEdit {
     /// Whether the edit differs from its baseline.
     #[must_use]
     pub fn has_changes(&self) -> bool {
-        self.model != self.baseline.model_override || self.effort != self.baseline.effort
+        self.changes_model() || self.effort != self.baseline.effort
+    }
+
+    /// Whether to send a model request. A terminal can move away from the saved selection.
+    #[must_use]
+    pub fn changes_model(&self) -> bool {
+        if self.model != self.baseline.model_override {
+            return true;
+        }
+        self.model_selected
+            && uses_harness_model_report(
+                self.baseline.harness.as_deref(),
+                self.baseline.wrapper.as_deref(),
+            )
+            && match (self.model.as_deref(), self.baseline.base_model.as_deref()) {
+                (Some(request), Some(report)) => {
+                    request != report
+                        && !reported_model_option(&self.baseline.models, report, |row| {
+                            (&row.id, row.model.as_deref())
+                        })
+                        .and_then(|index| self.baseline.models.get(index))
+                        .is_some_and(|row| row.matches(Some(request)))
+                }
+                // A reset asks the live terminal to return to its default even when the last request was already cleared.
+                _ => true,
+            }
     }
 
     /// Chooses `model`, clearing the effort only when the new model does not support it.
     pub fn select_model(&mut self, model: Option<String>) {
+        self.model_selected = true;
         if let Some(effort) = &self.effort
             && !self.baseline.efforts(model.as_deref()).contains(effort)
         {
@@ -643,7 +732,7 @@ impl ConfigurationEdit {
         if !self.baseline.same_selection(current) {
             return Err(ConfigurationError::ChangedElsewhere);
         }
-        let model_changed = self.model != self.baseline.model_override;
+        let model_changed = self.changes_model();
         if model_changed {
             let offered = current.supports_models()
                 && current.routing_mode.as_deref() != Some("on")

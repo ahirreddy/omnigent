@@ -128,31 +128,46 @@ pub fn model_label(settings: &SessionSettings) -> String {
     if settings.routing_mode.as_deref() == Some("on") {
         return "Smart routing".to_owned();
     }
-    let effective = settings
-        .model_override
-        .value()
-        .or(settings.base_model.as_deref());
+    let from_terminal = crate::config::session::uses_harness_model_report(
+        settings.harness.as_deref(),
+        settings.wrapper.as_deref(),
+    );
+    let effective = if from_terminal {
+        settings.base_model.as_deref()
+    } else {
+        settings
+            .model_override
+            .value()
+            .or(settings.base_model.as_deref())
+    };
     let Some(value) = effective else {
-        return if settings.model_override.is_reported() {
+        return if !from_terminal && settings.model_override.is_reported() {
             "Harness default".to_owned()
         } else {
             "Model not reported".to_owned()
         };
     };
-    settings
-        .model_options
-        .iter()
-        .find(|option| option.id == value || option.model.as_deref() == Some(value))
-        .map_or_else(
-            || value.to_owned(),
-            |option| {
-                option
-                    .display_name
-                    .clone()
-                    .or_else(|| option.model.clone())
-                    .unwrap_or_else(|| option.id.clone())
-            },
-        )
+    let row = if from_terminal {
+        crate::config::session::reported_model_option(&settings.model_options, value, |row| {
+            (&row.id, row.model.as_deref())
+        })
+        .and_then(|index| settings.model_options.get(index))
+    } else {
+        settings
+            .model_options
+            .iter()
+            .find(|row| row.id == value || row.model.as_deref() == Some(value))
+    };
+    row.map_or_else(
+        || value.to_owned(),
+        |option| {
+            option
+                .display_name
+                .clone()
+                .or_else(|| option.model.clone())
+                .unwrap_or_else(|| option.id.clone())
+        },
+    )
 }
 
 /// The reasoning-effort label of a configuration.

@@ -525,6 +525,9 @@ pub struct SessionSnapshot {
     /// The model the session is actually on.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub llm_model: Field<String>,
+    /// The harness observation alone. Older servers omit this and can include defaults in `llm_model`.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub reported_model: Field<String>,
     /// Canonical harness.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub harness: Field<String>,

@@ -455,6 +455,7 @@ pub(crate) struct SessionProjection {
     harness: Field<String>,
     model_override: Field<String>,
     base_model: Field<String>,
+    reported_model: Field<String>,
     effort: Field<String>,
     model_options: Field<Vec<ModelChoice>>,
     host_id: Field<String>,
@@ -535,6 +536,7 @@ impl SessionProjection {
             harness: row.harness.clone(),
             model_override: Field::Absent,
             base_model: Field::Absent,
+            reported_model: Field::Absent,
             effort: row.reasoning_effort.clone(),
             model_options: Field::Absent,
             host_id: row.host_id.clone(),
@@ -590,6 +592,7 @@ impl SessionProjection {
             harness: snapshot.harness.clone(),
             model_override: snapshot.model_override.clone(),
             base_model: snapshot.llm_model.clone(),
+            reported_model: snapshot.reported_model.clone(),
             effort: snapshot.reasoning_effort.clone(),
             model_options,
             host_id: snapshot.host_id.clone(),
@@ -909,9 +912,16 @@ impl SessionProjection {
             configuration.model_override = self.model_override.value().cloned();
             configuration.model_reported = Some(true);
         }
-        self.base_model
-            .clone()
-            .apply_to(&mut configuration.base_model);
+        let model = if self.reported_model.is_reported()
+            && crate::config::session::uses_harness_model_report(
+                configuration.harness.as_deref(),
+                configuration.wrapper.as_deref(),
+            ) {
+            &self.reported_model
+        } else {
+            &self.base_model
+        };
+        model.clone().apply_to(&mut configuration.base_model);
         if self.effort.is_reported() {
             configuration.effort = self.effort.value().cloned();
             configuration.effort_reported = Some(true);

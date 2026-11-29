@@ -420,10 +420,12 @@ pub struct SessionSettings {
     pub harness: Option<String>,
     /// The `omnigent.wrapper` label.
     pub wrapper: Option<String>,
-    /// The model override (`model_override`, `session.model`).
+    /// The requested model override (`model_override`).
     pub model_override: ReportedValue,
-    /// The agent's base model (`llm_model`).
+    /// The running model, including older servers’ legacy `llm_model` value.
     pub base_model: Option<String>,
+    /// A terminal report takes precedence over a legacy snapshot’s inferred default.
+    pub has_model_report: bool,
     /// The reasoning effort (`reasoning_effort`, `session.reasoning_effort`).
     pub reasoning_effort: ReportedValue,
     /// Native model-picker rows.
@@ -454,6 +456,15 @@ pub struct SessionSettings {
     pub side_chat_allowed: Option<bool>,
     /// The profile the session's sandbox launched with (`sandbox_profile`).
     pub sandbox_profile: Option<SandboxProfileName>,
+}
+
+impl SessionSettings {
+    pub(crate) fn observe_model(&mut self, model: &omnigent_protocol::Field<String>) {
+        if model.is_reported() {
+            model.clone().apply_to(&mut self.base_model);
+            self.has_model_report = true;
+        }
+    }
 }
 
 /// Session metadata shown with the conversation.

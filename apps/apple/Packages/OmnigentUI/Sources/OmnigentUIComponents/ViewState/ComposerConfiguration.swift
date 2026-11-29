@@ -40,6 +40,8 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   public var selectedModelId: String?
   /// The model the agent runs when none is chosen, when the server reports it.
   public var baseModel: String?
+  /// The current session names its running model from terminal reports.
+  public var usesModelReport = false
   /// The selected reasoning effort; `nil` is the model's default.
   public var selectedEffort: String?
   /// The configuration is being applied.
@@ -65,14 +67,15 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
 
   /// The model the picker checks: none while Smart Routing picks it.
   public var pickedModelId: String? {
-    isSmartRoutingOn ? Self.routedSelection : selectedModelId
+    if isSmartRoutingOn || (usesModelReport && selectedModelId == nil) { return Self.noSelection }
+    return selectedModelId
   }
 
   /// The effort the picker checks: none while Smart Routing picks it.
-  public var pickedEffort: String? { isSmartRoutingOn ? Self.routedSelection : selectedEffort }
+  public var pickedEffort: String? { isSmartRoutingOn ? Self.noSelection : selectedEffort }
 
-  /// A picker selection no row has, so no row is checked while routing.
-  private static let routedSelection = "\u{0}smart-routing"
+  /// A picker selection no row has, so no row is checked while the selection is unknown.
+  private static let noSelection = "\u{0}smart-routing"
 
   /// Creates a configuration.
   /// - Parameters:
@@ -132,7 +135,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   /// row's name when there is one). `nil` when unknown.
   public var resolvedDefaultModelName: String? {
     if let defaultModel { return defaultModel.label }
-    guard let baseModel, !baseModel.isEmpty else { return nil }
+    guard !usesModelReport, let baseModel, !baseModel.isEmpty else { return nil }
     return modelOptions.first { $0.id == baseModel || $0.model == baseModel }?.label ?? baseModel
   }
 
@@ -144,6 +147,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   /// The model the chip names: the choice, else what the default resolves to.
   public var modelTitle: String {
     if isSmartRoutingOn { return Self.smartRoutingTitle }
+    if usesModelReport { return selectedModel?.label ?? baseModel ?? "Model not reported" }
     return selectedModel?.label ?? selectedModelId ?? resolvedDefaultModelName ?? "Agent default"
   }
 
@@ -152,7 +156,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   public var nextModelID: String? {
     let models = visibleModels
     guard models.count > 1 else { return nil }
-    let current = (selectedModel ?? defaultModel).flatMap { model in
+    let current = effectiveModel.flatMap { model in
       models.firstIndex { $0.id == model.id }
     }
     return models[current.map { ($0 + 1) % models.count } ?? 0].id
@@ -169,7 +173,9 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   public var isModelInherited: Bool { selectedModelId == nil && !isSmartRoutingOn }
 
   /// The selected model, else the default one: the row whose efforts apply.
-  public var effectiveModel: ModelOption? { selectedModel ?? defaultModel }
+  public var effectiveModel: ModelOption? {
+    usesModelReport ? selectedModel : (selectedModel ?? defaultModel)
+  }
 
   /// Efforts the selected (or default) model supports.
   public var efforts: [String] { effectiveModel?.supportedReasoningEfforts ?? [] }

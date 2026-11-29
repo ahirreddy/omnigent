@@ -58,9 +58,9 @@ public final class ConversationStore {
   public private(set) var header: SessionHeader? {
     didSet {
       tools.observeGoal(header?.goalObservation)
+      relayModelReport(after: oldValue)
       let online = header?.settings?.hostOnline
       if online == true, online != oldValue?.settings?.hostOnline { composer.hostCameOnline() }
-      // A running turn or a reported runner means the runner is back.
       if runnerUnavailable != nil,
         header?.settings?.runnerOnline == true || header?.status == .running
       {

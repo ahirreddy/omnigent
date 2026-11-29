@@ -151,6 +151,7 @@ pub fn demo_configuration() -> SessionConfiguration {
         harness: Some("codex-native".into()),
         wrapper: Some("codex-native-ui".into()),
         model_override: Some("sample-balanced".into()),
+        base_model: Some("sample-balanced".into()),
         model_reported: Some(true),
         effort_reported: Some(true),
         host_id: Some(DEMO_HOST_ID.into()),
@@ -204,12 +205,19 @@ fn wrapper_for(harness: &str) -> &'static str {
     }
 }
 
+/// The sample runner confirms model changes immediately.
+fn confirm_model(snapshot: &mut Map<String, Value>, model: Value) {
+    snapshot.insert("llm_model".into(), model.clone());
+    snapshot.insert("reported_model".into(), model);
+}
+
 /// Writes the demo configuration's fields onto a snapshot object.
 fn configure_snapshot(object: &mut Map<String, Value>) {
     let configuration = demo_configuration();
     object.insert("agent_id".into(), json!(configuration.agent_id));
     object.insert("harness".into(), json!(configuration.harness));
     object.insert("model_override".into(), json!(configuration.model_override));
+    confirm_model(object, json!(configuration.base_model));
     object.insert("reasoning_effort".into(), Value::Null);
     object.insert("host_id".into(), json!(configuration.host_id));
     object.insert("host_online".into(), json!(true));
@@ -956,7 +964,17 @@ impl DemoState {
                         }
                     }
                 }
-                "model_override" | "reasoning_effort" => {
+                "model_override" => {
+                    let choice = clearable(value)?;
+                    let running = if choice.is_null() {
+                        json!(demo_configuration().base_model)
+                    } else {
+                        choice.clone()
+                    };
+                    confirm_model(&mut object, running);
+                    object.insert(key.clone(), choice);
+                }
+                "reasoning_effort" => {
                     object.insert(key.clone(), clearable(value)?);
                 }
                 // A harness confirms a switched mode through its label.
@@ -1204,6 +1222,9 @@ impl DemoState {
         }
         if let Some(model) = body.get("model_override") {
             fields.insert("model_override".into(), model.clone());
+            if !model.is_null() {
+                confirm_model(&mut fields, model.clone());
+            }
         }
         // The mode a session launches in reaches it through these arguments.
         if let Some(args) = body.get("terminal_launch_args") {
@@ -1306,6 +1327,7 @@ impl DemoState {
         object.insert("agent_name".into(), json!(target.name));
         object.insert("harness".into(), json!(harness));
         object.insert("model_override".into(), Value::Null);
+        confirm_model(&mut object, json!(demo_configuration().base_model));
         object.insert("reasoning_effort".into(), Value::Null);
         if let Some(Value::Object(labels)) = object.get_mut("labels") {
             labels.insert("omnigent.wrapper".into(), json!(wrapper_for(&harness)));

@@ -34,6 +34,8 @@ nonisolated public enum ReportedValue: Hashable, Sendable {
 nonisolated public struct ModelOption: Hashable, Sendable, Identifiable {
   /// Model id.
   public var id: String
+  /// The catalog id, when the picker submits the provider-facing value.
+  public var catalogID: String?
   /// Provider model name.
   public var model: String?
   /// Display name; fall back to `id`.
@@ -86,6 +88,8 @@ nonisolated public struct SessionSettings: Hashable, Sendable {
   public var modelOverride: ReportedValue
   /// The agent's base model.
   public var baseModel: String?
+  /// The terminal model's picker label, or its raw report if it has no matching row.
+  public var terminalModelLabel: String?
   /// The reasoning effort.
   public var reasoningEffort: ReportedValue
   /// Native model-picker rows.
@@ -151,6 +155,7 @@ nonisolated public struct SessionSettings: Hashable, Sendable {
 
   /// The model label: the override, else the base model, else "Default model".
   public var modelLabel: String {
+    if let terminalModelLabel { return terminalModelLabel }
     if let value = modelOverride.reportedValue {
       return modelOptions.first { $0.id == value || $0.model == value }?.label ?? value
     }
