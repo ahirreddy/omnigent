@@ -105,10 +105,8 @@ def start_chrome_devtools_mcp(
     """
     config = browser_devtools_server(endpoint)
     assert config.command is not None
-    # A test venv may install another omnigent copy, so the launcher runs from this
-    # checkout: without -I, ``-m`` puts the working directory first on the path.
     return subprocess.Popen(
-        [config.command, *(arg for arg in config.args if arg != "-I")],
+        [config.command, *config.args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=stderr,

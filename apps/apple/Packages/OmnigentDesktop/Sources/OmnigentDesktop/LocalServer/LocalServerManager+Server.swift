@@ -92,6 +92,7 @@ extension LocalServerManager {
     var subcommand = ["server", "--host", "127.0.0.1", "--no-open"]
     if let port = preferences.port { subcommand += ["--port", String(port)] }
     var environment = childEnvironment(resolution)
+    environment["OMNIGENT_NATIVE_BROWSER_AVAILABLE"] = "1"
     environment["OMNIGENT_FEATURES"] = Self.serverFeatures(environment["OMNIGENT_FEATURES"])
     return LocalProcessLaunch(
       executable: resolution.command.executable,

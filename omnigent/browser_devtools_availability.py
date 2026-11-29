@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import Final
 
 from omnigent.spec.types import AgentSpec, MCPServerConfig
@@ -43,11 +44,18 @@ def browser_devtools_server(endpoint: str) -> MCPServerConfig:
         ``"ws://127.0.0.1:52341/devtools/browser/conv_abc.1f2e"``.
     :returns: The server config.
     """
+    # The host can run from a checkout alongside a different installed distribution.
+    # Pin the child to the same framework and keep the session working directory isolated.
+    framework_root = Path(__file__).resolve().parent.parent
+    launch = (
+        f"import sys; sys.path.insert(0, {str(framework_root)!r}); "
+        f"from {_LAUNCHER_MODULE} import main; main()"
+    )
     return MCPServerConfig(
         name=BROWSER_DEVTOOLS_SERVER_NAME,
         transport="stdio",
         command=sys.executable,
-        args=["-I", "-m", _LAUNCHER_MODULE, "--ws-endpoint", endpoint],
+        args=["-I", "-c", launch, "--ws-endpoint", endpoint],
         env={
             BROWSER_DEVTOOLS_MARKER_ENV: "1",
             "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1",

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from omnigent import _platform
+from omnigent.browser_devtools_availability import browser_devtools_server
 from omnigent.runner.browser_devtools import mcp_launcher
 from omnigent.runner.browser_devtools.mcp_launcher import (
     LaunchError,
@@ -20,6 +22,23 @@ from omnigent.runner.browser_devtools.mcp_launcher import (
     resolve_node,
     serve_unavailable,
 )
+
+
+def test_configured_launcher_uses_the_running_framework_outside_the_checkout(
+    tmp_path: Path,
+) -> None:
+    config = browser_devtools_server("ws://127.0.0.1:1/session")
+    assert config.command is not None
+    assert "-I" in config.args
+    result = subprocess.run(
+        [config.command, *config.args, "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    assert "--ws-endpoint" in result.stdout
 
 
 def _tools(directory: Path, *, version: str = "v22.13.0", npm_body: str = "") -> Path:

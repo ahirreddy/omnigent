@@ -500,6 +500,9 @@ def resolve_feature_flags(environ: Mapping[str, str] | None = None) -> FeatureFl
     names = [name.strip() for name in raw.split(",") if name.strip()]
 
     intents: dict[Feature, FeatureIntent] = {}
+    # Older CLIs ignore this desktop capability hint. Explicit feature overrides still win.
+    if source.get("OMNIGENT_NATIVE_BROWSER_AVAILABLE") == "1":
+        intents[Feature.AGENT_BROWSER_DEVTOOLS] = FeatureIntent.ON
     unknown: list[str] = []
     for name in names:
         if name.removeprefix("-") in _RETIRED_FEATURES:

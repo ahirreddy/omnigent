@@ -58,6 +58,10 @@ class BrowserUnavailableError(Exception):
 class UpstreamChannel(CdpChannel, Protocol):
     """An open browser-level CDP connection, closed when the agent connection ends."""
 
+    async def close(self) -> None:
+        """Release the channel when another browser is selected before use."""
+        ...
+
     async def __aenter__(self) -> Any:
         """Return the channel."""
         ...

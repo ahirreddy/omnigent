@@ -74,6 +74,13 @@ def test_unset_or_empty_uses_feature_defaults(environ: dict[str, str]) -> None:
     }
 
 
+def test_native_browser_on_desktop_server_respects_explicit_disable() -> None:
+    env = {"OMNIGENT_NATIVE_BROWSER_AVAILABLE": "1"}
+    assert resolve_feature_flags(env).enabled(Feature.AGENT_BROWSER_DEVTOOLS)
+    env["OMNIGENT_FEATURES"] = "-agent_browser_devtools"
+    assert not resolve_feature_flags(env).enabled(Feature.AGENT_BROWSER_DEVTOOLS)
+
+
 def test_resolves_comma_separated_enabled_set() -> None:
     flags = resolve_feature_flags({FEATURES_ENV_VAR: " usage_page, harness_install,usage_page "})
 

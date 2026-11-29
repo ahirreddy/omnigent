@@ -41,6 +41,7 @@ struct LocalServerManagerTests {
     #expect(launch.arguments == ["server", "--host", "127.0.0.1", "--no-open"])
     #expect(launch.environment["OMNIGENT_DATA_DIR"] == harness.dataDirectory.path)
     #expect(launch.environment["PYTHONUNBUFFERED"] == "1")
+    #expect(launch.environment["OMNIGENT_NATIVE_BROWSER_AVAILABLE"] == "1")
     #expect(launch.environment["OMNIGENT_FEATURES"] == "harness_install")
     #expect(launch.environment["OMNIGENT_LOG_TO_STDERR"] == "1")
     #expect(launch.environment["DYLD_INSERT_LIBRARIES"] == nil)
