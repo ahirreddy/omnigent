@@ -66,6 +66,7 @@ public struct TabsPlayground: View {
           openConversation: { model.openChat(PreviewData.sessionID) })
       case .browser, .agentBrowser:
         SamplePage(tab: tab)
+      case .pullRequest: Text(TabKind.pullRequest.label)
       case .remoteBrowser:
         if let remoteBrowser { remoteBrowser } else { SamplePage(tab: tab) }
       case .newTab, .newSession, .inbox, .canvas, .automations, .workflows, .usage, .project, .grid,

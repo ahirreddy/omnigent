@@ -15,6 +15,7 @@ struct PaletteAdapter: ViewModifier {
   @Binding var selection: SidebarDestination?
   var savedViews: [SidebarSavedView] = []
   var savedViewActions: SidebarSavedViewActions?
+  var openAllPullRequests: (@MainActor () -> Void)?
   @State private var showsFeatureOverrides = false
   @Environment(\.openSettingsAt) private var openSettingsAt
   #if os(iOS)
@@ -72,6 +73,7 @@ struct PaletteAdapter: ViewModifier {
     // Gated as the sidebar rows are, on what the server offers.
     state.quickPickAvailable = connection.pages?.featureDefault(.quickPick) != nil
     state.usesFuzzySearch = !state.quickPickAvailable || connection.pages?.quickPickEnabled == true
+    state.showsPullRequests = openAllPullRequests != nil
     state.showsAutomations = connection.pages?.offered?.automations == true
     state.showsWorkflows = connection.pages?.offered?.workflows == true
     state.showsUsage = connection.pages?.offered?.usage == true
@@ -200,6 +202,7 @@ struct PaletteAdapter: ViewModifier {
     switch target {
     case .featureOverrides, .enableQuickPick: featureCommand(target)
     case .sidebarView(let command): savedViewActions?.perform(command)
+    case .pullRequests: openAllPullRequests?()
     case .nextRequest: nextRequest()
     case .server(let url):
       selection = nil

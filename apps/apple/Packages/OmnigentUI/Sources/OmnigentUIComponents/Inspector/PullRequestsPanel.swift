@@ -1,19 +1,36 @@
+public import Foundation
 import OmnigentPlatform
-import SwiftUI
+public import SwiftUI
 
 /// The Pull Requests tab: the session's linked PRs with Link and Refresh, or the one the user
 /// opened (``PullRequestDetailView``).
-struct PullRequestsPanel: View {
+public struct PullRequestsPanel: View {
   let state: PullRequestsPanelState
   var extras = PullRequestPanelExtras()
   let open: (@MainActor (URL) -> Void)?
   let refresh: (@MainActor () -> Void)?
 
+  private let autoSelectSingle: Bool
+
+  /// The pull request list or detail in a session inspector or its own tab.
+  public init(
+    state: PullRequestsPanelState, extras: PullRequestPanelExtras,
+    open: (@MainActor (URL) -> Void)?, refresh: (@MainActor () -> Void)?,
+    autoSelectSingle: Bool = true
+  ) {
+    self.state = state
+    self.extras = extras
+    self.open = open
+    self.refresh = refresh
+    self.autoSelectSingle = autoSelectSingle
+  }
+
   @State private var linking = false
 
   private var actions: PullRequestPanelActions { extras.actions }
 
-  var body: some View {
+  /// The linked list or the selected pull request.
+  public var body: some View {
     Group {
       if let detail = extras.detail {
         PullRequestDetailView(
@@ -41,7 +58,7 @@ struct PullRequestsPanel: View {
     .whileVisible(actions.watch)
     // One linked PR has no list to choose from, so it shows at once, as on the web.
     .onChange(of: soleURL, initial: true) { _, url in
-      if let url, extras.detail == nil { actions.select?(url) }
+      if autoSelectSingle, let url, extras.detail == nil { actions.select?(url) }
     }
   }
 
@@ -69,6 +86,9 @@ struct PullRequestsPanel: View {
         }
         .help("Link a pull request to this session")
         .accessibilityIdentifier("pr-link")
+      }
+      if let open = extras.openInTab {
+        Button("Open in Tab", systemImage: "rectangle.on.rectangle", action: open)
       }
       if let refresh {
         Button(action: refresh) {

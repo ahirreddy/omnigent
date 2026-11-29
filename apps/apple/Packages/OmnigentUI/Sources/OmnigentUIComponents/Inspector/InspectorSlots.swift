@@ -258,6 +258,8 @@ public struct WorkspaceSlots {
 
 /// The panel's on-demand choices and the state of its changes.
 public struct PullRequestPanelExtras {
+  /// Opens the current panel content in its own tab.
+  public var openInTab: (@MainActor () -> Void)?
   /// The user checked an uncertain change on its provider.
   public var acknowledgeWrite: (@MainActor () -> Void)?
   /// The host could not refresh previously loaded detail.

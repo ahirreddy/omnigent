@@ -202,6 +202,7 @@ extension WindowTabs {
   func newTabActions(replacing id: String?) -> NewTabPageActions {
     var actions = NewTabPageActions()
     guard let current = groups.currentSessionID else { return actions }
+    actions.openPullRequests = pullRequestLauncher(replacing: id)
     if let conversation = session.connection.openConversation(current),
       SessionToolsAdapter.offersSideChat(conversation)
     {

@@ -74,6 +74,7 @@ extension WindowTabs {
     routes.openBrowserHandoff = { target, tabID, remote in
       openHandoffTab(in: target, tabID: tabID, remote: remote)
     }
+    routes.openPullRequest = { openPullRequest(in: sessionID, url: $0) }
     routes.openChild = openChildTab
     let forks = session.forkedSideChats
     routes.awaitForkedSideChat = {

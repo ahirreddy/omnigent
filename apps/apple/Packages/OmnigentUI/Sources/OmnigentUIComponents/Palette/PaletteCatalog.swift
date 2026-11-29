@@ -87,6 +87,12 @@ enum PaletteCatalog {
           id: "automations", title: "Go to Automations", detail: state.scope, symbol: "clock",
           keywords: ["scheduled", "recurring", "cron"], target: .automations))
     }
+    if state.showsPullRequests {
+      pages.append(
+        PaletteEntry(
+          id: "all-pull-requests", title: "Show all pull requests",
+          detail: "This session", symbol: TabKind.pullRequest.systemImage, target: .pullRequests))
+    }
     if state.showsWorkflows {
       pages.append(
         PaletteEntry(

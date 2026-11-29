@@ -27,6 +27,8 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   case grid(id: String)
   /// A session's conversation.
   case chat(sessionID: String)
+  /// The session’s linked pull requests, or the selected provider URL.
+  case pullRequest(sessionID: String, url: String?)
   /// A user shell of a session.
   case terminal(sessionID: String, terminalID: String)
   /// A session harness's own TUI, in tabs saved before the chat showed it; dropped on load.
@@ -50,7 +52,9 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   public var sessionID: String? {
     switch self {
     case .chat(let id), .harness(let id), .agentBrowser(let id): id
-    case .terminal(let id, _), .sideChat(let id, _), .remoteBrowser(let id, _): id
+    case .terminal(let id, _), .sideChat(let id, _), .remoteBrowser(let id, _),
+      .pullRequest(let id, _):
+      id
     case .sideChatSession(let id, _), .subagent(let id, _): id
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
       .extensionPage, .project, .grid, .browser:
@@ -66,7 +70,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .subagent(_, let childID): childID
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
       .extensionPage, .project, .grid, .terminal, .harness, .sideChat, .browser, .agentBrowser,
-      .remoteBrowser:
+      .remoteBrowser, .pullRequest:
       nil
     }
   }
@@ -98,6 +102,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .browser: .browser
     case .agentBrowser: .agentBrowser
     case .remoteBrowser: .remoteBrowser
+    case .pullRequest: .pullRequest
     }
   }
 
@@ -107,7 +112,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     switch self {
     case .newTab, .newSession, .nestedSession, .browser: false
     case .inbox, .canvas, .automations, .workflows, .usage, .extensionPage, .project, .grid, .chat,
-      .terminal, .harness, .sideChat, .subagent, .agentBrowser, .remoteBrowser:
+      .terminal, .harness, .sideChat, .subagent, .agentBrowser, .remoteBrowser, .pullRequest:
       true
     // Every new side chat is a tab of its own until it has a session.
     case .sideChatSession(_, let childID): childID != nil
@@ -142,7 +147,7 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .grid(let id): .grid(id)
     case .project(let id): .project(id)
     case .newTab, .terminal, .harness, .sideChat, .sideChatSession, .subagent, .browser,
-      .agentBrowser, .remoteBrowser:
+      .agentBrowser, .remoteBrowser, .pullRequest:
       nil
     }
   }

@@ -18,6 +18,8 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
   case agentBrowser
   /// A browser running on the agent's machine, streamed as video.
   case remoteBrowser
+  /// A session’s linked pull requests or one pull request.
+  case pullRequest
   /// The new-session form.
   case newSession
   /// The Inbox.
@@ -48,6 +50,7 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     case .browser: "globe"
     case .agentBrowser: "globe.badge.chevron.backward"
     case .remoteBrowser: "network"
+    case .pullRequest: "arrow.triangle.pull"
     case .newSession: "square.and.pencil"
     case .inbox: "tray"
     case .canvas: "square.grid.2x2"
@@ -71,6 +74,7 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     case .browser: "Browser"
     case .agentBrowser: "Agent browser"
     case .remoteBrowser: "Remote browser"
+    case .pullRequest: "Pull Requests"
     case .newSession: "New session"
     case .inbox: "Inbox"
     case .canvas: "Canvas"

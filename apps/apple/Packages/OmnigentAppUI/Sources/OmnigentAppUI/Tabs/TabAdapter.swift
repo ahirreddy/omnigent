@@ -67,8 +67,8 @@ enum TabAdapter {
       item.subtitle = session.connection.sessionList.sessionWithoutActivity(sessionID)?.title
       item.status = row.map(terminalStatus) ?? .none
       item.canDuplicate = false
-    case .remoteBrowser(let sessionID, let tabID):
-      remoteItem(&item, tab: tab, session: session, sessionID: sessionID, tabID: tabID)
+    case .pullRequest, .remoteBrowser:
+      resourceItem(&item, tab: tab, session: session)
     case .browser(let browserID):
       if let status = browser?.status(of: browserID) {
         item.title = pageTitle(status.title, url: status.url)
@@ -237,7 +237,7 @@ enum TabAdapter {
       .agentBrowser:
       nil
     case .chat, .terminal, .harness, .sideChat, .sideChatSession, .subagent, .browser,
-      .remoteBrowser, .extensionPage:
+      .remoteBrowser, .pullRequest, .extensionPage:
       item(tab, session: session, browser: browser).title
     }
   }
@@ -323,5 +323,25 @@ extension TabAdapter {
     guard let sessionID = session.tabs.tab(tab.id)?.sessionID else { return false }
     return session.connection.openConversation(sessionID)?.decisions.browserHandoff(
       remote: remote, tabID: tabID) != nil
+  }
+}
+
+extension TabAdapter {
+  private static func resourceItem(_ item: inout TabItemState, tab: AppTab, session: ServerSession)
+  {
+    switch tab.content {
+    case .pullRequest(let sessionID, let url):
+      if let url, let address = URL(string: url) {
+        item.title = tab.title ?? "PR #" + address.lastPathComponent
+        item.link = address
+      } else {
+        item.title = TabKind.pullRequest.label
+      }
+      item.subtitle = session.connection.sessionList.sessionWithoutActivity(sessionID)?.title
+      item.canDuplicate = false
+    case .remoteBrowser(let sessionID, let tabID):
+      remoteItem(&item, tab: tab, session: session, sessionID: sessionID, tabID: tabID)
+    default: break
+    }
   }
 }

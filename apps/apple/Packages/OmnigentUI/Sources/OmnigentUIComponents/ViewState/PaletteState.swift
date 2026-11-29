@@ -6,6 +6,8 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case focusedCommand(String)
   /// Run an action from the same mounted page or sidebar that offered it.
   case pageCommand(source: UUID, id: String)
+  /// The current session’s linked pull requests.
+  case pullRequests
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
   /// Configure device-local UI features advertised by this server.
@@ -126,6 +128,8 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var quickPickAvailable = false
   /// Use fuzzy matches for commands and session names.
   public var usesFuzzySearch = true
+  /// The session host serves the pull request page.
+  public var showsPullRequests = false
   /// Current server's display name.
   public var scope: String
   /// Available sessions, newest first.

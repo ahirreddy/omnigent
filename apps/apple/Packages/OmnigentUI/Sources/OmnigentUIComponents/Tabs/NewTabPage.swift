@@ -39,6 +39,8 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
 /// What the new-tab page does. Each action replaces the new tab with what it opens in the
 /// page's session.
 public struct NewTabPageActions {
+  /// Opens the current session’s linked pull request list.
+  public var openPullRequests: (@MainActor () -> Void)?
   /// Start a side chat of the session; `nil` hides it.
   public var newSideChat: (@MainActor () -> Void)?
   /// Open a new terminal: a declared terminal name, or `nil` while the declared names are not
@@ -74,7 +76,7 @@ public struct NewTabPageActions {
 
   /// Whether anything opens in the session.
   func offersLaunchers(in state: NewTabPageState) -> Bool {
-    newSideChat != nil || newTerminal != nil || browser(in: state) != nil
+    openPullRequests != nil || newSideChat != nil || newTerminal != nil || browser(in: state) != nil
       || openRemoteBrowser != nil
   }
 }
@@ -163,6 +165,12 @@ public struct NewTabPage: View {
       }
       if let newTerminal = actions.newTerminal {
         terminal(newTerminal)
+      }
+      if let open = actions.openPullRequests {
+        launcher(
+          "Pull Requests", detail: "Pull requests linked to this session",
+          systemImage: TabKind.pullRequest.systemImage,
+          identifier: "newtab-pull-requests", action: open)
       }
       if let openBrowser = actions.browser(in: state) {
         launcher(

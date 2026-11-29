@@ -64,6 +64,10 @@ struct NewTabMenu: View {
     if let newTerminal = actions.newTerminal {
       terminal(newTerminal)
     }
+    if let open = actions.openPullRequests {
+      Button("Pull Requests", systemImage: TabKind.pullRequest.systemImage, action: open)
+        .accessibilityIdentifier("tab-new-pull-requests")
+    }
     if let openBrowser = actions.browser(in: options.state) {
       Button("Browser", systemImage: "globe", action: openBrowser)
         .accessibilityIdentifier("tab-new-browser")

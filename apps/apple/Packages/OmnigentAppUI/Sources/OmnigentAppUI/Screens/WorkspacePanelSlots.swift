@@ -42,6 +42,10 @@ struct WorkspacePanelSlots {
       slots.refreshPullRequests = { Task { await panel.reloadPullRequests() } }
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
         panel, canEdit: canEdit, sandbox: pullRequestSandbox)
+      if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
+        slots.pullRequestPanel.actions.select = { open($0) }
+        slots.pullRequestPanel.openInTab = { open(panel.openPullRequest) }
+      }
     }
     guard let workspace else { return slots }
     let mention = composer.map { composer in { (path: String) in composer.addMention(path) } }

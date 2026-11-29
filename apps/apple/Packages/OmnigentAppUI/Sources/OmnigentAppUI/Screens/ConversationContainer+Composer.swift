@@ -12,7 +12,7 @@ extension ConversationContainer {
     SessionToolsAdapter.add(to: &extras, store: conversation, summary: summary, routes: toolRoutes)
     if let panel {
       let composer = conversation.composer
-      let showPullRequests = toolRoutes.showPullRequests
+      let showPullRequests = showPullRequestInspector
       extras.openReviewComment = { id in
         guard let comment = composer.reviewComments.first(where: { $0.id == id }) else { return }
         showPullRequests()

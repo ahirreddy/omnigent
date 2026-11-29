@@ -116,7 +116,7 @@ public struct ConnectedServerView: View {
       PaletteAdapter(
         session: session, selection: $selection,
         savedViews: savedViewAccount.map(sidebar.savedViews.views) ?? [],
-        savedViewActions: savedViewActions)
+        savedViewActions: savedViewActions, openAllPullRequests: windowTabs.pullRequestLauncher())
     )
     .modifier(SidebarSavedViewPrompt(model: sidebar, account: savedViewAccount))
     .background { SidebarSessionShortcuts(open: openNumberedSession) }
@@ -344,17 +344,15 @@ extension ConnectedServerView {
     let tabs = session.tabs
     return Group {
       switch tab.content {
-      case .chat, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
+      case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows,
+        .usage,
         .grid,
         .extensionPage, .project:
-        detail(tab.content.destination)
+        detail(tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
       case .newTab:
         newTabPage(tab, routes: routes)
       case .terminal(let sessionID, let terminalID):
         terminalTab(tab.id, sessionID: sessionID, terminalID: terminalID, routes: routes)
-      // The agent's terminal shows in its session's chat; a tab left for it shows that chat.
-      case .harness(let sessionID):
-        detail(.session(sessionID))
       case .sideChat(let sessionID, let rowID):
         SideChatTabContainer(
           session: session, sessionID: sessionID, rowID: rowID,
@@ -368,6 +366,11 @@ extension ConnectedServerView {
       case .agentBrowser(let sessionID):
         AgentBrowserTabContainer(
           host: tabContext.browser, sessionID: sessionID, showChat: { tabs.showChat(sessionID) })
+      case .pullRequest(let sessionID, let url):
+        PullRequestTabPage(
+          session: session, sessionID: sessionID, url: url,
+          opener: linkOpener(from: .tab(tab.id), in: sessionID),
+          open: { routes.openPullRequest(in: sessionID, url: $0) })
       case .remoteBrowser(let sessionID, let tabID):
         remoteBrowser(tab, sessionID: sessionID, tabID: tabID, routes: routes)
 

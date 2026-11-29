@@ -14,11 +14,11 @@ import Testing
 @MainActor
 @Suite("Window tab actions", .timeLimit(.minutes(1)))
 struct WindowTabsActionsTests {
-  private final class Failures {
+  final class Failures {
     var messages: [String] = []
   }
 
-  private struct Window {
+  struct Window {
     let session: ServerSession
     var tabs: WindowTabs
     let browser: FakeBrowserHost
@@ -26,7 +26,7 @@ struct WindowTabsActionsTests {
     let server: AppServer
   }
 
-  private func window(
+  func window(
     _ server: AppServer = threeSessionServer(), remote: (any RemoteBrowserConnecting)? = nil
   ) async throws -> Window {
     SystemSideEffects.install()

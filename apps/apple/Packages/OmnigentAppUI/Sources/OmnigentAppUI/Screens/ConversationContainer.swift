@@ -14,7 +14,6 @@ struct ConversationContainer: View {
   let summary: OmnigentCoreFFI.SessionSummary?
   let terminals: TerminalStore?
   let workspace: WorkspaceBrowserModel?
-  /// The right panel's server data (panel features, pull requests).
   let panel: SessionPanelStore?
   /// The Tasks tab's journal.
   var tasks: SessionTasksStore?
@@ -42,7 +41,6 @@ struct ConversationContainer: View {
   /// A session's title, for the line over a message another session sent.
   var sessionTitle: @MainActor (String) -> String? = { _ in nil }
   var answerSessions: AnswerSessionDirectory?
-  /// Opens the session's terminals and side chats as tabs.
   var tabRoutes: ConversationTabRoutes?
   /// The terminals the agent declares, for New Terminal.
   var terminalNames: DeclaredTerminals = .unknown
@@ -245,15 +243,19 @@ struct ConversationContainer: View {
     return composer
   }
 
+  func showPullRequestInspector() {
+    if let panel = tabRoutes?.windowPanel {
+      panel.show(.pullRequests)
+    } else {
+      inspectorTab = .pullRequests
+      panelRoute.choice = .open
+    }
+  }
+
   /// What the Add menu and the tray's indicators open.
   var toolRoutes: SessionToolsAdapter.Routes {
     let showPullRequests: @MainActor () -> Void = {
-      if let panel = tabRoutes?.windowPanel {
-        panel.show(.pullRequests)
-      } else {
-        inspectorTab = .pullRequests
-        panelRoute.choice = .open
-      }
+      if !showPullRequestTab(nil) { showPullRequestInspector() }
     }
     return SessionToolsAdapter.Routes(
       openSession: tabRoutes?.openSession ?? openSession,
@@ -266,6 +268,7 @@ struct ConversationContainer: View {
       },
       report: { failures.append($0) },
       showPullRequest: { [panel] url in
+        if showPullRequestTab(url) { return }
         showPullRequests()
         Task { await panel?.showPullRequest(url) }
       })

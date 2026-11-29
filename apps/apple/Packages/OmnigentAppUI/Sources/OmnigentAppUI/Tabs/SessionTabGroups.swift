@@ -321,7 +321,7 @@ extension SessionTabGroups {
       .extensionPage, .harness:
       false
     case .newTab, .chat, .terminal, .sideChat, .sideChatSession, .subagent, .browser,
-      .agentBrowser, .remoteBrowser:
+      .agentBrowser, .remoteBrowser, .pullRequest:
       true
     }
   }

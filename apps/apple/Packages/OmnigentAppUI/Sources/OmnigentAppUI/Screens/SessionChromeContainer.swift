@@ -132,8 +132,18 @@ struct SessionSurface {
     SessionToolsAdapter.Routes(
       openSession: open, openNewSideChat: chat.tabRoutes?.openNewSideChat,
       awaitForkedSideChat: chat.tabRoutes?.awaitForkedSideChat,
-      showPullRequests: { [kept] in kept.show(.pullRequests) }, showGoal: {}, report: report,
+      showPullRequests: { [kept] in
+        if chat.panel?.usesHostPullRequests == true, let open = chat.tabRoutes?.openPullRequest {
+          open(nil)
+        } else {
+          kept.show(.pullRequests)
+        }
+      }, showGoal: {}, report: report,
       showPullRequest: { [kept, panel = chat.panel] url in
+        if panel?.usesHostPullRequests == true, let open = chat.tabRoutes?.openPullRequest {
+          open(url)
+          return
+        }
         kept.show(.pullRequests)
         Task { await panel?.showPullRequest(url) }
       })
@@ -226,7 +236,7 @@ extension AppTabContent {
     case .sideChatSession(_, let childID): childID != nil
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
       .extensionPage, .project, .grid, .terminal, .sideChat, .browser, .agentBrowser,
-      .remoteBrowser:
+      .remoteBrowser, .pullRequest:
       false
     }
   }
