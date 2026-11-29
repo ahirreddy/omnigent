@@ -220,10 +220,15 @@
       #expect(opened.item(named: "Deep")?.isEnabled == false)
     }
 
-    @Test("Smart Routing is named in the status line and can be turned off from the menu")
-    func smartRouting() throws {
+    @Test(
+      "Smart Routing shows the running model when reported and can be turned off",
+      arguments: [false, true])
+    func smartRouting(hasReport: Bool) throws {
       var configuration = ComposerConfiguration(modelOptions: Self.models, selectedModelId: "fast")
       configuration.smartRouting = .enabled
+      configuration.usesModelReport = hasReport
+      configuration.baseModel = hasReport ? "fast" : nil
+      let title = hasReport ? "Fast · Smart Routing" : "Smart Routing"
       var extras = ComposerExtraActions()
       var turnedOn: [Bool] = []
       extras.setSmartRouting = { turnedOn.append($0) }
@@ -231,8 +236,8 @@
         ComposerViewState(configuration: configuration),
         actions: ComposerActions(send: {}, selectModel: { _ in }, extras: extras))
       defer { screen.close() }
-      #expect(try screen.shows(ComposerConfiguration.smartRoutingTitle))
-      let opened = try menu(holding: ComposerConfiguration.smartRoutingTitle, on: screen)
+      #expect(try screen.shows(title))
+      let opened = try menu(holding: title, on: screen)
       try screen.choose(ComposerConfiguration.smartRoutingTitle, in: opened)
       #expect(turnedOn == [false])
     }

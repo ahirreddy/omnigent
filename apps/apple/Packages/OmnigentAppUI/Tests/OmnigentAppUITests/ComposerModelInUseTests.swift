@@ -78,6 +78,19 @@ struct ComposerModelInUseTests {
     return configured
   }
 
+  @Test(
+    "Smart Routing shows the confirmed model in both native harnesses",
+    arguments: ["claude-native", "codex-native"])
+  func routedModel(harness: String) {
+    var settings = Fixtures.settings(harness: harness, modelOverride: .value(value: "requested"))
+    settings.routingMode = "on"
+    #expect(ComposerAdapter.configuration(settings).modelTitle == "Smart Routing")
+    settings.baseModel = "running"
+    let routed = ComposerAdapter.configuration(settings)
+    #expect(routed.modelTitle == "running · Smart Routing")
+    #expect(routed.pickedModelId != "requested")
+  }
+
   @Test("With no model named, the menu shows the one the session has been running on")
   func modelInUse() async throws {
     let usage = OmnigentCoreFFI.EventSection(

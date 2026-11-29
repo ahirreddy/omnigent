@@ -146,8 +146,12 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
 
   /// The model the chip names: the choice, else what the default resolves to.
   public var modelTitle: String {
+    if usesModelReport, let reported = baseModel {
+      let label = selectedModel?.label ?? reported
+      return isSmartRoutingOn ? "\(label) · \(Self.smartRoutingTitle)" : label
+    }
     if isSmartRoutingOn { return Self.smartRoutingTitle }
-    if usesModelReport { return selectedModel?.label ?? baseModel ?? "Model not reported" }
+    if usesModelReport { return "Model not reported" }
     return selectedModel?.label ?? selectedModelId ?? resolvedDefaultModelName ?? "Agent default"
   }
 
