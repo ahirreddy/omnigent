@@ -33,6 +33,7 @@ nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
 @MainActor
 final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
+    var sessionID: String
     var rows: [Row]
     var isRunning: Bool
     var timestamps: [String: Date]
@@ -41,6 +42,7 @@ final class TranscriptLayoutMemo {
     var viewerName: String?
 
     init(_ state: ConversationViewState) {
+      sessionID = state.header.id
       rows = state.rows
       isRunning = state.header.status == .running
       timestamps = state.timestamps
@@ -73,6 +75,7 @@ final class TranscriptLayoutMemo {
     var blocks: [CLIBlockEntry] = []
   }
 
+  private var toolRuns = ToolRunPresentation()
   private var inputs: Inputs?
   private var prefix: Prefix?
   /// ``cachedEntries`` start with the prefix's entries.
@@ -156,6 +159,10 @@ final class TranscriptLayoutMemo {
     guard current != inputs else { return }
     let signpost = PerformanceSignposts.transcript.beginInterval("layout")
     defer { PerformanceSignposts.transcript.endInterval("layout", signpost) }
+    if inputs?.sessionID != current.sessionID {
+      toolRuns = ToolRunPresentation()
+      prefix = nil
+    }
     inputs = current
     computations += 1
     cachedBlocks = []
@@ -177,12 +184,14 @@ final class TranscriptLayoutMemo {
       split > 0
     else {
       prefix = nil
-      cachedEntries = Self.entries(TranscriptView.segments(for: state), state, decorations)
+      let segments = toolRuns.segments(
+        for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
+      cachedEntries = Self.entries(segments, state, decorations)
       return false
     }
     let tailRows = state.rows[split...]
-    let tail = TurnLayout.segments(
-      TranscriptLayout.items(for: Array(tailRows)), isRunning: isRunning)
+    let tail = toolRuns.segments(
+      for: Array(tailRows), timestamps: state.timestamps, isRunning: isRunning)
     let tailResponses = Set(tailRows.compactMap(\.responseId))
     if let prefix, prefix.decorations == decorations, prefix.rows.count == split,
       prefix.responseIDs.isDisjoint(with: tailResponses),
@@ -194,14 +203,16 @@ final class TranscriptLayoutMemo {
       return true
     }
     let prefixRows = Array(state.rows[..<split])
-    let head = TurnLayout.segments(
-      TranscriptLayout.items(for: prefixRows), isRunning: isRunning, closesLastTurn: true)
+    let head = toolRuns.segments(
+      for: prefixRows, timestamps: state.timestamps, isRunning: isRunning, closesLastTurn: true)
     let responses = Set(prefixRows.compactMap(\.responseId))
     guard responses.isDisjoint(with: tailResponses) else {
       // A response continues past the user's message (a steer): its "Worked for" belongs to the
       // answer after it, so the turns are decorated together and nothing is kept.
       self.prefix = nil
-      cachedEntries = Self.entries(head + tail, state, decorations)
+      let all = toolRuns.segments(
+        for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
+      cachedEntries = Self.entries(all, state, decorations)
       return false
     }
     let headEntries = Self.entries(head, state, decorations)

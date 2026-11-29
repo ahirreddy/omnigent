@@ -28,7 +28,7 @@ nonisolated struct CLIWork: Sendable {
     var work = Self(spec: CLIWorkSpec(cells: []), targets: [:])
     for item in items {
       switch item {
-      case .message:
+      case .message, .toolFragment:
         return nil
       case .activity(let row):
         guard work.addActivity(row, palette: palette, expansions: expansions) else { return nil }

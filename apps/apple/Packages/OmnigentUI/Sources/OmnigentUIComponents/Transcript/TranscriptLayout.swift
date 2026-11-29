@@ -10,8 +10,9 @@ nonisolated struct ToolEntry: Hashable, Sendable, Identifiable {
   var primary: Row? { call ?? result }
 
   var isRunning: Bool {
-    if call?.isStreaming == true || result?.isStreaming == true { return true }
-    let status = (result?.activity?.status ?? call?.activity?.status)?.lowercased()
+    let latest = result ?? call
+    if latest?.isStreaming == true { return true }
+    let status = latest?.activity?.status?.lowercased()
     if result == nil, call?.activity?.kind == .toolCall {
       return status == nil || status == "in_progress" || status == "running"
     }
@@ -29,10 +30,12 @@ nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
   case message(Row)
   case tools(id: String, entries: [ToolEntry])
   case activity(Row)
+  case toolFragment(ToolRunFragment)
 
   var id: String {
     switch self {
     case .message(let row), .activity(let row): row.id
+    case .toolFragment(let fragment): fragment.id
     case .tools(let id, _): "tools:\(id)"
     }
   }
@@ -43,14 +46,16 @@ nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
   var rows: [Row] {
     switch self {
     case .message(let row), .activity(let row): [row]
+    case .toolFragment(let fragment):
+      fragment.entries.flatMap { [$0.call, $0.result].compactMap(\.self) }
     case .tools(_, let entries):
       entries.flatMap { [$0.call, $0.result].compactMap(\.self) }
     }
   }
 }
 
-/// Folds rows into transcript items in one pass: consecutive tool calls, tool results and
-/// native tools become one group, with each result attached to its call.
+/// Groups consecutive calls while attaching a result to its originating execution, including
+/// results delivered after an intervening message.
 nonisolated enum TranscriptLayout {
   static let toolKinds: Set<ActivityKind> = [.toolCall, .toolResult, .nativeTool]
 
@@ -58,14 +63,13 @@ nonisolated enum TranscriptLayout {
     var items: [TranscriptItem] = []
     items.reserveCapacity(rows.count)
     var group: [ToolEntry] = []
-    var callIndex: [String: Int] = [:]
+    let (results, pairedResultIDs) = pairedResults(rows)
 
     func flush() {
       // A journal write the chat marks with a task or plan line gets no row of its own.
       let shown = group.filter { !JournalWrite.repeatsMarker($0) }
       if let first = shown.first { items.append(.tools(id: first.id, entries: shown)) }
       group.removeAll(keepingCapacity: true)
-      callIndex.removeAll(keepingCapacity: true)
     }
 
     for row in rows where !row.isActivityOnly {
@@ -79,22 +83,39 @@ nonisolated enum TranscriptLayout {
         items.append(.activity(row))
         continue
       }
-      if activity.kind == .toolResult, let callID = row.callId, let index = callIndex[callID],
-        group[index].result == nil
-      {
-        group[index].result = row
-        continue
-      }
       if activity.kind == .toolResult {
-        group.append(ToolEntry(call: nil, result: row))
+        if !pairedResultIDs.contains(row.id) { group.append(ToolEntry(call: nil, result: row)) }
       } else {
-        if let callID = row.callId { callIndex[callID] = group.count }
-        group.append(ToolEntry(call: row, result: nil))
+        group.append(ToolEntry(call: row, result: results[row.id]))
       }
     }
     flush()
     return items
   }
+  private static func pairedResults(_ rows: [Row]) -> ([String: Row], Set<String>) {
+    var pending: [String: [String: String]] = [:]
+    var results: [String: Row] = [:]
+    var paired: Set<String> = []
+    for row in rows where row.role == .tool && !row.isActivityOnly {
+      guard let call = row.callId, let kind = row.activity?.kind else { continue }
+      let response = row.responseId ?? ""
+      if kind == .toolCall || kind == .nativeTool {
+        pending[call, default: [:]][response] = row.id
+      } else if kind == .toolResult, let calls = pending[call] {
+        // Older rows may lack a response ID. A bare call ID must then be unambiguous.
+        let match = calls[response] != nil ? response : calls.count == 1 ? calls.keys.first : nil
+        if let match, match == response || match.isEmpty || response.isEmpty,
+          let id = pending[call]?.removeValue(forKey: match)
+        {
+          results[id] = row
+          paired.insert(row.id)
+          if pending[call]?.isEmpty == true { pending.removeValue(forKey: call) }
+        }
+      }
+    }
+    return (results, paired)
+  }
+
 }
 
 /// The journal writes whose accepted calls the chat marks with a task marker or a plan line

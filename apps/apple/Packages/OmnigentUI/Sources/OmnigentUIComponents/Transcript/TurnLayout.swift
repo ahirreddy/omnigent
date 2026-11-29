@@ -165,15 +165,24 @@ nonisolated enum ToolRunSummary {
   }
 
   static func category(of title: String) -> Category? {
-    let name = title.lowercased()
-    let shell = ["bash", "shell", "exec", "sys_os_shell", "run_command", "terminal"]
+    let (server, tool) = ToolTitle.split(title)
+    guard server == nil else { return nil }
+    let name = tool.lowercased()
+    let shell = [
+      "bash", "shell", "local_shell", "exec", "exec_command", "shell_command", "sys_os_shell",
+      "run_command",
+      "terminal",
+    ]
     let list = ["ls", "list", "glob", "list_dir", "list_files"]
     let read = ["read", "view", "cat", "read_file", "sys_os_read", "open"]
     let edit = [
-      "edit", "write", "apply_patch", "multiedit", "str_replace", "sys_os_edit", "sys_os_write",
+      "edit", "write", "apply_patch", "patch", "notebookedit", "multiedit", "str_replace",
+      "sys_os_edit", "sys_os_write",
       "update",
     ]
-    let search = ["grep", "search", "find", "web_search", "websearch", "rg", "codebase_search"]
+    let search = [
+      "grep", "search", "find", "web_search", "websearch", "rg", "codebase_search",
+    ]
     if shell.contains(where: { name == $0 || name.hasPrefix("\($0)(") }) { return .shell }
     if list.contains(name) { return .list }
     if read.contains(name) { return .read }
@@ -183,10 +192,31 @@ nonisolated enum ToolRunSummary {
   }
 
   static func text(for titles: [String]) -> String {
+    label(titles.map(category(of:)))
+  }
+
+  static func text(for entries: [ToolEntry]) -> String {
+    label(
+      entries.map { entry in
+        guard let activity = entry.primary?.activity else { return nil }
+        let (server, name) = ToolTitle.split(activity.title)
+        if server == nil, name.lowercased() == "glob" { return .search }
+        let category = Self.category(of: activity.title)
+        guard category == .shell else { return category }
+        let fields = CLIToolArguments(activity.detail("arguments") ?? activity.summary)
+        guard let raw = fields.value(["command", "cmd", "script"]) else { return category }
+        let command = CLIToolCall.script(raw)
+        if command == "ls" || command.hasPrefix("ls ") { return .list }
+        if command == "cat" || command.hasPrefix("cat ") { return .read }
+        return category
+      })
+  }
+
+  private static func label(_ categories: [Category?]) -> String {
     var counts: [Category: Int] = [:]
     var other = 0
-    for title in titles {
-      if let category = category(of: title) {
+    for category in categories {
+      if let category {
         counts[category, default: 0] += 1
       } else {
         other += 1
@@ -275,12 +305,14 @@ extension TranscriptItem {
   nonisolated var isStreaming: Bool {
     switch self {
     case .message(let row), .activity(let row): row.isStreaming
+    case .toolFragment(let fragment): fragment.entries.contains(where: \.isRunning)
     case .tools(_, let entries): entries.contains(where: \.isRunning)
     }
   }
 
   /// Errors and side questions stay outside the fold so they are never hidden.
   nonisolated var staysVisible: Bool {
+    if case .toolFragment = self { return true }
     if case .activity(let row) = self {
       return row.activity?.kind == .error || row.activity?.kind == .sidechat
     }
@@ -290,6 +322,7 @@ extension TranscriptItem {
   nonisolated var responseID: String? {
     switch self {
     case .message(let row), .activity(let row): row.responseId
+    case .toolFragment(let fragment): fragment.entries.first?.primary?.responseId
     case .tools(_, let entries): entries.first?.primary?.responseId
     }
   }

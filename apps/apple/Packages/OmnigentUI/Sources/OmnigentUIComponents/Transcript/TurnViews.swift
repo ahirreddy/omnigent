@@ -89,6 +89,7 @@ struct TranscriptItemView: View {
     switch item {
     case .message(let row):
       MessageRowView(row: row, decoration: decorations[row.id] ?? MessageDecoration())
+    case .toolFragment(let fragment): ToolRunFragmentView(fragment: fragment)
     case .tools(_, let entries): ToolGroupView(entries: entries)
     case .activity(let row): ActivityRowView(row: row)
     }

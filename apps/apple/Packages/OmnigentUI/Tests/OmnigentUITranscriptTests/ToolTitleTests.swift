@@ -31,7 +31,7 @@ struct ToolTitleTests {
       ToolCall("sys_os_shell", ["command": "ls"], "$ ls"),
       ToolCall("mcp__omnigent__sys_os_shell", ["command": "ls"], "$ ls"),
       ToolCall("bash", ["command": "ls"], "$ ls"),
-      ToolCall("Bash", ["command": "ls", "description": "List files"], "List files"),
+      ToolCall("Bash", ["command": "ls", "description": "List files"], "$ ls"),
       ToolCall("apply_patch", ["changes": [["path": "a.swift"]]], "Edit a.swift"),
       ToolCall("apply_patch", ["changes": [["path": "a"], ["path": "b"]]], "Edit 2 files"),
       ToolCall("apply_patch", ["changes": []], "Apply patch"),
@@ -75,9 +75,18 @@ struct ToolTitleTests {
   @Test("only the first line shows, bounded")
   func longCommands() throws {
     let many = try json(["command": "first\nsecond"])
-    #expect(ToolTitle.text(tool: "bash", arguments: many) == "$ first")
+    #expect(ToolTitle.text(tool: "bash", arguments: many) == "$ first +1 line")
     let huge = try json(["command": String(repeating: "x", count: 100_000)])
     #expect(ToolTitle.text(tool: "bash", arguments: huge).count == 200)
+  }
+
+  @Test("core display fields preserve commands, paths and the remaining script lines")
+  func coreToolArguments() {
+    #expect(ToolTitle.text(tool: "Read", arguments: "file_path: README.md") == "Read README.md")
+    let arguments = "cmd: /bin/zsh\n-lc\n# check files\npwd \\\n  && ls\n\n"
+    #expect(ToolTitle.text(tool: "exec_command", arguments: arguments) == "$ pwd +2 lines")
+    #expect(
+      ToolTitle.text(tool: "Bash", arguments: "command: ls\ndescription: List files") == "$ ls")
   }
 
   @Test("the login-shell wrapper comes off only when one word follows it")

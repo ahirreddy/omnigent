@@ -12,10 +12,34 @@ nonisolated enum ToolTitle {
   /// - Returns: A formatted title, else the name as a sentence-case label.
   static func text(tool: String, arguments: String?) -> String {
     let (server, name) = split(tool)
-    let formatted = server == nil ? format(name, arguments: object(arguments)) : nil
+    var values = object(arguments)
+    if server == nil, let arguments {
+      let fields = CLIToolArguments(arguments)
+      if ToolRunSummary.category(of: name) == .shell,
+        let command = fields.value(["command", "cmd", "script"])
+          ?? (fields.bare.isEmpty || fields.bare == "{}" ? nil : fields.bare)
+      {
+        return commandTitle(command)
+      }
+      if values.isEmpty {
+        for field in fields.fields { values[field.key] = field.value }
+      }
+    }
+    let formatted = server == nil ? format(name, arguments: values) : nil
     let title = formatted ?? humanized(name, server: server)
     let firstLine = title.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? title
     return String(firstLine.prefix(titleCharacters))
+  }
+
+  /// A script's first non-comment command and its remaining nonblank line count.
+  private static func commandTitle(_ command: String) -> String {
+    let lines = CLIToolCall.script(command).split(separator: "\n")
+      .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    var first = lines.first { !$0.hasPrefix("#") } ?? lines.first ?? ""
+    if first.hasSuffix("\\") { first = first.dropLast().trimmingCharacters(in: .whitespaces) }
+    let extra = max(0, lines.count - 1)
+    let suffix = extra > 0 ? " +\(extra) line\(extra == 1 ? "" : "s")" : ""
+    return "$ " + first.prefix(max(0, titleCharacters - 2 - suffix.count)) + suffix
   }
 
   /// Splits `mcp__linear__get_issue` and `linear__get_issue` into server and tool. Omnigent's own
@@ -208,6 +232,7 @@ nonisolated enum ToolTitle {
 extension Activity {
   /// The title to show: a tool call's reads as a person would say it, anything else as reported.
   var displayTitle: String {
-    kind == .toolCall ? ToolTitle.text(tool: title, arguments: detail("arguments")) : title
+    kind == .toolCall
+      ? ToolTitle.text(tool: title, arguments: detail("arguments") ?? summary) : title
   }
 }

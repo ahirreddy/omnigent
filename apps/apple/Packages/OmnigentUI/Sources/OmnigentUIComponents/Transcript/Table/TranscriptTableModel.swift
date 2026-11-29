@@ -92,7 +92,7 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
     switch segment {
     case .worked: .worked
     case .item(.message(let row)): row.role == .user ? .userMessage : .answer
-    case .item(.tools): .tools
+    case .item(.tools), .item(.toolFragment): .tools
     case .item(.activity): .activity
     }
   }
@@ -294,6 +294,7 @@ nonisolated struct TranscriptRowHeights: Sendable {
     case .worked: return 44
     case .item(.message(let row)): return textHeight(row.text) + (row.role == .user ? 48 : 56)
     case .item(.tools(_, let entries)): return 36 * CGFloat(max(1, entries.count)) + 24
+    case .item(.toolFragment): return 36
     case .item(.activity): return 48
     }
   }

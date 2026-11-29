@@ -305,6 +305,7 @@ struct CLIItemView: View {
       } else {
         CLIAssistantBlock(row: row, decoration: decorations[row.id] ?? MessageDecoration())
       }
+    case .toolFragment(let fragment): ToolRunFragmentView(fragment: fragment).transcriptColumn()
     case .tools(_, let entries): CLIToolLines(entries: entries)
     case .activity(let row): CLIActivityLine(row: row)
     }

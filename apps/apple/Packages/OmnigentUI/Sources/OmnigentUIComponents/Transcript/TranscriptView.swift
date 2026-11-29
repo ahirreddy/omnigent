@@ -320,8 +320,9 @@ public struct TranscriptView: View {
 extension TranscriptView {
   /// The transcript after turn folding.
   static func segments(for state: ConversationViewState) -> [TurnSegment] {
-    TurnLayout.segments(
-      TranscriptLayout.items(for: state.rows), isRunning: state.header.status == .running)
+    var toolRuns = ToolRunPresentation()
+    return toolRuns.segments(
+      for: state.rows, timestamps: state.timestamps, isRunning: state.header.status == .running)
   }
 
   /// The last settled assistant answer, whose actions stay visible while idle.

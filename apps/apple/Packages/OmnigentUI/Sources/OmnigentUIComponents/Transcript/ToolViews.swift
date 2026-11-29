@@ -106,16 +106,19 @@ struct DiffView: View {
 /// them and folds them once the run settles.
 struct ToolGroupView: View, Equatable {
   let entries: [ToolEntry]
+  var summarizesSingleCall = false
   // No choice follows the run: expanded while a tool runs, folded once the run settles.
   @RowDisclosure private var disclosure
 
-  static func == (lhs: Self, rhs: Self) -> Bool { lhs.entries == rhs.entries }
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.entries == rhs.entries && lhs.summarizesSingleCall == rhs.summarizesSingleCall
+  }
 
   private var isRunning: Bool { entries.contains(where: \.isRunning) }
   private var failures: Int { entries.count { $0.isFailure } }
 
   var body: some View {
-    if entries.count == 1, let entry = entries.first {
+    if !summarizesSingleCall, entries.count == 1, let entry = entries.first {
       ToolRowView(entry: entry)
     } else {
       let key = "tools-\(entries.first?.id ?? "")"
@@ -153,7 +156,7 @@ struct ToolGroupView: View, Equatable {
   private var groupTitle: String {
     isRunning
       ? "Working with \(entries.count) tools"
-      : ToolRunSummary.text(for: entries.map { $0.primary?.activity?.title ?? "" })
+      : ToolRunSummary.text(for: entries)
   }
 
 }
@@ -193,6 +196,7 @@ struct ToolRowView: View {
   }
 
   @ViewBuilder private var toolCard: some View {
+    let title = activity?.displayTitle ?? "Tool"
     let found = diff
     let diff = found?.summary
     VStack(alignment: .leading, spacing: 0) {
@@ -200,14 +204,16 @@ struct ToolRowView: View {
         isExpanded: disclosure.binding(disclosureKey),
         systemImage: activity?.kind.systemImage ?? "wrench.and.screwdriver",
         tint: entry.isFailure ? Theme.failure : .secondary,
-        title: activity?.displayTitle ?? "Tool",
+        title: title, titleLineLimit: 1, monospacedTitle: title.hasPrefix("$ "),
         subtitle: firstLine(entry.call?.activity?.summary ?? activity?.summary ?? ""),
         monospacedSubtitle: true, identifier: "tool-toggle-\(entry.id)"
       ) {
         HStack(spacing: Theme.Spacing.small) {
+          ToolExecutionTime(entry: entry)
           if let diff { DiffCountsView(added: diff.added, removed: diff.removed) }
           ActivityStatusView(
-            isRunning: entry.isRunning, isFailure: entry.isFailure, status: activity?.status)
+            isRunning: entry.isRunning, isFailure: entry.isFailure,
+            status: (entry.result ?? entry.call)?.activity?.status)
         }
       }
       if isExpanded {

@@ -63,6 +63,7 @@ struct ExpandableHeader<Accessory: View>: View {
   /// A bold lead before the title ("Thinking:").
   var titleLead: String?
   var titleLineLimit = 2
+  var monospacedTitle = false
   var subtitle: String?
   var monospacedSubtitle = false
   var isEnabled = true
@@ -105,7 +106,7 @@ struct ExpandableHeader<Accessory: View>: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
         titleText
-          .font(Theme.Typography.label)
+          .font(monospacedTitle ? Theme.codeFont : Theme.Typography.label)
           .foregroundStyle(.secondary)
           .lineLimit(titleLineLimit)
           .truncationMode(.tail)

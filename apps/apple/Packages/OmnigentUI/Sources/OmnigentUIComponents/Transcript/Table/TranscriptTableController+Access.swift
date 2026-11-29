@@ -183,6 +183,8 @@
       case .activity(let row):
         [row.activity?.title, row.activity?.summary, row.text].compactMap(\.self)
           .filter { !$0.isEmpty }.joined(separator: ", ")
+      case .toolFragment(let fragment):
+        fragment.entries.compactMap { $0.primary?.activity?.displayTitle }.joined(separator: "\n")
       case .tools(_, let entries):
         entries.compactMap { $0.primary?.activity.map { "\($0.title) \($0.summary)" } }
           .joined(separator: "\n")
