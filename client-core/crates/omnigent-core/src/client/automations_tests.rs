@@ -781,7 +781,7 @@ fn an_active_automation_with_no_next_run_sorts_after_a_scheduled_one_either_way(
 
 #[test]
 fn pages_read_mains_automation_fields() {
-    let info = json!({"scheduled_task_subhour": true, "scheduled_task_trigger_headers": true,
+    let info = json!({"scheduled_task_subhour": true, "scheduled_task_subhour_new_sandbox": true, "scheduled_task_trigger_headers": true,
         "automation_trigger_poll_minutes": 15, "session_message_max_chars": 32000,
         "scheduled_task_mcp_services": true, "enabled_connections": ["github", "mcp"],
         "scheduled_task_source_sessions": true, "scheduled_task_sharing": true,
@@ -790,6 +790,7 @@ fn pages_read_mains_automation_fields() {
         "session_create_permission_modes": true, "single_user": false,
         "scheduled_task_clone": true, "scheduled_task_default_timezone": true});
     let pages = ServerPages::from_value(&info).unwrap();
+    assert!(pages.automation_subhour_new_sandbox);
     assert!(pages.automation_subhour && pages.automation_trigger_headers);
     assert_eq!(pages.automation_trigger_poll_minutes, 15);
     assert_eq!(pages.session_message_max_chars, 32_000);
@@ -810,6 +811,7 @@ fn pages_read_mains_automation_fields() {
     assert_eq!(older.automation_trigger_poll_minutes, 10);
     assert_eq!(older.session_message_max_chars, 0);
     assert!(!older.automation_subhour);
+    assert!(!older.automation_subhour_new_sandbox);
     assert!(!older.automation_clone && !older.automation_default_timezone);
 }
 

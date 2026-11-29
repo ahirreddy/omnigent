@@ -36,6 +36,7 @@ use crate::test_support::{connected, json as reply};
 
 const LIMITS: ScheduleLimits = ScheduleLimits {
     subhour_supported: true,
+    new_sandbox_subhour_supported: false,
     continues_session: false,
     on_connected_host: true,
 };
@@ -430,6 +431,7 @@ fn server_pages_map_each_flag_to_its_own_field() {
         floating_composer: false,
         splittable_terminal_view: false,
         automation_subhour: false,
+        automation_subhour_new_sandbox: false,
         automation_trigger_headers: false,
         automation_trigger_poll_minutes: 10,
         session_message_max_chars: 0,

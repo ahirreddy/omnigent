@@ -597,11 +597,12 @@ fn minute_rules_the_visual_controls_cannot_show_open_as_rrule_text() {
 
 #[test]
 fn minute_intervals_follow_where_runs_go() {
-    let limits = |subhour_supported, continues_session, on_connected_host| ScheduleLimits {
-        subhour_supported,
-        continues_session,
-        on_connected_host,
-    };
+    let limits =
+        |subhour_supported, continues_session: bool, on_connected_host: bool| ScheduleLimits {
+            subhour_supported,
+            opens_new_sandbox: !continues_session && !on_connected_host,
+            new_sandbox_subhour_supported: false,
+        };
     let minute = ScheduleFrequency::Minutely;
     assert_eq!(
         minimum_schedule_interval(minute, limits(true, false, true)),
@@ -625,6 +626,25 @@ fn minute_intervals_follow_where_runs_go() {
     );
 
     let check = |interval, limits| validate_schedule(&minutes(interval), 0, false, limits);
+    let sandbox = ScheduleLimits {
+        new_sandbox_subhour_supported: true,
+        ..limits(true, false, false)
+    };
+    assert_eq!(check(10, sandbox), None);
+    assert_eq!(
+        check(9, sandbox).as_deref(),
+        Some("Interval must be a whole number of at least 10 and at most 21960.")
+    );
+    assert!(
+        check(
+            10,
+            ScheduleLimits {
+                subhour_supported: false,
+                ..sandbox
+            }
+        )
+        .is_some()
+    );
     assert_eq!(check(10, limits(true, false, true)), None);
     assert_eq!(
         check(10, limits(false, true, true)).as_deref(),

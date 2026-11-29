@@ -96,6 +96,9 @@ pub struct ServerPages {
     /// Hosts and continued sessions run schedules under an hour (`scheduled_task_subhour`).
     #[uniffi(default)]
     pub automation_subhour: bool,
+    /// The server supports fresh sandbox sessions at intervals shorter than an hour.
+    #[uniffi(default)]
+    pub automation_subhour_new_sandbox: bool,
     /// Runs drop a trigger prompt's header before dispatch, so triggers save one.
     #[uniffi(default)]
     pub automation_trigger_headers: bool,
@@ -831,14 +834,17 @@ pub struct ScheduleLimits {
     pub continues_session: bool,
     /// Runs go to a connected host rather than a new sandbox.
     pub on_connected_host: bool,
+    /// The subhour capability also covers runs in a new sandbox.
+    #[uniffi(default)]
+    pub new_sandbox_subhour_supported: bool,
 }
 
 impl From<ScheduleLimits> for rules::ScheduleLimits {
     fn from(limits: ScheduleLimits) -> Self {
         Self {
             subhour_supported: limits.subhour_supported,
-            continues_session: limits.continues_session,
-            on_connected_host: limits.on_connected_host,
+            opens_new_sandbox: !limits.continues_session && !limits.on_connected_host,
+            new_sandbox_subhour_supported: limits.new_sandbox_subhour_supported,
         }
     }
 }
@@ -1024,6 +1030,7 @@ impl ClientCore {
             floating_composer: pages.floating_composer,
             splittable_terminal_view: pages.splittable_terminal_view,
             automation_subhour: pages.automation_subhour,
+            automation_subhour_new_sandbox: pages.automation_subhour_new_sandbox,
             automation_trigger_headers: pages.automation_trigger_headers,
             automation_trigger_poll_minutes: pages.automation_trigger_poll_minutes,
             session_message_max_chars: pages.session_message_max_chars,

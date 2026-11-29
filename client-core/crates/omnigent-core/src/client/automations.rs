@@ -81,6 +81,8 @@ pub struct ServerPages {
     pub splittable_terminal_view: bool,
     /// `scheduled_task_subhour`: hosts and continued sessions run schedules under an hour.
     pub automation_subhour: bool,
+    /// The server supports fresh sandbox sessions at intervals shorter than an hour.
+    pub automation_subhour_new_sandbox: bool,
     /// `scheduled_task_trigger_headers`: runs drop a trigger prompt's header before dispatch.
     pub automation_trigger_headers: bool,
     /// `automation_trigger_poll_minutes`: how often a trigger checks its service (10 when
@@ -157,6 +159,7 @@ impl ServerPages {
             workflow_sharing: workflows && flag("workflow_sharing")? && !single_user,
             session_create_workflow_id: workflows && flag("session_create_workflow_id")?,
             automation_subhour: flag("scheduled_task_subhour")?,
+            automation_subhour_new_sandbox: flag("scheduled_task_subhour_new_sandbox")?,
             automation_trigger_headers: flag("scheduled_task_trigger_headers")?,
             automation_trigger_poll_minutes: count("automation_trigger_poll_minutes")?
                 .unwrap_or(10),

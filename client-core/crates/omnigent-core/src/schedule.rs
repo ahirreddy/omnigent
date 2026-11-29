@@ -251,18 +251,18 @@ pub const MIN_HOURLY_MINUTE_INTERVAL: u16 = 60;
 pub struct ScheduleLimits {
     /// The server runs schedules under an hour (`scheduled_task_subhour`).
     pub subhour_supported: bool,
-    /// Every run continues one session.
-    pub continues_session: bool,
-    /// Runs go to a connected host rather than a new sandbox.
-    pub on_connected_host: bool,
+    /// Every run starts its own managed sandbox.
+    pub opens_new_sandbox: bool,
+    /// The subhour capability also covers runs in a new sandbox.
+    pub new_sandbox_subhour_supported: bool,
 }
 
 impl ScheduleLimits {
     /// Limits that allow every interval a server could run, for reading saved rules.
     pub const SAVED: Self = Self {
         subhour_supported: true,
-        continues_session: true,
-        on_connected_host: true,
+        opens_new_sandbox: false,
+        new_sandbox_subhour_supported: true,
     };
 }
 
@@ -275,7 +275,9 @@ pub const fn minimum_schedule_interval(
     if !matches!(frequency, ScheduleFrequency::Minutely) {
         return 1;
     }
-    if limits.subhour_supported && (limits.continues_session || limits.on_connected_host) {
+    if limits.subhour_supported
+        && (!limits.opens_new_sandbox || limits.new_sandbox_subhour_supported)
+    {
         MIN_SUBHOUR_MINUTE_INTERVAL
     } else {
         MIN_HOURLY_MINUTE_INTERVAL
@@ -470,7 +472,7 @@ fn interval_problem(
         if !limits.subhour_supported {
             return Some("This server requires schedules of at least 60 minutes.".to_owned());
         }
-        if !limits.continues_session && !limits.on_connected_host {
+        if minimum == MIN_HOURLY_MINUTE_INTERVAL {
             return Some(
                 "New sandbox sessions require schedules of at least 60 minutes. Continue in the same session or use a connected host for shorter intervals."
                     .to_owned(),

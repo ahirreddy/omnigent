@@ -178,7 +178,6 @@ fn lost_ack_needs_an_exact_receipt_in_its_own_session() {
     assert_eq!(core.transport().writes().len(), 1);
 }
 
-
 #[test]
 fn native_modes_and_explicit_message_preserve_ordering_intent() {
     const MODES: &str = "/v1/sessions/conv_a/native_submission_modes";

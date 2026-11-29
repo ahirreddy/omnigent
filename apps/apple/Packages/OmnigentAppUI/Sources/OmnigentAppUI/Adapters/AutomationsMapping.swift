@@ -85,7 +85,7 @@ enum AutomationsMapping {
     let interval = ScheduleChoice(preset: .interval, frequency: .minutely, interval: minutes)
     let limits = ScheduleLimits(
       subhourSupported: offered.automationSubhour, continuesSession: continuesSession,
-      onConnectedHost: !inSandbox)
+      onConnectedHost: !inSandbox, newSandboxSubhourSupported: offered.automationSubhourNewSandbox)
     let problem = validateSchedule(
       model: model(interval), now: 0, allowPastEnd: true, limits: limits)
     return problem == nil ? interval : hourly
@@ -178,7 +178,8 @@ enum AutomationsMapping {
   static func limits(_ draft: AutomationDraftState, offered: ServerPages?) -> ScheduleLimits {
     ScheduleLimits(
       subhourSupported: offered?.automationSubhour == true,
-      continuesSession: draft.continuesSession, onConnectedHost: !draft.runsInSandbox)
+      continuesSession: draft.continuesSession, onConnectedHost: !draft.runsInSandbox,
+      newSandboxSubhourSupported: offered?.automationSubhourNewSandbox == true)
   }
 
   /// Why the draft's schedule can't be saved, in the web's words.
