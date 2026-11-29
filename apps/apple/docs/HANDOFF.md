@@ -125,6 +125,11 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   An unopened sidebar row followed a goal set and clear. A chat `/goal` command reached its
   session. After relaunch, a fresh terminal update changed the visible goal and model,
   including the model name while Smart Routing was enabled.
+- From **⌘T → Remote Browser**, a signed Mac app opened a fresh tab on the session’s remote
+  Chromium host. With the codec left on Automatic, the stream delivered 137 H.264 frames
+  over eight seconds, including a keyframe. Text entered in the Mac tab reached a form
+  on the remote host and changed the page title. The New Tab page and + menu expose
+  other browser profiles separately. [Remote browser instructions](../README.md#open-a-remote-browser-with-live-video)
 
 ## Completion by priority
 
