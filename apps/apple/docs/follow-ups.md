@@ -109,7 +109,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Agent-created tabs over CDP.** The runner maps `Target.createTarget` to the session’s
   browser tab directory. A real MCP-created Chromium tab painted on the Mac over H.264.
 - [ ] **macOS host: `CefShutdown` stalls** while Chromium releases a Keychain handle (seen when
-  launched from an agent shell). The host bounds it to 5 s and kills its helpers; find the cause.
+  launched from an agent shell). The watchdog now returns exit status 3 and reaps its helpers
+  on timeout. This was verified by stalling a test network process. Normal shutdown with a
+  persisted cookie profile and over SSH finished in under 0.4 s on the test Mac. The
+  original Keychain-specific cause is still unconfirmed.
 - [ ] **Re-run the M0 render and live bench on a 2-4 vCPU cloud VM** before fixing the CPU
   budget and the Linux display default (headless Ozone vs Xvfb).
 - [ ] **Package the host** (G1): done: static libjpeg-turbo, `browser-host/scripts/build-bundle.sh`,

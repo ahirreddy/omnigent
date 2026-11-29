@@ -116,6 +116,16 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   device still require hardware verification. Platform entitlements and provider-specific
   checks are tracked in [the follow-up list](follow-ups.md).
 
+- A fresh Claude Code terminal and a fresh Codex terminal both changed the server’s reported
+  model from their own model picker before sending a turn. Codex also reported its initial
+  model and kept the new selection through a forwarder reconnect. The Codex app-server
+  confirmed goal set, pause, resume and clear. Claude confirmed set and clear, including a
+  cold read of its transcript. Its live pause tool was unavailable in the test profile.
+- In the signed Mac app, two independent conversations kept their own goals and models.
+  An unopened sidebar row followed a goal set and clear. A chat `/goal` command reached its
+  session. After relaunch, a fresh terminal update changed the visible goal and model,
+  including the model name while Smart Routing was enabled.
+
 ## Completion by priority
 
 **Goals and the running model.** In a Claude Code or Codex native session, enter
