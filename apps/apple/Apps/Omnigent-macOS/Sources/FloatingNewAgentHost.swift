@@ -1,5 +1,6 @@
 import AppKit
 import OmnigentAppUI
+import OmnigentBrowser
 import OmnigentCoreFFI
 import OmnigentDesktop
 import OmnigentStores
@@ -13,6 +14,7 @@ import SwiftUI
 @MainActor
 final class FloatingNewAgentHost {
   private let desktop: DesktopController
+  private let browser: BrowserEnvironment
   private let theme: ThemePreferences
   private let panel = FloatingPanelController()
   /// The connection of each window whose server offers the panel.
@@ -24,7 +26,8 @@ final class FloatingNewAgentHost {
   /// Each offering window's Settings, where the panel's Settings links open.
   private var settings: [UUID: SettingsNavigator] = [:]
 
-  init(desktop: DesktopController, theme: ThemePreferences) {
+  init(desktop: DesktopController, theme: ThemePreferences, browser: BrowserEnvironment) {
+    self.browser = browser
     self.desktop = desktop
     self.theme = theme
     desktop.floatingPanelShortcut.onPress = { [weak self] in self?.show() }
@@ -104,7 +107,7 @@ final class FloatingNewAgentHost {
       .appearanceSettings(theme)
       .omnigentAppearance(theme)
       .environment(\.useThisMachine, useThisMachine)
-      .remoteHostLaunching(available: desktop.localServer.capability.isAvailable)
+      .remoteHostLaunching(available: desktop.localServer.capability.isAvailable, browser: browser)
       .environment(
         \.openSettingsAt,
         OpenSettingsDestinationAction { [weak self] destination in

@@ -1,20 +1,49 @@
 public import SwiftUI
 
+/// Opens a validated terminal link using the surrounding app's route.
+public struct TerminalLinkOpener {
+  let open: @MainActor (URL) async -> Bool
+
+  /// Installs the route used for this terminal.
+  public init(_ open: @escaping @MainActor (URL) async -> Bool) { self.open = open }
+}
+
+extension EnvironmentValues {
+  /// The enclosing window's link route for a terminal in this pane.
+  @Entry public var openTerminalURL: TerminalLinkOpener?
+}
+
+/// Owned by the mounted view so a cached surface doesn't retain its window.
+final class TerminalLinkHandler {
+  var open: (@MainActor (URL) async -> Bool)?
+}
+
 /// Hosts the controller's platform view in SwiftUI. The same view instance is reused, so the
 /// screen and scrollback survive SwiftUI re-renders.
 struct TerminalSurfaceRepresentable {
   let controller: TerminalSurfaceController
+
+  func makeCoordinator() -> TerminalLinkHandler { TerminalLinkHandler() }
+
+  func updateLinkHandler(_ handler: TerminalLinkHandler, environment: EnvironmentValues) {
+    handler.open = environment.openTerminalURL?.open
+    controller.linkHandler = handler
+  }
 }
 
 #if os(macOS)
   extension TerminalSurfaceRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> TerminalSurfaceNSView { controller.view }
-    func updateNSView(_ view: TerminalSurfaceNSView, context: Context) {}
+    func updateNSView(_ view: TerminalSurfaceNSView, context: Context) {
+      updateLinkHandler(context.coordinator, environment: context.environment)
+    }
   }
 #else
   extension TerminalSurfaceRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> TerminalSurfaceUIView { controller.view }
-    func updateUIView(_ view: TerminalSurfaceUIView, context: Context) {}
+    func updateUIView(_ view: TerminalSurfaceUIView, context: Context) {
+      updateLinkHandler(context.coordinator, environment: context.environment)
+    }
   }
 #endif
 

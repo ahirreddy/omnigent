@@ -189,9 +189,11 @@ public struct ConnectedServerView: View {
 
   /// Links from the chat `id` in `ownerID`'s tabs: server links in the app, others in a browser
   /// tab of that strip or outside.
-  private func linkOpener(from id: String, in ownerID: String) -> ExternalURLOpener {
+  func linkOpener(from source: WindowTabs.LinkSource, in ownerID: String)
+    -> ExternalURLOpener
+  {
     serverLinkOpener(
-      windowTabs.linkOpener(opener, inApp: openLinksInApp, from: id, in: ownerID),
+      windowTabs.linkOpener(opener, inApp: openLinksInApp, from: source, in: ownerID),
       openSettings: openSettingsAt)
   }
 
@@ -250,7 +252,7 @@ public struct ConnectedServerView: View {
       transcriptFocus: session.transcriptFocus,
       changedFilesRevision: { connection.fileChanges(in: id) },
       navigation: navigation(from: ownerID ?? id),
-      opener: linkOpener(from: id, in: ownerID ?? id),
+      opener: linkOpener(from: .conversation(id), in: ownerID ?? id),
       openSession: { selection = .session($0) },
       retry: { session.reconnect() }, server: connection.connectedServer,
       connectionHealth: connection.health,
@@ -342,9 +344,7 @@ extension ConnectedServerView {
       case .newTab:
         newTabPage(tab, routes: routes)
       case .terminal(let sessionID, let terminalID):
-        TerminalTabView(
-          session: session, sessionID: sessionID, terminalID: terminalID,
-          showChat: { routes.showConversation(sessionID, fromTab: tab.id) })
+        terminalTab(tab.id, sessionID: sessionID, terminalID: terminalID, routes: routes)
       // The agent's terminal shows in its session's chat; a tab left for it shows that chat.
       case .harness(let sessionID):
         detail(.session(sessionID))

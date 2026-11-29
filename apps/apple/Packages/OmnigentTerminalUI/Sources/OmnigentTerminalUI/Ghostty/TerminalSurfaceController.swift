@@ -108,6 +108,7 @@ public final class TerminalSurfaceController {
   public internal(set) var hasKeyboardFocus = false
 
   @ObservationIgnored let runtime: GhosttyRuntime
+  @ObservationIgnored weak var linkHandler: TerminalLinkHandler?
   @ObservationIgnored private(set) var surface: ghostty_surface_t?
   @ObservationIgnored private let sink: SurfaceInputSink
   @ObservationIgnored private var tasks: [Task<Void, Never>] = []

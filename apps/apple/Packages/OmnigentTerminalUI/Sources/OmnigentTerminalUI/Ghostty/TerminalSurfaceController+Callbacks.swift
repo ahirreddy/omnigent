@@ -74,7 +74,13 @@ extension TerminalSurfaceController {
       report("The terminal reported a link that is not valid UTF-8; it was not opened.")
       return false
     }
-    return TerminalLinks.open(text)
+    guard let open = linkHandler?.open else { return TerminalLinks.open(text) }
+    return TerminalLinks.open(text) { url in
+      Task {
+        if !(await open(url)) { report("The terminal link could not be opened.") }
+      }
+      return true
+    }
   }
 
   /// Ghostty asks for the clipboard to paste. `state` identifies the request.

@@ -2,6 +2,7 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentDeepLinks
 import OmnigentStores
+import OmnigentTerminalUI
 import OmnigentUIComponents
 import SwiftUI
 
@@ -9,6 +10,18 @@ import SwiftUI
 // case per route, so a new route fails to compile here instead of opening the browser.
 // swiftlint:disable cyclomatic_complexity
 extension ConnectedServerView {
+  func terminalTab(_ id: String, sessionID: String, terminalID: String, routes: WindowTabs)
+    -> some View
+  {
+    let owner = session.tabs.tab(id)?.sessionID ?? sessionID
+    let opener = linkOpener(from: .tab(id), in: owner)
+    return TerminalTabView(
+      session: session, sessionID: sessionID, terminalID: terminalID,
+      showChat: { routes.showConversation(sessionID, fromTab: id) }
+    )
+    .environment(\.openTerminalURL, TerminalLinkOpener(opener.open))
+  }
+
   /// Opens links to the connected server's web app (`…/c/<id>`, `?message=`, `/settings/<x>`,
   /// `/usage`) in this window, and everything else with `fallback`.
   /// - Parameters:

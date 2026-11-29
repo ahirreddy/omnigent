@@ -95,10 +95,15 @@ enum TerminalLinks {
   static let allowedSchemes: Set<String> = ["http", "https", "mailto"]
 
   @discardableResult
-  static func open(_ text: String) -> Bool {
+  static func open(_ text: String, using openURL: @MainActor (URL) -> Bool = openSystemURL) -> Bool
+  {
     guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
       allowedSchemes.contains(scheme)
     else { return false }
+    return openURL(url)
+  }
+
+  static func openSystemURL(_ url: URL) -> Bool {
     #if os(macOS)
       return NSWorkspace.shared.open(url)
     #else

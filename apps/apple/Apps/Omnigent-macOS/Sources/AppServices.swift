@@ -105,12 +105,12 @@ final class AppServices {
     browserProvider = AppEdition.makeBrowserProvider()
     browserPreferences = BrowserPreferences(defaults: defaults, provider: browserProvider)
     theme = ThemePreferences(defaults: defaults)
-    floatingNewAgent = FloatingNewAgentHost(desktop: desktop, theme: theme)
     keychain = KeychainModeSelection.current()
     agentBrowser = AgentBrowserPerformer.forEdition(provider: browserProvider)
     browser = BrowserEnvironment(
       directory: browserDirectory, provider: browserProvider, preferences: browserPreferences,
       defaults: defaults)
+    floatingNewAgent = FloatingNewAgentHost(desktop: desktop, theme: theme, browser: browser)
     browserTabs = BrowserTabHost(
       environment: browser, agent: agentBrowser?.agentController, logger: logger)
     tabPersistence = Self.openTabs(

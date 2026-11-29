@@ -43,11 +43,21 @@ extension ChildTabsTests {
     // A link clicked in it opens in the other pane of the same strip.
     group.select(child.id)
     let address = try #require(URL(string: "https://example.com/a"))
-    window.tabs.openLinkBeside(address, from: "conv_child", in: "conv_a")
+    window.tabs.openLinkBeside(address, from: .conversation("conv_child"), in: "conv_a")
     let page = try #require(group.selected)
     #expect(group.pane(of: page.id) == .trailing)
     #expect(group.pane(of: child.id) == .leading)
     #expect(group.split?.otherSelectedID == child.id, "the sub-agent still shows in its pane")
+
+    // A link in the child's terminal stays beside that terminal in the parent's layout.
+    group.splitPane(child.id, axis: .rows)
+    group.movePane(terminal.id, beside: child.id, edge: .below)
+    let oldLayout = try #require(group.layout)
+    let inside = window.tabs.linkOpener(.system, inApp: true, from: .tab(terminal.id), in: "conv_a")
+    #expect(await inside.open(address))
+    let linked = try #require(group.selected)
+    #expect(group.layout == oldLayout.splitting(terminal.id, with: linked.id, axis: .columns))
+    #expect(groups.groups["conv_child"] == nil)
 
     // Its parent link shows the parent's chat; a session that is not under it shows as itself.
     routes.openSession("conv_a")

@@ -150,6 +150,29 @@
       #expect(SystemSideEffects.record.openedURLs.count == 1)
     }
 
+    @Test("A mounted terminal routes allowed links through its enclosing window")
+    func windowLinkRoute() async throws {
+      let controller = try NeverShownSurface().controller
+      var routed: [URL] = []
+      let screen = OffscreenWindow(
+        SessionTerminalView(controller: controller)
+          .environment(
+            \.openTerminalURL,
+            TerminalLinkOpener { url in
+              routed.append(url)
+              return false
+            }),
+        width: 480, height: 240)
+      defer { screen.close() }
+      screen.settle()
+      SystemSideEffects.reset()
+      #expect(!openLink(Array("file:///tmp/example".utf8), on: controller))
+      #expect(openLink(Array("https://example.com/page".utf8), on: controller))
+      #expect(await eventually { controller.lastError?.contains("could not be opened") == true })
+      #expect(routed.map(\.absoluteString) == ["https://example.com/page"])
+      #expect(SystemSideEffects.record.openedURLs.isEmpty)
+    }
+
     @Test("a Command-click on an address the program printed opens it; a plain click does not")
     func commandClickOpensALink() async throws {
       let surface = try NeverShownSurface()

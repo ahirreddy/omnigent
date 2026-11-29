@@ -2,6 +2,7 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentTerminalStores
+import OmnigentTerminalUI
 import OmnigentUIComponents
 import SwiftUI
 
@@ -20,7 +21,9 @@ extension ConversationContainer {
           for: id, permissionLevel: conversation.header?.permissionLevel,
           hostID: conversation.header?.settings?.hostId)
       },
-      report: { failures.append($0) })
+      report: { failures.append($0) }
+    )
+    .environment(\.openTerminalURL, TerminalLinkOpener(opener.open))
   }
 
   /// Attaches the harness TUI once ready (the store keeps it), applying the default view.

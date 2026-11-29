@@ -15,9 +15,7 @@ public struct LinksAndSessionsSettingsSection: View {
     Section("Links and Sub-agents") {
       Toggle(isOn: $openLinksInApp) {
         Text("Open links in the in-app browser")
-        Text(
-          "Web links from chat open in a browser tab in this window instead of your default "
-            + "browser.")
+        Text("Open web links from chat and terminals inside Omnigent.")
       }
       .accessibilityIdentifier("settings.open-links-in-app")
       .settingsSearchAnchor("settings.open-links-in-app")

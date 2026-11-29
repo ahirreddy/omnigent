@@ -17,6 +17,22 @@ public struct ExternalURLOpener {
     self.open = open
   }
 
+  /// Uses the supplied in-app browser for web pages when the preference is enabled.
+  public func preferringInApp(_ enabled: Bool, openPage: @escaping @MainActor (URL) -> Void)
+    -> Self
+  {
+    guard enabled else { return self }
+    return Self { url in
+      guard Self.opensInApp(url) else { return await open(url) }
+      openPage(url)
+      return true
+    }
+  }
+
+  static func opensInApp(_ url: URL) -> Bool {
+    ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+  }
+
   /// The system browser.
   public static let system = Self { url in
     #if os(macOS)

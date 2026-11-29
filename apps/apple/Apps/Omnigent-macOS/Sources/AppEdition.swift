@@ -1,3 +1,4 @@
+import OmnigentAppUI
 import OmnigentBrowser
 import OmnigentDesktop
 import OmnigentTerminalUI
@@ -77,7 +78,7 @@ extension AppEdition {
 }
 
 extension View {
-  func remoteHostLaunching(available: Bool) -> some View {
+  func remoteHostLaunching(available: Bool, browser: BrowserEnvironment) -> some View {
     environment(
       \.remoteHostProviderSource,
       available
@@ -102,10 +103,39 @@ extension View {
               }
             }
             return AnyView(
-              SessionTerminalView(controller: surface)
-                .terminalKeyboardFocus(surface, isShown: true, isActive: true))
+              HostOperationTerminal(surface: surface, browser: browser))
           }
         } : nil)
+  }
+}
+
+/// The host manager has no session tab strip, so its browser opens over the running terminal.
+private struct HostOperationTerminal: View {
+  let surface: TerminalSurfaceController
+  let browser: BrowserEnvironment
+  @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
+  @State private var page: BrowserTabModel?
+
+  var body: some View {
+    SessionTerminalView(controller: surface)
+      .terminalKeyboardFocus(surface, isShown: true, isActive: page == nil)
+      .environment(
+        \.openTerminalURL,
+        TerminalLinkOpener(
+          ExternalURLOpener.system.preferringInApp(openLinksInApp) { url in
+            page = browser.makeTab(url: url)
+          }.open)
+      )
+      .sheet(item: $page) { model in
+        VStack(alignment: .trailing) {
+          Button("Done") { page = nil }
+            .keyboardShortcut(.cancelAction)
+            .padding([.top, .trailing])
+          BrowserTabContentView(model: model, environment: browser)
+        }
+        .frame(minWidth: 640, minHeight: 420)
+        .onDisappear { model.close() }
+      }
   }
 }
 

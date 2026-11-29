@@ -377,9 +377,9 @@ struct SessionTabsLifecycleTests {
 struct InAppLinkTests {
   @Test("Only web pages open in the in-app browser")
   func inAppLinks() throws {
-    #expect(WindowTabs.opensInApp(try #require(URL(string: "https://example.com/a"))))
-    #expect(WindowTabs.opensInApp(try #require(URL(string: "HTTP://example.com"))))
-    #expect(!WindowTabs.opensInApp(try #require(URL(string: "mailto:a@example.com"))))
-    #expect(!WindowTabs.opensInApp(try #require(URL(string: "file:///tmp/a"))))
+    #expect(ExternalURLOpener.opensInApp(try #require(URL(string: "https://example.com/a"))))
+    #expect(ExternalURLOpener.opensInApp(try #require(URL(string: "HTTP://example.com"))))
+    #expect(!ExternalURLOpener.opensInApp(try #require(URL(string: "mailto:a@example.com"))))
+    #expect(!ExternalURLOpener.opensInApp(try #require(URL(string: "file:///tmp/a"))))
   }
 }

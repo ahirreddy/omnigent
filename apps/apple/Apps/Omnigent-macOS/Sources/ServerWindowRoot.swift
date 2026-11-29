@@ -75,7 +75,9 @@ struct ServerWindowRoot: View {
     )
     .modifier(HostManagerPresentation(server: isReady ? id.serverURL : nil))
     .environment(\.useThisMachine, useThisMachine)
-    .remoteHostLaunching(available: desktop.localServer.capability.isAvailable)
+    .remoteHostLaunching(
+      available: desktop.localServer.capability.isAvailable, browser: services.browser
+    )
     .navigationTitle(Self.title(session, boundTo: id.serverURL))
     .modifier(settingsHost)
     // Before the rest, so only the window's content and its Settings keep the look: the
