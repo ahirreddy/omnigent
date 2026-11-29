@@ -58,6 +58,8 @@ pub struct SessionSummary {
     /// Pending decisions the server reports: the list row's `pending_elicitations_count`, or the
     /// snapshot's pending requests (which include sub-agent requests it carries).
     pub pending_requests: u32,
+    /// The part of the pending count that belongs to other sessions.
+    pub pending_mirrors: BTreeMap<String, u32>,
     /// Work outlives its ended turn (`background_work_running`): a background shell, or a goal
     /// between turns. The status stays as reported, so the session still takes a message.
     pub background_work_running: bool,
@@ -232,6 +234,7 @@ impl SessionSummary {
             preview: preview.into(),
             status: SummaryStatus::Idle,
             pending_requests: 0,
+            pending_mirrors: BTreeMap::new(),
             background_work_running: false,
             goal_observation: None,
             blocked_on: None,
@@ -441,6 +444,7 @@ pub(crate) struct SessionProjection {
     labels: Field<BTreeMap<String, String>>,
     archived: Field<bool>,
     pending_count: Field<u64>,
+    pending_mirrors: BTreeMap<String, u32>,
     /// The snapshot's pending requests; `None` for a list row.
     pending_elicitations: Option<usize>,
     /// A list row's background work; a snapshot does not carry it.
@@ -524,6 +528,11 @@ impl SessionProjection {
             labels: row.labels.clone(),
             archived: row.archived.clone(),
             pending_count: row.pending_elicitations_count.clone(),
+            pending_mirrors: row
+                .pending_elicitation_mirrors
+                .value()
+                .cloned()
+                .unwrap_or_default(),
             pending_elicitations: None,
             // A list row omits them only when unset, or when its server predates them.
             background_work_running: reported_or_null(&row.background_work_running),
@@ -578,6 +587,17 @@ impl SessionProjection {
             labels: snapshot.labels.clone(),
             archived: snapshot.archived.clone(),
             pending_count: Field::Absent,
+            pending_mirrors: snapshot.pending_elicitations.iter().fold(
+                BTreeMap::new(),
+                |mut counts, request| {
+                    let owner = request.target_session(&snapshot.id);
+                    if owner != snapshot.id {
+                        let count = counts.entry(owner.to_owned()).or_insert(0u32);
+                        *count = count.saturating_add(1);
+                    }
+                    counts
+                },
+            ),
             pending_elicitations: Some(snapshot.pending_elicitations.len()),
             background_work_running: Field::Absent,
             goal_observation: snapshot.native_goal.clone(),
@@ -705,6 +725,7 @@ impl SessionProjection {
                 status
             },
             pending_requests,
+            pending_mirrors: self.pending_mirrors.clone(),
             background_work_running,
             blocked_on,
             is_read_only,
@@ -2060,6 +2081,34 @@ mod tests {
             let cleared = summary_of(&json!({ "labels": labels }), Some(&source), true);
             assert_eq!(cleared.automation_source_id, None);
         }
+    }
+
+    #[test]
+    fn list_and_detail_count_the_same_mirrored_decisions() {
+        let list = decode_list_row(wire(
+            &json!({
+                "pending_elicitations_count":3, "pending_elicitation_mirrors":{"worker":2}
+            }),
+            true,
+        ))
+        .unwrap()
+        .summary(None)
+        .unwrap();
+        let mut requests = Vec::new();
+        for (id, owner) in [("one", "worker"), ("two", "worker"), ("own", "conv_a")] {
+            requests.push(json!({"elicitation_id":id,"params":{"target_session_id":owner}}));
+        }
+        let detail = summary_of(&json!({"pending_elicitations":requests}), Some(&list), true);
+        assert_eq!(list.pending_requests, 3);
+        assert_eq!(list.pending_mirrors.get("worker"), Some(&2));
+        assert_eq!(detail.pending_requests, list.pending_requests);
+        assert_eq!(detail.pending_mirrors, list.pending_mirrors);
+        let legacy = decode_list_row(wire(&json!({"pending_elicitations_count":1}), true))
+            .unwrap()
+            .summary(Some(&list))
+            .unwrap();
+        assert_eq!(legacy.pending_requests, 1);
+        assert!(legacy.pending_mirrors.is_empty());
     }
 
     #[test]

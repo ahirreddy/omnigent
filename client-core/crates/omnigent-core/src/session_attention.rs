@@ -18,9 +18,12 @@
 //! - [`AttentionTotals::sessions_needing_you`]: sessions in Needs you, archived or not, so a
 //!   pending decision is never hidden. This is the badge number (sidebar Inbox and Needs
 //!   response, Dock, menu bar).
-//! - [`AttentionTotals::requests`]: the sum of [`SessionAttention::requests`] over those sessions.
+//! - [`AttentionTotals::requests`]: pending decisions counted once per originating session, including
+//!   requests only visible through an ancestor.
 //! - [`AttentionTotals::working`], [`AttentionTotals::failed`], [`AttentionTotals::unread`]:
 //!   sessions in that state that are not archived.
+
+use std::collections::HashMap;
 
 use crate::client::sessions::{SessionSummary, SummaryStatus};
 
@@ -104,12 +107,33 @@ impl AttentionTotals {
         is_unread: impl Fn(&str) -> bool,
     ) -> Self {
         let mut totals = Self::default();
+        let mut requests_by_owner: HashMap<&str, u32> = HashMap::new();
         for session in sessions {
             let attention = SessionAttention::of(session, is_unread(&session.id));
             match attention.state {
                 AttentionState::NeedsYou => {
-                    totals.sessions_needing_you += 1;
-                    totals.requests = totals.requests.saturating_add(attention.requests);
+                    let mirrored = session
+                        .pending_mirrors
+                        .iter()
+                        .filter(|(owner, _)| !owner.is_empty() && *owner != &session.id);
+                    let mirror_count: u64 =
+                        mirrored.clone().map(|(_, count)| u64::from(*count)).sum();
+                    let mut own = attention.requests;
+                    // An inconsistent report cannot safely identify which requests overlap.
+                    if let Some(count) = u32::try_from(mirror_count)
+                        .ok()
+                        .filter(|count| *count <= own)
+                    {
+                        own -= count;
+                        for (owner, count) in mirrored.filter(|(_, count)| **count > 0) {
+                            let seen = requests_by_owner.entry(owner).or_default();
+                            *seen = (*seen).max(*count);
+                        }
+                    }
+                    if own > 0 || session.is_parked_in_terminal() {
+                        let seen = requests_by_owner.entry(&session.id).or_default();
+                        *seen = (*seen).max(own);
+                    }
                 }
                 _ if session.is_archived => {}
                 AttentionState::Failed => totals.failed += 1,
@@ -118,6 +142,11 @@ impl AttentionTotals {
                 AttentionState::Idle => {}
             }
         }
+        totals.sessions_needing_you = u32::try_from(requests_by_owner.len()).unwrap_or(u32::MAX);
+        totals.requests = requests_by_owner
+            .values()
+            .copied()
+            .fold(0, u32::saturating_add);
         totals
     }
 }
@@ -259,6 +288,40 @@ mod tests {
                 unread: 0,
             }
         );
+    }
+
+    #[test]
+    fn mirrors_count_the_origin_even_before_its_own_row_loads() {
+        let mut root = waiting("root", 3);
+        root.pending_mirrors.insert("worker".to_owned(), 2);
+        let mut middle = waiting("middle", 2);
+        middle.pending_mirrors.insert("worker".to_owned(), 2);
+        let worker = waiting("worker", 2);
+        let expected = AttentionTotals {
+            requests: 3,
+            sessions_needing_you: 2,
+            ..AttentionTotals::default()
+        };
+        assert_eq!(AttentionTotals::of([&root], |_| false), expected);
+        assert_eq!(
+            AttentionTotals::of([&worker, &middle, &root], |_| false),
+            expected
+        );
+        middle.blocked_on = Some("terminal prompt".to_owned());
+        middle.status = SummaryStatus::NeedsResponse;
+        assert_eq!(
+            AttentionTotals::of([&root, &middle, &worker], |_| false).sessions_needing_you,
+            3
+        );
+        root.is_read_only = true;
+        assert_eq!(AttentionTotals::of([&root, &worker], |_| false).requests, 2);
+        assert_eq!(
+            AttentionTotals::of([&root, &worker], |_| false).sessions_needing_you,
+            1
+        );
+        // A stale mirror count must never add more requests than the row reported.
+        middle.pending_mirrors.insert("worker".to_owned(), 4);
+        assert_eq!(AttentionTotals::of([&middle], |_| false).requests, 2);
     }
 
     #[test]
