@@ -20,6 +20,7 @@ final class StubURLProtocol: URLProtocol {
 
   static let reply = Mutex<Reply>(.failure(URLError(.unknown)))
   static let recorded = Mutex<[Recorded]>([])
+  static let routes = Mutex<[String: Reply]>([:])
 
   override static func canInit(with request: URLRequest) -> Bool { true }
   override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -31,7 +32,8 @@ final class StubURLProtocol: URLProtocol {
           method: request.httpMethod, url: request.url, headers: request.allHTTPHeaderFields ?? [:])
       )
     }
-    switch Self.reply.withLock({ $0 }) {
+    let route = request.url.flatMap { url in Self.routes.withLock { $0[url.absoluteString] } }
+    switch route ?? Self.reply.withLock({ $0 }) {
     case .failure(let error):
       client?.urlProtocol(self, didFailWithError: error)
     case .notHTTP:

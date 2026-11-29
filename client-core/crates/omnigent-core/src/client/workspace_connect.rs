@@ -152,6 +152,9 @@ pub(super) fn decode_blob(
         match flag {
             2 => {
                 if let Some(error) = frame.get("error") {
+                    if error["code"] == "not_found" {
+                        return Err(SessionError::HttpStatus { status: 404 });
+                    }
                     return Err(refused(
                         error["message"]
                             .as_str()

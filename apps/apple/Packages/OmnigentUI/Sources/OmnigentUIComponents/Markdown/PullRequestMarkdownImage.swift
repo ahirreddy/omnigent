@@ -4,14 +4,16 @@ public import SwiftUI
 /// The authorized reader for one user's open pull request.
 public struct PullRequestImageReader {
   let scope: [String]
+  let readsThroughHost: Bool
   let read: @MainActor (String) async throws -> Data
 
   /// Creates a reader scoped to the account, session and currently displayed PR.
   public init(
     server: String, user: String, session: String, pullRequest: String,
-    read: @escaping @MainActor (String) async throws -> Data
+    readsThroughHost: Bool = true, read: @escaping @MainActor (String) async throws -> Data
   ) {
-    scope = [server, user, session, pullRequest]
+    scope = [server, user, session, pullRequest, readsThroughHost ? "host" : "public"]
+    self.readsThroughHost = readsThroughHost
     self.read = read
   }
 }
@@ -21,10 +23,13 @@ extension EnvironmentValues {
 }
 
 /// Only the provider's attachment route can request bytes from a private PR.
-nonisolated struct PullRequestMarkdownAttachment {
+nonisolated public struct PullRequestMarkdownAttachment {
   let url: URL
+  /// The validated asset the public provider can serve.
+  public let id: UUID
 
-  init?(_ source: String) {
+  /// Accepts only the provider's canonical UUID asset route.
+  public init?(_ source: String) {
     let prefix = "https://github.com/user-attachments/assets/"
     let address = source.lowercased()
     guard address.hasPrefix(prefix) else { return nil }
@@ -33,6 +38,7 @@ nonisolated struct PullRequestMarkdownAttachment {
       let url = URL(string: address)
     else { return nil }
     self.url = url
+    self.id = uuid
   }
 }
 
@@ -88,7 +94,9 @@ struct PullRequestMarkdownImage: View {
         unavailable: { reason in
           HStack {
             link.help(reason)
-            Button("Try Again") { attempt += 1 }.buttonStyle(.borderless)
+            if reader.readsThroughHost {
+              Button("Try Again") { attempt += 1 }.buttonStyle(.borderless)
+            }
           }
         }
       )

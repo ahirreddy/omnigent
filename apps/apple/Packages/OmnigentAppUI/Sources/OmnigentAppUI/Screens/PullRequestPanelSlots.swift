@@ -1,5 +1,6 @@
 import OmnigentCoreFFI
 import OmnigentPlatform
+import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
@@ -9,6 +10,26 @@ import SwiftUI
 /// read live from the session's host, its files as a stacked diff, and the web panel's changes
 /// (link and unlink, labels, reviewers, merge, comments).
 enum PullRequestPanelSlots {
+  static func imageReader(_ panel: SessionPanelStore) -> PullRequestImageReader? {
+    guard let url = panel.openPullRequest, let scope = panel.attachmentViewer(for: url) else {
+      return nil
+    }
+    let usesHost = panel.imageScope(for: url) == scope
+    return PullRequestImageReader(
+      server: scope.server, user: scope.user, session: panel.sessionID, pullRequest: url,
+      readsThroughHost: usesHost,
+      read: { image in
+        try await panel.readPullRequestImage(
+          image, on: url, scope: scope, readsThroughHost: usesHost,
+          publicReader: { address in
+            guard let attachment = PullRequestMarkdownAttachment(address) else {
+              throw CoreError.InvalidState(message: "Unsupported pull request image.")
+            }
+            return try await PublicPullRequestImage.read(attachment.id)
+          })
+      })
+  }
+
   /// The tab's extras.
   /// - Parameters:
   ///   - panel: The session's panel store.
@@ -25,11 +46,7 @@ enum PullRequestPanelSlots {
     var extras = PullRequestPanelExtras()
     extras.detail = PullRequestDetailAdapter.content(panel, canEdit: canEdit, sandbox: sandbox)
     extras.rows = PullRequestAdapter.rows(panel, sandbox: sandbox)
-    if let url = panel.openPullRequest, let scope = panel.imageScope(for: url) {
-      extras.imageReader = PullRequestImageReader(
-        server: scope.server, user: scope.user, session: panel.sessionID, pullRequest: url,
-        read: { try await panel.readPullRequestImage($0, on: url, scope: scope) })
-    }
+    extras.imageReader = imageReader(panel)
     extras.provider = PullRequestAdapter.wording(panel)
     extras.notSyncedHint = PullRequestAdapter.notSyncedHint(panel, sandbox: sandbox)
     if canEdit {

@@ -177,7 +177,8 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
-    /// Reads a protected Markdown attachment through the granted session host.
+    /// Reads a protected Markdown attachment through the granted session host. A not-found
+    /// response returns `None` so the caller can try the public attachment anonymously.
     ///
     /// # Errors
     ///
@@ -187,11 +188,16 @@ impl ClientCore {
         session_id: String,
         pr_url: String,
         image_url: String,
-    ) -> Result<Vec<u8>, CoreError> {
-        self.sessions()
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        match self
+            .sessions()
             .read_pull_request_image(&session_id, &pr_url, &image_url)
             .await
-            .map_err(CoreError::from)
+        {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(omnigent_core::SessionError::HttpStatus { status: 404 }) => Ok(None),
+            Err(error) => Err(CoreError::from(error)),
+        }
     }
 
     /// Every pull request linked to `session_id`, from the server; it answers while the host is

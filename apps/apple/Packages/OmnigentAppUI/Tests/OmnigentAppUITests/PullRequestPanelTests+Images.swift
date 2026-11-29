@@ -9,15 +9,16 @@ import Testing
 @testable import OmnigentStores
 
 extension PullRequestPanelTests {
+  private func envelope(_ flags: UInt8, _ json: String) throws -> Data {
+    let bytes = Data(json.utf8)
+    let size = try #require(UInt8(exactly: bytes.count))
+    return Data([flags, 0, 0, 0, size]) + bytes
+  }
+
   private func imageResponse() throws -> (Data, HttpResponse) {
     let base64 =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
     let pixel = try #require(Data(base64Encoded: base64))
-    func envelope(_ flags: UInt8, _ json: String) throws -> Data {
-      let bytes = Data(json.utf8)
-      let size = try #require(UInt8(exactly: bytes.count))
-      return Data([flags, 0, 0, 0, size]) + bytes
-    }
     let response =
       try envelope(
         0, #"{"metadata":{"contentType":"image/png","size":"\#(pixel.count)"},"data":"\#(base64)"}"#
@@ -78,6 +79,53 @@ extension PullRequestPanelTests {
     #expect(server.requests("POST", path).count == 3)
     panel.hostPullRequestMethods = .loaded([])
     #expect(panel.imageScope(for: url) == nil)
-    #expect(PullRequestPanelSlots.extras(panel, canEdit: true).imageReader == nil)
+    #expect(PullRequestPanelSlots.extras(panel, canEdit: true).imageReader != nil)
+  }
+
+  @Test("Only an absent image method or a not-found answer tries the anonymous reader")
+  func publicImageFallback() async throws {
+    let server = AppServer()
+    let url = "https://github.com/o/r/pull/7"
+    let image = "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
+    servePendingReview(on: server, detail: #"{"available":true}"#)
+    let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
+    let method = prefix + "ReadPullRequestImage"
+    server.route(
+      prefix + "GetCapabilities", method: "POST",
+      .json(
+        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","ReadPullRequestImage"]}"#
+      ))
+    let connection = try await signedInStore(server)
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    let owner = PullRequestViewedScope(server: "https://example.org", user: "owner")
+    panel.viewedScope = { owner }
+    await panel.showPullRequest(url)
+    let scope = try #require(panel.imageScope(for: url))
+    var reads: [String] = []
+    func readPublic(_ address: String) -> Data {
+      reads.append(address)
+      return Data([1])
+    }
+    let streamEnd = try envelope(2, #"{"error":{"code":"not_found","message":"Not found"}}"#)
+    for answer in [
+      HttpResponse.json("{}", status: 404), HttpResponse(status: 200, headers: [], body: streamEnd),
+    ] {
+      server.route(method, method: "POST", answer)
+      #expect(
+        try await panel.readPullRequestImage(image, on: url, scope: scope, publicReader: readPublic)
+          == Data([1]))
+    }
+    server.route(method, method: "POST", .json("{}", status: 403))
+    await #expect(throws: CoreError.self) {
+      try await panel.readPullRequestImage(image, on: url, scope: scope, publicReader: readPublic)
+    }
+    #expect(reads == [image, image])
+    panel.hostPullRequestMethods = .loaded([])
+    #expect(
+      try await panel.readPullRequestImage(
+        image, on: url, scope: scope, readsThroughHost: false, publicReader: readPublic)
+        == Data([1]))
+    #expect(reads == [image, image, image])
+    #expect(server.requests("POST", method).count == 3)
   }
 }
