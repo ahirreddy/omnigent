@@ -48,6 +48,28 @@ struct RemoteBrowserTabTests {
 }
 
 extension WindowTabsActionsTests {
+  @Test("A refused launch can retry in the same New Tab page")
+  func retryRemoteLaunch() async throws {
+    let window = try await window()
+    let path = "/v1/sessions/conv_a/resources/browsers"
+    window.session.tabs.open(.chat(sessionID: "conv_a"))
+    let group = window.session.tabs.group("conv_a")
+    window.server.route(
+      path, method: "POST", .json(#"{"detail":"runner unavailable"}"#, status: 503))
+    await window.tabs.openRemoteBrowser(in: "conv_a", profile: "work", replacing: nil)
+    let page = try #require(group.selected)
+    #expect(page.content == .newTab && group.openingRemoteBrowsers.isEmpty)
+    #expect(window.failures.messages.count == 1)
+    window.server.route(
+      path, method: "POST",
+      .json(
+        #"{"id":"btab_retry","type":"browser","metadata":{"url":"about:blank","profile":"work"}}"#))
+    await window.tabs.openRemoteBrowser(in: "conv_a", profile: "work", replacing: page.id)
+    #expect(group.selectedID == page.id)
+    #expect(group.selected?.content == .remoteBrowser(sessionID: "conv_a", tabID: "btab_retry"))
+    #expect(group.tabs.count == 2)
+  }
+
   @Test(
     "A pending remote launch stays in its pane or closes its unused stream",
     arguments: [false, true])
