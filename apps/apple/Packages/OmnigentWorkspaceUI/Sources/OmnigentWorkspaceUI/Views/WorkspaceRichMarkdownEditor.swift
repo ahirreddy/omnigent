@@ -82,7 +82,9 @@ struct WorkspaceRichMarkdownEditor: View {
   @ViewBuilder private func row(_ block: MarkdownEditingBlock) -> some View {
     let editing = active == block.id
     let action =
-      editing ? (block.isDiagram ? "Diagram" : "Done") : (block.isDiagram ? "Source" : "Edit block")
+      editing
+      ? (block.isDiagram ? "Diagram" : "Done")
+      : (block.isDiagram || block.isTable ? "Source" : "Edit block")
     VStack(alignment: .leading, spacing: 4) {
       if editing {
         CodeEditorTextView(
@@ -100,7 +102,13 @@ struct WorkspaceRichMarkdownEditor: View {
         )
         .accessibilityLabel(block.isDiagram ? "Diagram source" : "Edit Markdown block")
       }
-      if !editing || block.isDiagram {
+      if !editing && block.isTable {
+        WorkspaceMarkdownTable(
+          document: document, block: block, editor: editor, renderer: renderer,
+          onSelection: setSelection, onRemove: finish
+        )
+        .id(ObjectIdentifier(block))
+      } else if !editing || block.isDiagram {
         renderer.render(block.source).frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(.rect).onTapGesture(count: 2) { begin(block) }
       }
@@ -112,7 +120,11 @@ struct WorkspaceRichMarkdownEditor: View {
         .buttonStyle(.borderless).font(.caption)
         .help(action)
         .accessibilityIdentifier("workspace.editor.block.\(block.id)")
-        if block.isDiagram || editing { button } else { button.labelStyle(.iconOnly) }
+        if block.isDiagram || block.isTable || editing {
+          button
+        } else {
+          button.labelStyle(.iconOnly)
+        }
       }
     }
   }

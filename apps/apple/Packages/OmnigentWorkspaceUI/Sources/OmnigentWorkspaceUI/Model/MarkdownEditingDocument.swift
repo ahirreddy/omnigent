@@ -11,16 +11,20 @@ final class MarkdownEditingBlock: Identifiable {
   var fullSource: String { source + separator }
   let isDiagram: Bool
   let isCode: Bool
+  let isTable: Bool
   let startsInSource: Bool
 
-  init(id: Int, source: String, isDiagram: Bool, isCode: Bool = false, startsInSource: Bool = false)
-  {
+  init(
+    id: Int, source: String, isDiagram: Bool, isCode: Bool = false, isTable: Bool = false,
+    startsInSource: Bool = false
+  ) {
     self.id = id
     let end = source.lastIndex { $0 != "\n" }.map { source.index(after: $0) } ?? source.startIndex
     self.source = String(source[..<end])
     separator = String(source[end...])
     self.isDiagram = isDiagram
     self.isCode = isCode
+    self.isTable = isTable
     self.startsInSource = startsInSource
   }
 }
@@ -94,6 +98,7 @@ final class MarkdownEditingDocument {
     var line: Int
     var diagram: Bool
     var code: Bool
+    var table: Bool
     var startsInSource: Bool
   }
 
@@ -116,7 +121,11 @@ final class MarkdownEditingDocument {
                 in: .whitespacesAndNewlines
               ).isEmpty
             }
-            result.append(.init(line: line, diagram: diagram, code: code, startsInSource: empty))
+            let table =
+              unsafe cmark_node_get_type_string(node).map { unsafe String(cString: $0) == "table" }
+              ?? false
+            result.append(
+              .init(line: line, diagram: diagram, code: code, table: table, startsInSource: empty))
           }
           unsafe current = cmark_node_next(node)
         }
@@ -131,7 +140,23 @@ final class MarkdownEditingDocument {
       let suffix = end < rows.count ? "\n" : ""
       return MarkdownEditingBlock(
         id: index, source: rows[start..<end].joined(separator: "\n") + suffix,
-        isDiagram: node.diagram, isCode: node.code, startsInSource: node.startsInSource)
+        isDiagram: node.diagram, isCode: node.code, isTable: node.table,
+        startsInSource: node.startsInSource)
     }
+  }
+}
+
+extension MarkdownEditingDocument {
+  /// Makes a finished cell or structural edit part of the window's undo history.
+  func rememberTableChange(from previous: String, editor: FileEditor, undo: UndoManager?) {
+    let expected = source
+    guard previous != expected, let undo else { return }
+    undo.registerUndo(withTarget: self) { [weak undo, weak editor] document in
+      guard let editor, editor.text == expected else { return }
+      document.replace(previous)
+      editor.text = previous
+      document.rememberTableChange(from: expected, editor: editor, undo: undo)
+    }
+    undo.setActionName("Edit Table")
   }
 }
