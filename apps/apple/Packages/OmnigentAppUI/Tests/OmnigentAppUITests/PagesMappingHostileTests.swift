@@ -223,6 +223,7 @@ struct PagesMappingHostileTests {
     let source = EndlessDirectory()
     let listing = try await MarkdownLinksAdapter.listing(of: "src", source: source)
     #expect(source.reads == MarkdownLinksAdapter.maxListingPages)
+    #expect(!listing.isComplete)
     #expect(listing.files == ["file"])
     #expect(listing.folders == ["folder"])
   }

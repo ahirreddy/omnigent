@@ -29,7 +29,7 @@
         isStreaming
         ? []
         : links.map { links in
-          split.cited.map { links.target(for: $0.text, explicit: $0.explicit)?.url }
+          split.cited.map { links.link(for: $0) }
         } ?? []
       let code = MessageCodeFont()
       let last = split.pieces.last?.id

@@ -3,7 +3,7 @@ public import Foundation
 /// A workspace file a message cites, with the position it names (`src/app.ts:12:5`), or a
 /// folder an explicit link names.
 nonisolated public struct WorkspaceFileTarget: Hashable, Sendable {
-  /// Workspace-relative path.
+  /// Workspace-relative path, or an owner's verified host-absolute location.
   public var path: String
   /// 1-based line, when cited.
   public var line: Int?
@@ -14,7 +14,7 @@ nonisolated public struct WorkspaceFileTarget: Hashable, Sendable {
 
   /// A target.
   /// - Parameters:
-  ///   - path: Workspace-relative path.
+  ///   - path: Workspace-relative or host-absolute location.
   ///   - line: 1-based line.
   ///   - column: 1-based column.
   ///   - isFolder: The path is a folder.
@@ -95,8 +95,8 @@ nonisolated enum WorkspacePaths {
 
   /// `text` as a workspace-relative path: a relative path as is, an absolute or `~` path under
   /// `root` without the root. `nil` for URLs, Windows paths, traversal, the root itself and
-  /// anything outside it.
-  static func resolve(_ text: String, root: String?, home: String?, allowFamily: Bool = false)
+  /// anything outside it unless the caller can resolve host paths.
+  static func resolve(_ text: String, root: String?, home: String?, allowHost: Bool = false)
     -> String?
   {
     if text.isEmpty || text.contains("://") || text.contains("?") || text.contains("#")
@@ -111,10 +111,10 @@ nonisolated enum WorkspacePaths {
     guard path.hasPrefix("/") else {
       return path.hasPrefix("~") || !isCanonical(path) ? nil : path
     }
-    guard let root else { return nil }
+    guard let root, root.hasPrefix("/") else { return nil }
     let prefix = trimmingSlashes(root) + "/"
     guard path.hasPrefix(prefix) else {
-      guard allowFamily, path != root, isCanonical(String(path.dropFirst())) else { return nil }
+      guard allowHost, path != root, isCanonical(String(path.dropFirst())) else { return nil }
       return path
     }
     let relative = String(path.dropFirst(prefix.count))
@@ -123,7 +123,9 @@ nonisolated enum WorkspacePaths {
 
   /// The target `text` cites when it can name a workspace file: inline code must look like a
   /// path; an explicit link may be any relative or absolute path.
-  static func target(_ text: String, explicit: Bool, root: String?, home: String?)
+  static func target(
+    _ text: String, explicit: Bool, root: String?, home: String?, allowHost: Bool = false
+  )
     -> WorkspaceFileTarget?
   {
     var cited = citation(text)
@@ -131,7 +133,7 @@ nonisolated enum WorkspacePaths {
     if explicit, cited.path.count > 1, cited.path.hasSuffix("/") { cited.path.removeLast() }
     let isAbsolute = cited.path.hasPrefix("/") || cited.path.hasPrefix("~")
     guard explicit || isAbsolute || looksLikeRelativePath(cited.path),
-      let path = resolve(cited.path, root: root, home: home)
+      let path = resolve(cited.path, root: root, home: home, allowHost: allowHost)
     else { return nil }
     return WorkspaceFileTarget(path: path, line: cited.line, column: cited.column)
   }

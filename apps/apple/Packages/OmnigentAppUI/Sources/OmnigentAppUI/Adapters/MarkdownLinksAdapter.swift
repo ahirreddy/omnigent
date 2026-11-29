@@ -25,8 +25,10 @@ enum MarkdownLinksAdapter {
       readFamilyImage = nil
     }
     return WorkspaceFileLinks(
-      root: { source.absoluteLocation(of: "") },
+      root: { source.workingFolder },
       home: { store?.environment?.home },
+      loadLocations: { await store?.loadEnvironment() },
+      canBrowseHost: { source.canBrowseHost }, report: report,
       listFolder: { folder in try await listing(of: folder, source: source) },
       readImage: { path in
         if let store { return try await store.readChatImage(path) }
@@ -75,6 +77,7 @@ enum MarkdownLinksAdapter {
       cursor = page.nextCursor
       pages += 1
     } while cursor != nil && pages < maxListingPages
+    listing.isComplete = cursor == nil
     return listing
   }
 }

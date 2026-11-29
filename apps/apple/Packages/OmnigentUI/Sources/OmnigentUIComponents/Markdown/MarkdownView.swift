@@ -51,6 +51,10 @@ public struct MarkdownView: View {
 /// Checks the workspace paths a message cites and routes in-app file links, when the host
 /// provided ``WorkspaceFileLinks``.
 struct WorkspacePathLinking: ViewModifier {
+  private struct Check: Equatable {
+    let paths: [CitedPath]
+    let scope: WorkspaceFileLinks.Scope
+  }
   let paths: [CitedPath]
   @Environment(\.workspaceFileLinks) private var links
   @Environment(\.openURL) private var openURL
@@ -59,7 +63,7 @@ struct WorkspacePathLinking: ViewModifier {
     if let links {
       content
         .environment(\.openURL, links.openURLAction(fallback: openURL))
-        .task(id: paths) { await links.check(paths) }
+        .task(id: Check(paths: paths, scope: links.scope)) { await links.check(paths) }
     } else {
       content
     }

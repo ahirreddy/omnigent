@@ -17,19 +17,21 @@
       guard let links, !cited.isEmpty else { return [] }
       linkWatch += 1
       let watch = linkWatch
+      let scope = links.scope
       let linked = withObservationTracking {
-        cited.map { links.target(for: $0.text, explicit: $0.explicit)?.url }
-      } onChange: { [weak self] in
+        cited.map { links.link(for: $0) }
+      } onChange: { [weak self, weak links] in
         MainRunLoop.perform {
-          MainActor.assumeIsolated { self?.linksChanged(watch) }
+          MainActor.assumeIsolated { self?.linksChanged(watch, recheck: links?.scope != scope) }
         }
       }
       return linked.contains { $0 != nil } ? linked : []
     }
 
     /// A listing the shown row read changed: the row shows again with what it found.
-    private func linksChanged(_ watch: Int) {
+    private func linksChanged(_ watch: Int, recheck: Bool) {
       guard watch == linkWatch else { return }
+      if recheck { restartLinkCheck() }
       showAgain()
     }
 

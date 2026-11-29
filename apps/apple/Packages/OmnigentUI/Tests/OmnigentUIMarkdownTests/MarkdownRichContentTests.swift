@@ -138,9 +138,11 @@ struct WorkspacePathTests {
 @Suite("Workspace file links")
 @MainActor
 struct WorkspaceFileLinksTests {
-  private final class Probe {
+  final class Probe {
     var listed: [String] = []
     var opened: [WorkspaceFileTarget] = []
+    var ownsSession = true
+    var workingFolder: String?
   }
 
   private func links(

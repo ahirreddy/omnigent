@@ -10,20 +10,25 @@ nonisolated public struct WorkspaceFolderListing: Hashable, Sendable {
   /// The names of its subfolders.
   public var folders: Set<String>
 
+  /// The host reached the end of the listing.
+  public var isComplete: Bool
+
   /// A listing.
   /// - Parameters:
   ///   - files: The names of its files.
   ///   - folders: The names of its subfolders.
-  public init(files: Set<String>, folders: Set<String> = []) {
+  ///   - isComplete: Whether the listing reached the final page.
+  public init(files: Set<String>, folders: Set<String> = [], isComplete: Bool = true) {
     self.files = files
     self.folders = folders
+    self.isComplete = isComplete
   }
 }
 
 /// Turns workspace file paths in a session's messages into links that open the file in the app,
 /// as the web's chat does; an explicit link to a folder shows it in the Files tree. A path links
 /// only once a listing of its parent shows it, and each folder is listed once. Absolute and `~/`
-/// paths link when they are inside the workspace root. The host supplies the listing, the image
+/// paths can also link outside the workspace when its owner may browse the host. The host supplies the listing, the image
 /// reads and opening.
 @MainActor
 @Observable
@@ -33,11 +38,25 @@ public final class WorkspaceFileLinks {
     case loading
     case entries(WorkspaceFolderListing)
     /// The listing failed; its paths stay plain text (``failures`` keeps why).
-    case failed
+    case failed(ContinuousClock.Instant)
   }
 
   @ObservationIgnored private let root: @MainActor () -> String?
   @ObservationIgnored private let home: @MainActor () -> String?
+  @ObservationIgnored private let loadLocations: (@MainActor () async -> Void)?
+  @ObservationIgnored private var locationRequest: Task<Void, Never>?
+  @ObservationIgnored private var lastLocationRequest: ContinuousClock.Instant?
+  @ObservationIgnored private let canBrowseHost: @MainActor () -> Bool
+  @ObservationIgnored private let report: (@MainActor (String) -> Void)?
+  private var listingScope: Scope?
+  @ObservationIgnored private var listingGeneration = 0
+  struct Scope: Equatable {
+    let root: String?
+    let home: String?
+    let host: Bool
+  }
+  var scope: Scope { Scope(root: root(), home: home(), host: canBrowseHost()) }
+
   @ObservationIgnored private let listFolder:
     @MainActor (String) async throws -> WorkspaceFolderListing
   @ObservationIgnored private let readImage: (@MainActor (String) async throws -> Data)?
@@ -56,7 +75,10 @@ public final class WorkspaceFileLinks {
   /// - Parameters:
   ///   - root: The workspace's absolute root once known, to recognize absolute paths inside it.
   ///   - home: The home directory once known, to expand `~/`.
-  ///   - listFolder: The files and subfolders of a workspace-relative folder, `""` for the root.
+  ///   - loadLocations: Loads a missing workspace or home directory when a citation needs it.
+  ///   - canBrowseHost: Whether the current session owner may open paths outside the workspace.
+  ///   - report: Explains a confirmed unavailable link when the person activates it.
+  ///   - listFolder: The entries of a workspace-relative or authorized host-absolute folder.
   ///   - readImage: An image file's bytes; `nil` shows workspace images as their alt text.
   ///   - readFamilyImage: A host-absolute image from a server-authorized worker workspace.
   ///   - videoSource: Reads recordings for the chat's players; `nil` shows them as their title.
@@ -64,6 +86,9 @@ public final class WorkspaceFileLinks {
   ///   - open: Opens a file in the app.
   public init(
     root: @escaping @MainActor () -> String?, home: @escaping @MainActor () -> String?,
+    loadLocations: (@MainActor () async -> Void)? = nil,
+    canBrowseHost: @escaping @MainActor () -> Bool = { false },
+    report: (@MainActor (String) -> Void)? = nil,
     listFolder: @escaping @MainActor (String) async throws -> WorkspaceFolderListing,
     readImage: (@MainActor (String) async throws -> Data)? = nil,
     readFamilyImage: (@MainActor (String) async throws -> Data)? = nil,
@@ -73,6 +98,9 @@ public final class WorkspaceFileLinks {
   ) {
     self.root = root
     self.home = home
+    self.loadLocations = loadLocations
+    self.canBrowseHost = canBrowseHost
+    self.report = report
     self.listFolder = listFolder
     self.readImage = readImage
     self.readFamilyImage = readFamilyImage
@@ -89,7 +117,7 @@ public final class WorkspaceFileLinks {
   /// The file a cited path opens, or the folder an explicit link shows (as on the web), when
   /// its parent's listing shows it.
   func target(for cited: String, explicit: Bool) -> WorkspaceFileTarget? {
-    guard let target = candidate(cited, explicit: explicit),
+    guard listingScope == scope, let target = candidate(cited, explicit: explicit),
       case .entries(let listing)? = listings[Self.folder(of: target.path)]
     else { return nil }
     let name = Self.name(of: target.path)
@@ -98,24 +126,68 @@ public final class WorkspaceFileLinks {
     return WorkspaceFileTarget(path: target.path, isFolder: true)
   }
 
+  private func prepareLocations(for cited: [CitedPath]) async {
+    guard let loadLocations else { return }
+    let known = scope
+    let needed = cited.contains { citation in
+      let homePath = citation.text.hasPrefix("~/")
+      return (known.root?.hasPrefix("/") != true && (homePath || citation.text.hasPrefix("/")))
+        || (homePath && known.home == nil)
+    }
+    guard needed else { return }
+    if let locationRequest {
+      await locationRequest.value
+      return
+    }
+    if let lastLocationRequest, lastLocationRequest.duration(to: .now) < .seconds(5) { return }
+    lastLocationRequest = .now
+    let request = Task { await loadLocations() }
+    locationRequest = request
+    await request.value
+    locationRequest = nil
+  }
+
+  private func needsListing(_ folder: String) -> Bool {
+    switch listings[folder] {
+    case nil: true
+    case .failed(let time): time.duration(to: .now) >= .seconds(5)
+    default: false
+    }
+  }
+
   /// Lists the folders of `cited` paths not listed yet.
   /// - Parameter cited: Paths as messages cite them, with whether each was an explicit link.
   func check(_ cited: [CitedPath]) async {
+    await prepareLocations(for: cited)
+    guard !Task.isCancelled else { return }
+    let checking = scope
+    if listingScope != checking {
+      listingGeneration += 1
+      listingScope = checking
+      listings.removeAll()
+      failures.removeAll()
+    }
+    let generation = listingGeneration
     let folders = Set(
       cited.compactMap { candidate($0.text, explicit: $0.explicit) }.map {
         Self.folder(of: $0.path)
       })
-    for folder in folders.sorted() where listings[folder] == nil {
+    for folder in folders.sorted() where needsListing(folder) {
+      guard scope == checking && listingGeneration == generation else { return }
       listings[folder] = .loading
       do {
-        listings[folder] = .entries(try await listFolder(folder))
+        let page = try await listFolder(folder)
+        guard scope == checking && listingGeneration == generation else { return }
+        listings[folder] = .entries(page)
+        failures[folder] = nil
       } catch is CancellationError {
         // The message scrolled away; the next view that cites the folder lists it again.
-        listings[folder] = nil
+        if listingGeneration == generation { listings[folder] = nil }
         return
       } catch {
         // A path whose folder cannot be listed stays plain text, as on the web.
-        listings[folder] = .failed
+        guard scope == checking && listingGeneration == generation else { return }
+        listings[folder] = .failed(.now)
         failures[folder] = String(describing: error)
       }
     }
@@ -123,6 +195,10 @@ public final class WorkspaceFileLinks {
 
   /// Opens `target` in the app.
   func open(_ target: WorkspaceFileTarget) {
+    guard
+      !target.path.hasPrefix("/")
+        || (canBrowseHost() && candidate(target.path, explicit: true) != nil)
+    else { return }
     openFile(target)
   }
 
@@ -141,7 +217,7 @@ public final class WorkspaceFileLinks {
     while citation.hasPrefix("./") { citation = citation.dropFirst(2) }
     guard
       let path = WorkspacePaths.resolve(
-        String(citation), root: root(), home: home(), allowFamily: readFamilyImage != nil),
+        String(citation), root: root(), home: home(), allowHost: readFamilyImage != nil),
       let read = path.hasPrefix("/") ? readFamilyImage : readImage
     else {
       throw WorkspaceImageError.notInWorkspace
@@ -153,12 +229,13 @@ public final class WorkspaceFileLinks {
   }
 
   private func candidate(_ cited: String, explicit: Bool) -> WorkspaceFileTarget? {
-    WorkspacePaths.target(cited, explicit: explicit, root: root(), home: home())
+    WorkspacePaths.target(
+      cited, explicit: explicit, root: root(), home: home(), allowHost: canBrowseHost())
   }
 
   private static func folder(of path: String) -> String {
     guard let slash = path.lastIndex(of: "/") else { return "" }
-    return String(path[..<slash])
+    return slash == path.startIndex ? "/" : String(path[..<slash])
   }
 
   private static func name(of path: String) -> String {
@@ -200,9 +277,9 @@ extension WorkspaceFileLinks {
     var linked = text
     for run in text.runs {
       guard let cited = run[WorkspacePathAttribute.self],
-        let target = target(
-          for: cited, explicit: run[WorkspacePathIsExplicitAttribute.self] ?? false),
-        let url = target.url
+        let url = link(
+          for: CitedPath(text: cited, explicit: run[WorkspacePathIsExplicitAttribute.self] ?? false)
+        )
       else { continue }
       linked[run.range].link = url
       linked[run.range].underlineStyle = .single
@@ -210,9 +287,58 @@ extension WorkspaceFileLinks {
     return linked
   }
 
+  /// The interactive destination, including feedback for an explicit link the host proved missing.
+  func link(for cited: CitedPath) -> URL? {
+    if let found = target(for: cited.text, explicit: cited.explicit) { return found.url }
+    guard cited.explicit, report != nil, unavailableMessage(for: cited.text) != nil else {
+      return nil
+    }
+    var components = URLComponents()
+    components.scheme = "omnigent-file-unavailable"
+    components.path = "explain"
+    components.queryItems = [URLQueryItem(name: "path", value: cited.text)]
+    return components.url
+  }
+
+  private func unavailableMessage(for cited: String) -> String? {
+    let path = WorkspacePaths.citation(cited).path
+    if let target = candidate(cited, explicit: true) {
+      guard scope == listingScope,
+        case .entries(let result)? = listings[Self.folder(of: target.path)],
+        result.isComplete, !result.files.contains(Self.name(of: target.path)),
+        !result.folders.contains(Self.name(of: target.path))
+      else { return nil }
+      return "File or folder not found — " + target.path
+    }
+    if path.hasPrefix("/") || path.hasPrefix("~") {
+      guard root()?.hasPrefix("/") == true, !path.hasPrefix("~") || home() != nil else {
+        return nil
+      }
+      if !canBrowseHost(),
+        WorkspacePaths.target(cited, explicit: true, root: root(), home: home(), allowHost: true)
+          != nil
+      {
+        return nil
+      }
+    }
+    return "This file reference does not resolve — " + path
+  }
+
   /// Routes in-app file links to ``open(_:)`` and every other link to `fallback`.
   func openURLAction(fallback: OpenURLAction) -> OpenURLAction {
     OpenURLAction { [weak self] url in
+      if url.scheme == "omnigent-file-unavailable" {
+        if let cited = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(
+          where: { $0.name == "path" })?.value
+        {
+          if let target = self?.target(for: cited, explicit: true) {
+            self?.open(target)
+          } else if let message = self?.unavailableMessage(for: cited) {
+            self?.report?(message)
+          }
+        }
+        return .handled
+      }
       guard let target = WorkspaceFileTarget(url: url) else {
         fallback(url)
         return .handled
