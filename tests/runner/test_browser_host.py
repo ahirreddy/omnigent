@@ -197,7 +197,10 @@ def test_settings_from_env(tmp_path: Path) -> None:
     assert settings.binary == tmp_path / "bin" / "host"
     assert settings.extra_args == ("--no-sandbox", "--headless-mode", "xvfb")
     assert settings.start_timeout_s == 5.0
-    assert BrowserHostSettings.from_env({"OMNIGENT_DATA_DIR": str(tmp_path)}).enabled is False
+    # On unless the runner turns it off; the server's feature decides whether anything asks.
+    assert BrowserHostSettings.from_env({"OMNIGENT_DATA_DIR": str(tmp_path)}).enabled is True
+    off = {"OMNIGENT_DATA_DIR": str(tmp_path), "OMNIGENT_REMOTE_BROWSER": "0"}
+    assert BrowserHostSettings.from_env(off).enabled is False
     with pytest.raises(ValueError, match="must be positive"):
         BrowserHostSettings.from_env({"OMNIGENT_BROWSER_HOST_START_TIMEOUT_S": "0"})
 
@@ -206,23 +209,29 @@ def test_availability_reports_each_missing_piece(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     binary, encoder = install_fake_browser_host(tmp_path / "bin")
-    # An empty PATH keeps a system x264/ffmpeg out of the encoder search.
+    # An empty PATH and no extra dirs keep a system x264/ffmpeg out of the encoder search.
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    disabled = BrowserHostSettings(enabled=False, data_dir=tmp_path)
+    disabled = BrowserHostSettings(enabled=False, data_dir=tmp_path, encoder_dirs=())
     assert check_availability(disabled).status == "disabled"
-    missing_binary = BrowserHostSettings(enabled=True, data_dir=tmp_path)
+    missing_binary = BrowserHostSettings(enabled=True, data_dir=tmp_path, encoder_dirs=())
     assert check_availability(missing_binary).status == "not_installed"
-    no_encoder = BrowserHostSettings(enabled=True, data_dir=tmp_path, binary=binary)
+    no_encoder = BrowserHostSettings(
+        enabled=True, data_dir=tmp_path, binary=binary, encoder_dirs=()
+    )
     result = check_availability(no_encoder)
     assert result.status == "encoder_missing"
     assert "x264" in result.message
+    # Omnigent never installs system packages itself, so nothing here installs on demand.
+    assert not result.provisionable and not result.installable
     available = BrowserHostSettings(
         enabled=True, data_dir=tmp_path, binary=binary, encoder=encoder
     )
     result = check_availability(available)
     assert result.status == "available"
     assert result.encoder is not None and result.encoder.kind == "x264"
-    runtime = BrowserHostSettings(enabled=True, data_dir=tmp_path, runtime_dir=binary.parent)
+    runtime = BrowserHostSettings(
+        enabled=True, data_dir=tmp_path, runtime_dir=binary.parent, encoder=encoder
+    )
     assert check_availability(runtime).binary == binary
 
 
@@ -236,7 +245,7 @@ def test_ffmpeg_without_libx264_is_not_an_encoder(
     ffmpeg.write_text("#!/bin/sh\necho ' V..... libx265 H.265'\n")
     ffmpeg.chmod(0o755)
     monkeypatch.setenv("PATH", str(tools))
-    settings = BrowserHostSettings(enabled=True, data_dir=tmp_path, binary=binary)
+    settings = BrowserHostSettings(enabled=True, data_dir=tmp_path, binary=binary, encoder_dirs=())
     assert check_availability(settings).status == "encoder_missing"
     ffmpeg.write_text("#!/bin/sh\necho ' V..... libx264 H.264'\n")
     result = check_availability(settings)
@@ -362,7 +371,7 @@ async def test_unavailable_host_refuses_to_start(tmp_path: Path) -> None:
     with pytest.raises(BrowserHostError) as raised:
         await manager.create_tab("conv_a")
     assert raised.value.code == "unavailable"
-    assert "OMNIGENT_REMOTE_BROWSER" in raised.value.message
+    assert "OMNIGENT_REMOTE_BROWSER=0" in raised.value.message
 
 
 def _detached(argv: list[str]) -> int:

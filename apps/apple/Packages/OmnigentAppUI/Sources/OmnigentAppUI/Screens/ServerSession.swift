@@ -45,6 +45,8 @@ public final class ServerSession {
   public private(set) var declaredTerminals: [String: [String]] = [:]
   /// Remote browser tabs; `nil` when this build has no remote browser connector.
   public let remoteBrowsers: RemoteBrowserTabs?
+  /// A given connector or a development default offers remote tabs without asking the server.
+  let remoteBrowsersForced: Bool
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   /// Files to show once their session's workspace opens: path and character offset.
@@ -67,8 +69,11 @@ public final class ServerSession {
     // Before the first connect, so the open folders load beside the list's first page.
     connection.sessionList.paging.setOpenFolders(SidebarNavigationOrder.expandedProjects())
     signIn = SignInController(store: connection, opener: opener)
+    // Remote tabs are offered once the server says so, unless a connector or default forces them.
+    let forced = remoteBrowser != nil || RemoteBrowserAvailability.forced()
+    remoteBrowsersForced = forced
     remoteBrowsers = (remoteBrowser ?? RemoteBrowserAvailability.connector(core: connection.core))
-      .map { RemoteBrowserTabs(connector: $0) }
+      .map { RemoteBrowserTabs(connector: $0, offered: forced) }
   }
 
   /// A session over the live host services, with this build's Keychain (see

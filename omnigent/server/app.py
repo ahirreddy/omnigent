@@ -321,6 +321,9 @@ class ServerInfoResponse(BaseModel):
     # Whether the deployment offers the proactive agent to this caller; each
     # user's own on/off state is at ``GET /v1/proactive-agent/settings``.
     proactive_agent_available: bool = False
+    # Whether clients offer remote browser tabs: agent_browser_devtools is on.
+    # A session's runner installs the browser host on first use.
+    remote_browser: bool = False
     dictation_available: bool
     # Scheduled tasks accept the optional random-worktree base ref.
     scheduled_task_worktrees: bool = True
@@ -4244,6 +4247,7 @@ def create_app(
                 "automations_enabled": automations_enabled,
                 "inbox_items_available": app.state.inbox_items_available(),
                 "proactive_agent_available": app.state.proactive_agent_available(),
+                "remote_browser": app.state.feature_flags.enabled(Feature.AGENT_BROWSER_DEVTOOLS),
                 "automation_trigger_poll_minutes": trigger_poll_minutes,
                 "branding": branding_snapshot.config(),
                 "picker": picker_curation.config(),

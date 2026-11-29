@@ -1,4 +1,4 @@
-"""WebSocket endpoint relaying a remote agent browser tab to a client.
+"""WebSocket endpoints relaying agent browsers between clients and runners.
 
 ``WS /sessions/{session_id}/resources/browsers/{tab_id}/attach?mode=view|control&v=1``
 splices the client to the runner's matching route over the runner tunnel,
@@ -10,10 +10,17 @@ it only enforces access:
 - ``mode=control`` needs owner access, as for terminal write attach: input
   carries no per-user attribution and acts in the owner's logged-in browser.
   A caller with read but not owner access is refused with close 4403.
+
+``WS /sessions/{session_id}/resources/browser-devtools/attach?ticket=...`` is
+the other direction: the owner's Mac app dials it so a runner on another
+machine can drive the app's browser over Chrome DevTools. Only the owner of an
+unshared session may open it, and only while ``agent_browser_devtools`` is on;
+the runner accepts only a ticket it handed the app.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from urllib.parse import urlencode
@@ -34,7 +41,13 @@ from omnigent.entities.remote_browser import (
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runtime import get_runner_ws_factory
 from omnigent.server.auth import LEVEL_OWNER, LEVEL_READ, AuthProvider
+from omnigent.server.feature_flags import Feature, FeatureFlags
 from omnigent.server.routes._auth_helpers import require_access
+from omnigent.server.routes.sessions.routes_browser import (
+    DEVTOOLS_FEATURE_OFF_RESULT,
+    DEVTOOLS_SHARED_SESSION_RESULT,
+    shared_session,
+)
 from omnigent.server.routes.terminal_attach import relay_websocket_to_runner
 from omnigent.stores import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
@@ -138,7 +151,86 @@ def create_browser_attach_router(
             client_frame_filter=view_mode_allows_client_frame if mode == "view" else None,
         )
 
+    @router.websocket("/sessions/{session_id}/resources/browser-devtools/attach")
+    async def attach_browser_devtools(
+        websocket: WebSocket,
+        session_id: str,
+        ticket: str = Query(default=""),
+    ) -> None:
+        """
+        Relay the owner's Mac app browser to the session's runner on another machine.
+
+        :param websocket: The app's WebSocket; its end splices to the app's DevTools gate.
+        :param session_id: Session/conversation id, e.g. ``"conv_abc123"``.
+        :param ticket: The one-time ticket the runner handed the app.
+        """
+        user_id, refusal = await _authorize_browser_attach(
+            websocket,
+            session_id=session_id,
+            wants_control=True,
+            auth_provider=auth_provider,
+            permission_store=permission_store,
+            conversation_store=conversation_store,
+        )
+        set_current_user_id(user_id)
+        await websocket.accept()
+        if refusal is None:
+            refusal = await _devtools_tunnel_refusal(
+                websocket, session_id, permission_store, conversation_store
+            )
+        if refusal is not None:
+            await websocket.close(code=refusal.code, reason=refusal.reason)
+            return
+        ws_factory = get_runner_ws_factory()
+        if ws_factory is None:
+            await websocket.close(
+                code=WS_CLOSE_INTERNAL_ERROR, reason="the agent browser tunnel needs a runner"
+            )
+            return
+        _logger.info(
+            "browser devtools tunnel connected for session %s",
+            session_id,
+            extra=debug_event("attach_browser_devtools", session_id=session_id, phase="connected"),
+        )
+        await relay_websocket_to_runner(
+            websocket,
+            ws_factory,
+            f"/v1/sessions/{session_id}/resources/browser-devtools/attach?"
+            + urlencode({"ticket": ticket}),
+            span_name="browser.devtools_tunnel",
+            span_attributes={"session.id": session_id},
+        )
+
     return router
+
+
+async def _devtools_tunnel_refusal(
+    websocket: WebSocket,
+    session_id: str,
+    permission_store: PermissionStore | None,
+    conversation_store: ConversationStore | None,
+) -> _AttachRefusal | None:
+    """Refuse the Mac app's tunnel while the feature is off or the session is shared.
+
+    :returns: The close to send, or ``None`` when the tunnel may open.
+    """
+    flags = getattr(websocket.app.state, "feature_flags", FeatureFlags())
+    if not flags.enabled(Feature.AGENT_BROWSER_DEVTOOLS):
+        return _AttachRefusal(
+            WS_CLOSE_CONTROL_NOT_PERMITTED, _close_reason(DEVTOOLS_FEATURE_OFF_RESULT["message"])
+        )
+    if (
+        permission_store is not None
+        and conversation_store is not None
+        and await asyncio.to_thread(
+            shared_session, session_id, conversation_store, permission_store
+        )
+    ):
+        return _AttachRefusal(
+            WS_CLOSE_CONTROL_NOT_PERMITTED,
+            _close_reason(DEVTOOLS_SHARED_SESSION_RESULT["message"]),
+        )
+    return None
 
 
 @dataclass(frozen=True)

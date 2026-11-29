@@ -1,0 +1,7 @@
+{
+  "comment": "Pinned omnigent-browser-host bundles that runners download on demand. browser-host/scripts/build-bundle.sh writes a manifest of this shape; paste its bundles here with the release_url they are published at. Empty until the first publish.",
+  "version": "",
+  "cef_version": "",
+  "release_url": "",
+  "bundles": {}
+}

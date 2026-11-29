@@ -214,7 +214,7 @@ struct WindowTabs {
           .browser(browserID: page.id), in: current, replacing: id, browserState: page.state)
       }
     }
-    if session.remoteBrowsers != nil {
+    if session.remoteBrowsers?.offered == true {
       actions.openRemoteBrowser = { profile in
         Task { await openRemoteBrowser(in: current, profile: profile, replacing: id) }
       }

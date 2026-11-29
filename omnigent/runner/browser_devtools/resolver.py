@@ -3,7 +3,7 @@
 The session label ``omnigent.browser_target`` picks one: ``local`` (the owner's
 Mac app browser, with their logins), ``remote`` (this runner's browser host,
 which works with the laptop closed) or ``auto`` (absent). ``auto`` prefers the
-Mac browser when it runs on this machine, since the user is there, except for
+Mac browser on this machine or through the server, since the user is there, except for
 unattended runs (scheduled automations), which prefer the remote browser. When
 both browsers would do for an attended run, the first connection asks the owner
 once and keeps the answer in the label. A shared session never asks: the server
@@ -22,6 +22,7 @@ from omnigent.browser_devtools_availability import BROWSER_TARGET_LABEL
 from omnigent.entities.remote_browser import DEFAULT_BROWSER_PROFILE
 from omnigent.runner import pending_approvals
 from omnigent.runner.browser_devtools.app_backend import app_backend
+from omnigent.runner.browser_devtools.app_tunnel import AppTunnels
 from omnigent.runner.browser_devtools.choice import (
     BrowserChoiceError,
     ask_owner,
@@ -112,6 +113,8 @@ class RunnerBrowserResolver:
     :param publish_event: The runner's session event emitter.
     :param server_client: The runner's authenticated server client, for the app
         relay and the session's labels; ``None`` offers only the browser host.
+    :param app_tunnels: Where the Mac app dials in through the server when it runs
+        on another machine; ``None`` uses the Mac app only on this machine.
     """
 
     def __init__(
@@ -119,10 +122,12 @@ class RunnerBrowserResolver:
         manager: BrowserHostManager,
         publish_event: PublishEvent,
         server_client: httpx.AsyncClient | None,
+        app_tunnels: AppTunnels | None = None,
     ) -> None:
         self._manager = manager
         self._publish_event = publish_event
         self._server_client = server_client
+        self._app_tunnels = app_tunnels
         # Sessions already asked which browser to use, answered or not.
         self._asked: set[str] = set()
 
@@ -209,7 +214,7 @@ class RunnerBrowserResolver:
         if kind == "local":
             if self._server_client is None:
                 raise BrowserUnavailableError("the runner has no server connection.")
-            return await app_backend(self._server_client, session_id)
+            return await app_backend(self._server_client, session_id, self._app_tunnels)
         return await host_backend(
             self._manager, session_id, self._publish_event, profile=DEFAULT_BROWSER_PROFILE
         )

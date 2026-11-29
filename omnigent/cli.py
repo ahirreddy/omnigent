@@ -49,6 +49,7 @@ from rich.table import Table
 
 from omnigent._platform import IS_WINDOWS, resolve_repo_symlink
 from omnigent._startup_events import capture_cli_entry, record_startup_event
+from omnigent.cli_browser import browser as _browser_group
 from omnigent.cli_common import (
     RESUME_PICKER_SENTINEL as _RESUME_PICKER_SENTINEL,
 )
@@ -12759,6 +12760,10 @@ if _sandbox_providers():
     cli.add_command(_sandbox_group)
     if "lakebox" in _sandbox_providers():
         cli.add_command(_lakebox_alias_group)
+
+# ─── browser group ────────────────────────────────────────────────
+# Installs and checks the remote agent browser (omnigent/cli_browser.py).
+cli.add_command(_browser_group)
 
 # ─── debug group ──────────────────────────────────────────────────
 #

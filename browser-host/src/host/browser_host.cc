@@ -101,11 +101,13 @@ bool PickFreeLoopbackPort(int* port, std::string* error) {
 }
 
 #if !defined(__APPLE__)
-/// Whether this process may create user namespaces (what Chromium's namespace sandbox needs).
+/// Whether this process may create user namespaces and use them (what Chromium's namespace
+/// sandbox needs). Ubuntu 24.04's AppArmor lets an unconfined process create one but withholds
+/// the capabilities inside it, so the probe also creates a network namespace there.
 bool UserNamespacesAvailable() {
   const pid_t child = fork();
   if (child == 0) {
-    _exit(unshare(CLONE_NEWUSER) == 0 ? 0 : 1);
+    _exit(unshare(CLONE_NEWUSER) == 0 && unshare(CLONE_NEWNET) == 0 ? 0 : 1);
   }
   if (child < 0) {
     return false;

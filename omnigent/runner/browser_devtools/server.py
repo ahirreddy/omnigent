@@ -16,7 +16,8 @@ import hashlib
 import hmac
 import logging
 import secrets
-from typing import TYPE_CHECKING, Final, Protocol
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -28,6 +29,7 @@ from websockets.http11 import Request, Response
 
 from omnigent.runner.browser_devtools.directory import TabDirectoryError
 from omnigent.runner.browser_devtools.session import (
+    CdpChannel,
     CdpCommandError,
     ScopedCdpSession,
     serve_unavailable,
@@ -53,22 +55,41 @@ class BrowserUnavailableError(Exception):
     """
 
 
+class UpstreamChannel(CdpChannel, Protocol):
+    """An open browser-level CDP connection, closed when the agent connection ends."""
+
+    async def __aenter__(self) -> Any:
+        """Return the channel."""
+        ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+        /,
+    ) -> Any:
+        """Close the connection."""
+        ...
+
+
 @dataclasses.dataclass(frozen=True)
 class BrowserBackend:
     """A real browser and the session's view of it.
 
-    :param upstream_url: Browser-level CDP WebSocket URL on loopback. The Mac
-        app's carries the session's gate secret, so it is never logged.
+    :param upstream_url: Browser-level CDP WebSocket URL on loopback, or where the
+        Mac app's tunnel reaches the server. The Mac app's loopback URL carries
+        the session's gate secret, so it is never logged.
     :param directory: The session's tabs on that browser.
     :param kind: ``"local"`` (the Mac app) or ``"remote"`` (a browser host).
-    :param upstream: An already open connection to *upstream_url*, used instead
-        of connecting again.
+    :param upstream: An already open connection to the browser, used instead of
+        connecting to *upstream_url*.
     """
 
     upstream_url: str = dataclasses.field(repr=False)
     directory: TabDirectory
     kind: str
-    upstream: ClientConnection | None = dataclasses.field(default=None, repr=False)
+    upstream: UpstreamChannel | None = dataclasses.field(default=None, repr=False)
 
 
 class BackendResolver(Protocol):
@@ -246,7 +267,7 @@ class BrowserDevtoolsService:
             _logger.info("agent browser unavailable: %s", exc, extra={"session_id": session_id})
             await serve_unavailable(connection, str(exc))
             return
-        upstream = backend.upstream
+        upstream: UpstreamChannel | None = backend.upstream
         if upstream is None:
             try:
                 upstream = await connect_upstream(backend.upstream_url)
@@ -273,6 +294,11 @@ class BrowserDevtoolsService:
                 reason = f"The {backend.kind} browser could not list this session's tabs: {exc}"
                 _logger.warning(reason, extra={"session_id": session_id})
                 await serve_unavailable(connection, reason)
+            except BrowserUnavailableError as exc:
+                # The Mac app's tunnel went away. Closing lets the agent's next call reconnect,
+                # so the resolver can pick another browser.
+                _logger.warning("%s", exc, extra={"session_id": session_id})
+                await connection.close(code=1011, reason=str(exc)[:120])
             finally:
                 watcher.cancel()
 

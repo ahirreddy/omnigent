@@ -69,8 +69,21 @@ ENV_ENCODER: Final[str] = "OMNIGENT_BROWSER_ENCODER"
 ENV_HOST_ARGS: Final[str] = "OMNIGENT_BROWSER_HOST_ARGS"
 ENV_START_TIMEOUT: Final[str] = "OMNIGENT_BROWSER_HOST_START_TIMEOUT_S"
 
+# Searched after PATH: package managers install here, and a runner's PATH may omit them.
+DEFAULT_ENCODER_DIRS: Final[tuple[Path, ...]] = (
+    Path("/opt/homebrew/bin"),
+    Path("/usr/local/bin"),
+    Path("/usr/bin"),
+)
+# How long a request that needs the host waits for an install before answering.
+DEFAULT_PROVISION_WAIT_S: Final[float] = 40.0
+# Checking runs the encoder probe (and ldd on Linux); listings reuse a recent answer.
+_UNAVAILABLE_RECHECK_S: Final[float] = 5.0
+
 BrowserHostErrorCode = Literal["not_found", "invalid_input", "internal", "unavailable"]
-BrowserHostStatus = Literal["available", "disabled", "not_installed", "encoder_missing"]
+BrowserHostStatus = Literal[
+    "available", "disabled", "not_installed", "encoder_missing", "libraries_missing", "installing"
+]
 
 
 class HostFrameKind(enum.IntEnum):
@@ -207,13 +220,15 @@ class EncoderInfo:
 class BrowserHostSettings:
     """Runner-side remote browser configuration.
 
-    :param enabled: Feature switch (``OMNIGENT_REMOTE_BROWSER``).
+    :param enabled: Runner switch; ``OMNIGENT_REMOTE_BROWSER=0`` turns it off. The
+        server's ``agent_browser_devtools`` feature decides whether anything asks.
     :param data_dir: Omnigent data dir; profiles live in ``<data_dir>/browser``.
     :param binary: Explicit host binary, or ``None`` to search.
     :param runtime_dir: Directory holding the host binary and CEF runtime.
     :param encoder: Explicit encoder executable, or ``None`` to search PATH.
     :param extra_args: Extra host arguments, e.g. ``("--no-sandbox",)``.
     :param start_timeout_s: Seconds to wait for a spawned host to answer.
+    :param encoder_dirs: Directories searched for an encoder after ``PATH``.
     """
 
     enabled: bool
@@ -223,6 +238,7 @@ class BrowserHostSettings:
     encoder: Path | None = None
     extra_args: tuple[str, ...] = ()
     start_timeout_s: float = _DEFAULT_HOST_START_TIMEOUT_S
+    encoder_dirs: tuple[Path, ...] = DEFAULT_ENCODER_DIRS
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> BrowserHostSettings:
@@ -232,7 +248,7 @@ class BrowserHostSettings:
         :raises ValueError: When the start timeout is not a positive number.
         """
         source = os.environ if env is None else env
-        enabled = source.get(ENV_ENABLED, "").strip().lower() in {"1", "true", "yes", "on"}
+        enabled = source.get(ENV_ENABLED, "").strip().lower() not in {"0", "false", "no", "off"}
         data_dir_raw = source.get("OMNIGENT_DATA_DIR", "").strip()
         data_dir = Path(data_dir_raw).expanduser() if data_dir_raw else Path.home() / ".omnigent"
         timeout_raw = source.get(ENV_START_TIMEOUT, "").strip()
@@ -303,7 +319,8 @@ def _ffmpeg_has_libx264(ffmpeg: Path) -> bool:
 def detect_encoder(settings: BrowserHostSettings) -> EncoderInfo | None:
     """Find the system H.264 encoder: ``x264``, else ``ffmpeg`` built with libx264.
 
-    The host runs it as a separate process; the runner never links it.
+    Looks on ``PATH``, then in :attr:`BrowserHostSettings.encoder_dirs`. The host
+    runs it as a separate process; the runner never links it.
 
     :returns: The encoder, or ``None`` when neither is usable.
     """
@@ -315,6 +332,7 @@ def detect_encoder(settings: BrowserHostSettings) -> EncoderInfo | None:
             found = shutil.which(name)
             if found:
                 candidates.append(Path(found))
+            candidates.extend(directory / name for directory in settings.encoder_dirs)
     for candidate in candidates:
         if not _is_executable_file(candidate):
             continue
@@ -330,16 +348,24 @@ def detect_encoder(settings: BrowserHostSettings) -> EncoderInfo | None:
 class BrowserHostAvailability:
     """Whether this runner can serve remote browser tabs, and why not.
 
-    :param status: ``available``, ``disabled``, ``not_installed`` or ``encoder_missing``.
+    :param status: ``available``, ``disabled``, ``not_installed``, ``encoder_missing``,
+        ``libraries_missing`` or ``installing``.
     :param message: User-facing explanation for any status but ``available``.
     :param binary: Located host binary.
     :param encoder: Located encoder.
+    :param provisionable: Omnigent can install every missing piece here on demand.
+    :param installable: The browser host is missing and Omnigent can install it,
+        even if system packages are missing too.
+    :param progress: The running install's latest step, while ``installing``.
     """
 
     status: BrowserHostStatus
     message: str
     binary: Path | None = None
     encoder: EncoderInfo | None = None
+    provisionable: bool = False
+    installable: bool = False
+    progress: str = ""
 
     def to_dict(self) -> dict[str, object]:
         """Return the ``browser_host`` JSON object the runner reports."""
@@ -348,36 +374,44 @@ class BrowserHostAvailability:
             payload["message"] = self.message
         if self.encoder is not None:
             payload["encoder"] = self.encoder.kind
+        if self.provisionable:
+            payload["provisionable"] = True
+        if self.installable:
+            payload["installable"] = True
+        if self.progress:
+            payload["progress"] = self.progress
         return payload
 
 
 def check_availability(settings: BrowserHostSettings) -> BrowserHostAvailability:
-    """Resolve the host binary and encoder for *settings*."""
+    """Resolve the host binary and encoder for *settings*, and whether the rest installs."""
     if not settings.enabled:
         return BrowserHostAvailability(
-            status="disabled", message=f"Remote browser is off; set {ENV_ENABLED}=1 to enable it."
+            status="disabled", message=f"Remote browser is off on this runner ({ENV_ENABLED}=0)."
         )
-    binary = locate_host_binary(settings)
-    if binary is None:
-        where = settings.binary or settings.runtime_dir or settings.browser_dir / "runtime"
+    from omnigent.runner.browser_provisioning.runtime import check_runtime
+
+    check = check_runtime(settings)
+    if check.ready:
         return BrowserHostAvailability(
-            status="not_installed",
-            message=(
-                f"{HOST_BINARY_NAME} was not found (looked in {where} and PATH). "
-                f"Set {ENV_HOST_BIN} or {ENV_RUNTIME_DIR}."
-            ),
+            status="available", message="", binary=check.binary, encoder=check.encoder
         )
-    encoder = detect_encoder(settings)
-    if encoder is None:
-        return BrowserHostAvailability(
-            status="encoder_missing",
-            message=(
-                "The remote browser needs an H.264 encoder on this machine: install x264 "
-                "(apt install x264, brew install x264) or ffmpeg built with libx264."
-            ),
-            binary=binary,
-        )
-    return BrowserHostAvailability(status="available", message="", binary=binary, encoder=encoder)
+    status: BrowserHostStatus = "encoder_missing"
+    if check.binary is None:
+        status = "not_installed"
+    elif any(need.component != "x264" for need in check.system_needs):
+        status = "libraries_missing"
+    message = check.explain()
+    if check.host_installable:
+        message = f"{message} Omnigent installs the browser host itself on first use.".strip()
+    return BrowserHostAvailability(
+        status=status,
+        message=message,
+        binary=check.binary,
+        encoder=check.encoder,
+        provisionable=check.provisionable,
+        installable=check.host_installable,
+    )
 
 
 _hello_capabilities_cache: list[str] | None = None
@@ -386,16 +420,16 @@ _hello_capabilities_cache: list[str] | None = None
 def remote_browser_hello_capabilities() -> list[str]:
     """Return the hello capabilities for the remote browser, computed once per process.
 
-    :returns: ``[CAP_REMOTE_BROWSER]`` when the host can run here, else ``[]``.
+    :returns: ``[CAP_REMOTE_BROWSER]`` when the host can run here now or once
+        Omnigent installs what is missing, else ``[]``.
     """
     global _hello_capabilities_cache
     if _hello_capabilities_cache is None:
         availability = check_availability(BrowserHostSettings.from_env())
-        if availability.status != "available":
+        servable = availability.status == "available" or availability.provisionable
+        if not servable:
             _logger.info("remote browser not advertised: %s", availability.message)
-        _hello_capabilities_cache = (
-            [CAP_REMOTE_BROWSER] if availability.status == "available" else []
-        )
+        _hello_capabilities_cache = [CAP_REMOTE_BROWSER] if servable else []
     return list(_hello_capabilities_cache)
 
 
@@ -633,18 +667,119 @@ class BrowserHostManager:
         self._availability: BrowserHostAvailability | None = None
         self._profile_locks: dict[str, asyncio.Lock] = {}
         self._tab_profiles: dict[str, str] = {}
+        self._install_task: asyncio.Task[None] | None = None
+        self._install_progress = ""
+        self._install_error = ""
+        # (checked at, result): an unavailable result is reused briefly.
+        self._unavailable: tuple[float, BrowserHostAvailability] | None = None
 
     async def availability(self) -> BrowserHostAvailability:
-        """Return (and cache) whether hosts can run on this machine."""
-        if self._availability is None:
-            self._availability = await asyncio.to_thread(check_availability, self.settings)
-        return self._availability
+        """Whether hosts can run on this machine; only ``available`` is cached.
 
-    async def require_available(self) -> BrowserHostAvailability:
-        """Return the availability, raising unless it is ``available``.
-
-        :raises BrowserHostError: ``unavailable`` with the reason.
+        While an install runs, reports ``installing`` with its latest step.
         """
+        if self._availability is not None:
+            return self._availability
+        if self._install_task is not None and not self._install_task.done():
+            return BrowserHostAvailability(
+                status="installing",
+                message=self._installing_message(),
+                installable=True,
+                progress=self._install_progress,
+            )
+        now = time.monotonic()
+        if self._unavailable is not None and now - self._unavailable[0] < _UNAVAILABLE_RECHECK_S:
+            availability = self._unavailable[1]
+        else:
+            availability = await asyncio.to_thread(check_availability, self.settings)
+            self._unavailable = None if availability.status == "available" else (now, availability)
+        if availability.status == "available":
+            self._availability = availability
+        elif self._install_error and self._install_error not in availability.message:
+            message = f"The last install failed: {self._install_error} {availability.message}"
+            return dataclasses.replace(availability, message=message)
+        return availability
+
+    def _installing_message(self) -> str:
+        step = f" ({self._install_progress})" if self._install_progress else ""
+        return f"The remote browser is being installed on this machine{step}."
+
+    def start_install(self) -> asyncio.Task[None]:
+        """Install what the host needs, once: concurrent callers share one task.
+
+        A finished task (done or failed) is replaced, so a later call retries.
+        """
+        if self._install_task is None or self._install_task.done():
+            self._install_progress = ""
+            self._install_error = ""
+            self._install_task = asyncio.create_task(self._install())
+            self._install_task.add_done_callback(self._record_install_result)
+        return self._install_task
+
+    async def _install(self) -> None:
+        from omnigent.runner.browser_provisioning.installs import Progress, ProvisionError
+        from omnigent.runner.browser_provisioning.runtime import provision_runtime
+
+        loop = asyncio.get_running_loop()
+
+        def report(progress: Progress) -> None:
+            loop.call_soon_threadsafe(self._record_progress, progress.describe())
+
+        _logger.info("installing the remote browser runtime under %s", self.settings.browser_dir)
+        try:
+            await asyncio.to_thread(provision_runtime, self.settings, progress=report)
+        except (OSError, ValueError) as exc:
+            raise ProvisionError("remote browser", f"{type(exc).__name__}: {exc}") from exc
+        self._availability = None
+        self._unavailable = None
+        _logger.info("remote browser runtime installed")
+
+    def _record_progress(self, step: str) -> None:
+        self._install_progress = step
+        _logger.info("remote browser install: %s", step)
+
+    def _record_install_result(self, task: asyncio.Task[None]) -> None:
+        self._availability = None
+        self._unavailable = None
+        if task.cancelled():
+            self._install_error = "the install was cancelled"
+            return
+        from omnigent.runner.browser_provisioning.installs import ProvisionError
+
+        error = task.exception()
+        if isinstance(error, ProvisionError):
+            # An expected outcome (no network, x264 missing); the message says what to do.
+            self._install_error = error.message
+            _logger.warning("installing the remote browser stopped: %s", error.message)
+        elif error is not None:
+            self._install_error = str(error)
+            _logger.error("installing the remote browser failed: %s", error, exc_info=error)
+
+    async def ensure_available(
+        self, *, wait_s: float | None = DEFAULT_PROVISION_WAIT_S
+    ) -> BrowserHostAvailability:
+        """Return an ``available`` availability, installing what is missing first.
+
+        :param wait_s: How long to wait for an install; ``None`` waits until it ends.
+        :raises BrowserHostError: ``unavailable`` when hosts cannot run here, the
+            install failed (with its reason), or it is still running after *wait_s*.
+        """
+        from omnigent.runner.browser_provisioning.installs import ProvisionError
+
+        availability = await self.availability()
+        if availability.status == "available":
+            return availability
+        if not (availability.provisionable or availability.installable):
+            raise BrowserHostError("unavailable", availability.message)
+        task = self.start_install()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=wait_s)
+        except TimeoutError as exc:
+            raise BrowserHostError(
+                "unavailable", f"{self._installing_message()} Try again in a minute."
+            ) from exc
+        except ProvisionError as exc:
+            raise BrowserHostError("unavailable", exc.message) from exc
         availability = await self.availability()
         if availability.status != "available":
             raise BrowserHostError("unavailable", availability.message)
@@ -746,17 +881,20 @@ class BrowserHostManager:
             )
         return profiles
 
-    async def ensure_host(self, profile: str) -> HostState:
-        """Return a live host for *profile*, spawning or respawning one if needed.
+    async def ensure_host(
+        self, profile: str, *, install_wait_s: float | None = DEFAULT_PROVISION_WAIT_S
+    ) -> HostState:
+        """Return a live host for *profile*, installing, spawning or respawning as needed.
 
-        :raises BrowserHostError: ``unavailable`` when the host cannot start,
-            ``invalid_input`` for a bad profile name.
+        :param install_wait_s: How long to wait for a missing runtime to install.
+        :raises BrowserHostError: ``unavailable`` when the host cannot start (or is
+            still installing), ``invalid_input`` for a bad profile name.
         """
         try:
             validate_browser_profile_name(profile)
         except ValueError as exc:
             raise BrowserHostError("invalid_input", str(exc)) from exc
-        availability = await self.require_available()
+        availability = await self.ensure_available(wait_s=install_wait_s)
         lock = self._profile_locks.setdefault(profile, asyncio.Lock())
         async with lock:
             state = await self._live_state(profile)

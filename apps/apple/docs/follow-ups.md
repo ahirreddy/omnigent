@@ -65,9 +65,10 @@ Apple process" and "Recommendation and plan" (phase 1b).
 
 Details: [agent-browser-mcp-design.md](agent-browser-mcp-design.md).
 
-- [ ] Only the runner bound to a session should get the gate's secret: today any client with
-  edit access to a non-shared session can ask for `attach` (and on a local single-user
-  server, any local process). The gate limits the secret to that session's tabs.
+- [ ] The gate's secret goes only to the runner bound to the session: `devtools_request`
+  requires that runner's tunnel token, on single-user servers too. Residual risk: on a local
+  single-user server, a local process that holds a valid runner token can still get a secret
+  scoped to that session's tabs.
 
 ## Remote browser
 
@@ -97,11 +98,21 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   launched from an agent shell). The host bounds it to 5 s and kills its helpers; find the cause.
 - [ ] **Re-run the M0 render and live bench on a 2-4 vCPU cloud VM** before fixing the CPU
   budget and the Linux display default (headless Ozone vs Xvfb).
-- [ ] **Package the host** (G1): link libjpeg-turbo statically, CI builds for linux x86_64 and
-  arm64 and macOS arm64, `omnigent browser install`.
-- [ ] **Gate remote browser tabs on the server.** The apps offer them only behind the
-  `OmnigentRemoteBrowser` user default (or `OmnigentRemoteBrowserFixture` for the fixture host)
-  because nothing advertises them yet; gate on a `/v1/info` or runner field once one exists.
+- [ ] **Package the host** (G1): done: static libjpeg-turbo, `browser-host/scripts/build-bundle.sh`,
+  on-demand install in the runner, `omnigent browser install|status`, license notices in every
+  bundle, Linux bundles built on Debian 11 (`--container`, glibc 2.31 floor checked). Clean
+  runners passed on linux-x86_64 (Ubuntu 22.04 and 24.04, Debian 12), linux-arm64 and
+  darwin-arm64. Left:
+  - Publish the bundles and pin them in `host_release.json` (none pinned yet).
+  - The darwin bundle links Homebrew's `libjpeg.a`, built for macOS 26; build libjpeg-turbo
+    for the deployment target.
+  - CI that builds the bundles.
+- [ ] **Chromium sandbox on Ubuntu 24.04.** Its AppArmor policy withholds capabilities inside
+  user namespaces, so the host runs with `--no-sandbox` there. Ship an AppArmor profile for the
+  host (with `--system-packages`) to keep the sandbox.
+- [x] **Gate remote browser tabs on the server.** `/v1/info.remote_browser` (on with
+  `agent_browser_devtools`) offers them; `OmnigentRemoteBrowser` still forces them for
+  development.
 - [ ] **iOS remote tab input (E3):** on-screen keyboard driven by `text_input`, marked text, and
   pinch to zoom the video. M1 has taps, long press, pan or trackpad scroll and hardware keys.
 - [ ] **macOS IME caret:** place the candidate window at the host's `text_input.caret` instead of
