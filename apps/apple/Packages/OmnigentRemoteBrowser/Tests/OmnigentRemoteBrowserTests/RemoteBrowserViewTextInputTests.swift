@@ -73,7 +73,7 @@
       #expect(hosted.connector.driver.keys.isEmpty)
     }
 
-    @Test("the candidate window goes under the page, or nowhere with no window")
+    @Test("the candidate window follows the remote caret and falls back to the bottom of the page")
     func candidateWindow() async {
       let (hosted, view) = await inControl()
       defer { hosted.finish() }
@@ -86,6 +86,20 @@
       #expect(rect.minX.isFinite)
       #expect(rect.minX < -10_000)
       #expect(view.hostWindowScale > 0)
+
+      var snapshot = HostedStore.snapshot(
+        viewport: RemoteViewport(width: 2000, height: 1000, dpr: 2))
+      snapshot.textInput = RemoteBrowserTextInput(
+        mode: .text, caret: RemoteRect(x: 700, y: 80, width: 0, height: 32))
+      await hosted.hostSends(snapshot)
+      let expected = CGRect(x: 350, y: 290, width: 0, height: 16)
+      let positioned = unsafe view.firstRect(forCharacterRange: oddRanges[1], actualRange: nil)
+      #expect(positioned == window.convertToScreen(view.convert(expected, to: nil)))
+
+      snapshot.textInput.caret?.x = -100
+      await hosted.hostSends(snapshot)
+      let outside = unsafe view.firstRect(forCharacterRange: oddRanges[1], actualRange: nil)
+      #expect(outside == rect)
     }
   }
 #endif

@@ -233,13 +233,24 @@
       NSNotFound
     }
 
-    /// The candidate window sits at the page's bottom-left until the host reports caret rects.
+    /// Places the input method at the visible remote caret, accounting for the letterbox.
     public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?)
       -> NSRect
     {
       guard let window = hostWindow else { return .zero }
       let rect = geometry?.contentRect ?? bounds
-      let local = CGRect(x: rect.minX, y: rect.maxY, width: 0, height: 0)
+      var local = CGRect(x: rect.minX, y: rect.maxY, width: 0, height: 0)
+      if let geometry, let caret = store.snapshot.textInput.caret,
+        caret.x.isFinite, caret.y.isFinite, caret.width.isFinite, caret.height.isFinite,
+        caret.width >= 0, caret.height >= 0
+      {
+        let origin = geometry.viewPoint(for: CGPoint(x: caret.x, y: caret.y))
+        let visible = CGRect(
+          origin: origin,
+          size: CGSize(width: caret.width * geometry.scale, height: caret.height * geometry.scale)
+        ).intersection(rect)
+        if !visible.isNull { local = visible }
+      }
       return window.convertToScreen(convert(local, to: nil))
     }
 
