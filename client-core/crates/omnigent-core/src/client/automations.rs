@@ -790,7 +790,11 @@ fn opt_i64(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, String
 
 fn automation_from(value: &Value) -> Result<Automation, String> {
     let object = as_object(value, "an automation")?;
-    let rrule = req_str(object, "rrule")?;
+    // The server hides a trigger's polling cadence when it owns scheduling.
+    let rrule = match object.get("rrule") {
+        Some(Value::Null) => String::new(),
+        _ => req_str(object, "rrule")?,
+    };
     let state = match req_str(object, "state")?.as_str() {
         "active" => AutomationState::Active,
         "paused" => AutomationState::Paused,
@@ -909,7 +913,9 @@ fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Val
     let mut body = Map::new();
     body.insert("name".into(), json!(name));
     write_workflow_or_prompt(draft, saved, &mut body)?;
-    body.insert("rrule".into(), json!(draft.rrule));
+    if saved.is_none_or(|task| !task.rrule.is_empty()) {
+        body.insert("rrule".into(), json!(draft.rrule));
+    }
     body.insert("timezone".into(), json!(draft.timezone));
     let saved_cost = saved
         .and_then(|saved| saved.max_cost_usd.as_deref())

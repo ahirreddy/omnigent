@@ -88,6 +88,42 @@ fn lists_and_decodes_automations() {
 }
 
 #[test]
+fn accepts_a_created_trigger_and_preserves_its_server_managed_schedule_on_edit() {
+    let prompt = "This automation watches Jira and starts one Omnigent session for each newly created ticket that matches.";
+    let trigger = json!({
+        "id": "trigger", "name": "Triage", "state": "active", "session_mode": "continue",
+        "prompt": prompt, "rrule": null
+    });
+    let transport = RouteTransport::local();
+    let path = "/v1/scheduled-tasks";
+    transport.respond(
+        Some("POST"),
+        path,
+        None,
+        Reply::json(201, trigger.to_string()),
+    );
+    transport.ok(path, json!({"scheduled_tasks": [trigger, serde_json::from_str::<serde_json::Value>(TASK).unwrap()]}).to_string());
+    let core = connected(transport);
+    let create = AutomationDraft {
+        prompt: prompt.into(),
+        host_id: Some("host".into()),
+        ..draft()
+    };
+    let created = block_on(core.create_automation(&create)).unwrap();
+    assert!(created.is_trigger);
+    assert_eq!(created.schedule_text, "");
+    let rows = block_on(core.automations()).unwrap();
+    assert_eq!(rows[0], created);
+    assert_eq!(rows[1].name, "Standup");
+    assert!(
+        draft_body(&create, Some(&created))
+            .unwrap()
+            .get("rrule")
+            .is_none()
+    );
+}
+
+#[test]
 fn arranges_active_soonest_first_then_paused_by_name() {
     let all = vec![
         automation("p2", "Zeta", AutomationState::Paused, None),
