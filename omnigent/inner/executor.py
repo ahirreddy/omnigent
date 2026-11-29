@@ -504,7 +504,8 @@ def without_tool_history(messages: list[Message]) -> list[Message]:
     return [msg for msg in messages if msg.get("role") not in ("tool_call", "tool_result")]
 
 
-# The user message the runner appends to history after an interrupted turn.
+# Runner-generated response and message written after an interrupted turn.
+CANCELLATION_RESPONSE_PREFIX = "cancel_"
 INTERRUPTION_MARKER_TEXT = (
     "[System: interrupted]\n"
     "The user interrupted and abandoned their previous request (the user "

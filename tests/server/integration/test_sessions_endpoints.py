@@ -38,6 +38,7 @@ from omnigent.entities import (
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.harnesses.claude_native import forwarder
 from omnigent.host.frames import HostHelloFrame
+from omnigent.inner.executor import CANCELLATION_RESPONSE_PREFIX, INTERRUPTION_MARKER_TEXT
 from omnigent.llms.context_window import ModelPricing
 from omnigent.native.native_coding_agents import CLAUDE_NATIVE_AGENT_NAME
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
@@ -3437,12 +3438,23 @@ async def test_external_user_message_drain_publishes_cleared_pending_id(
 
 
 @pytest.mark.parametrize(
-    ("marker_text", "source_id", "is_meta"),
+    ("marker_text", "source_id", "is_meta", "marker_response_id"),
     [
-        ("[Request interrupted by user]", None, False),
-        ("[Request interrupted by user for tool use]", None, False),
-        ("[System: Message from another session]", "peer-input:0:peer_message_wake", False),
-        ("[System: Message from another session]", "peer-input:0:peer_message_wake", True),
+        ("[Request interrupted by user]", None, False, "native_turn_1"),
+        ("[Request interrupted by user for tool use]", None, False, "native_turn_1"),
+        (
+            "[System: Message from another session]",
+            "peer-input:0:peer_message_wake",
+            False,
+            "native_turn_1",
+        ),
+        (
+            "[System: Message from another session]",
+            "peer-input:0:peer_message_wake",
+            True,
+            "native_turn_1",
+        ),
+        (INTERRUPTION_MARKER_TEXT, None, False, f"{CANCELLATION_RESPONSE_PREFIX}test_interrupt"),
     ],
 )
 async def test_external_native_marker_leaves_pending_input_for_real_message(
@@ -3451,6 +3463,7 @@ async def test_external_native_marker_leaves_pending_input_for_real_message(
     marker_text: str,
     source_id: str | None,
     is_meta: bool,
+    marker_response_id: str,
 ) -> None:
     """
     Regression: steering with an upload must not feed it to a native marker.
@@ -3483,9 +3496,9 @@ async def test_external_native_marker_leaves_pending_input_for_real_message(
         [{"type": "input_image", "file_id": "file_shot1", "filename": "shot.png"}],
     )
     try:
-        for text, item_source_id, item_is_meta in (
-            (marker_text, source_id, is_meta),
-            ("[Attached: /tmp/uploads/shot.png]", None, False),
+        for text, item_source_id, item_is_meta, response_id in (
+            (marker_text, source_id, is_meta, marker_response_id),
+            ("[Attached: /tmp/uploads/shot.png]", None, False, "native_turn_1"),
         ):
             item_data = MessageData(
                 role="user", content=[{"type": "input_text", "text": text}], is_meta=item_is_meta
@@ -3504,7 +3517,7 @@ async def test_external_native_marker_leaves_pending_input_for_real_message(
                     "data": {
                         "item_type": "message",
                         "item_data": item_data.model_dump(),
-                        "response_id": "native_turn_1",
+                        "response_id": response_id,
                         **({"source_id": item_source_id} if item_source_id else {}),
                     },
                 },
@@ -3544,6 +3557,7 @@ async def test_external_native_marker_leaves_pending_input_for_real_message(
     ("text", "source_id"),
     [
         ("[Request interrupted by user?]", None),
+        (INTERRUPTION_MARKER_TEXT, None),
         ("[System: Message from another session]", None),
         ("[System: Message from another session]", "user-input:0:message"),
         ("Please check the other session.", "peer-input:0:peer_message_wake"),

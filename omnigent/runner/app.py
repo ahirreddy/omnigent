@@ -75,7 +75,7 @@ from omnigent.harness_plugins import (
     model_env_keys,
     spawn_env_builders,
 )
-from omnigent.inner.executor import NativeTurnAcceptance
+from omnigent.inner.executor import CANCELLATION_RESPONSE_PREFIX, NativeTurnAcceptance
 from omnigent.llms.errors import detect_request_size_overflow
 from omnigent.native.failure_telemetry import failure_log_attributes, normalize_failure_context
 from omnigent.native.input_diagnostics import input_attributes
@@ -4446,7 +4446,7 @@ def create_runner_app(
     ) -> None:
         import uuid as _uuid
 
-        response_id = f"cancel_{_uuid.uuid4().hex}"
+        response_id = f"{CANCELLATION_RESPONSE_PREFIX}{_uuid.uuid4().hex}"
         for item in items:
             item_type = item.get("type", "message")
             item_data = {k: v for k, v in item.items() if k != "type"}

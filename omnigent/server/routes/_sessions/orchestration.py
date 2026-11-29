@@ -76,6 +76,7 @@ from omnigent.host.frames import (
 from omnigent.host.frames import (
     workspace_missing_message as _workspace_missing_message,
 )
+from omnigent.inner.executor import CANCELLATION_RESPONSE_PREFIX, INTERRUPTION_MARKER_TEXT
 from omnigent.llms.context_window import resolve_effective_context_window
 from omnigent.mcp_selection import mcp_selection_revision, selected_mcp_spec
 from omnigent.models.model_metadata import concrete_reported_model
@@ -3528,6 +3529,11 @@ def _drains_pending_inputs(item: NewConversationItem) -> bool:
         and item.data.role == "user"
         and not item.data.is_meta
         and not _is_native_interrupt_record(item.data)
+        # The runner persists Stop as user-role context under its own response id.
+        and not (
+            item.response_id.startswith(CANCELLATION_RESPONSE_PREFIX)
+            and item.data.content == [{"type": "input_text", "text": INTERRUPTION_MARKER_TEXT}]
+        )
     )
 
 
