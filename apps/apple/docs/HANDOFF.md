@@ -116,6 +116,29 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
   device still require hardware verification. Platform entitlements and provider-specific
   checks are tracked in [the follow-up list](follow-ups.md).
 
+## Completion by priority
+
+1. **Requested native workflows.** The signed Mac build at `09157b1e53` covers live Classic
+   host management, the local and remote agent browsers, recursive pane splits, link handling,
+   nested-session permissions, text sizing, and conversation rendering. The verification above
+   records the hardware and frame rates actually measured.
+2. **Upstream feature sweep.** The seven high-priority features and the 17 smaller entries in
+   the original comparison have native implementations. The follow-up pass tested clicking
+   a session mention in both a newly submitted answer and a restored card, opening failed
+   image previews in the matching workspace, and canceling the shell confirmation when
+   closing a group of tabs. Ordinary tabs closed and the shell stayed open. Scope checks
+   prevent a child session from opening files through another session's viewer.
+3. **Inherited follow-ups.** The server now records runner acceptance for regular messages
+   with a stable ID. An exact retry of an accepted send or edit returns its receipt. A
+   confirmed refusal permits another attempt. A lost runner response leaves delivery
+   uncertain and requires reconciliation. This change includes a database migration and
+   takes effect on an updated server. Stopping a turn preserves queued uploads. The native
+   tab overview can also reopen a specific recently closed tab.
+
+The [remaining follow-ups](follow-ups.md) include browser shutdown, mobile hardware tests,
+enterprise sign-in, and product decisions such as registering as the system default browser.
+The original parity checklist covers a narrower set of features than this longer list.
+
 ## How to build and verify
 
 ```sh
