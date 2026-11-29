@@ -24,13 +24,17 @@ public enum PlatformError: Error, Equatable, CustomStringConvertible {
 public enum Pasteboard {
   /// Replaces the pasteboard contents with `string`.
   /// - Parameter string: The text to copy.
-  public static func copy(_ string: String) {
+  public static func copy(_ string: String) { _ = write(string) }
+
+  /// Replaces the pasteboard text and returns whether the platform accepted it.
+  public static func write(_ string: String) -> Bool {
     #if os(iOS)
       UIPasteboard.general.string = string
+      return true
     #elseif os(macOS)
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
-      pasteboard.setString(string, forType: .string)
+      return pasteboard.setString(string, forType: .string)
     #endif
   }
 

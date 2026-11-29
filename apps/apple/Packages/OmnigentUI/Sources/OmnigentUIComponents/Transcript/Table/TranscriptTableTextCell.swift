@@ -112,7 +112,11 @@
       adopt(message.split.pieces, documents: documents, width: textWidth)
       adoptAccessories(message.accessories, rowID: message.row.id, width: textWidth)
       let openURL = style.environment.values.map(Self.openURL(in:))
-      for run in runs { run.setOpenURL(openURL) }
+      let copy = style.environment.values?.copyFileCitation
+      for run in runs {
+        run.setOpenURL(openURL)
+        run.setCopyFileCitation(copy)
+      }
       setAccessibilityIdentifier("message-\(message.row.id)")
       setAccessibilityLabel(message.speaker)
       if message.role == .answer {
@@ -358,9 +362,11 @@
         case .raster(let drawn) = runs[index], let laidOut
       else { return }
       let openURL = drawn.openURL
+      let copy = drawn.copyFileCitation
       runs[index].release()
       let view = MessageTextViews.shared.checkOut(document)
       view.openURL = openURL
+      view.copyFileCitation = copy
       addSubview(view)
       runs[index] = .live(view)
       if index == 0, message?.role == .answer, let id = message?.row.id {

@@ -68,6 +68,25 @@ struct LinkGeometryTests {
     #expect(LinkGeometry.spans(in: separated) == [span(0, 3..<5)])
   }
 
+  @Test("file menus use rendered UTF-16 offsets and distinguish neighboring paths")
+  func fileCitationSpans() {
+    var content = AttributedString("🌿\n")
+    var math = AttributedString("span")
+    math.inlinePresentationIntent = .code
+    content.append(math)
+    for path in ["one.md", "two.md"] {
+      var label = AttributedString("🐚")
+      label[WorkspacePathAttribute.self] = path
+      content.append(label)
+    }
+    let citations = LinkGeometry.fileCitations(in: content) { $0.inlinePresentationIntent == .code }
+    #expect(
+      citations == [
+        .init(span: span(1, 1..<3), path: "one.md"), .init(span: span(1, 3..<5), path: "two.md"),
+      ])
+    #expect(LinkGeometry.spans(in: content).isEmpty)
+  }
+
   @Test("A text drawn with images counts each as one character")
   func imageRuns() {
     var math = AttributedString("x squared")

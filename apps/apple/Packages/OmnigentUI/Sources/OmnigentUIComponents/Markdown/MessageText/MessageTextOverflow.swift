@@ -99,6 +99,7 @@ nonisolated extension NSParagraphStyle {
     /// How wide the text is past its leading edge.
     private(set) var contentWidth: CGFloat = 0
     private let trailingPadding: CGFloat
+    var copyFileCitation: (@MainActor (String) -> Void)?
 
     init(
       text: NSAttributedString, palette: MessageTextPalette, trailingPadding: CGFloat,
@@ -124,6 +125,16 @@ nonisolated extension NSParagraphStyle {
       }
       textView.textContentStorage?.textStorage?.setAttributedString(text)
       textView.linkAt = { [weak self] point in self?.link(at: point) }
+      let citations = MessageTextDocument.citations(in: text)
+      if !citations.isEmpty {
+        textView.fileMenu = { [weak self] point in
+          guard let layout = self?.textView.textLayoutManager, let copy = self?.copyFileCitation
+          else { return nil }
+          let areas = MessageTextRaster.areas(citations, in: layout, make: MessageTextFileArea.init)
+          guard let path = areas.first(where: { $0.rect.contains(point) })?.path else { return nil }
+          return FileCitationMenu.menu { copy(path) }
+        }
+      }
       documentView = textView
       contentWidth = max(minimumWidth, measuredWidth())
     }
@@ -247,6 +258,7 @@ nonisolated extension NSParagraphStyle {
         view = MessageTextOverflowView(
           text: text, palette: document.palette, trailingPadding: 0, minimumWidth: width)
       }
+      view.copyFileCitation = copyFileCitation
       view.textView.delegate = self
       addSubview(view, positioned: .above, relativeTo: textView)
       return view

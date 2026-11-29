@@ -13,6 +13,19 @@ extension View {
   }
 }
 
+/// The latest layout of a linked `Text`. The modifier is on the `Text` itself, so the layout
+/// starts at the origin of the view over it.
+final class LinkTextLayouts {
+  private(set) var layouts: [Text.Layout] = []
+  /// Counts the layouts kept, so the areas find their rectangles again after a new one.
+  private(set) var revision = 0
+
+  func keep(_ anchored: [Text.LayoutKey.AnchoredLayout]) {
+    layouts = anchored.map(\.layout)
+    revision += 1
+  }
+}
+
 #if os(macOS)
   import AppKit
 
@@ -33,19 +46,6 @@ extension View {
           return LinkPointerAreas(links: links, layouts: layouts)
         }
       }
-    }
-  }
-
-  /// The latest layout of a linked `Text`. The modifier is on the `Text` itself, so the layout
-  /// starts at the origin of the view over it.
-  final class LinkTextLayouts {
-    private(set) var layouts: [Text.Layout] = []
-    /// Counts the layouts kept, so the areas find their rectangles again after a new one.
-    private(set) var revision = 0
-
-    func keep(_ anchored: [Text.LayoutKey.AnchoredLayout]) {
-      layouts = anchored.map(\.layout)
-      revision += 1
     }
   }
 

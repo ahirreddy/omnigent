@@ -78,13 +78,19 @@ struct MarkdownParagraphText: View {
     let text = PromptCommand.tinted(marked, color: accent)
     let requests = Self.requests(in: text, size: ramp.body)
     if requests.isEmpty {
-      Text(text).linkPointer(LinkGeometry.spans(in: text))
+      Text(text).linkPointer(LinkGeometry.spans(in: text)).fileCitationMenu(
+        LinkGeometry.fileCitations(in: text))
     } else {
       let typeset = { (request: RichBlockRequest) in
         drawn[request] ?? RichBlockRenderer.shared.cached(request)
       }
       Self.compose(text, size: ramp.body, typeset: typeset)
         .linkPointer(Self.linkSpans(in: text, size: ramp.body, typeset: typeset))
+        .fileCitationMenu(
+          LinkGeometry.fileCitations(in: text) {
+            Self.isImage($0, size: ramp.body, typeset: typeset)
+          }
+        )
         .accessibilityLabel(Text(text))
         .task(id: isOpen ? [] : requests) {
           guard !isOpen else { return }
@@ -132,10 +138,15 @@ struct MarkdownParagraphText: View {
   static func linkSpans(
     in text: AttributedString, size: CGFloat, typeset: (RichBlockRequest) -> RenderedRichBlock?
   ) -> [LinkSpan] {
-    LinkGeometry.spans(in: text) { run in
-      guard let tex = run[MathSpanAttribute.self] else { return false }
-      return typeset(RichBlockRequest(kind: .math(display: false, size: size), source: tex)) != nil
-    }
+    LinkGeometry.spans(in: text) { isImage($0, size: size, typeset: typeset) }
+  }
+
+  private static func isImage(
+    _ run: AttributedString.Runs.Run, size: CGFloat,
+    typeset: (RichBlockRequest) -> RenderedRichBlock?
+  ) -> Bool {
+    guard let tex = run[MathSpanAttribute.self] else { return false }
+    return typeset(RichBlockRequest(kind: .math(display: false, size: size), source: tex)) != nil
   }
 }
 

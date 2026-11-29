@@ -15,6 +15,7 @@ nonisolated struct MessageTextRun: @unchecked Sendable {
   var topInset: CGFloat
   /// Each link's range in `text` and where it goes.
   var links: [(range: NSRange, url: URL)]
+  var fileCitations: [(range: NSRange, path: String)] = []
   /// Each block's controls, by block.
   var chrome: [Int: MessageTextRunChrome] = [:]
 }
@@ -29,7 +30,7 @@ nonisolated extension MessageTextDocument {
   /// What a raster draws of it.
   var run: MessageTextRun {
     MessageTextRun(
-      text: text, topInset: topInset, links: links,
+      text: text, topInset: topInset, links: links, fileCitations: fileCitations,
       chrome: chrome.mapValues {
         switch $0 {
         case .code: .code

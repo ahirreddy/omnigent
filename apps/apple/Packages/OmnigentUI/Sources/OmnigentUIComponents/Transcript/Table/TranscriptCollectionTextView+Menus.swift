@@ -10,6 +10,14 @@
     func contextMenuInteraction(
       _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
+      if let runView, let copy = style.environment.values?.copyFileCitation {
+        let point = runView.textPoint(convert(location, to: runView))
+        if let path = runView.raster.fileAreas.first(where: { $0.rect.contains(point) })?.path {
+          return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: [FileCitationMenu.action { copy(path) }])
+          }
+        }
+      }
       // A long press on the text selects it; the edit menu has the message's actions too.
       guard message != nil, !isOnText(location) else { return nil }
       return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in

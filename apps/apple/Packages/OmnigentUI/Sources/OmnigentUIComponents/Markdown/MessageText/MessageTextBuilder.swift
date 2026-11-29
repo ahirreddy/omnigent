@@ -339,9 +339,7 @@ nonisolated extension MessageTextBuilder {
     return found
   }
 
-  /// `text` as attributes: emphasis, strong, strikethrough, inline code and links. Where
-  /// `setsMath` (a paragraph), inline math is typeset or in the serif math face; elsewhere it is
-  /// plain text, as SwiftUI's headings and table cells draw it.
+  /// Formats Markdown runs and citations. Paragraphs typeset inline math, while headings and cells show its text.
   func inline(
     _ linked: AttributedString, size: CGFloat, weight: PlatformFont.Weight = .regular,
     codeSize: CGFloat, color: PlatformColor, setsMath: Bool = false
@@ -352,6 +350,7 @@ nonisolated extension MessageTextBuilder {
       let strong = intent.contains(.stronglyEmphasized)
       var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
       if let url = run.link { attributes[.link] = url }
+      if let path = run[WorkspacePathAttribute.self] { attributes[.messageFileCitation] = path }
       if setsMath, let tex = run[MathSpanAttribute.self] {
         attributes[.font] = palette.math(size: size)
         let unicode = String(linked[run.range].characters)

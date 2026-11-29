@@ -125,6 +125,9 @@
       let view = MessageTextRunView(run: document.run, raster: raster)
       view.chrome = document.chrome
       view.openURL = { [weak self] url in self?.openLink(url) }
+      view.copyFileCitation = { [weak self] path in
+        self?.style.environment.values?.copyFileCitation(path)
+      }
       view.selectionActions = { [weak self] in self?.selectionMenu(for: $0) ?? [] }
       view.accessibilityActions = { [weak self] in self?.messageAccessibilityActions() ?? [] }
       view.makeChrome = { [weak self, weak document] block in

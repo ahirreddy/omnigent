@@ -18,6 +18,7 @@
     private(set) var chromeViews: [Int: NSView] = [:]
     /// The text view laid over the raster while the reader selects.
     private(set) var live: MessageTextContentView?
+    var copyFileCitation: (@MainActor (String) -> Void)?
     var openURL: (@MainActor (URL) -> Void)?
     /// A code block's Wrap was turned on or off, by block.
     var wrapChanged: ((Int, Bool) -> Void)?
@@ -118,6 +119,15 @@
       return CGPoint(x: point.x, y: point.y - raster.topInset)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+      guard let copyFileCitation,
+        let path = raster.fileAreas.first(where: { $0.rect.contains(textPoint(event)) })?.path
+      else {
+        return super.menu(for: event)
+      }
+      return FileCitationMenu.menu { copyFileCitation(path) }
+    }
+
     override func mouseDown(with event: NSEvent) {
       let point = convert(event.locationInWindow, from: nil)
       // A press on a control drawn at rest goes to the control, made for it; one beside the
@@ -203,6 +213,7 @@
       if let live { return live }
       let view = MessageTextViews.shared.checkOut(document)
       view.openURL = openURL
+      view.copyFileCitation = copyFileCitation
       view.frame = bounds
       // After the change of first responder settles, not inside it.
       view.textView.resigned = { [weak self] in

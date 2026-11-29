@@ -5,6 +5,25 @@ import Testing
 @testable import OmnigentUIComponents
 
 extension WorkspaceFileLinksTests {
+  @Test("Copy Path resolves display locations without fetching or opening unverified files")
+  func copyPath() {
+    let probe = Probe()
+    let links = WorkspaceFileLinks(
+      root: { probe.workingFolder }, home: { "/home/example" }, canBrowseHost: { false },
+      listFolder: { _ in
+        Issue.record("copy requested a listing")
+        return .init(files: [])
+      },
+      open: { _ in Issue.record("copy opened a file") })
+    #expect(links.copyPath(for: "docs/missing.md:12:3") == "docs/missing.md")
+    probe.workingFolder = "/work/repo"
+    #expect(links.copyPath(for: "docs/missing.md#L12") == "/work/repo/docs/missing.md")
+    #expect(links.copyPath(for: "~/notes.md:1") == "/home/example/notes.md")
+    #expect(links.copyPath(for: "/outside/file:20") == "/outside/file")
+    #expect(links.copyPath(for: "../elsewhere.txt:4") == "../elsewhere.txt")
+    #expect(links.link(for: .init(text: "docs/missing.md:12:3", explicit: true)) == nil)
+  }
+
   @Test("owner citations check the actual host parent; demotion prevents cached links from opening")
   func hostCitations() async throws {
     let probe = Probe()

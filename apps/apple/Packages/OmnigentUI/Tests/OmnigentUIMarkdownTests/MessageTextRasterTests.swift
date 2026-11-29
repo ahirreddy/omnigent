@@ -66,6 +66,38 @@
       #expect(!drawn.chromeFrames.isEmpty, "the code block's header has a place")
     }
 
+    @Test("Only cited glyphs offer Copy Path, including before a file is verified")
+    func copyFileCitation() throws {
+      let document = MessageTextFixture.document(
+        "🌿 [Notes](docs/missing.md:7) and [Web](https://example.com).")
+      let drawn = raster(document, width: 410, scale: 2)
+      let area = try #require(drawn.fileAreas.first)
+      #expect(area.path == "docs/missing.md:7")
+      let view = MessageTextContentView(document: document)
+      var copied = [String]()
+      view.copyFileCitation = { copied.append($0) }
+      _ = view.measurement(for: 410)
+      let point = CGPoint(x: area.rect.midX, y: area.rect.midY)
+      let menu = try #require(view.textView.fileMenu?(point))
+      let item = try #require(menu.items.first)
+      #expect(item.title == "Copy Path" && view.link(at: point) == nil)
+      func choose(_ item: NSMenuItem) throws {
+        let action = try #require(item.action)
+        #expect(NSApplication.shared.sendAction(action, to: item.target, from: item))
+      }
+      try choose(item)
+      #expect(copied == ["docs/missing.md:7"])
+      let link = try #require(drawn.links.first)
+      #expect(view.fileMenu(at: CGPoint(x: link.rect.midX, y: link.rect.midY)) == nil)
+      let bitmap = MessageTextRasterView(document: document, raster: drawn)
+      bitmap.copyFileCitation = view.copyFileCitation
+      let active = bitmap.activate()
+      _ = active.measurement(for: 410)
+      let liveItem = try #require(active.fileMenu(at: point)?.items.first)
+      try choose(liveItem)
+      #expect(copied == ["docs/missing.md:7", "docs/missing.md:7"])
+    }
+
     @Test("The bitmap is drawn top down: the code block's surface lies under its header")
     func drawsUpright() throws {
       let document = MessageTextFixture.document("Intro line.\n\n```swift\nlet a = 1\n```")

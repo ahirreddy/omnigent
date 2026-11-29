@@ -202,6 +202,14 @@
       }
     }
 
+    func setCopyFileCitation(_ copy: (@MainActor (String) -> Void)?) {
+      switch self {
+      case .live(let view): view.copyFileCitation = copy
+      case .raster(let view): view.copyFileCitation = copy
+      case .block: break
+      }
+    }
+
     /// Opens links with `openURL`.
     func setOpenURL(_ openURL: (@MainActor (URL) -> Void)?) {
       switch self {

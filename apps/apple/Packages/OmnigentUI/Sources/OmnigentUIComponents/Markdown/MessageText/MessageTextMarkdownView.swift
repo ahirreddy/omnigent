@@ -132,7 +132,10 @@
           links: environment.workspaceFileLinks)
       }
       let openURL = environment.openURL
-      view.show(document, fillsWidth: fillsWidth, isStreaming: isStreaming) { openURL($0) }
+      view.show(
+        document, fillsWidth: fillsWidth, isStreaming: isStreaming,
+        copyFileCitation: environment.copyFileCitation
+      ) { openURL($0) }
     }
 
     func sizeThatFits(

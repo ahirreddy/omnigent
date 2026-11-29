@@ -202,6 +202,11 @@ public final class WorkspaceFileLinks {
     openFile(target)
   }
 
+  /// The full path to put on the clipboard for this citation, or the written path if unresolved.
+  func copyPath(for citation: String) -> String {
+    WorkspacePaths.copyPath(citation, root: root(), home: home())
+  }
+
   /// Whether workspace images can be shown.
   var readsImages: Bool { readImage != nil }
 

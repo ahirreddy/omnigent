@@ -150,6 +150,8 @@
   final class TranscriptMenuAction: NSObject {
     let perform: @MainActor () -> Void
 
+    @objc func performAction(_ sender: Any?) { perform() }
+
     init(_ perform: @escaping @MainActor () -> Void) {
       self.perform = perform
     }

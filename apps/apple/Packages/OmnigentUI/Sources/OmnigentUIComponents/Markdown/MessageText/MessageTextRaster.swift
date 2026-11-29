@@ -40,6 +40,11 @@ nonisolated struct MessageTextLinkArea: Equatable, Sendable {
   var url: URL
 }
 
+nonisolated struct MessageTextFileArea: Sendable {
+  var rect: CGRect
+  var path: String
+}
+
 /// A run of message text laid out with TextKit 2 at one width and drawn into one bitmap at one
 /// scale, off the main actor, with what a cell needs to show it without a text view: its size,
 /// its links' rectangles and where its controls go. The bitmap holds the text and the layers
@@ -54,6 +59,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   /// `nil` for a run with nothing to draw.
   let surface: IOSurface?
   let links: [MessageTextLinkArea]
+  let fileAreas: [MessageTextFileArea]
   /// Each block's control (a code block's header, a table's menu), by block.
   let chromeFrames: [Int: CGRect]
   /// A table is wider than the run: only a live view, which scrolls it sideways, shows it.
@@ -66,7 +72,8 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
 
   private init(
     width: CGFloat, scale: CGFloat, size: MessageTextSize, topInset: CGFloat,
-    surface: IOSurface?, links: [MessageTextLinkArea], chromeFrames: [Int: CGRect],
+    surface: IOSurface?, links: [MessageTextLinkArea], fileAreas: [MessageTextFileArea],
+    chromeFrames: [Int: CGRect],
     overflows: Bool, drawnChrome: Set<Int>
   ) {
     self.width = width
@@ -75,6 +82,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     self.topInset = topInset
     self.surface = surface
     self.links = links
+    self.fileAreas = fileAreas
     self.chromeFrames = chromeFrames
     self.overflows = overflows
     self.drawnChrome = drawnChrome
@@ -84,6 +92,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   func withoutBitmap() -> MessageTextRaster {
     MessageTextRaster(
       width: width, scale: scale, size: size, topInset: topInset, surface: nil, links: links,
+      fileAreas: fileAreas,
       chromeFrames: chromeFrames, overflows: overflows, drawnChrome: drawnChrome)
   }
 
@@ -124,7 +133,8 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     overflows = MessageTextBlockSpan.spans(in: run.text).values.contains {
       $0.overflows(width: width, wraps: true)
     }
-    links = Self.linkAreas(run.links, in: manager)
+    links = Self.areas(run.links, in: manager, make: MessageTextLinkArea.init)
+    fileAreas = Self.areas(run.fileCitations, in: manager, make: MessageTextFileArea.init)
     var stamps: [(CGRect, MessageTextChromeStamp)] = []
     var drawn: Set<Int> = []
     for (block, frame) in collector.chromeFrames {
@@ -180,20 +190,20 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     links.first { $0.rect.contains(point) }?.url
   }
 
-  private static func linkAreas(
-    _ links: [(range: NSRange, url: URL)], in manager: NSTextLayoutManager
-  ) -> [MessageTextLinkArea] {
+  static func areas<Value, Area>(
+    _ spans: [(NSRange, Value)], in manager: NSTextLayoutManager, make: (CGRect, Value) -> Area
+  ) -> [Area] {
     guard let content = manager.textContentManager else { return [] }
-    var areas: [MessageTextLinkArea] = []
-    for link in links {
+    var areas: [Area] = []
+    for (span, value) in spans {
       guard
         let start = content.location(
-          content.documentRange.location, offsetBy: link.range.location),
-        let end = content.location(start, offsetBy: link.range.length),
+          content.documentRange.location, offsetBy: span.location),
+        let end = content.location(start, offsetBy: span.length),
         let range = NSTextRange(location: start, end: end)
       else { continue }
       manager.enumerateTextSegments(in: range, type: .standard) { _, frame, _, _ in
-        areas.append(MessageTextLinkArea(rect: frame, url: link.url))
+        areas.append(make(frame, value))
         return true
       }
     }

@@ -13,6 +13,7 @@
   /// them), and copying gives plain text.
   final class MessageTextKitView: NSTextView {
     /// The link at a point in this view.
+    var fileMenu: ((CGPoint) -> NSMenu?)?
     var linkAt: ((CGPoint) -> URL?)?
     /// Told when the view gives up the keyboard.
     var resigned: (() -> Void)?
@@ -82,10 +83,15 @@
 
     /// With nothing selected, a right click opens the message's own menu, as beside the text.
     override func menu(for event: NSEvent) -> NSMenu? {
-      selectedRange().length > 0 ? super.menu(for: event) : nil
+      if let menu = fileMenu?(convert(event.locationInWindow, from: nil)) { return menu }
+      return selectedRange().length > 0 ? super.menu(for: event) : nil
     }
 
     override func rightMouseDown(with event: NSEvent) {
+      if let menu = fileMenu?(convert(event.locationInWindow, from: nil)) {
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return
+      }
       guard selectedRange().length > 0 else {
         // AppKit declares `nextResponder` unowned(unsafe); it is only messaged here.
         unsafe nextResponder?.rightMouseDown(with: event)

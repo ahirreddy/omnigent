@@ -15,6 +15,7 @@
     let image = MessageTextRunImageView()
     /// The text view laid over the drawing while the reader selects.
     private(set) var live: MessageTextSelectionView?
+    var copyFileCitation: (@MainActor (String) -> Void)?
     var openURL: ((URL) -> Void)?
     /// The app's actions for selected text, which the edit menu offers after Copy.
     var selectionActions: ((String) -> [UIMenuElement])?
@@ -193,9 +194,15 @@
     ) -> UIMenu? {
       let selected = run.text.messageCopyText(in: range)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !selected.isEmpty, let own = selectionActions?(selected), !own.isEmpty else {
-        return nil
+      guard !selected.isEmpty else { return nil }
+      var own = selectionActions?(selected) ?? []
+      if let copyFileCitation,
+        let path = run.fileCitations.first(where: { NSIntersectionRange($0.range, range) == range }
+        )?.path
+      {
+        own.insert(FileCitationMenu.action { copyFileCitation(path) }, at: 0)
       }
+      guard !own.isEmpty else { return nil }
       var children: [UIMenuElement] = Array(suggestedActions.prefix(1))
       children.append(UIMenu(options: .displayInline, children: own))
       children += suggestedActions.dropFirst()

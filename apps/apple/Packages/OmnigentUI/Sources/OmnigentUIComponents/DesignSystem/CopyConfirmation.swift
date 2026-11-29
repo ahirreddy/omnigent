@@ -16,6 +16,12 @@ public struct CopyAction: Equatable {
     presenter?.confirm?(confirmation)
   }
 
+  /// A file citation may be copied before its location has been verified.
+  func filePath(_ text: String) {
+    let accepted = Pasteboard.write(text)
+    presenter?.confirm?(accepted ? "Copied path" : "Couldn't copy the path")
+  }
+
   /// Equal for the same window's presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
@@ -27,6 +33,14 @@ final class CopyConfirmationPresenter {
 }
 
 extension EnvironmentValues {
+  var copyFileCitation: @MainActor (String) -> Void {
+    let links = workspaceFileLinks
+    let copy = copyWithConfirmation
+    return { cited in
+      copy.filePath(links?.copyPath(for: cited) ?? WorkspacePaths.citation(cited).path)
+    }
+  }
+
   /// Copies with a confirmation; only copies outside a ``View/copyConfirmations()`` host.
   @Entry public var copyWithConfirmation = CopyAction(presenter: nil)
 }

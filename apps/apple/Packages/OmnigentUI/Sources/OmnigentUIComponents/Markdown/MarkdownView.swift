@@ -125,6 +125,7 @@ struct MarkdownBlockView: View {
         .font(.system(size: size, weight: .semibold))
         .lineHeight(.exact(points: ramp.headingLineHeight(level)))
         .linkPointer(LinkGeometry.spans(in: sized))
+        .fileCitationMenu(LinkGeometry.fileCitations(in: sized))
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
@@ -249,6 +250,7 @@ struct MarkdownTableView: View {
     let linked = links?.linking(text) ?? text
     return Text(linked)
       .linkPointer(LinkGeometry.spans(in: linked))
+      .fileCitationMenu(LinkGeometry.fileCitations(in: linked))
       .textSelection(.enabled)
       .multilineTextAlignment(textAlignment(alignment))
       .frame(minWidth: 60, maxWidth: 360, alignment: frameAlignment(alignment))

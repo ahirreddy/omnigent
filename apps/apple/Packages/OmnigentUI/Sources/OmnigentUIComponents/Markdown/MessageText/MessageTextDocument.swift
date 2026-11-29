@@ -8,6 +8,7 @@ import Synchronization
 #endif
 
 nonisolated extension NSAttributedString.Key {
+  static let messageFileCitation = Self("omnigent.message.file-citation")
   /// The block a paragraph belongs to, for the layers and controls drawn with it.
   static let messageBlock = NSAttributedString.Key("omnigent.messageBlock")
   /// The quotes a paragraph sits in, for their bars.
@@ -141,6 +142,7 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
   let chrome: [Int: MessageTextChrome]
   /// Each link and where it is.
   let links: [(range: NSRange, url: URL)]
+  let fileCitations: [(range: NSRange, path: String)]
   /// Code blocks span the column, so a user's bubble holding one is as wide as it can be.
   let hasWideBlocks: Bool
   /// Space above the first line: TextKit drops a first paragraph's spacing, so the view adds it.
@@ -170,6 +172,17 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
     self.tailStart = min(tailStart, text.length)
     self.endsOpen = endsOpen
     links = Self.links(in: text)
+    fileCitations = Self.citations(in: text)
+  }
+
+  static func citations(in text: NSAttributedString) -> [(range: NSRange, path: String)] {
+    var cited: [(NSRange, String)] = []
+    unsafe text.enumerateAttribute(
+      .messageFileCitation, in: NSRange(location: 0, length: text.length)
+    ) { value, range, _ in
+      if let path = value as? String { cited.append((range, path)) }
+    }
+    return cited
   }
 
   /// Each link in `text` and where it is.

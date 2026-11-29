@@ -6,6 +6,9 @@
   /// again draws without typesetting. A table cell or a SwiftUI row hosts it through
   /// ``fittingSize(for:fillsWidth:)``.
   final class MessageTextContentView: NSView, NSTextViewDelegate {
+    var copyFileCitation: (@MainActor (String) -> Void)? {
+      didSet { for view in overflows.values { view.copyFileCitation = copyFileCitation } }
+    }
     private(set) var document: MessageTextDocument
     /// The answer is still streaming: its text changes in place, and its view isn't kept for a
     /// row shown again.
@@ -77,6 +80,7 @@
     private func configureTextView() {
       textView.configureForMessage(palette: document.palette)
       textView.delegate = self
+      textView.fileMenu = { [weak self] in self?.fileMenu(at: $0) }
       textView.linkAt = { [weak self] point in self?.link(at: point) }
       guard prepared == nil else { return }
       if let container = textView.textLayoutManager?.textContainer {
@@ -247,6 +251,19 @@
       foundLinkRects = MessageTextLinkRect.rects(in: layout, links: shown)
       linkRectsAreFound = true
       return foundLinkRects
+    }
+
+    func fileMenu(at textPoint: CGPoint) -> NSMenu? {
+      guard !document.fileCitations.isEmpty, let layout = textView.textLayoutManager,
+        let copyFileCitation
+      else { return nil }
+      let hidden = hiddenBlocks.compactMap { spans[$0]?.range }
+      let visible = document.fileCitations.filter { citation in
+        !hidden.contains { NSIntersectionRange($0, citation.range).length > 0 }
+      }
+      let areas = MessageTextRaster.areas(visible, in: layout, make: MessageTextFileArea.init)
+      guard let path = areas.first(where: { $0.rect.contains(textPoint) })?.path else { return nil }
+      return FileCitationMenu.menu { copyFileCitation(path) }
     }
 
     /// The link at `point`, in the text view's coordinates.

@@ -64,6 +64,7 @@
 
     func show(
       _ document: MessageTextDocument, fillsWidth: Bool, isStreaming: Bool = false,
+      copyFileCitation: (@MainActor (String) -> Void)? = nil,
       openURL: @escaping @MainActor (URL) -> Void
     ) {
       self.fillsWidth = fillsWidth
@@ -82,6 +83,7 @@
         content = adopted
       }
       content?.openURL = openURL
+      content?.copyFileCitation = copyFileCitation
     }
 
     /// The size at a proposed width, laid out once per width.

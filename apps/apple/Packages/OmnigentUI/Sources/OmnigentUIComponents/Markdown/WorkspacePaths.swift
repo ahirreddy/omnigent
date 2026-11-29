@@ -121,6 +121,14 @@ nonisolated enum WorkspacePaths {
     return isCanonical(relative) ? relative : nil
   }
 
+  /// A copy names the location without opening it or checking that it exists.
+  static func copyPath(_ text: String, root: String?, home: String?) -> String {
+    let cited = citation(text).path
+    guard let path = resolve(cited, root: root, home: home, allowHost: true) else { return cited }
+    guard !path.hasPrefix("/"), let root, root.hasPrefix("/") else { return path }
+    return trimmingSlashes(root) + "/" + path
+  }
+
   /// The target `text` cites when it can name a workspace file: inline code must look like a
   /// path; an explicit link may be any relative or absolute path.
   static func target(

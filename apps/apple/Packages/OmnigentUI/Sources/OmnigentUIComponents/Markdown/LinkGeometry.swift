@@ -39,6 +39,33 @@ nonisolated enum LinkGeometry {
     return counter.spans
   }
 
+  struct FileCitation: Hashable {
+    let span: LinkSpan
+    let path: String
+  }
+
+  /// The displayed characters of each file reference, including references which cannot open.
+  static func fileCitations(
+    in text: AttributedString, imageRuns: (AttributedString.Runs.Run) -> Bool = { _ in false }
+  ) -> [FileCitation] {
+    guard text.runs.contains(where: { $0[WorkspacePathAttribute.self] != nil }) else { return [] }
+    var counter = SpanCounter()
+    var result: [FileCitation] = []
+    for run in text.runs {
+      let path = run[WorkspacePathAttribute.self]
+      if imageRuns(run) {
+        counter.countImage(isLinked: path != nil)
+      } else {
+        counter.count(text.utf16[run.range], isLinked: path != nil)
+      }
+      if let path {
+        result.append(contentsOf: counter.spans.map { FileCitation(span: $0, path: path) })
+        counter.spans.removeAll(keepingCapacity: true)
+      }
+    }
+    return result
+  }
+
   /// Counts a text's characters paragraph by paragraph, keeping the linked stretches.
   private struct SpanCounter {
     var spans: [LinkSpan] = []
