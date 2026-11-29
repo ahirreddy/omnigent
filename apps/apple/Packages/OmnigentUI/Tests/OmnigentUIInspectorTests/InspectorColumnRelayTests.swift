@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import SwiftUI
   import Testing
@@ -26,6 +27,40 @@
   @Suite("Inspector: the Mac column's reports")
   @MainActor
   struct InspectorColumnRelayTests {
+    @Test("The workspace can grow its window within the screen and undo only its own resize")
+    func windowGrowth() async throws {
+      let probe = InspectorWindowSize.Probe()
+      let screen = OffscreenWindow(
+        EmptyView(), width: 460, height: 300, styleMask: [.titled, .resizable])
+      defer { screen.close() }
+      let window = screen.window
+      let area = try #require(NSScreen.main?.visibleFrame)
+      let original = CGRect(x: area.maxX - 480, y: area.midY - 150, width: 460, height: 300)
+      window.setFrame(original, display: true)
+      screen.host.addSubview(probe)
+      probe.update(InspectorWindowSize(isPresented: true, width: 280, enabled: false))
+      await screen.settleTasks()
+      #expect(window.frame == original)
+      probe.update(InspectorWindowSize(isPresented: true, width: 280, enabled: true))
+      await screen.settleTasks()
+      let expanded = window.frame
+      #expect(expanded.width == min(original.width + 280, area.width))
+      #expect(expanded.maxX == area.maxX)
+      probe.update(InspectorWindowSize(isPresented: true, width: 350, enabled: true))
+      await screen.settleTasks()
+      #expect(window.frame == expanded)
+      var adjusted = expanded
+      adjusted.size.width -= 35
+      window.setFrame(adjusted, display: true)
+      probe.update(InspectorWindowSize(isPresented: false, width: 0, enabled: false))
+      await screen.settleTasks()
+      #expect(
+        window.frame
+          == CGRect(
+            origin: original.origin,
+            size: CGSize(width: original.width - 35, height: original.height)))
+    }
+
     @Test("The end of an expand begun for one panel, reported after another's, reaches neither")
     func lateReportAfterASwitch() async {
       let relay = InspectorColumnRelay()

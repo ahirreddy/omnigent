@@ -166,6 +166,11 @@ public enum SettingsSearchIndex {
       category: "Appearance", section: "Workspace", title: "Workspace panel",
       anchor: "settings.workspace-panel", keywords: ["right panel", "inspector"]),
     Row(
+      category: "Appearance", section: "Workspace",
+      title: "Widen the window when opening the workspace panel",
+      anchor: "settings.widen-workspace-window", keywords: ["right panel", "inspector", "resize"],
+      macOnly: true),
+    Row(
       category: "Appearance", section: "Workspace", title: "Default tab",
       anchor: "settings.workspace-tab", keywords: ["right panel", "files"]),
     Row(

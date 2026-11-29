@@ -44,6 +44,9 @@ public struct InterfaceAppearanceSections: View {
   @AppStorage(InterfacePreferences.harnessIconKey) private var harnessIcon = HarnessIconStyle
     .default
   @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var rowQuickActions = true
+  #if os(macOS)
+    @AppStorage(InterfacePreferences.widenWindowForInspectorKey) private var widenWindow = false
+  #endif
   @Environment(\.pickerVisibilitySource) private var pickerSource
   @Bindable private var code = CodeTypography.shared
 
@@ -103,6 +106,11 @@ public struct InterfaceAppearanceSections: View {
       }
       .accessibilityIdentifier("settings.workspace-panel")
       .settingsSearchAnchor("settings.workspace-panel")
+      #if os(macOS)
+        Toggle("Widen the window when opening the workspace panel", isOn: $widenWindow)
+          .accessibilityIdentifier("settings.widen-workspace-window")
+          .settingsSearchAnchor("settings.widen-workspace-window")
+      #endif
       Picker("Default tab", selection: $workspaceTab) {
         ForEach(DefaultWorkspaceTab.allCases) { Text($0.title).tag($0) }
       }

@@ -35,6 +35,8 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
     /// The sheet's binding at regular width (`.constant` counts as changed on every update).
     @State private var sheetHidden = false
   #else
+    @AppStorage(InterfacePreferences.widenWindowForInspectorKey) private var widenWindow = false
+    @State private var measuredWidth: CGFloat = 0
     /// Takes the inspector's late reports of a collapse or expand.
     @State private var relay = InspectorColumnRelay()
   #endif
@@ -59,7 +61,18 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
       }
     #else
       content.inspector(isPresented: relay.hand($isPresented)) {
-        panel().inspectorColumnWidth(min: 260, ideal: 360, max: 600)
+        panel()
+          .onGeometryChange(
+            for: CGFloat.self, of: { $0.size.width },
+            action: { width in
+              if width >= 260 { measuredWidth = width }
+            }
+          )
+          .inspectorColumnWidth(min: 260, ideal: 360, max: 600)
+      }
+      .background {
+        InspectorWindowSize(isPresented: isPresented, width: measuredWidth, enabled: widenWindow)
+          .frame(width: 0, height: 0)
       }
       #if DEBUG
         .onChange(of: isPresented) { old, new in
