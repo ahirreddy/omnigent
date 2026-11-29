@@ -196,7 +196,8 @@ extension WindowTabs {
     return NewTabPageState(
       sessionTitle: session.connection.sessionList.sessionWithoutActivity(current)?.title,
       canOpenBrowser: browser != nil, terminals: terminals,
-      remoteBrowserProfiles: Self.profileNames(profiles.map(\.name)))
+      remoteBrowserProfiles: Self.profileNames(profiles.map(\.name)),
+      remoteBrowserUnavailable: session.remoteBrowserUnavailable)
   }
 
   /// The new-tab page's actions. Each replaces the page's tab `id` (or opens one when `nil`)
@@ -266,20 +267,36 @@ extension WindowTabs {
     encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
   ) async {
     guard let remote = session.remoteBrowsers else { return }
+    let group = groups.group(sessionID)
+    let target = id.flatMap(group.tab) ?? group.open(.newTab)
+    guard group.openingRemoteBrowsers[target.id] == nil else { return }
+    let launch = UUID()
+    group.openingRemoteBrowsers[target.id] = launch
+    defer { group.finishRemoteBrowserLaunch(target.id, matching: launch) }
     guard let opened = await remote.open(sessionID: sessionID, url: url, profile: profile) else {
-      fail(remote.lastError ?? "The remote browser tab could not be created.")
+      if group.openingRemoteBrowsers[target.id] == launch {
+        fail(remote.lastError ?? "The remote browser tab could not be created.")
+      }
       return
     }
-    let record: Data
+    if group.openingRemoteBrowsers[target.id] == launch,
+      group.tab(target.id)?.content == target.content
+    {
+      do {
+        group.replace(
+          target.id, with: .remoteBrowser(sessionID: sessionID, tabID: opened.tab.id),
+          browserState: try encode(opened.record))
+        return
+      } catch {
+        fail("The remote browser tab could not be saved: \(error)")
+      }
+    }
+    // The tab was closed or repurposed while its host was provisioning.
     do {
-      record = try encode(opened.record)
+      try await remote.close(sessionID: sessionID, tabID: opened.tab.id)
     } catch {
-      fail("The remote browser tab could not be saved: \(error)")
-      return
+      fail("The unused remote browser tab could not be closed: \(error)")
     }
-    show(
-      .remoteBrowser(sessionID: sessionID, tabID: opened.tab.id), in: sessionID, replacing: id,
-      browserState: record)
   }
 
   /// Opens a browser tab at `url` (the server's web app by default) in a session's tabs.

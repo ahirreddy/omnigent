@@ -53,6 +53,8 @@ public final class TabStore {
   public var closingShell: String? {
     didSet { if closingShell == nil { pendingCloseTabs = [] } }
   }
+  /// In-flight host launches keyed by the local tab that requested the stream.
+  var openingRemoteBrowsers: [String: UUID] = [:]
   var pendingCloseTabs: [String] = []
   var dismissedSideChats: Set<String> = []
   @ObservationIgnored var stoppingSideChats: Set<String> = []
@@ -342,10 +344,18 @@ public final class TabStore {
     tabs = arranged(tabs)
   }
 
+  func finishRemoteBrowserLaunch(_ id: String, matching launch: UUID? = nil) {
+    guard let current = openingRemoteBrowsers[id], launch == nil || launch == current else {
+      return
+    }
+    openingRemoteBrowsers.removeValue(forKey: id)
+  }
+
   func remove(
     at index: Int, remember: Bool, retiring: Bool = true, notify: Bool = true
   ) {
     var tab = tabs.remove(at: index)
+    finishRemoteBrowserLaunch(tab.id)
     if retiring { tab = retire(tab) }
     materialized.remove(tab.id)
     if let layout {

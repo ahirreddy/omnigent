@@ -35,4 +35,27 @@ struct NewTabOptionsLoadingTests {
     #expect(menu().state.terminals == .declared(["zsh", "bash"]))
     #expect(menu().state.remoteBrowserProfiles == ["default", "work"])
   }
+  @Test(
+    "New Tab explains confirmed unavailable streaming and retains the last capability on a network error"
+  )
+  func remoteBrowserAvailability() async throws {
+    let server = threeSessionServer()
+    let session = ServerSession(connection: try await signedInStore(server))
+    session.tabs.show(.session("conv_a"))
+    let window = WindowTabs(
+      session: session, context: TabWindowContext(), showAll: {}, fail: { _ in })
+    #expect(!window.newTabState.remoteBrowserUnavailable)
+    server.route("/v1/info", .json(#"{"remote_browser":false}"#))
+    await session.loadRemoteBrowserProfiles(nil)
+    #expect(window.newTabState.remoteBrowserUnavailable)
+    #expect(window.newTabActions(replacing: nil).openRemoteBrowser == nil)
+    server.route("/v1/info", .json(#"{"remote_browser":true}"#))
+    await session.loadRemoteBrowserProfiles(nil)
+    #expect(!window.newTabState.remoteBrowserUnavailable)
+    server.route("/v1/info", .json("{}", status: 503))
+    await session.loadRemoteBrowserProfiles(nil)
+    #expect(window.newTabActions(replacing: nil).openRemoteBrowser != nil)
+    #expect(!window.newTabState.remoteBrowserUnavailable)
+  }
+
 }

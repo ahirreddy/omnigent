@@ -49,7 +49,10 @@ extension ServerSession {
     guard let remoteBrowsers else { return }
     if !remoteBrowsersForced, let core = connection.core {
       do {
-        remoteBrowsers.offered = try await core.remoteBrowsersOffered()
+        let offered = try await core.remoteBrowsersOffered()
+        guard !Task.isCancelled else { return }
+        remoteBrowsers.offered = offered
+        remoteBrowserUnavailable = !offered
       } catch {
         // Keep the last answer: a failed read says nothing about the feature.
         Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")

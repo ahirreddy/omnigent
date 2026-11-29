@@ -18,6 +18,8 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   public var terminals: NewTabTerminals
   /// The remote browser profiles on the agent's machine; empty offers the default profile.
   public var remoteBrowserProfiles: [String]
+  /// The server explicitly declined remote browser support.
+  public var remoteBrowserUnavailable: Bool
 
   /// Creates the state.
   /// - Parameters:
@@ -25,14 +27,17 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   ///   - canOpenBrowser: Browser tabs are available.
   ///   - terminals: The session's declared terminals.
   ///   - remoteBrowserProfiles: Remote browser profiles.
+  ///   - remoteBrowserUnavailable: The server does not offer streamed browsing.
   public init(
     sessionTitle: String? = nil, canOpenBrowser: Bool = false,
-    terminals: NewTabTerminals = .unknown, remoteBrowserProfiles: [String] = []
+    terminals: NewTabTerminals = .unknown, remoteBrowserProfiles: [String] = [],
+    remoteBrowserUnavailable: Bool = false
   ) {
     self.sessionTitle = sessionTitle
     self.canOpenBrowser = canOpenBrowser
     self.terminals = terminals
     self.remoteBrowserProfiles = remoteBrowserProfiles
+    self.remoteBrowserUnavailable = remoteBrowserUnavailable
   }
 }
 
@@ -77,14 +82,18 @@ public struct NewTabPageActions {
   /// Whether anything opens in the session.
   func offersLaunchers(in state: NewTabPageState) -> Bool {
     openPullRequests != nil || newSideChat != nil || newTerminal != nil || browser(in: state) != nil
-      || openRemoteBrowser != nil
+      || openRemoteBrowser != nil || state.remoteBrowserUnavailable
   }
 }
 
 extension NewTabPageState {
-  /// The remote browser profiles offered: the machine's, else its default one.
-  var remoteBrowserChoices: [String] {
-    remoteBrowserProfiles.isEmpty ? ["default"] : remoteBrowserProfiles
+  /// The primary launch always uses the default profile when the host offers it.
+  var remoteBrowserProfile: String {
+    remoteBrowserProfiles.contains("default") ? "default" : remoteBrowserProfiles.first ?? "default"
+  }
+
+  var otherRemoteBrowserProfiles: [String] {
+    remoteBrowserProfiles.filter { $0 != remoteBrowserProfile }
   }
 }
 
@@ -179,6 +188,12 @@ public struct NewTabPage: View {
       }
       if let openRemoteBrowser = actions.openRemoteBrowser {
         remoteBrowser(openRemoteBrowser)
+      } else if state.remoteBrowserUnavailable {
+        launcher(
+          "Remote Browser", detail: "This server doesn’t offer live browser streaming",
+          systemImage: TabKind.remoteBrowser.systemImage, identifier: "newtab-remote-browser",
+          action: {}
+        ).disabled(true)
       }
     }
   }
@@ -234,21 +249,26 @@ public struct NewTabPage: View {
     .accessibilityIdentifier("newtab-terminal-choice")
   }
 
-  /// A remote browser in the default profile, the machine's one profile, or a menu of them.
-  @ViewBuilder
+  /// Opens the video stream directly. Other host profiles stay available on the card.
   private func remoteBrowser(_ open: @escaping @MainActor (String) -> Void) -> some View {
-    let profiles = state.remoteBrowserChoices
-    let detail = "A browser on the agent's machine"
-    if profiles.count == 1 {
-      launcher(
-        "Remote Browser", detail: detail, systemImage: TabKind.remoteBrowser.systemImage,
-        identifier: "newtab-remote-browser", action: { open(profiles[0]) })
-    } else {
-      launcherMenu(
-        LauncherLabel(
-          title: "Remote Browser", detail: detail,
-          systemImage: TabKind.remoteBrowser.systemImage),
-        identifier: "newtab-remote-browser", choices: profiles, choose: open)
+    launcher(
+      "Remote Browser", detail: "Stream live video from this session’s host",
+      systemImage: TabKind.remoteBrowser.systemImage, identifier: "newtab-remote-browser",
+      action: { open(state.remoteBrowserProfile) }
+    )
+    .overlay(alignment: .topTrailing) {
+      if !state.otherRemoteBrowserProfiles.isEmpty {
+        Menu("Other Profiles", systemImage: "person.2") {
+          ForEach(state.otherRemoteBrowserProfiles, id: \.self) { profile in
+            Button(profile) { open(profile) }
+          }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .padding(Theme.Spacing.medium)
+        .accessibilityIdentifier("newtab-remote-browser-profiles")
+      }
     }
   }
 
@@ -263,23 +283,6 @@ public struct NewTabPage: View {
     .accessibilityIdentifier(identifier)
   }
 
-  private func launcherMenu(
-    _ label: LauncherLabel, identifier: String, choices: [String],
-    choose: @escaping @MainActor (String) -> Void
-  ) -> some View {
-    Menu {
-      ForEach(choices, id: \.self) { choice in
-        Button(choice) { choose(choice) }
-          .accessibilityIdentifier("\(identifier)-\(choice)")
-      }
-    } label: {
-      label
-    }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .accessibilityIdentifier(identifier)
-  }
 }
 
 private struct LauncherLabel: View {

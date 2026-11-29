@@ -1,6 +1,7 @@
 import Foundation
 import OmnigentRemoteBrowser
 import OmnigentUIComponents
+import OmnigentViewTesting
 import Testing
 
 @testable import OmnigentAppUI
@@ -42,5 +43,53 @@ struct RemoteBrowserTabTests {
     defaults.set(true, forKey: RemoteBrowserAvailability.fixtureDefault)
     let connector = RemoteBrowserAvailability.connector(core: nil, defaults: defaults)
     #expect(connector === FixtureRemoteBrowser.shared)
+  }
+}
+
+extension WindowTabsActionsTests {
+  @Test(
+    "A pending remote launch stays in its pane or closes its unused stream",
+    arguments: [false, true])
+  func pendingRemoteLaunch(close: Bool) async throws {
+    let window = try await window()
+    let path = "/v1/sessions/conv_a/resources/browsers"
+    let closedPath = path + "/btab_one"
+    window.server.route(
+      path, method: "POST",
+      .json(#"{"id":"btab_one","type":"browser","metadata":{"url":"about:blank"}}"#))
+    window.server.route(closedPath, method: "DELETE", .json(#"{"id":"btab_one","deleted":true}"#))
+    let gate = window.server.hold(path, method: "POST")
+    defer { gate.release() }
+    window.session.tabs.open(.chat(sessionID: "conv_a"))
+    let group = window.session.tabs.group("conv_a")
+    let request = Task {
+      await window.tabs.openRemoteBrowser(in: "conv_a", profile: "default", replacing: nil)
+    }
+    try await eventually("the provisioning request") {
+      !window.server.requests("POST", path).isEmpty
+    }
+    let pending = try #require(group.selected)
+    #expect(pending.content == .newTab && group.openingRemoteBrowsers[pending.id] != nil)
+    await window.tabs.openRemoteBrowser(in: "conv_a", profile: "default", replacing: pending.id)
+    #expect(window.server.requests("POST", path).count == 1)
+    group.show(pending.id, in: .trailing)
+    group.focus(.leading)
+    if close { group.requestClose(pending.id) }
+    window.session.tabs.show(.session("conv_b"))
+    gate.release()
+    await request.value
+    #expect(window.session.tabs.currentSessionID == "conv_b")
+    #expect(group.openingRemoteBrowsers.isEmpty)
+    if close {
+      #expect(group.tab(pending.id) == nil)
+      #expect(window.server.requests("DELETE", closedPath).count == 1)
+    } else {
+      #expect(
+        group.tab(pending.id)?.content == .remoteBrowser(sessionID: "conv_a", tabID: "btab_one"))
+      #expect(group.pane(of: pending.id) == .trailing)
+      #expect(group.selectedID != pending.id)
+      #expect(window.server.requests("DELETE", closedPath).isEmpty)
+    }
+    #expect(window.failures.messages.isEmpty)
   }
 }

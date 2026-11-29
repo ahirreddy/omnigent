@@ -45,6 +45,12 @@
       let screen = try controls(NewTabPageState(canOpenBrowser: false), page, spy: spy)
       defer { screen.close() }
       #expect(try screen.openMenu(control: 0).titles == ["Terminal"])
+      let unavailable = try controls(
+        NewTabPageState(remoteBrowserUnavailable: true), page, spy: spy)
+      defer { unavailable.close() }
+      let item = try #require(
+        unavailable.openMenu(control: 0).item(named: "Remote Browser (unavailable on this server)"))
+      #expect(!item.isEnabled)
     }
 
     @Test("With nothing to open, + opens the New Tab page")
@@ -114,12 +120,15 @@
     func remoteProfiles() throws {
       let spy = TabSpy()
       let screen = try controls(
-        NewTabPageState(remoteBrowserProfiles: ["work", "home"]), spy.newTabActions, spy: spy)
+        NewTabPageState(remoteBrowserProfiles: ["work", "default", "home"]), spy.newTabActions,
+        spy: spy)
       defer { screen.close() }
       let menu = try screen.openMenu(control: 0)
-      #expect(menu.item(named: "Remote Browser")?.submenu?.titles == ["work", "home"])
+      #expect(menu.item(named: "Remote Browser")?.submenu == nil)
+      #expect(menu.item(named: "Other Browser Profiles")?.submenu?.titles == ["work", "home"])
+      try screen.choose("Remote Browser", in: menu)
       try screen.choose("home", in: menu)
-      #expect(spy.calls == ["remote home"])
+      #expect(spy.calls == ["remote default", "remote home"])
     }
 
     @Test("The remembered terminal counts only while the session declares it")

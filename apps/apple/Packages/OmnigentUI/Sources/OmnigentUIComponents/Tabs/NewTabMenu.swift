@@ -74,6 +74,13 @@ struct NewTabMenu: View {
     }
     if let openRemoteBrowser = actions.openRemoteBrowser {
       remoteBrowser(openRemoteBrowser)
+    } else if options.state.remoteBrowserUnavailable {
+      Button(
+        "Remote Browser (unavailable on this server)",
+        systemImage: TabKind.remoteBrowser.systemImage
+      ) {}
+      .disabled(true)
+      .accessibilityIdentifier("tab-new-remote-browser")
     }
   }
 
@@ -112,23 +119,22 @@ struct NewTabMenu: View {
       .accessibilityIdentifier("tab-new-terminal")
   }
 
-  /// Remote Browser in the machine's one profile, or a submenu of its profiles.
+  /// Opens a streamed browser immediately, with alternate profiles in their own submenu.
   @ViewBuilder
   private func remoteBrowser(_ open: @escaping @MainActor (String) -> Void) -> some View {
-    let profiles = options.state.remoteBrowserChoices
-    if profiles.count == 1 {
-      Button("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage) {
-        open(profiles[0])
-      }
-      .accessibilityIdentifier("tab-new-remote-browser")
-    } else {
-      Menu("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage) {
-        ForEach(profiles, id: \.self) { profile in
+    Button("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage) {
+      open(options.state.remoteBrowserProfile)
+    }
+    .help("Stream live video from this session’s host")
+    .accessibilityIdentifier("tab-new-remote-browser")
+    if !options.state.otherRemoteBrowserProfiles.isEmpty {
+      Menu("Other Browser Profiles", systemImage: "person.2") {
+        ForEach(options.state.otherRemoteBrowserProfiles, id: \.self) { profile in
           Button(profile) { open(profile) }
             .accessibilityIdentifier("tab-new-remote-browser-\(profile)")
         }
       }
-      .accessibilityIdentifier("tab-new-remote-browser")
+      .accessibilityIdentifier("tab-new-remote-browser-profiles")
     }
   }
 }

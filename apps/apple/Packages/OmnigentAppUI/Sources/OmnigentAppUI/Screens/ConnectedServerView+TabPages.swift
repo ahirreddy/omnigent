@@ -1,4 +1,5 @@
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentUIComponents
@@ -127,8 +128,15 @@ extension ConnectedServerView {
   }
 
   /// The New Tab page; the window reads what it offers (``NewTabOptionsLoading``).
+  @ViewBuilder
   func newTabPage(_ tab: AppTab, routes: WindowTabs) -> some View {
-    NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
+    if routes.store?.openingRemoteBrowsers[tab.id] != nil {
+      LoadingCaption(title: "Starting the remote browser…")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("newtab-remote-browser-opening")
+    } else {
+      NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
+    }
   }
 
   /// A local browser page and the human tasks for its owning session.

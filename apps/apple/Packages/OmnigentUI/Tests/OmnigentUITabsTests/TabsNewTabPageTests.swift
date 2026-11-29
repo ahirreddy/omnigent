@@ -131,19 +131,27 @@
       return (name, card)
     }
 
-    @Test("Remote Browser opens the machine's one profile directly, or asks among several")
+    @Test("Remote Browser streams immediately and offers other host profiles separately")
     func remoteBrowser() throws {
       let spy = TabSpy()
       let single = try page(NewTabPageState(remoteBrowserProfiles: ["work"]), spy.newTabActions)
       defer { single.close() }
       try single.clickControl(at: 2)
       let several = try page(
-        NewTabPageState(remoteBrowserProfiles: ["work", "home"]), spy.newTabActions)
+        NewTabPageState(remoteBrowserProfiles: ["work", "default", "home"]), spy.newTabActions)
       defer { several.close() }
-      let menu = try several.openMenu(control: 2)
+      #expect(try several.shows("Stream live video from this session’s host"))
+      let picker = try #require(several.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      let control = picker.convert(picker.bounds, to: several.host)
+      let card = try #require(
+        several.controlFrames.first {
+          $0.contains(CGPoint(x: control.midX, y: control.midY)) && $0.width > control.width
+        })
+      try several.click(CGPoint(x: card.midX, y: card.midY))
+      let menu = try several.openMenu(picker)
       #expect(menu.titles == ["work", "home"])
       try several.choose("home", in: menu)
-      #expect(spy.calls == ["remote work", "remote home"])
+      #expect(spy.calls == ["remote work", "remote default", "remote home"])
     }
 
     @Test("A compact window pads less")

@@ -47,6 +47,8 @@ public final class ServerSession {
   public let remoteBrowsers: RemoteBrowserTabs?
   /// A given connector or a development default offers remote tabs without asking the server.
   let remoteBrowsersForced: Bool
+  /// A successful capability read confirmed that this server does not offer streamed tabs.
+  var remoteBrowserUnavailable = false
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   /// Files to show once their session's workspace opens: path and character offset.
