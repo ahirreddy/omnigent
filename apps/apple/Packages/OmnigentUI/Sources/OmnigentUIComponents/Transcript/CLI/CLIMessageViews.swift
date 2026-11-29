@@ -25,16 +25,19 @@ private struct AgentOutputRendering: ViewModifier {
 struct CLIOutputText: View {
   let text: String
   let isStreaming: Bool
+  var linkedText: LinkedChatText?
   @Environment(\.transcriptAppearance) private var appearance
   @Environment(\.cliPalette) private var palette
 
   var body: some View {
     switch appearance.outputRendering {
-    case .plain: CLISourceText(text: text, isStreaming: isStreaming)
-    case .styled: CLIStyledMarkdown(text: text, isStreaming: isStreaming)
+    case .plain:
+      CLISourceText(text: text, isStreaming: isStreaming, referenceSpans: linkedText?.spans ?? [])
+    case .styled: CLIStyledMarkdown(text: linkedText?.markdown ?? text, isStreaming: isStreaming)
     case .rich:
       VStack(alignment: .leading, spacing: 0) {
-        MarkdownView(text, isStreaming: isStreaming).foregroundStyle(palette.body.color)
+        MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText).foregroundStyle(
+          palette.body.color)
         if isStreaming {
           Text(CLICursor.attributed(palette)).cliFont().accessibilityHidden(true)
         }
@@ -77,7 +80,7 @@ struct CLIUserBand: View, Equatable {
       }
       if !row.text.isEmpty, !isCollapsedOrigin {
         CLIUserText(
-          text: UserPrompt.source(row),
+          text: UserPrompt.source(row), references: decoration.promptReferences,
           tintsCommand: row.originSessionId == nil && row.attachments.isEmpty
             && QuestionReplyMarkdown.text(row.questionReplies) == nil)
       }
@@ -134,8 +137,10 @@ struct CLIAssistantBlock: View, Equatable {
           .cliFont()
           .accessibilityLabel("Preparing a reply")
       } else {
-        CLIOutputText(text: row.text, isStreaming: row.isStreaming)
-          .accessibilityIdentifier("message-text-\(row.id)")
+        CLIOutputText(
+          text: row.text, isStreaming: row.isStreaming, linkedText: decoration.linkedText
+        )
+        .accessibilityIdentifier("message-text-\(row.id)")
       }
       AttachmentStrip(attachments: row.attachments)
       if let activity = row.activity { UnsupportedContentView(activity: activity, rowID: row.id) }

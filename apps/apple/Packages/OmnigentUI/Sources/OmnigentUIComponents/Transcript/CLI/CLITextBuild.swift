@@ -5,6 +5,7 @@ import Foundation
 nonisolated enum CLITextSpec: Hashable, Sendable {
   case styled(String)
   case plain(String)
+  case linkedPlain(String, [SourceTinting.Span])
   case prompt(String)
   case footer(String)
   case work(CLIWorkSpec)
@@ -17,6 +18,7 @@ nonisolated enum CLITextSpec: Hashable, Sendable {
     case .plain(let text): "p\u{1}" + text
     case .prompt(let text): "u\u{1}" + text
     case .footer(let text): "f\u{1}" + text
+    case .linkedPlain: "r\u{1}\(hashValue)"
     case .work(let work): "w\u{1}\(work.hashValue)"
     }
   }

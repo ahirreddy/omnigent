@@ -65,7 +65,7 @@ nonisolated enum SourceTinting {
     }
   }
 
-  private static func lineStartOffsets(_ text: Substring) -> [Int] {
+  static func lineStartOffsets(_ text: Substring) -> [Int] {
     var starts = [0]
     var offset = 0
     for byte in text.utf8 {
@@ -187,6 +187,7 @@ final class SourceTintMemo {
     var text: String
     var palette: CLIPalette
     var cursor: Bool
+    var referenceSpans: [SourceTinting.Span]
     var tintsMarkdown: Bool
   }
 
@@ -205,14 +206,18 @@ final class SourceTintMemo {
   }
 
   func attributed(
-    _ text: String, palette: CLIPalette, isStreaming: Bool, tintsMarkdown: Bool
+    _ text: String, palette: CLIPalette, isStreaming: Bool, tintsMarkdown: Bool,
+    referenceSpans: [SourceTinting.Span] = []
   ) -> AttributedString {
-    let key = Key(text: text, palette: palette, cursor: isStreaming, tintsMarkdown: tintsMarkdown)
+    let key = Key(
+      text: text, palette: palette, cursor: isStreaming, referenceSpans: referenceSpans,
+      tintsMarkdown: tintsMarkdown)
     if key == self.key { return attributed }
     let spans: [SourceTinting.Span] =
       !tintsMarkdown
       ? [] : isStreaming ? stream.elements(for: text) : SourceTintCache.shared.spans(for: text)
-    attributed = SourceTinting.attributed(text, spans: spans, palette: palette, cursor: isStreaming)
+    attributed = SourceTinting.attributed(
+      text, spans: spans + referenceSpans, palette: palette, cursor: isStreaming)
     linksAreFound = false
     self.key = key
     return attributed
@@ -234,6 +239,7 @@ nonisolated enum CLICursor {
 struct CLISourceText: View {
   let text: String
   var isStreaming = false
+  var referenceSpans: [SourceTinting.Span] = []
   /// Tint markdown syntax; off for raw tool output.
   var tintsMarkdown = true
   var color: KeyPath<CLIPalette, SRGB> = \.body
@@ -247,7 +253,8 @@ struct CLISourceText: View {
     Text(
       commanded(
         memo.attributed(
-          text, palette: palette, isStreaming: isStreaming, tintsMarkdown: tintsMarkdown))
+          text, palette: palette, isStreaming: isStreaming, tintsMarkdown: tintsMarkdown,
+          referenceSpans: referenceSpans))
     )
     .linkPointer(memo.linkSpans)
     .foregroundStyle(palette[keyPath: color].color)

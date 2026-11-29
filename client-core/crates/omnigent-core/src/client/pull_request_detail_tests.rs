@@ -37,6 +37,22 @@ const READY: &str = r##"{"object":"session.github.info","available":true,"branch
         "merge_state_status":"CLEAN","auto_merge":null}}"##;
 
 #[test]
+fn chat_pull_request_references_use_the_checkout_and_the_providers_own_prefix() {
+    let mut payload: serde_json::Value = serde_json::from_str(READY).unwrap();
+    payload["workspace_repo"] = serde_json::json!({"host":"example.com"});
+    let row = &mut payload["prs"][0];
+    row["provider"] = "other".into();
+    row["provider_display"] = serde_json::json!({"id":"github","number_prefix":"#"});
+    let decoded = PullRequestInfo::from_value(&payload).unwrap();
+    assert_eq!(decoded.workspace_host.as_deref(), Some("example.com"));
+    assert!(!decoded.linked[0].hash_references);
+    payload["prs"][0]["provider_display"]["id"] = "other".into();
+    assert!(PullRequestInfo::from_value(&payload).unwrap().linked[0].hash_references);
+    assert!(info(READY).linked[0].hash_references);
+    assert!(info(READY).workspace_host.is_none());
+}
+
+#[test]
 fn info_decodes_the_selected_pull_request_and_what_the_panel_can_do() {
     let info = info(READY);
     assert_eq!(info.availability, PullRequestAvailability::Ready);

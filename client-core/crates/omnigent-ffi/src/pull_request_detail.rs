@@ -534,6 +534,9 @@ pub struct PullRequestInfo {
     /// What the provider calls a PR ("merge request"); `None` for "pull request".
     #[uniffi(default)]
     pub request_name: Option<String>,
+    /// The workspace checkout's forge host, independent of the selected pull request.
+    #[uniffi(default)]
+    pub workspace_host: Option<String>,
 }
 
 /// An account the provider's CLI is signed in as on the host.
@@ -606,6 +609,7 @@ impl From<core::PullRequestInfo> for PullRequestInfo {
             number_prefix: info.number_prefix,
             branch: info.branch,
             repository: info.repository,
+            workspace_host: info.workspace_host,
             base_ref: info.base_ref,
             selected_url: info.selected_url,
             tracking_available: info.tracking_available,

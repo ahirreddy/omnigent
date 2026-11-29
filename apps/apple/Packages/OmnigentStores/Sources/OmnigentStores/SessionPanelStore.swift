@@ -21,6 +21,18 @@ public final class SessionPanelStore {
   public internal(set) var openPullRequest: String?
   /// The open pull request's live detail.
   public internal(set) var detail: CreationLoad<PullRequestInfo> = .idle
+  /// The workspace-scoped PR info, shared by chat reference readers.
+  public private(set) var referenceInfo: PullRequestInfo?
+  @ObservationIgnored private var readingReferenceInfo = false
+
+  /// Reads the checkout identity only when a message contains a PR reference.
+  public func loadChatReferenceInfo() async {
+    guard referenceInfo == nil, !readingReferenceInfo else { return }
+    readingReferenceInfo = true
+    defer { readingReferenceInfo = false }
+    referenceInfo = try? await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
+  }
+
   /// The open pull request's patch, parsed, pinned to the revision the detail shows.
   public internal(set) var files: CreationLoad<PullRequestFiles> = .idle
   /// The open pull request's changed-file list, pinned to the same revision.

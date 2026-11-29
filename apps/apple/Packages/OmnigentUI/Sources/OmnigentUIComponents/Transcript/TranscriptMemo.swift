@@ -40,6 +40,7 @@ final class TranscriptLayoutMemo {
     var turnDurations: [String: TimeInterval]
     var isShared: Bool
     var viewerName: String?
+    var pullRequests: ChatPullRequestReferences
 
     init(_ state: ConversationViewState) {
       sessionID = state.header.id
@@ -49,6 +50,7 @@ final class TranscriptLayoutMemo {
       turnDurations = state.turnDurations
       isShared = state.isShared
       viewerName = state.viewerName
+      pullRequests = state.chatPullRequestReferences
     }
   }
 
@@ -59,6 +61,7 @@ final class TranscriptLayoutMemo {
     var turnDurations: [String: TimeInterval]
     var isShared: Bool
     var viewerName: String?
+    var pullRequests: ChatPullRequestReferences
   }
 
   /// The rows before the last user message, folded and decorated. While they and their
@@ -179,7 +182,8 @@ final class TranscriptLayoutMemo {
     let decorations = DecorationInputs(
       lastAnswerID: isRunning ? nil : TranscriptView.lastAnswerID(state.rows),
       timestamps: state.timestamps, turnDurations: state.turnDurations,
-      isShared: state.isShared, viewerName: state.viewerName)
+      isShared: state.isShared, viewerName: state.viewerName,
+      pullRequests: state.chatPullRequestReferences)
     guard let split = state.rows.lastIndex(where: { $0.role == .user && !$0.isActivityOnly }),
       split > 0
     else {
@@ -298,7 +302,12 @@ final class TranscriptLayoutMemo {
       guard case .message(let row) = item else { continue }
       result[row.id] = MessageDecoration(
         timestamp: state.timestamps[row.id] ?? row.createdAt, showsActions: row.id == lastAnswerID,
-        showsAvatar: isOtherAuthor(row, state: state))
+        showsAvatar: isOtherAuthor(row, state: state),
+        linkedText: row.role == .assistant
+          ? state.chatPullRequestReferences.resolve(row.text) : nil,
+        promptReferences: row.role == .user && row.text.contains("#")
+          ? state.chatPullRequestReferences : nil
+      )
     }
     return result
   }
@@ -309,14 +318,7 @@ final class TranscriptLayoutMemo {
     for block: CLIBlock, state: ConversationViewState, lastAnswerID: String?
   ) -> [String: MessageDecoration] {
     guard case .segment(let segment) = block else { return [:] }
-    var result: [String: MessageDecoration] = [:]
-    for item in segment.items {
-      guard case .message(let row) = item else { continue }
-      result[row.id] = MessageDecoration(
-        timestamp: state.timestamps[row.id] ?? row.createdAt, showsActions: row.id == lastAnswerID,
-        showsAvatar: isOtherAuthor(row, state: state))
-    }
-    return result
+    return decorations(for: segment.items, state: state, lastAnswerID: lastAnswerID)
   }
 
   private static func isOtherAuthor(_ row: Row, state: ConversationViewState) -> Bool {

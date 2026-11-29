@@ -448,6 +448,8 @@ pub struct PullRequestInfo {
     pub selected_account: Option<String>,
     /// What the provider calls a PR ("merge request"); `None` for GitHub's "pull request".
     pub request_name: Option<String>,
+    /// The workspace checkout's forge host, independent of the selected pull request.
+    pub workspace_host: Option<String>,
 }
 
 /// A patch of the selected PR: the whole PR, one commit, or the changes since a commit.
@@ -846,6 +848,10 @@ impl PullRequestInfo {
                 .flatten()
                 .unwrap_or_else(|| "#".to_owned()),
             branch: opt_str(object, "branch")?,
+            workspace_host: opt_object(object, "workspace_repo")?
+                .map(|repo| opt_str(repo, "host"))
+                .transpose()?
+                .flatten(),
             repository: opt_object(object, "repo")?
                 .map(|repo| opt_str(repo, "name_with_owner"))
                 .transpose()?
@@ -887,6 +893,7 @@ impl PullRequestInfo {
             number_prefix: "#".to_owned(),
             branch: None,
             repository: None,
+            workspace_host: None,
             base_ref: None,
             selected_url: None,
             tracking_available: false,

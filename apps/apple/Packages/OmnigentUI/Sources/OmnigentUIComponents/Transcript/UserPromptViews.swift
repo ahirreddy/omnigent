@@ -51,6 +51,7 @@ nonisolated enum UserPrompt {
 /// A design-tool message shows its words and what it was about (``DesignRequestSubject``).
 struct UserPromptBody: View {
   let text: String
+  var references: ChatPullRequestReferences?
   /// Reads a design-tool message as its card; a message from another session stays words.
   var showsDesignRequest = true
   /// Tints a leading command the session knows (``PromptCommand``); not for a message from
@@ -89,7 +90,7 @@ struct UserPromptBody: View {
 extension UserPromptBody {
   @ViewBuilder fileprivate func words(_ text: String) -> some View {
     if !text.isEmpty {
-      MessageMarkdown(text: text, fillsWidth: false)
+      MessageMarkdown(text: text, fillsWidth: false, linkedText: references?.resolve(text))
         .environment(\.markdownFillsWidth, false)
         .fixedSize(horizontal: false, vertical: true)
     }

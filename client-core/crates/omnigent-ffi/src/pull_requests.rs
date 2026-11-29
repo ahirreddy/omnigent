@@ -97,6 +97,9 @@ pub struct SessionPullRequest {
     /// What precedes the number: `#`, or `!` for a GitLab merge request.
     #[uniffi(default = "#")]
     pub number_prefix: String,
+    /// Whether this provider uses a bare hash as a pull request reference in prose.
+    #[uniffi(default = true)]
+    pub hash_references: bool,
     /// Where it stands.
     pub status: PullRequestStatus,
     /// Epoch seconds of the fetch that read the state.
@@ -120,6 +123,7 @@ impl From<core::SessionPullRequest> for SessionPullRequest {
             relationship: pr.relationship,
             provider_name: pr.provider_name,
             number_prefix: pr.number_prefix,
+            hash_references: pr.hash_references,
             status: pr.status.into(),
             state_checked_at: pr.state_checked_at,
             provider: pr.provider,

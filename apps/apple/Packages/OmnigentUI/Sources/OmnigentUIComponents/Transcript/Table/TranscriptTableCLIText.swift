@@ -34,13 +34,16 @@ nonisolated struct TranscriptTableCLIText: Sendable {
       return Self(kind: .footer, spec: .footer(text))
     case .segment(.item(.message(let message))):
       // A message from another session folds, which the hosted band draws.
-      guard !message.isStreaming, !message.text.isEmpty, message.attachments.isEmpty,
+      let decoration = entry.decorations[message.id] ?? MessageDecoration()
+      // The hosted prompt preserves links across CLI quote and command runs.
+      guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
+        !message.text.isEmpty, message.attachments.isEmpty,
         message.activity == nil, !message.interrupted, message.originSessionId == nil,
-        let spec = spec(of: message, rendering: rendering)
+        let spec = spec(of: message, rendering: rendering, linked: decoration.linkedText)
       else { return nil }
       return Self(
         kind: message.role == .user ? .prompt : .answer, spec: spec, message: message,
-        decoration: entry.decorations[message.id] ?? MessageDecoration())
+        decoration: decoration)
     case .segment(.worked(let id, _, let items, let isLive)):
       guard !isLive else { return nil }
       return work(items, group: id, palette: palette, expansions: expansions)
@@ -60,12 +63,15 @@ nonisolated struct TranscriptTableCLIText: Sendable {
   }
 
   /// What a settled message draws as: an answer in its rendering, a prompt as typed.
-  private static func spec(of message: Row, rendering: OutputRendering) -> CLITextSpec? {
+  private static func spec(of message: Row, rendering: OutputRendering, linked: LinkedChatText?)
+    -> CLITextSpec?
+  {
     switch (message.role, rendering) {
     case (.assistant, .plain):
-      return .plain(message.text)
+      return linked.map { .linkedPlain(message.text, $0.spans) } ?? .plain(message.text)
     case (.assistant, .styled):
-      return MarkdownCache.shared.blocks(for: message.text).isEmpty ? nil : .styled(message.text)
+      let markdown = linked?.markdown ?? message.text
+      return MarkdownCache.shared.blocks(for: markdown).isEmpty ? nil : .styled(markdown)
     case (.user, _):
       let source = UserPrompt.source(message)
       return UserPrompt.runs(source).isEmpty ? nil : .prompt(source)

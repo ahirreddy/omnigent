@@ -8,6 +8,7 @@ public import SwiftUI
 public struct MarkdownView: View {
   private let text: String
   private let isStreaming: Bool
+  private let linkedText: LinkedChatText?
   @Environment(\.markdownOutputRendering) private var rendering
   @State private var memo = MarkdownRenderMemo()
 
@@ -16,6 +17,11 @@ public struct MarkdownView: View {
   ///   - text: Markdown source.
   ///   - isStreaming: The text is still growing: each update parses only its open block.
   public init(_ text: String, isStreaming: Bool = false) {
+    self.init(text, isStreaming: isStreaming, linkedText: nil)
+  }
+
+  init(_ text: String, isStreaming: Bool, linkedText: LinkedChatText?) {
+    self.linkedText = linkedText
     self.text = text
     self.isStreaming = isStreaming
   }
@@ -26,16 +32,18 @@ public struct MarkdownView: View {
   }
 
   @ViewBuilder private var rendered: some View {
+    let markdown = linkedText?.markdown ?? text
     switch rendering {
-    case .plain: CLISourceText(text: text, isStreaming: isStreaming)
-    case .styled: CLIStyledMarkdown(text: text, isStreaming: isStreaming)
+    case .plain:
+      CLISourceText(text: text, isStreaming: isStreaming, referenceSpans: linkedText?.spans ?? [])
+    case .styled: CLIStyledMarkdown(text: markdown, isStreaming: isStreaming)
     case .rich:
       MarkdownBlocksView(
-        blocks: memo.blocks(for: text, isStreaming: isStreaming), lastIsOpen: isStreaming
+        blocks: memo.blocks(for: markdown, isStreaming: isStreaming), lastIsOpen: isStreaming
       )
       .readingProseStyle()
       .tint(Theme.link)
-      .modifier(WorkspacePathLinking(paths: isStreaming ? [] : memo.citedPaths(for: text)))
+      .modifier(WorkspacePathLinking(paths: isStreaming ? [] : memo.citedPaths(for: markdown)))
     }
   }
 }

@@ -22,10 +22,9 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var isLoadingHistory: Bool
   /// Counts the reads of older history that ended; one can start and end between two renders.
   public var historyReads = 0
-  /// The first read of the conversation is in flight: no row is known yet to be all there is.
+  /// The first read of the conversation is in flight.
   public var isHydrating = false
-  /// How many messages and commands the user has sent from here. A new one takes the transcript
-  /// to its newest row, which it then follows until the reader scrolls away.
+  /// Number of local sends. A send scrolls to the newest row and follows until the reader scrolls away.
   public var sendCount = 0
   /// A session-level error to show (load, stream or send failure). Never swallowed.
   public var errorMessage: String?
@@ -51,6 +50,8 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var viewerName: String?
   /// Pull requests created or linked in this session.
   public var pullRequests: [PullRequestSummary]
+  /// References this session can link in transcript prose.
+  public var chatPullRequestReferences = ChatPullRequestReferences()
   /// The agent's tools and policies, for the Info popover; `nil` hides it.
   public var agentInfo: AgentInfo?
   /// Why sharing is unavailable ("Sharing is unavailable from a local server."), or `nil`.
@@ -128,7 +129,6 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   /// The session has a terminal mode (any state but `.none`).
   public var terminalAvailable: Bool { terminal != .none }
 
-  /// The phase of `card`.
   /// - Parameter card: A card from ``decisions``.
   /// - Returns: Its phase.
   public func phase(of card: DecisionCard) -> DecisionPhase {

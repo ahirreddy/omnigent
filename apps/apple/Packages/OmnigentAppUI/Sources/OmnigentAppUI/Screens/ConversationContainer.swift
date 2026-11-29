@@ -122,6 +122,7 @@ struct ConversationContainer: View {
     ) {
       harnessTerminal
     }
+    .modifier(ChatPullRequestEnvironment(panel: panel, conversation: conversation))
     .modifier(MessageMediaEnvironment(fileLinks: fileLinks, conversation: conversation))
     .environment(\.taskMarkerLinks, taskMarkerLinks)
     .task(id: conversation.sessionID) { await tasks?.load() }

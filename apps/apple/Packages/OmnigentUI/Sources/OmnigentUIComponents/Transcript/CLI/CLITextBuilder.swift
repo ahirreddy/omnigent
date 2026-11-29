@@ -60,6 +60,9 @@ nonisolated struct CLITextBuilder {
     case .styled(let markdown):
       root = builder.blocks(
         MarkdownCache.shared.blocks(for: markdown), in: Context(color: style.palette.body))
+    case .linkedPlain(let text, let links):
+      root = builder.source(
+        text, color: style.palette.body, tintsMarkdown: true, indent: 0, referenceSpans: links)
     case .plain(let text):
       root = builder.source(text, color: style.palette.body, tintsMarkdown: true, indent: 0)
     case .prompt(let text):
@@ -232,10 +235,10 @@ nonisolated struct CLITextBuilder {
   /// `tintsMarkdown`, web addresses and markdown links linked and underlined.
   mutating func source(
     _ text: String, color: SRGB, tintsMarkdown: Bool, indent: CGFloat,
-    command: Range<Int>? = nil
+    command: Range<Int>? = nil, referenceSpans: [SourceTinting.Span] = []
   ) -> CLITextNode {
     let spans = tintsMarkdown ? SourceTinting.spans(in: text) : []
-    let colored = tinted(text, spans: spans, color: color)
+    let colored = tinted(text, spans: spans + referenceSpans, color: color)
     guard let command, let commandTint = style.commandTint, command.upperBound <= text.count
     else { return unit(colored, indent: indent) }
     // A sent prompt's leading command, in the command color (``PromptCommand``).

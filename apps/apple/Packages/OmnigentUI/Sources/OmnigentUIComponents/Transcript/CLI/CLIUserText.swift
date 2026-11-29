@@ -75,6 +75,7 @@ nonisolated extension UserPrompt {
 /// blocks) set off by a bar in the quote color, and an answered question's quoted line dim.
 struct CLIUserText: View {
   let text: String
+  var references: ChatPullRequestReferences?
   /// Tints a leading command the session knows (``PromptCommand``); not for a message from
   /// another session, with attachments, or a reply to questions.
   var tintsCommand = false
@@ -85,26 +86,38 @@ struct CLIUserText: View {
     let runs = UserPrompt.runs(text)
     if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote {
       CLISourceText(
-        text: only.text, tintsMarkdown: false, color: \.userText,
+        text: only.text, referenceSpans: references?.resolve(only.text)?.spans ?? [],
+        tintsMarkdown: false, color: \.userText,
         command: tintsCommand ? PromptCommand.range(in: only.text, commands: commands) : nil)
     } else {
       VStack(alignment: .leading, spacing: Theme.Spacing.small) {
         ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
           if run.isQuestion {
-            CLISourceText(text: run.text, tintsMarkdown: false, color: \.dim)
-              .accessibilityIdentifier("question-reply-quote")
+            CLISourceText(
+              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
+              tintsMarkdown: false, color: \.dim
+            )
+            .accessibilityIdentifier("question-reply-quote")
           } else if run.isNote {
-            CLISourceText(text: run.text, tintsMarkdown: false, color: \.dim)
-              .accessibilityIdentifier("design-request-subject")
+            CLISourceText(
+              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
+              tintsMarkdown: false, color: \.dim
+            )
+            .accessibilityIdentifier("design-request-subject")
           } else if run.isQuote {
-            CLISourceText(text: run.text, tintsMarkdown: false, color: \.quote)
-              .padding(.leading, Theme.Spacing.small)
-              .overlay(alignment: .leading) {
-                Rectangle().fill(palette.quote.color.opacity(0.6)).frame(width: 2)
-              }
-              .accessibilityLabel("Quote: \(run.text)")
+            CLISourceText(
+              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
+              tintsMarkdown: false, color: \.quote
+            )
+            .padding(.leading, Theme.Spacing.small)
+            .overlay(alignment: .leading) {
+              Rectangle().fill(palette.quote.color.opacity(0.6)).frame(width: 2)
+            }
+            .accessibilityLabel("Quote: \(run.text)")
           } else {
-            CLISourceText(text: run.text, tintsMarkdown: false, color: \.userText)
+            CLISourceText(
+              text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
+              tintsMarkdown: false, color: \.userText)
           }
         }
       }

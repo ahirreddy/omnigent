@@ -93,16 +93,18 @@
       switch message.role {
       case .assistant:
         guard !message.text.isEmpty else { return nil }
-        let text = Self.pieces(of: message.text, ramp: ramp)
+        let markdown = decoration.linkedText?.markdown ?? message.text
+        let text = Self.pieces(of: markdown, ramp: ramp)
         let interrupted: [Entry] = message.interrupted ? [.accessory(.interrupted)] : []
         made = Self(
-          role: .answer, row: message, decoration: decoration, markdown: message.text,
-          split: MessageTextSplits.shared.split(message.text, ramp: ramp),
+          role: .answer, row: message, decoration: decoration, markdown: markdown,
+          split: MessageTextSplits.shared.split(markdown, ramp: ramp),
           entries: (text.isEmpty ? [.empty] : text) + attachments + unsupported + interrupted)
       case .user:
         // Attachments lead the bubble, then the body, then content this app can't show.
         let body = promptBody(
-          message, ramp: ramp, expands: expandsPrompt, commands: commands)
+          message, ramp: ramp, expands: expandsPrompt, commands: commands,
+          references: decoration.promptReferences)
         made = Self(
           role: .user, row: message, decoration: decoration, markdown: body.markdown,
           split: MessageTextSplits.shared.split(body.markdown, ramp: ramp),
@@ -131,7 +133,8 @@
     /// A user's prompt's body as ``UserPromptBody`` stacks it: its mentions' chips, its text
     /// and a long prompt's toggle. A prompt of attachments alone has no body.
     private static func promptBody(
-      _ message: Row, ramp: TypeRamp, expands: Bool, commands: [SlashCommand]
+      _ message: Row, ramp: TypeRamp, expands: Bool, commands: [SlashCommand],
+      references: ChatPullRequestReferences?
     ) -> PromptBody {
       // A reply to an agent's questions: each answer under its quoted question, in one run.
       if let reply = QuestionReplyMarkdown.text(message.questionReplies) {
@@ -157,6 +160,7 @@
       } else if message.originSessionId == nil, message.attachments.isEmpty {
         markdown = PromptCommand.marked(markdown, commands: commands)
       }
+      markdown = references?.resolve(markdown)?.markdown ?? markdown
       let mentions: [Entry] =
         prompt.mentions.isEmpty ? [] : [.accessory(.mentions(prompt.mentions))]
       var body = mentions + pieces(of: markdown, ramp: ramp) + subject + toggle

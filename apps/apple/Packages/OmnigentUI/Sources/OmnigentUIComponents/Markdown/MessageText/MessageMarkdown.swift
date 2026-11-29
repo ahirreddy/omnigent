@@ -40,21 +40,24 @@ struct MessageMarkdown: View {
   var isStreaming = false
   /// Fill the row (an answer) or hug the text (a user's bubble).
   var fillsWidth = true
+  var linkedText: LinkedChatText?
   @Environment(\.messageTextRenderer) private var renderer
   @Environment(\.markdownOutputRendering) private var rendering
 
   var body: some View {
     #if os(macOS)
       if renderer == .textKit, rendering == .rich {
-        MessageTextMarkdownView(text: text, isStreaming: isStreaming, fillsWidth: fillsWidth)
-          .readingProseStyle()
-          .tint(Theme.link)
-          .countsRenders("markdown")
+        MessageTextMarkdownView(
+          text: linkedText?.markdown ?? text, isStreaming: isStreaming, fillsWidth: fillsWidth
+        )
+        .readingProseStyle()
+        .tint(Theme.link)
+        .countsRenders("markdown")
       } else {
-        MarkdownView(text, isStreaming: isStreaming)
+        MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText)
       }
     #else
-      MarkdownView(text, isStreaming: isStreaming)
+      MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText)
     #endif
   }
 }

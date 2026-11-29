@@ -139,7 +139,8 @@ extension MessageRowView {
           QuestionReplyBody(source: reply)
         } else if !row.text.isEmpty {
           UserPromptBody(
-            text: row.text, showsDesignRequest: row.originSessionId == nil,
+            text: row.text, references: decoration.promptReferences,
+            showsDesignRequest: row.originSessionId == nil,
             tintsCommand: row.originSessionId == nil && row.attachments.isEmpty)
         }
         if let activity = row.activity {

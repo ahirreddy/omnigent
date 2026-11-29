@@ -86,7 +86,15 @@ struct SideChatTabContainer: View {
   let showChat: @MainActor () -> Void
 
   var body: some View {
-    SideChatTabView(state: state, openConversation: showChat)
+    let panel = session.panel(of: sessionID)
+    let viewState = state
+    SideChatTabView(state: viewState, openConversation: showChat)
+      .modifier(ChatPullRequestEnvironment(panel: panel))
+      .task(id: viewState.phase) {
+        if case .loaded(_, let answer) = viewState.phase, answer?.contains("#") == true {
+          await panel?.loadChatReferenceInfo()
+        }
+      }
   }
 
   private var state: SideChatTabState {

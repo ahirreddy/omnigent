@@ -26,6 +26,8 @@ nonisolated struct MessageDecoration: Hashable, Sendable {
   var showsAvatar = false
   /// How long the turn this answer settles worked ("Worked for 3s"), as the CLI's footer.
   var workedFor: TimeInterval?
+  var linkedText: LinkedChatText?
+  var promptReferences: ChatPullRequestReferences?
 }
 
 /// A user or assistant message, as on the web: user messages in a neutral bubble on the right,
@@ -99,9 +101,11 @@ struct MessageRowView: View, Equatable {
           Text("Preparing a reply")
         }
       } else {
-        MessageMarkdown(text: row.text, isStreaming: row.isStreaming)
-          .agentOutputRendering()
-          .accessibilityIdentifier("message-text-\(row.id)")
+        MessageMarkdown(
+          text: row.text, isStreaming: row.isStreaming, linkedText: decoration.linkedText
+        )
+        .agentOutputRendering()
+        .accessibilityIdentifier("message-text-\(row.id)")
       }
       AttachmentStrip(attachments: row.attachments)
       if let activity = row.activity { UnsupportedContentView(activity: activity, rowID: row.id) }

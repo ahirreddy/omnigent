@@ -111,6 +111,8 @@ pub struct SessionPullRequest {
     pub provider_name: Option<String>,
     /// What precedes the number: `#`, or `!` for a GitLab merge request.
     pub number_prefix: String,
+    /// Whether this provider uses a bare hash as a pull request reference in prose.
+    pub hash_references: bool,
     /// Where it stands.
     pub status: PullRequestStatus,
     /// Epoch seconds of the fetch that read the state.
@@ -141,6 +143,13 @@ impl SessionPullRequest {
             Some(display) => opt_str(display, "number_prefix")?,
             None => None,
         };
+        let provider = opt_str(object, "provider")?.unwrap_or_else(|| "github".to_owned());
+        let hash_references = provider == "github"
+            || (number_prefix.as_deref() == Some("#")
+                && display
+                    .and_then(|metadata| metadata.get("id"))
+                    .and_then(Value::as_str)
+                    == Some(&provider));
         let request_name = match display {
             Some(display) => opt_str(display, "request_name")?,
             None => None,
@@ -158,7 +167,8 @@ impl SessionPullRequest {
                 .unwrap_or_else(|| "#".to_owned()),
             status: PullRequestStatus::of(state.as_deref(), is_draft),
             state_checked_at: opt_f64(object, "state_checked_at")?,
-            provider: opt_str(object, "provider")?.unwrap_or_else(|| "github".to_owned()),
+            provider,
+            hash_references,
             request_name: request_name.filter(|name| !name.trim().is_empty()),
         })
     }

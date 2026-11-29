@@ -44,7 +44,7 @@ struct QuickAnswerView: View {
         }
       }
       part("Question") { Text(answer.question).textSelection(.enabled) }
-      part("Answer") { MarkdownView(answer.answer) }
+      part("Answer") { SideAnswerMarkdown(answer: answer.answer) }
       if answer.isTruncated {
         Text("Answer was truncated")
           .font(.caption)

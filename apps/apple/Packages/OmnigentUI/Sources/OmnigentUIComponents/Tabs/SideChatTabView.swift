@@ -83,7 +83,7 @@ public struct SideChatTabView: View {
           .textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
         if let answer {
-          MarkdownView(answer)
+          SideAnswerMarkdown(answer: answer)
         } else {
           Text("No answer yet.").foregroundStyle(.secondary)
         }
