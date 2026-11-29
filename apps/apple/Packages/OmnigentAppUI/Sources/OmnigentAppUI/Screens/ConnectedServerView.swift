@@ -128,6 +128,7 @@ public struct ConnectedServerView: View {
     .modifier(TabCommandsPublishing(tabs: tabs, relay: tabCommandRelay))
     .modifier(TabRestoration(session: session, context: tabContext) { restore($0) })
     .modifier(SessionTabsLifecycle(session: session))
+    .modifier(GadgetsPresentation(connection: connection))
     .modifier(GridAvailability(connection: connection, tabs: session.tabs))
     .modifier(NewTabOptionsLoading(session: session))
     .modifier(CloseShellConfirmation(session: session) { tabFailure = $0 })

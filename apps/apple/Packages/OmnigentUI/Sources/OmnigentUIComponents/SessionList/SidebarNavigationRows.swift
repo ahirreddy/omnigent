@@ -7,6 +7,7 @@ struct SidebarNavigationRows: View {
   let state: SidebarViewState
   let selection: SidebarDestination?
   let actions: SidebarActions
+  @Environment(\.openGadgets) private var openGadgets
 
   var body: some View {
     let counts: @MainActor () -> SidebarCounts = { actions.live?.counts() ?? state.counts }
@@ -42,6 +43,11 @@ struct SidebarNavigationRows: View {
     .tag(SidebarDestination.inbox)
     .sidebarSelection(selection == .inbox)
     .accessibilityIdentifier("sidebar-inbox")
+    if let openGadgets {
+      Button("Gadgets", systemImage: "rectangle.3.group") { openGadgets(nil) }
+        .buttonStyle(.plain).neutralSidebarIcon()
+        .accessibilityIdentifier("sidebar-gadgets")
+    }
     if state.showsCanvas {
       Label("Canvas", systemImage: "square.grid.2x2")
         .neutralSidebarIcon()

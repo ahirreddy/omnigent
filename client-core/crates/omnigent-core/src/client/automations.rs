@@ -32,6 +32,8 @@ pub struct ServerPages {
     /// A multi-user server whose admin turned sharing off (`sharing_mode` `off`): Share stays
     /// visible but disabled, with the reason.
     pub sharing_disabled: bool,
+    /// The server offers Gadgets.
+    pub gadgets: bool,
     /// The `canvas` feature: the Canvas page.
     pub canvas: bool,
     /// The `automations_v2` feature: custom schedules, run-count endings and run history.
@@ -194,6 +196,7 @@ impl ServerPages {
                 .unwrap_or(false),
             sharing: !single_user && !sharing_off,
             sharing_disabled: !single_user && sharing_off,
+            gadgets: feature("gadgets")?,
             canvas: feature("canvas")?,
             sibling_sessions: sibling_sessions_enabled(object),
             session_nest_moves: flag("session_nest_moves")?,

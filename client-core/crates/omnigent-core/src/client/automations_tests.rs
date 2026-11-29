@@ -815,7 +815,10 @@ fn server_pages_come_from_info_and_a_broken_body_says_so() {
         r#"{"automations_enabled":true,"features":{"usage_page":true}}"#,
     );
     let pages = block_on(core.server_pages()).unwrap();
-    assert!(pages.automations && pages.usage && !pages.canvas);
+    assert!(pages.automations && pages.usage && !pages.canvas && !pages.gadgets);
+    core.transport()
+        .ok("/v1/info", r#"{"features":{"gadgets":true}}"#);
+    assert!(block_on(core.server_pages()).unwrap().gadgets);
     core.transport().ok("/v1/info", r#"{"features":7}"#);
     assert!(matches!(
         block_on(core.server_pages()),

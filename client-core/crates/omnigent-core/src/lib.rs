@@ -63,7 +63,7 @@ pub use client::{
     ClientCore, ClientEvent, ClientListener, CoreConfig, SLICE_KEY_HEADER, SLICE_KEY_QUERY,
     SessionError, SubscriptionId, agent_costs, agent_info, agent_tree, automations, branding,
     browser, browser_target, comments, configure, create, databricks_session, events,
-    execution_logs, extension_reads, fork, harness_inventory, host_switch, html_comments,
+    execution_logs, extension_reads, fork, gadgets, harness_inventory, host_switch, html_comments,
     import_review, inbox, inbox_items, items, mcp_tools, pdf_comments, pin_order, policy_registry,
     proactive_agent, project_repository, project_settings, projects, pull_request_detail,
     pull_request_edits, pull_requests, rewind, server_admin, session_mcp, session_search,

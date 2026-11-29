@@ -47,6 +47,7 @@ pub mod extension_reads;
 mod external_send;
 mod families;
 pub mod fork;
+pub mod gadgets;
 pub mod harness_inventory;
 mod harness_setup;
 pub mod host_switch;

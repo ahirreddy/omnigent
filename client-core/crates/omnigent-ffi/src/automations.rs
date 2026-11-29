@@ -25,6 +25,9 @@ pub struct ServerPages {
     /// A multi-user server turned sharing off: Share shows disabled with the reason.
     #[uniffi(default)]
     pub sharing_disabled: bool,
+    /// The server offers Gadgets.
+    #[uniffi(default)]
+    pub gadgets: bool,
     /// The Canvas page.
     #[uniffi(default)]
     pub canvas: bool,
@@ -1050,6 +1053,7 @@ impl ClientCore {
             archive_worktree_cleanup: pages.archive_worktree_cleanup,
             sharing: pages.sharing,
             sharing_disabled: pages.sharing_disabled,
+            gadgets: pages.gadgets,
             canvas: pages.canvas,
             automations_v2: pages.automations_v2,
             automation_projects: pages.automation_projects,

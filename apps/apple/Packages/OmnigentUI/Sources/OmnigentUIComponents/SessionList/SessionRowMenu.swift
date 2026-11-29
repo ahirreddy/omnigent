@@ -5,9 +5,13 @@ import SwiftUI
 /// when the menu opens, not for every row the list draws.
 struct SessionRowMenuItems: View {
   let menu: SessionRowMenu
+  @Environment(\.openGadgets) private var openGadgets
 
   var body: some View {
     menu.items.countsRenders("session row menu")
+    if let openGadgets {
+      Button("Session Gadgets…", systemImage: "rectangle.3.group") { openGadgets(menu.session.id) }
+    }
   }
 }
 
