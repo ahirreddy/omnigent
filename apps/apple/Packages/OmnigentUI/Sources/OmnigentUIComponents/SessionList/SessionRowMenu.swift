@@ -48,11 +48,11 @@ struct SessionRowMenu {
     #endif
   }
 
-  private var mutedByProject: Bool {
+  var mutedByProject: Bool {
     session.isMutedByProject || (!isShared && project?.isMuted == true)
   }
-  private var isMuted: Bool { session.isMuted || mutedByProject }
-  private var muteTitle: String {
+  var isMuted: Bool { session.isMuted || mutedByProject }
+  var muteTitle: String {
     mutedByProject ? "Muted with project" : (session.isMuted ? "Unmute" : "Mute")
   }
 
@@ -88,7 +88,7 @@ struct SessionRowMenu {
   }
 
   /// Mark as read applies: the row is unread, or muted with activity the user has not seen.
-  private var showsUnread: Bool {
+  var showsUnread: Bool {
     isUnread || (isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
   }
 
@@ -98,14 +98,14 @@ struct SessionRowMenu {
   }
 
   /// Filing is the owner's; a nested member files with its representative.
-  private var offersProjects: Bool {
+  var offersProjects: Bool {
     actions.moveToProject != nil && !isShared && !session.isNestedMember
       && (!projects.isEmpty || newProject != nil)
   }
 
   /// An owned, active session moves between nests where the server can: into another where it
   /// adds nested agents, and out of its own.
-  private var offersNests: Bool {
+  var offersNests: Bool {
     actions.moveToNest != nil && !isShared && !session.isArchived
       && (actions.canJoinNests || session.family != nil)
   }

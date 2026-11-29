@@ -6,6 +6,9 @@ public struct CommandPalette: View {
   private let commands: [PaletteEntry]
   private let perform: (PaletteTarget) -> Void
   private let search: (@MainActor (String, Int) async -> PaletteSearchResults)?
+  private let sessionActions: (@MainActor (String) -> [PaletteEntry])?
+  @State private var page = PaletteSessionPage.root
+  @State private var parents: [PaletteReturnPoint] = []
   private let recent: (@MainActor (Int) async -> PaletteSearchResults?)?
   @State private var query = ""
   /// Server matches for the current query, beyond the loaded sessions.
@@ -28,31 +31,55 @@ public struct CommandPalette: View {
   ///   - findsSessions: Opens scoped to sessions, searching by name (Option-Command-S).
   ///   - search: Server-side session search, debounced as the query changes.
   ///   - recent: Server-side archive-inclusive recent sessions.
+  ///   - sessionActions: Actions for the highlighted session.
   ///   - perform: Executes a destination.
   public init(
     state: PaletteViewState, commands: [PaletteEntry], findsSessions: Bool = false,
     search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil,
     recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil,
+    sessionActions: (@MainActor (String) -> [PaletteEntry])? = nil,
     perform: @escaping (PaletteTarget) -> Void
   ) {
     self.state = state
     self.commands = commands
     self.search = search
     self.recent = recent
+    self.sessionActions = sessionActions
     self.perform = perform
     _scope = State(initialValue: findsSessions ? .sessions : .all)
   }
 
   private var sections: [PaletteSection] {
-    PaletteResults.sections(
-      scope: scope, query: query, commands: commands, state: state, found: found,
-      recent: recentSessions)
+    switch page {
+    case .root:
+      let verbs = sessionActions == nil ? [] : PaletteSessionVerb.all.map(\.entry)
+      return PaletteResults.sections(
+        scope: scope, query: query, commands: commands + verbs,
+        state: state, found: found, recent: recentSessions)
+    case .picker(let verb):
+      var candidates = state
+      var shown = Set(candidates.sessions.map(\.target))
+      candidates.sessions += (recentSessions?.titles ?? []).filter {
+        shown.insert($0.target).inserted
+      }
+      let entries = PaletteResults.sessionMatches(candidates, query, found)
+        .filter { verb.includesArchived || !$0.archivedSession }
+      return [PaletteSection(title: verb.question, entries: entries)]
+    case .actions(let id, let title, _):
+      return [
+        PaletteSection(
+          title: "Actions for “\(title)”",
+          entries: PaletteSearch.results(sessionActions?(id) ?? [], query: query))
+      ]
+    }
   }
 
   private var results: [PaletteEntry] { sections.flatMap(\.entries) }
 
   private var placeholder: String {
-    switch scope {
+    if case .actions = page { return "Search session actions" }
+    if case .picker = page { return "Find a session" }
+    return switch scope {
     case .all: "Search sessions or run a command"
     case .sessions: "Search sessions by name"
     case .servers: "Find a server"
@@ -66,24 +93,53 @@ public struct CommandPalette: View {
     let results = sections.flatMap(\.entries)
     return VStack(spacing: 0) {
       HStack(spacing: Theme.Spacing.small) {
-        Image(systemName: "magnifyingglass").accessibilityHidden(true)
-        TextField(placeholder, text: $query)
-          .textFieldStyle(.plain)
-          .font(.title3)
-          .focused($searchFocused)
-          .onSubmit { activateSelection() }
-          .accessibilityIdentifier("palette-search")
+        if !parents.isEmpty {
+          Button("Back", systemImage: "chevron.backward", action: back).labelStyle(.iconOnly)
+            .buttonStyle(.plain).accessibilityIdentifier("palette-back")
+        } else {
+          Image(systemName: "magnifyingglass").accessibilityHidden(true)
+        }
+        TextField(
+          placeholder,
+          text: Binding(
+            get: { query },
+            set: {
+              guard query != $0 else { return }
+              query = $0
+              resetSelection(self.results)
+              searchLimit = PaletteResults.searchPageSize
+            })
+        )
+        .textFieldStyle(.plain)
+        .font(.title3)
+        .focused($searchFocused)
+        .onKeyPress(keys: [.return], phases: .down) { key in
+          guard key.modifiers == .command || key.modifiers == .control, page == .root,
+            sessionActions != nil, let selected = results.first(where: { $0.id == selection }),
+            case .session = selected.target
+          else { return .ignored }
+          openActions(selected)
+          return .handled
+        }
+        .onSubmit { activateSelection() }
+        .accessibilityIdentifier("palette-search")
         Button("Close", systemImage: "xmark") { dismiss() }
           .labelStyle(.iconOnly).buttonStyle(.plain)
           .accessibilityIdentifier("palette-close")
       }
       .padding(Theme.Spacing.large)
       HStack {
-        Picker("Search scope", selection: $scope) {
-          ForEach(PaletteScope.allCases) { Text($0.rawValue).tag($0) }
+        if page == .root {
+          Picker("Search scope", selection: $scope) {
+            ForEach(PaletteScope.allCases) { Text($0.rawValue).tag($0) }
+          }
+          .pickerStyle(.segmented).tint(Theme.secondary).labelsHidden().fixedSize()
+          .accessibilityIdentifier("palette-scope")
+        } else if case .actions(_, let title, let verb?) = page,
+          !results.contains(where: verb.matches), query.isEmpty
+        {
+          Text("This action is unavailable for “\(title)”.").font(.caption)
         }
-        .pickerStyle(.segmented).tint(Theme.secondary).labelsHidden().fixedSize()
-        .accessibilityIdentifier("palette-scope")
         Spacer()
         Text(state.scope).font(.caption).foregroundStyle(.secondary).lineLimit(1)
       }
@@ -97,7 +153,7 @@ public struct CommandPalette: View {
               ForEach(section.entries) { row($0) }
             }
           }
-          if scope != .servers, search != nil, isTyping {
+          if !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping {
             PaletteSearchStatus(
               isSearching: isSearching, found: found, retry: { searchAttempt += 1 },
               showMore: { searchLimit += PaletteResults.searchPageSize })
@@ -106,16 +162,33 @@ public struct CommandPalette: View {
         .listStyle(.plain).scrollContentBackground(.hidden)
         .overlay {
           if results.isEmpty, !isSearching, found.failure == nil {
-            ContentUnavailableView.search(text: query)
+            if pullRequestLookup {
+              ContentUnavailableView(
+                "No session found for that pull request", systemImage: "magnifyingglass",
+                description: Text("Search checks the linked pull requests of loaded sessions."))
+            } else {
+              ContentUnavailableView.search(text: query)
+            }
           }
         }
         .onChange(of: selection) { _, id in if let id { proxy.scrollTo(id) } }
       }
       Divider()
       HStack {
-        Text("↑ ↓  Navigate     Return  Open     Esc  Close")
+        Text(
+          parents.isEmpty
+            ? "↑ ↓  Navigate     Return  Open     Esc  Close"
+            : "↑ ↓  Navigate     Return  Open     Esc  Back")
         Spacer()
-        Text("⌘K")
+        if page == .root, sessionActions != nil,
+          let entry = results.first(where: { $0.id == selection }), case .session = entry.target
+        {
+          Button("Show actions  ⌘↵") { openActions(entry) }
+            .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+            .accessibilityIdentifier("palette-show-actions")
+        } else {
+          Text("⌘K")
+        }
       }
       .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.medium)
     }
@@ -127,20 +200,17 @@ public struct CommandPalette: View {
       selection = results.first(where: \.isEnabled)?.id
     }
     .onChange(of: results) {
-      if !results.contains(where: { $0.id == selection && $0.isEnabled }) {
+      if !results.contains(where: { $0.id == selection && ($0.isEnabled || showsActions) }) {
         resetSelection(results)
       }
     }
-    .onChange(of: query) {
-      resetSelection(results)
-      searchLimit = PaletteResults.searchPageSize
-    }
+
     .task(id: PaletteSearchRequest(query: query, limit: searchLimit, attempt: searchAttempt)) {
       await searchServer()
     }
-    .task(id: scope) {
-      guard scope == .all, let recent else { return }
-      let rows = await recent(PaletteResults.idleSessionLimit)
+    .task(id: recentLimit) {
+      guard let limit = recentLimit, let recent else { return }
+      let rows = await recent(limit)
       guard !Task.isCancelled else { return }
       recentSessions = rows
     }
@@ -154,13 +224,16 @@ public struct CommandPalette: View {
       return .handled
     }
     .onKeyPress(.escape) {
-      dismiss()
+      if parents.isEmpty { dismiss() } else { back() }
       return .handled
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("command-palette")
   }
 
+}
+
+extension CommandPalette {
   private func row(_ entry: PaletteEntry) -> some View {
     Button {
       activate(entry)
@@ -197,7 +270,7 @@ public struct CommandPalette: View {
   /// Asks the server once typing pauses; a newer query cancels the wait.
   private func searchServer() async {
     let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let search, !text.isEmpty else {
+    guard !showsActions, !pullRequestLookup, let search, !text.isEmpty else {
       found = PaletteSearchResults()
       isSearching = false
       return
@@ -236,6 +309,10 @@ public struct CommandPalette: View {
   private func activate(_ entry: PaletteEntry) {
     guard entry.isEnabled else { return }
     switch entry.target {
+    case .pickSession(let id):
+      if let verb = PaletteSessionVerb.all.first(where: { $0.id == id }) { enter(.picker(verb)) }
+    case .session where page != .root:
+      openActions(entry)
     case .findSession:
       scope = .sessions
       query = ""
@@ -244,5 +321,50 @@ public struct CommandPalette: View {
       query = ""
     default: perform(entry.target)
     }
+  }
+
+  private var pullRequestLookup: Bool {
+    !showsActions && state.quickPickAvailable && state.usesFuzzySearch
+      && PalettePullRequestLookup(query) != nil
+  }
+
+  private var showsActions: Bool { if case .actions = page { true } else { false } }
+
+  private var recentLimit: Int? {
+    if case .picker = page { return 200 }
+    return page == .root && scope == .all ? PaletteResults.idleSessionLimit : nil
+  }
+
+  private func openActions(_ entry: PaletteEntry) {
+    guard case .session(let id) = entry.target, let sessionActions else { return }
+    var requested: PaletteSessionVerb?
+    if case .picker(let verb) = page { requested = verb }
+    enter(.actions(id: id, title: entry.title, verb: requested))
+    let choices = sessionActions(id)
+    selection =
+      requested.flatMap { verb in choices.first(where: verb.matches)?.id }
+      ?? choices.first(where: \.isEnabled)?.id
+  }
+
+  private func enter(_ destination: PaletteSessionPage) {
+    parents.append(
+      PaletteReturnPoint(
+        page: page, query: query, selection: selection, matches: found, limit: searchLimit))
+    page = destination
+    query = ""
+    found = PaletteSearchResults()
+    searchLimit = PaletteResults.searchPageSize
+    selection = results.first(where: \.isEnabled)?.id
+    searchFocused = true
+  }
+
+  private func back() {
+    guard let previous = parents.popLast() else { return }
+    page = previous.page
+    query = previous.query
+    found = previous.matches
+    searchLimit = previous.limit
+    selection = previous.selection
+    searchFocused = true
   }
 }

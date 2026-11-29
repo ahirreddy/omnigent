@@ -39,6 +39,12 @@ nonisolated enum PaletteResults {
     found: PaletteSearchResults, recent: PaletteSearchResults? = nil
   ) -> [PaletteSection] {
     let typing = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if scope != .servers, state.quickPickAvailable, state.usesFuzzySearch,
+      let lookup = PalettePullRequestLookup(query)
+    {
+      let rows = state.sessions.filter(lookup.matches)
+      return rows.isEmpty ? [] : [PaletteSection(title: "Sessions", entries: rows)]
+    }
     let sections: [PaletteSection]
     switch scope {
     case .servers:
@@ -51,7 +57,7 @@ nonisolated enum PaletteResults {
     case .sessions:
       sections = [
         PaletteSection(
-          title: "Sessions", entries: sessions(state, query, found, titlesOnly: true))
+          title: "Sessions", entries: sessionMatches(state, query, found, titlesOnly: true))
       ]
     case .all where !typing:
       sections = [
@@ -61,7 +67,7 @@ nonisolated enum PaletteResults {
         PaletteSection(title: "Actions", entries: commands),
       ]
     case .all:
-      let titles = sessions(state, query, found)
+      let titles = sessionMatches(state, query, found)
       var shown = Set(titles.map(\.target))
       sections = [
         PaletteSection(title: "Sessions", entries: titles),
@@ -78,10 +84,14 @@ nonisolated enum PaletteResults {
   }
 
   /// Loaded sessions that match, then the server's title matches not already listed.
-  private static func sessions(
+  static func sessionMatches(
     _ state: PaletteViewState, _ query: String, _ found: PaletteSearchResults,
     titlesOnly: Bool = false
   ) -> [PaletteEntry] {
+    if state.quickPickAvailable, state.usesFuzzySearch, let lookup = PalettePullRequestLookup(query)
+    {
+      return state.sessions.filter(lookup.matches)
+    }
     let local = PaletteSearch.results(
       state.sessions, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
     var shown = Set(local.map(\.target))

@@ -25,10 +25,12 @@ public struct PagePaletteAction {
     self.run = run
   }
 
-  func entry(source: UUID) -> PaletteEntry {
+  func entry(source: UUID, session: String? = nil) -> PaletteEntry {
     PaletteEntry(
       id: "page-\(source)-\(id)", title: title, detail: detail, symbol: symbol,
-      isEnabled: isEnabled, keywords: keywords, target: .pageCommand(source: source, id: id))
+      isEnabled: isEnabled, keywords: keywords,
+      target: session.map { .sessionCommand(source: source, session: $0, id: id) }
+        ?? .pageCommand(source: source, id: id))
   }
 }
 
@@ -36,6 +38,8 @@ public struct PagePaletteAction {
 final class PagePaletteSource: Equatable {
   let id = UUID()
   var actions: @MainActor () -> [PagePaletteAction] = { [] }
+
+  var sessionActions: (@MainActor (String) -> [PagePaletteAction])?
 
   nonisolated static func == (lhs: PagePaletteSource, rhs: PagePaletteSource) -> Bool {
     lhs === rhs
@@ -58,11 +62,20 @@ final class PagePaletteSources {
     return visible.flatMap { source in source.actions().map { $0.entry(source: source.id) } }
   }
 
+  func sessionEntries(_ session: String, state: PaletteViewState) -> [PaletteEntry] {
+    guard state.quickPickAvailable, state.usesFuzzySearch else { return [] }
+    return visible.flatMap { source in
+      (source.sessionActions?(session) ?? []).map { $0.entry(source: source.id, session: session) }
+    }
+  }
+
   /// Resolve again after the sheet closes, in case the row, its permission or its target changed.
-  func perform(source: UUID, id: String, state: PaletteViewState) {
+  func perform(source: UUID, id: String, state: PaletteViewState, session: String? = nil) {
     guard state.quickPickAvailable, state.usesFuzzySearch,
-      let action = visible.first(where: { $0.id == source })?.actions().first(where: { $0.id == id }
-      ),
+      let provider = visible.first(where: { $0.id == source })
+    else { return }
+    let offered = session.map { provider.sessionActions?($0) ?? [] } ?? provider.actions()
+    guard let action = offered.first(where: { $0.id == id }),
       action.isEnabled
     else { return }
     action.run()

@@ -31,6 +31,27 @@ struct PaletteAdapterStateTests {
     #expect(!state.showsAutomations)
   }
 
+  @Test("Search and recents resolve remote archived rows without adding them to the sidebar")
+  func remoteActionRows() async throws {
+    let session = try await signedInSession(threeSessionServer())
+    let matches = PaletteSessionMatches()
+    let connection = session.connection
+    var remote = try #require(connection.sessionList.session("conv_a"))
+    remote.id = "remote"
+    remote.isArchived = true
+    remote.reportedUnseen = true
+    matches.replace([remote], recent: true, connection: connection)
+    #expect(matches.row("remote", connection: connection)?.isUnread == true)
+    #expect(matches.row("remote", connection: connection)?.session.isArchived == true)
+    #expect(connection.sessionList.session("remote") == nil)
+    remote.title = "Renamed in search"
+    matches.replace([remote], recent: false, connection: connection)
+    #expect(matches.row("remote", connection: connection)?.session.title == "Renamed in search")
+    matches.replace([], recent: false, connection: connection)
+    matches.replace([], recent: true, connection: connection)
+    #expect(matches.row("remote", connection: connection) == nil)
+  }
+
   @Test("A session that waits on the user offers Next Request, which cycles through them")
   func nextRequest() async throws {
     let session = try await connectedDemo()

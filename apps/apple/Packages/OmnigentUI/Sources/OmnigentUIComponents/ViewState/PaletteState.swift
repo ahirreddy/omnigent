@@ -8,6 +8,10 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case pageCommand(source: UUID, id: String)
   /// The current session’s linked pull requests.
   case pullRequests
+  /// Choose a session for a named action.
+  case pickSession(String)
+  /// Run an action on the session highlighted in search.
+  case sessionCommand(source: UUID, session: String, id: String)
   /// Manage a saved sidebar view.
   case sidebarView(SidebarViewCommand)
   /// Configure device-local UI features advertised by this server.
@@ -78,6 +82,10 @@ nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
   public var keywords: [String]
   /// Destination to execute.
   public var target: PaletteTarget
+  /// The pull request linked to this session.
+  public var pullRequest: PalettePullRequest?
+  /// The session is archived.
+  public var archivedSession = false
   /// Where a nested session sits, shown under its title.
   public var breadcrumb: PaletteBreadcrumb?
 

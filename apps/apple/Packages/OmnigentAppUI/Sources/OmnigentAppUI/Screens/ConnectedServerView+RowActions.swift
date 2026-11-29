@@ -31,15 +31,17 @@ extension ConnectedServerView {
       edit(.archive(sessionIDs, false))
       return
     }
-    let list = connection.sessionList
-    let running = sessionIDs.count { Self.isWorking($0, list: list) }
+    let rows = sessionIDs.compactMap {
+      sidebarModel.paletteMatches.record($0, connection: connection)
+    }
+    let running = rows.count(where: Self.isWorking)
     if running > 0, !confirmedRunning {
       sidebarModel.archiveRunningRequest = ArchiveRunningRequest(
         sessionIDs: sessionIDs, runningCount: running)
       return
     }
     let worktrees = Set(
-      sessionIDs.filter { list.session($0)?.configuration?.gitBranch != nil })
+      rows.filter { $0.configuration?.gitBranch != nil }.map(\.id))
     let decision = ArchiveWorktreeDecision.resolve(
       worktreeSessionIDs: worktrees,
       cleanupSupported: connection.pages?.offered?.archiveWorktreeCleanup == true,
@@ -57,6 +59,10 @@ extension ConnectedServerView {
   /// on an approval, or with background work.
   static func isWorking(_ sessionID: String, list: SessionListStore) -> Bool {
     guard let session = list.session(sessionID) else { return false }
+    return isWorking(session)
+  }
+
+  private static func isWorking(_ session: OmnigentCoreFFI.SessionSummary) -> Bool {
     return session.status == .running || session.status == .needsResponse
       || session.pendingRequests > 0 || session.backgroundWorkRunning
   }

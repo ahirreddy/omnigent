@@ -129,7 +129,10 @@ private struct PalettePresentation: ViewModifier {
           state: state,
           commands: PaletteCatalog.entries(state: state, commands: opening.commands)
             + pageCommands.entries(for: state),
-          findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent
+          findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent,
+          sessionActions: state.quickPickAvailable && state.usesFuzzySearch
+            && pageCommands.visible.contains(where: { $0.sessionActions != nil })
+            ? { pageCommands.sessionEntries($0, state: state) } : nil
         ) { target in
           pendingTarget = target
           palette = nil
@@ -153,6 +156,8 @@ private struct PalettePresentation: ViewModifier {
     guard let target = pendingTarget else { return }
     pendingTarget = nil
     switch target {
+    case .sessionCommand(let source, let session, let id):
+      pageCommands.perform(source: source, id: id, state: state(), session: session)
     case .pageCommand(let source, let id):
       pageCommands.perform(source: source, id: id, state: state())
     case .focusedCommand(let id): FocusedPaletteCommand.perform(id, in: capturedCommands)

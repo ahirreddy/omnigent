@@ -112,9 +112,10 @@ public struct ConnectedServerView: View {
     .environment(\.tabStatusDetails, TabAdapter.statusDetails(session))
     .environment(\.tabOverviewPresenter, overviewPresenter)
     .onAppear { overviewPresenter.open = { showsTabOverview = true } }
+    .sessionPaletteActions(state: { sidebarState }, actions: sidebarActions, row: paletteRow)
     .modifier(
       PaletteAdapter(
-        session: session, selection: $selection,
+        session: session, selection: $selection, sessionMatches: sidebar.paletteMatches,
         savedViews: savedViewAccount.map(sidebar.savedViews.views) ?? [],
         savedViewActions: savedViewActions, openAllPullRequests: windowTabs.pullRequestLauncher())
     )

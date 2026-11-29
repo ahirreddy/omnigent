@@ -109,6 +109,8 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   public var createdAt: Int64?
   /// Shared with the viewer by someone else.
   public var isShared: Bool
+  /// The server supplied neither an owner nor an owner-level permission.
+  public var ownerIsUnknown = false
   /// Has an unsent draft.
   public var hasDraft: Bool
   /// The runner or host is disconnected.

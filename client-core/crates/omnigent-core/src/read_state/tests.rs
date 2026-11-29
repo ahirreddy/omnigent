@@ -22,6 +22,18 @@ const fn server(last_seen: Option<i64>, unread: bool) -> ViewerRead {
 }
 
 #[test]
+fn remote_summary_reports_the_viewers_unseen_activity() {
+    let mut summary = row("outside-list", 160, Some(server(Some(100), false)));
+    assert!(reported_unseen(&summary));
+    summary.status = SummaryStatus::Running;
+    assert!(!reported_unseen(&summary));
+    summary.viewer_read = Some(server(None, true));
+    assert!(reported_unseen(&summary));
+    summary.viewer_read = None;
+    assert!(!reported_unseen(&summary));
+}
+
+#[test]
 fn new_activity_after_the_baseline_is_unread_until_seen() {
     let mut state = ReadState::new();
     state.observe(&row("a", 100, Some(server(Some(100), false))));

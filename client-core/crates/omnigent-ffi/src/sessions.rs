@@ -45,6 +45,9 @@ pub struct SessionSummary {
     /// answer).
     #[uniffi(default)]
     pub pending_requests: u32,
+    /// Unseen activity reported on this remote row, including rows outside the live list.
+    #[uniffi(default)]
+    pub reported_unseen: bool,
     /// Below edit permission, or unknown permission.
     pub is_read_only: bool,
     /// Last activity, Unix seconds.
@@ -377,6 +380,7 @@ impl From<SiblingSessionDestinations> for CoreDestinations {
 impl From<CoreSummary> for SessionSummary {
     fn from(summary: CoreSummary) -> Self {
         Self {
+            reported_unseen: omnigent_core::read_state::reported_unseen(&summary),
             can_rename: summary.can_rename(),
             can_pin: summary.can_pin() && !summary.is_nested_member(),
             is_nested_member: summary.is_nested_member(),

@@ -13,6 +13,7 @@ import SwiftUI
 struct PaletteAdapter: ViewModifier {
   let session: ServerSession
   @Binding var selection: SidebarDestination?
+  var sessionMatches = PaletteSessionMatches()
   var savedViews: [SidebarSavedView] = []
   var savedViewActions: SidebarSavedViewActions?
   var openAllPullRequests: (@MainActor () -> Void)?
@@ -62,12 +63,7 @@ struct PaletteAdapter: ViewModifier {
       scope: connection.connectedServer?.serverName ?? "Connected server",
       sessions: connection.sessionList.sessionsByID.values.sorted { $0.updatedAt > $1.updatedAt }
         .map {
-          let summary = OmnigentUIComponents.SessionSummary($0)
-          return PaletteEntry(
-            id: "session-\(summary.id)", title: summary.title,
-            detail: "\(status(summary)) · \(summary.agentName) · \(summary.workspace)",
-            symbol: "bubble.left.and.text.bubble.right", target: .session(summary.id),
-            breadcrumb: breadcrumb(summary, core: $0))
+          entry($0, detail: nil, prefix: "session")
         }, servers: managed + recent,
       hasNextRequest: !connection.sessionList.needsResponse.isEmpty)
     // Gated as the sidebar rows are, on what the server offers.
@@ -107,6 +103,9 @@ struct PaletteAdapter: ViewModifier {
   func recentSessions(limit: Int) async -> PaletteSearchResults? {
     let list = session.connection.sessionList
     guard let rows = try? await list.paletteRecents(limit: UInt32(limit)) else { return nil }
+    if !Task.isCancelled {
+      sessionMatches.replace(rows, recent: true, connection: session.connection)
+    }
     return PaletteSearchResults(titles: rows.map { entry($0, detail: nil, prefix: "session") })
   }
 
@@ -116,6 +115,9 @@ struct PaletteAdapter: ViewModifier {
     do {
       let titles = try await list.search(query, inMessages: false, limit: UInt32(limit))
       let content = try await list.search(query, inMessages: true, limit: UInt32(limit))
+      if !Task.isCancelled {
+        sessionMatches.replace(titles + content, recent: false, connection: session.connection)
+      }
       var results = PaletteSearchResults(
         titles: titles.map { summary in
           entry(summary, detail: nil, prefix: "found")
@@ -134,11 +136,19 @@ struct PaletteAdapter: ViewModifier {
     _ core: OmnigentCoreFFI.SessionSummary, detail: String?, prefix: String
   ) -> PaletteEntry {
     let summary = OmnigentUIComponents.SessionSummary(core)
-    return PaletteEntry(
+    var entry = PaletteEntry(
       id: "\(prefix)-\(summary.id)", title: summary.title,
       detail: detail ?? "\(status(summary)) · \(summary.agentName) · \(summary.workspace)",
       symbol: detail == nil ? "bubble.left.and.text.bubble.right" : "text.magnifyingglass",
       target: .session(summary.id), breadcrumb: breadcrumb(summary, core: core))
+    entry.archivedSession = summary.isArchived
+    entry.keywords = [core.id, core.configuration?.gitBranch, core.pullRequest?.title].compactMap {
+      $0
+    }
+    if let request = core.pullRequest {
+      entry.pullRequest = PalettePullRequest(number: request.number, url: request.url)
+    }
+    return entry
   }
 
   /// A nested session's breadcrumb, as the web's search rows: its project folder, then the
@@ -220,7 +230,8 @@ struct PaletteAdapter: ViewModifier {
       #endif
     case .newSession, .inbox, .automations, .workflows, .usage, .session, .findSession,
       .switchServer,
-      .changes, .composer, .toggleTerminal, .toggleInspector, .focusedCommand, .pageCommand:
+      .changes, .composer, .toggleTerminal, .toggleInspector, .focusedCommand, .pageCommand,
+      .sessionCommand, .pickSession:
       break
     }
   }

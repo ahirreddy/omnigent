@@ -109,14 +109,35 @@ impl Entry {
 
     /// Unread as the read state alone has it, muted or not.
     fn is_unread(&self) -> bool {
-        self.explicitly_unread()
-            || (!self.running && self.baseline().is_some_and(|seen| self.updated_at > seen))
+        unseen(
+            self.explicitly_unread(),
+            self.running,
+            self.updated_at,
+            self.baseline(),
+        )
     }
 
     /// Unread as the caller sees it: never while muted.
     fn shows_unread(&self) -> bool {
         !self.is_muted() && self.is_unread()
     }
+}
+
+fn unseen(explicit: bool, running: bool, updated_at: i64, baseline: Option<i64>) -> bool {
+    explicit || (!running && baseline.is_some_and(|seen| updated_at > seen))
+}
+
+/// Whether a search result reports activity unseen by its viewer, before project or session mutes.
+#[must_use]
+pub fn reported_unseen(summary: &SessionSummary) -> bool {
+    summary.viewer_read.is_some_and(|read| {
+        unseen(
+            read.unread,
+            summary.status == SummaryStatus::Running,
+            summary.updated_at,
+            read.last_seen,
+        )
+    })
 }
 
 /// The read state of every known session on one connection.

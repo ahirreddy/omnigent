@@ -8,11 +8,13 @@ extension AutomationsAdapter {
   /// a session; `nil` hides the menu item.
   /// - Parameters:
   ///   - connection: The server.
+  ///   - matches: The window’s search rows outside the live list.
   ///   - show: Shows the Automations page.
   /// - Returns: The row action.
   @MainActor
   static func createFromSession(
-    _ connection: ConnectionStore, show: @escaping @MainActor () -> Void
+    _ connection: ConnectionStore, matches: PaletteSessionMatches? = nil,
+    show: @escaping @MainActor () -> Void
   )
     -> (@MainActor (OmnigentUIComponents.SessionSummary) -> Void)?
   {
@@ -21,7 +23,7 @@ extension AutomationsAdapter {
     else { return nil }
     let list = connection.sessionList
     return { summary in
-      let session = list.sessionsByID[summary.id]
+      let session = matches?.record(summary.id, connection: connection) ?? list.session(summary.id)
       let configuration = session?.configuration
       pages.requestAutomation(
         from: AutomationSource(

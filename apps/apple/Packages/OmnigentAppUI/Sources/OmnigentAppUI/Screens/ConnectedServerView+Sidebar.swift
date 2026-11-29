@@ -67,6 +67,7 @@ extension ServerChoice {
 /// fork, share and archive-worktree dialogs.
 @Observable
 final class SidebarModel {
+  let paletteMatches = PaletteSessionMatches()
   var display = SidebarDisplayDefaults.load()
   var savedViews = SidebarSavedViewStore.shared
   var savedViewName = ""
@@ -199,6 +200,10 @@ extension ConnectedServerView {
     return actions
   }
 
+  func paletteRow(_ id: String) -> SidebarRowContent? {
+    sidebarModel.paletteMatches.row(id, connection: connection)
+  }
+
   var sessionListActions: SessionListActions {
     let list = connection.sessionList
     let connection = connection
@@ -259,14 +264,19 @@ extension ConnectedServerView {
     // Split view holds two tabs of one session; another session goes beside it in a window
     // (Open in New Window), so the rows offer no Open in Split View.
     actions.shareUnavailableReason = shareUnavailableReason
-    actions.createAutomation = AutomationsAdapter.createFromSession(connection) {
+    actions.createAutomation = AutomationsAdapter.createFromSession(
+      connection, matches: sidebarModel.paletteMatches
+    ) {
       selection.wrappedValue = .automations
     }
+    let matches = sidebarModel.paletteMatches
     actions.offersCreateAutomation = { summary in
-      AutomationsAdapter.offersAutomation(from: list.sessionsByID[summary.id])
+      AutomationsAdapter.offersAutomation(from: matches.record(summary.id, connection: connection))
     }
     actions.forkUnavailableReason = { summary in
-      list.sessionWithoutActivity(summary.id).flatMap { forkUnavailableReason(source: $0) }
+      matches.record(summary.id, connection: connection).flatMap {
+        forkUnavailableReason(source: $0)
+      }
     }
     configureGridMenu(&actions)
     return actions
@@ -367,7 +377,9 @@ extension ConnectedServerView {
   /// Opens the fork sheet for a whole session, when this app can fork it.
   func beginSidebarFork(_ sessionID: String) {
     let connection = connection
-    guard let source = connection.sessionList.session(sessionID) else { return }
+    guard let source = sidebarModel.paletteMatches.record(sessionID, connection: connection) else {
+      return
+    }
     if let reason = forkUnavailableReason(source: source) {
       connection.sessionList.reportFailure(.InvalidState(message: reason))
       return
