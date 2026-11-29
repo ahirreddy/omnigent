@@ -145,6 +145,7 @@ struct BrowserTabMenu: View {
     Menu {
       Button("History") { sheet = .history }
       Button("Bookmarks") { sheet = .bookmarks }
+      if environment.onOpenTab != nil { Button("Import Tabs…") { sheet = .importTabs } }
       Button(model.isBookmarked ? "Remove Bookmark" : "Bookmark This Page") {
         model.toggleBookmark()
       }

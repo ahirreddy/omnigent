@@ -128,6 +128,7 @@ public struct BrowserTabContentView: View {
 
   @ViewBuilder private func sheetContent(_ sheet: BrowserTabSheet) -> some View {
     switch sheet {
+    case .importTabs: BrowserTabImportView(environment: environment, opener: model)
     case .history:
       BrowserHistoryView(store: environment.history(for: model.profileID), open: open) {
         self.sheet = .clearData
@@ -156,7 +157,7 @@ public struct BrowserTabContentView: View {
 
 /// Sheets a browser tab shows.
 public enum BrowserTabSheet: String, Identifiable, Sendable {
-  case history, bookmarks, clearData, profiles, siteSettings, downloads
+  case history, bookmarks, importTabs, clearData, profiles, siteSettings, downloads
 
   /// Identity.
   public var id: String { rawValue }
