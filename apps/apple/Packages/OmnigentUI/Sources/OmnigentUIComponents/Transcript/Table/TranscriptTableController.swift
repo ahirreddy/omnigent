@@ -58,6 +58,7 @@
     var textMessages: [String: (version: Int, message: TranscriptTableTextMessage?)] = [:]
     /// Answers handed to the prewarm, by row id and version.
     var prewarmed: [String: Int] = [:]
+    var prewarmTop: CGFloat?
     /// The CLI rows drawn as text cells.
     lazy var cli = TranscriptTableCLIState(environment: environment, textStyle: textStyle)
     /// Which rows beyond settled messages draw in AppKit cells.

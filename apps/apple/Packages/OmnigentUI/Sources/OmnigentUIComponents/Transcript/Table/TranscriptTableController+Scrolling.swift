@@ -17,20 +17,6 @@
       let height = clipView.bounds.height
       let upward = proposed.y < clipView.bounds.minY
       var origin = proposed
-      // Answers past what this frame measures lay out off the main thread meanwhile, those
-      // the reader reaches first first.
-      focusPrewarms(
-        at: Double(upward ? proposed.y : proposed.y + height), direction: upward ? -1 : 1)
-      let farReach = height * Self.prewarmReach
-      prewarmAnswers(
-        in: upward
-          ? NSRect(
-            x: 0, y: proposed.y - height * Self.lookahead - farReach, width: model.width,
-            height: farReach + height * Self.lookahead)
-          : NSRect(
-            x: 0, y: proposed.y + height, width: model.width,
-            height: height * Self.lookahead + farReach),
-        upward: upward)
       for _ in 0..<3 {
         let visible = NSRect(x: 0, y: origin.y, width: model.width, height: height)
         let reach = height * Self.lookahead
@@ -58,6 +44,21 @@
       return origin
     }
 
+    /// AppKit can move the clip without asking it to constrain the proposed origin.
+    func prewarmFromViewport() {
+      let top = clipView.bounds.minY
+      let height = clipView.bounds.height
+      guard top != prewarmTop, height > 0, model.width > 0, !model.rows.isEmpty else { return }
+      let upward = prewarmTop.map { top < $0 } ?? true
+      prewarmTop = top
+      let edge = upward ? top : top + height
+      let reach = height * (Self.lookahead + Self.prewarmReach)
+      focusPrewarms(at: Double(edge), direction: upward ? -1 : 1)
+      prewarmAnswers(
+        in: NSRect(x: 0, y: upward ? edge - reach : edge, width: model.width, height: reach),
+        upward: upward)
+    }
+
     @objc func clipBoundsChanged(_ note: Notification) {
       clipDidMove()
     }
@@ -65,6 +66,7 @@
     /// The clip view moved, for the reader or for the transcript's own reasons.
     func clipDidMove() {
       guard !isAdjusting else { return }
+      prewarmFromViewport()
       scrollFeed.moved(to: clipView.bounds.minY + insets.top)
       follow.geometryChanged(isNearBottom: isNearBottom)
       checkOlderHistory()
