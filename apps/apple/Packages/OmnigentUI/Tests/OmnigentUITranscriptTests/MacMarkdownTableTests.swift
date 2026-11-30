@@ -281,23 +281,42 @@
       #expect(field === original && field.isSelectable && !field.visibleRect.isEmpty)
       try driver.screen.click(field)
       #expect(field.currentEditor() != nil)
-      try exerciseControls(in: block, on: driver.screen)
+      try await exerciseControls(in: block, on: driver.screen)
     }
 
     private func exerciseControls(
       in block: TranscriptTableGridView, on screen: OffscreenWindow<AnyView>
-    ) throws {
+    ) async throws {
+      SystemSideEffects.reset()
       let root = try #require(screen.window.contentView)
-      let controls = screen.controlFrames.filter {
-        let point = block.convert(CGPoint(x: $0.midX, y: $0.midY), from: root)
-        return block.bounds.contains(point) && point.y >= block.grid.frame.maxY
+      let buttons = screen.allViews.compactMap { $0 as? NSButton }.filter {
+        $0.isDescendant(of: block) && $0.accessibilityIdentifier().hasPrefix("markdown.table.")
       }
-      try #require(controls.count == 3)
-      let copyMenu = try screen.openMenu(CGPoint(x: controls[0].midX, y: controls[0].midY))
-      #expect(copyMenu.items.contains { $0.title == "Copy as TSV" })
-      let download = try screen.openMenu(CGPoint(x: controls[1].midX, y: controls[1].midY))
-      #expect(download.items.contains { $0.title == "Download CSV" })
-      try screen.click(CGPoint(x: controls[2].midX, y: controls[2].midY))
+      #expect(buttons.count == 3)
+      func point(_ id: String) throws -> CGPoint {
+        let button = try #require(
+          buttons.first { $0.accessibilityIdentifier() == "markdown.table.\(id)" })
+        if let menu = button as? NSPopUpButton {
+          #expect(menu.item(at: 0)?.image != nil)
+        } else {
+          #expect(button.image != nil)
+        }
+        #expect(!button.visibleRect.isEmpty)
+        let frame = button.convert(button.bounds, to: root)
+        return CGPoint(x: frame.midX, y: frame.midY)
+      }
+      let copyMenu = try screen.openMenu(point("copy"))
+      try screen.choose("Copy as TSV", in: copyMenu)
+      #expect(
+        SystemSideEffects.pasteboard.string(forType: .string) == "Name\tValue\nCold grid\t120\n")
+      let download = try screen.openMenu(point("download"))
+      let csv = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: csv) }
+      SystemSideEffects.answer(panel: .OK, panelURL: csv)
+      try screen.choose("Download CSV", in: download)
+      #expect(await screen.waitUntil { FileManager.default.fileExists(atPath: csv.path) })
+      #expect(try String(contentsOf: csv, encoding: .utf8) == "Name,Value\nCold grid,120\n")
+      try screen.click(point("expand"))
       #expect(screen.activeWindow !== screen.window)
       try screen.clickControl(at: screen.controlFrames.count - 1)
       #expect(screen.activeWindow === screen.window)

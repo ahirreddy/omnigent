@@ -55,9 +55,7 @@ private struct MarkdownTableControls: View {
   var body: some View {
     HStack(spacing: Theme.Spacing.extraSmall) {
       Menu {
-        Button("Copy as Markdown") { Pasteboard.copy(MarkdownTableText.markdown(table)) }
-        Button("Copy as CSV") { Pasteboard.copy(MarkdownTableText.csv(table)) }
-        Button("Copy as TSV") { Pasteboard.copy(MarkdownTableText.tsv(table)) }
+        items(MarkdownTableAction.copy)
       } label: {
         Image(systemName: "doc.on.doc")
           .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
@@ -66,14 +64,7 @@ private struct MarkdownTableControls: View {
       .accessibilityLabel("Copy table")
       .accessibilityIdentifier("markdown.table.copy")
       Menu {
-        Button("Download CSV") {
-          export = TextExport(
-            text: MarkdownTableText.csv(table), name: "table.csv", type: .commaSeparatedText)
-        }
-        Button("Download Markdown") {
-          export = TextExport(
-            text: MarkdownTableText.markdown(table), name: "table.md", type: .plainText)
-        }
+        items(MarkdownTableAction.download)
       } label: {
         Image(systemName: "arrow.down.circle")
           .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
@@ -101,10 +92,42 @@ private struct MarkdownTableControls: View {
     .fixedSize()
     .textExporter($export)
   }
+
+  private func items(_ actions: [MarkdownTableAction]) -> some View {
+    ForEach(actions, id: \.self) { action in
+      Button(action.rawValue) { action.run(on: table) { export = $0 } }
+    }
+  }
 }
 
-private struct ExpandedTable: View {
+enum MarkdownTableAction: String {
+  case copyMarkdown = "Copy as Markdown"
+  case copyCSV = "Copy as CSV"
+  case copyTSV = "Copy as TSV"
+  case downloadCSV = "Download CSV"
+  case downloadMarkdown = "Download Markdown"
+
+  static let copy: [Self] = [.copyMarkdown, .copyCSV, .copyTSV]
+  static let download: [Self] = [.downloadCSV, .downloadMarkdown]
+
+  func run(on table: MarkdownTable, save: (TextExport) -> Void) {
+    switch self {
+    case .copyMarkdown: Pasteboard.copy(MarkdownTableText.markdown(table))
+    case .copyCSV: Pasteboard.copy(MarkdownTableText.csv(table))
+    case .copyTSV: Pasteboard.copy(MarkdownTableText.tsv(table))
+    case .downloadCSV:
+      save(
+        TextExport(text: MarkdownTableText.csv(table), name: "table.csv", type: .commaSeparatedText)
+      )
+    case .downloadMarkdown:
+      save(TextExport(text: MarkdownTableText.markdown(table), name: "table.md", type: .plainText))
+    }
+  }
+}
+
+struct ExpandedTable: View {
   let table: MarkdownTable
+  var close: (() -> Void)?
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -114,9 +137,11 @@ private struct ExpandedTable: View {
           .font(.headline)
         Spacer()
         MarkdownTableControls(table: table, isExpanded: .constant(true))
-        Button("Done") { dismiss() }
-          .keyboardShortcut(.cancelAction)
-          .accessibilityIdentifier("markdown.table.done")
+        Button("Done") {
+          if let close { close() } else { dismiss() }
+        }
+        .keyboardShortcut(.cancelAction)
+        .accessibilityIdentifier("markdown.table.done")
       }
       .padding(Theme.Spacing.medium)
       Divider()
