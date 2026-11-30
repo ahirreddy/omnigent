@@ -7,6 +7,37 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptTableScrollingTests {
+    @Test("Scroll geometry measures after the table finishes resizing its row-height cache")
+    func frameResizeLeavesMeasuringToScroll() async throws {
+      let (driver, controller) = try await screen(session(turns: 30), renderer: .textKit)
+      let window = driver.screen
+      defer { window.close() }
+      try scroll(window, driver, to: driver.maximumOffset * 0.5)
+      window.settle()
+      let table = controller.tableView
+      table.postsFrameChangedNotifications = true
+      controller.model.invalidateHeights()
+      let target = NSPoint(x: 0, y: driver.maximumOffset * 0.2)
+      let samples = HostLog()
+      let observer = NotificationCenter.default.addObserver(
+        forName: NSView.frameDidChangeNotification, object: table, queue: nil
+      ) { _ in
+        MainActor.assumeIsolated {
+          let before = controller.measurements
+          _ = controller.clipWillMove(to: target)
+          samples.add(String(controller.measurements - before))
+        }
+      }
+      let size = table.frame.size
+      table.setFrameSize(NSSize(width: size.width, height: size.height + 1))
+      NotificationCenter.default.removeObserver(observer)
+      #expect(!samples.entries.isEmpty)
+      #expect(samples.entries.allSatisfy { $0 == "0" })
+      let before = controller.measurements
+      _ = controller.clipWillMove(to: target)
+      #expect(controller.measurements > before)
+    }
+
     func expectVisibleRowContent(_ controller: TranscriptTableController) {
       let visible = controller.tableView.rows(in: controller.clipView.bounds.insetBy(dx: 0, dy: 2))
       #expect(visible.length > 0)

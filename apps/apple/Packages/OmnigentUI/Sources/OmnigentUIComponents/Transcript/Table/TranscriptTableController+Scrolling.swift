@@ -9,7 +9,8 @@
     /// beyond in the direction it moves, are measured first, and the origin moves with the
     /// row under the viewport's top when rows above it change height.
     func clipWillMove(to proposed: NSPoint) -> NSPoint {
-      guard !isAdjusting, !model.rows.isEmpty, model.width > 0 else { return proposed }
+      guard !isAdjusting, !model.rows.isEmpty, model.width > 0, !tableView.isSettingFrameSize
+      else { return proposed }
       isAdjusting = true
       defer { isAdjusting = false }
       let deadline = CACurrentMediaTime() + Self.lookaheadBudget

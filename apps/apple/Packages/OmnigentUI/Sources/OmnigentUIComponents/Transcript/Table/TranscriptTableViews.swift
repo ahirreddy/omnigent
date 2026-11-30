@@ -114,6 +114,16 @@
     /// AppKit asks for cells at the old scroll offset while committing a page above the reader.
     var defersPrependViewport = false
 
+    /// Resizing the table can constrain its clip view inside AppKit's height calculation.
+    private(set) var isSettingFrameSize = false
+
+    override func setFrameSize(_ newSize: NSSize) {
+      let wasSettingSize = isSettingFrameSize
+      isSettingFrameSize = true
+      defer { isSettingFrameSize = wasSettingSize }
+      super.setFrameSize(newSize)
+    }
+
     override var visibleRect: NSRect {
       defersPrependViewport ? .zero : super.visibleRect
     }
