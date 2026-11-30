@@ -27,6 +27,7 @@ struct DecisionSummaryRow: View {
         HStack(spacing: Theme.Spacing.medium) {
           lead(summary)
           trailing(summary)
+            .fixedSize(horizontal: true, vertical: false)
         }
         VStack(alignment: .leading, spacing: Theme.Spacing.small) {
           lead(summary)
@@ -112,7 +113,7 @@ struct DecisionSummaryRow: View {
       }
       .fixedSize()
     case .choice(_, let options):
-      HStack(spacing: Theme.Spacing.small) {
+      FlowLayout(spacing: Theme.Spacing.small) {
         ForEach(Array(options.enumerated()), id: \.offset) { index, option in
           Button(option) { act(.answer(value: option)) }
             .buttonStyle(.bordered)
@@ -121,7 +122,6 @@ struct DecisionSummaryRow: View {
             .accessibilityIdentifier("\(idPrefix)decision-option-\(card.id)-\(index)")
         }
       }
-      .fixedSize()
     case .form, .externalPage, .unsupported:
       reviewButton
     }

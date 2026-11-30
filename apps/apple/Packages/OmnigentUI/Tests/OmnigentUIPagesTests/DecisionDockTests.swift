@@ -133,6 +133,31 @@
       #expect(log.responses == ["two:Approved"])
     }
 
+    @Test("Question answers fit inside the chat pane", arguments: [220, 320, 900])
+    func answersFitPane(width: Int) throws {
+      let options = [
+        "Review current changes", "Compare existing versions", "Keep the current behavior",
+      ]
+      let card = DecisionCard.sample(
+        id: "focus", title: "Response requested", detail: "What next?",
+        kind: .choice(answerKey: "focus", options: options))
+      let screen = OffscreenWindow(
+        DecisionDock(state: .requests([card]), actions: log.actions),
+        width: CGFloat(width), height: 420)
+      defer { screen.close() }
+      let identifiers = options.indices.map { "dock-decision-option-focus-\($0)" }
+      try screen.withAccessibilityTree {
+        let frames = try identifiers.map { try screen.accessibilityFrame($0) }
+        for frame in frames {
+          #expect(frame.minX >= -1 && frame.maxX <= CGFloat(width) + 1, "\(width) pt: \(frame)")
+        }
+        let rows = Set(frames.map { $0.midY.rounded() })
+        #expect(width == 900 ? rows.count == 1 : rows.count > 1)
+      }
+      for identifier in identifiers { try screen.clickElement(identifier) }
+      #expect(log.responses == options.map { "focus:Answered: \($0)" })
+    }
+
     @Test("An answered request sinks below a pending one and the headline counts them apart")
     func answeredSinks() throws {
       let (screen, _) = open(
