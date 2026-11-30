@@ -170,6 +170,7 @@ _CODEX_RESUME_POSITION_ITEM_ID = re.compile(r"item-\d+")
 # starts; a fork is cheap, so poll fast enough to feel immediate.
 _SIDE_CHAT_POLL_SECONDS = 0.5
 _MODEL_CONFIG_POLL_SECONDS = 1.0
+_MODEL_CONFIG_MAX_RETRY_SECONDS = 60.0
 # Transient reasoning (chain-of-thought) delta — the reasoning analogue of
 # ``external_output_text_delta``. Nothing is persisted; it publishes
 # ``response.reasoning_text.delta`` (preceded by ``response.reasoning.started``
@@ -4731,23 +4732,27 @@ async def _watch_terminal_model(
     revision = codex_config_revision(bridge_dir)
     was_permissions_menu = False
     last_modes: tuple[str | None, str | None] = (None, None)
-    pane_thread = target.thread_id
+    binding = (target.session_id, target.thread_id)
     previous = state.last_config_model
-    # An initial read also recovers a fresh idle thread when its first RPC failed.
-    pending_read = True
+    configured: tuple[str | None, str | None] | None = None
+    loop = asyncio.get_running_loop()
+    next_read_at: float | None = 0
+    retry_delay = _MODEL_CONFIG_POLL_SECONDS
     while True:
         await asyncio.sleep(_MODEL_CONFIG_POLL_SECONDS)
+        if binding != (target.session_id, target.thread_id):
+            binding = (target.session_id, target.thread_id)
+            last_modes = (None, None)
+            was_permissions_menu = False
+            configured = None
+            next_read_at = 0
+            retry_delay = _MODEL_CONFIG_POLL_SECONDS
         if read_terminal_pane is not None:
-            if pane_thread != target.thread_id:
-                pane_thread = target.thread_id
-                last_modes = (None, None)
-                was_permissions_menu = False
             session_id = target.session_id
             before = state.collaboration_mode, state.approval_preset
             screen = await read_terminal_pane(session_id)
             if (
-                target.session_id == session_id
-                and target.thread_id == pane_thread
+                binding == (target.session_id, target.thread_id)
                 and not state.subagents_by_thread
                 and not state.pending_child_threads
                 and before == (state.collaboration_mode, state.approval_preset)
@@ -4768,15 +4773,20 @@ async def _watch_terminal_model(
         stamp = codex_config_revision(bridge_dir)
         if stamp is not None and stamp != revision:
             revision = stamp
-            pending_read = True
+            next_read_at = 0
+            retry_delay = _MODEL_CONFIG_POLL_SECONDS
             model = read_codex_config_model(bridge_dir)
+            configured = model, read_codex_config_effort(bridge_dir)
             if model is not None and model != previous:
                 previous = model
                 _adopt_config_model(state, model, observed_edit=True)
                 state.pending_model_session_id = target.session_id
-        if pending_read and state.codex_client is not None:
-            # Read the effective settings even for a same-value rewrite or a CLI launch override.
-            pending_read = not await _report_idle_thread_model(
+        if (
+            next_read_at is not None
+            and loop.time() >= next_read_at
+            and state.codex_client is not None
+        ):
+            confirmed = await _report_idle_thread_model(
                 state.codex_client,
                 client,
                 bridge_dir,
@@ -4784,6 +4794,16 @@ async def _watch_terminal_model(
                 target.session_id,
                 state,
             )
+            # A successful read can still precede the TUI applying its edit to the thread.
+            if configured is not None:
+                model, effort = configured
+                confirmed = (
+                    confirmed
+                    and (model is None or state.model == model)
+                    and state.observed_effort == (target.thread_id, effort)
+                )
+            next_read_at = None if confirmed else loop.time() + retry_delay
+            retry_delay = min(retry_delay * 2, _MODEL_CONFIG_MAX_RETRY_SECONDS)
         if state.observed_effort is not None and state.observed_effort[0] == target.thread_id:
             await state.effort_reports.observe(
                 client,

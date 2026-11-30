@@ -814,7 +814,9 @@ async def test_same_effort_file_rewrite_retries_thread_read_while_idle(
     monkeypatch.setattr(fwd, "_MODEL_CONFIG_POLL_SECONDS", 0.01)
     _write_codex_config(tmp_path, 'model = "model-a"\nmodel_reasoning_effort = "high"\n')
     thread = {"id": "parent", "model": "model-a", "reasoningEffort": "low"}
-    read = AsyncMock(side_effect=[thread.copy(), None, {**thread, "reasoningEffort": "high"}])
+    read = AsyncMock(
+        side_effect=[thread.copy(), None, thread.copy(), {**thread, "reasoningEffort": "high"}]
+    )
     monkeypatch.setattr(fwd, "_read_codex_thread", read)
     client = _RecordingClient()
     state = fwd._CodexForwarderState(
@@ -847,7 +849,7 @@ async def test_same_effort_file_rewrite_retries_thread_read_while_idle(
         assert [
             post["data"]["value"] for _, post in client.posts if post["type"] == EFFORT_REPORT
         ] == ["low", "high"]
-        assert read.await_count == 3
+        assert read.await_count == 4
     finally:
         watcher.cancel()
         with pytest.raises(asyncio.CancelledError):
