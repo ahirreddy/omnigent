@@ -6,6 +6,7 @@
   /// own "Icon and Text" menu before SwiftUI's `contextMenu` sees the click, so the click is
   /// taken here first and the tab's menu is shown in its place.
   struct TitlebarTabMenu<Items: View>: NSViewRepresentable {
+    var willOpen: @MainActor () -> Void = {}
     @ViewBuilder let items: () -> Items
     @Environment(\.copyWithConfirmation) private var copy
 
@@ -27,7 +28,11 @@
     private var makeMenu: @MainActor () -> NSMenu {
       let items = items
       let copy = copy
-      return { NSHostingMenu(rootView: items().environment(\.copyWithConfirmation, copy)) }
+      let willOpen = willOpen
+      return {
+        willOpen()
+        return NSHostingMenu(rootView: items().environment(\.copyWithConfirmation, copy))
+      }
     }
   }
 

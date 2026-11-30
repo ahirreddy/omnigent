@@ -114,7 +114,8 @@ struct TabStripSection<Reorder: Gesture>: View {
       tab: tab, isSelected: selected, width: width, actions: actions,
       canCloseToRight: !tab.isPinned && !isLast,
       isVisibleInOtherPane: !selected && (tab.paneNumber != nil || isActive),
-      isSplit: isSplit, isInTitlebar: isInTitlebar, numberedPanes: numberedPanes
+      isSplit: isSplit, isInTitlebar: isInTitlebar, numberedPanes: numberedPanes,
+      isDraggingTab: drag != nil
     )
     .offset(x: dragged?.offset ?? 0, y: dragged?.isTearing == true ? dragged?.lift ?? 0 : 0)
     .opacity(dragged?.isTearing == true ? 0.75 : 1)

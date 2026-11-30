@@ -49,8 +49,10 @@ struct TabItemView: View {
   /// The tab sits in the titlebar, where the toolbar would answer a secondary click itself.
   var isInTitlebar = false
   var numberedPanes: [TabItemState] = []
+  var isDraggingTab = false
 
   @State private var isHovered = false
+  @State private var isCloseHovered = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.tabStatusDetails) private var statusDetails
 
@@ -92,16 +94,25 @@ struct TabItemView: View {
     .frame(width: width, height: TabMetrics.height)
     .background { background }
     .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
-    .onHover { isHovered = $0 }
+    .onHover { inside in
+      isHovered = inside
+      if !inside { isCloseHovered = false }
+    }
     .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered)
     .onTapGesture { actions.select(tab.id) }
     .accessibilityAddTraits(.isButton)
     .contextMenu { menuItems }
     #if os(macOS)
-      .background { if isInTitlebar { TitlebarTabMenu { menuItems } } }
+      .background {
+        if isInTitlebar { TitlebarTabMenu(willOpen: { isHovered = false }, items: { menuItems }) }
+      }
     #endif
     .accessibilityElement(children: .contain)
-    .help(help)
+    .tabHoverDetails(
+      tab, isHovered: isHovered && !isCloseHovered && !isDraggingTab,
+      hasSplit: isSplit || numberedPanes.count > 1,
+      liveStatus: isSelected ? statusDetails?.detail(of: tab.id) : nil
+    )
     .accessibilityLabel(Self.accessibilityLabel(tab))
     .accessibilityValue(accessibilityValue)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -135,6 +146,7 @@ struct TabItemView: View {
     .buttonStyle(.plain)
     .foregroundStyle(.secondary)
     .hoverHighlight(cornerRadius: TabMetrics.closeSize / 2)
+    .onHover { isCloseHovered = $0 }
     .help("Close tab (Command-W)")
     .accessibilityLabel("Close \(tab.displayTitle)")
     .accessibilityIdentifier("tab-close-\(tab.id)")
@@ -154,19 +166,6 @@ struct TabItemView: View {
     } else {
       shape.fill(ThemeColor.hover.opacity(isHovered ? 1 : 0))
     }
-  }
-
-  private var help: String {
-    Self.help(tab, liveStatus: isSelected ? statusDetails?.detail(of: tab.id) : nil)
-  }
-
-  /// The selected tab includes the live session status in its tooltip.
-  static func help(_ tab: TabItemState, liveStatus: String?) -> String {
-    var parts = [tab.displayTitle]
-    if let number = tab.paneNumber { parts.append("Pane \(number)") }
-    if let subtitle = tab.subtitle { parts.append(subtitle) }
-    if let status = tab.statusDetail ?? liveStatus ?? tab.status.label { parts.append(status) }
-    return parts.joined(separator: " \u{00B7} ")
   }
 
   private var accessibilityValue: String {
@@ -300,6 +299,7 @@ struct TabContextMenu: View {
   let canCloseToRight: Bool
   var isSplit = false
   var numberedPanes: [TabItemState] = []
+  var isDraggingTab = false
 
   var body: some View {
     Button(tab.isPinned ? "Unpin Tab" : "Pin Tab", systemImage: tab.isPinned ? "pin.slash" : "pin")

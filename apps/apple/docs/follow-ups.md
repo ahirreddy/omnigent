@@ -346,7 +346,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   three-second reconnect grace period, then offer a retry in place. An exhausted retry budget and
   unavailable host reads explain how to recover. Authentication and ended-session messages retain
   their specific actions.
-- [ ] **Tabs (Mac):** no hover card for tabs (only the close button and a title tooltip).
+- [x] **Tabs (Mac):** hovering a tab shows its full title, kind, visible pane number and
+  available session, site or activity details. The preview stays inside the window and leaves
+  selection, close, drag and context-menu gestures on the tab.
 - [ ] **Sandboxes, not yet native:** the sandbox model preview (`inference_models`,
   `configuration_revision`), the Databricks git-credentials hint, the sandbox certificate preflight,
   remembering the last sandbox repositories, and re-checking a chosen profile's revision before
