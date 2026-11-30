@@ -152,6 +152,7 @@
         if index < fields.count { return fields[index] }
         let field = NSTextField(wrappingLabelWithString: "")
         field.isSelectable = true
+        field.allowsEditingTextAttributes = true
         addSubview(field)
         fields.append(field)
         return field

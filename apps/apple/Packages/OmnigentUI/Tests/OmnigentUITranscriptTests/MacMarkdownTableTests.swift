@@ -17,7 +17,9 @@
       let long = String(repeating: "東京 café 👩🏽‍💻 ", count: 9)
       var bold = AttributedString("Résumé")
       bold.inlinePresentationIntent = .stronglyEmphasized
-      let value = AttributedString("👩🏽‍💻 ") + bold + AttributedString(" Ω")
+      var code = AttributedString(" Ω")
+      code.inlinePresentationIntent = .code
+      let value = AttributedString("👩🏽‍💻 ") + bold + code
       let table = MarkdownTable(
         header: ["Notes", "Amount", "Result"].map { AttributedString($0) },
         rows: [[AttributedString(long), AttributedString("10"), value]],
@@ -34,11 +36,6 @@
       #expect(target.alignment == .center && amount.alignment == .right)
       #expect(wrapped.frame.height > 2 * target.frame.height)
       let richText = target.attributedStringValue
-      let boldRange = try #require(target.stringValue.range(of: "Résumé"))
-      let boldAt = NSRange(boldRange, in: target.stringValue).location
-      let boldFont = unsafe richText.attribute(.font, at: boldAt, effectiveRange: nil) as? NSFont
-      let font = try #require(boldFont)
-      #expect(NSFontManager.shared.traits(of: font).contains(.boldFontMask))
       #expect(target.accessibilityValue() == target.stringValue)
       let documentSize = scroll.cells.frame.size
       var moved = scroll.contentView.bounds
@@ -51,6 +48,7 @@
       #expect(!target.visibleRect.isEmpty)
       try window.click(target)
       let editor = try #require(target.currentEditor() as? NSTextView)
+      try expectSelectedFonts(editor, matching: richText)
       editor.selectAll(nil)
       #expect(editor.string == String(value.characters))
       #expect(
@@ -64,6 +62,26 @@
       #expect(target.currentEditor() === editor)
       #expect(editor.string == String(value.characters))
       #expect(scroll.contentView.bounds.minX > 0)
+    }
+
+    private func expectSelectedFonts(_ editor: NSTextView, matching richText: NSAttributedString)
+      throws
+    {
+      let boldRange = try #require(richText.string.range(of: "Résumé"))
+      let boldAt = NSRange(boldRange, in: richText.string).location
+      let boldFont = unsafe richText.attribute(.font, at: boldAt, effectiveRange: nil) as? NSFont
+      let font = try #require(boldFont)
+      #expect(NSFontManager.shared.traits(of: font).contains(.boldFontMask))
+      let storage = try #require(unsafe editor.textStorage)
+      let codeAt = richText.length - 1
+      for index in [boldAt, codeAt] {
+        let displayedFont =
+          unsafe richText.attribute(.font, at: index, effectiveRange: nil) as? NSFont
+        let selectedFont =
+          unsafe storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont
+        #expect(displayedFont != nil && selectedFont == displayedFont)
+      }
+      #expect(!editor.isEditable)
     }
 
     @Test("A right-aligned number stays at the same pixel when its field editor opens")
