@@ -5,6 +5,12 @@
   /// A settled transcript table keeps one selectable text field per cell in a single scroll view.
   struct MacMarkdownTable: NSViewRepresentable {
     let table: MarkdownTable
+    var measurement: Measurement?
+
+    /// The measuring host dismantles its grid before SwiftUI mounts the same block in the row.
+    final class Measurement {
+      fileprivate var cells: Cells?
+    }
 
     /// Links and workspace citations use the Markdown grid's link and contextual-menu handlers.
     static func supports(_ table: MarkdownTable) -> Bool {
@@ -18,9 +24,14 @@
       }
     }
 
-    func makeNSView(context: Context) -> Scroll { Scroll() }
+    func makeNSView(context: Context) -> Scroll { Scroll(measurement: measurement) }
+
+    static func dismantleNSView(_ scroll: Scroll, coordinator: ()) {
+      scroll.releaseMeasuredCells()
+    }
 
     func updateNSView(_ scroll: Scroll, context: Context) {
+      scroll.measurement = measurement
       scroll.cells.show(
         table, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
     }
@@ -32,10 +43,15 @@
     }
 
     final class Scroll: InnerScrollView {
-      let cells = Cells()
+      let cells: Cells
+      fileprivate weak var measurement: Measurement?
+      private var wasInWindow = false
 
-      override init(frame: NSRect) {
-        super.init(frame: frame)
+      init(measurement: Measurement?) {
+        self.measurement = measurement
+        cells = measurement?.cells ?? Cells()
+        measurement?.cells = nil
+        super.init(frame: .zero)
         drawsBackground = false
         hasHorizontalScroller = true
         autohidesScrollers = true
@@ -44,6 +60,17 @@
 
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if unsafe window != nil { wasInWindow = true }
+      }
+
+      fileprivate func releaseMeasuredCells() {
+        guard !wasInWindow, let measurement, documentView === cells else { return }
+        documentView = nil
+        measurement.cells = cells
+      }
 
       func size(fitting proposedWidth: CGFloat?) -> CGSize {
         let ideal = cells.frame.size

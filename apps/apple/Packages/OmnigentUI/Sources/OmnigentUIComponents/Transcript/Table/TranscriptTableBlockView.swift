@@ -9,12 +9,13 @@
     var block: MarkdownBlock?
     var width: CGFloat
     let environment: TranscriptTableEnvironment
+    var gridMeasurement: MacMarkdownTable.Measurement?
 
     var body: some View {
       let values = environment.values
       Group {
         if case .table(let table) = block {
-          MarkdownTableBlock(table: table, usesMacTextFields: true)
+          MarkdownTableBlock(table: table, measurement: gridMeasurement)
         } else if let block {
           MarkdownBlockView(block: block)
         }
@@ -115,8 +116,12 @@
         return
       }
       self.piece = piece
-      present(
-        TranscriptTableBlockRoot(block: block, width: width, environment: rootView.environment))
+      var root = TranscriptTableBlockRoot(
+        block: block, width: width, environment: rootView.environment)
+      if case .table = block {
+        root.gridMeasurement = rootView.gridMeasurement ?? MacMarkdownTable.Measurement()
+      }
+      present(root)
     }
   }
 #endif

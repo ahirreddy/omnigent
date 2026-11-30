@@ -10,6 +10,33 @@
   @Suite("Selectable transcript tables", .serialized)
   @MainActor
   struct MacMarkdownTableTests {
+    @Test("Only a sizing grid hands its selectable fields to the next presentation")
+    func measuredFields() throws {
+      let measurement = MacMarkdownTable.Measurement()
+      let sizing = MacMarkdownTable.Scroll(measurement: measurement)
+      let table = MarkdownTable(
+        header: [AttributedString("Count")], rows: [[AttributedString("42")]],
+        alignments: [.trailing])
+      sizing.cells.show(table, style: MessageTextFixture.style)
+      let field = try #require(sizing.cells.subviews.compactMap { $0 as? NSTextField }.last)
+      MacMarkdownTable.dismantleNSView(sizing, coordinator: ())
+
+      let screen = OffscreenWindow(
+        MarkdownTableBlock(table: table, measurement: measurement), width: 310, height: 190)
+      defer { screen.close() }
+      let mounted = try #require(
+        screen.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
+      #expect(mounted.cells === sizing.cells)
+      #expect(field.isSelectable && field.alignment == .right && !field.visibleRect.isEmpty)
+      try screen.click(field)
+      #expect(field.currentEditor() != nil)
+
+      mounted.removeFromSuperview()
+      MacMarkdownTable.dismantleNSView(mounted, coordinator: ())
+      let next = MacMarkdownTable.Scroll(measurement: measurement)
+      #expect(next.cells !== mounted.cells)
+    }
+
     @Test(
       "Natural column widths match the fitted selectable fields for styled, wrapping and Unicode text"
     )
@@ -65,7 +92,8 @@
         rows: [[AttributedString(long), AttributedString("10"), value]],
         alignments: [.leading, .trailing, .center])
       let window = OffscreenWindow(
-        MarkdownTableBlock(table: table, usesMacTextFields: true), width: 270, height: 530)
+        MarkdownTableBlock(table: table, measurement: MacMarkdownTable.Measurement()), width: 270,
+        height: 530)
       defer { window.close() }
       let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
       let cells = scroll.cells.subviews.compactMap { $0 as? NSTextField }

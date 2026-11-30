@@ -7,13 +7,15 @@ import UniformTypeIdentifiers
 /// own, scrolling both ways.
 struct MarkdownTableBlock: View {
   let table: MarkdownTable
-  var usesMacTextFields = false
+  #if os(macOS)
+    var measurement: MacMarkdownTable.Measurement?
+  #endif
   @Environment(\.layoutDirection) private var direction
 
   @ViewBuilder private var grid: some View {
     #if os(macOS)
-      if usesMacTextFields, direction == .leftToRight, MacMarkdownTable.supports(table) {
-        MacMarkdownTable(table: table)
+      if let measurement, direction == .leftToRight, MacMarkdownTable.supports(table) {
+        MacMarkdownTable(table: table, measurement: measurement)
       } else {
         MarkdownTableView(table: table)
       }
