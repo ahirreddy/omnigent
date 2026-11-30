@@ -9,8 +9,7 @@
     case animated
     /// One layout at the final width, with no motion.
     case instant
-    /// One layout at the final width; Core Animation moves the columns, and pictures of what
-    /// they showed, through the slide, as the render server draws its frames.
+    /// One layout at the final width with a render-server transition between column arrangements.
     case prerendered
 
     static let launchValue = read(.standard)
@@ -86,8 +85,7 @@
   /// Shows and hides a split view controller's sidebar in one layout pass at the final width:
   /// the item's collapse takes no time in AppKit, so no frame lays the window out again. In
   /// ``SidebarSlideMode/prerendered`` Core Animation then moves the columns from where they
-  /// were, over and beside pictures of what they showed, and the render server draws the
-  /// frames. Clicks in the window are dropped until the slide ends: the views are where they
+  /// were and blends the previous layer tree into the new one on the render server. Clicks in the window are dropped until the slide ends: the views are where they
   /// will be, not where they show.
   @MainActor
   final class SidebarSlide {
@@ -104,7 +102,7 @@
     let mode: SidebarSlideMode
     private var watch: NSKeyValueObservation?
     private var start: Start?
-    private var overlays: [CALayer] = []
+    private var transitions: [CALayer] = []
     private var moved: [CALayer] = []
     private var clipped: [(layer: CALayer, wasMasking: Bool)] = []
     private var clicks: Any?
@@ -121,14 +119,10 @@
     /// Whether a slide is moving now.
     private(set) var isSliding = false
 
-    /// The window as a slide starts: the column's frame in window coordinates, and pictures
-    /// of what it showed, those that slide over the columns and those left under them.
+    /// The detail column's frame before the sidebar changes.
     struct Start {
       var hides: Bool
       var detail: NSRect
-      var over: [(layer: CALayer, frame: NSRect)] = []
-      var under: [(layer: CALayer, frame: NSRect)] = []
-      var titlebar: CALayer?
     }
 
     init(_ controller: NSSplitViewController, mode: SidebarSlideMode) {
@@ -167,9 +161,6 @@
       controller?.splitViewItems.last { $0.behavior == .default }
     }
 
-    /// The most room a shown sidebar takes: how much of the column the pictures keep.
-    static var sidebarRoom: CGFloat { AppShellMetrics.sidebarMaxWidth }
-
     /// The sidebar is about to collapse or expand: what the window shows now, where the slide
     /// starts from.
     private func willSlide() {
@@ -179,42 +170,26 @@
       // new frames would lay the window out at every frame of the slide.
       Self.holdsAnimations = true
       Self.holdAnimationGroup()
-      guard mode == .prerendered, let controller, controller.isViewLoaded,
+      guard mode == .prerendered, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        let controller, controller.isViewLoaded,
         let window = unsafe controller.view.window, window.isVisible, !window.inLiveResize,
         let sidebar = sidebarItem, let detail = detailItem?.viewController.view
       else { return }
-      var start = Start(
-        hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil),
-        titlebar: Self.titlebarPicture(in: window))
-      if start.hides {
-        // What the sidebar showed slides out over the column.
-        if sidebar.viewController.isViewLoaded {
-          let view = sidebar.viewController.view
-          if let picture = Self.picture(of: view) {
-            start.over.append((picture, view.convert(view.bounds, to: nil)))
-          }
-        }
-      } else {
-        // What the column showed stays under the sidebar sliding in, and beside the column's
-        // end until the column reaches it: margins, mostly, shown for a moment, so at one
-        // pixel a point.
-        let bounds = detail.bounds
-        let room = min(bounds.width, Self.sidebarRoom)
-        let edges = [
-          NSRect(x: bounds.minX, y: bounds.minY, width: room, height: bounds.height),
-          NSRect(x: bounds.maxX - room / 2, y: bounds.minY, width: room / 2, height: bounds.height),
-        ]
-        for edge in edges {
-          if let picture = Self.picture(of: detail, in: edge, scale: 1) {
-            start.under.append((picture, detail.convert(edge, to: nil)))
-          }
-        }
+      start = Start(hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil))
+      // Capture the old composition on the render server before AppKit changes the model layers.
+      for layer in [controller.splitView.layer, Self.titlebar(in: window)?.layer].compactMap({ $0 })
+      {
+        let transition = CATransition()
+        transition.type = .fade
+        transition.duration = Self.duration
+        transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(transition, forKey: kCATransition)
+        transitions.append(layer)
       }
-      self.start = start
     }
 
     /// The sidebar collapsed or expanded, in no time. Once the window is laid out at its new
-    /// widths, before that frame is drawn, the columns and the pictures start moving.
+    /// widths, before that frame is drawn, the columns start moving.
     private func didSlide() {
       MainRunLoop.perform { [weak self] in
         MainActor.assumeIsolated {
@@ -256,10 +231,8 @@
       guard let start else { return }
       self.start = nil
       guard let controller, let window = unsafe controller.view.window,
-        let detail = detailItem?.viewController.view, let detailLayer = detail.layer,
-        let host = controller.splitView.layer
+        let detail = detailItem?.viewController.view, let detailLayer = detail.layer
       else { return }
-      let split = controller.splitView
       window.layoutIfNeeded()
       generation += 1
       let generation = generation
@@ -283,43 +256,12 @@
       // AppKit declares `superview` unowned(unsafe); it is only read here.
       clip(unsafe detail.superview?.layer)
       slide(detailLayer, from: start.detail.midX - end.midX, timing: timing)
-      for (picture, frame) in start.under {
-        picture.frame = split.convert(frame, from: nil)
-        host.insertSublayer(picture, at: 0)
-        overlays.append(picture)
-      }
-      for (picture, frame) in start.over {
-        picture.frame = split.convert(frame, from: nil)
-        host.addSublayer(picture)
-        overlays.append(picture)
-        slide(picture, from: 0, to: -frame.maxX, timing: timing)
-      }
       if !start.hides, let sidebar = sidebarItem?.viewController.view,
         let sidebarLayer = sidebar.layer
       {
         slide(sidebarLayer, from: -sidebar.convert(sidebar.bounds, to: nil).maxX, timing: timing)
       }
-      if let picture = start.titlebar { fade(picture, overTitlebarOf: window, timing: timing) }
       CATransaction.commit()
-    }
-
-    /// Fades the toolbar as it was, `picture`, out over the toolbar as it is.
-    private func fade(
-      _ picture: CALayer, overTitlebarOf window: NSWindow, timing: CAMediaTimingFunction
-    ) {
-      guard let titlebar = Self.titlebar(in: window), let titlebarLayer = titlebar.layer else {
-        return
-      }
-      picture.frame = titlebar.bounds
-      titlebarLayer.addSublayer(picture)
-      overlays.append(picture)
-      let fade = CABasicAnimation(keyPath: "opacity")
-      fade.fromValue = 1
-      fade.toValue = 0
-      fade.duration = Self.duration
-      fade.timingFunction = timing
-      picture.opacity = 0
-      picture.add(fade, forKey: Self.animationKey)
     }
 
     /// Moves `layer` sideways from `from` points to `to`, on top of where its view lays it.
@@ -357,13 +299,13 @@
       }
     }
 
-    /// Ends a slide: the pictures go, and the columns stay where they are laid out.
+    /// Removes presentation animations and restores input at the final column positions.
     func finish() {
       generation += 1
       for layer in moved { layer.removeAnimation(forKey: Self.animationKey) }
       moved = []
-      for layer in overlays { layer.removeFromSuperlayer() }
-      overlays = []
+      for layer in transitions { layer.removeAnimation(forKey: kCATransition) }
+      transitions = []
       for (layer, wasMasking) in clipped { layer.masksToBounds = wasMasking }
       clipped = []
       if let clicks { NSEvent.removeMonitor(clicks) }

@@ -38,9 +38,18 @@
       #expect(!window.isKeyWindow)
 
       // What a resize leaves behind when it arrives just before the toggle.
+      let other = NSWindow(
+        contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+      other.isReleasedWhenClosed = false
+      let untouched = NSView(frame: window.frame)
+      other.contentView = untouched
+      other.orderFrontRegardless()
+      defer { other.orderOut(nil) }
+      untouched.needsLayout = true
       host.needsLayout = true
       toggle()
       #expect(!host.needsLayout)
+      #expect(untouched.needsLayout)
     }
   }
 #endif

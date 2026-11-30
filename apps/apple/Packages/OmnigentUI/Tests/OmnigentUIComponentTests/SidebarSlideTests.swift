@@ -79,9 +79,8 @@
         column.layer?.animation(forKey: SidebarSlide.animationKey) as? CABasicAnimation
       }
 
-      /// Layers the slide put in the split view's own layer.
-      var pictures: [CALayer] {
-        (controller.splitView.layer?.sublayers ?? []).filter { $0.contents != nil }
+      var transition: CATransition? {
+        controller.splitView.layer?.animation(forKey: kCATransition) as? CATransition
       }
     }
 
@@ -105,13 +104,13 @@
       let from = try #require(move.fromValue as? CGFloat)
       #expect(abs(from - (start.midX - split.columnFrame.midX)) < 1)
       #expect(from > 0)
-      // What the sidebar showed slides out over it.
-      #expect(!split.pictures.isEmpty)
+      // Core Animation blends the columns using their previous composition.
+      #expect(split.transition?.type == .fade)
 
       MainLoop.run(for: SidebarSlide.duration + 0.5)
       #expect(!split.slide.isSliding)
       #expect(split.columnMove == nil)
-      #expect(split.pictures.isEmpty)
+      #expect(split.transition == nil)
       #expect(split.column.widths.count == before + 1)
     }
 
@@ -138,12 +137,11 @@
         sidebar.layer?.animation(forKey: SidebarSlide.animationKey) as? CABasicAnimation)
       let sidebarEnd = sidebar.convert(sidebar.bounds, to: nil).maxX
       #expect(abs(try #require(sidebarMove.fromValue as? CGFloat) + sidebarEnd) < 1)
-      // What the column showed stays under the sidebar and beside the column's end.
-      #expect(split.pictures.count == 2)
+      #expect(split.transition?.type == .fade)
 
       MainLoop.run(for: SidebarSlide.duration + 0.5)
       #expect(!split.slide.isSliding)
-      #expect(split.pictures.isEmpty)
+      #expect(split.transition == nil)
     }
 
     @Test(

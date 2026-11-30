@@ -291,6 +291,28 @@ struct WebLayerViewTests {
     .unavailable(.scriptFailed("\u{202E}مرحبا 👩‍👩‍👧‍👦\n\t\u{0}")),
   ]
 
+  @Test func resizingASplitPaneKeepsTheStatusOverlayInsideItsAssignedBounds() throws {
+    let fixture = ProtocolFixture()
+    fixture.webView.status = .creating
+    let view = WebLayerView(webView: fixture.webView)
+    let window = Offscreen.window()
+    let container = NSView(frame: window.frame)
+    window.contentView = container
+    defer { window.contentView = nil }
+    container.addSubview(view)
+    let overlay = try #require(
+      view.subviews.compactMap { $0 as? NSHostingView<WebViewStatusOverlay> }.first)
+    #expect(overlay.safeAreaRegions.isEmpty)
+    #expect(overlay.sizingOptions.isEmpty)
+    for width in [480, 820, 480] {
+      view.frame = NSRect(x: 32, y: 0, width: width, height: 360)
+      window.layoutIfNeeded()
+      #expect(overlay.frame == view.bounds)
+      #expect(view.keyboardView.frame == view.bounds)
+      #expect(!view.needsLayout)
+    }
+  }
+
   @Test func everyStatusDrawsAtAnySize() {
     for status in Self.statuses {
       let fixture = ProtocolFixture()
@@ -315,11 +337,18 @@ struct WebLayerViewTests {
     let fixture = ProtocolFixture()
     fixture.webView.status = .waitingForHost
     let view = WebLayerView(webView: fixture.webView)
+    let overlay = try #require(view.subviews.last as? NSHostingView<WebViewStatusOverlay>)
     fixture.webView.status = .live
     try await Task.sleep(for: .milliseconds(20))
+    #expect(view.subviews == [view.keyboardView])
+    view.frame.size = NSSize(width: 480, height: 360)
     fixture.webView.status = .creating
     try await Task.sleep(for: .milliseconds(20))
-    #expect(view.webView === fixture.webView)
+    #expect(view.subviews.last === overlay)
+    #expect(overlay.frame == view.bounds)
+    fixture.webView.status = .closed
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(view.subviews == [view.keyboardView])
   }
 
   @Test func theSwiftUIWrapperHostsTheView() {

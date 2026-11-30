@@ -190,7 +190,11 @@ extension AppShell {
     return Binding {
       columns.visibility
     } set: { visibility, transaction in
-      Self.layOutVisibleWindows()
+      guard visibility != columns.visibility else { return }
+      #if os(macOS)
+        let window = unsafe columns.sidebar?.viewController.viewIfLoaded?.window
+        window?.layoutIfNeeded()
+      #endif
       columns.visibility = visibility
       var transaction = transaction
       #if os(macOS)
@@ -200,19 +204,12 @@ extension AppShell {
         space.isSidebarHidden = visibility == .detailOnly
         if !columns.splitViewShows(visibility) { toggles.wrappedValue += 1 }
       }
-      Self.layOutVisibleWindows()
+      #if os(macOS)
+        window?.layoutIfNeeded()
+      #endif
     }
   }
 
-  /// Every window rather than the key one: the toggle's window needn't be key, as when
-  /// accessibility presses its button.
-  private static func layOutVisibleWindows() {
-    #if os(macOS)
-      for window in NSApp.windows where window.isVisible {
-        window.layoutIfNeeded()
-      }
-    #endif
-  }
 }
 
 /// What the titlebar's tab strip is sized from. Only the strip reads it, so resizing the window,

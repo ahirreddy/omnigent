@@ -17,20 +17,20 @@ public final class WebLayerView: NSView {
     surface = WebSurfaceView(webView: webView)
     overlay = NSHostingView(rootView: WebViewStatusOverlay(webView: webView))
     super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    // The tab owns both frames. The status overlay must not measure the pane or inherit
+    // changing window insets during a split-view layout.
+    overlay.sizingOptions = []
+    overlay.safeAreaRegions = []
+    overlay.autoresizingMask = [.width, .height]
+    surface.frame = bounds
+    surface.autoresizingMask = [.width, .height]
     addSubview(surface)
-    addSubview(overlay)
     observeStatus()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     nil
-  }
-
-  override public func layout() {
-    super.layout()
-    surface.frame = bounds
-    overlay.frame = bounds
   }
 
   /// The view that takes typing for the page, for a host that decides when the page gets the
@@ -43,7 +43,15 @@ public final class WebLayerView: NSView {
   }
 
   private func observeStatus() {
-    overlay.isHidden = webView.status == .live || webView.status == .closed
+    switch webView.status {
+    case .live, .closed:
+      overlay.removeFromSuperview()
+    case .creating, .waitingForHost, .unavailable:
+      if unsafe overlay.superview == nil {
+        overlay.frame = bounds
+        addSubview(overlay)
+      }
+    }
     withObservationTracking {
       _ = webView.status
     } onChange: { [weak self] in

@@ -24,26 +24,32 @@ extension View {
   private struct DetailBesideSidebar: NSViewRepresentable {
     func makeNSView(context: Context) -> ItemView { ItemView() }
 
-    func updateNSView(_ view: ItemView, context: Context) { view.layOutBeside() }
+    func updateNSView(_ view: ItemView, context: Context) { view.scheduleConfiguration() }
 
     final class ItemView: NSView {
+      private var configurationPending = false
+
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        layOutBeside()
+        scheduleConfiguration()
       }
 
-      override func layout() {
-        super.layout()
-        layOutBeside()
-      }
-
-      func layOutBeside() {
-        guard let item = DetailBesideSidebarItem.item(holding: self),
-          item.automaticallyAdjustsSafeAreaInsets
-        else { return }
-        item.automaticallyAdjustsSafeAreaInsets = false
+      func scheduleConfiguration() {
+        guard !configurationPending, unsafe window != nil else { return }
+        configurationPending = true
+        // Changing a split item's safe area during SwiftUI layout starts another constraint pass.
+        MainRunLoop.perform { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            self.configurationPending = false
+            guard unsafe self.window != nil, let item = DetailBesideSidebarItem.item(holding: self),
+              item.automaticallyAdjustsSafeAreaInsets
+            else { return }
+            item.automaticallyAdjustsSafeAreaInsets = false
+          }
+        }
       }
     }
   }
