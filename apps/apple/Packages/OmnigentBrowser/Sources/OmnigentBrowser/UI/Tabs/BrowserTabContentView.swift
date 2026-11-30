@@ -9,6 +9,7 @@ public struct BrowserTabContentView: View {
   private let keyboardShortcuts: Bool
   private let showSessions: (@MainActor () -> Void)?
   private let tabsButton: AnyView?
+  @Environment(\.browserTabCommandsActive) private var commandsActive
   @State private var sheet: BrowserTabSheet?
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -73,13 +74,13 @@ public struct BrowserTabContentView: View {
         #endif
     }
     .background {
-      if keyboardShortcuts { BrowserTabShortcuts(model: model, sheet: $sheet) }
+      if commandsActive && keyboardShortcuts { BrowserTabShortcuts(model: model, sheet: $sheet) }
     }
     // Keyed by the model object: a reopened tab keeps its ID, so the view may be reused.
     .task(id: ObjectIdentifier(model)) { model.activate() }
     .onChange(of: environment.preferences.engine) { model.activate() }
-    .focusedSceneValue(\.browserTab, model)
-    .focusedSceneValue(\.browserTabSheet, $sheet)
+    .focusedSceneValue(\.browserTab, commandsActive ? model : nil)
+    .focusedSceneValue(\.browserTabSheet, commandsActive ? $sheet : nil)
     .sheet(item: $sheet) { sheet in sheetContent(sheet) }
     // A container, so the tab's identifier does not replace its controls' own.
     .accessibilityElement(children: .contain)
@@ -198,6 +199,7 @@ struct BrowserTabErrorBanner: View {
 /// The find bar: field, match count, previous/next, case toggle, done.
 struct BrowserFindBar: View {
   let model: BrowserTabModel
+  @Environment(\.browserTabCommandsActive) private var commandsActive
   @FocusState private var focused: Bool
   @State private var selection: TextSelection?
 
@@ -225,7 +227,7 @@ struct BrowserFindBar: View {
         .onChange(of: find.caseSensitive) { Task { await model.findNext(forward: true) } }
       Spacer()
       Button("Done") { model.hideFindBar() }
-        .keyboardShortcut(.cancelAction)
+        .keyboardShortcut(commandsActive ? .cancelAction : nil)
         .accessibilityIdentifier("browser.find.done")
     }
     .labelStyle(.iconOnly)
@@ -233,10 +235,11 @@ struct BrowserFindBar: View {
     .padding(.horizontal, 10)
     .padding(.vertical, 5)
     .onAppear {
+      guard commandsActive else { return }
       focused = true
       if model.find.selectAllRequest > 0 { selectQuery() }
     }
-    .onChange(of: model.find.focusRequest) { focused = true }
+    .onChange(of: model.find.focusRequest) { if commandsActive { focused = true } }
     .onChange(of: model.find.selectAllRequest) { selectQuery() }
     .onChange(of: focused) { model.find.isFieldFocused = focused }
     .accessibilityIdentifier("browser.find")
@@ -303,6 +306,11 @@ struct BrowserTabShortcuts: View {
     Button(title, action: action)
       .keyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
   }
+}
+
+extension EnvironmentValues {
+  /// Whether this browser page owns the window’s browser commands.
+  @Entry public var browserTabCommandsActive = true
 }
 
 extension FocusedValues {

@@ -92,6 +92,7 @@ public final class BrowserTabHost: BrowserTabHosting {
       model: model, environment: environment, keyboardShortcuts: keyboardShortcuts,
       showSessions: navigation?.showSessions, tabsButton: navigation?.tabsButton
     )
+    .modifier(BrowserPaneCommands())
     .onChange(of: model.restoreRevision) { onChange() }
     #if os(macOS)
       return AnyView(page.modifier(BrowserPageFocus(model: model)))
@@ -275,6 +276,15 @@ public final class BrowserTabHost: BrowserTabHosting {
       return
     }
     location.window.close(location.tab.id)
+  }
+}
+
+private struct BrowserPaneCommands: ViewModifier {
+  @Environment(\.isActiveTabPane) private var active
+  @Environment(\.isTabContentHidden) private var hidden
+
+  func body(content: Content) -> some View {
+    content.environment(\.browserTabCommandsActive, active && !hidden)
   }
 }
 

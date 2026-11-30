@@ -23,6 +23,7 @@ struct BrowserOmniboxField: View {
   @State private var selected = 0
   @State private var selection: TextSelection?
   @State private var error: BrowserError?
+  @Environment(\.browserTabCommandsActive) private var commandsActive
   @FocusState private var focused: Bool
 
   static let pillHeight: CGFloat = 44
@@ -62,6 +63,7 @@ struct BrowserOmniboxField: View {
     .onChange(of: model.omniboxFocusRequest, initial: true) { previous, request in
       // The field is built again each time its tab shows. A request from before that still
       // holds on a new tab's empty page only; a page that has loaded takes the keyboard itself.
+      guard commandsActive else { return }
       if request != previous || (request > 0 && model.showsEmptyPage) { focused = true }
     }
     .popover(
