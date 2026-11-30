@@ -88,6 +88,49 @@
       #expect(target.jumps.last == "first u119")
     }
 
+    @Test(
+      "Older and newly appended turns are named, selected, and operable by keyboard or accessibility"
+    )
+    func turnButtonsThroughPaging() throws {
+      let target = RailJumpTarget()
+      let model = TurnRailModel()
+      model.setTurns((0..<80).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
+      let screen = OffscreenWindow(RailHost(target: target, model: model), width: 400, height: 400)
+      defer { screen.close() }
+
+      func button(_ id: String) throws -> NSButton {
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "turn-rail-tick-\(id)"
+              && $0.visibleRect.intersects($0.bounds)
+          })
+      }
+      let older = (-40..<0).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") }
+      model.setTurns(older + model.turns)
+      model.setActive("u-23")
+      screen.settle()
+      try screen.withAccessibilityTree {
+        let earlier = try #require(
+          screen.accessibilityElement("turn-rail-tick-u-23") as? any NSAccessibilityProtocol)
+        #expect(earlier.accessibilityRole() == .button)
+        #expect(earlier.accessibilityLabel() == "Jump to: Turn -23")
+        #expect(earlier.isAccessibilitySelected())
+        #expect(earlier.accessibilityPerformPress())
+      }
+      #expect(target.jumps == ["first u-23"])
+
+      model.setTurns(model.turns + [TranscriptTurn(id: "newest", text: "New turn")])
+      model.setActive("newest")
+      target.name = "updated"
+      screen.settle()
+      let newest = try button("newest")
+      #expect(newest.accessibilityLabel() == "Jump to: New turn")
+      #expect(newest.isAccessibilitySelected())
+      #expect(screen.window.makeFirstResponder(newest))
+      try screen.press(keyCode: 49, characters: " ")
+      #expect(target.jumps == ["first u-23", "updated newest"])
+    }
+
     @Test("the rail is as wide as the rows' gutter, so a click on a row's start is not a tick's")
     func railStaysInTheGutter() throws {
       let target = RailJumpTarget()

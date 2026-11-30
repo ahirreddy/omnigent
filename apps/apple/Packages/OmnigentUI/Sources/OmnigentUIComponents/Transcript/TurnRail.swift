@@ -173,7 +173,11 @@ struct TurnRail: View {
   private var rail: some View {
     ScrollView(.vertical) {
       let turns = model.turns
-      let groupSize = 16
+      #if os(macOS)
+        let groupSize = 24
+      #else
+        let groupSize = 16
+      #endif
       let remainder = turns.count % groupSize
       VStack(alignment: .leading, spacing: 0) {
         if remainder > 0 { tickGroup(turns.prefix(remainder)) }
@@ -213,9 +217,11 @@ struct TurnRail: View {
   }
 
   private func tickGroup(_ turns: ArraySlice<TranscriptTurn>) -> some View {
-    TurnTickGroup(
-      turns: turns, activeID: hoveredID == nil ? model.activeID : nil,
-      hoveredID: hoveredID, tracker: tracker
+    let active = hoveredID == nil ? model.activeID : nil
+    return TurnTickGroup(
+      turns: turns, activeID: active.flatMap { id in turns.contains { $0.id == id } ? id : nil },
+      hoveredID: hoveredID.flatMap { id in turns.contains { $0.id == id } ? id : nil },
+      tracker: tracker
     )
     .equatable()
   }
@@ -288,14 +294,19 @@ private struct TurnTickGroup: View, Equatable {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(turns) { turn in
-        TurnTick(turn: turn, isHovered: hoveredID == turn.id, isActive: activeID == turn.id) {
-          tracker.jump(turn.id)
+    #if os(macOS)
+      TurnRailMacTicks(turns: turns, activeID: activeID, hoveredID: hoveredID) { tracker.jump($0) }
+        .frame(width: TurnRail.tickWidth, height: CGFloat(turns.count) * TurnRail.pitch)
+    #else
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(turns) { turn in
+          TurnTick(turn: turn, isHovered: hoveredID == turn.id, isActive: activeID == turn.id) {
+            tracker.jump(turn.id)
+          }
+          .equatable()
         }
-        .equatable()
       }
-    }
+    #endif
   }
 }
 
