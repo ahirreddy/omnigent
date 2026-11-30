@@ -28,6 +28,26 @@
       return Restored(model: model, tab: tab, history: history)
     }
 
+    @Test("A link can reuse an initial in-flight navigation, then follows the committed page")
+    func conversationLink() throws {
+      let (environment, provider) = try makeEnvironment()
+      let link = try testURL("https://example.com/first#notes")
+      let model = environment.makeTab(url: link)
+      #expect(model.urlForConversationLink == link)
+      model.activate()
+      let tab = try #require(provider.engines[.chromium]?.tabs.first)
+      for blank in [nil, try testURL("about:blank")] {
+        tab.state.url = blank
+        tab.state.isLoading = true
+        #expect(model.urlForConversationLink == link)
+        tab.state.isLoading = false
+        #expect(model.urlForConversationLink == nil)
+      }
+      let redirected = try testURL("https://example.com/next")
+      tab.state.url = redirected
+      #expect(model.urlForConversationLink == redirected)
+    }
+
     @Test("a restore that takes too long gives up and loads the current page")
     func restoreTimesOut() throws {
       let restored = try restoredModel()

@@ -201,6 +201,9 @@ nonisolated public struct AppTab: Hashable, Sendable, Codable, Identifiable {
   /// `RemoteBrowserTabRecord` (last URL and profile).
   public var browserState: Data?
 
+  /// The nested conversation that opened this browser link in its parent's strip.
+  public var browserLinkSessionID: String?
+
   /// Creates a tab.
   /// - Parameters:
   ///   - id: Tab id; a fresh one by default.

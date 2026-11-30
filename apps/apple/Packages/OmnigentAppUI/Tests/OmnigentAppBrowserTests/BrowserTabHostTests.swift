@@ -101,6 +101,27 @@ struct BrowserTabHostTests {
     #expect(host.page(page.id) != nil)
   }
 
+  @Test func conversationLinksUseOnlyLivePersonalPagesInTheCurrentProfile() throws {
+    let fixture = try Fixture()
+    defer { fixture.removeDefaults() }
+    let url = try #require(URL(string: "https://example.com/?review=1#notes"))
+    let page = fixture.host.makePage(url: url)
+    let model = try #require(fixture.host.page(page.id))
+    #expect(!model.isActivated && fixture.host.reusableLinkURL(of: page.id) == url)
+    model.setAgentControl(.idle)
+    #expect(fixture.host.reusableLinkURL(of: page.id) == nil)
+    model.setAgentControl(nil)
+    let profiles = fixture.environment.profiles
+    let original = profiles.defaultProfileID
+    let work = try profiles.create(name: "Work", color: .green)
+    try profiles.setDefault(work.id)
+    #expect(fixture.host.reusableLinkURL(of: page.id) == nil)
+    try profiles.setDefault(original)
+    #expect(fixture.host.reusableLinkURL(of: page.id) == url)
+    _ = try fixture.host.close(page.id)
+    #expect(fixture.host.reusableLinkURL(of: page.id) == nil)
+  }
+
   @Test func unknownPagesHaveNoStatusAndCloseToNothing() throws {
     let fixture = try Fixture()
     defer { fixture.removeDefaults() }
@@ -119,7 +140,8 @@ struct BrowserTabHostTests {
     let first = fixture.window(session: "one").tabs
     let second = fixture.window(session: "two").tabs
     let page = host.makePage(url: URL(string: "https://example.com/a"))
-    let openerTab = second.open(.browser(browserID: page.id), browserState: page.state)
+    let openerTab = second.open(
+      .browser(browserID: page.id), browserState: page.state, browserLinkSessionID: "child")
     second.open(.newTab)
     let opener = try #require(host.page(page.id))
 
@@ -129,6 +151,7 @@ struct BrowserTabHostTests {
     let adopted = try #require(second.selected)
     #expect(adopted.content == .browser(browserID: popup.id))
     #expect(adopted.browserState != nil)
+    #expect(adopted.browserLinkSessionID == "child")
     #expect(host.status(of: popup.id)?.url?.path() == "/b")
 
     // A background tab joins without taking the selection.
@@ -137,7 +160,9 @@ struct BrowserTabHostTests {
       url: URL(string: "https://example.com/c"), profileID: opener.profileID, opener: opener,
       disposition: .backgroundTab)
     #expect(second.selectedID == openerTab.id)
-    #expect(second.tabs.contains { $0.content == .browser(browserID: background.id) })
+    #expect(
+      second.tabs.first { $0.content == .browser(browserID: background.id) }?.browserLinkSessionID
+        == "child")
   }
 
   @Test func switchToTabAndWindowCloseActOnTheTab() throws {

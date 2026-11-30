@@ -303,11 +303,13 @@ extension WindowTabs {
   /// Opens a browser tab at `url` (the server's web app by default) in a session's tabs.
   /// - Parameters:
   ///   - url: The page.
-  ///   - sessionID: The session it opens from.
-  func openBrowser(url: URL? = nil, in sessionID: String) {
+  ///   - sessionID: The session whose strip holds the page.
+  ///   - nestedSessionID: The nested conversation opening the browser, when there is one.
+  func openBrowser(url: URL? = nil, in sessionID: String, nestedSessionID: String? = nil) {
     guard let browser else { return }
     let page = browser.makePage(url: url ?? session.connectedURL)
-    groups.group(sessionID).open(.browser(browserID: page.id), browserState: page.state)
+    groups.group(sessionID).open(
+      .browser(browserID: page.id), browserState: page.state, browserLinkSessionID: nestedSessionID)
     groups.show(.session(sessionID))
   }
 

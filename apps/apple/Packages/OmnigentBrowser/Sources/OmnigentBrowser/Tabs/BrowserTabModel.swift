@@ -175,6 +175,13 @@ public final class BrowserTabModel: Identifiable {
     return state.url ?? pending?.url ?? controller.requestedURL
   }
 
+  /// The page a conversation link can return to, including an initial navigation still on blank.
+  public var urlForConversationLink: URL? {
+    guard let tab else { return url }
+    if let current = tab.state.url, current.absoluteString != "about:blank" { return url }
+    return tab.state.isLoading ? pending?.url ?? controller.requestedURL : nil
+  }
+
   /// The page title.
   public var title: String {
     guard let state = tab?.state else { return pending?.title ?? "" }

@@ -416,8 +416,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   turn's progress messages, and the toggle needs a `TranscriptMemo` input plus a Codex
   final-answer marker the rows lack. Interface typography (size and family) has no native
   setting: the Mac app follows the system's text sizes, and Chat text size is under Transcript.
-- [ ] **Preferences, partly native:** in-app links open a new browser tab rather than reusing one
-  showing the same URL; the right panel has no pinned-tabs setting (its tabs are fixed).
+- [x] **In-app conversation links:** clicking the same web address returns to its open page in
+  that conversation and browser profile. The query and fragment identify distinct pages.
+- [ ] **Preferences, partly native:** the right panel has no pinned-tabs setting (its tabs are fixed).
 - [x] **Composer:** `/mcp` shows the agent's servers and the session host's servers for its
   harness, including inherited hosts. It refreshes on return from sign-in or with Refresh.
   Registry services use the server's web sign-in or native MCP Settings for typed credentials.

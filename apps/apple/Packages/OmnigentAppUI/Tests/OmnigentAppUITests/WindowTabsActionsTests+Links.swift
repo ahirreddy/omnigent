@@ -35,7 +35,8 @@ extension WindowTabsActionsTests {
     group.show(chat.id, in: .trailing)
     let leading = try #require(group.splitState?.leadingID)
     let previous = group.tabs.map(\.id)
-    window.tabs.openLinkBeside(address, in: "conv_a")
+    window.tabs.openLinkBeside(
+      address.appending(queryItems: [URLQueryItem(name: "page", value: "3")]), in: "conv_a")
     let third = try #require(group.selected)
     #expect(group.tabs.map(\.id) == previous + [third.id])
     if tiling {
@@ -44,6 +45,35 @@ extension WindowTabsActionsTests {
       #expect(group.visibleIDs == [leading, third.id])
       #expect(group.pane(of: chat.id) == .trailing && group.layout == nil)
     }
+  }
+
+  @Test("Repeating a conversation link focuses its live tab without opening or navigating again")
+  func repeatedConversationLink() async throws {
+    let window = try await window()
+    let store = window.session.tabs.group("conv_a")
+    let url = try #require(URL(string: "https://example.com/docs?mode=read#overview"))
+    let equivalent = try #require(URL(string: "https://EXAMPLE.com:443/docs?mode=read#overview"))
+    window.tabs.openLinkBeside(url, in: "conv_a")
+    let page = try #require(store.selected)
+    let tabs = store.tabs
+    store.select(try #require(store.tabs.first { $0.content == .chat(sessionID: "conv_a") }).id)
+    window.tabs.openLinkBeside(equivalent, in: "conv_a")
+    #expect(store.tabs == tabs && store.selectedID == page.id)
+    #expect(window.browser.madeURLs == [url])
+    for suffix in ["?mode=write#overview", "?mode=read#details"] {
+      let next = try #require(URL(string: "https://example.com/docs" + suffix))
+      window.tabs.openLinkBeside(next, in: "conv_a")
+      #expect(store.selectedID != page.id)
+    }
+    guard case .browser(let id) = page.content else {
+      Issue.record("Expected a browser tab")
+      return
+    }
+    window.browser.statuses[id]?.url = URL(string: "https://example.com/elsewhere")
+    window.tabs.openLinkBeside(url, in: "conv_a")
+    #expect(store.selectedID != page.id)
+    window.tabs.openBrowser(url: url, in: "conv_a")
+    #expect(window.browser.madeURLs.count == 5, "An explicit new browser tab still opens")
   }
 
   @Test("Links from a middle tab append on compact windows", arguments: [false, true])

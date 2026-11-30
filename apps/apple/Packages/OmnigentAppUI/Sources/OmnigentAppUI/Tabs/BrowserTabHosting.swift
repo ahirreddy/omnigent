@@ -96,6 +96,11 @@ public protocol BrowserTabHosting: AnyObject {
   /// - Returns: The status.
   func status(of id: UUID) -> BrowserTabStatus?
 
+  /// The page a regular conversation link may reuse in the current default profile.
+  /// - Parameter id: A live page id.
+  /// - Returns: The current or initially requested address, or `nil` for an ineligible page.
+  func reusableLinkURL(of id: UUID) -> URL?
+
   /// The live page's restore state, or `nil` before it is built.
   /// - Parameter id: The page.
   /// - Returns: The state.
@@ -156,6 +161,12 @@ public protocol BrowserTabHosting: AnyObject {
 }
 
 extension BrowserTabHosting {
+  /// A single-profile host can match any live, healthy page a person controls.
+  public func reusableLinkURL(of id: UUID) -> URL? {
+    guard let page = status(of: id), page.agentControl == nil, !page.hasError else { return nil }
+    return page.url
+  }
+
   /// Hosts without agent input have no page ownership to return.
   public func finishHandoff(on id: UUID) {}
 

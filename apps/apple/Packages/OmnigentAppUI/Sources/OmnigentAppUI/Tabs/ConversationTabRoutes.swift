@@ -96,7 +96,9 @@ extension WindowTabs {
       Task { await newTerminal(in: sessionID, named: name, replacing: nil, shownIn: ownerID) }
     }
     if browser != nil {
-      routes.openBrowser = { openBrowser(in: ownerID) }
+      routes.openBrowser = {
+        openBrowser(in: ownerID, nestedSessionID: sessionID == ownerID ? nil : sessionID)
+      }
     }
     return routes
   }

@@ -128,6 +128,15 @@ public final class BrowserTabHost: BrowserTabHosting {
   }
 
   /// See ``BrowserTabHosting``.
+  public func reusableLinkURL(of id: UUID) -> URL? {
+    guard let model = models[id], model.profileID == environment.profiles.defaultProfileID,
+      !model.isClosed, model.agentControl == nil, model.pageError?.isCancellation != false
+    else { return nil }
+    if case .engineUnavailable = model.controller.content { return nil }
+    return model.urlForConversationLink
+  }
+
+  /// See ``BrowserTabHosting``.
   public func snapshot(of id: UUID) throws -> Data? {
     guard let model = models[id] else { return nil }
     return try JSONEncoder().encode(model.snapshotForRestore())
@@ -261,7 +270,7 @@ public final class BrowserTabHost: BrowserTabHosting {
     if let opener { tabs.select(opener.tab.id) }
     tabs.open(
       .browser(browserID: model.id), select: context.disposition != .backgroundTab,
-      browserState: encode(model))
+      browserState: encode(model), browserLinkSessionID: opener?.tab.browserLinkSessionID)
   }
 
   private func switchTo(modelID: UUID) {

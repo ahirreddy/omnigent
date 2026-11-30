@@ -200,17 +200,19 @@ public final class TabStore {
   ///   - select: Select it (otherwise it opens in the background).
   ///   - title: A title to show before the content is built.
   ///   - browserState: Browser restore state.
+  ///   - browserLinkSessionID: The nested conversation a browser link belongs to.
   /// - Returns: The tab.
   @discardableResult
   public func open(
     _ content: AppTabContent, placement: Placement = .afterSelected, select: Bool = true,
-    title: String? = nil, browserState: Data? = nil
+    title: String? = nil, browserState: Data? = nil, browserLinkSessionID: String? = nil
   ) -> AppTab {
     if content.focusesExisting, let existing = tabs.first(where: { $0.content == content }) {
       if select { self.select(existing.id) }
       return existing
     }
-    let tab = AppTab(content: content, title: title, browserState: browserState)
+    var tab = AppTab(content: content, title: title, browserState: browserState)
+    tab.browserLinkSessionID = browserLinkSessionID
     insert(tab, placement: placement)
     if select {
       self.select(tab.id)
@@ -274,7 +276,10 @@ public final class TabStore {
     tabs[index].content = content
     tabs[index].title = title
     tabs[index].browserState = browserState
-    if old.content != content { _ = retire(old) }
+    if old.content != content {
+      tabs[index].browserLinkSessionID = nil
+      _ = retire(old)
+    }
     materialized.insert(id)
     tabs = arranged(tabs)
     changed()

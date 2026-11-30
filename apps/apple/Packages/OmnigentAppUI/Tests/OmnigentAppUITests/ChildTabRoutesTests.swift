@@ -38,6 +38,7 @@ extension ChildTabsTests {
     let openBrowser = try #require(routes.openBrowser)
     openBrowser()
     #expect(group.selected?.content.kind == .browser)
+    #expect(group.selected?.browserLinkSessionID == "conv_child")
     #expect(group.tabs.count == 5)
 
     // A link clicked in it opens in the other pane of the same strip.
@@ -56,11 +57,17 @@ extension ChildTabsTests {
     let oldLayout = try #require(group.layout)
     let previous = group.tabs.map(\.id)
     let inside = window.tabs.linkOpener(.system, inApp: true, from: .tab(terminal.id), in: "conv_a")
-    #expect(await inside.open(address))
+    let secondURL = address.appending(queryItems: [URLQueryItem(name: "item", value: "2")])
+    #expect(await inside.open(secondURL))
     let linked = try #require(group.selected)
     #expect(group.tabs.map(\.id) == previous + [linked.id])
     #expect(group.layout == oldLayout.splitting(terminal.id, with: linked.id, axis: .columns))
     #expect(groups.groups["conv_child"] == nil)
+    #expect(await inside.open(address))
+    #expect(group.selectedID == page.id, "The child's terminal reuses the child's browser link")
+    window.tabs.openLinkBeside(address, from: .conversation("conv_a"), in: "conv_a")
+    #expect(group.selectedID != page.id, "The parent and child have independent pages")
+    #expect(group.tabs.count == previous.count + 2)
 
     // Its parent link shows the parent's chat; a session that is not under it shows as itself.
     routes.openSession("conv_a")

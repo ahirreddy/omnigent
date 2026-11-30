@@ -5,8 +5,7 @@ public import OmnigentUIComponents
 /// A window's tabs, scoped per session. Each session owns a ``TabStore``: its primary chat, side
 /// chats, terminals and the browser tabs opened from it. The window shows one page:
 /// a session, with its tabs in the strip, or a session-less page (New Session, Inbox, Canvas,
-/// Automations, Usage) at full size with no strip. Showing another session swaps the whole strip;
-/// coming back shows its tabs as they were, the selected one included.
+/// Automations, Usage) without a strip. Returning to a session restores its tabs and selection.
 ///
 /// A session's group is made the first time it shows here, from its saved tabs (``loadSaved``,
 /// which may be another window's) or with just its primary chat, and stays for the window's
@@ -191,18 +190,18 @@ public final class SessionTabGroups {
     show(.session(sessionID))
   }
 
-  /// Opens `content` in its session's group (the shown session's, for a browser or new-tab
-  /// page) and shows that session; a session-less page is shown instead.
+  /// Opens content in its session. Browser and new-tab pages use the currently shown session.
   /// - Parameters:
   ///   - content: What to open.
   ///   - select: Select the tab and show its session.
   ///   - title: A title to show before the content is built.
   ///   - browserState: Browser restore state.
+  ///   - browserLinkSessionID: The nested conversation whose browser page opened this tab.
   /// - Returns: The tab, or `nil` for a page or when no session is shown to hold it.
   @discardableResult
   public func open(
     _ content: AppTabContent, select: Bool = true, title: String? = nil,
-    browserState: Data? = nil
+    browserState: Data? = nil, browserLinkSessionID: String? = nil
   ) -> AppTab? {
     if !Self.belongsInGroup(content), let destination = content.destination {
       show(destination)
@@ -210,7 +209,8 @@ public final class SessionTabGroups {
     }
     guard let sessionID = content.sessionID ?? currentSessionID else { return nil }
     let tab = group(sessionID).open(
-      content, select: select, title: title, browserState: browserState)
+      content, select: select, title: title, browserState: browserState,
+      browserLinkSessionID: browserLinkSessionID)
     if select { show(.session(sessionID)) }
     return tab
   }
