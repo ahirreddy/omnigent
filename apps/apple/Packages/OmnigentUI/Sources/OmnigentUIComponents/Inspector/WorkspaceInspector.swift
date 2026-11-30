@@ -99,15 +99,16 @@ public struct WorkspaceInspector: View {
     private func systemTabPicker(showsTitles: Bool) -> some View {
       Picker("Right panel tab", selection: Binding(get: { shownTab }, set: select)) {
         ForEach(tabs) { tab in
+          let title = label(for: tab)
           Group {
             if showsTitles {
               Text(tab.shortTitle)
             } else {
-              Label(label(for: tab), systemImage: tab.systemImage).labelStyle(.iconOnly)
+              Label(title, systemImage: tab.systemImage).labelStyle(.iconOnly)
             }
           }
-          .help(label(for: tab))
-          .accessibilityLabel(label(for: tab))
+          .help(title)
+          .accessibilityLabel(title)
           .tag(tab)
         }
       }
@@ -191,6 +192,7 @@ private struct TasksTab: View {
       HStack(spacing: Theme.Spacing.tiny) {
         ForEach(tabs) { item in
           let isSelected = item == selection
+          let title = label(item)
           Button {
             select(item)
           } label: {
@@ -217,8 +219,8 @@ private struct TasksTab: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .help(label(item))
-          .accessibilityLabel(label(item))
+          .help(title)
+          .accessibilityLabel(title)
           .accessibilityIdentifier("inspector-tab-\(item.rawValue)")
           .accessibilityAddTraits(isSelected ? .isSelected : [])
         }

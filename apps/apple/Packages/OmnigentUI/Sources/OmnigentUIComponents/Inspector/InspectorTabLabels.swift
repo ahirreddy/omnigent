@@ -9,21 +9,22 @@ struct InspectorTabLabels {
 
   /// The tab's title with its count, when it has one.
   func label(for tab: InspectorTab) -> String {
+    let count: Int
     switch tab {
-    case .changes where changedCount > 0: "Changes (\(changedCount))"
-    case .pullRequests where pullRequestCount > 0: "Pull Requests (\(pullRequestCount))"
-    case .agents where !children.isEmpty:
-      "Agents (\(children.count { $0.status == .working })/\(children.count))"
-    default: tab.title
+    case .changes:
+      count = state.sections.reduce(into: 0) { total, section in
+        if section.id.hasPrefix("files-") { total += section.details.count }
+      }
+    case .pullRequests:
+      count = pullRequestCount
+    case .agents:
+      guard let group = SubagentGroup(state: state) else { return tab.title }
+      let working = group.children.count { $0.status == .working }
+      return "\(tab.title) (\(working)/\(group.children.count))"
+    default: return tab.title
     }
+    return count > 0 ? "\(tab.title) (\(count))" : tab.title
   }
-
-  private var changedCount: Int {
-    state.sections.filter { $0.id.hasPrefix("files-") }
-      .reduce(0) { $0 + SectionReading.changedFiles($1).count }
-  }
-
-  private var children: [SubagentChild] { SubagentGroup(state: state)?.children ?? [] }
 
   private var pullRequestCount: Int {
     if case .loaded(let pullRequests, _) = slots.pullRequests { return pullRequests.count }

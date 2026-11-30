@@ -261,10 +261,13 @@
       let pullRequest = PullRequestSummary(
         id: "1", number: 1, title: "T", repo: "r", url: "https://example.test/1", status: .open)
       var state = ConversationViewState.inspectorSample
-      state.sections = [files] + children
+      let otherFiles = EventSection(
+        id: "files-2", title: "Files", summary: "",
+        details: [DetailSection(id: "c", title: "c.swift", text: "D")])
+      state.sections = [files, otherFiles] + children
       state.pullRequests = [pullRequest]
       let fromState = InspectorTabLabels(state: state, slots: WorkspaceSlots())
-      #expect(fromState.label(for: .changes) == "Changes (2)")
+      #expect(fromState.label(for: .changes) == "Changes (3)")
       #expect(fromState.label(for: .agents) == "Agents (1/2)")
       #expect(fromState.label(for: .pullRequests) == "Pull Requests (1)")
       #expect(fromState.label(for: .files) == "Files")
