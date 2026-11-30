@@ -2,7 +2,12 @@ import Foundation
 
 /// A tool call's title as a person reads it, as the web's `toolTitle` does: "Read notes.md",
 /// "$ ls -la", "Turn diff". The raw name stays on the activity, where layout rules match it.
-nonisolated enum ToolTitle {
+nonisolated struct ToolTitle {
+  let body: String
+  var lineCountLabel: String?
+
+  var label: String { lineCountLabel.map { "\(body) \($0)" } ?? body }
+
   private static let titleCharacters = 200
 
   /// The title of a call to `tool`.
@@ -11,6 +16,10 @@ nonisolated enum ToolTitle {
   ///   - arguments: The call's arguments (JSON), when known.
   /// - Returns: A formatted title, else the name as a sentence-case label.
   static func text(tool: String, arguments: String?) -> String {
+    formatted(tool: tool, arguments: arguments).label
+  }
+
+  static func formatted(tool: String, arguments: String?) -> Self {
     let (server, name) = split(tool)
     var values = object(arguments)
     if server == nil, let arguments {
@@ -31,18 +40,19 @@ nonisolated enum ToolTitle {
     let formatted = server == nil ? format(name, arguments: values) : nil
     let title = formatted ?? humanized(name, server: server)
     let firstLine = title.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? title
-    return String(firstLine.prefix(titleCharacters))
+    return Self(body: String(firstLine.prefix(titleCharacters)))
   }
 
   /// A script's first non-comment command and its remaining nonblank line count.
-  private static func commandTitle(_ command: String) -> String {
+  private static func commandTitle(_ command: String) -> Self {
     let lines = CLIToolCall.script(command).split(separator: "\n")
       .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     var first = lines.first { !$0.hasPrefix("#") } ?? lines.first ?? ""
     if first.hasSuffix("\\") { first = first.dropLast().trimmingCharacters(in: .whitespaces) }
     let extra = max(0, lines.count - 1)
-    let suffix = extra > 0 ? " +\(extra) line\(extra == 1 ? "" : "s")" : ""
-    return "$ " + first.prefix(max(0, titleCharacters - 2 - suffix.count)) + suffix
+    let lineCountLabel = extra > 0 ? "+\(extra) line\(extra == 1 ? "" : "s")" : nil
+    let available = titleCharacters - 2 - (lineCountLabel.map { $0.count + 1 } ?? 0)
+    return Self(body: "$ " + first.prefix(max(0, available)), lineCountLabel: lineCountLabel)
   }
 
   /// Splits `mcp__linear__get_issue` and `linear__get_issue` into server and tool. Omnigent's own
@@ -234,8 +244,11 @@ nonisolated enum ToolTitle {
 
 extension Activity {
   /// The title to show: a tool call's reads as a person would say it, anything else as reported.
-  var displayTitle: String {
+  var displayTitle: String { formattedTitle.label }
+
+  var formattedTitle: ToolTitle {
     kind == .toolCall
-      ? ToolTitle.text(tool: title, arguments: detail("arguments") ?? summary) : title
+      ? ToolTitle.formatted(tool: title, arguments: detail("arguments") ?? summary)
+      : ToolTitle(body: title)
   }
 }

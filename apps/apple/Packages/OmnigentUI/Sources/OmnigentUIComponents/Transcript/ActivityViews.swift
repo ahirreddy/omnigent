@@ -60,6 +60,8 @@ struct ExpandableHeader<Accessory: View>: View {
   let systemImage: String
   var tint: ThemeColor = .secondary
   let title: String
+  /// A script’s remaining line count, kept legible when its first line truncates.
+  var titleSuffix: String?
   /// A bold lead before the title ("Thinking:").
   var titleLead: String?
   var titleLineLimit = 2
@@ -91,11 +93,30 @@ struct ExpandableHeader<Accessory: View>: View {
     }
   }
 
-  private var spokenTitle: String { [titleLead, title].compactMap(\.self).joined(separator: " ") }
+  private var spokenTitle: String {
+    [titleLead, title, titleSuffix].compactMap(\.self).joined(separator: " ")
+  }
 
   private var titleText: Text {
     guard let titleLead else { return Text(title) }
     return Text("\(Text(titleLead).fontWeight(.semibold)) \(title)")
+  }
+
+  @ViewBuilder private var titleLine: some View {
+    let body =
+      titleText
+      .font(monospacedTitle ? Theme.codeFont : Theme.Typography.label)
+      .foregroundStyle(.secondary)
+      .lineLimit(titleLineLimit)
+      .truncationMode(.tail)
+    if let titleSuffix {
+      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+        body
+        Text(verbatim: titleSuffix).font(.caption).foregroundStyle(.secondary).fixedSize()
+      }
+    } else {
+      body
+    }
   }
 
   private var row: some View {
@@ -105,11 +126,7 @@ struct ExpandableHeader<Accessory: View>: View {
         .frame(width: Theme.Control.icon)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        titleText
-          .font(monospacedTitle ? Theme.codeFont : Theme.Typography.label)
-          .foregroundStyle(.secondary)
-          .lineLimit(titleLineLimit)
-          .truncationMode(.tail)
+        titleLine
         // A header with nothing to open would otherwise never show it.
         if isExpanded || !isEnabled, let subtitle, !subtitle.isEmpty {
           Text(subtitle)

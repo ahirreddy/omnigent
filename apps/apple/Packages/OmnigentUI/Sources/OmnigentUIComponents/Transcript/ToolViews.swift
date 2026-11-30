@@ -198,7 +198,7 @@ struct ToolRowView: View {
   }
 
   @ViewBuilder private var toolCard: some View {
-    let title = activity?.displayTitle ?? "Tool"
+    let title = activity?.formattedTitle ?? ToolTitle(body: "Tool")
     let found = diff
     let diff = found?.summary
     VStack(alignment: .leading, spacing: 0) {
@@ -206,7 +206,8 @@ struct ToolRowView: View {
         isExpanded: disclosure.binding(disclosureKey),
         systemImage: activity?.kind.systemImage ?? "wrench.and.screwdriver",
         tint: entry.isFailure ? Theme.failure : .secondary,
-        title: title, titleLineLimit: 1, monospacedTitle: title.hasPrefix("$ "),
+        title: title.body, titleSuffix: title.lineCountLabel, titleLineLimit: 1,
+        monospacedTitle: title.body.hasPrefix("$ "),
         subtitle: firstLine(entry.call?.activity?.summary ?? activity?.summary ?? ""),
         monospacedSubtitle: true, identifier: "tool-toggle-\(entry.id)"
       ) {
