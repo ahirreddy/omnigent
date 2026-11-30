@@ -13,6 +13,7 @@ struct WorkspaceRichMarkdownEditor: View {
   @State private var active: Int?
   @State private var controller = CodeEditorController()
   @State private var selected: NSRange?
+  @State private var found = MarkdownFindResults()
   @State private var findSelection: MarkdownBlockSelection?
   @State private var findRequest: Int?
 
@@ -38,9 +39,11 @@ struct WorkspaceRichMarkdownEditor: View {
         }
         .buttonStyle(.borderless).padding(.horizontal, 8)
         if let findRequest {
-          MarkdownEditorFindBar(request: findRequest, document: document) { match in
-            findSelection = match
-            if let match { proxy.scrollTo(match.block, anchor: .center) }
+          MarkdownEditorFindBar(
+            request: findRequest, document: document, controller: controller, results: $found
+          ) {
+            findSelection = $0
+            if let block = $0?.block { proxy.scrollTo(block, anchor: .center) }
           } close: {
             findSelection = nil
             self.findRequest = nil
@@ -74,6 +77,7 @@ struct WorkspaceRichMarkdownEditor: View {
           reveal(match, using: proxy)
         }
       }
+      .onChange(of: findRequest) { if findRequest == nil { found = MarkdownFindResults() } }
       .onChange(of: editor.textRevision) {
         active = nil
         findSelection = nil
@@ -86,54 +90,84 @@ struct WorkspaceRichMarkdownEditor: View {
 
   @ViewBuilder private func row(_ block: MarkdownEditingBlock) -> some View {
     let editing = (findSelection?.block ?? active) == block.id
-    let action =
-      editing
-      ? (block.isDiagram ? "Diagram" : "Done")
-      : (block.isDiagram || block.isTable ? "Source" : "Edit block")
+    let marks = findRequest == nil ? [] : found.ranges[block.id] ?? []
+    let current = found.active?.block == block.id ? found.active?.range : nil
+    let sourceMarks =
+      !editing && !marks.isEmpty
+      && (current != nil || found.sourceBlocks.contains(block.id)
+        || (!block.isTable && renderer.renderMatches == nil))
     VStack(alignment: .leading, spacing: 4) {
       if editing {
-        CodeEditorTextView(
-          editor: editor, language: .markdown, controller: controller,
-          copiesMarkdown: true, markdownDocument: document, markdownBlock: block,
-          requestedSelection: findSelection ?? requestedSelection,
-          focusOnAttach: findRequest == nil,
-          onSelection: setSelection
+        sourceEditor(block, marks: marks, current: current)
+      }
+      if sourceMarks {
+        Text(
+          WorkspaceMarkdownFind.marking(
+            AttributedString(block.source), source: block.source, ranges: marks, current: current)
         )
-        .id(ObjectIdentifier(block))
-        .frame(
-          minHeight: 66,
-          idealHeight: min(
-            540,
-            CGFloat(block.source.split(separator: "\n", omittingEmptySubsequences: false).count)
-              * 22 + 24)
-        )
-        .accessibilityLabel(block.isDiagram ? "Diagram source" : "Edit Markdown block")
+        .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("workspace.markdown.find-source.\(block.id)")
       }
       if !editing && block.isTable {
         WorkspaceMarkdownTable(
           document: document, block: block, editor: editor, renderer: renderer,
+          findQuery: marks.isEmpty ? nil : found.query,
           onSelection: setSelection, onRemove: finish
         )
         .id(ObjectIdentifier(block))
       } else if !editing || block.isDiagram {
-        renderer.render(block.source).frame(maxWidth: .infinity, alignment: .leading)
+        let rendered =
+          !editing && !marks.isEmpty && !sourceMarks
+          ? renderer.renderMatches?(block.source, found.query) : nil
+        (rendered ?? renderer.render(block.source)).frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(.rect).onTapGesture(count: 2) { begin(block) }
       }
-      HStack {
-        Spacer()
-        let button = Button(action, systemImage: editing ? "checkmark" : "square.and.pencil") {
-          if editing { finish() } else { begin(block) }
-        }
-        .buttonStyle(.borderless).font(.caption)
-        .help(action)
-        .accessibilityIdentifier("workspace.editor.block.\(block.id)")
-        if block.isDiagram || block.isTable || editing {
-          button
-        } else {
-          button.labelStyle(.iconOnly)
-        }
+      blockAction(block, editing: editing)
+    }
+  }
+
+  private func blockAction(_ block: MarkdownEditingBlock, editing: Bool) -> some View {
+    let action =
+      editing
+      ? (block.isDiagram ? "Diagram" : "Done")
+      : (block.isDiagram || block.isTable ? "Source" : "Edit block")
+    return HStack {
+      Spacer()
+      let button = Button(action, systemImage: editing ? "checkmark" : "square.and.pencil") {
+        if editing { finish() } else { begin(block) }
+      }
+      .buttonStyle(.borderless).font(.caption)
+      .help(action)
+      .accessibilityIdentifier("workspace.editor.block.\(block.id)")
+      if block.isDiagram || block.isTable || editing {
+        button
+      } else {
+        button.labelStyle(.iconOnly)
       }
     }
+  }
+
+  private func sourceEditor(_ block: MarkdownEditingBlock, marks: [NSRange], current: NSRange?)
+    -> some View
+  {
+    CodeEditorTextView(
+      editor: editor, language: .markdown, controller: controller,
+      copiesMarkdown: true, markdownDocument: document, markdownBlock: block,
+      requestedSelection: findSelection ?? requestedSelection,
+      focusOnAttach: findRequest == nil, findRanges: marks,
+      activeFindRange: current,
+      onSelection: setSelection
+    )
+    .id(ObjectIdentifier(block))
+    .frame(
+      minHeight: 66,
+      idealHeight: min(
+        540,
+        CGFloat(block.source.split(separator: "\n", omittingEmptySubsequences: false).count)
+          * 22 + 24)
+    )
+    .accessibilityLabel(block.isDiagram ? "Diagram source" : "Edit Markdown block")
   }
 
   private func begin(_ block: MarkdownEditingBlock) {

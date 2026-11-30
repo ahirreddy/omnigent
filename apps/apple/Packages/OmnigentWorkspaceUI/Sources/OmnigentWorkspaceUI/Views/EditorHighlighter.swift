@@ -32,6 +32,8 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   private var colors: [SyntaxToken: PlatformColor] = [:]
   private(set) var scheme: ColorScheme
   /// Counts character edits, so a background scan of an older text is not applied.
+  private var findRanges: [NSRange] = []
+  private var activeFind: NSRange?
   private var generation = 0
   private var background: Task<Void, Never>?
 
@@ -90,6 +92,26 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     }
   }
 
+  func find(_ ranges: [NSRange], active: NSRange?, in storage: NSTextStorage?) {
+    guard let storage, ranges != findRanges || active != activeFind else { return }
+    let whole = NSRange(location: 0, length: storage.length)
+    storage.beginEditing()
+    if !findRanges.isEmpty { storage.removeAttribute(.backgroundColor, range: whole) }
+    findRanges = ranges
+    activeFind = active
+    paintFind(in: storage, range: whole)
+    storage.endEditing()
+  }
+
+  private func paintFind(in storage: NSTextStorage, range: NSRange) {
+    for match in findRanges {
+      let overlap = NSIntersectionRange(match, range)
+      guard overlap.length > 0 else { continue }
+      let color = match == activeFind ? WorkspaceMarkdownFind.active : WorkspaceMarkdownFind.passive
+      storage.addAttribute(.backgroundColor, value: PlatformColor(color), range: overlap)
+    }
+  }
+
   /// Waits for a background scan, for tests.
   func backgroundScanned() async { await background?.value }
 
@@ -106,6 +128,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
       return
     }
     highlight(textStorage, in: lines)
+    paintFind(in: textStorage, range: lines)
   }
 
   private func highlight(_ storage: NSTextStorage, in range: NSRange) {
@@ -136,6 +159,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
       guard let color = colors[span.token] else { continue }
       storage.addAttribute(.foregroundColor, value: color, range: span.range)
     }
+    paintFind(in: storage, range: whole)
     storage.endEditing()
   }
 

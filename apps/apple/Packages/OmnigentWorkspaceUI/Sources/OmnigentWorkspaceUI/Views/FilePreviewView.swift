@@ -45,13 +45,19 @@ public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
 /// the same `id` are equal, so the environment does not invalidate on every update.
 public struct WorkspaceMarkdownRenderer: Equatable {
   private let id: String
+  let renderMatches: (@MainActor (String, String) -> AnyView)?
   let render: @MainActor (String) -> AnyView
 
   /// A renderer.
   /// - Parameters:
   ///   - id: Names the renderer; equal ids are the same renderer.
+  ///   - renderMatches: Renders Markdown with every visible occurrence of a Find query marked.
   ///   - render: Renders Markdown text.
-  public init(id: String, render: @escaping @MainActor (String) -> AnyView) {
+  public init(
+    id: String, renderMatches: (@MainActor (String, String) -> AnyView)? = nil,
+    render: @escaping @MainActor (String) -> AnyView
+  ) {
+    self.renderMatches = renderMatches
     self.id = id
     self.render = render
   }

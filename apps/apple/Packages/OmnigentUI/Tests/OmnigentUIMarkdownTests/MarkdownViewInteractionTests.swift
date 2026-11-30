@@ -20,6 +20,22 @@
       return copied.split(whereSeparator: \.isNewline).map(String.init)
     }
 
+    @Test("Workspace Find marks a rendered phrase across styling and keeps its link destination")
+    func workspaceFindMarks() throws {
+      let block = try #require(
+        MarkdownParser.parse("> 🐚 See **guide** [now](https://example.org). ").first)
+      guard case .quote(let children) = block.highlighting("GUIDE NOW"),
+        case .paragraph(let text) = children.first
+      else {
+        Issue.record("Expected a quoted paragraph")
+        return
+      }
+      let marked = text.runs.filter { $0.backgroundColor != nil }
+      #expect(marked.map { String(text[$0.range].characters) }.joined() == "guide now")
+      #expect(marked.first?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+      #expect(marked.last?.link?.absoluteString == "https://example.org")
+    }
+
     @Test("Each block kind draws its text")
     func blocks() throws {
       let source = """

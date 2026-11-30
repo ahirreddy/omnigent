@@ -37,7 +37,7 @@ struct MarkdownFormattingTests {
     #expect(MarkdownEditingDocument("~~~mermaid\na").blocks.first?.startsInSource == false)
     diagram.source = diagram.source.replacingOccurrences(of: "A --> B", with: "B --> C")
     #expect(document.source == original.replacingOccurrences(of: "A --> B", with: "B --> C"))
-    let match = try #require(document.matches("B -->").first)
+    let match = try #require(document.matches("B -->").ordered.first)
     #expect(match.block == diagram.id)
     let selected = document.rangeInDocument(match.range, block: diagram)
     #expect((document.source as NSString).substring(with: selected) == "B -->")
@@ -51,13 +51,41 @@ struct MarkdownFormattingTests {
   func findMatches() throws {
     let document = MarkdownEditingDocument("🐚Beta BETa\n\n~~~mermaid\nbeTa\n~~~")
     let diagram = try #require(document.blocks.last)
-    let hits = document.matches(" beta ")
+    let hits = document.matches(" beta ").ordered
     #expect(hits.map(\.block) == [0, 0, diagram.id])
     #expect(hits.map(\.range.location) == [2, 7, 11])
     diagram.source = "~~~mermaid\nupdated\n~~~"
-    #expect(document.matches("beta").count == 2)
-    #expect(document.matches("updated").first?.block == diagram.id)
-    #expect(document.matches("  \n").isEmpty)
+    #expect(document.matches("beta").ordered.count == 2)
+    #expect(document.matches("updated").ordered.first?.block == diagram.id)
+    #expect(document.matches("  \n").ordered.isEmpty)
+  }
+
+  @Test("Rendered phrases map to source across emphasis, links, code and soft wraps")
+  func findRendered() {
+    let source =
+      "🐚 See **Café** [guide](https://example.org/target) and `code`\nnext &amp; final.\n\nSeparate."
+    let document = MarkdownEditingDocument(source)
+    func selected(_ query: String) -> [String] {
+      document.matches(query).ordered.map { (source as NSString).substring(with: $0.range) }
+    }
+    #expect(selected("see café guide") == ["See **Café** [guide"])
+    #expect(
+      selected("GUIDE AND CODE NEXT & FINAL") == [
+        "guide](https://example.org/target) and `code`\nnext &amp; final"
+      ])
+    #expect(selected("🐚 see") == ["🐚 See"])
+    #expect(selected("Café") == ["Café"])
+    #expect(selected("&") == ["&amp;"])
+    #expect(selected("&amp;") == ["&amp;"])
+    let escaped = MarkdownEditingDocument("🐚 **go** \\* and İ end")
+    #expect(escaped.matches("*").ordered.last?.range == NSRange(location: 10, length: 2))
+    #expect(escaped.matches("end").ordered.last?.range == NSRange(location: 19, length: 3))
+    #expect(selected("**Café**") == ["**Café**"])
+    #expect(document.matches("target").sourceBlocks == [0])
+    #expect(selected("final. separate").isEmpty)
+    let table = MarkdownEditingDocument("| **First** cell | Next |\n| --- | --- |")
+    #expect(table.matches("first cell").ordered.count == 1)
+    #expect(table.matches("cell next").ordered.isEmpty)
   }
 
   @Test("inline formats wrap the selection, and wrapping again unwraps it")

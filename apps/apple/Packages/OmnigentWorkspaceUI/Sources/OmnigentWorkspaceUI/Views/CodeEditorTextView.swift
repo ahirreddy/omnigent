@@ -19,6 +19,15 @@ final class CodeEditorController {
     replace { MarkdownFormatting.apply(format, to: $0, selection: $1) }
   }
 
+  var hasKeyboardFocus: Bool {
+    guard let textView else { return false }
+    #if os(macOS)
+      return unsafe textView.window?.firstResponder === textView
+    #else
+      return textView.isFirstResponder
+    #endif
+  }
+
   var selectedRange: NSRange? {
     #if os(macOS)
       textView?.selectedRange()
@@ -70,6 +79,8 @@ struct CodeEditorTextView {
   var markdownBlock: MarkdownEditingBlock?
   var requestedSelection: MarkdownBlockSelection?
   var focusOnAttach = true
+  var findRanges: [NSRange] = []
+  var activeFindRange: NSRange?
   var citedLine: UInt64?
   /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
@@ -233,6 +244,8 @@ struct CodeEditorTextView {
       guard let textView = scrollView.documentView as? NSTextView else { return }
       controller.textView = textView
       unsafe context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
+      unsafe context.coordinator.highlighter.find(
+        findRanges, active: activeFindRange, in: textView.textStorage)
       context.coordinator.select(requestedSelection, in: textView)
       context.coordinator.revealLine(citedLine, in: textView)
     }
@@ -298,6 +311,8 @@ struct CodeEditorTextView {
       context.coordinator.onSelection = onSelection
       controller.textView = textView
       context.coordinator.sync(textView.textStorage, editor: editor, scheme: scheme)
+      context.coordinator.highlighter.find(
+        findRanges, active: activeFindRange, in: textView.textStorage)
       context.coordinator.select(requestedSelection, in: textView)
       context.coordinator.revealLine(citedLine, in: textView)
     }

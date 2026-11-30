@@ -6,7 +6,8 @@ import cmark_gfm
 @Observable
 final class MarkdownEditingBlock: Identifiable {
   let id: Int
-  var source: String
+  var source: String { didSet { findProjection = nil } }
+  @ObservationIgnored var findProjection: MarkdownFindProjection?
   let separator: String
   var fullSource: String { source + separator }
   let isDiagram: Bool
@@ -50,26 +51,33 @@ final class MarkdownEditingDocument {
     return NSRange(location: before + range.location, length: range.length)
   }
 
-  /// Nonoverlapping UTF-16 selections in document order, including unsaved block edits.
-  func matches(_ query: String) -> [MarkdownBlockSelection] {
+  /// Literal and rendered matches share a selection when they point to the same source text.
+  func matches(_ query: String) -> MarkdownFindResults {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !needle.isEmpty else { return [] }
-    var matches: [MarkdownBlockSelection] = []
+    var result = MarkdownFindResults(query: needle)
+    guard !needle.isEmpty else { return result }
     for block in blocks {
-      let text = block.source
-      var remaining = text.startIndex..<text.endIndex
-      var utf16Offset = 0
-      while let range = text.range(of: needle, options: .caseInsensitive, range: remaining),
-        !range.isEmpty
-      {
-        let location = utf16Offset + text[remaining.lowerBound..<range.lowerBound].utf16.count
-        let selection = NSRange(location: location, length: text[range].utf16.count)
-        matches.append(MarkdownBlockSelection(block: block.id, range: selection))
-        utf16Offset = NSMaxRange(selection)
-        remaining = range.upperBound..<text.endIndex
+      let literal = Set(MarkdownFindProjection.ranges(of: needle, in: block.source))
+      if !block.isCode, block.findProjection == nil {
+        block.findProjection = MarkdownFindProjection(block.source)
+      }
+      let visible = Set(block.findProjection?.ranges(matching: needle) ?? [])
+      let starts = Set(visible.map(\.location))
+      let ends = Set(visible.map(NSMaxRange))
+      // A decoded entity or escaped punctuation can cover more source than a literal hit.
+      let sourceOnly = literal.filter {
+        !starts.contains($0.location) && !ends.contains(NSMaxRange($0))
+      }
+      let ranges = sourceOnly.union(visible).sorted {
+        ($0.location, $0.length) < ($1.location, $1.length)
+      }
+      if !ranges.isEmpty {
+        result.ranges[block.id] = ranges
+        result.ordered += ranges.map { MarkdownBlockSelection(block: block.id, range: $0) }
+        if !sourceOnly.isEmpty { result.sourceBlocks.insert(block.id) }
       }
     }
-    return matches
+    return result
   }
 
   func selection(for comment: FileCommentLine) -> MarkdownBlockSelection? {

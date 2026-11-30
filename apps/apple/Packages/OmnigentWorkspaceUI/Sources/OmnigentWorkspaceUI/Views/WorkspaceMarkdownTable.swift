@@ -8,6 +8,7 @@ struct WorkspaceMarkdownTable: View {
   let block: MarkdownEditingBlock
   let editor: FileEditor
   let renderer: WorkspaceMarkdownRenderer
+  var findQuery: String?
   let onSelection: (NSRange?) -> Void
   let onRemove: () -> Void
   @Environment(\.undoManager) private var undo
@@ -111,7 +112,8 @@ struct WorkspaceMarkdownTable: View {
       } label: {
         let inline = try? AttributedString(
           markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        Text(inline ?? AttributedString(raw))
+        let text = inline ?? AttributedString(raw)
+        Text(findQuery.map { WorkspaceMarkdownFind.highlighting(text, query: $0) } ?? text)
           .fontWeight(cell.row == 0 ? .semibold : .regular)
           .padding(6)
           .frame(

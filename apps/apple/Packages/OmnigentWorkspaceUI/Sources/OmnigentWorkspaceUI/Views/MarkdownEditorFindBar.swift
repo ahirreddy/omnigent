@@ -8,11 +8,13 @@ import SwiftUI
 struct MarkdownEditorFindBar: View {
   let request: Int
   let document: MarkdownEditingDocument
+  let controller: CodeEditorController
+  @Binding var results: MarkdownFindResults
   let show: (MarkdownBlockSelection?) -> Void
   let close: () -> Void
 
   @State private var query = ""
-  @State private var matches: [MarkdownBlockSelection] = []
+  private var matches: [MarkdownBlockSelection] { results.ordered }
   @State private var index = 0
   @FocusState private var focused: Bool
 
@@ -46,9 +48,10 @@ struct MarkdownEditorFindBar: View {
     .onChange(of: request, initial: true) { focused = true }
     .onChange(of: query) {
       index = 0
-      refresh()
+      refresh(reveal: true)
     }
-    .onChange(of: document.blocks.map(\.source)) { refresh() }
+    .onChange(of: document.blocks.map(\.source)) { refresh(reveal: !controller.hasKeyboardFocus) }
+    .onDisappear { for block in document.blocks { block.findProjection = nil } }
   }
 
   private func stepButton(_ title: String, image: String, offset: Int) -> some View {
@@ -59,16 +62,21 @@ struct MarkdownEditorFindBar: View {
       .disabled(matches.isEmpty)
   }
 
-  private func refresh() {
-    matches = document.matches(query)
-    index = matches.isEmpty ? 0 : index % matches.count
-    if focused { show(matches.isEmpty ? nil : matches[index]) }
+  private func refresh(reveal: Bool) {
+    var refreshed = document.matches(query)
+    let hits = refreshed.ordered
+    index = hits.isEmpty ? 0 : index % hits.count
+    refreshed.active = hits.isEmpty ? nil : hits[index]
+    results = refreshed
+    if reveal && focused { show(refreshed.active) }
   }
 
   private func step(_ offset: Int) {
     guard !matches.isEmpty else { return }
     index = (index + offset + matches.count) % matches.count
-    show(matches[index])
+    let match = matches[index]
+    results.active = match
+    show(match)
   }
 
 }
