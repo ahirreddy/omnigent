@@ -14,6 +14,15 @@ fn claude_takes_a_leading_bang_after_the_controls_its_terminal_drops() {
     assert_eq!(native_shell_offset("!", "claude-native"), None);
     assert_eq!(native_shell_offset("!   \n", "claude-native"), None);
     assert_eq!(native_shell_offset("say !hi", "claude-native"), None);
+    assert_eq!(
+        native_shell_offset("\u{1}\u{2}! \u{7}界", "claude-native"),
+        Some(2)
+    );
+    assert_eq!(
+        native_shell_offset("!\u{7}\u{3000}\n", "claude-native"),
+        None
+    );
+    assert_eq!(native_shell_offset("!!", "claude-native"), Some(0));
 }
 
 #[test]

@@ -58,15 +58,15 @@ const fn is_dropped_by_claude(character: char) -> bool {
 pub fn native_shell_offset(text: &str, harness: &str) -> Option<usize> {
     match harness {
         "claude-native" => {
-            let delivered: String = text
-                .chars()
-                .filter(|character| !is_dropped_by_claude(*character))
-                .collect();
-            let rest = delivered.strip_prefix('!')?;
-            if rest.trim().is_empty() {
+            let mut delivered = text
+                .char_indices()
+                .filter(|&(_, character)| !is_dropped_by_claude(character));
+            let (offset, '!') = delivered.next()? else {
                 return None;
-            }
-            text.find('!')
+            };
+            delivered
+                .any(|(_, character)| !character.is_whitespace())
+                .then_some(offset)
         }
         "codex-native" => {
             let rest = text.trim_start_matches(is_python_space);
