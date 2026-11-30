@@ -103,6 +103,31 @@ struct TabCommandWiringTests {
     #expect(store.splitState?.leadingID != nil)
   }
 
+  @Test("Numbered panes cycle and swap without changing the split or selecting a hidden tab")
+  func nestedPaneCommands() throws {
+    let window = try opened()
+    let (tabs, store) = (window.tabs, window.store)
+    let chat = try #require(store.selectedID)
+    store.open(.terminal(sessionID: "s1", terminalID: "hidden"), select: false)
+    try #require(tabs.commands.splitPane)(.columns)
+    let second = try #require(store.selectedID)
+    try #require(tabs.commands.splitPane)(.rows)
+    let third = try #require(store.selectedID)
+    let original = try #require(store.layout)
+    #expect(tabs.commands.hasNumberedLayout)
+    let focus = try #require(tabs.commands.focusPane)
+    focus(.trailing)
+    #expect(store.selectedID == chat)
+    focus(.leading)
+    #expect(store.selectedID == third)
+    focus(.leading)
+    #expect(store.selectedID == second)
+    try #require(tabs.commands.moveTabToOtherPane)()
+    #expect(store.layout == original.swapping(second, third))
+    #expect(store.selectedID == second)
+    #expect(store.tabs.count == 4)
+  }
+
   @Test("The strip's New Tab opens the New Tab page")
   func stripNewTab() throws {
     let window = try opened()

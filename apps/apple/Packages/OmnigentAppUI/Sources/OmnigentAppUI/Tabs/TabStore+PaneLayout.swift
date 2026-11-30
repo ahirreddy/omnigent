@@ -55,6 +55,13 @@ extension TabStore {
     setLayout(remaining, focus: focus)
   }
 
+  /// The adjacent visible tab in pane-number order, wrapping at either end.
+  func adjacentPane(to id: String, toward direction: TabPane) -> String? {
+    guard let keys = layout?.keys, let index = keys.firstIndex(of: id) else { return nil }
+    let step = direction == .trailing ? 1 : -1
+    return keys[(index + step + keys.count) % keys.count]
+  }
+
   /// Close the visible tab, or just its pane when the session owns the tab.
   func requestClosePane(_ id: String) {
     guard let tree = currentLayout, tree.keys.count > 1, tree.keys.contains(id) else { return }

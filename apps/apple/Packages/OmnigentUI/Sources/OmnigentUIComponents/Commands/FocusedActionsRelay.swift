@@ -135,6 +135,7 @@ extension TabCommandActions: FocusedActions {
     let count: Int
     let supportsSplit: Bool
     let isSplit: Bool
+    let hasNumberedLayout: Bool
   }
 
   /// Which tab commands are enabled, the tab count and the split state.
@@ -144,9 +145,11 @@ extension TabCommandActions: FocusedActions {
         closeTab != nil, reopenClosedTab != nil, selectNextTab != nil,
         selectPreviousTab != nil, togglePinned != nil, duplicateTab != nil,
         moveTabToNewWindow != nil, showAllTabs != nil, openBrowser != nil,
-        toggleTerminal != nil, toggleSplit != nil, focusPane != nil, moveTabToOtherPane != nil,
+        toggleTerminal != nil, toggleSplit != nil, splitPane != nil, focusPane != nil,
+        moveTabToOtherPane != nil,
         newShell != nil, goBack != nil, goForward != nil,
-      ], count: count, supportsSplit: supportsSplit, isSplit: isSplit)
+      ], count: count, supportsSplit: supportsSplit, isSplit: isSplit,
+      hasNumberedLayout: hasNumberedLayout)
   }
 
   /// A copy whose commands call `latest`'s.
@@ -169,6 +172,8 @@ extension TabCommandActions: FocusedActions {
       count: count)
     copy.supportsSplit = supportsSplit
     copy.isSplit = isSplit
+    copy.hasNumberedLayout = hasNumberedLayout
+    if splitPane != nil { copy.splitPane = { latest()?.splitPane?($0) } }
     copy.toggleSplit = Self.forward(toggleSplit, \.toggleSplit, to: latest)
     if focusPane != nil {
       copy.focusPane = { latest()?.focusPane?($0) }

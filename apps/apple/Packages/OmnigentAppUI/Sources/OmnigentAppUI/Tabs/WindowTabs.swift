@@ -149,16 +149,30 @@ extension WindowTabs {
       }
       commands.moveTabToNewWindow = moveToNewWindow(selected.id, from: store)
       if supportsSplit {
-        let target = store.pane(of: selected.id)?.other ?? .trailing
-        commands.moveTabToOtherPane = { store.show(selected.id, in: target) }
+        commands.moveTabToOtherPane = {
+          if let next = store.adjacentPane(to: selected.id, toward: .trailing) {
+            store.showTab(selected.id, inPane: next)
+          } else {
+            store.show(selected.id, in: store.pane(of: selected.id)?.other ?? .trailing)
+          }
+        }
       }
     }
     if supportsSplit {
       commands.supportsSplit = true
       commands.isSplit = store.split != nil || store.layout != nil
+      commands.hasNumberedLayout = store.layout != nil
       if let selected { commands.splitPane = { store.splitPane(selected.id, axis: $0) } }
       commands.toggleSplit = { store.toggleSplit() }
-      if store.split != nil { commands.focusPane = { store.focus($0) } }
+      if commands.isSplit {
+        commands.focusPane = { direction in
+          if let id = store.selectedID, let next = store.adjacentPane(to: id, toward: direction) {
+            store.select(next)
+          } else {
+            store.focus(direction)
+          }
+        }
+      }
     }
     if !store.closed.isEmpty {
       commands.reopenClosedTab = { store.reopenClosed() }

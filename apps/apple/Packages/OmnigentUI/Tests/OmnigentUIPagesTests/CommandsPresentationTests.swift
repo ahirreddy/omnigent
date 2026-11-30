@@ -348,6 +348,8 @@
           toggleTerminal: entry("terminal"), count: count)
         actions.supportsSplit = true
         actions.isSplit = true
+        actions.hasNumberedLayout = true
+        actions.splitPane = { log.append("\(tag) split \($0)") }
         actions.toggleSplit = entry("split")
         actions.focusPane = { log.append("\(tag) focus \($0.rawValue)") }
         actions.moveTabToOtherPane = entry("other pane")
@@ -359,9 +361,11 @@
       #expect(forwarded.menuSignature == latest.menuSignature)
       #expect(forwarded.count == 3)
       #expect(forwarded.supportsSplit && forwarded.isSplit)
+      #expect(forwarded.hasNumberedLayout)
       forwarded.newTab()
       forwarded.selectTab(2)
       forwarded.focusPane?(.trailing)
+      forwarded.splitPane?(.rows)
       let items = [
         forwarded.closeTab, forwarded.reopenClosedTab, forwarded.selectNextTab,
         forwarded.selectPreviousTab, forwarded.togglePinned, forwarded.duplicateTab,
@@ -370,14 +374,16 @@
         forwarded.newShell,
       ]
       for item in items { item?() }
-      #expect(log.count == 16)
+      #expect(log.count == 17)
       let fromLatest = log.filter { $0.hasPrefix("latest ") }
-      #expect(fromLatest.count == 16)
+      #expect(fromLatest.count == 17)
+      #expect(log.contains("latest split rows"))
       #expect(log.contains("latest select 2"))
       #expect(log.contains("latest focus trailing"))
       let none = TabCommandActions().forwarding { latest }
       #expect(none.closeTab == nil)
       #expect(none.focusPane == nil)
+      #expect(none.splitPane == nil)
       #expect(make("a", count: 1).menuSignature != make("a", count: 2).menuSignature)
     }
 

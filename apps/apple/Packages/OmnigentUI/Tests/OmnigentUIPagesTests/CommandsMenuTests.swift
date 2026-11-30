@@ -370,21 +370,23 @@
       #expect(items.item(named: "Close Tab")?.isEnabled == false)
     }
 
-    @Test("Split items follow the split, and focus either pane")
-    func split() throws {
+    @Test("Split menu commands follow the active layout", arguments: [false, true])
+    func split(numbered: Bool) throws {
       let log = MenuLog()
       var actions = allActions(log)
+      actions.isSplit = numbered
+      actions.hasNumberedLayout = numbered
       let screen = window(SplitMenuItems(actions: actions))
       defer { screen.close() }
-      try screen.expect("Show Split View", AppShortcuts.toggleSplit, runs: "split", log: log)
       try screen.expect(
-        "Focus Left Pane", AppShortcuts.focusLeftPane, runs: "focus leading", log: log)
+        numbered ? "Hide Split View" : "Show Split View", AppShortcuts.toggleSplit, runs: "split",
+        log: log)
       try screen.expect(
-        "Focus Right Pane", AppShortcuts.focusRightPane, runs: "focus trailing", log: log)
-      actions.isSplit = true
-      let splitScreen = window(SplitMenuItems(actions: actions))
-      defer { splitScreen.close() }
-      try splitScreen.expect("Hide Split View", AppShortcuts.toggleSplit, runs: "split", log: log)
+        numbered ? "Focus Previous Pane" : "Focus Left Pane", AppShortcuts.focusLeftPane,
+        runs: "focus leading", log: log)
+      try screen.expect(
+        numbered ? "Focus Next Pane" : "Focus Right Pane", AppShortcuts.focusRightPane,
+        runs: "focus trailing", log: log)
     }
 
     @Test("Split items are disabled without their actions")

@@ -33,7 +33,9 @@ public struct TabCommandActions {
   public var supportsSplit = false
   /// Whether the window is split, for the toggle's title.
   public var isSplit = false
-  /// Show or hide the split view (Command-\\).
+  /// Whether pane navigation follows the numbers in a tiled layout.
+  public var hasNumberedLayout = false
+  /// Split the selected pane right or down.
   public var splitPane: (@MainActor (TerminalSplitAxis) -> Void)?
   /// Show or hide the split workspace.
   public var toggleSplit: (@MainActor () -> Void)?
@@ -215,8 +217,11 @@ struct TabMenuItems: View {
       Button("Move Tab to New Window", action: move)
     }
     if actions?.supportsSplit == true {
-      Button("Move Tab to Other Pane") { actions?.moveTabToOtherPane?() }
-        .disabled(actions?.moveTabToOtherPane == nil)
+      Button(actions?.hasNumberedLayout == true ? "Swap with Next Pane" : "Move Tab to Other Pane")
+      {
+        actions?.moveTabToOtherPane?()
+      }
+      .disabled(actions?.moveTabToOtherPane == nil)
     }
   }
 }
@@ -246,11 +251,15 @@ struct SplitMenuItems: View {
     }
     .keyboardShortcut(AppShortcuts.toggleSplit)
     .disabled(actions?.toggleSplit == nil)
-    Button("Focus Left Pane") { actions?.focusPane?(.leading) }
-      .keyboardShortcut(AppShortcuts.focusLeftPane)
-      .disabled(actions?.focusPane == nil)
-    Button("Focus Right Pane") { actions?.focusPane?(.trailing) }
-      .keyboardShortcut(AppShortcuts.focusRightPane)
-      .disabled(actions?.focusPane == nil)
+    Button(actions?.hasNumberedLayout == true ? "Focus Previous Pane" : "Focus Left Pane") {
+      actions?.focusPane?(.leading)
+    }
+    .keyboardShortcut(AppShortcuts.focusLeftPane)
+    .disabled(actions?.focusPane == nil)
+    Button(actions?.hasNumberedLayout == true ? "Focus Next Pane" : "Focus Right Pane") {
+      actions?.focusPane?(.trailing)
+    }
+    .keyboardShortcut(AppShortcuts.focusRightPane)
+    .disabled(actions?.focusPane == nil)
   }
 }

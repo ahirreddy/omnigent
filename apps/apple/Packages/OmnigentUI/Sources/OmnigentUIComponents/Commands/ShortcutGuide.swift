@@ -177,7 +177,7 @@ enum ShortcutGuide {
   private static func panes(terminalSplit: Bool) -> ShortcutGroup {
     var rows = [
       row("Show or hide split view", AppShortcuts.toggleSplit),
-      row("Focus left / right pane", AppShortcuts.focusLeftPane, AppShortcuts.focusRightPane),
+      row("Switch between panes", AppShortcuts.focusLeftPane, AppShortcuts.focusRightPane),
     ]
     if terminalSplit {
       rows += [

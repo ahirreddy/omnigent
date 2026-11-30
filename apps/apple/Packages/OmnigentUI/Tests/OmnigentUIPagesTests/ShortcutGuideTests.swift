@@ -78,7 +78,7 @@ struct ShortcutGuideTests {
     #expect(rows["Cycle reasoning effort"] == "⌃⌥E")
     #expect(rows["Open a new shell"] == "⌥⌘T")
     #expect(rows["Toggle sessions sidebar"] == "⌥⌘[ or ⌃⌘S")
-    #expect(rows["Focus left / right pane"] == "⌥⌘← / ⌥⌘→")
+    #expect(rows["Switch between panes"] == "⌥⌘← / ⌥⌘→")
     #expect(rows["Split terminal right"] == nil)
     #expect(rows["Select tab 1–8 / last tab"] == "⌘1–8 / ⌘9")
     #expect(rows["Exit full screen from a file"] == "Esc")
