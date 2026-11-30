@@ -174,8 +174,14 @@
   }
 
   extension TranscriptTableScrollingTests {
-    @Test("The first display of a table measured ahead reuses its cell and shows selectable text")
-    func retainedMarkdownGrid() async throws {
+    enum PrefetchSource: CaseIterable {
+      case scrolling, idle
+    }
+
+    @Test(
+      "The first display of a table measured ahead reuses its cell and shows selectable text",
+      arguments: PrefetchSource.allCases)
+    func retainedMarkdownGrid(source: PrefetchSource) async throws {
       let conversation = session(turns: 40)
       let text = "| Name | Value |\n| --- | --- |\n| Cold grid | 120 |"
       conversation.state.rows.insert(
@@ -184,7 +190,10 @@
       defer { driver.screen.close() }
       let index = try #require(controller.model.index(of: "grid"))
       #expect(controller.realizedCell(at: index) == nil)
-      _ = controller.measureAhead(index)
+      switch source {
+      case .scrolling: _ = controller.measureAhead(index)
+      case .idle: _ = controller.measureAway(index)
+      }
       let cell = try #require(controller.keptCell(at: index) as? TranscriptTableTextCell)
       #expect(cell.shown?.id == "grid")
       #expect(cell.idealHeight == controller.model.height(at: index))

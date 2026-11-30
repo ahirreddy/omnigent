@@ -126,19 +126,13 @@
     /// measure its grid so mounting the row can reuse it.
     func measureAhead(_ index: Int) -> Bool {
       switch cellKind(at: index) {
-      case .text
-      where textMessage(at: index)?.split.pieces.contains(where: {
-        if case .block(.table) = $0.content { return true }
-        return false
-      }) == true:
-        return measureKeeping(index)
       case .text, .cliText: return measureAway(index)
       default: return measureKeeping(index)
       }
     }
 
-    /// Measures row `index`, far from view: a settled message from its runs' laid-out sizes,
-    /// with no text view; another row in its kind's measuring cell.
+    /// Measures a distant row, keeping a table's cell for first display. Other messages use
+    /// their laid-out runs; other rows share a measuring cell of their kind.
     func measureAway(_ index: Int) -> Bool {
       guard model.width > 0 else { return false }
       if let height = cliMeasuredHeight(at: index) {
@@ -146,13 +140,20 @@
         return model.record(height, at: index)
       }
       let kind = cellKind(at: index)
-      if case .text = kind, let message = textMessage(at: index),
-        let height = TranscriptTableTextCell.measuredHeight(
+      if case .text = kind, let message = textMessage(at: index) {
+        if message.split.pieces.contains(where: {
+          if case .block(.table) = $0.content { return true }
+          return false
+        }) {
+          return measureKeeping(index)
+        }
+        if let height = TranscriptTableTextCell.measuredHeight(
           of: message, style: textStyle, width: model.width, blockHeight: measuredBlockHeight,
           accessorySize: measuredAccessorySize)
-      {
-        measurements += 1
-        return model.record(height, at: index)
+        {
+          measurements += 1
+          return model.record(height, at: index)
+        }
       }
       let cell = measuringCells[kind] ?? makeCell(kind)
       measuringCells[kind] = cell
