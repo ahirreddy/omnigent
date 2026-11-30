@@ -35,8 +35,9 @@
       defer { screen.close() }
       let window = screen.window
       let area = try #require(NSScreen.main?.visibleFrame)
-      let original = CGRect(x: area.maxX - 480, y: area.midY - 150, width: 460, height: 300)
-      window.setFrame(original, display: true)
+      window.setFrame(
+        CGRect(x: area.maxX - 480, y: area.midY - 150, width: 460, height: 300), display: true)
+      let original = window.frame
       screen.host.addSubview(probe)
       probe.update(InspectorWindowSize(isPresented: true, width: 280, enabled: false))
       await screen.settleTasks()
