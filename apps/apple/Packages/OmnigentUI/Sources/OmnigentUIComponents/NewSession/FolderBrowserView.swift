@@ -135,7 +135,9 @@ struct FolderBrowserView: View {
       }
     }
     .padding(Theme.Spacing.extraLarge)
-    .frame(minWidth: 520, minHeight: 440)
+    #if os(macOS)
+      .frame(minWidth: 520, minHeight: 440)
+    #endif
     .task { open(initialPath) }
   }
 

@@ -1,6 +1,10 @@
+import AppKit
 import OmnigentCoreFFI
 import OmnigentStores
+import OmnigentTestSupport
 import OmnigentUIComponents
+import OmnigentViewTesting
+import SwiftUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -63,13 +67,17 @@ struct ProjectSettingsAdapterTests {
 
   @Test func hostsAreOnlineOnesPlusTheSandboxAndAMissingStoredOne() {
     var draft = ProjectSettingsDraft()
+    #expect(state(draft).browsableHost == nil)
+    draft.hostID = "mac"
+    #expect(state(draft).browsableHost?.id == "mac")
     draft.hostID = "box"
     let offline = state(draft, sandboxes: true)
     #expect(offline.hosts.map(\.id) == [projectSandboxHostChoice(), "mac", "box"])
     #expect(offline.hosts.last?.title == "box (unavailable)")
-    #expect(offline.hostTakesFolder)
+    #expect(offline.hostTakesFolder && offline.browsableHost == nil)
     draft.hostID = projectSandboxHostChoice()
-    #expect(!state(draft, sandboxes: true).hostTakesFolder)
+    let sandbox = state(draft, sandboxes: true)
+    #expect(!sandbox.hostTakesFolder && sandbox.browsableHost == nil)
     #expect(!state(ProjectSettingsDraft()).hosts.contains { $0.id == projectSandboxHostChoice() })
   }
 
@@ -102,5 +110,56 @@ struct ProjectSettingsAdapterTests {
     #expect(ProjectSettingsAdapter.modelHost(draft, catalog: catalog()) == "mac")
     draft.hostID = "box"
     #expect(ProjectSettingsAdapter.modelHost(draft, catalog: catalog()) == "mac")
+  }
+
+  private struct MountedSettings: View {
+    let view: ConnectedServerView
+    let flow: ProjectSettingsFlow
+
+    var body: some View { view.projectSettingsSheet(flow) }
+  }
+
+  @Test("Project settings browses the selected host and saves only the confirmed folder")
+  func projectFolderBrowser() async throws {
+    let server = newSessionServer()
+    let route = "/v1/hosts/box/filesystem/srv"
+    server.route(
+      "/v1/projects/p1",
+      .json(#"{"id":"p1","name":"Alpha","config":{"host_id":"box","workspace":"/srv"}}"#))
+    server.route(
+      route,
+      .json(#"{"data":[{"name":"repo","path":"/srv/repo","type":"directory"}],"has_more":false}"#))
+    let view = try await connectedView(signedInSession(server), WindowSelection())
+    view.openProjectSettings(
+      SessionProject(id: "p1", name: "Alpha", sessionIds: [], projectID: "p1", icon: nil))
+    let flow = try #require(view.sidebarModel.projectSettings)
+    let screen = OffscreenWindow(MountedSettings(view: view, flow: flow), width: 700, height: 700)
+    defer { screen.close() }
+    try await settle(screen, untilShowing: "Browse…")
+
+    let browse = "project-settings-workspace-browse"
+    try screen.click(try center(of: browse, in: screen))
+    try await settle(screen, until: "the folder on the selected host") {
+      !server.requests("GET", route).isEmpty
+    }
+    try pressShortcut(screen, keyCode: 53, characters: "\u{1b}", modifiers: [])
+    try await settle(screen, until: "the browser to close") { screen.window.attachedSheet == nil }
+    #expect(flow.draft.workspace == "/srv")
+    #expect(server.requests("PATCH", "/v1/projects/p1").isEmpty)
+
+    try screen.click(try center(of: browse, in: screen))
+    try await settle(screen, until: "the folder listing") {
+      screen.allViews.contains { ($0 as? NSTableView)?.numberOfRows == 1 }
+    }
+    let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+    let row = table.convert(table.rect(ofRow: 0), to: screen.activeWindow.contentView)
+    try screen.click(CGPoint(x: row.minX + 40, y: row.midY))
+    try screen.click(try center(of: "folder-browser-choose", in: screen))
+    try await settle(screen, until: "the chosen folder") { flow.draft.workspace == "/srv/repo" }
+    #expect(await flow.save())
+    let saved = try #require(
+      try server.patched("/v1/projects/p1").last?["config"] as? [String: Any])
+    #expect(saved["host_id"] as? String == "box")
+    #expect(saved["workspace"] as? String == "/srv/repo")
   }
 }

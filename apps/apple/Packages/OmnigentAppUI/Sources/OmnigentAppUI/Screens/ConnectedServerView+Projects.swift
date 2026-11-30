@@ -83,7 +83,7 @@ extension ConnectedServerView {
             model.projectSettings = nil
           }
         },
-        cancel: { model.projectSettings = nil })
+        cancel: { model.projectSettings = nil }, browse: browseProjectFolders)
     )
     .task { await flow.load() }
   }

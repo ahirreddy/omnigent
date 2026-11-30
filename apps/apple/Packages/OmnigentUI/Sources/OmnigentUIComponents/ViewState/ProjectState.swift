@@ -104,6 +104,8 @@ nonisolated public struct ProjectSettingsViewState: Hashable, Sendable {
   public var hosts: [ProjectSettingsChoice] = []
   /// The chosen host is a machine (not the sandbox), so the folder field applies.
   public var hostTakesFolder = false
+  /// The selected online machine whose folders can be read.
+  public var browsableHost: ProjectSettingsChoice?
   /// Agents to choose.
   public var agents: [ProjectSettingsChoice] = []
   /// The Model field shows: the chosen agent's host lists models, or one is stored.
@@ -133,8 +135,16 @@ public struct ProjectSettingsActions {
   /// Closes without saving.
   public var cancel: @MainActor () -> Void
 
+  /// Reads a directory on the selected host.
+  public var browse:
+    (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)?
+
   /// Creates actions.
-  public init(save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void) {
+  public init(
+    save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void,
+    browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)? = nil
+  ) {
+    self.browse = browse
     self.save = save
     self.cancel = cancel
   }

@@ -57,6 +57,7 @@ enum ProjectSettingsAdapter {
     var hosts = (catalog.value?.hosts ?? []).filter(\.isAvailable).map {
       ProjectSettingsChoice(id: $0.hostId, title: $0.name)
     }
+    state.browsableHost = hosts.first { $0.id == draft.hostID }
     if catalog.value?.managedSandboxes == true {
       hosts.insert(ProjectSettingsChoice(id: sandbox, title: "Sandbox"), at: 0)
     }

@@ -7,6 +7,7 @@ public struct ProjectSettingsSheet: View {
   private let state: ProjectSettingsViewState
   @Binding private var draft: ProjectSettingsDraft
   private let actions: ProjectSettingsActions
+  @State private var browsingHost: ProjectSettingsChoice?
 
   /// Creates the sheet.
   /// - Parameters:
@@ -76,8 +77,27 @@ public struct ProjectSettingsSheet: View {
       choicePicker("Host", selection: $draft.hostID, choices: state.hosts)
         .accessibilityIdentifier("project-settings-host")
       if state.hostTakesFolder {
-        TextField("Working directory", text: $draft.workspace, prompt: Text("/path/to/repo"))
-          .accessibilityIdentifier("project-settings-workspace")
+        HStack {
+          TextField("Working directory", text: $draft.workspace, prompt: Text("/path/to/repo"))
+            .accessibilityIdentifier("project-settings-workspace")
+          if let host = state.browsableHost, actions.browse != nil {
+            Button("Browse…") { browsingHost = host }
+              .accessibilityIdentifier("project-settings-workspace-browse")
+          }
+        }
+        .sheet(item: $browsingHost) { host in
+          if let browse = actions.browse {
+            FolderBrowserView(
+              initialPath: draft.workspace,
+              load: { await browse(host.id, $0) },
+              choose: { path in
+                if draft.hostID == host.id { draft.workspace = path }
+                browsingHost = nil
+              },
+              cancel: { browsingHost = nil })
+          }
+        }
+        .onChange(of: draft.hostID) { browsingHost = nil }
       } else if draft.hostID == nil {
         LabeledContent("Working directory") {
           Text("Pick a host first").foregroundStyle(.secondary)

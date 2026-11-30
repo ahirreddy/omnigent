@@ -84,14 +84,19 @@ extension ConnectedServerView {
       await connection.sessionList.createProjectFolder(hostID: hostID, name: name)
         .mapError { FolderBrowseError(message: $0.message) }
     }
-    actions.browse = { hostID, path in
-      guard let creation = connection.creation() else {
-        return .failure(FolderBrowseError(message: "Connect to a server first."))
-      }
-      return await creation.directory(hostID: hostID, path: path)
-        .map(NewSessionAdapter.listing)
-        .mapError { FolderBrowseError(message: $0.message) }
+    actions.browse = browseProjectFolders
+  }
+
+  /// Lists a directory on the chosen project host.
+  func browseProjectFolders(hostID: String, path: String?) async
+    -> Result<FolderListing, FolderBrowseError>
+  {
+    guard let creation = connection.creation() else {
+      return .failure(FolderBrowseError(message: "Connect to a server first."))
     }
+    return await creation.directory(hostID: hostID, path: path)
+      .map(NewSessionAdapter.listing)
+      .mapError { FolderBrowseError(message: $0.message) }
   }
 
   /// The web's repository picker: the caller's GitHub repositories, or a URL; one repository.
