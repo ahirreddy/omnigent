@@ -104,9 +104,11 @@ struct TabStripSection<Reorder: Gesture>: View {
     let dragged = drag?.id == tab.id ? drag : nil
     let isLast = unpinned.last?.id == tab.id
     let isActive = tab.id == activeID
+    let selected = isActive && isFocused
     return TabItemView(
-      tab: tab, isSelected: isActive && isFocused, width: width, actions: actions,
-      canCloseToRight: !tab.isPinned && !isLast, isVisibleInOtherPane: isActive && !isFocused,
+      tab: tab, isSelected: selected, width: width, actions: actions,
+      canCloseToRight: !tab.isPinned && !isLast,
+      isVisibleInOtherPane: !selected && (tab.paneNumber != nil || isActive),
       isSplit: isSplit, isInTitlebar: isInTitlebar
     )
     .offset(x: dragged?.offset ?? 0, y: dragged?.isTearing == true ? dragged?.lift ?? 0 : 0)

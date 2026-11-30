@@ -103,6 +103,8 @@ nonisolated public struct TabItemState: Identifiable, Hashable, Sendable {
   public var leadsGroup = false
   /// The pane showing the tab while the window is split; `nil` when it is not.
   public var pane: TabPane?
+  /// The numbered pane displaying this tab in a split workspace.
+  public var paneNumber: Int?
   /// A session's primary chat the viewer may rename: its menu offers Rename Session.
   public var canRenameSession = false
   /// Whether a window of its own can show the tab: Move Tab to New Window and dragging it off

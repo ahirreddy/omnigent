@@ -175,6 +175,7 @@ private struct PaneArrangementPreview: View {
 
   var body: some View {
     GeometryReader { proxy in
+      let numbers = layout.paneNumbers
       let panes = layout.geometry(in: CGRect(origin: .zero, size: proxy.size)).panes
       ZStack(alignment: .topLeading) {
         ForEach(panes, id: \.key) { pane in
@@ -182,18 +183,22 @@ private struct PaneArrangementPreview: View {
           Button {
             select(pane.key)
           } label: {
-            Text(title(pane.key))
-              .font(.callout.weight(selected ? .semibold : .regular))
-              .lineLimit(2).padding(4)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-              .background(
-                selected ? Color.accentColor.opacity(0.13) : Color.secondary.opacity(0.09)
-              )
-              .clipShape(RoundedRectangle(cornerRadius: 5))
-              .overlay {
-                RoundedRectangle(cornerRadius: 5)
-                  .strokeBorder(selected ? Color.accentColor : .secondary.opacity(0.35))
-              }
+            HStack(spacing: 5) {
+              if let number = numbers[pane.key] { PaneNumberBadge(number) }
+              Text(title(pane.key))
+                .font(.callout.weight(selected ? .semibold : .regular))
+                .lineLimit(2)
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+              selected ? Color.accentColor.opacity(0.13) : Color.secondary.opacity(0.09)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay {
+              RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(selected ? Color.accentColor : .secondary.opacity(0.35))
+            }
           }
           .buttonStyle(.plain).padding(2)
           .frame(width: pane.frame.width, height: pane.frame.height)

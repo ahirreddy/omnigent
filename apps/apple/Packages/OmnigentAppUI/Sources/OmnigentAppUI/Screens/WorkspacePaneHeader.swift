@@ -12,10 +12,9 @@ struct WorkspacePane<Content: View>: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if let store, sizeClass != .compact, store.visibleIDs.count > 1,
-        store.visibleIDs.contains(tab.id)
-      {
-        WorkspacePaneHeader(tab: tab, store: store, session: session, browser: browser)
+      if let store, sizeClass != .compact, let number = store.currentLayout?.paneNumbers[tab.id] {
+        WorkspacePaneHeader(
+          tab: tab, number: number, store: store, session: session, browser: browser)
       }
       content()
     }
@@ -25,6 +24,7 @@ struct WorkspacePane<Content: View>: View {
 /// Controls for the tab in this pane.
 private struct WorkspacePaneHeader: View {
   let tab: AppTab
+  let number: Int
   let store: TabStore
   let session: ServerSession
   let browser: (any BrowserTabHosting)?
@@ -32,6 +32,7 @@ private struct WorkspacePaneHeader: View {
   var body: some View {
     let item = TabAdapter.item(tab, session: session, browser: browser)
     HStack(spacing: 6) {
+      PaneNumberBadge(number)
       Menu {
         ForEach(store.tabs) { candidate in
           let other = TabAdapter.item(candidate, session: session, browser: browser)
@@ -48,7 +49,9 @@ private struct WorkspacePaneHeader: View {
       }
       .fixedSize(horizontal: false, vertical: true)
       .labelStyle(.titleAndIcon)
-      .help("Choose a tab for this pane")
+      .accessibilityLabel("Pane \(number), \(item.displayTitle)")
+      .accessibilityIdentifier("workspace-pane-tab-\(tab.id)")
+      .help("Choose a tab for pane \(number)")
       Spacer(minLength: 0)
       Button("Split Right", systemImage: "rectangle.split.2x1") {
         store.splitPane(tab.id, axis: .columns)
@@ -57,6 +60,14 @@ private struct WorkspacePaneHeader: View {
         store.splitPane(tab.id, axis: .rows)
       }
       Button("Hide Pane", systemImage: "minus.square") { store.hidePane(tab.id) }
+        .help("Hide pane \(number) and keep its tab open")
+        .accessibilityIdentifier("workspace-pane-hide-\(tab.id)")
+      if store.canClose(tab.id) {
+        Button("Close Tab", systemImage: "xmark") { store.requestClose(tab.id) }
+          .help("Close \(item.displayTitle)")
+          .accessibilityLabel("Close \(item.displayTitle)")
+          .accessibilityIdentifier("workspace-pane-close-\(tab.id)")
+      }
     }
     .buttonStyle(.borderless)
     .labelStyle(.iconOnly)

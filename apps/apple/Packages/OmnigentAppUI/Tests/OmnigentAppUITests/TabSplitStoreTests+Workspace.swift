@@ -41,16 +41,37 @@ extension TabSplitStoreTests {
     store.showTab(shell, inPane: chat)
     #expect(store.currentLayout?.keys == [shell, chat])
     store.movePane(blank.id, beside: chat, edge: .below)
-    #expect(store.currentLayout?.keys == [shell, chat, blank.id])
+    #expect(store.currentLayout?.paneNumbers == [shell: 1, chat: 2, blank.id: 3])
     store.hidePane(chat)
     #expect(store.selectedID == blank.id)
+    #expect(store.currentLayout?.paneNumbers == [shell: 1, blank.id: 2])
     store.hidePane(blank.id)
     #expect(store.selectedID == shell && store.layout == nil)
+    #expect(store.currentLayout?.paneNumbers.isEmpty == true)
     store.hidePane(shell)
     store.showTab(chat, inPane: blank.id)
     #expect(store.selectedID == shell)
     #expect(Set(store.tabs.map(\.id)) == [chat, shell, blank.id])
     #expect(store.closed.isEmpty)
+  }
+
+  @Test("Closing pane content targets that tab and shell confirmation preserves the layout")
+  func closePaneContent() throws {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "session")).id
+    let shell = store.open(.terminal(sessionID: "session", terminalID: "shell"), select: false).id
+    store.movePane(shell, beside: chat, edge: .right)
+    store.splitPane(chat, axis: .rows)
+    let blank = try #require(store.selectedID)
+    store.requestClose(shell)
+    #expect(store.closingShell == shell && store.currentLayout?.paneNumbers[shell] == 3)
+    store.closingShell = nil
+    store.requestClose(blank)
+    #expect(store.tab(blank) == nil && store.currentLayout?.paneNumbers == [chat: 1, shell: 2])
+    #expect(!store.canClose(chat))
+    store.requestClose(shell)
+    #expect(store.closeShell(shell)?.terminalID == "shell")
+    #expect(store.selectedID == chat && store.currentLayout?.paneNumbers.isEmpty == true)
   }
 
   @Test("Mixed splits, moves and resizes survive a session restore")

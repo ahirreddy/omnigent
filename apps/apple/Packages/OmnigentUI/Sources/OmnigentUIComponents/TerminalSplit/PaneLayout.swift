@@ -28,6 +28,14 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     }
   }
 
+  /// Position labels shared by the tab strip, pane headers and layout editor.
+  public var paneNumbers: [Key: Int] {
+    guard case .split = self else { return [:] }
+    var numbers: [Key: Int] = [:]
+    for (index, key) in keys.enumerated() { numbers[key] = index + 1 }
+    return numbers
+  }
+
   /// Splits `target` in two, with `newKey` right of or below it.
   public func splitting(
     _ target: Key, with newKey: Key, axis: TerminalSplitAxis, before: Bool = false

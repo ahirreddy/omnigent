@@ -21,10 +21,13 @@ enum TabAdapter {
     _ tabs: TabStore, session: ServerSession, browser: (any BrowserTabHosting)?, issue: String?
   ) -> TabsState {
     var sideChats = SideChatNumbers()
+    let layout = tabs.currentLayout
+    let paneNumbers = layout?.paneNumbers ?? [:]
     return TabsState(
       tabs: tabs.tabs.map {
         var entry = item($0, session: session, browser: browser)
         entry.pane = tabs.pane(of: $0.id)
+        entry.paneNumber = paneNumbers[$0.id]
         entry.status = status(entry.status, isUnread: tabs.unread.contains($0.id))
         if case .sideChatSession(let parentID, _) = $0.content {
           entry.title = sideChats.next(parentID)
@@ -33,7 +36,7 @@ enum TabAdapter {
       },
       selectedID: tabs.selectedID,
       recentlyClosed: tabs.closed.reversed().map { item($0, session: session, browser: nil) },
-      issue: issue, split: tabs.splitState, paneLayout: tabs.currentLayout)
+      issue: issue, split: tabs.splitState, paneLayout: layout)
   }
 
   /// One tab.

@@ -55,7 +55,7 @@ struct TabItemView: View {
 
   var body: some View {
     HStack(spacing: Theme.Spacing.small - 2) {
-      // A pinned tab has room for its icon alone; its menu and the menu bar keep the switch.
+      if let number = tab.paneNumber { PaneNumberBadge(number).accessibilityHidden(true) }
       if let mode = tab.viewMode, let setViewMode = actions.setViewMode, !tab.isPinned {
         TabViewModeSwitch(mode: mode) { setViewMode(tab.id, $0) }
       } else {
@@ -161,14 +161,10 @@ struct TabItemView: View {
     Self.help(tab, liveStatus: isSelected ? statusDetails?.detail(of: tab.id) : nil)
   }
 
-  /// The tooltip: title, subtitle and status. The selected tab carries its session's live status
-  /// line, as the titlebar has none of its own.
-  /// - Parameters:
-  ///   - tab: The tab.
-  ///   - liveStatus: The session's status line, when the tab is selected.
-  /// - Returns: The text.
+  /// The selected tab includes the live session status in its tooltip.
   static func help(_ tab: TabItemState, liveStatus: String?) -> String {
     var parts = [tab.displayTitle]
+    if let number = tab.paneNumber { parts.append("Pane \(number)") }
     if let subtitle = tab.subtitle { parts.append(subtitle) }
     if let status = tab.statusDetail ?? liveStatus ?? tab.status.label { parts.append(status) }
     return parts.joined(separator: " \u{00B7} ")
@@ -194,7 +190,11 @@ struct TabItemView: View {
   /// - Returns: The text.
   static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
     var parts = [tab.kind.label]
-    if let pane = tab.pane { parts.append("\(pane.label) pane") }
+    if let number = tab.paneNumber {
+      parts.append("Pane \(number)")
+    } else if let pane = tab.pane {
+      parts.append("\(pane.label) pane")
+    }
     if isVisibleInOtherPane { parts.append("Shown") }
     if let status = tab.status.label { parts.append(status) }
     if tab.isPinned { parts.append("Pinned") }

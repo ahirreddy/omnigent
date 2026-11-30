@@ -261,6 +261,11 @@
       #expect(
         TabItemView.accessibilityValue(tab, isVisibleInOtherPane: true)
           == "Terminal, Right pane, Shown, Failed, Pinned, Read only")
+      tab.paneNumber = 3
+      #expect(TabItemView.help(tab, liveStatus: nil).contains("Pane 3"))
+      #expect(
+        TabItemView.accessibilityValue(tab, isVisibleInOtherPane: true)
+          == "Terminal, Pane 3, Shown, Failed, Pinned, Read only")
       #expect(
         TabItemView.accessibilityValue(TabFixture.tab("two"), isVisibleInOtherPane: false) == "Chat"
       )
