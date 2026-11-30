@@ -53,6 +53,13 @@ extension ActivityKind {
   }
 }
 
+/// A tool's file and the session viewer that opens it.
+struct ToolFileAction {
+  let verb: String
+  let path: String
+  let open: () -> Void
+}
+
 /// A header that toggles a detail area, with an icon, a title, trailing accessories and a
 /// rotating chevron.
 struct ExpandableHeader<Accessory: View>: View {
@@ -60,6 +67,7 @@ struct ExpandableHeader<Accessory: View>: View {
   let systemImage: String
   var tint: ThemeColor = .secondary
   let title: String
+  var fileAction: ToolFileAction?
   /// A script’s remaining line count, kept legible when its first line truncates.
   var titleSuffix: String?
   /// A bold lead before the title ("Thinking:").
@@ -75,26 +83,60 @@ struct ExpandableHeader<Accessory: View>: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    if isEnabled {
-      Button {
-        withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { isExpanded.toggle() }
-      } label: {
-        row
+    if isEnabled, let fileAction {
+      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+          icon
+          Text(fileAction.verb).font(Theme.Typography.label).fixedSize()
+        }
+        .foregroundStyle(.secondary)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .accessibilityHidden(true)
+        Button(action: fileAction.open) {
+          Text(verbatim: fileAction.path).font(Theme.Typography.label)
+            .foregroundStyle(.tint).underline(pattern: .dot).lineLimit(1).truncationMode(.head)
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .help(fileAction.path)
+        .accessibilityLabel("Open file \(fileAction.path)")
+        .accessibilityAddTraits(.isLink)
+        .accessibilityRemoveTraits(.isButton)
+        disclosureButton {
+          HStack(spacing: Theme.Spacing.small) {
+            Spacer(minLength: Theme.Spacing.small)
+            HStack(spacing: Theme.Spacing.small) { trailing }.fixedSize()
+          }
+          .contentShape(Rectangle())
+        }
       }
+      .padding(Theme.Spacing.small)
+      if isExpanded { subtitleLine.padding(.horizontal, Theme.Spacing.medium) }
+    } else if isEnabled {
+      disclosureButton { row }
+    } else {
+      row.accessibilityElement(children: .combine)
+    }
+  }
+
+  private func disclosureButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+    Button(action: toggle, label: label)
       .buttonStyle(.plain)
       .hoverHighlight()
       .accessibilityLabel(spokenTitle)
       .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
       .accessibilityHint("Shows details")
       .accessibilityIdentifier(identifier ?? "", isEnabled: identifier != nil)
-    } else {
-      row
-        .accessibilityElement(children: .combine)
-    }
+  }
+
+  private func toggle() {
+    withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { isExpanded.toggle() }
   }
 
   private var spokenTitle: String {
-    [titleLead, title, titleSuffix].compactMap(\.self).joined(separator: " ")
+    if let fileAction { return "\(fileAction.verb) \(fileAction.path)" }
+    return [titleLead, title, titleSuffix].compactMap(\.self).joined(separator: " ")
   }
 
   private var titleText: Text {
@@ -121,35 +163,48 @@ struct ExpandableHeader<Accessory: View>: View {
 
   private var row: some View {
     HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      Image(systemName: systemImage)
-        .foregroundStyle(tint)
-        .frame(width: Theme.Control.icon)
-        .accessibilityHidden(true)
+      icon
       VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
         titleLine
         // A header with nothing to open would otherwise never show it.
-        if isExpanded || !isEnabled, let subtitle, !subtitle.isEmpty {
-          Text(subtitle)
-            .font(monospacedSubtitle ? Theme.codeFont : .caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
+        if isExpanded || !isEnabled { subtitleLine }
       }
       Spacer(minLength: 8)
-      accessory
-      if isEnabled {
-        Image(systemName: "chevron.right")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.tertiary)
-          .rotationEffect(.degrees(isExpanded ? 90 : 0))
-          .accessibilityHidden(true)
-      }
+      trailing
     }
     .padding(.vertical, Theme.Spacing.small)
     .padding(.horizontal, Theme.Spacing.small)
     .contentShape(Rectangle())
   }
+
+  private var icon: some View {
+    Image(systemName: systemImage)
+      .foregroundStyle(tint)
+      .frame(width: Theme.Control.icon)
+      .accessibilityHidden(true)
+  }
+
+  @ViewBuilder private var subtitleLine: some View {
+    if let subtitle, !subtitle.isEmpty {
+      Text(subtitle)
+        .font(monospacedSubtitle ? Theme.codeFont : .caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+    }
+  }
+
+  @ViewBuilder private var trailing: some View {
+    accessory
+    if isEnabled {
+      Image(systemName: "chevron.right")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.tertiary)
+        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+        .accessibilityHidden(true)
+    }
+  }
+
 }
 
 /// Status glyph for tool and activity rows. A running row is still: the live turn has one

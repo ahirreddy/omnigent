@@ -223,6 +223,13 @@ public final class WorkspaceFileLinks {
       String(citation), root: root(), home: home(), allowHost: allowHost)
   }
 
+  /// A file operand from a tool. The viewer reads it on demand within the session's file scope.
+  func toolFileTarget(_ path: String) -> WorkspaceFileTarget? {
+    guard path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+    return WorkspacePaths.resolve(path, root: root(), home: home(), allowHost: canBrowseHost())
+      .map { WorkspaceFileTarget(path: $0) }
+  }
+
   /// The viewer may open an unpreviewable raster path on an explicit click.
   func imageTarget(_ cited: String) -> WorkspaceFileTarget? {
     guard readsImages, root() != nil, let path = imagePath(cited, allowHost: canBrowseHost()) else {

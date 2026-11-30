@@ -68,6 +68,63 @@
       }
     }
 
+    @Test("A compact tool row opens the workspace file independently of its disclosure")
+    func openToolFile() throws {
+      let root = "/work/sample"
+      let relative = "Sources/Documentation/Release Notes.md"
+      var opened: [WorkspaceFileTarget] = []
+      let links = WorkspaceFileLinks(
+        root: { root }, home: { nil },
+        listFolder: { _ in
+          Issue.record("A tool already supplies its exact file path")
+          return WorkspaceFolderListing(files: [])
+        }, open: { opened.append($0) })
+      let entry = ToolEntry(
+        call: call(
+          "Read", arguments: #"{"file_path":"/work/sample/Sources/Documentation/Release Notes.md"}"#
+        ),
+        result: nil)
+      let folds = TranscriptDisclosures()
+      let row = ToolRowView(entry: entry).environment(\.workspaceFileLinks, links)
+        .environment(\.transcriptDisclosures, folds)
+      let rendered = try RenderSupport.render(row, width: 240, scheme: .light, layout: .regular)
+      try RenderSupport.write(rendered, name: "tool-file-split")
+      let screen = OffscreenWindow(row, width: 240, height: 180)
+      defer { screen.close() }
+      try #require(screen.controlFrames.count == 2)
+      #expect(try screen.shows(relative))
+      try screen.clickControl(at: 0)
+      #expect(opened == [WorkspaceFileTarget(path: relative)])
+      #expect(folds.madeChoice("tool-call") == nil)
+      try screen.clickControl(at: 1)
+      #expect(folds.madeChoice("tool-call") == true)
+      #expect(opened.count == 1)
+    }
+
+    @Test("File tool links use current host access even on an already displayed row")
+    func toolFileScope() throws {
+      let allowed = EditedValue(true)
+      var opened: [WorkspaceFileTarget] = []
+      let links = WorkspaceFileLinks(
+        root: { "/work/sample" }, home: { "/home/example" },
+        canBrowseHost: { allowed.value }, listFolder: { _ in .init(files: []) },
+        open: { opened.append($0) })
+      let entry = ToolEntry(call: call("Read", arguments: "file_path: ~/notes.txt"), result: nil)
+      let screen = OffscreenWindow(
+        ToolRowView(entry: entry).environment(\.workspaceFileLinks, links))
+      defer { screen.close() }
+      try screen.clickControl(at: 0)
+      #expect(opened == [WorkspaceFileTarget(path: "/home/example/notes.txt")])
+      allowed.value = false
+      screen.settle()
+      #expect(screen.controlFrames.count == 1)
+      try screen.clickControl(at: 0)
+      #expect(opened.count == 1)
+      #expect(links.toolFileTarget("~/notes.txt") == nil)
+      #expect(links.toolFileTarget("../private/file.txt") == nil)
+      #expect(links.toolFileTarget("partial-name\n[Truncated]") == nil)
+    }
+
     @Test("a row names the action, not the raw tool")
     func rowShowsTheTitle() throws {
       let cases = [

@@ -164,6 +164,7 @@ struct ToolGroupView: View, Equatable {
 /// One tool call with its result.
 struct ToolRowView: View {
   let entry: ToolEntry
+  @Environment(\.workspaceFileLinks) private var fileLinks
   @RowDisclosure private var disclosure
   private var disclosureKey: String { "tool-\(entry.id)" }
   private var isExpanded: Bool {
@@ -206,7 +207,8 @@ struct ToolRowView: View {
         isExpanded: disclosure.binding(disclosureKey),
         systemImage: activity?.kind.systemImage ?? "wrench.and.screwdriver",
         tint: entry.isFailure ? Theme.failure : .secondary,
-        title: title.body, titleSuffix: title.lineCountLabel, titleLineLimit: 1,
+        title: title.body, fileAction: fileAction(for: title), titleSuffix: title.lineCountLabel,
+        titleLineLimit: 1,
         monospacedTitle: title.body.hasPrefix("$ "),
         subtitle: firstLine(entry.call?.activity?.summary ?? activity?.summary ?? ""),
         monospacedSubtitle: true, identifier: "tool-toggle-\(entry.id)"
@@ -253,6 +255,15 @@ struct ToolRowView: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("tool-\(entry.id)")
+  }
+
+  private func fileAction(for title: ToolTitle) -> ToolFileAction? {
+    guard let file = title.file, let fileLinks, let target = fileLinks.toolFileTarget(file.path)
+    else { return nil }
+    return ToolFileAction(verb: file.verb, path: target.path) {
+      guard let current = fileLinks.toolFileTarget(file.path) else { return }
+      fileLinks.open(current)
+    }
   }
 
   /// The input as labeled fields, the web's default view, when it is a JSON object.

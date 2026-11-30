@@ -5,6 +5,7 @@ import Foundation
 nonisolated struct ToolTitle {
   let body: String
   var lineCountLabel: String?
+  var file: (verb: String, path: String)?
 
   var label: String { lineCountLabel.map { "\(body) \($0)" } ?? body }
 
@@ -26,7 +27,14 @@ nonisolated struct ToolTitle {
       if values.isEmpty {
         let source = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         if source.first != "{", source.first != "[" {
-          for field in CLIToolArguments(source).fields { values[field.key] = field.value }
+          let displayed = CLIToolArguments(source)
+          for field in displayed.fields { values[field.key] = field.value }
+          if name == "apply_patch", source.hasPrefix("changes: "),
+            source.split(separator: "\n").last?.hasPrefix("path: ") == true
+          {
+            let changes = displayed.items("changes")
+            if changes.allSatisfy({ $0["path"] != nil }) { values["changes"] = changes }
+          }
         }
       }
       if ToolRunSummary.category(of: name) == .shell {
@@ -36,6 +44,11 @@ nonisolated struct ToolTitle {
           if let command, !command.isEmpty { return commandTitle(command) }
         }
       }
+    }
+    if server == nil, let file = fileArgument(name, arguments: values) {
+      let title = "\(file.verb) \(file.path)"
+      let firstLine = title.prefix { !$0.isNewline }
+      return Self(body: String(firstLine.prefix(titleCharacters)), file: file)
     }
     let formatted = server == nil ? format(name, arguments: values) : nil
     let title = formatted ?? humanized(name, server: server)
@@ -123,26 +136,40 @@ nonisolated struct ToolTitle {
     }
   }
 
-  /// Tools titled by a verb and the first argument present among `keys`.
-  private static let argumentTitles: [String: (verb: String, keys: [String])] = [
+  /// A tool's explicit file operand. Patterns, commands and multi-file patches have no single target.
+  private static func fileArgument(_ name: String, arguments: [String: Any]) -> (
+    verb: String, path: String
+  )? {
+    if name == "apply_patch", let changes = arguments["changes"] as? [[String: Any]],
+      changes.count == 1, let path = changes.first?["path"] as? String, !path.isEmpty
+    {
+      return ("Edit", path)
+    }
+    guard let (verb, keys) = fileArguments[name],
+      let path = keys.lazy.compactMap({ arguments[$0] as? String }).first(where: { !$0.isEmpty })
+    else { return nil }
+    return (verb, path)
+  }
+
+  private static let fileArguments: [String: (verb: String, keys: [String])] = [
     "sys_os_read": ("Read", ["path"]), "sys_os_write": ("Write", ["path"]),
     "sys_os_edit": ("Edit", ["path"]), "Read": ("Read", ["file_path"]),
     "Write": ("Write", ["file_path"]), "Edit": ("Edit", ["file_path"]),
     "MultiEdit": ("Edit", ["file_path"]), "NotebookEdit": ("Edit", ["notebook_path"]),
     "read": ("Read", ["filePath", "path"]), "write": ("Write", ["filePath", "path"]),
-    "edit": ("Edit", ["filePath", "path"]), "Grep": ("Search:", ["pattern"]),
+    "edit": ("Edit", ["filePath", "path"]),
+    "view_image": ("View image", ["path"]),
+  ]
+
+  private static let argumentTitles: [String: (verb: String, keys: [String])] = [
+    "Grep": ("Search:", ["pattern"]),
     "Glob": ("Find files:", ["pattern"]), "WebFetch": ("Web fetch:", ["url"]),
     "sys_session_send": ("Send to session:", ["session_id"]),
   ]
 
-  /// "Edit a.swift", or "Edit 3 files" for a patch touching several.
+  /// The number of changes in a patch without a single named file.
   private static func patchTitle(_ changes: Any?) -> String? {
     guard let changes = changes as? [Any], !changes.isEmpty else { return nil }
-    if changes.count == 1, let path = (changes[0] as? [String: Any])?["path"] as? String,
-      !path.isEmpty
-    {
-      return "Edit \(path)"
-    }
     return "Edit \(changes.count) files"
   }
 

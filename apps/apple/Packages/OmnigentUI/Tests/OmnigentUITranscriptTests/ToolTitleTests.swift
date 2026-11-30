@@ -38,6 +38,7 @@ struct ToolTitleTests {
       ToolCall("apply_patch", [:], "Apply patch"),
       ToolCall("sys_os_read", ["path": "/tmp/foo.py"], "Read /tmp/foo.py"),
       ToolCall("Read", ["file_path": "a"], "Read a"),
+      ToolCall("view_image", ["path": "image.png"], "View image image.png"),
       ToolCall("write", ["filePath": "a"], "Write a"),
       ToolCall("edit", ["path": "a"], "Edit a"),
       ToolCall("NotebookEdit", ["notebook_path": "n"], "Edit n"),
@@ -59,6 +60,29 @@ struct ToolTitleTests {
     for call in cases {
       let title = ToolTitle.text(tool: call.tool, arguments: try json(call.arguments))
       #expect(title == call.expected, "\(call.tool)")
+    }
+  }
+
+  @Test("Only an explicit single file operand can open, including long names")
+  func fileTargets() throws {
+    let path = String(repeating: "part/", count: 50) + "notes.txt"
+    let single = try json(["changes": [["path": path]]])
+    let patch = ToolTitle.formatted(tool: "apply_patch", arguments: single)
+    #expect(patch.body.count == 200 && patch.file?.path == path)
+    let change = "diff: +new line\nkind: type: add\npath: notes.txt"
+    let displayed = "changes: " + change
+    #expect(
+      ToolTitle.formatted(tool: "apply_patch", arguments: displayed).file?.path == "notes.txt")
+    #expect(
+      ToolTitle.formatted(tool: "apply_patch", arguments: displayed + "\n" + change).file == nil)
+    #expect(
+      ToolTitle.formatted(tool: "apply_patch", arguments: displayed + "\n[Truncated]").file == nil)
+    let multiple = try json(["changes": [["path": "one"], ["path": "two"]]])
+    #expect(ToolTitle.formatted(tool: "apply_patch", arguments: multiple).file == nil)
+    for tool in ["Bash", "Glob", "mcp__example__read"] {
+      #expect(
+        ToolTitle.formatted(tool: tool, arguments: #"{"path":"notes.txt","pattern":"notes.txt"}"#)
+          .file == nil)
     }
   }
 
