@@ -43,11 +43,14 @@
     "a.pptx",
     "a.db",
     "a.sqlite",
-    "a.sqlite3"
+    "a.sqlite3",
+    "a.mp4",
+    "Screen Recording.MOV",
+    "a.webm"
   ],
   "filesystemLimitMiB": 50,
   "unsupportedNames": [
-    "a.mp4",
+    "a.avi",
     "a.mp3",
     "unknown"
   ],

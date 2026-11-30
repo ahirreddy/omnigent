@@ -1,6 +1,6 @@
 //! What may be attached: filename and media-type validation, size caps, and bounded file reads.
 //!
-//! Archives, Office documents and databases go to the agent as files under the server's
+//! Archives, Office documents, databases and supported videos go to the agent as files under the server's
 //! `filesystem_attachments` policy (the web's `classifyAttachment`).
 
 use serde_json::Value;
@@ -30,7 +30,7 @@ pub const FILESYSTEM_MEDIA_TYPE: &str = "application/octet-stream";
 /// Extensions delivered as files when the server reports no policy (the server's
 /// `DEFAULT_FILESYSTEM_ATTACHMENT_EXTENSIONS`).
 pub const DEFAULT_FILESYSTEM_EXTENSIONS: &[&str] = &[
-    ".zip", ".docx", ".xlsx", ".pptx", ".db", ".sqlite", ".sqlite3",
+    ".zip", ".docx", ".xlsx", ".pptx", ".db", ".sqlite", ".sqlite3", ".mp4", ".mov", ".webm",
 ];
 
 /// Which uploads the server delivers to the agent as files (`/v1/info.filesystem_attachments`).
@@ -91,7 +91,7 @@ impl FilesystemAttachments {
         let mut defaults: Vec<&str> = DEFAULT_FILESYSTEM_EXTENSIONS.to_vec();
         defaults.sort_unstable();
         if extensions == defaults {
-            "images, PDF, text/code, archives, office documents, and databases".to_owned()
+            "images, PDF, text/code, archives, office documents, databases, and MP4, MOV, and WebM videos".to_owned()
         } else if extensions.is_empty() {
             "images, PDF, and text/code files".to_owned()
         } else {
@@ -268,7 +268,7 @@ pub fn resolve_media_type(
 /// such as `charset` are dropped), its extension and the server's filesystem `policy`.
 ///
 /// An extension the policy lists is delivered as a file ([`FILESYSTEM_MEDIA_TYPE`]), whatever
-/// type was declared; a default one it leaves out is refused rather than inlined. Images keep
+/// type was declared; a default one it leaves out needs `all_types` to be delivered. Images keep
 /// their declared `image/*` type; a known image extension with no declared type (or
 /// `application/octet-stream`) gets its standard type. PDFs, `text/*` and the JSON/JavaScript/
 /// notebook application types are kept. Anything else with a known text or code extension is sent
@@ -311,7 +311,11 @@ pub fn resolve_media_type_under(
             return Ok(FILESYSTEM_MEDIA_TYPE.to_owned());
         }
         if DEFAULT_FILESYSTEM_EXTENSIONS.contains(&suffix.as_str()) {
-            return Err(unsupported());
+            return if policy.all_types {
+                Ok(FILESYSTEM_MEDIA_TYPE.to_owned())
+            } else {
+                Err(unsupported())
+            };
         }
     }
     if mime.starts_with("image/") {
@@ -628,13 +632,19 @@ mod tests {
              .har, .zip files are supported."
         );
         assert_eq!(resolved("photo.png", None, &policy), "image/png");
-        assert!(resolved("movie.mp4", None, &policy).starts_with("refused"));
+        for (name, mime) in [
+            ("movie.mp4", "video/mp4"),
+            ("movie.MOV", "text/plain"),
+            ("movie.webm", "video/webm"),
+        ] {
+            assert!(resolved(name, Some(mime), &policy).starts_with("refused"));
+        }
         let everything = FilesystemAttachments {
             all_types: true,
             ..policy
         };
         assert_eq!(
-            resolved("movie.mp4", None, &everything),
+            resolved("movie.MOV", Some("text/plain"), &everything),
             FILESYSTEM_MEDIA_TYPE
         );
         assert_eq!(resolved("notes.md", None, &everything), "text/plain");
@@ -659,9 +669,17 @@ mod tests {
         assert_eq!(none.extensions, Vec::<String>::new());
         assert_eq!(none.supported_types(), "images, PDF, and text/code files");
         assert!(resolved("a.zip", None, &none).starts_with("refused"));
+        let mp4_only = FilesystemAttachments::from_info(&serde_json::json!({
+            "filesystem_attachments": {"extensions": [".mp4"], "all_types": false}
+        }));
+        assert_eq!(
+            resolved("clip.MP4", Some("video/mp4"), &mp4_only),
+            FILESYSTEM_MEDIA_TYPE
+        );
+        assert!(resolved("clip.mov", Some("text/plain"), &mp4_only).starts_with("refused"));
         assert_eq!(
             FilesystemAttachments::default().supported_types(),
-            "images, PDF, text/code, archives, office documents, and databases"
+            "images, PDF, text/code, archives, office documents, databases, and MP4, MOV, and WebM videos"
         );
     }
 
