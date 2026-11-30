@@ -161,27 +161,23 @@ nonisolated struct TranscriptRowHeights: Sendable {
     return entry.version == version && abs(entry.width - width) < 0.5
   }
 
-  /// The height to lay `row` out at: measured if it ever was, else estimated.
-  func height(of row: TranscriptTableRow, width: CGFloat) -> CGFloat {
-    if let entry = measured[row.id] { return entry.height }
-    return estimate(row, width: width)
-  }
-
-  /// An estimate for a row not measured yet, scaled by its kind's measurements.
-  func estimate(_ row: TranscriptTableRow, width: CGFloat) -> CGFloat {
-    let raw = Self.rawEstimate(row, width: width)
-    guard let scale = calibration[row.kind], scale.estimated > 0 else { return raw }
+  func estimate(_ estimate: TranscriptRowEstimate, for kind: TranscriptTableRowKind, width: CGFloat)
+    -> CGFloat
+  {
+    let raw = estimate.height(at: width)
+    guard let scale = calibration[kind], scale.estimated > 0 else { return raw }
     return max(1, (raw * CGFloat(scale.measured / scale.estimated)).rounded())
   }
 
   /// Records a measured height.
   mutating func record(
-    _ height: CGFloat, for row: TranscriptTableRow, version: Int, width: CGFloat
+    _ height: CGFloat, for row: TranscriptTableRow, version: Int, width: CGFloat,
+    estimate: TranscriptRowEstimate?
   ) {
     if measured[row.id] == nil {
       var scale = calibration[row.kind] ?? (0, 0)
       scale.measured += Double(height)
-      scale.estimated += Double(Self.rawEstimate(row, width: width))
+      scale.estimated += Double((estimate ?? TranscriptRowEstimate(row)).height(at: width))
       calibration[row.kind] = scale
     }
     measured[row.id] = Measured(version: version, width: width, height: height)
@@ -197,37 +193,56 @@ nonisolated struct TranscriptRowHeights: Sendable {
     measured = measured.filter { ids.contains($0.key) }
   }
 
-  /// A guess from the row's text: lines at an average character width, plus its chrome.
-  static func rawEstimate(_ row: TranscriptTableRow, width: CGFloat) -> CGFloat {
-    let charactersPerLine = max(20, (min(width, 760) - 64) / 7.5)
-    func textHeight(_ text: String) -> CGFloat {
-      var lines: CGFloat = 0
-      for paragraph in text.split(separator: "\n", omittingEmptySubsequences: false) {
-        lines += max(1, (CGFloat(paragraph.count) / charactersPerLine).rounded(.up))
-      }
-      return lines * 20
-    }
+}
+
+/// Paragraph lengths stay valid as the pane resizes, until the message itself changes.
+nonisolated enum TranscriptRowEstimate: Sendable {
+  case fixed(CGFloat)
+  case message(lengths: [Int], padding: CGFloat)
+
+  init(_ row: TranscriptTableRow) {
     switch row.content {
-    case .header: return 24
-    case .footer: return 24
-    case .segment(let entry): return segmentEstimate(entry.segment, textHeight)
+    case .header, .footer: self = .fixed(24)
+    case .segment(let entry): self.init(entry.segment)
     case .block(let entry):
       switch entry.block {
-      case .segment(let segment): return segmentEstimate(segment, textHeight)
-      case .footer: return 32
+      case .segment(let segment): self.init(segment)
+      case .footer: self = .fixed(32)
       }
     }
   }
 
-  private static func segmentEstimate(
-    _ segment: TurnSegment, _ textHeight: (String) -> CGFloat
-  ) -> CGFloat {
+  private init(_ segment: TurnSegment) {
     switch segment {
-    case .worked: return 44
-    case .item(.message(let row)): return textHeight(row.text) + (row.role == .user ? 48 : 56)
-    case .item(.tools(_, let entries)): return 36 * CGFloat(max(1, entries.count)) + 24
-    case .item(.toolFragment): return 36
-    case .item(.activity): return 48
+    case .worked: self = .fixed(44)
+    case .item(.message(let row)):
+      var lengths: [Int] = []
+      var length = 0
+      for character in row.text {
+        if character == "\n" {
+          lengths.append(length)
+          length = 0
+        } else {
+          length += 1
+        }
+      }
+      lengths.append(length)
+      self = .message(lengths: lengths, padding: row.role == .user ? 48 : 56)
+    case .item(.tools(_, let entries)): self = .fixed(36 * CGFloat(max(1, entries.count)) + 24)
+    case .item(.toolFragment): self = .fixed(36)
+    case .item(.activity): self = .fixed(48)
+    }
+  }
+
+  func height(at width: CGFloat) -> CGFloat {
+    switch self {
+    case .fixed(let height): return height
+    case .message(let lengths, let padding):
+      let charactersPerLine = max(20, (min(width, 760) - 64) / 7.5)
+      let lines = lengths.reduce(CGFloat.zero) {
+        $0 + max(1, (CGFloat($1) / charactersPerLine).rounded(.up))
+      }
+      return lines * 20 + padding
     }
   }
 }
@@ -243,6 +258,7 @@ nonisolated struct TranscriptTableModel: Sendable {
   private(set) var heights = TranscriptRowHeights()
   /// The heights the table was last given, by row id.
   private struct GivenHeight: Sendable {
+    let estimate: TranscriptRowEstimate?
     let height: CGFloat
     let width: CGFloat
     let version: Int
@@ -309,21 +325,35 @@ nonisolated struct TranscriptTableModel: Sendable {
   func version(at index: Int) -> Int { versions[ids[index]] ?? 0 }
 
   /// The height row `index` is laid out at.
-  func height(at index: Int) -> CGFloat { heights.height(of: rows[index], width: width) }
+  func height(at index: Int) -> CGFloat {
+    if let measured = heights.measurement(of: ids[index]) { return measured.height }
+    let row = rows[index]
+    return heights.estimate(
+      cachedEstimate(at: index) ?? TranscriptRowEstimate(row), for: row.kind, width: width)
+  }
+
+  private func cachedEstimate(at index: Int) -> TranscriptRowEstimate? {
+    guard let given = provided[ids[index]], given.version == version(at: index) else { return nil }
+    return given.estimate
+  }
 
   /// The height for the table to lay row `index` out at, remembered as what it was given.
   mutating func provideHeight(at index: Int) -> CGFloat {
     let id = ids[index]
     let version = versions[id] ?? 0
     let height: CGFloat
+    let estimate: TranscriptRowEstimate?
     if let measured = heights.measurement(of: id) {
       height = measured.height
+      estimate = nil
     } else if let given = provided[id], given.version == version, given.width == width {
       return given.height
     } else {
-      height = heights.estimate(rows[index], width: width)
+      let raw = cachedEstimate(at: index) ?? TranscriptRowEstimate(rows[index])
+      height = heights.estimate(raw, for: rows[index].kind, width: width)
+      estimate = raw
     }
-    provided[id] = GivenHeight(height: height, width: width, version: version)
+    provided[id] = GivenHeight(estimate: estimate, height: height, width: width, version: version)
     return height
   }
 
@@ -349,7 +379,8 @@ nonisolated struct TranscriptTableModel: Sendable {
   @discardableResult
   mutating func record(_ height: CGFloat, at index: Int) -> Bool {
     let row = rows[index]
-    heights.record(height, for: row, version: version(at: index), width: width)
+    let estimate = cachedEstimate(at: index)
+    heights.record(height, for: row, version: version(at: index), width: width, estimate: estimate)
     guard let given = provided[row.id] else { return false }
     return abs(given.height - height) >= 0.5
   }

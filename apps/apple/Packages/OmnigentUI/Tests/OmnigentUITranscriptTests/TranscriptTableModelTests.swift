@@ -273,3 +273,28 @@ struct TranscriptTableModelTests {
     #expect(rows(streamed).last?.content == next.last?.content)
   }
 }
+
+extension TranscriptTableModelTests {
+  @Test(
+    "Resizing an unmeasured message preserves grapheme and blank-line heights and reflects edits",
+    arguments: [false, true])
+  func resizedEstimates(isCLI: Bool) throws {
+    var model = TranscriptTableModel()
+    let memo = TranscriptLayoutMemo()
+    let text = String(repeating: "👩🏽‍💻", count: 45) + "\n\n"
+    var conversation = ConversationViewState(
+      header: TranscriptFixture.header, rows: [TranscriptFixture.answer("answer", text)])
+    _ = model.replaceRows(memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: false))
+    let index = try #require(model.rows.firstIndex { $0.kind == .answer })
+    _ = model.setWidth(214)
+    #expect(model.provideHeight(at: index) == 156)
+    _ = model.setWidth(760)
+    #expect(model.provideHeight(at: index) == 116)
+
+    conversation.rows[0].text = String(repeating: "界", count: 110)
+    _ = model.replaceRows(memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: false))
+    #expect(model.provideHeight(at: index) == 96)
+    _ = model.setWidth(214)
+    #expect(model.provideHeight(at: index) == 176)
+  }
+}
