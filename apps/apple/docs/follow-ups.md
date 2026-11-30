@@ -197,11 +197,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   ID, background launch, the saved sign-in), and check that `BGAppRefreshTask` runs. The
   Simulator can't verify either; see [phone-supervision.md](phone-supervision.md).
 - [ ] **Sub-agents:** a running child's elapsed time uses the wall clock.
-- [ ] **iPhone:** transcript content shows briefly under the dock and composer while the layout
-  settles.
+- [x] **iPhone:** the first populated transcript layout and a rotation keep the latest row
+  above the decision dock and composer. A reader partway up keeps their row on resize.
 - [ ] **iPhone and iPad collection transcript** (the default list; `stack` falls back):
-  - Previous and next message keys and Jump to top: the table wrapper has neither, on the Mac
-    either.
+  - [x] Previous and next user message buttons support Option-Command-Up/Down. Scrolling up
+    reveals Jump to the first message, which reads earlier pages and lands at the beginning.
   - Check on a device: the bars' soft scroll-edge effect over the UIKit scroll view, and the
     rows sliding with the keyboard for a reader at the end.
 - [ ] **iPhone and iPad text rows** (the collection list's default, `TranscriptCollectionTextView`;

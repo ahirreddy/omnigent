@@ -1,0 +1,82 @@
+#if os(iOS)
+  import OmnigentViewTesting
+  import Testing
+  import UIKit
+
+  @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
+
+  extension TranscriptCollectionScrollingTests {
+    @Test("Scrolling up reveals Jump to first message and two older pages land together")
+    func jumpToFirst() async throws {
+      let conversation = collectionSession(turns: 35)
+      let screen = try await collectionScreen(conversation, actions: pagingActions)
+      defer { screen.window.close() }
+      conversation.state.hasMoreHistory = true
+      await screen.settle()
+      await screen.drag(to: screen.offset - 240)
+      let before = try #require(screen.controller.readingAnchor())
+      try await screen.window.activate("transcript-jump-top")
+      #expect(log.entries == ["older"], "\(log.entries)")
+      conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(2, startingAt: 5), at: 0)
+      conversation.state.revision += 1
+      conversation.state.historyReads += 1
+      await screen.settle()
+      #expect(screen.isReading(before))
+      #expect(log.entries == ["older", "older"], "\(log.entries)")
+      conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(2, startingAt: 1), at: 0)
+      conversation.state.revision += 1
+      conversation.state.historyReads += 1
+      conversation.state.hasMoreHistory = false
+      await screen.settle()
+      #expect(abs(screen.offset - screen.controller.minimumOffset) <= 1)
+      #expect(!screen.controller.follow.follows)
+      #expect(!screen.controller.position.seeksTop)
+    }
+
+    @Test("A gesture takes over a pending jump, and a page without progress ends a later retry")
+    func takeOverJumpToFirst() async throws {
+      let conversation = collectionSession(turns: 35)
+      let screen = try await collectionScreen(conversation, actions: pagingActions)
+      defer { screen.window.close() }
+      conversation.state.hasMoreHistory = true
+      await screen.settle()
+      let controller = screen.controller
+      controller.jumpToTop()
+      await screen.drag(to: screen.offset - 300)
+      let before = try #require(controller.readingAnchor())
+      conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(2, startingAt: 5), at: 0)
+      conversation.state.revision += 1
+      conversation.state.historyReads += 1
+      await screen.settle()
+      #expect(screen.isReading(before))
+      #expect(!controller.position.seeksTop)
+      #expect(log.entries == ["older"], "\(log.entries)")
+      controller.jumpToTop()
+      conversation.state.historyReads += 1
+      await screen.settle()
+      #expect(abs(screen.offset - controller.minimumOffset) <= 1)
+      #expect(!controller.position.seeksTop)
+      #expect(log.entries == ["older", "older"], "\(log.entries)")
+    }
+
+    @Test("Jump to first joins a pending read that finishes without adding an older page")
+    func joinPendingTopPage() async throws {
+      let conversation = collectionSession(turns: 35)
+      let screen = try await collectionScreen(conversation, actions: pagingActions)
+      defer { screen.window.close() }
+      conversation.state.hasMoreHistory = true
+      conversation.state.isLoadingHistory = true
+      await screen.settle()
+      screen.controller.jumpToTop()
+      screen.controller.jumpToTop()
+      #expect(log.entries.isEmpty)
+      conversation.state.isLoadingHistory = false
+      conversation.state.historyReads += 1
+      await screen.settle()
+      #expect(log.entries.isEmpty)
+      #expect(!screen.controller.position.seeksTop)
+      #expect(abs(screen.offset - screen.controller.minimumOffset) <= 1)
+    }
+  }
+#endif

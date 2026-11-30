@@ -12,6 +12,41 @@
   @Suite("Transcript collection sizes", .serialized)
   @MainActor
   struct TranscriptCollectionSizesTests {
+    @Test("The first populated layout and rotation put the latest row above the decision dock")
+    func firstLayoutClearsDock() async throws {
+      var state = collectionSession().state
+      state.decisions = [PreviewData.codexCommand]
+      let chat = ConversationScreen(
+        state: state, composer: ComposerViewState(), draft: ComposerDraft(.constant("")),
+        showsInspector: .constant(false), mode: .constant(.chat), actions: ConversationActions(),
+        composerActions: ComposerActions(send: {})
+      ) { EmptyView() }.environment(\.layoutWidth, .compact)
+      let window = try InProcessWindow(chat, width: 320, height: 740)
+      defer { window.close() }
+      let list = try #require(
+        window.views(UICollectionView.self).first { $0.delegate is TranscriptCollectionController })
+      let controller = try #require(list.delegate as? TranscriptCollectionController)
+      for size in [
+        CGSize(width: 320, height: 740), CGSize(width: 740, height: 320),
+        CGSize(width: 375, height: 812),
+      ] {
+        window.window.frame.size = size
+        window.window.layoutIfNeeded()
+        for _ in 0..<2 {
+          #expect(!list.visibleCells.isEmpty)
+          #expect(abs(list.contentOffset.y - controller.maximumOffset) < 1)
+          let bottom = list.convert(
+            CGPoint(x: 0, y: controller.offsets.contentHeight), to: window.window
+          ).y
+          let dock = try window.element("decision-dock").accessibilityFrame
+          #expect(
+            dock.height > 0 && bottom <= dock.minY + 1, "Latest row ends at \(bottom), dock \(dock)"
+          )
+          await window.settle(.milliseconds(16))
+        }
+      }
+    }
+
     @Test("The keyboard and a taller composer keep a follower at the end and a reader in place")
     func keyboardInsets() async throws {
       let conversation = collectionSession()

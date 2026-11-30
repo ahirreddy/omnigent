@@ -117,6 +117,7 @@
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
       guard !isAdjusting else { return }
+      scrollFeed.moved(to: scrollView.contentOffset.y + insets.top)
       follow.geometryChanged(isNearBottom: isNearBottom)
       checkOlderHistory()
       reportVisibleRows()
@@ -152,20 +153,15 @@
       pinBottom()
     }
 
-    /// A tap on the status bar scrolls to the top: the reader asked for earlier rows.
-    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-      follow.readEarlier()
-      return true
-    }
-
-    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
-      checkOlderHistory()
-    }
-
     /// The reader started or stopped dragging or flinging: idle measuring waits until they stop.
     func scrollPhaseChanged(isScrolling: Bool) {
       guard isScrolling != isUserScrolling else { return }
       isUserScrolling = isScrolling
+      if isScrolling {
+        cancelSeekingTop()
+        scrollFeed.moved(to: collectionView.contentOffset.y + insets.top)
+      }
+      scrollFeed.phaseChanged(isScrolling)
       // A reader's drag ends a scroll animation.
       if isScrolling { isJumpingToEnd = false }
       if follow.scrollPhaseChanged(isUserScrolling: isScrolling) { pinBottom() }
@@ -295,6 +291,7 @@
 
     /// Follows the newest row again from the end; a short way scrolls there, a long one jumps.
     func jumpToLatest() {
+      cancelSeekingTop()
       follow.jumpToLatest()
       let isNear =
         maximumOffset - collectionView.contentOffset.y < visibleHeight * Self.animatedJumpReach
@@ -309,6 +306,7 @@
 
     /// Scrolls row `id` into view; a row the list does not have yet is shown once it does.
     func show(_ id: String, at placement: Placement) {
+      cancelSeekingTop()
       // A reader sent to a row is not then framed at the latest turn.
       needsFraming = false
       guard let index = model.index(of: id), offsets.count == model.rows.count else {

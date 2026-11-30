@@ -101,6 +101,11 @@
     var needsFraming = false
     var pendingShow: (id: String, placement: Placement)?
     var historyPrefetch = TranscriptHistoryPrefetch()
+    let position = TranscriptReadingPosition()
+    let scrollFeed = TranscriptScrollFeed()
+    var sourceTopRow: () -> String? = { nil }
+    var holdRows: () -> Void = {}
+    var releaseRows: () -> Void = {}
     var seeksLinkedMessage: () -> Bool = { false }
     var isShown = true
 
@@ -191,6 +196,9 @@
           restore(change.inserted.lowerBound == 1 && !change.inserted.isEmpty ? pageAnchor : anchor)
         }
       }
+      if previous?.header.id == state.header.id, previous?.rows.first?.id != state.rows.first?.id {
+        firstRowChanged()
+      }
       if let pendingShow, model.index(of: pendingShow.id) != nil {
         show(pendingShow.id, at: pendingShow.placement)
       }
@@ -208,6 +216,8 @@
         follow.reset()
         needsFraming = true
         pendingShow = nil
+        cancelSeekingTop()
+        position.reset()
         historyPrefetch = TranscriptHistoryPrefetch()
       }
     }
@@ -253,18 +263,6 @@
 
     /// Whether the transcript has rows besides its header and footer.
     var hasRows: Bool { model.rows.count > 2 }
-
-    /// Frames a session's latest turn once its rows are there and the viewport has its size.
-    /// - Returns: Whether it framed now.
-    func frameIfReady() -> Bool {
-      guard needsFraming, hasRows, state?.isHydrating == false, model.width > 0,
-        collectionView.bounds.height > 0, offsets.count == model.rows.count
-      else { return false }
-      needsFraming = false
-      frameLatestTurn()
-      checkOlderHistory()
-      return true
-    }
 
     /// Puts a change into the collection view without animation; kept rows on screen show their
     /// new content and are measured now, in this pass.

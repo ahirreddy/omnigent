@@ -132,7 +132,7 @@
   struct TranscriptCollectionScrollingTests {
     let log = HostLog()
 
-    private var pagingActions: ConversationActions {
+    var pagingActions: ConversationActions {
       var actions = ConversationActions()
       let log = self.log
       actions.loadOlder = { log.add("older") }

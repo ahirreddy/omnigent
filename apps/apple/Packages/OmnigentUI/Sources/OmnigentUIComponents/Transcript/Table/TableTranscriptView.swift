@@ -74,22 +74,14 @@
       .onChange(of: TranscriptSends(state)) { previous, latest in
         if latest.hasNewSend(since: previous) { jumpToLatest() }
       }
-      #if os(macOS)
-        // The count too: a read that starts and ends between two renders never shows as
-        // loading.
-        .onChange(of: HistoryRead(isLoading: state.isLoadingHistory, ended: state.historyReads)) {
-          if !$1.isLoading { controller.olderHistoryEnded() }
-        }
-      #endif
+      // A read can start and finish between renders.
+      .onChange(of: HistoryRead(isLoading: state.isLoadingHistory, ended: state.historyReads)) {
+        if !$1.isLoading { controller.olderHistoryEnded() }
+      }
       .task(id: state.header.id) { pacer.release() }
       #if os(macOS)
         .overlay { TableMessageKeys(keys: keys, controller: controller) }
-        .modifier(
-          JumpToTopReveal(
-            hasMoreHistory: state.hasMoreHistory && actions.loadOlder != nil,
-            isLoading: state.isLoadingHistory, jump: { controller.jumpToTop() },
-            feed: controller.scrollFeed)
-        )
+        .modifier(jumpToTopControl)
         .transcriptSelectionPopup(
           reply: actions.replyWithSelection, ask: actions.askInSideChat,
           feed: controller.scrollFeed)
@@ -111,6 +103,9 @@
       .background { if appearance.isCLI { CLICanvas() } }
       .cliPalette()
       .accessibilityIdentifier("transcript-\(state.header.id)")
+      #if os(iOS)
+        .modifier(jumpToTopControl)
+      #endif
       // Outside the transcript's identifier, which would replace the pill's own.
       .overlay(alignment: .bottom) {
         TableJumpPill(model: pill) { jumpToLatest() }
@@ -135,6 +130,13 @@
       #endif
     }
 
+    private var jumpToTopControl: JumpToTopReveal {
+      JumpToTopReveal(
+        hasMoreHistory: state.hasMoreHistory && actions.loadOlder != nil,
+        isLoading: state.isLoadingHistory, jump: { controller.jumpToTop() },
+        feed: controller.scrollFeed)
+    }
+
     /// Hands the controller the callbacks that reach this view's state.
     private func wireController() {
       controller.seeksLinkedMessage = { [focus, session = state.header.id] in
@@ -142,12 +144,12 @@
       }
       #if os(macOS)
         controller.animatesJumps = Theme.Motion.isEnabled && !reduceMotion
-        controller.sourceTopRow = { [liveRows, state] in
-          (liveRows?.read().rows ?? state.rows).first?.id
-        }
-        controller.holdRows = { [pacer] in pacer.hold() }
-        controller.releaseRows = { [pacer] in pacer.release() }
       #endif
+      controller.sourceTopRow = { [liveRows, state] in
+        (liveRows?.read().rows ?? state.rows).first?.id
+      }
+      controller.holdRows = { [pacer] in pacer.hold() }
+      controller.releaseRows = { [pacer] in pacer.release() }
       controller.showPill = { [pill] in if pill.pill != $0 { pill.pill = $0 } }
       controller.visibleRowsChanged = { [rail] order, visible in
         guard rail.turns.count >= 2 else { return }
