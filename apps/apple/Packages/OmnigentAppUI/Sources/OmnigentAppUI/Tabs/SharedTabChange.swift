@@ -132,6 +132,10 @@ extension SessionTabGroups {
       let current = group.snapshot
       let before = previous
       previous = current
+      if readingPlaces[sessionID] != nil, before.tabs != current.tabs {
+        let open = Set(current.tabs.map(\.id))
+        readingPlaces[sessionID] = readingPlaces[sessionID]?.filter { open.contains($0.key) }
+      }
       if let shareTabs, !receivingSharedTabs,
         let change = SharedTabChange(from: before, to: current)
       {

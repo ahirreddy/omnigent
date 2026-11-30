@@ -114,9 +114,23 @@ extension SessionChromeWindowTests {
     #expect(panel.maxX == window.screen.host.bounds.maxX, "\(panel)")
 
     // Another session has its own panel state: this one's stays open for when it is back.
-    window.session.tabs.show(.session("conv_c"))
-    try await Task.sleep(for: .milliseconds(400))
-    window.session.tabs.chrome("conv_c").panel.isShown = false
+    let next = ChromeWindow.sideChat
+    window.session.tabs.show(.session(next))
+    try await settle(window.screen, until: "the incoming workspace") {
+      window.session.workspace(of: next) != nil
+    }
+    window.session.tabs.chrome(next).panel.isShown = true
+    try await window.settleUntilPanelOpen()
+    try await settle(window.screen, untilShowing: "beta-notes.txt")
+    window.session.tabs.show(.session(ChromeWindow.shown))
+    try await settle(window.screen, untilShowing: "alpha-notes.txt")
+    window.session.tabs.show(.session(next))
+    window.screen.settle(0.01)
+    let column = try #require(window.panelColumn)
+    let files = try window.screen.shownText(under: column)
+    #expect(!files.contains("alpha-notes.txt"))
+    try await settle(window.screen, untilShowing: "beta-notes.txt")
+    window.session.tabs.chrome(next).panel.isShown = false
     try await Task.sleep(for: .milliseconds(100))
     try await window.settleUntilPanelClosed("for the other session, by its own choice")
     window.session.tabs.show(.session(ChromeWindow.shown))

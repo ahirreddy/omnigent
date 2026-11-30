@@ -212,7 +212,8 @@
         historyPrefetch.requestedTop = nil
         return
       }
-      guard isShown, !needsFraming, !seeksLinkedMessage(), !position.seeksTop, !state.isHydrating,
+      guard isShown, !needsFraming, linkedMessageID() == nil, !position.seeksTop,
+        !state.isHydrating,
         !state.isLoadingHistory,
         actions.loadOlder != nil
       else { return }

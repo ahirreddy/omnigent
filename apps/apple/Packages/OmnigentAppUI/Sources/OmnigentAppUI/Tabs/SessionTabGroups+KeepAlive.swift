@@ -1,6 +1,15 @@
 import Foundation
+import OmnigentUIComponents
 
 extension SessionTabGroups {
+  func readingPlace(for tab: AppTab) -> TranscriptReadingPlace? {
+    guard tab.content.conversationID != nil, let owner = tab.content.sessionID else { return nil }
+    if let place = readingPlaces[owner]?[tab.id] { return place }
+    let place = TranscriptReadingPlace()
+    readingPlaces[owner, default: [:]][tab.id] = place
+    return place
+  }
+
   /// The tabs whose content stays built: the shown tab and the most recently shown chats and
   /// side chats of the live sessions (``liveSessionIDs``), this session's or another's, `limit`
   /// conversations at most. A split session shows two tabs, one in each pane. A shown tab of

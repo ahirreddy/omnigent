@@ -69,7 +69,7 @@ public struct WorkspaceInspector: View {
           .padding(.bottom, Theme.Spacing.small)
       }
       Divider()
-      content
+      content.id(state.header.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .background(ThemeColor.surface)

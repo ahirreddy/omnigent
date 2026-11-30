@@ -388,9 +388,11 @@
 
     func setShown(_ isShown: Bool) {
       guard isShown != self.isShown else { return }
+      if !isShown { saveReadingPlace() }
       self.isShown = isShown
       guard isShown else { return }
       collectionView.setNeedsLayout()
+      if !needsFraming { frameLinkedMessage() }
       checkOlderHistory()
       schedulePrefetch()
     }

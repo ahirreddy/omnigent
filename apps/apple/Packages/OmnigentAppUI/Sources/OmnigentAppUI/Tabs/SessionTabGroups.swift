@@ -57,6 +57,8 @@ public final class SessionTabGroups {
   @ObservationIgnored private(set) var recentTabs: [String] = []
   /// Each chat's Chat or Terminal choice, by session (see ``viewChoice(_:)``).
   @ObservationIgnored var viewChoices: [String: SessionViewChoice] = [:]
+  /// Reading positions belong to individual tabs in this window and account.
+  @ObservationIgnored var readingPlaces: [String: [String: TranscriptReadingPlace]] = [:]
   /// Each session's toolbar and right-panel state, by session (see ``chrome(_:)``).
   @ObservationIgnored var chromes: [String: SessionChromeState] = [:]
 
@@ -265,6 +267,7 @@ public final class SessionTabGroups {
   public func removeSessions(_ sessionIDs: Set<String>) {
     trimGrids(removing: sessionIDs)
     for sessionID in sessionIDs {
+      readingPlaces[sessionID] = nil
       if let group = groups.removeValue(forKey: sessionID) { retire(group) }
     }
     recentSessions.removeAll(where: sessionIDs.contains)
@@ -293,6 +296,7 @@ public final class SessionTabGroups {
     groups = [:]
     for group in previous.values { releaseGroup(group) }
     recentSessions = []
+    readingPlaces = [:]
     recentTabs = []
     viewChoices = [:]
     chromes = [:]

@@ -108,13 +108,14 @@
   func collectionScreen(
     _ conversation: LiveConversation, actions: ConversationActions = ConversationActions(),
     size: CGSize = CGSize(width: 393, height: 852), layoutWidth: LayoutWidth = .compact,
-    renderer: MessageTextRenderer = .launchValue
+    renderer: MessageTextRenderer = .launchValue, readingPlace: TranscriptReadingPlace? = nil
   ) async throws -> CollectionScreen {
     let surroundings = CollectionSurroundings()
     surroundings.layoutWidth = layoutWidth
     surroundings.renderer = renderer
     let window = try InProcessWindow(
-      CollectionHost(conversation: conversation, surroundings: surroundings, actions: actions),
+      CollectionHost(conversation: conversation, surroundings: surroundings, actions: actions)
+        .environment(\.transcriptReadingPlace, readingPlace),
       width: size.width, height: size.height,
       horizontalSizeClass: layoutWidth == .regular ? .regular : .compact)
     await window.settle(.milliseconds(300))
@@ -184,6 +185,23 @@
       for _ in 0..<20 where !screen.isAtEnd { await screen.settle(.milliseconds(100)) }
       #expect(screen.isAtEnd, "\(screen.offset) of \(screen.controller.maximumOffset)")
       #expect(screen.controller.follow.follows)
+    }
+
+    @Test("An evicted compact chat returns to the same point in its historical row")
+    func reopenReadingPlace() async throws {
+      let place = TranscriptReadingPlace()
+      let conversation = collectionSession(turns: 24)
+      let first = try await collectionScreen(conversation, readingPlace: place)
+      await first.drag(to: first.offset - 1_400)
+      let anchor = try #require(first.controller.readingAnchor())
+      first.controller.setShown(false)
+      first.window.close()
+
+      let reopened = try await collectionScreen(conversation, readingPlace: place)
+      defer { reopened.window.close() }
+      #expect(reopened.controller !== first.controller)
+      #expect(reopened.isReading(anchor))
+      #expect(!reopened.controller.follow.follows)
     }
 
     @Test("Jump to latest lands at the end when the bars below change during its scroll")

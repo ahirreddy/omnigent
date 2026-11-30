@@ -30,7 +30,7 @@
         collectionView.bounds.height > 0, offsets.count == model.rows.count
       else { return false }
       needsFraming = false
-      frameLatestTurn()
+      frameOpening()
       checkOlderHistory()
       return true
     }

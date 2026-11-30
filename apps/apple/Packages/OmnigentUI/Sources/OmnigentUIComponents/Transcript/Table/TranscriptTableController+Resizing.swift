@@ -193,13 +193,17 @@
       }
       probe("transcript tab", isShown ? "shown, \(follow)" : "hidden")
       if !isShown {
+        saveReadingPlace()
         hiddenAnchor = widthAnchor()
         self.isShown = false
         resumeCursorRects()
         return
       }
       self.isShown = true
-      defer { checkOlderHistory() }
+      defer {
+        if !needsFraming { frameLinkedMessage() }
+        checkOlderHistory()
+      }
       let anchor = hiddenAnchor
       hiddenAnchor = nil
       if syncWidth() {

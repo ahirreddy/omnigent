@@ -94,7 +94,9 @@
     var needsFraming = false
     var pendingShow: (id: String, placement: Placement)?
     var historyPrefetch = TranscriptHistoryPrefetch()
-    var seeksLinkedMessage: () -> Bool = { false }
+    var linkedMessageID: () -> String? = { nil }
+    var locateMessage: (String) -> String? = { _ in nil }
+    var readingPlace: TranscriptReadingPlace?
     var isShown = true
     /// The window whose cursor rects a reader's scroll paused (``pauseCursorRects(_:)``).
     weak var cursorRectsWindow: NSWindow?
@@ -277,7 +279,7 @@
         clipView.bounds.height > 0
       else { return false }
       needsFraming = false
-      frameLatestTurn()
+      frameOpening()
       checkOlderHistory()
       return true
     }

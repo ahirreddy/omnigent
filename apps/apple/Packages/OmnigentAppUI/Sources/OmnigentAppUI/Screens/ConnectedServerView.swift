@@ -377,6 +377,7 @@ extension ConnectedServerView {
       }
     }
     .id(tab.id)
+    .environment(\.transcriptReadingPlace, tabs.readingPlace(for: tab))
     .tabOverviewSource(for: tab, in: tabs)
   }
 

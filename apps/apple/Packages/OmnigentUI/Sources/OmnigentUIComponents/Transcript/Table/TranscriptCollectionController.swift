@@ -106,7 +106,9 @@
     var sourceTopRow: () -> String? = { nil }
     var holdRows: () -> Void = {}
     var releaseRows: () -> Void = {}
-    var seeksLinkedMessage: () -> Bool = { false }
+    var linkedMessageID: () -> String? = { nil }
+    var locateMessage: (String) -> String? = { _ in nil }
+    var readingPlace: TranscriptReadingPlace?
     var isShown = true
 
     var isAdjusting = false

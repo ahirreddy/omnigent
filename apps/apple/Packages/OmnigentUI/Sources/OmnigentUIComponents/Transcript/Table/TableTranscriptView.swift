@@ -36,6 +36,7 @@
     @State private var keys = TranscriptTableKeys()
     @Environment(\.transcriptAppearance) private var appearance
     @Environment(\.transcriptFocus) private var focus
+    @Environment(\.transcriptReadingPlace) private var readingPlace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -139,8 +140,9 @@
 
     /// Hands the controller the callbacks that reach this view's state.
     private func wireController() {
-      controller.seeksLinkedMessage = { [focus, session = state.header.id] in
-        focus?.messageID(in: session) != nil
+      controller.readingPlace = readingPlace
+      controller.linkedMessageID = { [focus, session = state.header.id] in
+        focus?.messageID(in: session)
       }
       #if os(macOS)
         controller.animatesJumps = Theme.Motion.isEnabled && !reduceMotion
@@ -223,6 +225,8 @@
       pacer.warmup.warm(state.rows)
       let isCLI = appearance.isCLI
       let rows = layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
+      let focus = messageFocus(state)
+      controller.locateMessage = focus.locate
       return TranscriptTableList(
         rows: rows, state: state, actions: actions, isCLI: isCLI, controller: controller
       )
@@ -242,7 +246,7 @@
       }
       .modifier(PacedWhileShown(pacer: pacer))
       .modifier(TableShownWatch(controller: controller))
-      .modifier(messageFocus(state))
+      .modifier(focus)
       .countsRenders("rows")
     }
 
@@ -343,6 +347,12 @@
     }
 
     extension TranscriptTableList: NSViewRepresentable {
+      func makeCoordinator() -> TranscriptListController { controller }
+
+      static func dismantleNSView(_ view: NSScrollView, coordinator: TranscriptListController) {
+        coordinator.saveReadingPlace()
+      }
+
       func makeNSView(context: Context) -> NSScrollView { controller.scrollView }
 
       /// It fills a size it is offered, with no layout of the scroll view's own; anything else
@@ -372,6 +382,12 @@
     }
 
     extension TranscriptTableList: UIViewRepresentable {
+      func makeCoordinator() -> TranscriptListController { controller }
+
+      static func dismantleUIView(_ view: UICollectionView, coordinator: TranscriptListController) {
+        coordinator.saveReadingPlace()
+      }
+
       func makeUIView(context: Context) -> UICollectionView { controller.collectionView }
 
       func updateUIView(_ view: UICollectionView, context: Context) {

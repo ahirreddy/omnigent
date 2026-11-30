@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentUIComponents
 import Testing
 
 @testable import OmnigentAppUI
@@ -229,6 +230,27 @@ struct TabStoreTests {
     #expect(store.liveSessionIDs == ["a", "b"])
     store.close("2")
     #expect(store.liveSessionIDs == ["a"])
+  }
+
+  @Test("A chat keeps its viewport within its own tab and window until the account changes")
+  func readingPlaceScope() throws {
+    let first = SessionTabGroups()
+    let second = SessionTabGroups()
+    let group = first.group("s1")
+    let tab = try #require(group.tabs.first)
+    let place = try #require(first.readingPlace(for: tab))
+    let child = group.open(.sideChatSession(parentID: "s1", childID: "child"))
+    let childPlace = try #require(first.readingPlace(for: child))
+    #expect(childPlace !== place)
+    #expect(first.readingPlace(for: group.open(.newTab)) == nil)
+    first.show(.session("s2"))
+    first.show(.session("s1"))
+    #expect(first.readingPlace(for: tab) === place)
+    let otherWindow = try #require(second.readingPlace(for: tab))
+    #expect(otherWindow !== place)
+    first.reset()
+    let newAccount = try #require(first.readingPlace(for: tab))
+    #expect(newAccount !== place)
   }
 
   @Test("Every change notifies the window so it can save")
