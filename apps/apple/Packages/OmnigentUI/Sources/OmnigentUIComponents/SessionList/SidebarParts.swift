@@ -178,26 +178,12 @@ struct QuickFilterRow: View {
   let filter: SessionFilter
   let isActive: Bool
   let count: Int?
+  var live: SidebarLive?
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      HStack {
-        Label(filter.title, systemImage: filter.systemImage)
-          .neutralSidebarIcon()
-          .fontWeight(isActive ? .semibold : .regular)
-        Spacer()
-        if let count, count > 0 {
-          Text("\(count)")
-            .font(.caption.monospacedDigit().weight(.semibold))
-            .foregroundStyle(filter == .needsResponse ? Theme.attention : Theme.secondary)
-            .padding(.horizontal, Theme.Spacing.small)
-            .padding(.vertical, Theme.Spacing.tiny)
-            .background(ThemeColor.hover, in: Capsule())
-        }
-      }
-      // Height comes from the list's `defaultMinListRowHeight`, as the navigation rows.
-      .contentShape(Rectangle())
+      QuickFilterLabel(filter: filter, isActive: isActive, fallback: count, live: live)
     }
     .buttonStyle(.plain)
     .sidebarSelection(isActive)
@@ -205,6 +191,34 @@ struct QuickFilterRow: View {
     .help(isActive ? "Show all sessions" : "Show only: \(filter.title)")
     .accessibilityHint(isActive ? "Shows all sessions" : "Shows only these sessions")
     .accessibilityIdentifier("quick-filter-\(filter.rawValue)")
+  }
+}
+
+private struct QuickFilterLabel: View {
+  let filter: SessionFilter
+  let isActive: Bool
+  let fallback: Int?
+  let live: SidebarLive?
+
+  var body: some View {
+    let count = if let live { live.filterCount(filter) } else { fallback }
+    HStack {
+      Label(filter.title, systemImage: filter.systemImage)
+        .neutralSidebarIcon()
+        .fontWeight(isActive ? .semibold : .regular)
+      Spacer()
+      if let count, count > 0 {
+        Text("\(count)")
+          .font(.caption.monospacedDigit().weight(.semibold))
+          .foregroundStyle(filter == .needsResponse ? Theme.attention : Theme.secondary)
+          .padding(.horizontal, Theme.Spacing.small)
+          .padding(.vertical, Theme.Spacing.tiny)
+          .background(ThemeColor.hover, in: Capsule())
+      }
+    }
+    // Height comes from the list's `defaultMinListRowHeight`, as the navigation rows.
+    .contentShape(Rectangle())
+    .countsRenders("sidebar-count-\(filter.rawValue)")
   }
 }
 

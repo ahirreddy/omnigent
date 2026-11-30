@@ -34,15 +34,10 @@ struct SidebarNavigationRows: View {
     if let failure = state.pagesFailure {
       SidebarPagesFailureRow(failure: failure, retry: actions.retryPages)
     }
-    ObservationScope("sidebar-inbox-count") {
-      let badge = if let live = actions.live { live.inboxBadge() } else { state.counts.inboxBadge }
-      Label("Inbox", systemImage: "tray")
-        .neutralSidebarIcon()
-        .badge(badge.map { Text($0) })
-    }
-    .tag(SidebarDestination.inbox)
-    .sidebarSelection(selection == .inbox)
-    .accessibilityIdentifier("sidebar-inbox")
+    SidebarInboxLabel(fallback: state.counts.inboxBadge, live: actions.live)
+      .tag(SidebarDestination.inbox)
+      .sidebarSelection(selection == .inbox)
+      .accessibilityIdentifier("sidebar-inbox")
     if let openGadgets {
       openGadgets.sidebarRows()
     }
@@ -77,17 +72,25 @@ struct SidebarNavigationRows: View {
     _ filter: SessionFilter,
     set: @escaping @MainActor (SessionFilter?) -> Void
   ) -> some View {
-    ObservationScope("sidebar-count-\(filter.rawValue)") {
-      let count =
-        if let live = actions.live { live.filterCount(filter) } else {
-          state.counts.filters[filter]
-        }
-      QuickFilterRow(
-        filter: filter, isActive: state.quickFilter == filter, count: count
-      ) {
-        set(state.quickFilter == filter ? nil : filter)
-      }
+    let isActive = state.quickFilter == filter
+    return QuickFilterRow(
+      filter: filter, isActive: isActive, count: state.list.filterCounts[filter], live: actions.live
+    ) {
+      set(isActive ? nil : filter)
     }
+  }
+}
+
+private struct SidebarInboxLabel: View {
+  let fallback: String?
+  let live: SidebarLive?
+
+  var body: some View {
+    let badge = if let live { live.inboxBadge() } else { fallback }
+    Label("Inbox", systemImage: "tray")
+      .neutralSidebarIcon()
+      .badge(badge.map { Text($0) })
+      .countsRenders("sidebar-inbox-count")
   }
 }
 
