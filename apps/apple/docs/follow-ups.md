@@ -451,8 +451,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   labels and archived-only projects. Selecting a project pages its own archived sessions.
 - [x] **Shared conversations:** another contributor's prompt shows their initials and accessible
   name on Mac, iPhone and iPad, using the signed-in account and the session's grants.
-- [ ] **Session view parity left:** Download in
-  the Files panel; the error card's Continue in another directory, Fork session
+- [x] **Files panel downloads:** Mac file rows offer a Download button. On iPhone or iPad,
+  long-press a file and choose Download to save it to Files.
+- [ ] **Session view parity left:** the error card's Continue in another directory, Fork session
   and sign-in link / Copy code; the approval card naming its sub-agent; per-session right-panel
   state; hiding the Pull Requests tab without git.
 - [ ] **Automations editor, still short of the web:** the folder is a typed path (no host folder

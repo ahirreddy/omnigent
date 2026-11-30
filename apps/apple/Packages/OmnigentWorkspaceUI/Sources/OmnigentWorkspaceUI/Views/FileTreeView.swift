@@ -81,6 +81,11 @@ public struct FileTreeView: View {
               focused = true
               Task { await model.activateSelection(openFile: openFile) }
             }
+            .modifier(
+              WorkspaceRowDownload(
+                path: row.entry.flatMap { $0.kind.isDirectory ? nil : $0.path },
+                download: actions.download)
+            )
             .contextMenu {
               if let entry = row.entry {
                 if entry.kind.isDirectory {

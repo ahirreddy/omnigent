@@ -74,32 +74,38 @@ struct WorkspacePanelSlots {
     if canEdit, let composer {
       actions.ask = { span in WorkspaceReviewAdapter.ask(span, composer) }
     }
-    slots.files = AnyView(
+    slots.files = WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report) {
       FileTreeView(
-        model: workspace.tree, source: workspace.source, actions: actions, sandbox: fileSandbox))
+        model: workspace.tree, source: workspace.source, actions: $0, sandbox: fileSandbox)
+    }
     let openDiff: (ChangedFile) -> Void = { file in
       Task { await workspace.open(.diff(path: file.path)) }
     }
-    slots.changes = AnyView(
+    slots.changes = WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report)
+    {
       ChangedFilesList(
-        model: workspace.changes, source: workspace.source, actions: actions, sandbox: fileSandbox,
-        onOpen: openDiff))
+        model: workspace.changes, source: workspace.source, actions: $0, sandbox: fileSandbox,
+        onOpen: openDiff)
+    }
     if panel?.offersContentSearch == true {
       let openMatch: (OmnigentWorkspaceUI.ContentMatch) -> Void = { match in
         Task { await workspace.open(.file(path: match.path, line: match.line)) }
       }
-      slots.search = AnyView(
+      slots.search = WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report)
+      {
         ContentSearchPanel(
-          model: workspace.search, source: workspace.source, actions: actions, onOpen: openMatch))
+          model: workspace.search, source: workspace.source, actions: $0, onOpen: openMatch)
+      }
     }
-    slots.documents = Self.documents(workspace, actions: actions)
+    slots.documents = Self.documents(workspace, actions: actions, report: report)
     return slots
   }
 
   /// The open files and diffs as panel tabs.
-  static func documents(_ workspace: WorkspaceBrowserModel, actions: WorkspaceActions)
-    -> InspectorDocuments
-  {
+  static func documents(
+    _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
+    report: @escaping @MainActor (String) -> Void = { _ in }
+  ) -> InspectorDocuments {
     let find = { (id: String) in workspace.openDocuments.first { $0.tabID == id } }
     return InspectorDocuments(
       tabs: workspace.openDocuments.map(tab),
@@ -114,9 +120,10 @@ struct WorkspacePanelSlots {
       },
       closeGroup: { kept in Task { await workspace.closeDocuments(except: kept) } },
       showPanel: { workspace.hideDocument() },
-      content: AnyView(
-        WorkspaceDocumentView(model: workspace, actions: actions)
-          .environment(\.workspaceMarkdownRenderer, WorkspaceActionsAdapter.markdownRenderer)))
+      content: WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report) {
+        WorkspaceDocumentView(model: workspace, actions: $0)
+          .environment(\.workspaceMarkdownRenderer, WorkspaceActionsAdapter.markdownRenderer)
+      })
   }
 
   /// A file tab shows the file's symbol; a diff tab the changes symbol.

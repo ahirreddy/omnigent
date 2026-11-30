@@ -73,8 +73,16 @@ public struct ChangedFilesList: View {
           Divider()
           List(list.files, selection: $model.selection) { file in
             ChangedFileRow(file: file)
+              .modifier(
+                WorkspaceRowDownload(
+                  path: file.status == .deleted ? nil : file.path, download: actions.download)
+              )
               .tag(file.path)
-              .contextMenu { PathMenu(path: file.path, source: source, actions: actions) }
+              .contextMenu {
+                PathMenu(
+                  path: file.path, source: source, actions: actions, isFile: file.status != .deleted
+                )
+              }
           }
           .listStyle(.plain)
           .onChange(of: model.selection) { _, selection in

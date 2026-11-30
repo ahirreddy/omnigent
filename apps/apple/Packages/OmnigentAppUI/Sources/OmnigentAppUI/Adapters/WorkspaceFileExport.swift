@@ -14,7 +14,7 @@ struct WorkspaceFileExport {
     var description: String {
       switch self {
       case .truncated(let name):
-        "\(name) is larger than the server returns in one read, so it cannot be shared whole."
+        "\(name) is larger than the server returns in one read, so it cannot be exported whole."
       case .write(let name, let reason):
         "\(name) could not be saved for sharing: \(reason)"
       }
@@ -34,8 +34,7 @@ struct WorkspaceFileExport {
   /// - Returns: The local file.
   /// - Throws: ``Failure``.
   func write(_ contents: WorkspaceFileContents) throws(Failure) -> URL {
-    let name = Self.fileName(of: contents.path)
-    guard !contents.truncated else { throw .truncated(name: name) }
+    let name = try Self.completeName(for: contents)
     let folder = directory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     let file = folder.appending(path: name, directoryHint: .notDirectory)
     do {
@@ -49,6 +48,13 @@ struct WorkspaceFileExport {
       throw .write(name: name, reason: error.localizedDescription)
     }
     return file
+  }
+
+  /// The suggested name for exporting a complete file.
+  static func completeName(for contents: WorkspaceFileContents) throws(Failure) -> String {
+    let name = fileName(of: contents.path)
+    guard !contents.truncated else { throw .truncated(name: name) }
+    return name
   }
 
   /// The file's own name, or a stand-in when the path has none a file system accepts.

@@ -212,19 +212,26 @@
       SystemSideEffects.reset()
       var shared: [String] = []
       var looked: [String] = []
+      var downloaded: [String] = []
       let source = ListedSource(Self.tree, absoluteRoot: "/work")
       let model = await tree(source)
-      let screen = hosted(
-        model, source,
-        actions: WorkspaceActions(share: { shared.append($0) }, quickLook: { looked.append($0) }))
+      var actions = WorkspaceActions(share: { shared.append($0) }, quickLook: { looked.append($0) })
+      actions.download = { downloaded.append($0) }
+      let screen = hosted(model, source, actions: actions)
       defer { screen.close() }
       let chevron = try firstChevron(screen)
       let folderRow = CGPoint(x: 160, y: chevron.midY)
       let folderMenu = try #require(try screen.contextMenuUnder(folderRow))
       #expect(!folderMenu.items.map(\.title).contains("Quick Look"))
       #expect(!folderMenu.items.map(\.title).contains("Share\u{2026}"))
+      #expect(!folderMenu.items.map(\.title).contains("Download\u{2026}"))
       let fileRow = CGPoint(x: 160, y: chevron.midY + 22)
+      try screen.click(CGPoint(x: screen.host.bounds.maxX - 11, y: fileRow.y))
+      #expect(downloaded == ["future"])
+      #expect(model.selection == nil)
       let fileMenu = try #require(try screen.contextMenuUnder(fileRow))
+      try screen.choose("Download\u{2026}", in: fileMenu)
+      #expect(downloaded == ["future", "future"])
       try screen.choose("Quick Look", in: fileMenu)
       try screen.choose("Share\u{2026}", in: fileMenu)
       try screen.choose("Copy Path", in: fileMenu)

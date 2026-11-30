@@ -109,9 +109,10 @@
       let model = ChangesModel(source: source)
       var revealed: [String] = []
       var opened: [String] = []
-      let screen = hosted(
-        model, source: source, actions: WorkspaceActions(reveal: { revealed.append($0) })
-      ) { opened.append($0.path) }
+      var downloaded: [String] = []
+      var actions = WorkspaceActions(reveal: { revealed.append($0) })
+      actions.download = { downloaded.append($0) }
+      let screen = hosted(model, source: source, actions: actions) { opened.append($0.path) }
       defer { screen.close() }
       #expect(await settle(screen) { model.state.value != nil })
       await flush(screen)
@@ -126,6 +127,20 @@
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == absolute)
       try screen.choose("Reveal in Finder", in: menu)
       #expect(revealed == [absolute])
+      let current = try #require(files.firstIndex { $0.status != .deleted })
+      let deleted = try #require(files.firstIndex { $0.status == .deleted })
+      let downloadFrame = try #require(
+        screen.controlFrames.filter {
+          $0.minY <= rows[current].y && $0.maxY >= rows[current].y && $0.width <= 30
+        }
+        .max { $0.midX < $1.midX })
+      try screen.click(CGPoint(x: downloadFrame.midX, y: downloadFrame.midY))
+      #expect(downloaded == [files[current].path])
+      let currentMenu = try #require(try screen.contextMenu(at: rows[current]))
+      try screen.choose("Download\u{2026}", in: currentMenu)
+      #expect(downloaded == [files[current].path, files[current].path])
+      let deletedMenu = try #require(try screen.contextMenu(at: rows[deleted]))
+      #expect(!deletedMenu.items.map(\.title).contains("Download\u{2026}"))
       #expect(opened.isEmpty, "the menu opens no diff")
     }
 
