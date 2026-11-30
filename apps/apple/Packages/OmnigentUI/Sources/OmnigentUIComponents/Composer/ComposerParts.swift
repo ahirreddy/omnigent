@@ -197,7 +197,10 @@ struct GrowingTextEditor: View {
         .scrollContentBackground(.hidden)
         .accessibilityIdentifier(identifier)
     }
-    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: Theme.lineCount(text))
+    .animation(
+      reduceMotion ? nil : Theme.Motion.feedback,
+      value: reduceMotion ? 0 : Theme.lineCount(text, upTo: maxLines)
+    )
     .overlay(alignment: .topLeading) {
       if text.isEmpty {
         Text(placeholder)

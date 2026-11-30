@@ -128,6 +128,9 @@
       #expect(Theme.lineCount("") == 1)
       #expect(Theme.lineCount("one") == 1)
       #expect(Theme.lineCount("one\ntwo\n") == 3)
+      #expect(Theme.lineCount("café\r\ntwo\n") == 3)
+      #expect(Theme.lineCount("one\ntwo\nthree", upTo: 2) == 2)
+      #expect(Theme.lineCount("\n", upTo: 1) == 1)
     }
 
     private func date(_ days: Int, from now: Date) throws -> Date {

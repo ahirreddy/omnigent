@@ -148,10 +148,14 @@ enum Theme {
   /// Secondary text that keeps WCAG AA on sidebars and selected rows.
   static let mutedText = ThemeColor.mutedText
 
-  static func lineCount(_ text: String) -> Int {
-    text.reduce(into: 1) { count, character in
-      if character == "\n" { count += 1 }
+  static func lineCount(_ text: String, upTo limit: Int = .max) -> Int {
+    guard limit > 1 else { return 1 }
+    var count = 1
+    for byte in text.utf8 where byte == UInt8(ascii: "\n") {
+      count += 1
+      if count == limit { break }
     }
+    return count
   }
 
   static func relativeDate(_ date: Date, now: Date) -> String {
