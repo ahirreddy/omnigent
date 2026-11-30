@@ -65,6 +65,14 @@ struct RemoteBrowserTabsTests {
     await tabs.loadProfiles(sessionID: "s")
     #expect(tabs.profiles["s"]?.map(\.name) == ["work"])
     #expect(tabs.lastError == nil)
+    connector.fail(
+      with: CoreError.RemoteBrowser(
+        kind: .runnerUnavailable, message: "HTTP 503", requiresSignIn: false))
+    await tabs.loadProfiles(sessionID: "s")
+    #expect(
+      tabs.lastError
+        == "Can’t reach the browser’s host. Check that the host is online and try again.")
+    #expect(tabs.profiles["s"]?.count == 1)
     connector.fail(with: PlainFailure())
     await tabs.loadProfiles(sessionID: "other")
     #expect(tabs.profiles["other"] == nil)

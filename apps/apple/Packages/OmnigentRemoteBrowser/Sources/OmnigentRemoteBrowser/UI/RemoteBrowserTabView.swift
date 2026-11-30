@@ -236,19 +236,16 @@ struct RemoteBrowserStatusOverlay: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(.background)
           .accessibilityIdentifier("remote-browser.connecting")
-      case .reconnecting(let reason, let failures, _):
-        VStack {
-          Label(
-            "Reconnecting (\(failures)): \(reason.remoteBrowserMessage)",
-            systemImage: "wifi.exclamationmark"
-          )
-          .font(.callout)
-          .padding(8)
-          .background(.regularMaterial, in: Capsule())
+      case .reconnecting:
+        HostReconnectNotice(wasAttached: store.wasAttached, retry: store.foreground)
           .padding(.top, 12)
-          Spacer()
-        }
-        .accessibilityIdentifier("remote-browser.reconnecting")
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+          .accessibilityIdentifier("remote-browser.reconnecting")
+      case .failed(.reconnectBudgetExhausted, _, false):
+        unavailable(
+          "Can’t reconnect to this browser",
+          detail: "Check the connection to the session’s host and try again.",
+          retry: store.foreground)
       case .failed(_, let message, let requiresSignIn):
         unavailable(
           "Remote Browser Unavailable",
@@ -282,11 +279,19 @@ struct RemoteBrowserStatusOverlay: View {
     .accessibilityIdentifier("remote-browser.ended")
   }
 
-  private func unavailable(_ title: String, detail: String) -> some View {
+  private func unavailable(_ title: String, detail: String, retry: (@MainActor () -> Void)? = nil)
+    -> some View
+  {
     ContentUnavailableView {
       Label(title, systemImage: "exclamationmark.triangle")
     } description: {
       Text(detail).textSelection(.enabled)
+    } actions: {
+      if let retry {
+        Button("Retry", action: retry)
+          .buttonStyle(.borderedProminent)
+          .accessibilityIdentifier("remote-browser.retry")
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(.background)

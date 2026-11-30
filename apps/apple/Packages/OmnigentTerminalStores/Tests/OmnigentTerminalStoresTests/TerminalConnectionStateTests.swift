@@ -102,6 +102,22 @@ struct TerminalConnectionStateTests {
         == .reconnecting(failures: 3, retryInMilliseconds: 250, reason: "dropped"))
   }
 
+  @Test("an exhausted reconnect gives actionable host guidance")
+  func exhausted() {
+    let state = CoreTerminalConnection.state(
+      .failed(
+        failure: .reconnectBudgetExhausted(last: reason, attempts: 15),
+        message: "socket disconnected", requiresSignIn: false))
+    guard case .failed(let failure) = state else {
+      Issue.record("Unexpected state")
+      return
+    }
+    #expect(
+      failure.message
+        == "Can’t reconnect to this terminal. Check the connection to the session’s host and try again."
+    )
+  }
+
   @Test("A huge retry delay can't trap the conversion")
   func hugeDelay() {
     let state = CoreTerminalConnection.state(

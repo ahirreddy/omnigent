@@ -50,6 +50,9 @@ struct RunnerLivenessStoreTests {
     let asleep = CoreError.Terminal(
       kind: .runnerUnavailable,
       message: "the session's runner is unavailable (HTTP 503): offline", requiresSignIn: false)
+    #expect(
+      asleep.message
+        == "Can’t reach the session’s host. Check that the host is online and try again.")
     conversation.record(asleep)
     #expect(conversation.errors.isEmpty)
     #expect(conversation.runnerUnavailable == asleep)

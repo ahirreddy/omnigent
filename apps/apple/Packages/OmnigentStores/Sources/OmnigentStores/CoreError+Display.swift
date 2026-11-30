@@ -4,6 +4,9 @@ public import OmnigentCoreFFI
 extension CoreError {
   /// The core's user-facing text for this failure. It never carries a credential.
   public var message: String {
+    if isRunnerUnavailable, !requiresSignIn {
+      return "Can’t reach the session’s host. Check that the host is online and try again."
+    }
     switch self {
     case .InvalidUrl(let message), .Decode(let message), .Watch(let message),
       .Sync(let message), .ConfigurationRead(let message), .RowOps(let message),

@@ -342,8 +342,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   segfaults in `ghostty_config_new` (null dereference), likely a race in libghostty's global
   initialization when Swift Testing runs suites in parallel; serialize the suite or initialize once.
 
-- [ ] **Error copy:** runner failures still surface raw text ("the session's runner is unavailable
-  (HTTP 503)…"); map them to plain-language banners with a retry.
+- [x] **Host reconnects:** terminal and remote browser panes keep the last frame visible for a
+  three-second reconnect grace period, then offer a retry in place. An exhausted retry budget and
+  unavailable host reads explain how to recover. Authentication and ended-session messages retain
+  their specific actions.
 - [ ] **Tabs (Mac):** no hover card for tabs (only the close button and a title tooltip).
 - [ ] **Sandboxes, not yet native:** the sandbox model preview (`inference_models`,
   `configuration_revision`), the Databricks git-credentials hint, the sandbox certificate preflight,

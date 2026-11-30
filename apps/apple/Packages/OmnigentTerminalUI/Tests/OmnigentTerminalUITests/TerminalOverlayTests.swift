@@ -14,12 +14,16 @@
   }
 
   @MainActor
-  private func overlay(_ state: TerminalConnectionState, retries: RetryCounter = RetryCounter())
+  private func overlay(
+    _ state: TerminalConnectionState, wasAttached: Bool = false,
+    retries: RetryCounter = RetryCounter()
+  )
     -> OffscreenWindow<TerminalStatusOverlay>
   {
     SystemSideEffects.install()
     let screen = OffscreenWindow(
-      TerminalStatusOverlay(state: state) { retries.count += 1 }, width: 500, height: 320)
+      TerminalStatusOverlay(state: state, wasAttached: wasAttached) { retries.count += 1 },
+      width: 500, height: 320)
     screen.settle()
     return screen
   }
@@ -88,15 +92,21 @@
       }
     }
 
-    @Test("reconnecting counts down in whole seconds, and says only that when it's immediate")
+    @Test("a first attach offers Retry immediately and a previously connected shell waits quietly")
     func reconnecting() throws {
-      let waiting = overlay(.reconnecting(failures: 2, retryInMilliseconds: 1500, reason: "lost"))
-      defer { waiting.close() }
-      #expect(try waiting.shows("Connection lost (lost). Retrying in 2s…"))
-      let now = overlay(.reconnecting(failures: 1, retryInMilliseconds: 0, reason: "lost"))
-      defer { now.close() }
-      #expect(try now.shows("Reconnecting…"))
-      #expect(try !now.shows("Retrying"))
+      let retries = RetryCounter()
+      let state = TerminalConnectionState.reconnecting(
+        failures: 2, retryInMilliseconds: 1500, reason: "socket disconnected")
+      let first = overlay(state, retries: retries)
+      defer { first.close() }
+      #expect(try first.shows("Reconnecting to the host…"))
+      #expect(try !first.shows("socket disconnected"))
+      try first.clickControl(at: 0)
+      #expect(retries.count == 1)
+      let warm = overlay(state, wasAttached: true)
+      defer { warm.close() }
+      #expect(try warm.shownText().isEmpty)
+      #expect(warm.controlFrames.isEmpty)
     }
 
     @Test("connecting shows progress; attached and idle draw nothing over the terminal")

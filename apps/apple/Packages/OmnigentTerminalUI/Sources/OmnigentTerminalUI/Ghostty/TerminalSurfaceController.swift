@@ -77,15 +77,9 @@ public struct PendingClipboardWrite: Hashable, Sendable, Identifiable {
 
 /// One terminal surface for a remote connection or a local command.
 ///
-/// Output bytes from the connection are parsed and rendered by Ghostty; every byte Ghostty
-/// encodes for the program (keystrokes in whatever keyboard protocol the program enabled, IME
-/// commits, bracketed paste, SGR mouse reports) goes back through ``TerminalConnection/send(_:)``.
-/// Grid changes go through ``TerminalConnection/resize(_:)``. The surface runs in
-/// `MANUAL_MIRROR` mode, so Ghostty never answers terminal queries itself: tmux, the pane's real
-/// terminal, already answers them (see DESIGN.md).
-///
-/// Keep the controller alive across view changes (for example a Chat/Terminal switch): the
-/// surface holds the screen and scrollback, and a new controller starts blank.
+/// Ghostty renders connection output and sends encoded input and resize events back to the host.
+/// In manual mirror mode the host's tmux pane answers terminal queries (see DESIGN.md).
+/// Keep the controller across view changes to preserve the screen and scrollback.
 @MainActor
 @Observable
 @safe
@@ -94,6 +88,8 @@ public final class TerminalSurfaceController {
   public let connection: (any TerminalConnection)?
   /// The connection's state.
   public internal(set) var state: TerminalConnectionState
+  /// The terminal has streamed successfully on this connection.
+  @ObservationIgnored private(set) var wasAttached = false
   /// The title the program set (OSC 0/2), if any.
   public internal(set) var title: String?
   /// The grid size last reported to the connection.
@@ -156,6 +152,7 @@ public final class TerminalSurfaceController {
     self.connection = connection
     self.runtime = runtime
     self.state = connection?.state ?? .attached(readOnly: false)
+    if case .attached = connection?.state { wasAttached = true }
     let (input, inputContinuation) = AsyncStream<[UInt8]>.makeStream(bufferingPolicy: .unbounded)
     sink = SurfaceInputSink(continuation: inputContinuation)
     #if os(macOS)
@@ -243,6 +240,7 @@ public final class TerminalSurfaceController {
       Task { [weak self] in
         for await state in states {
           guard let self else { return }
+          if case .attached = state { self.wasAttached = true }
           self.state = state
         }
       })

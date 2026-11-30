@@ -1,3 +1,4 @@
+import OmnigentPlatform
 import SwiftUI
 
 /// Connection status over the surface: a spinner while connecting, a banner while
@@ -5,6 +6,7 @@ import SwiftUI
 /// close or failure. The surface stays visible underneath so the last screen remains readable.
 struct TerminalStatusOverlay: View {
   let state: TerminalConnectionState
+  var wasAttached = false
   let retry: () -> Void
 
   var body: some View {
@@ -20,20 +22,10 @@ struct TerminalStatusOverlay: View {
       .accessibilityElement(children: .combine)
       .padding(14)
       .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-    case .reconnecting(let failures, let delay, let reason):
-      VStack {
-        Spacer()
-        HStack(spacing: 8) {
-          ProgressView().controlSize(.small)
-          Text(reconnectText(failures: failures, delay: delay, reason: reason))
-            .font(.callout)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: Capsule())
+    case .reconnecting:
+      HostReconnectNotice(wasAttached: wasAttached, retry: retry)
         .padding(.bottom, 12)
-      }
-      .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     case .closed(let reason):
       card(
         title: closedTitle(reason), detail: closedDetail(reason), systemImage: "terminal",
@@ -58,12 +50,6 @@ struct TerminalStatusOverlay: View {
   /// The server reached the host, which had no process to attach to.
   static func shellIsGone(_ message: String) -> Bool {
     message.contains("runner attach factory failed")
-  }
-
-  private func reconnectText(failures: Int, delay: Int, reason: String) -> String {
-    if delay <= 0 { return "Reconnecting…" }
-    let seconds = delay / 1000 + (delay % 1000 > 0 ? 1 : 0)
-    return "Connection lost (\(reason)). Retrying in \(seconds)s…"
   }
 
   private func closedTitle(_ reason: TerminalCloseReason) -> String {

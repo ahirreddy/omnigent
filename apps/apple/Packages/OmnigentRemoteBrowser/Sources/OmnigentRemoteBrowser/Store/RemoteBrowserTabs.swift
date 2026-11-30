@@ -100,6 +100,8 @@ public final class RemoteBrowserTabs {
   public func loadProfiles(sessionID: String) async {
     do {
       profiles[sessionID] = try await connector.profiles(sessionID: sessionID)
+    } catch let error as CoreError {
+      lastError = error.remoteBrowserMessage
     } catch {
       lastError = String(describing: error)
     }

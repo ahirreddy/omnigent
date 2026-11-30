@@ -144,6 +144,12 @@ public final class CoreTerminalConnection: TerminalConnection {
   nonisolated private static func failureState(
     _ failure: TerminalAttachFailure, message: String, requiresSignIn: Bool
   ) -> TerminalFailure {
+    if case .reconnectBudgetExhausted = failure, !requiresSignIn {
+      return TerminalFailure(
+        message:
+          "Can’t reconnect to this terminal. Check the connection to the session’s host and try again."
+      )
+    }
     var readOnlyMayWork = false
     if case .accessDenied(_, let readOnly) = failure { readOnlyMayWork = !readOnly }
     return TerminalFailure(

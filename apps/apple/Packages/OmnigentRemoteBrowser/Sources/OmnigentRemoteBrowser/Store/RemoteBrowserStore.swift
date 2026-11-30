@@ -16,6 +16,8 @@ public final class RemoteBrowserStore {
   public let tabID: String
   /// The latest snapshot.
   public private(set) var snapshot: RemoteBrowserSnapshot
+  /// The current driver has streamed successfully.
+  @ObservationIgnored private(set) var wasAttached = false
   /// The latest JPEG still or thumbnail.
   public private(set) var still: StillImage?
   /// The latest notice the user can act on, shown for a few seconds. Diagnostics go to the
@@ -117,6 +119,7 @@ public final class RemoteBrowserStore {
     let driver = connector.attach(
       sessionID: sessionID, tabID: tabID, mode: mode, hostID: hostID,
       listener: RemoteBrowserEventRelay(continuation: continuation))
+    wasAttached = false
     self.driver = driver
     events = Task { [weak self] in
       for await event in stream {
@@ -324,6 +327,7 @@ public final class RemoteBrowserStore {
   private func apply(_ event: RemoteBrowserEvent) {
     switch event {
     case .state(let snapshot):
+      if case .attached = snapshot.connection { wasAttached = true }
       self.snapshot = snapshot
       if let change = pendingStreamChange, !canSendInput || change.matches(snapshot.settings) {
         clearStreamChange()
@@ -357,14 +361,6 @@ public final class RemoteBrowserStore {
   }
 
   private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "store")
-}
-
-extension CoreError {
-  /// The message of a remote browser error, else the error's description.
-  nonisolated var remoteBrowserMessage: String {
-    if case .RemoteBrowser(_, let message, _) = self { return message }
-    return String(describing: self)
-  }
 }
 
 /// One listener callback, carried to the main actor in order.

@@ -145,3 +145,14 @@ public final class CoreRemoteBrowserConnector: RemoteBrowserConnecting {
       sessionId: sessionID, tabId: tabID, mode: mode, hostId: hostID, listener: listener)
   }
 }
+
+extension CoreError {
+  /// The message of a remote browser error, else the error's description.
+  nonisolated var remoteBrowserMessage: String {
+    if case .RemoteBrowser(.runnerUnavailable, _, false) = self {
+      return "Can’t reach the browser’s host. Check that the host is online and try again."
+    }
+    if case .RemoteBrowser(_, let message, _) = self { return message }
+    return String(describing: self)
+  }
+}

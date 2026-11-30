@@ -176,8 +176,12 @@ private struct AttachedTerminal: View {
         .padding(8)
       }
       .overlay {
-        TerminalStatusOverlay(state: controller.state) {
-          controller.connection?.start()
+        TerminalStatusOverlay(state: controller.state, wasAttached: controller.wasAttached) {
+          if case .reconnecting = controller.state {
+            controller.connection?.foreground()
+          } else {
+            controller.connection?.start()
+          }
         }
       }
       .accessibilityElement(children: .contain)
