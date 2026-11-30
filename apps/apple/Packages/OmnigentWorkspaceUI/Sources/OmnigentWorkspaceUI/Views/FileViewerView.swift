@@ -145,6 +145,7 @@ public struct FileViewerView: View {
     } else {
       CodeTextView(
         preview: text, markedLine: line, path: file.path, review: review,
+        selectedCommentID: selectedCommentID,
         comment: { commenting = $0 }, showComment: show)
     }
   }

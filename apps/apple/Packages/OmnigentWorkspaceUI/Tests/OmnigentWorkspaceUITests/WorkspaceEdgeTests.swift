@@ -156,14 +156,16 @@
       path: "poems/haiku.txt", byteCount: 9,
       preview: .text(TextPreview(text: "old pond\n", lineCount: 1)))
 
-    @Test("a commented line's gutter mark opens the panel, and Hide closes it")
-    func gutterMark() async throws {
+    @Test(
+      "a commented line's gutter mark opens the panel, and Hide closes it",
+      arguments: [360.0, 900.0])
+    func gutterMark(width: CGFloat) async throws {
       let screen = OffscreenWindow(
         FileViewerView(
           file: Self.file, source: SampleWorkspaceDataSource(), actions: editing(),
           editor: ReviewFixtures.editor(),
           review: ReviewFixtures.context(comments: [ReviewFixtures.comment("one")])),
-        width: 900, height: 400)
+        width: width, height: 500)
       defer { screen.close() }
       #expect(!UserDefaults.standard.bool(forKey: "workspace.showsComments"))
       let mark = try #require(
@@ -176,6 +178,27 @@
       try screen.click(screen.appKitButtons[1])
       await flush(screen)
       #expect(!UserDefaults.standard.bool(forKey: "workspace.showsComments"))
+    }
+
+    @Test("clicking a marked phrase selects its own comment while the gutter selects the first")
+    func sourceCommentClick() async throws {
+      var first = ReviewFixtures.comment("first")
+      first.sourceRange = 0..<5
+      var second = ReviewFixtures.comment("second")
+      second.sourceRange = 6..<12
+      var selected: [String] = []
+      let view = CodeTextView(
+        preview: TextPreview(text: "first second", lineCount: 1), markedLine: nil,
+        review: ReviewFixtures.context(comments: [first, second], canComment: false),
+        showComment: { selected.append($0) })
+      let screen = OffscreenWindow(view, width: 320, height: 100)
+      defer { screen.close() }
+      let mark = try #require(screen.controlFrames.first { $0.minX < 35 && $0.height < 30 })
+      try screen.click(CGPoint(x: mark.midX, y: mark.midY))
+      #expect(selected == ["first"])
+      // The phrase starts six monospaced characters after the line's leading edge.
+      try screen.click(CGPoint(x: mark.maxX + 10 + 9 * 8, y: mark.midY))
+      #expect(await settle(screen) { selected == ["first", "second"] })
     }
 
     @Test("unsaved edits show in Source until they're saved")

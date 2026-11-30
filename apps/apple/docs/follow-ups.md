@@ -413,10 +413,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   Registry services use the server's web sign-in or native MCP Settings for typed credentials.
 - [x] **Composer history:** Up starts recall from an empty field. In a recalled prompt, Up at
   the beginning and Down at the end browse history. Within the text the arrows move the caret.
-- [ ] **File comments:** the Comments panel (Open/Sent, Edit, Resolve, Reopen, Delete, Address
-  All and Copy Link) opens the exact linked file and comment. The web's inline thread popover
-  on a marked line is still open (a marker opens the panel at that comment). Seen comments
-  are kept per device, as on the web.
+- [x] **File comments:** selecting a marked range, its gutter or a comment link opens the
+  Comments panel beside or below the file. It selects the exact linked comment, including
+  on Sent; comments sharing a line are individually selectable. The panel offers Edit,
+  Resolve, Reopen, Delete, Address All and Copy Link according to permission.
 - [ ] **File editor:** highlighting while editing and the web's Markdown toolbar (Normal,
   headings, quote, bold, italic, strikethrough, code, link, lists) are ported; the editor has no
   line numbers, and the toolbar has no table insert, undo/redo or copy buttons (the system's

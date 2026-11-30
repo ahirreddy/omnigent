@@ -28,6 +28,9 @@ pub struct FileComment {
     /// Where the commented range starts, a character offset in the file.
     #[uniffi(default)]
     pub start_index: Option<u64>,
+    /// The exclusive end of the character range, when available.
+    #[uniffi(default)]
+    pub end_index: Option<u64>,
     /// Who left it; `None` in single-user mode.
     pub author: Option<String>,
     /// Created, Unix seconds.
@@ -54,6 +57,7 @@ impl From<comments_core::FileComment> for FileComment {
             is_open: comment.is_open,
             anchor: comment.anchor,
             start_index: comment.start_index,
+            end_index: comment.end_index,
             author: comment.author,
             created_at: comment.created_at,
             updated_at_micros: comment.updated_at_micros,
@@ -71,6 +75,7 @@ impl From<FileComment> for comments_core::FileComment {
             is_open: comment.is_open,
             anchor: comment.anchor,
             start_index: comment.start_index,
+            end_index: comment.end_index,
             author: comment.author,
             created_at: comment.created_at,
             updated_at_micros: comment.updated_at_micros,

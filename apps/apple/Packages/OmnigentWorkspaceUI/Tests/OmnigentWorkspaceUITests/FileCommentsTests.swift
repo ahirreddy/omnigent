@@ -29,6 +29,7 @@ struct FileCommentsTests {
     try await browser.addComment("The linked comment", on: span)
     let id = try #require(comments(browser).first(where: { $0.body == "The linked comment" })?.id)
     try await browser.updateComment(id, on: path, open: false)
+    try await browser.addComment("Another thread on this line", on: span)
     await browser.open(.file(path: path, line: nil), commentID: id)
     #expect(browser.linkedCommentID == id)
     #expect(browser.document == .file(path: path, line: 3))
@@ -72,6 +73,29 @@ struct FileCommentsTests {
     try await browser.sendOpenComments(on: "src/main.rs")
     #expect(source.requests.last { $0.hasPrefix("send-comments") } == "send-comments \(ids[0])")
     #expect(comments(browser).allSatisfy { !$0.isOpen })
+  }
+
+  @Test("source marks clip to visible Unicode scalars, keeping separate comments on a line")
+  func sourceRanges() throws {
+    let lines = ["🙂one\r"[...], "two three"[...]]
+    var first = FileCommentLine(id: "first", line: 1, body: "Across the break")
+    first.sourceRange = 1..<9
+    var second = FileCommentLine(id: "second", line: 2, body: "Separate")
+    second.sourceRange = 10..<15
+    var sent = FileCommentLine(id: "sent", line: 2, body: "Earlier", isOpen: false)
+    sent.sourceRange = 6..<9
+    let marks = SourceCommentMark.lines(lines, comments: [first, second, sent], selected: nil)
+    #expect(marks[0] == [SourceCommentMark(id: "first", columns: 1..<4)])
+    let row = try #require(marks[1])
+    #expect(row == [.init(id: "first", columns: 0..<3), .init(id: "second", columns: 4..<9)])
+    var text = AttributedString("two three")
+    SourceCommentMark.apply(row, to: &text, selected: second.id)
+    let links = text.runs.compactMap { $0.link }.compactMap {
+      SourceCommentMark.comment(for: $0, in: row)
+    }
+    #expect(links == ["first", "second"])
+    let addressed = SourceCommentMark.lines(lines, comments: [sent], selected: sent.id)
+    #expect(addressed[1] == [.init(id: "sent", columns: 0..<3)])
   }
 
   @Test("only open comments mark lines")

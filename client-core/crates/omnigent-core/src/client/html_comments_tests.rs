@@ -98,6 +98,7 @@ fn only_html_comments_carry_an_occurrence() {
         is_open: true,
         anchor: anchor.map(Into::into),
         start_index: Some(start),
+        end_index: None,
         author: None,
         created_at: 0,
         updated_at_micros: 0,

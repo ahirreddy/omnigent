@@ -34,6 +34,8 @@ pub struct FileComment {
     pub anchor: Option<String>,
     /// Where the commented range starts: a 0-based character (code point) offset in the file.
     pub start_index: Option<u64>,
+    /// The exclusive end of the commented range, in code points.
+    pub end_index: Option<u64>,
     /// Who left it; `None` in single-user mode and for legacy comments.
     pub author: Option<String>,
     /// Created, Unix seconds.
@@ -136,7 +138,15 @@ pub fn file_comment_lines(
                 comment.start_index
             };
             let line = start.and_then(|start| line_at_character(text, start));
-            (line, comment.clone())
+            let mut positioned = comment.clone();
+            if let (Some(start), Some(anchor)) = (start, &comment.anchor)
+                && (Some(start) != comment.start_index || comment.end_index.is_none())
+            {
+                let length = u64::try_from(anchor.chars().count()).unwrap_or(u64::MAX);
+                positioned.end_index = start.checked_add(length);
+            }
+            positioned.start_index = start;
+            (line, positioned)
         })
         .collect();
     lines.sort_by_key(|(line, comment)| (line.is_none(), *line, comment.created_at));
@@ -196,6 +206,7 @@ fn comment_from(value: &Value) -> Result<FileComment, String> {
         is_open: req_str(object, "status")? == "draft",
         anchor: opt_str(object, "anchor_content")?.filter(|anchor| !anchor.trim().is_empty()),
         start_index: opt_u64(object, "start_index")?,
+        end_index: opt_u64(object, "end_index")?,
         author: opt_str(object, "created_by")?.filter(|author| !author.is_empty()),
         created_at: object
             .get("created_at")
@@ -847,6 +858,31 @@ mod tests {
     }
 
     #[test]
+    fn source_ranges_follow_text_and_preserve_explicit_legacy_offsets() {
+        let mut moved = comment_at(0, Some("é🙂"));
+        moved.end_index = Some(2);
+        let mut unanchored = comment_at(4, None);
+        unanchored.end_index = Some(7);
+        let mut sent = moved.clone();
+        sent.is_open = false;
+        let legacy = comment_at(0, Some("é🙂"));
+        let positions =
+            file_comment_lines(&[moved, unanchored, sent, legacy], "a.rs", "x\r\né🙂xyz")
+                .into_iter()
+                .map(|(line, comment)| (line, comment.start_index, comment.end_index))
+                .collect::<Vec<_>>();
+        assert_eq!(
+            positions,
+            [
+                (Some(1), Some(0), Some(2)),
+                (Some(2), Some(3), Some(5)),
+                (Some(2), Some(4), Some(7)),
+                (Some(2), Some(3), Some(5))
+            ]
+        );
+    }
+
+    #[test]
     fn adds_a_comment_and_validates_it_first() {
         let transport = RouteTransport::local();
         transport.ok(
@@ -891,6 +927,7 @@ mod tests {
             is_open: true,
             anchor: anchor.map(str::to_owned),
             start_index: Some(start),
+            end_index: None,
             author: None,
             created_at: 1,
             updated_at_micros: 1,

@@ -291,6 +291,9 @@ public final class WorkspaceStore: WorkspaceDataSource {
         createdAt: Date(timeIntervalSince1970: TimeInterval(line.comment.createdAt)),
         isOpen: line.comment.isOpen,
         canModify: line.comment.author == nil || line.comment.author == viewer)
+      if let start = line.comment.startIndex, let end = line.comment.endIndex, start < end {
+        comment.sourceRange = start..<end
+      }
       comment.pdfMark = Self.pdfMark(line.comment.anchor)
       comment.htmlOccurrence = line.htmlOccurrence.map { Int(clamping: $0) }
       return comment

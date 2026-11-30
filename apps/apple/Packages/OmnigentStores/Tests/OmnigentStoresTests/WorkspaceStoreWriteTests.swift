@@ -200,6 +200,9 @@ final class WorkspaceStoreWriteTests {
     #expect(rows.map(\.canModify) == [true, false, true])
     #expect(rows.first?.createdAt == Date(timeIntervalSince1970: 100))
     #expect(rows.first?.isOpen == true)
+    #expect(rows.first?.sourceRange == 0..<3)
+    let moved = try await workspace.comments(on: "a.rs", text: "🍏\nlet x = 1")
+    #expect(moved.first?.sourceRange == 2..<5)
     #expect(try await workspace.comments(on: "other.rs", text: "").isEmpty)
   }
 

@@ -16,6 +16,8 @@ nonisolated public struct FileCommentLine: Hashable, Sendable, Identifiable {
   public var id: String
   /// The 1-based line; `nil` when it has no position in the current text.
   public var line: UInt64?
+  /// Its half-open range in the current source, in Unicode scalar offsets.
+  public var sourceRange: Range<UInt64>?
   /// The comment.
   public var body: String
   /// The commented text when it was left.

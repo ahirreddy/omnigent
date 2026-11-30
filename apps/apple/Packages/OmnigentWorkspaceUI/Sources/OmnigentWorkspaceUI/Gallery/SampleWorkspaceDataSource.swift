@@ -130,11 +130,10 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
     requests.append("comment \(span.reference)")
     if let failure = failures["#comment"] { throw failure }
     nextCommentID += 1
-    comments.append(
-      SampleComment(
-        comment: FileCommentLine(
-          id: "c\(nextCommentID)", line: span.firstLine, body: body, anchor: span.text),
-        path: span.path))
+    var comment = FileCommentLine(
+      id: "c\(nextCommentID)", line: span.firstLine, body: body, anchor: span.text)
+    if span.start < span.end { comment.sourceRange = span.start..<span.end }
+    comments.append(SampleComment(comment: comment, path: span.path))
   }
 
   // swiftlint:disable discouraged_optional_boolean

@@ -8,6 +8,7 @@ struct CodeTextView: View {
   let markedLine: UInt64?
   var path = ""
   var review: FileReviewContext?
+  var selectedCommentID: String?
   /// Opens the comment composer for a span.
   var comment: (FileTextSpan) -> Void = { _ in }
   /// Shows a comment in the comments panel (a gutter marker's tap).
@@ -29,6 +30,8 @@ struct CodeTextView: View {
     let highlighter =
       preview.skipHighlighting ? nil : preview.language.map { SyntaxHighlighter(language: $0) }
     let commentsByLine = review?.commentsByLine ?? [:]
+    let marks = SourceCommentMark.lines(
+      lines, comments: review?.comments ?? [], selected: selectedCommentID)
     GeometryReader { geometry in
       ScrollViewReader { proxy in
         ScrollView([.vertical, .horizontal]) {
@@ -37,10 +40,13 @@ struct CodeTextView: View {
               CodeLine(
                 number: index + 1, digits: digits, text: line, highlighter: highlighter,
                 isMarked: markedLine == UInt64(index + 1),
-                comments: commentsByLine[UInt64(index + 1)] ?? [], showComment: showComment
+                comments: commentsByLine[UInt64(index + 1)] ?? [],
+                marks: marks[index] ?? [], selected: selectedCommentID, showComment: showComment
               )
               .id(index + 1)
-              .contextMenu { lineMenu(UInt64(index + 1)) }
+              .contextMenu {
+                lineMenu(UInt64(index + 1), comments: commentsByLine[UInt64(index + 1)] ?? [])
+              }
             }
           }
           .padding(.vertical, 6)
@@ -59,7 +65,13 @@ struct CodeTextView: View {
     }
   }
 
-  @ViewBuilder private func lineMenu(_ line: UInt64) -> some View {
+  @ViewBuilder private func lineMenu(_ line: UInt64, comments: [FileCommentLine]) -> some View {
+    if comments.count > 1 {
+      Menu("Show Comment") {
+        ForEach(comments) { item in Button(item.body) { showComment(item.id) } }
+      }
+      Divider()
+    }
     if let review, let span = FileTextSpan.line(line, in: preview.text, path: path) {
       FileSpanActions(span: span, review: review, comment: comment)
       Divider()
@@ -75,6 +87,8 @@ private struct CodeLine: View {
   let highlighter: SyntaxHighlighter?
   let isMarked: Bool
   let comments: [FileCommentLine]
+  let marks: [SourceCommentMark]
+  let selected: String?
   let showComment: (String) -> Void
 
   @Environment(\.colorScheme) private var scheme
@@ -83,6 +97,14 @@ private struct CodeLine: View {
     HStack(alignment: .firstTextBaseline, spacing: 0) {
       gutter
       Text(highlighted)
+        .environment(
+          \.openURL,
+          OpenURLAction { url in
+            guard let id = SourceCommentMark.comment(for: url, in: marks) else { return .discarded }
+            showComment(id)
+            return .handled
+          }
+        )
         .accessibilityIdentifier("workspace.code.line.\(number)")
         .font(WorkspaceTheme.code)
         .fixedSize(horizontal: true, vertical: false)
@@ -122,7 +144,9 @@ private struct CodeLine: View {
 
   private var highlighted: AttributedString {
     let line = String(text.hasSuffix("\r") ? text.dropLast() : text)
-    return Highlighting.attributed(line, highlighter: highlighter, scheme: scheme)
+    var result = Highlighting.attributed(line, highlighter: highlighter, scheme: scheme)
+    SourceCommentMark.apply(marks, to: &result, selected: selected)
+    return result
   }
 }
 
