@@ -450,9 +450,9 @@ def saved_tabs() -> dict:
 
 
 def tabs_file(bundle_id: str) -> Path:
-    """Where the app saves the local server's tabs (TabPersistence: a digest of the URL)."""
-    key = hashlib.sha256(SERVER.lower().encode()).digest()[:12].hex()
-    return Path.home() / "Library/Application Support" / bundle_id / "Tabs" / f"{key}.json"
+    """The local fixture viewer's tabs in the benchmark's private state directory."""
+    key = hashlib.sha256(f"{SERVER}\nlocal".encode()).digest()[:12].hex()
+    return CACHE / "tabs" / bundle_id / f"{key}.json"
 
 
 def launch(app: Path, session_id: str | None, extra: list[str] | None = None) -> dict[str, float]:
@@ -472,8 +472,13 @@ def launch(app: Path, session_id: str | None, extra: list[str] | None = None) ->
         text=True,
         check=True,
     ).stdout.strip()
-    tabs_file(bundle_id).parent.mkdir(parents=True, exist_ok=True)
-    tabs_file(bundle_id).write_text(json.dumps(saved_tabs()))
+    tabs = tabs_file(bundle_id)
+    tabs.parent.mkdir(parents=True, exist_ok=True)
+    seed = json.dumps(saved_tabs())
+    tabs.write_text(seed)
+    # Older builds under comparison read their tabs using just the server URL.
+    legacy_key = hashlib.sha256(SERVER.lower().encode()).digest()[:12].hex()
+    tabs.with_name(f"{legacy_key}.json").write_text(seed)
     LOG.write_text("")
     FRAMES.write_text("")
     BUSY.write_text("")
@@ -501,6 +506,8 @@ def launch(app: Path, session_id: str | None, extra: list[str] | None = None) ->
             "--args",
             "-ApplePersistenceIgnoreState",
             "YES",
+            "-OmnigentTabsDirectory",
+            str(tabs.parent),
             *LAUNCH_ARGS,
             *(extra or []),
         ],
