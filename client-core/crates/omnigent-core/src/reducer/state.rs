@@ -392,6 +392,23 @@ pub enum ReportedValue {
 }
 
 impl ReportedValue {
+    pub(crate) fn observation(
+        field: &omnigent_protocol::Field<omnigent_protocol::sessions::NativeReasoningEffort>,
+    ) -> Option<Self> {
+        use omnigent_protocol::Field;
+        match field {
+            Field::Absent => None,
+            Field::Null => Some(Self::NotReported),
+            Field::Present(observation) => Some(match &observation.value {
+                Field::Absent => Self::NotReported,
+                Field::Null => Self::HarnessDefault,
+                Field::Present(value) => Self::Value {
+                    value: value.clone(),
+                },
+            }),
+        }
+    }
+
     /// The value, when one was reported.
     #[must_use]
     pub fn value(&self) -> Option<&str> {
@@ -431,6 +448,8 @@ pub struct SessionSettings {
     pub has_model_report: bool,
     /// The reasoning effort (`reasoning_effort`, `session.reasoning_effort`).
     pub reasoning_effort: ReportedValue,
+    /// The bound harness observation, absent on older servers.
+    pub reported_reasoning_effort: Option<ReportedValue>,
     /// Native model-picker rows.
     pub model_options: Vec<NativeModelOption>,
     /// The bound host.
@@ -499,6 +518,25 @@ pub struct SessionHeader {
 }
 
 impl SessionHeader {
+    /// Retain only observations belonging to this header’s current harness.
+    pub(crate) fn merge_goal(
+        &mut self,
+        incoming: Option<&omnigent_protocol::goal::SessionGoalObservation>,
+    ) -> bool {
+        let settings = self.settings.as_ref();
+        let next = crate::config::session::newest_scoped_goal(
+            settings.and_then(|s| s.harness.as_deref()),
+            settings.and_then(|s| s.wrapper.as_deref()),
+            self.goal_observation.as_ref(),
+            incoming,
+        );
+        if next == self.goal_observation.as_ref() {
+            return false;
+        }
+        self.goal_observation = next.cloned();
+        true
+    }
+
     /// A header with only an id and title, idle and writable.
     #[must_use]
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {

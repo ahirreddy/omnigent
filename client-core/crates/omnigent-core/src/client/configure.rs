@@ -335,7 +335,7 @@ impl<T: HttpTransport> ClientCore<T> {
                 .await?;
             *saved_model = true;
         }
-        if edit.effort != edit.baseline.effort {
+        if edit.changes_effort() {
             let latest = self.config_snapshot(session_id).await?;
             self.mutation_allowed(&latest)?;
             let consistent = latest

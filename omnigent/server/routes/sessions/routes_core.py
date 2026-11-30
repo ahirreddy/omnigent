@@ -192,6 +192,7 @@ from omnigent.server.routes._sessions.helpers import (
     _multipart_missing_detail,
     _native_coding_agent_for_agent,
     _native_coding_agent_for_session,
+    _native_goal_harness,
     _note_settings_write,
     _notify_runner_of_bundled_child,
     _owns_host_runner,
@@ -4627,7 +4628,13 @@ def register_core_routes(
         if update_result is None:
             raise _session_not_found()
         updated = update_result.conversation
-        effort_changed = update_result.reasoning_effort_changed
+        observed_effort = updated.reported_reasoning_effort
+        effort_changed = update_result.reasoning_effort_changed or (
+            observed_effort.value != updated.reasoning_effort
+            if observed_effort is not None
+            else (effort is not None or clear_effort)
+            and _native_goal_harness(updated) in {"claude-native", "codex-native"}
+        )
         saved = live_change.position() if live_change is not None else 0
         if body.silent:
             # An active live change orders this write against its own when refused.

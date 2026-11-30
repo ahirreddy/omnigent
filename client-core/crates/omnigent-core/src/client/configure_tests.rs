@@ -673,6 +673,23 @@ fn an_effort_only_edit_skips_the_model_patch() {
 }
 
 #[test]
+fn reselecting_effort_after_a_terminal_change_sends_only_effort() {
+    let initial = merged(&json!({"reported_reasoning_effort":{"value":"low"}}));
+    let transport = RouteTransport::local();
+    stub_session(&transport, &initial);
+    transport.respond(Some("PATCH"), PATH, None, patched(&initial));
+    let core = live(transport);
+    let mut edit = edit_from(&initial);
+    assert!(!edit.changes_effort());
+    edit.effort_selected = true;
+    block_on(core.apply_configuration(&edit, "conv_a")).unwrap();
+    assert_eq!(
+        mutation_bodies(core.transport()),
+        [json!({"reasoning_effort":"high"})]
+    );
+}
+
+#[test]
 fn a_selection_changed_between_the_two_patches_stops_the_second() {
     let transport = RouteTransport::local();
     let acknowledged = merged(&json!({"model_override": "sample-fast"}));

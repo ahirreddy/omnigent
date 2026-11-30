@@ -801,3 +801,54 @@ async def test_object_approval_policy_preserves_settings_and_model_forwarding(so
             {"type": "external_model_change", "data": {"model": "synthetic-model"}},
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_same_effort_file_rewrite_retries_thread_read_while_idle(
+    tmp_path, monkeypatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from omnigent.native.effort import EFFORT_REPORT
+
+    monkeypatch.setattr(fwd, "_MODEL_CONFIG_POLL_SECONDS", 0.01)
+    _write_codex_config(tmp_path, 'model = "model-a"\nmodel_reasoning_effort = "high"\n')
+    thread = {"id": "parent", "model": "model-a", "reasoningEffort": "low"}
+    read = AsyncMock(side_effect=[thread.copy(), None, {**thread, "reasoningEffort": "high"}])
+    monkeypatch.setattr(fwd, "_read_codex_thread", read)
+    client = _RecordingClient()
+    state = fwd._CodexForwarderState(
+        parent_session_id="session",
+        parent_thread_id="parent",
+        last_config_model="model-a",
+        codex_client=AsyncMock(),
+    )
+    target = fwd._ForwarderTarget(
+        "session",
+        "parent",
+        fwd._OutputTextDeltaCoalescer(client, "session"),
+        fwd._SessionUsageCoalescer(client, "session"),
+        fwd._CodexElicitationTaskTracker(),
+    )
+    watcher = asyncio.create_task(fwd._watch_terminal_model(client, tmp_path, target, state))
+    try:
+        async with asyncio.timeout(3):
+            while state.observed_effort != ("parent", "low"):
+                await asyncio.sleep(0.01)
+            assert not await fwd._observe_thread_effort(
+                client, "session", "child", state, {"effort": "medium"}
+            )
+            assert state.observed_effort == ("parent", "low")
+            _write_codex_config(
+                tmp_path, 'model = "model-a"\nmodel_reasoning_effort = "high"\n# rewritten\n'
+            )
+            while state.observed_effort != ("parent", "high"):
+                await asyncio.sleep(0.01)
+        assert [
+            post["data"]["value"] for _, post in client.posts if post["type"] == EFFORT_REPORT
+        ] == ["low", "high"]
+        assert read.await_count == 3
+    finally:
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher

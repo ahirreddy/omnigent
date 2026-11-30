@@ -78,6 +78,7 @@ from omnigent.native._native_supersession import (
 from omnigent.native._native_supersession import (
     post_clear_supersession as _post_clear_supersession,
 )
+from omnigent.native.effort_reports import NativeEffortReports
 from omnigent.native.failure_telemetry import (
     FailureContext,
     failure_log_attributes,
@@ -999,6 +1000,7 @@ class _ForwardDedupeState:
     # single ``capture-pane`` subprocess (feeding both the permission-mode and
     # /btw signals) spawns at _PANE_POLL_INTERVAL_S, not every poll.
     pane_next_read: float = 0.0
+    effort_reports: NativeEffortReports = field(default_factory=NativeEffortReports)
     goal_transcript: ClaudeGoalTranscript = field(default_factory=ClaudeGoalTranscript)
     goal_reports: NativeGoalReports = field(
         default_factory=lambda: NativeGoalReports("claude-native")
@@ -7208,6 +7210,12 @@ async def _forward_model_from_status(
     status_state = await asyncio.to_thread(read_claude_context_state, bridge_dir)
     if status_state is None:
         return
+    effort = status_state.get("reasoning_effort")
+    native_id = status_state.get("session_id")
+    if isinstance(effort, str) and isinstance(native_id, str):
+        await dedupe.effort_reports.observe(
+            client, session_id, native_id, "claude-native", dedupe.goal_reports.runner_id, effort
+        )
     model = status_state.get("model")
     await _post_model_change_if_new(
         client,

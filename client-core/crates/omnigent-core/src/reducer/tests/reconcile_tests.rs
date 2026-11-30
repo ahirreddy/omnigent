@@ -243,12 +243,49 @@ fn hydrated_commit_replaces_live_preview_without_duplicating_text() {
 }
 
 #[test]
+fn replaced_harness_cannot_reinstate_its_goal_after_hydration() {
+    let snapshot = |harness, source, stamp| {
+        session(json!({"id":SESSION,"status":"idle","created_at":1,
+        "harness":harness,"labels":{"omnigent.wrapper":"claude-code-native-ui"},
+        "native_goal":{"source":source,"reported_at":stamp,"goal":null}}))
+    };
+    let original =
+        header_from_snapshot(&snapshot("claude-native", "claude-native", 100), None).unwrap();
+    let current = header_from_snapshot(
+        &snapshot("codex-native", "codex-native", 10),
+        Some(&original),
+    )
+    .unwrap();
+    assert_eq!(
+        current.goal_observation.as_ref().unwrap().source,
+        "codex-native"
+    );
+    let mut sync = ConversationSync::new(SESSION);
+    sync.adopt(ConversationSnapshot::new(current));
+    sync.handle_event(
+        json!({"type":"session.goal.updated","conversation_id":SESSION,
+        "source":"claude-native","reported_at":150,"goal":null}),
+    )
+    .unwrap();
+    assert_eq!(
+        sync.published()
+            .unwrap()
+            .header
+            .goal_observation
+            .as_ref()
+            .unwrap()
+            .source,
+        "codex-native"
+    );
+}
+
+#[test]
 fn native_goal_and_model_changes_survive_the_same_stale_hydration() {
     let active = json!({"source":"codex-native","reported_at":10,
         "goal":{"objective":"Finish the task","status":"active"}});
     let previous = json!({"id":SESSION,"status":"idle","created_at":1,"native_goal":active,
         "harness":"codex-native","labels":{"omnigent.wrapper":"codex-native-ui"},
-        "reported_model":"before-switch","llm_model":"before-switch","model_override":"requested"});
+        "reported_reasoning_effort":{"value":"low"}, "reasoning_effort":"low", "reported_model":"before-switch","llm_model":"before-switch","model_override":"requested"});
     let stale = session(previous.clone());
     let mut sync = ConversationSync::new(SESSION);
     sync.adopt(ConversationSnapshot::new(
@@ -264,10 +301,20 @@ fn native_goal_and_model_changes_survive_the_same_stale_hydration() {
         json!({"type":"session.model","conversation_id":SESSION,"model":"after-switch"}),
     )
     .unwrap();
+    sync.handle_event(json!({"type":"session.native_reasoning_effort","conversation_id":SESSION,"reported_reasoning_effort":{"value":"high"}})).unwrap();
+    sync.handle_event(json!({"type":"session.native_reasoning_effort","conversation_id":"other","reported_reasoning_effort":{"value":"low"}})).unwrap();
     sync.finish_hydration(&request, &stale, &[]).unwrap();
     let settings = sync.published().unwrap().header.settings.as_ref().unwrap();
     assert_eq!(settings.base_model.as_deref(), Some("after-switch"));
     assert_eq!(settings.model_override.value(), Some("requested"));
+    assert_eq!(
+        settings
+            .reported_reasoning_effort
+            .as_ref()
+            .and_then(crate::reducer::ReportedValue::value),
+        Some("high")
+    );
+    assert_eq!(settings.reasoning_effort.value(), Some("low"));
     let check_cleared = |sync: &ConversationSync| {
         let observed = sync
             .published()

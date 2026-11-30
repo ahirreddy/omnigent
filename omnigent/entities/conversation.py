@@ -14,6 +14,7 @@ from omnigent.inner.native_attachments import (
     reject_authored_framework_notices,
 )
 from omnigent.llms.adapters._content import redact_binary_payloads
+from omnigent.native.effort import NativeEffort
 from omnigent.native.goals import NativeGoalSnapshot
 
 # Attachment markers the native executors prepend to prompt text
@@ -307,6 +308,7 @@ class Conversation:
     reasoning_effort: str | None = None
     model_override: str | None = None
     inference_snapshot: dict[str, Any] | None = None
+    reported_reasoning_effort: NativeEffort | None = None
     reported_model: str | None = None
     cost_control_mode_override: str | None = None
     subagent_routing_override: str | None = None

@@ -342,24 +342,25 @@ impl LiveReducer {
             return Ok(Effects::default());
         }
         let effects = match event {
-            E::SessionGoalUpdated(event) => {
-                let known = &mut self.snap.header.goal_observation;
-                if known
-                    .as_ref()
-                    .is_some_and(|goal| goal.reported_at >= event.observation.reported_at)
-                {
-                    Ok(Effects::default())
-                } else {
-                    *known = Some(event.observation.clone());
-                    Ok(Effects {
-                        changed: true,
-                        ..Effects::default()
-                    })
-                }
-            }
+            E::SessionGoalUpdated(event) => Ok(Effects {
+                changed: self.snap.header.merge_goal(Some(&event.observation)),
+                ..Effects::default()
+            }),
             E::SessionModel(model) => Ok(self.configuration(&model.model, true)),
             E::SessionReasoningEffort(effort) => {
                 Ok(self.configuration(&effort.reasoning_effort, false))
+            }
+            E::SessionNativeReasoningEffort(effort) => {
+                let effects = Effects {
+                    changed: true,
+                    ..Effects::default()
+                };
+                if let Some(report) = ReportedValue::observation(&effort.reported_reasoning_effort)
+                    && let Some(settings) = &mut self.snap.header.settings
+                {
+                    settings.reported_reasoning_effort = Some(report);
+                }
+                Ok(effects)
             }
             E::SessionModelOptions(_) | E::SessionAgentChanged(_) => Ok(Effects {
                 reconcile: true,
@@ -1105,7 +1106,9 @@ pub(super) fn event_scope(event: &ServerStreamEvent) -> Option<&str> {
         E::SessionGoalUpdated(e) => Some(e.conversation_id.as_str()),
         E::SessionModel(e) => e.conversation_id.as_deref(),
         E::SessionTitle(e) => e.conversation_id.as_deref(),
-        E::SessionReasoningEffort(e) => e.conversation_id.as_deref(),
+        E::SessionReasoningEffort(e) | E::SessionNativeReasoningEffort(e) => {
+            e.conversation_id.as_deref()
+        }
         E::SessionCollaborationMode(e) => e.conversation_id.as_deref(),
         E::SessionPermissionMode(e) => e.conversation_id.as_deref(),
         E::SessionCodexApprovalMode(e) => e.conversation_id.as_deref(),

@@ -66,6 +66,9 @@ pub struct SessionConfiguration {
     pub model_reported: Option<bool>,
     /// `reasoning_effort` was reported (as a value or `null`).
     pub effort_reported: Option<bool>,
+    /// The bound harness observation, absent on older servers.
+    #[uniffi(default = None)]
+    pub reported_reasoning_effort: Option<crate::transcript::ReportedValue>,
     /// Model-picker rows reported by the runner.
     pub models: Vec<ModelChoice>,
     /// Launching host.
@@ -102,6 +105,9 @@ pub struct ConfigurationEdit {
     /// Whether the edit explicitly selects a model.
     #[uniffi(default = false)]
     pub model_selected: bool,
+    /// The user explicitly chose an effort in this edit.
+    #[uniffi(default = false)]
+    pub effort_selected: bool,
     /// The configuration the edit started from.
     pub baseline: SessionConfiguration,
     /// The chosen model override; `None` resets to the harness default.
@@ -258,6 +264,7 @@ impl From<core::SessionConfiguration> for SessionConfiguration {
             effort: configuration.effort,
             model_reported: configuration.model_reported,
             effort_reported: configuration.effort_reported,
+            reported_reasoning_effort: configuration.reported_reasoning_effort.map(Into::into),
             models: configuration.models.into_iter().map(Into::into).collect(),
             host_id: configuration.host_id,
             host_online: configuration.host_online,
@@ -285,6 +292,7 @@ impl From<SessionConfiguration> for core::SessionConfiguration {
             effort: configuration.effort,
             model_reported: configuration.model_reported,
             effort_reported: configuration.effort_reported,
+            reported_reasoning_effort: configuration.reported_reasoning_effort.map(Into::into),
             models: configuration.models.into_iter().map(Into::into).collect(),
             host_id: configuration.host_id,
             host_online: configuration.host_online,
@@ -306,6 +314,7 @@ impl From<core::ConfigurationEdit> for ConfigurationEdit {
         Self {
             baseline: edit.baseline.into(),
             model_selected: edit.model_selected,
+            effort_selected: edit.effort_selected,
             model: edit.model,
             effort: edit.effort,
         }
@@ -317,6 +326,7 @@ impl From<ConfigurationEdit> for core::ConfigurationEdit {
         Self {
             baseline: edit.baseline.into(),
             model_selected: edit.model_selected,
+            effort_selected: edit.effort_selected,
             model: edit.model,
             effort: edit.effort,
         }

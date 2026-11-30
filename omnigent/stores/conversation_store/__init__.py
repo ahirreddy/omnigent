@@ -15,6 +15,7 @@ from omnigent.entities import (
     NewConversationItem,
     PagedList,
 )
+from omnigent.native.effort import NativeEffortReport
 from omnigent.native.goals import NativeGoalReport, NativeGoalSnapshot
 from omnigent.session_import import IMPORT_PROVENANCE_LABEL_KEYS
 from omnigent.session_recovery import SessionRecovery
@@ -1634,6 +1635,10 @@ class ConversationStore(ABC):
             sub-dict (per-model token/cost buckets), hence ``Any``.
         """
         ...
+
+    def set_native_effort(self, conversation_id: str, report: NativeEffortReport) -> bool:
+        """Persist a new report from the session's bound terminal."""
+        raise NotImplementedError
 
     def set_native_goal(
         self,

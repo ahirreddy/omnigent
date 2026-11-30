@@ -307,6 +307,9 @@ pub struct SessionSettings {
     pub base_model: Option<String>,
     /// The reasoning effort.
     pub reasoning_effort: ReportedValue,
+    /// The bound harness observation, absent on older servers.
+    #[uniffi(default = None)]
+    pub reported_reasoning_effort: Option<ReportedValue>,
     /// Native model-picker rows.
     pub model_options: Vec<ModelOption>,
     /// The bound host.
@@ -543,6 +546,16 @@ impl From<core::TurnStatus> for TurnStatus {
     }
 }
 
+impl From<ReportedValue> for core::ReportedValue {
+    fn from(value: ReportedValue) -> Self {
+        match value {
+            ReportedValue::NotReported => Self::NotReported,
+            ReportedValue::HarnessDefault => Self::HarnessDefault,
+            ReportedValue::Value { value } => Self::Value { value },
+        }
+    }
+}
+
 impl From<core::ReportedValue> for ReportedValue {
     fn from(value: core::ReportedValue) -> Self {
         match value {
@@ -580,6 +593,7 @@ impl From<core::SessionSettings> for SessionSettings {
             model_override: settings.model_override.into(),
             base_model: settings.base_model,
             reasoning_effort: settings.reasoning_effort.into(),
+            reported_reasoning_effort: settings.reported_reasoning_effort.map(Into::into),
             model_options: settings.model_options.into_iter().map(Into::into).collect(),
             host_id: settings.host_id,
             host_online: settings.host_online,

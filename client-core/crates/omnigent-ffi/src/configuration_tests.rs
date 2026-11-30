@@ -97,6 +97,7 @@ fn a_reasoning_choice_and_a_model_keep_every_field_both_ways() {
 fn a_configuration_edit_and_a_harness_choice_keep_every_field_both_ways() {
     let edit = ConfigurationEdit {
         model_selected: true,
+        effort_selected: false,
         baseline: codex(),
         model: Some("balanced".into()),
         effort: Some("low".into()),
@@ -383,6 +384,7 @@ fn applying_patches_the_effort_and_reports_a_guard() {
         .unwrap();
     let edit = ConfigurationEdit {
         model_selected: false,
+        effort_selected: false,
         model: baseline.model_override.clone(),
         effort: Some("low".into()),
         baseline,

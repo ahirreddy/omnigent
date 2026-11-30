@@ -5963,6 +5963,30 @@
         "title": "ModelUsage",
         "type": "object"
       },
+      "NativeEffort": {
+        "additionalProperties": false,
+        "description": "An explicit null value is the harness default.",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "NativeEffort",
+        "type": "object"
+      },
       "NativeModelOption": {
         "additionalProperties": true,
         "description": "One runner-owned native model-picker row.",
@@ -8809,6 +8833,7 @@
             "session.mcp_startup": "#/components/schemas/SessionMcpStartupEvent",
             "session.model": "#/components/schemas/SessionModelEvent",
             "session.model_options": "#/components/schemas/SessionModelOptionsEvent",
+            "session.native_reasoning_effort": "#/components/schemas/SessionNativeReasoningEffortEvent",
             "session.permission_mode": "#/components/schemas/SessionPermissionModeEvent",
             "session.presence": "#/components/schemas/SessionPresenceEvent",
             "session.reasoning_effort": "#/components/schemas/SessionReasoningEffortEvent",
@@ -8842,6 +8867,9 @@
           },
           {
             "$ref": "#/components/schemas/SessionTitleEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionNativeReasoningEffortEvent"
           },
           {
             "$ref": "#/components/schemas/SessionReasoningEffortEvent"
@@ -11678,6 +11706,16 @@
             "description": "Per-session reasoning-effort hint.",
             "title": "Reasoning Effort"
           },
+          "reported_reasoning_effort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEffort"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runner_id": {
             "anyOf": [
               {
@@ -12179,6 +12217,43 @@
           "conversation_id"
         ],
         "title": "SessionModelOptionsEvent",
+        "type": "object"
+      },
+      "SessionNativeReasoningEffortEvent": {
+        "description": "Effective terminal reasoning effort observed on the bound native session.",
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "reported_reasoning_effort": {
+            "$ref": "#/components/schemas/NativeEffort"
+          },
+          "sequence_number": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Number"
+          },
+          "type": {
+            "const": "session.native_reasoning_effort",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "conversation_id",
+          "reported_reasoning_effort"
+        ],
+        "title": "SessionNativeReasoningEffortEvent",
         "type": "object"
       },
       "SessionNativeToolItem": {
@@ -13538,6 +13613,16 @@
             ],
             "description": "Per-session reasoning-effort hint. Accepted metadata values are `\"none\"`, `\"minimal\"`, `\"low\"`, `\"medium\"`, `\"high\"`, `\"xhigh\"`, and `\"max\"`. Provider-specific support is validated when a turn executes. `None` means use the agent default.",
             "title": "Reasoning Effort"
+          },
+          "reported_reasoning_effort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEffort"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "root_conversation_id": {
             "anyOf": [

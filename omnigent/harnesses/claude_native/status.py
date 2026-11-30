@@ -79,6 +79,13 @@ def normalize_status_payload(payload: dict[str, object]) -> dict[str, object] | 
             model_id = raw_model.strip()
     elif isinstance(model, str) and model.strip():
         model_id = model.strip()
+    effort = payload.get("effort")
+    native_id = payload.get("session_id")
+    if isinstance(native_id, str) and native_id and isinstance(effort, dict):
+        level = effort.get("level")
+        if isinstance(level, str) and level and len(level) <= 64:
+            record["session_id"] = native_id
+            record["reasoning_effort"] = level
     if model_id is not None:
         record["model"] = model_id
     # The Claude Code build behind the pane, so delivery diagnostics can tell versions apart.

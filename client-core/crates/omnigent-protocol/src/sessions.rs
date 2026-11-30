@@ -80,6 +80,14 @@ wire_enum! {
     }
 }
 
+/// The bound harness's reasoning effort. An explicit null value means its own default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeReasoningEffort {
+    /// An absent value is unknown.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub value: Field<String>,
+}
+
 /// Server failure details (`ErrorDetail`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorDetail {
@@ -412,6 +420,9 @@ pub struct SessionListItem {
     /// Reasoning-effort hint.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub reasoning_effort: Field<String>,
+    /// Effective effort observed on the running terminal.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub reported_reasoning_effort: Field<NativeReasoningEffort>,
     /// The caller's permission level.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub permission_level: Field<i64>,
@@ -536,6 +547,9 @@ pub struct SessionSnapshot {
     /// Reasoning-effort hint.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub reasoning_effort: Field<String>,
+    /// Observation from the bound harness. Null means its effort is unknown.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub reported_reasoning_effort: Field<NativeReasoningEffort>,
     /// Committed items, oldest first (empty with `include_items=false`).
     #[serde(default, deserialize_with = "null_as_default")]
     pub items: Vec<ConversationItem>,

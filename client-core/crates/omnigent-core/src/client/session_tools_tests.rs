@@ -656,6 +656,16 @@ fn plan_mode_applies_to_codex_native_and_reports_where_it_landed() {
 #[test]
 fn goal_control_follows_the_harness() {
     assert_eq!(
+        goal_control(
+            Some("claude-code-native-ui"),
+            Some("codex-native"),
+            None,
+            None
+        ),
+        Some(GoalControl::Managed)
+    );
+
+    assert_eq!(
         goal_control(Some("codex-native-ui"), Some("codex-native"), None, None),
         Some(GoalControl::Managed)
     );

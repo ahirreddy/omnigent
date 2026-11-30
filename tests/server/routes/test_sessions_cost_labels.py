@@ -490,3 +490,51 @@ def test_only_owner_or_bound_runner_can_mirror_native_goals(stores) -> None:
         )
         assert response.is_success, response.text
         assert store.get_conversation(session_id).native_goal.goal is None
+
+
+def test_native_effort_reports_require_the_bound_communication_partner(stores) -> None:
+    from omnigent._wrapper_labels import CLAUDE_NATIVE_WRAPPER_VALUE, WRAPPER_LABEL_KEY
+    from omnigent.native.effort import EFFORT_REPORT
+
+    runner = token_bound_runner_id(_RUNNER_TOKEN)
+    session_id = _seed_session(stores, owner=ALICE, editor=BOB, runner_id=runner)
+    store = stores[0]
+    store.set_labels(session_id, {WRAPPER_LABEL_KEY: CLAUDE_NATIVE_WRAPPER_VALUE})
+    store.set_external_session_id(session_id, "effort-thread")
+    store.update_conversation(session_id, reasoning_effort="high")
+    owner = {"X-Forwarded-Email": ALICE}
+    editor = {"X-Forwarded-Email": BOB}
+    bound = {**editor, RUNNER_TUNNEL_TOKEN_HEADER: _RUNNER_TOKEN}
+    observation = {
+        "source": "claude-native",
+        "runner_id": runner,
+        "external_session_id": "effort-thread",
+        "reported_at": 10,
+        "value": "low",
+    }
+    with TestClient(_multi_user_app(stores)) as client:
+        path = f"/v1/sessions/{session_id}"
+
+        def report(headers, **overrides):
+            return client.post(
+                f"{path}/events",
+                headers=headers,
+                json={"type": EFFORT_REPORT, "data": {**observation, **overrides}},
+            )
+
+        assert report(editor).status_code == 403
+        assert report(owner, source="codex-native").status_code == 400
+        rejected = report(bound, external_session_id="different-thread")
+        assert rejected.status_code == 403, rejected.text
+        assert report(bound).is_success
+        assert report(owner, reported_at=9, value="high").is_success
+        conv = store.get_conversation(session_id)
+        assert conv.reported_reasoning_effort.value == "low"
+        assert conv.reasoning_effort == "high"
+        assert report(bound, reported_at=11, value=None).is_success
+        assert store.get_conversation(session_id).reported_reasoning_effort.model_dump(
+            exclude_none=True
+        ) == {"value": None}
+        store.replace_runner_id(session_id, "replacement", expected_runner_id=runner)
+        assert store.get_conversation(session_id).reported_reasoning_effort is None
+        assert report(bound, reported_at=12).status_code == 403

@@ -218,6 +218,9 @@ pub struct SessionReasoningEffortEvent {
     /// The effort.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub reasoning_effort: Field<String>,
+    /// Bound terminal observation, omitted for ordinary configured-effort updates.
+    #[serde(default, skip_serializing_if = "Field::is_absent")]
+    pub reported_reasoning_effort: Field<crate::sessions::NativeReasoningEffort>,
 }
 
 /// `session.collaboration_mode`.
@@ -1004,6 +1007,8 @@ stream_events! {
     SessionTitle(SessionTitleEvent) = "session.title",
     /// `session.reasoning_effort`.
     SessionReasoningEffort(SessionReasoningEffortEvent) = "session.reasoning_effort",
+    /// Effective reasoning effort from the running terminal.
+    SessionNativeReasoningEffort(SessionReasoningEffortEvent) = "session.native_reasoning_effort",
     /// `session.collaboration_mode`.
     SessionCollaborationMode(SessionCollaborationModeEvent) = "session.collaboration_mode",
     /// `session.permission_mode`.

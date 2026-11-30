@@ -460,6 +460,7 @@ pub(crate) struct SessionProjection {
     model_override: Field<String>,
     base_model: Field<String>,
     reported_model: Field<String>,
+    reported_reasoning_effort: Field<omnigent_protocol::sessions::NativeReasoningEffort>,
     effort: Field<String>,
     model_options: Field<Vec<ModelChoice>>,
     host_id: Field<String>,
@@ -546,6 +547,7 @@ impl SessionProjection {
             model_override: Field::Absent,
             base_model: Field::Absent,
             reported_model: Field::Absent,
+            reported_reasoning_effort: row.reported_reasoning_effort.clone(),
             effort: row.reasoning_effort.clone(),
             model_options: Field::Absent,
             host_id: row.host_id.clone(),
@@ -613,6 +615,7 @@ impl SessionProjection {
             model_override: snapshot.model_override.clone(),
             base_model: snapshot.llm_model.clone(),
             reported_model: snapshot.reported_model.clone(),
+            reported_reasoning_effort: snapshot.reported_reasoning_effort.clone(),
             effort: snapshot.reasoning_effort.clone(),
             model_options,
             host_id: snapshot.host_id.clone(),
@@ -697,7 +700,9 @@ impl SessionProjection {
         let labels = self.labels.value();
         let configuration = self.configuration(previous.and_then(|p| p.configuration.as_ref()));
         Ok(SessionSummary {
-            goal_observation: SessionGoalObservation::newest(
+            goal_observation: crate::config::session::newest_scoped_goal(
+                configuration.harness.as_deref(),
+                configuration.wrapper.as_deref(),
                 previous.and_then(|summary| summary.goal_observation.as_ref()),
                 self.goal_observation.as_ref(),
             )
@@ -943,6 +948,11 @@ impl SessionProjection {
             &self.base_model
         };
         model.clone().apply_to(&mut configuration.base_model);
+        if let Some(report) =
+            crate::reducer::ReportedValue::observation(&self.reported_reasoning_effort)
+        {
+            configuration.reported_reasoning_effort = Some(report);
+        }
         if self.effort.is_reported() {
             configuration.effort = self.effort.value().cloned();
             configuration.effort_reported = Some(true);

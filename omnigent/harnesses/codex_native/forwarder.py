@@ -91,6 +91,7 @@ from omnigent.native._native_supersession import (
     post_clear_supersession,
     unfiled_clear_replacement_body,
 )
+from omnigent.native.effort_reports import NativeEffortReports
 from omnigent.native.goal_reports import NativeGoalReports
 from omnigent.native.goals import NativeGoal
 from omnigent.process_logging import log_info_once
@@ -754,6 +755,10 @@ class _CodexForwarderState:
     developer_instructions: str | None = None
     developer_instructions_known: bool = False
     effort: str | None = None
+    parent_thread_id: str | None = None
+    observed_effort: tuple[str, str | None] | None = None
+    effort_observations: int = 0
+    effort_reports: NativeEffortReports = field(default_factory=NativeEffortReports)
     posted_effort: str | None = None
     posted_effort_known: bool = False
     # The config.toml effort as of the last _refresh_effort_from_config read,
@@ -1122,6 +1127,14 @@ class _CodexForwarderState:
         self.posted_model = None
         self.posted_model_session_id = None
         self.pending_model_session_id = None
+        self.effort = None
+        self.observed_effort = None
+        self.effort_observations += 1
+        self.effort_reports = NativeEffortReports()
+        self.posted_effort_known = False
+        self.collaboration_mode = self.posted_collaboration_mode = None
+        self.approval_preset = self.posted_approval_preset = None
+        self.terminal_launch_args = self.posted_terminal_launch_args = None
         self.pending_child_threads.clear()
         self.lineage_checked_threads.clear()
         # The new thread has its own goal and terminals, read when it is
@@ -2971,6 +2984,7 @@ async def supervise_forwarder(
         )
         forwarder_state = _CodexForwarderState(
             parent_session_id=session_id,
+            parent_thread_id=thread_id,
             goal_reports=NativeGoalReports("codex-native", runner_id),
             last_config_model=read_codex_config_model(bridge_dir),
             codex_client=client,
@@ -3030,6 +3044,7 @@ async def supervise_forwarder(
                             ap_client, superseded_session_id, forwarder_state
                         )
                         forwarder_state.note_parent_rotation(target.session_id)
+                        forwarder_state.parent_thread_id = target.thread_id
                         subscribe_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
                             await subscribe_task
@@ -3711,6 +3726,38 @@ async def _subscribe_until_ready(
         await on_subscribed()
 
 
+async def _observe_thread_effort(
+    client: httpx.AsyncClient,
+    session_id: str,
+    thread_id: str,
+    state: _CodexForwarderState,
+    settings: _JsonObject,
+) -> bool:
+    """Observe the thread’s effective effort, including an explicit default."""
+    if state.parent_session_id not in (None, session_id) or state.parent_thread_id not in (
+        None,
+        thread_id,
+    ):
+        return False
+    for key in ("effort", "reasoningEffort", "reasoning_effort"):
+        if key in settings:
+            value = settings[key]
+            if value is None or (isinstance(value, str) and value.strip()):
+                state.effort_observations += 1
+                state.observed_effort = (thread_id, value)
+                await state.effort_reports.observe(
+                    client,
+                    session_id,
+                    thread_id,
+                    "codex-native",
+                    state.goal_reports.runner_id,
+                    value,
+                )
+                return True
+            break
+    return False
+
+
 async def _report_idle_thread_model(
     codex: CodexAppServerClient,
     ap: httpx.AsyncClient,
@@ -3720,9 +3767,10 @@ async def _report_idle_thread_model(
     state: _CodexForwarderState,
     *,
     rewritten_model: str | None = None,
-) -> None:
+) -> bool:
     """Confirm the model of an idle thread, including same-value config rewrites."""
     observations = state.model_observations
+    effort_revision = state.effort_observations
     revision = codex_config_revision(bridge_dir)
     thread = await _read_codex_thread(codex, thread_id)
     if (
@@ -3731,17 +3779,24 @@ async def _report_idle_thread_model(
         or thread.get("ephemeral") is True
         or (isinstance(source := thread.get("source"), dict) and "subAgent" in source)
         or state.parent_session_id != session_id
+        or state.parent_thread_id not in (None, thread_id)
         or state.model_observations != observations
         or codex_config_revision(bridge_dir) != revision
         or read_codex_config_model(bridge_dir) != state.last_config_model
     ):
-        return
+        return False
     model = thread.get("model")
     if isinstance(model, str) and model.strip() and rewritten_model in (None, model):
         state.model = model
         state.settings_model = model
         state.model_observations += 1
         await _sync_model_change(ap, session_id=session_id, forwarder_state=state)
+    if (
+        state.effort_observations == effort_revision
+        and codex_config_revision(bridge_dir) == revision
+    ):
+        await _observe_thread_effort(ap, session_id, thread_id, state, thread)
+    return codex_config_revision(bridge_dir) == revision
 
 
 async def _finish_subscription(
@@ -3783,6 +3838,10 @@ async def _finish_subscription(
     """
     if forwarder_state is not None:
         forwarder_state.note_resume_response(response)
+        # Resume can omit the effective settings exposed by thread/read.
+        result = response.get("result")
+        if forwarder_state.observed_effort is None and isinstance(result, dict):
+            await _observe_thread_effort(ap_client, session_id, thread_id, forwarder_state, result)
         # A terminal edit during the resume takes precedence over its returned model.
         _refresh_model_from_config(bridge_dir, forwarder_state)
         _refresh_developer_instructions_from_config(bridge_dir, forwarder_state)
@@ -4664,31 +4723,40 @@ async def _watch_terminal_model(
     state: _CodexForwarderState,
 ) -> None:
     """Mirror an idle TUI model change without waiting for its next turn."""
-    revision: tuple[int, int] | None = None
+    revision = codex_config_revision(bridge_dir)
     previous = state.last_config_model
+    # An initial read also recovers a fresh idle thread when its first RPC failed.
+    pending_read = True
     while True:
         await asyncio.sleep(_MODEL_CONFIG_POLL_SECONDS)
         stamp = codex_config_revision(bridge_dir)
         if stamp is not None and stamp != revision:
+            revision = stamp
+            pending_read = True
             model = read_codex_config_model(bridge_dir)
-            if model is not None:
-                revision = stamp
-                if model != previous:
-                    previous = model
-                    _adopt_config_model(state, model, observed_edit=True)
-                    state.pending_model_session_id = target.session_id
-                elif state.codex_client is not None and state.model not in (None, model):
-                    # A launch override can differ from the file; choosing the file's existing
-                    # model rewrites it just like an unrelated preference edit.
-                    await _report_idle_thread_model(
-                        state.codex_client,
-                        client,
-                        bridge_dir,
-                        target.thread_id,
-                        target.session_id,
-                        state,
-                        rewritten_model=model,
-                    )
+            if model is not None and model != previous:
+                previous = model
+                _adopt_config_model(state, model, observed_edit=True)
+                state.pending_model_session_id = target.session_id
+        if pending_read and state.codex_client is not None:
+            # Read the effective settings even for a same-value rewrite or a CLI launch override.
+            pending_read = not await _report_idle_thread_model(
+                state.codex_client,
+                client,
+                bridge_dir,
+                target.thread_id,
+                target.session_id,
+                state,
+            )
+        if state.observed_effort is not None and state.observed_effort[0] == target.thread_id:
+            await state.effort_reports.observe(
+                client,
+                target.session_id,
+                target.thread_id,
+                "codex-native",
+                state.goal_reports.runner_id,
+                state.observed_effort[1],
+            )
         if state.pending_model_session_id == target.session_id:
             await _sync_model_change(client, session_id=target.session_id, forwarder_state=state)
 
@@ -5669,11 +5737,25 @@ async def _maybe_handle_turn_event(
         return True
     if method == "thread/settings/updated":
         if forwarder_state is not None:
+            thread_id = _thread_id_from_params(params)
+            if forwarder_state.parent_session_id not in (None, session_id) or (
+                forwarder_state.parent_thread_id is not None
+                and thread_id != forwarder_state.parent_thread_id
+            ):
+                return True
             forwarder_state.note_thread_settings_updated(params)
+            settings = params.get("threadSettings")
+            if (
+                thread_id is not None
+                and isinstance(settings, dict)
+                and await _observe_thread_effort(
+                    client, session_id, thread_id, forwarder_state, settings
+                )
+            ):
+                await _sync_reasoning_effort_change(
+                    client, session_id=session_id, forwarder_state=forwarder_state
+                )
             await _sync_model_change(
-                client, session_id=session_id, forwarder_state=forwarder_state
-            )
-            await _sync_reasoning_effort_change(
                 client, session_id=session_id, forwarder_state=forwarder_state
             )
             await _sync_codex_collaboration_mode_change(

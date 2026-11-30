@@ -1139,6 +1139,12 @@ Request body matches `SessionEventInput`:
                                   `OMNIGENT_HIDE_COST=1` both omit the cost and
                                   carry `cost_hidden: true`, so clients clear a
                                   cached cost.
+      - "external_native_reasoning_effort"
+                                  Records the bound Claude Code or Codex terminal’s effective effort.
+                                  The owner or bound runner supplies
+                                  `{source, runner_id, external_session_id, reported_at, value}`.
+                                  A null value confirms the harness default. The session returns
+                                  `reported_reasoning_effort` as null until it receives an observation.
       - "external_reasoning_effort_change"
                                 — internal terminal-observed thinking-level
                                   update from a native forwarder. Persists
@@ -1663,6 +1669,7 @@ stream and surface queue/interrupt semantics.
 | Event | Pydantic class | Wire shape (illustrative) |
 |---|---|---|
 | `session.status` | `SessionStatusEvent` | `{type, conversation_id, status: "running" \| "waiting" \| "idle" \| "failed", background_agents?: BackgroundTaskInfo[]}` |
+| `session.native_reasoning_effort` | `SessionNativeReasoningEffortEvent` | `{type, conversation_id, reported_reasoning_effort: {value: string \| null}}` |
 | `session.reasoning_effort` | `SessionReasoningEffortEvent` | `{type, conversation_id, reasoning_effort: string \| null}` |
 | `session.collaboration_mode` | `SessionCollaborationModeEvent` | `{type, conversation_id, mode: string}` |
 | `session.codex_approval_mode` | `SessionCodexApprovalModeEvent` | `{type, conversation_id, approval_mode: "ask-for-approval" \| "approve-for-me" \| "full-access" \| "read-only"}` |

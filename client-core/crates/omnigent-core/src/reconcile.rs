@@ -56,6 +56,7 @@ const SETTING_EVENTS: &[&str] = &[
     "session.goal.updated",
     "session.model",
     "session.reasoning_effort",
+    "session.native_reasoning_effort",
     "session.model_options",
     "session.agent_changed",
 ];
@@ -64,6 +65,7 @@ const METADATA_EVENTS: &[&str] = &[
     "session.goal.updated",
     "session.model",
     "session.reasoning_effort",
+    "session.native_reasoning_effort",
     "session.model_options",
     "session.agent_changed",
     "session.status",
@@ -124,6 +126,7 @@ struct SettingsPatch {
     model_override: Field<String>,
     base_model: Field<String>,
     reported_model: Field<String>,
+    reported_reasoning_effort: Field<omnigent_protocol::sessions::NativeReasoningEffort>,
     reasoning_effort: Field<String>,
     model_options: Field<Vec<omnigent_protocol::sessions::NativeModelOption>>,
     host_id: Field<String>,
@@ -205,6 +208,9 @@ impl SettingsPatch {
             }
         } else {
             self.base_model.apply_to(&mut settings.base_model);
+        }
+        if let Some(report) = ReportedValue::observation(&self.reported_reasoning_effort) {
+            settings.reported_reasoning_effort = Some(report);
         }
         reported(&self.reasoning_effort, &mut settings.reasoning_effort);
         if self.model_options.is_reported() {
@@ -293,8 +299,11 @@ impl HeaderPatch<'_> {
             Field::Absent => previous.is_some_and(|p| p.archived),
         };
         let prior_settings = previous.and_then(|p| p.settings.as_ref());
+        let settings = self.settings.merge(prior_settings);
         Ok(SessionHeader {
-            goal_observation: omnigent_protocol::goal::SessionGoalObservation::newest(
+            goal_observation: crate::config::session::newest_scoped_goal(
+                settings.harness.as_deref(),
+                settings.wrapper.as_deref(),
                 previous.and_then(|header| header.goal_observation.as_ref()),
                 self.goal_observation,
             )
@@ -306,7 +315,7 @@ impl HeaderPatch<'_> {
             archived,
             permission_level,
             failure_message: self.failure_message,
-            settings: Some(self.settings.merge(prior_settings)),
+            settings: Some(settings),
             sandbox_launch: None,
             metadata_revision: previous.and_then(|p| p.metadata_revision),
         })
@@ -339,6 +348,7 @@ pub fn header_from_snapshot(
             model_override: session.model_override.clone(),
             base_model: session.llm_model.clone(),
             reported_model: session.reported_model.clone(),
+            reported_reasoning_effort: session.reported_reasoning_effort.clone(),
             reasoning_effort: session.reasoning_effort.clone(),
             model_options: session.model_options.clone(),
             host_id: session.host_id.clone(),
@@ -389,6 +399,7 @@ pub fn header_from_list_item(
             agent_id: row.agent_id.clone(),
             harness: row.harness.clone(),
             labels: row.labels.clone(),
+            reported_reasoning_effort: row.reported_reasoning_effort.clone(),
             reasoning_effort: row.reasoning_effort.clone(),
             host_id: row.host_id.clone(),
             host_online: row.host_online.clone(),
@@ -562,6 +573,20 @@ fn scoped_model<'a>(event: &'a ServerStreamEvent, session_id: &str) -> Option<&'
     }
 }
 
+fn scoped_effort(event: &ServerStreamEvent, session_id: &str) -> Option<ReportedValue> {
+    match event {
+        ServerStreamEvent::SessionNativeReasoningEffort(report)
+            if report
+                .conversation_id
+                .as_deref()
+                .is_none_or(|scope| scope == session_id) =>
+        {
+            ReportedValue::observation(&report.reported_reasoning_effort)
+        }
+        _ => None,
+    }
+}
+
 impl MetadataLedger {
     /// The session's current epoch.
     #[must_use]
@@ -593,11 +618,7 @@ impl MetadataLedger {
                 return;
             }
             if let Some(header) = self.headers.get_mut(session_id) {
-                header.goal_observation = omnigent_protocol::goal::SessionGoalObservation::newest(
-                    header.goal_observation.as_ref(),
-                    Some(&report.observation),
-                )
-                .cloned();
+                header.merge_goal(Some(&report.observation));
             }
         }
         if matches!(event, ServerStreamEvent::SessionModel(_)) {
@@ -611,6 +632,14 @@ impl MetadataLedger {
             {
                 settings.observe_model(model);
             }
+        }
+        if let Some(effort) = scoped_effort(event, session_id)
+            && let Some(settings) = self
+                .headers
+                .get_mut(session_id)
+                .and_then(|h| h.settings.as_mut())
+        {
+            settings.reported_reasoning_effort = Some(effort);
         }
         if METADATA_EVENTS.contains(&event.event_type()) {
             self.bump(session_id);
@@ -1209,22 +1238,19 @@ impl ConversationSync {
         }
         // What the stream said about the turn during the read is newer than the read.
         let mut header = authoritative.header;
-        header.goal_observation = omnigent_protocol::goal::SessionGoalObservation::newest(
-            header.goal_observation.as_ref(),
-            current.snapshot().header.goal_observation.as_ref(),
-        )
-        .cloned();
+        header.merge_goal(current.snapshot().header.goal_observation.as_ref());
         if self.buffered.iter().any(reports_turn) {
             header.status = current.snapshot().header.status;
         }
-        if let Some(settings) = &mut header.settings
-            && let Some(report) = self
-                .buffered
-                .iter()
-                .rev()
-                .find_map(|event| scoped_model(event, &self.session_id))
-        {
-            settings.observe_model(report);
+        if let Some(settings) = &mut header.settings {
+            for event in &self.buffered {
+                if let Some(model) = scoped_model(event, &self.session_id) {
+                    settings.observe_model(model);
+                }
+                if let Some(effort) = scoped_effort(event, &self.session_id) {
+                    settings.reported_reasoning_effort = Some(effort);
+                }
+            }
         }
         let header = self.ledger.record(header);
         self.ledger.cache(header.clone());

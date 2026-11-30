@@ -43,6 +43,7 @@ from omnigent.entities import (
 )
 from omnigent.entities.conversation import StartupInputOptions
 from omnigent.inner.native_attachments import reject_authored_framework_notices
+from omnigent.native.effort import NativeEffort
 from omnigent.native.goals import NativeGoalSnapshot
 from omnigent.onboarding.sandboxes.profiles import SandboxProfileSummary
 
@@ -2669,6 +2670,7 @@ class SessionResponse(BaseModel):
     parent_session_id: str | None = None
     root_conversation_id: str | None = None
     llm_model: str | None = None
+    reported_reasoning_effort: NativeEffort | None = None
     reported_model: str | None = None
     harness: str | None = None
     permission_mode: str | None = None
@@ -3964,6 +3966,7 @@ class SessionListItem(BaseModel):
     runner_online: bool | None = None
     host_online: bool | None = None
     reasoning_effort: str | None = None
+    reported_reasoning_effort: NativeEffort | None = None
     permission_level: int | None = None
     owner: str | None = None
     external_session_id: str | None = None
@@ -4638,6 +4641,14 @@ class SessionTitleEvent(_SSEEventBase):
     type: Literal["session.title"]
     conversation_id: str
     title: str
+
+
+class SessionNativeReasoningEffortEvent(_SSEEventBase):
+    """Effective terminal reasoning effort observed on the bound native session."""
+
+    type: Literal["session.native_reasoning_effort"]
+    conversation_id: str
+    reported_reasoning_effort: NativeEffort
 
 
 class SessionReasoningEffortEvent(_SSEEventBase):
@@ -6259,6 +6270,7 @@ ServerStreamEvent = Annotated[
     | SessionUsageEvent
     | SessionModelEvent
     | SessionTitleEvent
+    | SessionNativeReasoningEffortEvent
     | SessionReasoningEffortEvent
     | SessionCollaborationModeEvent
     | SessionPermissionModeEvent

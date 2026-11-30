@@ -62,6 +62,7 @@ from omnigent.host.frames import (
 )
 from omnigent.inner.native_attachments import parse_data_uri
 from omnigent.mcp_selection import mcp_selection_revision, selected_mcp_spec
+from omnigent.native.effort import EFFORT_REPORT, NativeEffortReport
 from omnigent.native.goals import GOAL_REPORT, NativeGoalReport
 from omnigent.native.input_diagnostics import input_attributes
 from omnigent.runner.identity import (
@@ -1003,6 +1004,7 @@ class _RunnerEventContext:
 
 _RUNNER_EVENT_TYPES = frozenset(
     {
+        EFFORT_REPORT,
         GOAL_REPORT,
         _EXTERNAL_CONVERSATION_ITEM_TYPE,
         _EXTERNAL_OUTPUT_TEXT_DELTA_TYPE,
@@ -1542,6 +1544,7 @@ def register_events_routes(
             session_id,
             external_transcript=body.type
             in (
+                EFFORT_REPORT,
                 GOAL_REPORT,
                 _EXTERNAL_CONVERSATION_ITEM_TYPE,
                 _EXTERNAL_ASSISTANT_MESSAGE_TYPE,
@@ -1772,6 +1775,7 @@ def register_events_routes(
             _EXTERNAL_ELICITATION_RESOLVED_TYPE,
             _EXTERNAL_SESSION_STATUS_TYPE,
             _EXTERNAL_BACKGROUND_WORK_TYPE,
+            EFFORT_REPORT,
             GOAL_REPORT,
             _SUBAGENT_STATUS_TYPE,
             _EXTERNAL_SESSION_USAGE_TYPE,
@@ -3373,6 +3377,37 @@ def register_events_routes(
             return {"queued": False}
         if body.type == _EXTERNAL_MODEL_OPTIONS_TYPE:
             _persist_external_model_options(session_id, conv, body)
+            return {"queued": False}
+        if body.type == EFFORT_REPORT:
+            reporter = _reporting_runner_id(request)
+            try:
+                effort_report = NativeEffortReport.model_validate(body.data)
+            except ValueError as exc:
+                raise OmnigentError(
+                    "Invalid native effort report", code=ErrorCode.INVALID_INPUT
+                ) from exc
+            if reporter is not None and (
+                not _has_bound_runner_authority(request, conv)
+                or reporter != effort_report.runner_id
+            ):
+                raise OmnigentError(
+                    "An effort report requires the bound runner", code=ErrorCode.FORBIDDEN
+                )
+            if await asyncio.to_thread(_native_goal_harness, conv) != effort_report.source:
+                raise OmnigentError(
+                    "Effort source differs from the session harness", code=ErrorCode.INVALID_INPUT
+                )
+            if await asyncio.to_thread(
+                conversation_store.set_native_effort, session_id, effort_report
+            ):
+                session_stream.publish(
+                    session_id,
+                    {
+                        "type": "session.native_reasoning_effort",
+                        "conversation_id": session_id,
+                        "reported_reasoning_effort": {"value": effort_report.value},
+                    },
+                )
             return {"queued": False}
         if body.type == _EXTERNAL_REASONING_EFFORT_CHANGE_TYPE:
             await _persist_external_reasoning_effort_change(

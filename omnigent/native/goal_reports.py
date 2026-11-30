@@ -21,6 +21,19 @@ from omnigent.runner.identity import (
 _logger = logging.getLogger(__name__)
 
 
+def native_report_headers(client: httpx.AsyncClient, runner_id: str | None) -> dict[str, str]:
+    """Send the runner proof only to the configured server that owns its binding."""
+    binding = os.environ.get(RUNNER_TUNNEL_BINDING_TOKEN_ENV_VAR)
+    headers = {}
+    if (
+        binding
+        and runner_id == token_bound_runner_id(binding)
+        and str(client.base_url).rstrip("/") == os.environ.get("RUNNER_SERVER_URL", "").rstrip("/")
+    ):
+        headers[RUNNER_TUNNEL_TOKEN_HEADER] = binding
+    return headers
+
+
 class NativeGoalReports:
     """Deliver the latest goal for one active session, including confirmed removal."""
 
@@ -58,15 +71,7 @@ class NativeGoalReports:
 
     async def _send(self, client: httpx.AsyncClient, session_id: str) -> None:
         delay = 1.0
-        binding = os.environ.get(RUNNER_TUNNEL_BINDING_TOKEN_ENV_VAR)
-        headers = {}
-        if (
-            binding
-            and self.runner_id == token_bound_runner_id(binding)
-            and str(client.base_url).rstrip("/")
-            == os.environ.get("RUNNER_SERVER_URL", "").rstrip("/")
-        ):
-            headers[RUNNER_TUNNEL_TOKEN_HEADER] = binding
+        headers = native_report_headers(client, self.runner_id)
         while self.latest is not None:
             snapshot = self.latest
             try:

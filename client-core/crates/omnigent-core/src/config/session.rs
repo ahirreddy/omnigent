@@ -176,6 +176,8 @@ pub struct SessionConfiguration {
     pub model_reported: Option<bool>,
     /// `reasoning_effort` was reported (as a value or `null`).
     pub effort_reported: Option<bool>,
+    /// The bound harness observation, absent on older servers.
+    pub reported_reasoning_effort: Option<crate::reducer::ReportedValue>,
     /// Model-picker rows reported by the runner.
     pub models: Vec<ModelChoice>,
     /// Launching host.
@@ -278,14 +280,43 @@ pub fn reported_model_option<T>(
 /// only the wrapper or only the harness.
 #[must_use]
 pub fn uses_harness_model_report(harness: Option<&str>, wrapper: Option<&str>) -> bool {
-    match wrapper {
-        Some("claude-code-native-ui" | "codex-native-ui") => true,
-        Some(_) => false,
-        None => matches!(
-            harness,
-            Some("claude-native" | "native-claude" | "codex-native" | "native-codex")
-        ),
+    native_goal_source(harness, wrapper).is_some()
+}
+
+/// A parent terminal owns its reports even when the original wrapper label predates a switch.
+pub(crate) fn native_goal_source(
+    harness: Option<&str>,
+    wrapper: Option<&str>,
+) -> Option<&'static str> {
+    if wrapper.is_some_and(|value| value.ends_with("-subagent")) {
+        return None;
     }
+    match harness {
+        Some("codex-native" | "native-codex") => Some("codex-native"),
+        Some("claude-native" | "native-claude") => Some("claude-native"),
+        None | Some("auto" | "") => match wrapper {
+            Some("claude-code-native-ui") => Some("claude-native"),
+            Some("codex-native-ui") => Some("codex-native"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn newest_scoped_goal<'a>(
+    harness: Option<&str>,
+    wrapper: Option<&str>,
+    previous: Option<&'a omnigent_protocol::goal::SessionGoalObservation>,
+    incoming: Option<&'a omnigent_protocol::goal::SessionGoalObservation>,
+) -> Option<&'a omnigent_protocol::goal::SessionGoalObservation> {
+    let owner = native_goal_source(harness, wrapper);
+    let accepts = |goal: &&omnigent_protocol::goal::SessionGoalObservation| {
+        (harness.is_none() && wrapper.is_none()) || Some(goal.source.as_str()) == owner
+    };
+    omnigent_protocol::goal::SessionGoalObservation::newest(
+        previous.filter(accepts),
+        incoming.filter(accepts),
+    )
 }
 
 impl SessionConfiguration {
@@ -369,6 +400,13 @@ impl SessionConfiguration {
     /// The effort display label.
     #[must_use]
     pub fn effort_label(&self) -> String {
+        if let Some(observed) = &self.reported_reasoning_effort {
+            return match observed {
+                crate::reducer::ReportedValue::NotReported => "Not reported".to_owned(),
+                crate::reducer::ReportedValue::HarnessDefault => "Harness default".to_owned(),
+                crate::reducer::ReportedValue::Value { value } => capitalized(value),
+            };
+        }
         self.effort.as_deref().map_or_else(
             || {
                 if self.effort_reported == Some(true) {
@@ -465,6 +503,14 @@ impl SessionConfiguration {
         put_opt(&mut object, "modelOverride", string(&self.model_override));
         put_opt(&mut object, "baseModel", string(&self.base_model));
         put_opt(&mut object, "effort", string(&self.effort));
+        if let Some(observation) = &self.reported_reasoning_effort {
+            let wire = if observation.is_reported() {
+                serde_json::json!({"value":observation.value()})
+            } else {
+                Value::Null
+            };
+            object.insert("reportedReasoningEffort".into(), wire);
+        }
         put_opt(
             &mut object,
             "modelReported",
@@ -530,6 +576,16 @@ impl SessionConfiguration {
             effort: opt_str(object, "effort")?,
             model_reported: opt_bool(object, "modelReported")?,
             effort_reported: opt_bool(object, "effortReported")?,
+            reported_reasoning_effort: object
+                .get("reportedReasoningEffort")
+                .map(|raw| {
+                    let field = serde_json::from_value(raw.clone())
+                        .map_err(|error| format!("reportedReasoningEffort: {error}"))?;
+                    Ok::<_, String>(
+                        crate::reducer::ReportedValue::observation(&field).unwrap_or_default(),
+                    )
+                })
+                .transpose()?,
             models: opt_array(object, "models")?
                 .map(|values| values.iter().map(ModelChoice::from_value).collect())
                 .transpose()?
@@ -660,6 +716,8 @@ pub enum ConfigurationError {
 pub struct ConfigurationEdit {
     /// The user explicitly chose a model, including reselecting an unapplied request.
     pub model_selected: bool,
+    /// The user explicitly chose an effort in this edit.
+    pub effort_selected: bool,
     /// The configuration the edit started from.
     pub baseline: SessionConfiguration,
     /// The chosen model override; `None` resets to the harness default.
@@ -675,6 +733,7 @@ impl ConfigurationEdit {
         Self {
             model: baseline.model_override.clone(),
             model_selected: false,
+            effort_selected: false,
             effort: baseline.effort.clone(),
             baseline,
         }
@@ -683,7 +742,21 @@ impl ConfigurationEdit {
     /// Whether the edit differs from its baseline.
     #[must_use]
     pub fn has_changes(&self) -> bool {
-        self.changes_model() || self.effort != self.baseline.effort
+        self.changes_model() || self.changes_effort()
+    }
+
+    /// A terminal may have changed its effort since the last explicit request.
+    #[must_use]
+    pub fn changes_effort(&self) -> bool {
+        self.effort != self.baseline.effort
+            || (self.effort_selected
+                && self
+                    .baseline
+                    .reported_reasoning_effort
+                    .as_ref()
+                    .is_some_and(|report| {
+                        !report.is_reported() || report.value() != self.effort.as_deref()
+                    }))
     }
 
     /// Whether to send a model request. A terminal can move away from the saved selection.
@@ -749,7 +822,7 @@ impl ConfigurationEdit {
                 ));
             }
         }
-        if self.effort != self.baseline.effort || (model_changed && self.effort.is_some()) {
+        if self.changes_effort() || (model_changed && self.effort.is_some()) {
             let supported = current.supports_effort()
                 && self
                     .effort

@@ -48,7 +48,6 @@ const CLOSED_LABEL: &str = "omnigent.closed";
 const SIDE_CHAT_RESUME_LABEL: &str = "omnigent.codex_native.side_chat_resume";
 const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const CODEX_NATIVE_WRAPPER: &str = "codex-native-ui";
-const CLAUDE_NATIVE_WRAPPER: &str = "claude-code-native-ui";
 const CODEX_SUBAGENT_WRAPPER: &str = "codex-native-ui-subagent";
 const COLLABORATION_LABEL: &str = "omnigent.codex_native.collaboration_mode";
 const PLAN: &str = "plan";
@@ -236,18 +235,14 @@ pub fn goal_control(
     agent_name: Option<&str>,
     parent_id: Option<&str>,
 ) -> Option<GoalControl> {
-    if wrapper == Some(CODEX_NATIVE_WRAPPER)
-        || (wrapper.is_none() && harness == Some(CODEX_NATIVE_HARNESS))
-    {
-        return Some(GoalControl::Managed);
-    }
-    // Claude Code's own `/goal`, which the bridge hands to the TUI as a command.
-    if wrapper == Some(CLAUDE_NATIVE_WRAPPER)
-        || (wrapper.is_none() && harness == Some("claude-native"))
-    {
-        return Some(GoalControl::Command {
-            backend: "Claude".to_owned(),
-        });
+    match crate::config::session::native_goal_source(harness, wrapper) {
+        Some("codex-native") => return Some(GoalControl::Managed),
+        Some("claude-native") => {
+            return Some(GoalControl::Command {
+                backend: "Claude".to_owned(),
+            });
+        }
+        _ => {}
     }
     let polly = parent_id.is_none_or(str::is_empty)
         && agent_name.is_some_and(|name| name.eq_ignore_ascii_case("polly"));
