@@ -59,6 +59,42 @@
       #expect(try screen.shows("Rendered: words"))
     }
 
+    @Test("A large preview mounts visible groups and its contents jumps to an offscreen heading")
+    func largePreviewJump() async throws {
+      let preference = "workspace.markdownContents"
+      let saved = UserDefaults.standard.object(forKey: preference)
+      UserDefaults.standard.set(true, forKey: preference)
+      defer { UserDefaults.standard.set(saved, forKey: preference) }
+      let groups = (0..<80).map { id in
+        WorkspaceMarkdownPreview.Group(id: id, title: id == 79 ? "Last heading" : nil, level: 1)
+      }
+      var drawn: Set<Int> = []
+      let preview = WorkspaceMarkdownPreview(groups: groups) { group in
+        drawn.insert(group.id)
+        return AnyView(Text("Body group \(group.id)").frame(height: 105))
+      }
+      let renderer = WorkspaceMarkdownRenderer(
+        id: "grouped", preparePreview: { _ in preview }, render: { _ in AnyView(Text("Fallback")) })
+      let screen = OffscreenWindow(
+        FilePreviewView(kind: .markdown, text: String(repeating: "a", count: 65_536))
+          .environment(\.workspaceMarkdownRenderer, renderer), width: 900, height: 500)
+      defer { screen.close() }
+      for _ in 0..<80 where !drawn.contains(0) {
+        try await Task.sleep(for: .milliseconds(10))
+        screen.settle()
+      }
+      #expect(drawn.contains(0) && !drawn.contains(79))
+      #expect(try screen.shows("Last heading"))
+      let action = try #require(screen.controlFrames.last)
+      try screen.click(CGPoint(x: action.midX, y: action.midY))
+      for _ in 0..<80 where !drawn.contains(79) {
+        try await Task.sleep(for: .milliseconds(10))
+        screen.settle()
+      }
+      #expect(drawn.contains(79))
+      #expect(try screen.shows("Body group 79"))
+    }
+
     private static let notebook = #"""
       {"cells": [
         {"cell_type": "markdown", "source": ["# Title\n", "more"]},

@@ -81,6 +81,8 @@ extension EnvironmentValues {
 
 struct MarkdownBlocksView: View {
   let blocks: [MarkdownBlock]
+  /// The preceding block when rendering a group from a longer document.
+  var precedingBlock: MarkdownBlock?
   /// The last block is still being streamed.
   var lastIsOpen = false
   @Environment(\.markdownFillsWidth) private var fillsWidth
@@ -93,7 +95,8 @@ struct MarkdownBlocksView: View {
             if lastIsOpen, index == blocks.count - 1 { isOpen = true }
           }
           .padding(
-            .top, TypeRamp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil))
+            .top,
+            TypeRamp.spacing(above: block, after: index > 0 ? blocks[index - 1] : precedingBlock))
       }
     }
     .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)

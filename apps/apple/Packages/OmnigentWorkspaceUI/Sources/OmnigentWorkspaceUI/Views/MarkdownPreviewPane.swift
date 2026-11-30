@@ -5,7 +5,14 @@ import SwiftUI
 /// beside the preview, or in a sheet on a narrow width, where choosing a heading closes it.
 struct MarkdownPreviewPane: View {
   let text: String
+  var renderer: WorkspaceMarkdownRenderer?
   let markdown: (String) -> AnyView
+  @State private var prepared: (source: Source, preview: WorkspaceMarkdownPreview)?
+
+  private struct Source: Equatable {
+    let bytes: Data
+    let rendererID: String
+  }
   @AppStorage("workspace.markdownContents") private var showsContents = false
   @State private var filter = ""
   @State private var target: Int?
@@ -17,9 +24,35 @@ struct MarkdownPreviewPane: View {
   private var isNarrow: Bool { width > 0 && width < 600 }
 
   var body: some View {
-    let outline = MarkdownOutline(text)
+    if let renderer, let prepare = renderer.preparePreview, text.utf8.count >= 64 * 1024 {
+      let source = Source(bytes: Data(text.utf8), rendererID: renderer.id)
+      ZStack {
+        if let prepared, prepared.source == source {
+          display(prepared.preview, lazy: true)
+        } else {
+          ProgressView("Preparing Markdown…")
+        }
+      }
+      .task(id: source) {
+        guard let preview = await prepare(text), !Task.isCancelled else { return }
+        prepared = (source, preview)
+      }
+      .onDisappear { prepared = nil }
+    } else {
+      let outline = MarkdownOutline(text)
+      let groups = outline.sections.map {
+        WorkspaceMarkdownPreview.Group(id: $0.id, title: $0.title, level: $0.level)
+      }
+      display(
+        WorkspaceMarkdownPreview(groups: groups) { group in
+          markdown(outline.sections[group.id].text)
+        }, lazy: false)
+    }
+  }
+
+  private func display(_ preview: WorkspaceMarkdownPreview, lazy: Bool) -> some View {
     VStack(spacing: 0) {
-      if !outline.headings.isEmpty { toolbar }
+      if !preview.headings.isEmpty { toolbar }
       ScrollViewReader { proxy in
         let scroll: (Int) -> Void = { id in
           target = id
@@ -27,23 +60,28 @@ struct MarkdownPreviewPane: View {
         }
         HStack(spacing: 0) {
           ScrollView {
-            // A section's heading is its first block, so the gap stands in for its top margin.
-            VStack(alignment: .leading, spacing: 16) {
-              ForEach(outline.sections) { section in
-                markdown(section.text).id(section.id)
+            Group {
+              if lazy {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                  ForEach(preview.groups) { group in preview.render(group).id(group.id) }
+                }
+              } else {
+                VStack(alignment: .leading, spacing: 16) {
+                  ForEach(preview.groups) { group in preview.render(group).id(group.id) }
+                }
               }
             }
             .frame(maxWidth: 760, alignment: .leading)
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
           }
-          if showsContents, !isNarrow, !outline.headings.isEmpty {
+          if showsContents, !isNarrow, !preview.headings.isEmpty {
             Divider()
-            contents(outline, scrollTo: scroll).frame(width: 260)
+            contents(preview, scrollTo: scroll).frame(width: 260)
           }
         }
         .sheet(isPresented: $showsSheet) {
-          contents(outline) { id in
+          contents(preview) { id in
             showsSheet = false
             scroll(id)
           }
@@ -84,14 +122,14 @@ struct MarkdownPreviewPane: View {
     .background(.bar)
   }
 
-  private func contents(_ outline: MarkdownOutline, scrollTo: @escaping (Int) -> Void)
+  private func contents(_ preview: WorkspaceMarkdownPreview, scrollTo: @escaping (Int) -> Void)
     -> some View
   {
     let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
-    let shown = outline.headings.filter {
+    let shown = preview.headings.filter {
       query.isEmpty || ($0.title ?? "").lowercased().contains(query)
     }
-    let base = outline.headings.map(\.level).min() ?? 1
+    let base = preview.headings.map(\.level).min() ?? 1
     return VStack(alignment: .leading, spacing: 8) {
       Text("On this page").font(.headline)
       TextField("Filter headings", text: $filter)
@@ -105,7 +143,7 @@ struct MarkdownPreviewPane: View {
           .padding(.top, 8)
       }
       ScrollView {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 2) {
           ForEach(shown) { heading in
             Button {
               scrollTo(heading.id)

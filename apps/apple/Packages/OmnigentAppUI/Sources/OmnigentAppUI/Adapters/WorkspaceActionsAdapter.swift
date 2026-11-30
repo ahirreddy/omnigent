@@ -76,6 +76,7 @@ enum WorkspaceActionsAdapter {
 
   /// The file viewer's Markdown preview, in the transcript's Markdown style.
   static let markdownRenderer = WorkspaceMarkdownRenderer(
-    id: "transcript", renderMatches: { AnyView(MarkdownView($0, highlighting: $1)) },
+    id: "transcript", preparePreview: WorkspaceMarkdownPreviews.cachedPreview,
+    renderMatches: { AnyView(MarkdownView($0, highlighting: $1)) },
     render: { AnyView(MarkdownView($0)) })
 }

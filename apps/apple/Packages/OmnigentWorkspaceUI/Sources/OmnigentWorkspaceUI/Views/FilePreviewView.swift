@@ -44,19 +44,23 @@ public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
 /// Renders Markdown for the file viewer's preview with the host's Markdown view. Renderers with
 /// the same `id` are equal, so the environment does not invalidate on every update.
 public struct WorkspaceMarkdownRenderer: Equatable {
-  private let id: String
+  let id: String
+  let preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)?
   let renderMatches: (@MainActor (String, String) -> AnyView)?
   let render: @MainActor (String) -> AnyView
 
   /// A renderer.
   /// - Parameters:
   ///   - id: Names the renderer; equal ids are the same renderer.
+  ///   - preparePreview: Prepares large previews off the UI thread, in independently drawn groups.
   ///   - renderMatches: Renders Markdown with every visible occurrence of a Find query marked.
   ///   - render: Renders Markdown text.
   public init(
-    id: String, renderMatches: (@MainActor (String, String) -> AnyView)? = nil,
+    id: String, preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)? = nil,
+    renderMatches: (@MainActor (String, String) -> AnyView)? = nil,
     render: @escaping @MainActor (String) -> AnyView
   ) {
+    self.preparePreview = preparePreview
     self.renderMatches = renderMatches
     self.id = id
     self.render = render
@@ -93,7 +97,7 @@ struct FilePreviewView: View {
           description: Text("This file has no rows. Switch to Source to see the raw file."))
       }
     case .markdown:
-      MarkdownPreviewPane(text: text, markdown: markdown)
+      MarkdownPreviewPane(text: text, renderer: renderMarkdown, markdown: markdown)
     case .html:
       HTMLPreviewPane(html: text, comments: htmlReview)
     case .notebook:
