@@ -85,3 +85,47 @@ struct OutboundSessionMessageTests {
     #expect(outcome(cold.segments(for: rows, timestamps: [:], isRunning: false)) == .unconfirmed)
   }
 }
+
+#if os(macOS)
+  import SwiftUI
+  import OmnigentViewTesting
+  import OmnigentViewTextReading
+  @testable import OmnigentUITestSupport
+
+  extension OutboundSessionMessageTests {
+    @MainActor
+    @Test("An uncertain send in a split shows its delivery outcome and still opens its details")
+    func uncertainSendInSplit() throws {
+      var entry = entry(receipt: #"{"error":"Connection closed before acknowledgement"}"#)
+      entry.call?.createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+      entry.result?.createdAt = entry.call?.createdAt?.addingTimeInterval(13)
+      let message = try #require(OutboundSessionMessage(entry: entry))
+      let log = HostLog()
+      var actions = ConversationActions(openSession: { log.add($0) })
+      actions.sessionTitle = { _ in "Review release notes before merging the documentation updates"
+      }
+      let row = OutboundSessionMessageRow(entry: entry, message: message)
+        .environment(\.conversationActions, actions)
+      func height(_ width: CGFloat) throws -> CGFloat {
+        let rendered = try RenderSupport.render(row, width: width, scheme: .light, layout: .regular)
+        try RenderSupport.write(rendered, name: "uncertain-send-\(Int(width))")
+        return rendered.image.size.height
+      }
+      let oneLine = try height(640)
+      #expect(try height(144) <= 4 * oneLine)
+      #expect(try height(240) <= 3 * oneLine)
+
+      let screen = OffscreenWindow(row, width: 144, height: 160)
+      defer { screen.close() }
+      #expect(screen.controlFrames.count == 2)
+      try screen.clickControl(at: 0)
+      #expect(log.entries == ["target"])
+      #expect(try !screen.shows("Second line"))
+      try screen.clickControl(at: 1)
+      #expect(try screen.shows("Connection closed before acknowledgement"))
+      #expect(try screen.shows("Second line"))
+      #expect(log.entries == ["target"])
+
+    }
+  }
+#endif

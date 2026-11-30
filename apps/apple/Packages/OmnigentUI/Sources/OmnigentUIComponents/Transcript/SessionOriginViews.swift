@@ -27,14 +27,19 @@ struct SessionOriginLine: View {
   var verb = "From"
   var symbol = "arrow.turn.down.right"
   var identifier = "message-origin"
+  var stacksRecipient = false
   @Environment(\.conversationActions) private var actions
 
   var body: some View {
-    HStack(spacing: Theme.Spacing.tiny) {
-      Image(systemName: symbol)
-        .font(.caption2)
-        .accessibilityHidden(true)
-      Text(verb)
+    let layout =
+      stacksRecipient
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.tiny))
+      : AnyLayout(HStackLayout(spacing: Theme.Spacing.tiny))
+    return layout {
+      HStack(spacing: Theme.Spacing.tiny) {
+        Image(systemName: symbol).font(.caption2).accessibilityHidden(true)
+        Text(verb)
+      }
       if let name = SessionOrigin.name(actions.sessionTitle?(sessionID)) {
         if let open = actions.openSession {
           Button("@\(name)") { open(sessionID) }

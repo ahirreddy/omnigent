@@ -121,32 +121,13 @@ struct OutboundSessionMessageRow: View {
     let opened = disclosure.binding("outbound-\(entry.id)")
     let sent = message.status == .sent
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      HStack(spacing: Theme.Spacing.small) {
-        SessionOriginLine(
-          sessionID: message.recipient, verb: message.status.verb, symbol: message.status.symbol,
-          identifier: "message-destination")
-        Button {
-          opened.wrappedValue.toggle()
-        } label: {
-          HStack(spacing: Theme.Spacing.tiny) {
-            if !opened.wrappedValue, sent {
-              Text(SessionOrigin.preview(message.body)).lineLimit(1)
-            } else if message.status == .unconfirmed {
-              Text("don't resend automatically").lineLimit(1)
-            } else if message.status == .refused, let error = message.error {
-              Text(error).lineLimit(1)
-            }
-            if message.status == .sending || (!sent && entry.result != nil) {
-              ToolExecutionTime(entry: entry)
-            }
-            Image(systemName: opened.wrappedValue ? "chevron.up" : "chevron.right").font(.caption2)
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .contentShape(Rectangle())
+      if sent {
+        header(opened, stacked: false)
+      } else {
+        ViewThatFits(in: .horizontal) {
+          header(opened, stacked: false)
+          header(opened, stacked: true)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(opened.wrappedValue ? "Hide message" : "Show message")
       }
       if opened.wrappedValue {
         if let error = message.error { Text(error).font(.caption).foregroundStyle(.secondary) }
@@ -160,4 +141,48 @@ struct OutboundSessionMessageRow: View {
     }
     .accessibilityIdentifier("outbound-session-message-\(entry.id)")
   }
+
+  private func header(_ opened: Binding<Bool>, stacked: Bool) -> some View {
+    let detail = note(opened: opened.wrappedValue)
+    let layout =
+      stacked
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.tiny))
+      : AnyLayout(HStackLayout(spacing: Theme.Spacing.small))
+    return layout {
+      SessionOriginLine(
+        sessionID: message.recipient, verb: message.status.verb, symbol: message.status.symbol,
+        identifier: "message-destination", stacksRecipient: stacked)
+      Button {
+        opened.wrappedValue.toggle()
+      } label: {
+        HStack(spacing: Theme.Spacing.tiny) {
+          if let detail {
+            Text(detail)
+              .lineLimit(stacked && message.status == .unconfirmed ? nil : 1)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if message.status == .sending || (message.status != .sent && entry.result != nil) {
+            ToolExecutionTime(entry: entry)
+          }
+          Image(systemName: opened.wrappedValue ? "chevron.up" : "chevron.right").font(.caption2)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(opened.wrappedValue ? "Hide message" : "Show message")
+      .accessibilityValue(detail ?? "")
+    }
+  }
+
+  private func note(opened: Bool) -> String? {
+    switch message.status {
+    case .sent: opened ? nil : SessionOrigin.preview(message.body)
+    case .unconfirmed: "don't resend automatically"
+    case .refused: message.error
+    case .sending: nil
+    }
+  }
+
 }
