@@ -190,6 +190,18 @@ extension BrowserTabHostTests {
     #expect(fixture.host.page(page.id) === model)
   }
 
+  @Test func restoredWindowCopiesHaveIndependentPageIdentities() throws {
+    let fixture = try Fixture()
+    defer { fixture.removeDefaults() }
+    let original = fixture.host.makePage(url: nil)
+    let assignedID = UUID()
+    let copy = try fixture.host.restore(assignedID, from: original.state)
+    #expect(copy.id == assignedID)
+    #expect(copy.snapshotForRestore().id != original.id)
+    _ = try fixture.host.close(assignedID)
+    #expect(fixture.host.page(original.id)?.id == original.id)
+  }
+
   @Test func aSavedPageThatWontDecodeSaysSoAndBuildsNothing() throws {
     let fixture = try Fixture()
     defer { fixture.removeDefaults() }

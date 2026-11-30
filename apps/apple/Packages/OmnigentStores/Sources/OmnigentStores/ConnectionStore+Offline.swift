@@ -30,6 +30,8 @@ extension ConnectionStore {
 
   func savedListShown(_ serverURL: String?, viewerID: String?) {
     if serverURL != savedListServerURL { savedListServerURL = serverURL }
+    let savedViewer = serverURL == nil ? nil : viewerID
+    if savedViewer != savedListViewerID { savedListViewerID = savedViewer }
     // The account the list was saved for owns its folders' rows until a connect confirms one.
     if serverURL != nil, let viewerID, !isSignedIn, sessionList.viewerID != viewerID {
       sessionList.viewerID = viewerID

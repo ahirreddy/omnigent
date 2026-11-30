@@ -65,6 +65,10 @@ public final class SessionTabGroups {
   @ObservationIgnored public var pageInUse: (@MainActor (UUID) -> Bool)?
   /// Called after the page or a group changes, with the group's session.
   @ObservationIgnored public var onChange: (@MainActor (String?) -> Void)?
+  @ObservationIgnored var shareTabs: (@MainActor (String, SharedTabChange) -> Void)?
+  @ObservationIgnored var savedTabAccount: (server: String, viewer: String)?
+  @ObservationIgnored var receivingSharedTabs = false
+  @ObservationIgnored var releaseOnReset: (@MainActor (AppTab) -> Void)?
   /// Called with sessions whose groups left (archived or deleted), so their saved tabs go too.
   @ObservationIgnored public var onRemove: (@MainActor (Set<String>) -> Void)?
   /// See ``TabStore/willClose``; applies to every group.
@@ -228,7 +232,7 @@ public final class SessionTabGroups {
     let group = TabStore(saved)
     group.willClose = willClose
     group.stopSideChat = stopSideChat
-    group.onChange = { [weak self] in self?.groupChanged(sessionID) }
+    observe(group, sessionID: sessionID)
     groups[sessionID] = group
     return group
   }
@@ -264,7 +268,7 @@ public final class SessionTabGroups {
   public func reset() {
     let previous = groups
     groups = [:]
-    for group in previous.values { retire(group) }
+    for group in previous.values { releaseGroup(group) }
     recentSessions = []
     recentTabs = []
     viewChoices = [:]
@@ -275,13 +279,7 @@ public final class SessionTabGroups {
 
   // MARK: Internals
 
-  /// Releases a dropped group's live content (browser pages, remote tabs).
-  private func retire(_ group: TabStore) {
-    group.onChange = nil
-    for tab in group.tabs { _ = group.retire(tab) }
-  }
-
-  private func groupChanged(_ sessionID: String) {
+  func groupChanged(_ sessionID: String) {
     if sessionID == currentSessionID, let current { noteShownTabs(of: current) }
     onChange?(sessionID)
   }
@@ -357,7 +355,9 @@ extension SessionTabGroups {
       return !hasChat
     }
     if !hasChat {
-      tabs.insert(AppTab(content: chat), at: tabs.firstIndex { !$0.isPinned } ?? tabs.count)
+      tabs.insert(
+        AppTab(id: "primary-chat-\(sessionID)", content: chat),
+        at: tabs.firstIndex { !$0.isPinned } ?? tabs.count)
     }
     let selected = snapshot.selectedID.flatMap { id in tabs.first { $0.id == id }?.id }
     return TabWindowSnapshot(

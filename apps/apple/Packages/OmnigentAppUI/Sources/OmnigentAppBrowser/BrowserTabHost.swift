@@ -215,7 +215,8 @@ public final class BrowserTabHost: BrowserTabHosting {
       models[id] = model
       return model
     }
-    let decoded = try JSONDecoder().decode(BrowserTabRestoreState.self, from: state)
+    var decoded = try JSONDecoder().decode(BrowserTabRestoreState.self, from: state)
+    decoded.id = id
     let model = environment.restoreTab(decoded)
     models[id] = model
     return model

@@ -390,11 +390,11 @@ public final class TabStore {
     return willClose?(tab) ?? tab
   }
 
-  func changed() {
+  func changed(locally: Bool = true) {
     // Showing a tab reads it; a closed one has nothing left to read.
     let read = unread.subtracting(visibleIDs).intersection(Set(tabs.map(\.id)))
     if read != unread { unread = read }
-    changedAt = .now
+    if locally { changedAt = .now }
     onChange?()
   }
 }

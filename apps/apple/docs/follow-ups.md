@@ -320,8 +320,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 
 - [x] **Tabs: primary chats accumulate.** Tabs are now scoped per session (`SessionTabGroups`):
   the strip shows the selected session's tabs only, and session-less pages have none.
-- [ ] **Tabs across windows:** a session open in two windows has two live copies of its tabs; the
-  one changed last is saved, and a third window copies the newest. Changes don't sync live.
 - [x] **Browser commands in split view.** The visible, focused page owns the Browser menu,
   Find, and keyboard shortcuts. A mounted Mac test switched between two browser panes and chat,
   verified which page received each command, and kept both pages mounted.
@@ -609,6 +607,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] A Mac sidebar row’s tooltip includes its linked pull request and last known status.
 - [x] Before the first message, the new-session composer offers host skills and mention
   candidates when the selected host and harness support discovery.
+
+- [x] **Tabs across windows** (2026-11-30). Opening, closing, pinning or reordering a session's
+  tabs updates its other windows. Each window retains its selected tab, pane layout and browser
+  pages across a relaunch. Accounts keep separate tab histories. A confirmed single-user server
+  can restore tabs saved before accounts were recorded.
 
 - [x] **Project settings** (2026-11-30). The agent picker shows the selected host's harness
   readiness and keeps saved agent defaults when a host is offline or its catalog changes.

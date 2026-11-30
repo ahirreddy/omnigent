@@ -5,6 +5,7 @@ import OmnigentUIComponents
 /// windows of tabs that spanned sessions; it is read by grouping them (``TabMigration``).
 nonisolated struct TabFile: Codable, Sendable {
   var version: Int
+  var adoptedLegacy = false
   /// The server, for people reading the file.
   var server: String
   var windows: [TabWindowRecord]
@@ -22,11 +23,12 @@ nonisolated struct TabFile: Codable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case version, server, windows, sessions
+    case version, server, windows, sessions, adoptedLegacy
   }
 
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
+    adoptedLegacy = try container.decodeIfPresent(Bool.self, forKey: .adoptedLegacy) ?? false
     version = try container.decode(Int.self, forKey: .version)
     server = try container.decode(String.self, forKey: .server)
     guard version >= 2 else {
@@ -48,7 +50,57 @@ nonisolated struct TabWindowRecord: Codable, Sendable, Equatable {
   var savedAt: Date
   /// A session's chat for a session, else the page; `nil` for nothing.
   var page: AppTabContent?
+  var views: [String: TabWindowView] = [:]
+}
 
+nonisolated extension TabWindowRecord {
+  private enum CodingKeys: String, CodingKey { case window, launch, savedAt, page, views }
+
+  init(from decoder: any Decoder) throws {
+    let data = try decoder.container(keyedBy: CodingKeys.self)
+    window = try data.decode(UUID.self, forKey: .window)
+    launch = try data.decode(UUID.self, forKey: .launch)
+    savedAt = try data.decode(Date.self, forKey: .savedAt)
+    page = try data.decodeIfPresent(AppTabContent.self, forKey: .page)
+    views = (try? data.decode([String: TabWindowView].self, forKey: .views)) ?? [:]
+  }
+}
+
+/// A restored window keeps its selection and panes while obtaining current shared tabs.
+nonisolated struct TabWindowView: Equatable, Codable, Sendable {
+  var selectedID: String?
+  var split: TabSplitSnapshot?
+  var layout: PaneLayout<String>?
+  var pages: [String: BrowserPage] = [:]
+
+  struct BrowserPage: Equatable, Codable, Sendable {
+    var id: UUID
+    var title: String?
+    var state: Data?
+  }
+
+  init(_ snapshot: TabWindowSnapshot) {
+    selectedID = snapshot.selectedID
+    split = snapshot.split
+    layout = snapshot.layout
+    for tab in snapshot.tabs {
+      guard case .browser(let id) = tab.content else { continue }
+      pages[tab.id] = BrowserPage(id: id, title: tab.title, state: tab.browserState)
+    }
+  }
+
+  func restore(into snapshot: inout TabWindowSnapshot) {
+    snapshot.selectedID = selectedID
+    snapshot.split = split
+    snapshot.layout = layout
+    for index in snapshot.tabs.indices {
+      guard case .browser = snapshot.tabs[index].content, let page = pages[snapshot.tabs[index].id]
+      else { continue }
+      snapshot.tabs[index].content = .browser(browserID: page.id)
+      snapshot.tabs[index].title = page.title
+      snapshot.tabs[index].browserState = page.state
+    }
+  }
 }
 
 /// One session's saved tabs.

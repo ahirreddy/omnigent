@@ -46,6 +46,8 @@ public final class ConnectionStore {
   /// The server whose saved sessions show while the app connects to it, until its own list
   /// replaces them; `nil` otherwise. See ``isShowingSavedList``.
   public internal(set) var savedListServerURL: String?
+  /// The owner reported by the displayed saved list. Older caches may omit it.
+  public internal(set) var savedListViewerID: String?
   /// Bumped when the server's host inventory changes.
   public internal(set) var hostsRevision = 0
   /// Bumped when the server's project list changes.

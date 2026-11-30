@@ -1,0 +1,40 @@
+import CryptoKit
+import Foundation
+
+extension TabPersistence {
+  /// Ownerless history can only be attributed to the local runtime after it confirms its mode.
+  @discardableResult
+  func adoptSingleUserHistory(server: String, viewerID: String, confirmed: Bool) -> Bool {
+    guard confirmed, viewerID == "local" else { return false }
+    let key = Self.key(server, viewerID: viewerID)
+    let legacyKey = Self.key(server)
+    guard FileManager.default.fileExists(atPath: fileURL(legacyKey).path),
+      var owned = load(key, server: server), !owned.adoptedLegacy,
+      let legacy = load(legacyKey, server: server)
+    else { return false }
+    owned.sessions.merge(legacy.sessions) { existing, _ in existing }
+    let known = Set(owned.windows.map(\.window))
+    owned.windows += legacy.windows.filter { !known.contains($0.window) }
+    owned.adoptedLegacy = true
+    files[key] = owned
+    scheduleSave(server: server, viewerID: viewerID)
+    return true
+  }
+
+  /// A file name for a server: a digest of its normalized URL.
+  static func key(_ server: String, viewerID: String? = nil) -> String {
+    var text = server.lowercased()
+    while text.hasSuffix("/") { text.removeLast() }
+    if let viewerID {
+      // The core supplies canonical API roots. Server path and user id are case sensitive.
+      var root = server
+      while root.hasSuffix("/") { root.removeLast() }
+      text = root + "\n" + viewerID
+    }
+    let digest = SHA256.hash(data: Data(text.utf8))
+    return digest.prefix(12).map { byte in
+      let hex = String(byte, radix: 16)
+      return hex.count == 1 ? "0\(hex)" : hex
+    }.joined()
+  }
+}

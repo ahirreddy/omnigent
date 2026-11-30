@@ -1,13 +1,12 @@
-import CryptoKit
 public import Foundation
 public import Observation
 public import OmnigentUIComponents
 
-/// A window's tabs as they are saved: the page it shows and the session groups that changed.
+/// A window's saved page and session groups, including each group's local view.
 public struct TabWindowState {
   /// The session or session-less page the window shows.
   public var page: SidebarDestination?
-  /// Groups changed since they were made, by session.
+  /// Groups visited by this window, by session.
   public var groups: [String: TabGroupState]
 
   /// Creates a state.
@@ -37,10 +36,10 @@ public struct TabGroupState {
   }
 }
 
-/// Saves each session's tabs and each window's page, one JSON file per server under Application
-/// Support, so a relaunch restores them. A session's tabs are shared by every window: the window
-/// that changed them last writes them, and a window showing the session for the first time gets
-/// the newest, from another open window or from the file.
+/// Saves each session's tabs and each window's page, one JSON file per account under Application
+/// Support, so a relaunch restores them. A session's tabs are shared across its account: the window
+/// changing their membership updates other open groups. Selection and split layout belong to
+/// each window. A fresh window starts with the newest available group.
 ///
 /// Writes are atomic and debounced. A window registers a provider, read when the write happens
 /// (so browser pages save their latest state), and claims a saved page when it opens: its own
@@ -72,9 +71,11 @@ public final class TabPersistence {
   @ObservationIgnored private let directory: URL
   @ObservationIgnored private let debounce: Duration
   @ObservationIgnored private let launch = UUID()
-  @ObservationIgnored private var files: [String: TabFile] = [:]
+  @ObservationIgnored var files: [String: TabFile] = [:]
   @ObservationIgnored private var unreadable: Set<String> = []
   @ObservationIgnored private var providers: [String: [UUID: Provider]] = [:]
+  @ObservationIgnored var sharedReceivers:
+    [String: [UUID: @MainActor (String, SharedTabChange) -> Void]] = [:]
   @ObservationIgnored private var groupProviders: [String: [UUID: GroupProvider]] = [:]
   @ObservationIgnored private var pending: [String: (server: String, task: Task<Void, Never>)] =
     [:]
@@ -121,9 +122,10 @@ public final class TabPersistence {
   /// - Parameters:
   ///   - window: The window's stable id.
   ///   - server: The server's URL.
+  ///   - viewerID: The owner of the saved tabs.
   /// - Returns: The page the window showed, or `nil` for a fresh window.
-  public func claim(window: UUID, server: String) -> SidebarDestination? {
-    let key = Self.key(server)
+  public func claim(window: UUID, server: String, viewerID: String? = nil) -> SidebarDestination? {
+    let key = Self.key(server, viewerID: viewerID)
     guard var file = load(key, server: server) else { return nil }
     claimed.insert(window)
     if let own = file.windows.first(where: { $0.window == window }) {
@@ -135,7 +137,8 @@ public final class TabPersistence {
     file.windows.removeAll { $0.window == adopted.window }
     file.windows.append(
       TabWindowRecord(
-        window: window, launch: launch, savedAt: adopted.savedAt, page: adopted.page))
+        window: window, launch: launch, savedAt: adopted.savedAt, page: adopted.page,
+        views: adopted.views))
     files[key] = file
     return adopted.page?.destination
   }
@@ -145,13 +148,18 @@ public final class TabPersistence {
   ///   - sessionID: The session.
   ///   - server: The server's URL.
   ///   - window: The window asking, whose own tabs are not read.
+  ///   - viewerID: The owner of the saved tabs.
   /// - Returns: The tabs, or `nil` when the session has none saved.
-  public func savedTabs(session sessionID: String, server: String, for window: UUID)
+  public func savedTabs(
+    session sessionID: String, server: String, for window: UUID, viewerID: String? = nil
+  )
     -> TabWindowSnapshot?
   {
-    let key = Self.key(server)
+    let key = Self.key(server, viewerID: viewerID)
     // A session saved as just its chat, or removed, counts with no tabs.
-    let cleared = [mergedAt["\(key)/\(sessionID)"], removedAt[sessionID]].compactMap(\.self).max()
+    let cleared = [mergedAt["\(key)/\(sessionID)"], removedAt["\(key)/\(sessionID)"]].compactMap(
+      \.self
+    ).max()
     var newest: (snapshot: TabWindowSnapshot?, date: Date)? = cleared.map { (nil, $0) }
     if var file = load(key, server: server), let record = file.sessions[sessionID],
       record.savedAt >= newest?.date ?? .distantPast
@@ -168,25 +176,29 @@ public final class TabPersistence {
       let date = live.changedAt ?? .distantPast
       if newest.map({ date > $0.date }) ?? true { newest = (live.snapshot, date) }
     }
-    return newest.flatMap(\.snapshot)
+    guard var snapshot = newest?.snapshot else { return nil }
+    let view = files[key]?.windows.first { $0.window == window }?.views[sessionID]
+    view?.restore(into: &snapshot)
+    return snapshot
   }
 
   /// Registers a window's tabs for saving and saves them.
   /// - Parameters:
   ///   - window: The window's id.
   ///   - server: The server's URL.
+  ///   - viewerID: The owner of the saved tabs.
   ///   - snapshot: Reads the window's tabs at write time.
   ///   - group: Reads one of the window's session groups, for other windows.
   public func register(
-    window: UUID, server: String, snapshot: @escaping Provider,
+    window: UUID, server: String, viewerID: String? = nil, snapshot: @escaping Provider,
     group: @escaping GroupProvider = { _ in nil }
   ) {
-    let key = Self.key(server)
+    let key = Self.key(server, viewerID: viewerID)
     claimed.insert(window)
     servers[key] = server
     providers[key, default: [:]][window] = snapshot
     groupProviders[key, default: [:]][window] = group
-    scheduleSave(server: server)
+    scheduleSave(server: server, viewerID: viewerID)
   }
 
   /// Stops saving a window, after saving its tabs. Closing the window (`keepRecord` false) also
@@ -195,11 +207,18 @@ public final class TabPersistence {
   ///   - window: The window's id.
   ///   - server: The server's URL.
   ///   - keepRecord: Keep the window's page for the next launch.
-  public func unregister(window: UUID, server: String, keepRecord: Bool) {
-    let key = Self.key(server)
+  ///   - viewerID: The owner of the saved tabs.
+  public func unregister(window: UUID, server: String, keepRecord: Bool, viewerID: String? = nil) {
+    unregister(
+      window: window, key: Self.key(server, viewerID: viewerID), server: server,
+      keepRecord: keepRecord)
+  }
+
+  private func unregister(window: UUID, key: String, server: String, keepRecord: Bool) {
     write(key, server: server)
     providers[key]?[window] = nil
     groupProviders[key]?[window] = nil
+    sharedReceivers[key]?[window] = nil
     claimed.remove(window)
     if !keepRecord, var file = load(key, server: server) {
       file.windows.removeAll { $0.window == window }
@@ -212,21 +231,24 @@ public final class TabPersistence {
   /// - Parameters:
   ///   - sessionIDs: The sessions.
   ///   - server: The server's URL.
-  public func removeSessions(_ sessionIDs: Set<String>, server: String) {
-    let key = Self.key(server)
+  ///   - viewerID: The owner of the saved tabs.
+  public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
+    let key = Self.key(server, viewerID: viewerID)
     let now = Date()
-    for id in sessionIDs { removedAt[id] = now }
+    for id in sessionIDs { removedAt["\(key)/\(id)"] = now }
     guard var file = load(key, server: server) else { return }
     let before = file.sessions.count
     for id in sessionIDs { file.sessions[id] = nil }
     files[key] = file
-    if file.sessions.count != before { scheduleSave(server: server) }
+    if file.sessions.count != before { scheduleSave(server: server, viewerID: viewerID) }
   }
 
   /// Saves `server`'s windows after the debounce interval.
-  /// - Parameter server: The server's URL.
-  public func scheduleSave(server: String) {
-    let key = Self.key(server)
+  /// - Parameters:
+  ///   - server: The server's URL.
+  ///   - viewerID: The owner of the saved tabs.
+  public func scheduleSave(server: String, viewerID: String? = nil) {
+    let key = Self.key(server, viewerID: viewerID)
     pending[key]?.task.cancel()
     let debounce = debounce
     let task = Task { [weak self] in
@@ -245,7 +267,9 @@ public final class TabPersistence {
   /// - Parameter window: The window's id.
   public func windowClosed(_ window: UUID) {
     for (key, windows) in providers where windows[window] != nil {
-      if let server = servers[key] { unregister(window: window, server: server, keepRecord: false) }
+      if let server = servers[key] {
+        unregister(window: window, key: key, server: server, keepRecord: false)
+      }
     }
   }
 
@@ -260,7 +284,7 @@ public final class TabPersistence {
 
   // MARK: Files
 
-  private func load(_ key: String, server: String) -> TabFile? {
+  func load(_ key: String, server: String) -> TabFile? {
     if let file = files[key] { return file }
     if unreadable.contains(key) { return nil }
     let url = fileURL(key)
@@ -300,11 +324,13 @@ public final class TabPersistence {
         complete = false
         continue
       }
+      var views = file.windows.first { $0.window == window }?.views ?? [:]
+      for (id, group) in state.groups { views[id] = TabWindowView(group.snapshot) }
       file.windows.removeAll { $0.window == window }
       file.windows.append(
         TabWindowRecord(
           window: window, launch: launch, savedAt: now,
-          page: state.page.map(AppTabContent.init)))
+          page: state.page.map(AppTabContent.init), views: views))
       for (sessionID, group) in state.groups {
         merge(group, of: sessionID, into: &file, key: key)
       }
@@ -313,6 +339,10 @@ public final class TabPersistence {
       let oldest = file.sessions.sorted { $0.value.savedAt > $1.value.savedAt }
         .dropFirst(Self.sessionLimit).map(\.key)
       for id in oldest { file.sessions[id] = nil }
+    }
+    let retained = Set(file.sessions.keys)
+    for index in file.windows.indices {
+      file.windows[index].views = file.windows[index].views.filter { retained.contains($0.key) }
     }
     file.version = Self.version
     files[key] = file
@@ -332,8 +362,10 @@ public final class TabPersistence {
     _ group: TabGroupState, of sessionID: String, into file: inout TabFile, key: String
   ) {
     let merged = "\(key)/\(sessionID)"
-    let newest = [file.sessions[sessionID]?.savedAt, removedAt[sessionID], mergedAt[merged]]
-      .compactMap(\.self).max()
+    let newest = [
+      file.sessions[sessionID]?.savedAt, removedAt["\(key)/\(sessionID)"], mergedAt[merged],
+    ]
+    .compactMap(\.self).max()
     guard let changedAt = group.changedAt, changedAt > newest ?? .distantPast else { return }
     mergedAt[merged] = changedAt
     if SessionTabGroups.isDefault(group.snapshot) {
@@ -354,18 +386,8 @@ public final class TabPersistence {
     issueIsFromSaving = saving
   }
 
-  private func fileURL(_ key: String) -> URL {
+  func fileURL(_ key: String) -> URL {
     directory.appending(path: "\(key).json", directoryHint: .notDirectory)
   }
 
-  /// A file name for a server: a digest of its normalized URL.
-  static func key(_ server: String) -> String {
-    var text = server.lowercased()
-    while text.hasSuffix("/") { text.removeLast() }
-    let digest = SHA256.hash(data: Data(text.utf8))
-    return digest.prefix(12).map { byte in
-      let hex = String(byte, radix: 16)
-      return hex.count == 1 ? "0\(hex)" : hex
-    }.joined()
-  }
 }

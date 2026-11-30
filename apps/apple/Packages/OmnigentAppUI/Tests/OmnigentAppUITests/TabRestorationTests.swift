@@ -74,14 +74,17 @@ struct TabRestorationTests {
     let directory: URL
   }
 
-  private func bound(remote: (any RemoteBrowserConnecting)? = nil) async throws -> Bound {
+  private func bound(remote: (any RemoteBrowserConnecting)? = nil, sharing source: Bound? = nil)
+    async throws -> Bound
+  {
     SystemSideEffects.install()
     let connection = try await signedInStore(threeSessionServer())
     try await eventually("the session list") { connection.sessionList.isLoaded }
     let session = ServerSession(
       connection: connection, opener: ExternalURLOpener { _ in true }, remoteBrowser: remote)
-    let directory = folder()
-    let persistence = TabPersistence(directory: directory, debounce: .milliseconds(1))
+    let directory = source?.directory ?? folder()
+    let persistence =
+      source?.persistence ?? TabPersistence(directory: directory, debounce: .milliseconds(1))
     let browser = FakeBrowserHost()
     let context = TabWindowContext(persistence: persistence, browser: browser)
     let restored = Restored()
@@ -264,12 +267,16 @@ struct TabRestorationTests {
     group.open(.inbox)
     try await settle(bound.screen, until: "the save") {
       TabPersistence(directory: bound.directory, debounce: .milliseconds(1))
-        .savedTabs(session: "conv_a", server: server, for: UUID()) != nil
+        .savedTabs(
+          session: "conv_a", server: server, for: UUID(),
+          viewerID: bound.session.connection.connectedServer?.userId) != nil
     }
     bound.session.tabs.onRemove?(["conv_a"])
     try await settle(bound.screen, until: "the removal") {
       TabPersistence(directory: bound.directory, debounce: .milliseconds(1))
-        .savedTabs(session: "conv_a", server: server, for: UUID()) == nil
+        .savedTabs(
+          session: "conv_a", server: server, for: UUID(),
+          viewerID: bound.session.connection.connectedServer?.userId) == nil
     }
   }
 
@@ -283,7 +290,47 @@ struct TabRestorationTests {
     let server = try #require(bound.session.connection.connectedServer?.baseUrl)
     let group = bound.session.tabs.group("conv_a")
     group.open(.inbox)
-    let offered = bound.persistence.savedTabs(session: "conv_a", server: server, for: UUID())
+    let offered = bound.persistence.savedTabs(
+      session: "conv_a", server: server, for: UUID(),
+      viewerID: bound.session.connection.connectedServer?.userId)
     #expect(offered?.tabs.contains { $0.content == .inbox } == true)
+  }
+}
+
+extension TabRestorationTests {
+  @Test("Two mounted windows share a live group until one changes accounts on the same server")
+  func mountedPeers() async throws {
+    let first = try await bound()
+    defer {
+      first.screen.close()
+      remove(first.directory)
+    }
+    let second = try await bound(sharing: first)
+    defer { second.screen.close() }
+    let left = first.session.tabs.group("conv_a")
+    let right = second.session.tabs.group("conv_a")
+    let shell = left.open(.terminal(sessionID: "conv_a", terminalID: "shell"))
+    #expect(right.tab(shell.id) != nil && right.selectedID != shell.id)
+    let original = try #require(second.session.connection.connectedServer)
+    var other = original
+    other.userId = "other-reader"
+    other.accountId = original.baseUrl + "\n" + other.userId
+    other.mode = .accounts
+    second.session.connection.apply(.connectionChanged(phase: .connected(server: other)))
+    try await settle(second.screen, until: "the account to rebind") {
+      second.restored.pages.count == 2
+    }
+    let different = second.session.tabs.group("conv_a")
+    #expect(different.tab(shell.id) == nil)
+    let next = left.open(.newTab)
+    #expect(different.tab(next.id) == nil && left.tab(shell.id) != nil)
+    // An older saved list has no owner. A previous live viewer ID is insufficient.
+    second.session.connection.apply(
+      .connectionChanged(phase: .discovering(serverUrl: original.baseUrl)))
+    second.session.connection.apply(.savedListShown(serverUrl: original.baseUrl, viewerId: nil))
+    try await settle(second.screen, until: "the ownerless cache to unbind") {
+      second.session.tabs.savedTabAccount == nil
+    }
+    #expect(second.session.tabs.groups.isEmpty && second.session.tabs.loadSaved == nil)
   }
 }

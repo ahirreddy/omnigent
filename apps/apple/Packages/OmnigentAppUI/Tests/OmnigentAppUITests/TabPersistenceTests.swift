@@ -7,14 +7,14 @@ import Testing
 @Suite("Tab persistence")
 @MainActor
 struct TabPersistenceTests {
-  private func directory() -> URL {
+  func directory() -> URL {
     FileManager.default.temporaryDirectory.appending(
       path: "omnigent-tabs-\(UUID().uuidString)", directoryHint: .isDirectory)
   }
 
-  private let server = "https://omnigent.example/"
+  let server = "https://omnigent.example/"
 
-  private func remove(_ folder: URL) {
+  func remove(_ folder: URL) {
     do {
       try FileManager.default.removeItem(at: folder)
     } catch CocoaError.fileNoSuchFile {
@@ -25,25 +25,30 @@ struct TabPersistenceTests {
   }
 
   /// A window's groups bound to `persistence` the way ``TabRestoration`` binds them.
-  private func bind(
-    _ groups: SessionTabGroups, window: UUID, to persistence: TabPersistence
+  func bind(
+    _ groups: SessionTabGroups, window: UUID, to persistence: TabPersistence,
+    viewerID: String? = nil,
+    release: @escaping @MainActor (AppTab) -> Void = { _ in }
   ) {
     let server = server
-    groups.loadSaved = { persistence.savedTabs(session: $0, server: server, for: window) }
-    groups.onRemove = { persistence.removeSessions($0, server: server) }
+    groups.loadSaved = {
+      persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewerID)
+    }
+    groups.onRemove = { persistence.removeSessions($0, server: server, viewerID: viewerID) }
     persistence.register(
-      window: window, server: server,
+      window: window, server: server, viewerID: viewerID,
       snapshot: {
         TabWindowState(
           page: groups.page,
-          groups: groups.groups.filter { $0.value.changedAt != nil }.mapValues {
+          groups: groups.groups.mapValues {
             TabGroupState(snapshot: $0.snapshot, changedAt: $0.changedAt)
           })
       },
       group: { id in
         groups.groups[id].map { TabGroupState(snapshot: $0.snapshot, changedAt: $0.changedAt) }
       })
-    groups.onChange = { _ in persistence.scheduleSave(server: server) }
+    persistence.connectTabs(
+      groups, window: window, server: server, viewerID: viewerID, release: release)
   }
 
   @Test("A session's tabs and the window's page survive a relaunch")
