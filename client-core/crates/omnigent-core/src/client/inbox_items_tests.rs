@@ -301,3 +301,54 @@ fn automation_failures_page_by_cursor() {
         Err(SessionError::MalformedResponse { .. })
     ));
 }
+
+#[test]
+fn bulk_read_is_account_bound_and_keeps_empty_scans_and_exact_counts() {
+    let core = connected(RouteTransport::local());
+    let account = super::super::lock(&core.state).scope_id().unwrap();
+    let path = "/v1/inbox/items/mark-read";
+    core.transport().ok(path, r#"{"marked_ids":[],"next_cursor":"8:opaque","unread_count":17,"unread_count_capped":true}"#);
+    let first = block_on(core.mark_inbox_read_batch(&account, None, None)).unwrap();
+    assert_eq!(first.marked_ids, Vec::<String>::new());
+    assert_eq!(first.unread_count, 17);
+    assert!(first.unread_count_capped);
+    core.transport().ok(path, json!({"marked_ids":[ITEM_ID],"next_cursor":null,"unread_count":16,"unread_count_capped":false}).to_string());
+    let result =
+        block_on(core.mark_inbox_read_batch(&account, Some(ITEM_ID), first.next_cursor.as_deref()))
+            .unwrap();
+    assert_eq!(result.marked_ids, [ITEM_ID]);
+    assert!(result.next_cursor.is_none());
+    assert!(matches!(
+        block_on(core.mark_inbox_read_batch("other-account", None, None)),
+        Err(SessionError::NotConnected)
+    ));
+    assert!(block_on(core.mark_inbox_read_batch(&account, Some("bad"), None)).is_err());
+    assert_eq!(
+        core.transport().write_bodies(),
+        [json!({}), json!({"agent_id":ITEM_ID,"after":"8:opaque"})]
+    );
+    assert!(
+        core.transport()
+            .writes()
+            .iter()
+            .all(|request| request.method == "POST" && path_of(request) == path)
+    );
+}
+
+#[test]
+fn unreadable_bulk_receipts_cannot_mean_complete() {
+    let core = connected(RouteTransport::local());
+    let account = super::super::lock(&core.state).scope_id().unwrap();
+    for bad in [
+        json!({"unread_count":0,"next_cursor":null}),
+        json!({"marked_ids":[],"unread_count":0}),
+        json!({"marked_ids":[],"unread_count":0,"next_cursor":"stuck"}),
+    ] {
+        core.transport()
+            .ok("/v1/inbox/items/mark-read", bad.to_string());
+        assert!(matches!(
+            block_on(core.mark_inbox_read_batch(&account, None, Some("stuck"))),
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+    }
+}

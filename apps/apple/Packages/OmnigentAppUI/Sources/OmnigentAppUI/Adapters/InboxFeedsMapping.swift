@@ -35,7 +35,10 @@ enum InboxFeedsMapping {
     let feeds = pages.feeds
     if offered.inboxItems {
       state.suggestionsFailed = feeds.itemsError != nil
+      state.allSuggestionsReadPending = feeds.hasReadContinuation(for: nil)
       state.hasMoreSuggestions = feeds.hasMoreItems
+      state.advisorReadPending = feeds.hasReadContinuation(
+        for: feeds.advisor.settings.value?.agentId)
       state.isLoadingMoreSuggestions = feeds.isLoadingItems && feeds.itemsLoaded
       state.suggestionWriteFailed = feeds.itemWriteError != nil
       state.unreadSuggestionCount = Int(clamping: feeds.unreadCount)

@@ -287,10 +287,15 @@ extension InboxView {
   private var markAll: (@MainActor () -> Void)? {
     guard let mark = actions.markAllRead, shownFilter != .awaiting else { return nil }
     let targets = filtered.filter(\.canMarkInBulk)
-    let includePages = state.hasMoreSuggestions && search.isEmpty
+    let wholeFilter = search.isEmpty
     let unreadBeyondPage =
-      includePages && shownFilter != .advisor && state.unreadSuggestionCount > 0
-    guard !targets.isEmpty || unreadBeyondPage || markingAll else { return nil }
+      wholeFilter && state.hasMoreSuggestions && shownFilter != .advisor
+      && state.unreadSuggestionCount > 0
+    let canResume =
+      shownFilter == .advisor ? state.advisorReadPending : state.allSuggestionsReadPending
+    guard !targets.isEmpty || unreadBeyondPage || (wholeFilter && canResume) || markingAll else {
+      return nil
+    }
     let filter = shownFilter
     return {
       for item in targets where item.kind == .unread {
@@ -299,7 +304,7 @@ extension InboxView {
       }
       markingAll = true
       Task {
-        await mark(targets, filter, includePages)
+        await mark(targets, filter, wholeFilter)
         markingAll = false
       }
     }

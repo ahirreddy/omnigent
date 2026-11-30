@@ -429,6 +429,7 @@ fn server_pages_map_each_flag_to_its_own_field() {
         session_nest_moves: false,
         sibling_session_destinations: Some(SiblingSessionDestinations::AnyHost),
         inbox_items: false,
+        inbox_mark_all_read: false,
         automation_inbox: false,
         advisor: false,
         branding: None,
@@ -579,6 +580,13 @@ fn server_pages_map_each_flag_to_its_own_field() {
                 public_sharing: false,
                 sharing_read_only: true,
                 sharing_restricted: true,
+                ..none.clone()
+            },
+        ),
+        (
+            r#"{"single_user":true,"inbox_mark_all_read":true}"#,
+            ServerPages {
+                inbox_mark_all_read: true,
                 ..none.clone()
             },
         ),

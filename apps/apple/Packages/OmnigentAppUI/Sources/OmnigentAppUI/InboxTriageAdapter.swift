@@ -194,11 +194,13 @@ struct InboxTriageAdapter: View {
     }
   }
 
-  private func markAllRead(_ items: [InboxItem], filter: InboxFilter, includePages: Bool) async {
-    let account = readKey
+  private func markAllRead(_ items: [InboxItem], filter: InboxFilter, wholeFilter: Bool) async {
+    guard let account = connection.connectedServer?.accountId, filter != .awaiting else { return }
+    // Capture the selected filter and advisor before the first asynchronous session write.
+    let advisorID = connection.pages?.feeds.advisor.settings.value?.agentId
     var failed = false
     for item in items where item.canMarkInBulk && item.kind != .suggestion {
-      guard readKey == account else { return }
+      guard connection.connectedServer?.accountId == account else { return }
       if item.kind == .unread {
         guard connection.pages?.replies[item.sessionId] != .sending else { continue }
         connection.pages?.clearReply(item.sessionId)
@@ -207,35 +209,52 @@ struct InboxTriageAdapter: View {
         markRead(item)
       }
     }
-    let suggestionsRead = await markSuggestionsRead(
-      items, filter: filter, includePages: includePages, account: account)
-    if failed || !suggestionsRead, readKey == account {
+    guard connection.connectedServer?.accountId == account else { return }
+    let outcome = await markSuggestionsRead(
+      items, filter: filter, wholeFilter: wholeFilter, account: account,
+      advisorID: advisorID)
+    guard connection.connectedServer?.accountId == account else { return }
+    if failed || outcome == .failed {
       banner = TransientBanner(message: "Some items could not be marked as read. Try again.")
+    } else if outcome == .partial {
+      banner = TransientBanner(
+        message:
+          "Stopped partway through your suggestions. Click Mark All as Read again to continue.")
     }
   }
 
   private func markSuggestionsRead(
-    _ items: [InboxItem], filter: InboxFilter, includePages: Bool, account: String
-  ) async -> Bool {
-    guard let feeds = connection.pages?.feeds, readKey == account else { return true }
-    var ids = Set(items.compactMap(InboxFeedsMapping.suggestionID))
-    var complete = true
-    if includePages {
+    _ items: [InboxItem], filter: InboxFilter, wholeFilter: Bool, account: String,
+    advisorID: String?
+  ) async -> InboxReadOutcome {
+    guard let pages = connection.pages, pages.offered?.inboxItems == true,
+      filter != .advisor || advisorID != nil
+    else { return .done }
+    let feeds = pages.feeds
+    let agent = filter == .advisor ? advisorID : nil
+    var ids = Set(items.filter(\.canMarkInBulk).compactMap(InboxFeedsMapping.suggestionID))
+    var outcome = InboxReadOutcome.done
+    if wholeFilter, pages.offered?.inboxMarkAllRead == true {
+      guard !ids.isEmpty || feeds.hasMoreItems || feeds.hasReadContinuation(for: agent)
+      else { return .done }
+      return await feeds.markSuggestionsRead(accountID: account, agentID: agent)
+    }
+    if wholeFilter, feeds.hasMoreItems {
       await feeds.loadPagesForBulkRead()
-      guard readKey == account else { return true }
-      let advisorID = feeds.advisor.settings.value?.agentId
-      for item in feeds.items where item.isUnread {
-        if filter != .advisor || (advisorID != nil && item.agentId == advisorID) {
-          ids.insert(item.id)
-        }
+      for item in feeds.items where item.isUnread && (agent == nil || item.agentId == agent) {
+        ids.insert(item.id)
       }
-      complete = feeds.itemsError == nil
+      if feeds.itemsError != nil {
+        outcome = .failed
+      } else if feeds.hasMoreItems {
+        outcome = .partial
+      }
     }
     for id in ids {
-      guard readKey == account else { return true }
-      if !(await feeds.markRead(id)) { complete = false }
+      guard connection.connectedServer?.accountId == account else { return .failed }
+      if !(await feeds.markRead(id)) { outcome = .failed }
     }
-    return complete
+    return outcome
   }
 
   private func resolve(

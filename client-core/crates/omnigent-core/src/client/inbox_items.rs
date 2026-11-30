@@ -154,6 +154,20 @@ pub struct AgentInboxPage {
     pub unread_count_capped: bool,
 }
 
+/// The exact changes made in one caller-scoped mark-read batch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct InboxReadBatch {
+    /// Only the items the transaction changed from unread to read.
+    pub marked_ids: Vec<String>,
+    /// A cursor past the rows the server scanned, including nonmatching agents.
+    pub next_cursor: Option<String>,
+    /// The caller's unread total across all agents.
+    pub unread_count: u64,
+    /// Whether the server stopped counting at its cap.
+    #[serde(default)]
+    pub unread_count_capped: bool,
+}
+
 /// The item after a change, with the server's new unread total.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentInboxUpdate {
@@ -648,6 +662,60 @@ impl<T: HttpTransport> ClientCore<T> {
         AgentInboxPage::from_value(&result?).map_err(|detail| SessionError::MalformedResponse {
             detail: format!("{ITEMS_PATH}: {detail}"),
         })
+    }
+
+    /// Marks one bounded batch for the account whose Inbox initiated the action.
+    ///
+    /// # Errors
+    ///
+    /// Invalid agent id, a changed account, the write errors, or an unreadable receipt.
+    #[allow(clippy::future_not_send, reason = "WASM transports are not Send")]
+    pub async fn mark_inbox_read_batch(
+        &self,
+        account_id: &str,
+        agent_id: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<InboxReadBatch, SessionError> {
+        const PATH: &str = "/v1/inbox/items/mark-read";
+        let mut body = Map::new();
+        if let Some(id) = agent_id {
+            validate_item_id(id)?;
+            if id.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                return Err(SessionError::InvalidIdentifier {
+                    value: id.to_owned(),
+                });
+            }
+            body.insert("agent_id".into(), json!(id));
+        }
+        if let Some(cursor) = after {
+            body.insert("after".into(), json!(cursor));
+        }
+        let request = self.prepare("POST", PATH, &[], Some(&Value::Object(body)))?;
+        {
+            let state = super::lock(&self.state);
+            if state.scope_id().as_deref() != Some(account_id) || state.epoch != request.epoch {
+                return Err(SessionError::NotConnected);
+            }
+        }
+        let response = self.write(request).await;
+        self.dispatch();
+        let value = super::requests::acknowledgement(PATH, &response?)?;
+        let uncertain = |detail: String| SessionError::DeliveryUncertain {
+            detail: format!("unreadable {PATH} acknowledgement: {detail}"),
+        };
+        if value.get("next_cursor").is_none() {
+            return Err(uncertain("missing next_cursor".into()));
+        }
+        let batch: InboxReadBatch =
+            serde_json::from_value(value).map_err(|error| uncertain(error.to_string()))?;
+        if batch
+            .next_cursor
+            .as_deref()
+            .is_some_and(|cursor| cursor.is_empty() || Some(cursor) == after)
+        {
+            return Err(uncertain("invalid continuation cursor".into()));
+        }
+        Ok(batch)
     }
 
     /// Marks an open item read or unread (`PATCH /v1/inbox/items/{id}` with `status`).

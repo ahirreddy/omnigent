@@ -165,3 +165,79 @@ struct InboxFeedsStoreTests {
     #expect(feeds.readRunIDs.contains("r\(InboxFeedsStore.readRunLimit)"))
   }
 }
+
+extension InboxFeedsStoreTests {
+  private static let bulk = "/v1/inbox/items/mark-read"
+
+  private func receipt(
+    _ ids: [String] = [], next: String? = nil, unread: Int = 7, capped: Bool = false
+  ) -> HttpResponse {
+    let marked = ids.map { #""\#($0)""# }.joined(separator: ",")
+    let after = next.map { #""\#($0)""# } ?? "null"
+    return .json(
+      #"{"marked_ids":[\#(marked)],"next_cursor":\#(after),"unread_count":\#(unread),"unread_count_capped":\#(capped)}"#
+    )
+  }
+
+  @Test("A capped Advisor scan resumes after empty batches and rechecks newer items")
+  func resumesBulkRead() async throws {
+    let server = RouteServer()
+    server.route("/v1/inbox/items", .json(page([Self.item(Self.first), Self.item(Self.second)])))
+    let store = try await connectedStore(server)
+    let account = try #require(store.connectedServer?.accountId)
+    let feeds = try #require(store.pages?.feeds)
+    await feeds.refreshItems()
+    server.route(
+      Self.bulk, method: "POST",
+      replies: (1...20).map { receipt(next: String($0), unread: 23, capped: true) })
+    #expect(await feeds.markSuggestionsRead(accountID: account, agentID: Self.first) == .partial)
+    #expect(feeds.items.allSatisfy { $0.isUnread })
+    #expect(feeds.unreadCount == 23 && feeds.unreadCountCapped)
+    #expect(feeds.hasReadContinuation(for: Self.first))
+    #expect(!feeds.hasReadContinuation(for: Self.second))
+    server.fail(Self.bulk, method: "POST", status: 503)
+    #expect(await feeds.markSuggestionsRead(accountID: account, agentID: Self.first) == .failed)
+    #expect(feeds.hasReadContinuation(for: Self.first))
+    server.route(Self.bulk, method: "POST", replies: [receipt([Self.first]), receipt(unread: 19)])
+    #expect(await feeds.markSuggestionsRead(accountID: account, agentID: Self.first) == .done)
+    let bodies = try server.requests(to: Self.bulk).map { try server.body(of: $0) }
+    #expect(bodies.count == 23)
+    #expect(bodies.allSatisfy { $0["agent_id"] as? String == Self.first })
+    #expect(bodies.compactMap { $0["after"] as? String } == (1...20).map(String.init) + ["20"])
+    #expect(bodies.last?["after"] == nil)
+    #expect(feeds.items.filter(\.isUnread).map(\.id) == [Self.second])
+    #expect(!feeds.hasReadContinuation(for: Self.first))
+    #expect(feeds.unreadCount == 19 && !feeds.unreadCountCapped)
+  }
+
+  @Test("A pending bulk receipt orders single-item writes and cannot cross an account reset")
+  func bulkReadRaces() async throws {
+    let server = RouteServer()
+    server.route("/v1/inbox/items", .json(page([Self.item(Self.first)], unread: 1)))
+    server.route(Self.bulk, method: "POST", receipt([Self.first], unread: 7))
+    let store = try await connectedStore(server)
+    let account = try #require(store.connectedServer?.accountId)
+    let feeds = try #require(store.pages?.feeds)
+    await feeds.refreshItems()
+    let first = server.hold(Self.bulk)
+    let batch = Task { await feeds.markSuggestionsRead(accountID: account, agentID: nil) }
+    try await eventually("bulk request") { server.requests(to: Self.bulk).count == 1 }
+    let single = Task { await feeds.markRead(Self.first) }
+    first.release()
+    #expect(await batch.value == .done)
+    #expect(await single.value)
+    #expect(server.requests(method: "PATCH").isEmpty)
+    #expect(feeds.unreadCount == 7)
+
+    let second = server.hold(Self.bulk)
+    server.route(Self.bulk, method: "POST", receipt([Self.first], next: "older", unread: 8))
+    let stale = Task { await feeds.markSuggestionsRead(accountID: account, agentID: Self.first) }
+    try await eventually("second bulk request") { server.requests(to: Self.bulk).count == 2 }
+    feeds.reset()
+    second.release()
+    #expect(await stale.value == .failed)
+    #expect(server.requests(to: Self.bulk).count == 2)
+    #expect(feeds.items.isEmpty && feeds.unreadCount == 0)
+    #expect(!feeds.hasReadContinuation(for: Self.first))
+  }
+}

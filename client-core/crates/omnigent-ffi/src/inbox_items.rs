@@ -210,6 +210,19 @@ impl From<AgentInboxPage> for AgentInboxPageRecord {
     }
 }
 
+/// What the server marked read in one batch.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InboxReadBatchRecord {
+    /// The exact IDs changed by this server operation.
+    pub marked_ids: Vec<String>,
+    /// Continue after the server's last scanned row.
+    pub next_cursor: Option<String>,
+    /// The caller's unread total across all agents.
+    pub unread_count: u64,
+    /// Whether the total reached the server's cap.
+    pub unread_count_capped: bool,
+}
+
 /// An item after a change, with the new unread total.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AgentInboxUpdateRecord {
@@ -345,6 +358,29 @@ impl ClientCore {
             .await
             .map(Into::into)
             .map_err(CoreError::from)
+    }
+
+    /// Marks a bounded batch for this account, optionally limited to one posting agent.
+    ///
+    /// # Errors
+    ///
+    /// The write or receipt could not be confirmed, or the account changed.
+    pub async fn mark_inbox_read_batch(
+        &self,
+        account_id: String,
+        agent_id: Option<String>,
+        after: Option<String>,
+    ) -> Result<InboxReadBatchRecord, CoreError> {
+        let batch = self
+            .sessions()
+            .mark_inbox_read_batch(&account_id, agent_id.as_deref(), after.as_deref())
+            .await?;
+        Ok(InboxReadBatchRecord {
+            marked_ids: batch.marked_ids,
+            next_cursor: batch.next_cursor,
+            unread_count: batch.unread_count,
+            unread_count_capped: batch.unread_count_capped,
+        })
     }
 
     /// Marks an open item read or unread.

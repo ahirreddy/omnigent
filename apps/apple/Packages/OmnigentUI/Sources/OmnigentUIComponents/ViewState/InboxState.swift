@@ -240,6 +240,10 @@ nonisolated public struct InboxViewState: Hashable, Sendable {
   public var suggestionsFailed = false
   /// More agent-posted items are on the server.
   public var hasMoreSuggestions = false
+  /// Continue a partial mark-all even when every visible Advisor suggestion has been read.
+  public var advisorReadPending = false
+  /// Continue an incomplete unfiltered scan after its loaded rows have been read.
+  public var allSuggestionsReadPending = false
   /// A page of them is loading.
   public var isLoadingMoreSuggestions = false
   /// The server refused a response to an agent-posted item.
@@ -277,7 +281,7 @@ public struct InboxActions {
   public var openTaggedSession: (@MainActor (String) -> Void)?
   /// Mark as read.
   public var markRead: (@MainActor (InboxItem) -> Void)?
-  /// Read eligible rows in the current filter, including additional suggestion pages when requested.
+  /// Mark the supplied matches as read. The last argument requests the entire unsearched filter.
   public var markAllRead: (@MainActor ([InboxItem], InboxFilter, Bool) async -> Void)?
   /// Reply to the session in place.
   public var reply: (@MainActor (InboxItem, String) -> Void)?

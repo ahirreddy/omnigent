@@ -148,3 +148,91 @@ struct InboxFeedsMappingTests {
     #expect(counts.inbox == 3, "the waiting session's two approvals and the unread idle one")
   }
 }
+
+extension InboxFeedsMappingTests {
+  @Test("Advisor passes its configured agent ID without marking another agent's suggestions")
+  func bulkAdvisorScope() async throws {
+    let server = AppServer()
+    let path = "/v1/inbox/items"
+    let advisor = "fedcba9876543210fedcba9876543210"
+    let item = Self.item.replacingOccurrences(
+      of: #""agent_id":"a""#, with: #""agent_id":"\#(advisor)""#)
+    server.route(
+      "/v1/info",
+      .json(
+        #"{"single_user":true,"accounts_enabled":false,"inbox_items_available":true,"inbox_mark_all_read":true,"proactive_agent_available":true}"#
+      ))
+    server.route(
+      "/v1/proactive-agent/settings",
+      .json(
+        #"{"workspace_enabled":true,"user_enabled":true,"enabled":true,"can_manage_workspace":true,"agent_id":"\#(advisor)"}"#
+      ))
+    server.route(path, .json(#"{"data":[\#(item)],"next_cursor":null,"unread_count":20}"#))
+    server.route(
+      path + "/mark-read",
+      .json(
+        #"{"marked_ids":["\#(Self.itemID)"],"next_cursor":null,"unread_count":19}"#))
+    let connection = try await signedInStore(server)
+    let pages = try #require(connection.pages)
+    await pages.refreshInboxFeeds()
+    let targets = InboxFeedsMapping.items(connection).filter { $0.suggestion?.isAdvisor == true }
+    #expect(targets.count == 1)
+    let mark = try #require(
+      InboxTriageAdapter(connection: connection, open: { _ in }).actions.markAllRead)
+    await mark(targets, .advisor, true)
+    let bodies = try server.posted(path + "/mark-read")
+    #expect(bodies.count == 1 && bodies.first?["agent_id"] as? String == advisor)
+    #expect(pages.feeds.unreadCount == 19 && pages.feeds.items.first?.isUnread == false)
+  }
+
+  @Test("Whole filters use the advertised batch route; search and older servers mark exact matches")
+  func bulkSuggestionScope() async throws {
+    let path = "/v1/inbox/items"
+    let secondID = "fedcba9876543210fedcba9876543210"
+    let second = Self.item.replacingOccurrences(of: Self.itemID, with: secondID)
+    for bulk in [true, false] {
+      let server = AppServer()
+      server.route(
+        "/v1/info",
+        .json(
+          #"{"single_user":true,"accounts_enabled":false,"inbox_items_available":true,"inbox_mark_all_read":\#(bulk)}"#
+        ))
+      server.route(
+        path,
+        .json(
+          #"{"data":[\#(Self.item),\#(second)],"unread_count":2,"next_cursor":null}"#))
+      server.route(
+        path + "/mark-read", method: "POST",
+        .json(
+          #"{"marked_ids":["\#(Self.itemID)"],"unread_count":1,"unread_count_capped":false,"next_cursor":null}"#
+        ))
+      for (id, item) in [(Self.itemID, Self.item), (secondID, second)] {
+        let read = item.replacingOccurrences(
+          of: #""status":"unread""#, with: #""status":"read","unread_count":1"#)
+        server.route(path + "/" + id, method: "PATCH", .json(read))
+      }
+      let connection = try await signedInStore(server)
+      let pages = try #require(connection.pages)
+      await pages.refreshInboxFeeds()
+      let visible = InboxFeedsMapping.items(connection)
+      #expect(visible.count == 2)
+      let mark = try #require(
+        InboxTriageAdapter(connection: connection, open: { _ in }).actions.markAllRead)
+      let first = Array(visible.prefix(1))
+      await mark(first, .awaiting, true)
+      await mark(first, .advisor, true)
+      #expect(server.requests("POST", path + "/mark-read").isEmpty)
+      await mark(first, .all, false)
+      #expect(server.requests("PATCH", path + "/" + Self.itemID).count == 1)
+      #expect(server.requests("PATCH", path + "/" + secondID).isEmpty)
+      await pages.feeds.refreshItems()
+      await mark(visible, .unread, true)
+      let bodies = try server.posted(path + "/mark-read")
+      #expect(bodies.count == (bulk ? 1 : 0))
+      #expect(bodies.allSatisfy { $0.isEmpty })
+      #expect(server.requests("PATCH", path + "/" + Self.itemID).count == (bulk ? 1 : 2))
+      #expect(server.requests("PATCH", path + "/" + secondID).count == (bulk ? 0 : 1))
+      #expect(pages.feeds.items.filter { $0.isUnread }.map(\.id) == (bulk ? [secondID] : []))
+    }
+  }
+}

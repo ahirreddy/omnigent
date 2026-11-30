@@ -46,8 +46,12 @@ public final class InboxFeedsStore {
   private var failuresCursor: String?
   private var readRunsKey: String?
   private var readRunOrder: [String] = []
-  /// Reads started so far; only the latest one lands, so a reset drops one in flight.
-  private var itemReads = 0
+  private var itemOperations = InboxItemOperations()
+  private struct ReadContinuation {
+    /// A resumed scan reaching its end must make a new pass from the newest row.
+    let cursor: String?
+  }
+  private var readCursors: [String?: ReadContinuation] = [:]
   private var failureReads = 0
 
   init(core: ClientCore, defaults: UserDefaults = .standard) {
@@ -65,7 +69,8 @@ public final class InboxFeedsStore {
 
   /// Forgets another server's or account's feeds.
   func reset() {
-    itemReads += 1
+    itemOperations = InboxItemOperations()
+    readCursors = [:]
     failureReads += 1
     items = []
     itemsLoaded = false
@@ -97,20 +102,23 @@ public final class InboxFeedsStore {
 
   /// Load additional suggestion pages for one bulk read. Stop at an unchanged cursor or a failed read.
   public func loadPagesForBulkRead() async {
+    let scope = itemOperations
     for _ in 0..<20 {
-      guard let cursor = itemsCursor, !isLoadingItems else { return }
+      guard scope === itemOperations, let cursor = itemsCursor, !isLoadingItems else { return }
       await loadMoreItems()
       guard itemsError == nil, itemsCursor != cursor else { return }
     }
   }
 
   private func readItems(after cursor: String?) async {
-    itemReads += 1
-    let read = itemReads
+    let scope = itemOperations
+    await scope.enter()
+    defer { scope.leave() }
+    guard scope === itemOperations, cursor == nil || cursor == itemsCursor else { return }
     isLoadingItems = true
     do {
       let page = try await core.agentInboxItems(after: cursor)
-      guard read == itemReads else { return }
+      guard scope === itemOperations else { return }
       let open = page.items.filter(\.isOpen)
       if cursor == nil {
         items = open
@@ -124,15 +132,60 @@ public final class InboxFeedsStore {
       itemsLoaded = true
       itemsError = nil
     } catch {
-      guard read == itemReads else { return }
+      guard scope === itemOperations else { return }
       itemsError = coreError(error)
     }
     isLoadingItems = false
   }
 
+  /// An earlier mark-all stopped before this filter completed a full scan.
+  public func hasReadContinuation(for agentID: String?) -> Bool {
+    readCursors[agentID] != nil
+  }
+
+  /// Mark up to twenty server batches, retaining an agent's continuation across clicks.
+  public func markSuggestionsRead(accountID: String, agentID: String?) async -> InboxReadOutcome {
+    let scope = itemOperations
+    await scope.enter()
+    defer { scope.leave() }
+    guard scope === itemOperations else { return .failed }
+    var cursor = agentID.flatMap { readCursors[$0]?.cursor }
+    var resumed = cursor != nil
+    for _ in 0..<20 {
+      do {
+        let batch = try await core.markInboxReadBatch(
+          accountId: accountID, agentId: agentID, after: cursor)
+        guard scope === itemOperations else { return .failed }
+        let marked = Set(batch.markedIds)
+        for index in items.indices where items[index].isUnread && marked.contains(items[index].id) {
+          items[index].isUnread = false
+        }
+        unreadCount = batch.unreadCount
+        unreadCountCapped = batch.unreadCountCapped
+        cursor = batch.nextCursor
+        readCursors[agentID] = ReadContinuation(cursor: agentID == nil ? nil : cursor)
+        if cursor == nil {
+          if !resumed {
+            readCursors.removeValue(forKey: agentID)
+            return .done
+          }
+          // Recheck newer rows that could have become unread between clicks.
+          resumed = false
+        }
+      } catch {
+        return .failed
+      }
+    }
+    return .partial
+  }
+
   /// Marks an unread item read, as expanding it does on the web.
   @discardableResult
   public func markRead(_ itemID: String) async -> Bool {
+    let scope = itemOperations
+    await scope.enter()
+    defer { scope.leave() }
+    guard scope === itemOperations else { return false }
     guard let index = items.firstIndex(where: { $0.id == itemID }), items[index].isUnread
     else { return true }
     let before = items[index]
@@ -160,6 +213,10 @@ public final class InboxFeedsStore {
   private func resolve(
     _ itemID: String, _ operation: (ClientCore) async throws -> AgentInboxUpdateRecord
   ) async -> Bool {
+    let scope = itemOperations
+    await scope.enter()
+    defer { scope.leave() }
+    guard scope === itemOperations else { return false }
     guard let index = items.firstIndex(where: { $0.id == itemID }) else { return false }
     let before = items[index]
     items.remove(at: index)
@@ -175,10 +232,10 @@ public final class InboxFeedsStore {
     _ operation: (ClientCore) async throws -> AgentInboxUpdateRecord
   ) async -> Bool {
     itemWriteError = nil
-    let reads = itemReads
+    let scope = itemOperations
     do {
       let update = try await operation(core)
-      guard reads == itemReads || removedIndex != nil else { return true }
+      guard scope === itemOperations else { return false }
       unreadCount = update.unreadCount
       unreadCountCapped = update.unreadCountCapped
       if let index = items.firstIndex(where: { $0.id == update.item.id }) {
@@ -186,6 +243,7 @@ public final class InboxFeedsStore {
       }
       return true
     } catch {
+      guard scope === itemOperations else { return false }
       itemWriteError = coreError(error)
       if let removedIndex {
         if !items.contains(where: { $0.id == before.id }) {

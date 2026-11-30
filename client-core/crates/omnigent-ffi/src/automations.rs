@@ -74,6 +74,9 @@ pub struct ServerPages {
     /// Agents post items to the caller's Inbox (`inbox_items_available`).
     #[uniffi(default)]
     pub inbox_items: bool,
+    /// The server marks a batch of unread suggestions in one operation.
+    #[uniffi(default)]
+    pub inbox_mark_all_read: bool,
     /// The Inbox lists automation failures that made no session (`scheduled_task_inbox`).
     #[uniffi(default)]
     pub automation_inbox: bool,
@@ -1091,6 +1094,7 @@ impl ClientCore {
             session_nest_moves: pages.session_nest_moves,
             sibling_session_destinations: Some(pages.sibling_destinations.into()),
             inbox_items: pages.inbox_items,
+            inbox_mark_all_read: pages.inbox_mark_all_read,
             automation_inbox: pages.automation_inbox,
             advisor: pages.advisor,
             public_sharing: pages.public_sharing,

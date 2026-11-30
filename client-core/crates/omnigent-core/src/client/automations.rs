@@ -91,6 +91,8 @@ pub struct ServerPages {
     pub sibling_destinations: SiblingDestinations,
     /// `inbox_items_available`: agents post items to the caller's Inbox.
     pub inbox_items: bool,
+    /// The server marks a batch of unread suggestions in one operation.
+    pub inbox_mark_all_read: bool,
     /// `scheduled_task_inbox`: the Inbox lists automation failures that made no session.
     pub automation_inbox: bool,
     /// `proactive_agent_available`: Omni Advisor can post suggestions to the caller's Inbox.
@@ -246,6 +248,7 @@ impl ServerPages {
             session_nest_moves: flag("session_nest_moves")?,
             sibling_destinations: SiblingDestinations::from_info(object),
             inbox_items: opt_bool(object, "inbox_items_available")?.unwrap_or(false),
+            inbox_mark_all_read: opt_bool(object, "inbox_mark_all_read")?.unwrap_or(false),
             automation_inbox: opt_bool(object, "scheduled_task_inbox")?.unwrap_or(false),
             advisor: opt_bool(object, "proactive_agent_available")?.unwrap_or(false),
             public_sharing: opt_bool(object, "public_sharing_enabled")? != Some(false),

@@ -9,7 +9,7 @@ import Testing
 
 /// A loopback single-user server answering by method and path, then by path.
 nonisolated final class RouteServer: Sendable {
-  private let routes = Mutex<[String: HttpResponse]>([:])
+  private let routes = Mutex<[String: [HttpResponse]]>([:])
   private let gates = Mutex<[String: RouteGate]>([:])
   private let transportFailures = Mutex<[String: TransportError]>([:])
   private let received = Mutex<[HttpRequest]>([])
@@ -22,7 +22,12 @@ nonisolated final class RouteServer: Sendable {
   }
 
   func route(_ path: String, method: String? = nil, _ response: HttpResponse) {
-    routes.withLock { $0[Self.key(path, method)] = response }
+    routes.withLock { $0[Self.key(path, method)] = [response] }
+  }
+
+  /// Answers successive requests in order, retaining the last reply.
+  func route(_ path: String, method: String, replies: [HttpResponse]) {
+    routes.withLock { $0[Self.key(path, method)] = replies }
   }
 
   /// Answers `path` with a JSON error body and `status`.
@@ -60,7 +65,12 @@ nonisolated final class RouteServer: Sendable {
 
   func respond(_ request: HttpRequest) -> HttpResponse {
     let path = URLComponents(string: request.url)?.path ?? ""
-    return routes.withLock { $0["\(request.method) \(path)"] ?? $0[path] }
+    return routes.withLock { table in
+      let exact = Self.key(path, request.method)
+      let key = table[exact] == nil ? path : exact
+      if let count = table[key]?.count, count > 1 { return table[key]?.removeFirst() }
+      return table[key]?.first
+    }
       ?? .json(#"{"detail":"not found"}"#, status: 404)
   }
 
