@@ -18,9 +18,9 @@ struct DraftAttachmentStrip: View {
     }
     .scrollIndicators(.never)
     .onGeometryChange(for: CGFloat.self) { proxy in
-      max(0, proxy.size.width - 2 * Theme.Spacing.tiny)
+      proxy.size.width
     } action: { width in
-      maximumChipWidth = width
+      maximumChipWidth = max(0, width - 2 * Theme.Spacing.tiny)
     }
   }
 }
