@@ -10,6 +10,31 @@ import Testing
 #endif
 
 extension TabSplitStoreTests {
+  @Test(
+    "Merging tab groups keeps pins first and a session's chat before its terminal",
+    arguments: [false, true])
+  func mergedGroupOrder(promoteToTiles: Bool) {
+    let store = TabStore(tilingEnabled: promoteToTiles)
+    let chat = store.open(.chat(sessionID: "s"))
+    let shell = store.open(.terminal(sessionID: "s", terminalID: "term"))
+    let pinned = store.open(.newTab)
+    store.show(chat.id, in: .trailing)
+    store.show(pinned.id, in: .trailing)
+    store.setPinned(pinned.id, true)
+    #expect(store.tabs.map(\.id) == [shell.id, pinned.id, chat.id])
+    if promoteToTiles {
+      store.splitPane(chat.id, axis: .rows)
+      #expect(store.layout?.keys.count == 3)
+    } else {
+      store.toggleSplit()
+      #expect(store.selectedID == pinned.id)
+    }
+    #expect(Array(store.tabs.prefix(3)).map(\.id) == [pinned.id, chat.id, shell.id])
+    #expect(TabStore(store.snapshot, tilingEnabled: promoteToTiles).tabs == store.tabs)
+    store.select(position: 0)
+    #expect(store.selectedID == pinned.id)
+  }
+
   @Test("Arranging a legacy split preserves hidden tabs and ignores a stale preview")
   func arrangeLegacySplit() throws {
     let store = TabStore(tilingEnabled: true)

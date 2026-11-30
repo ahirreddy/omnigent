@@ -88,8 +88,15 @@ extension TabStore {
   public func closeSplit() {
     guard split != nil || layout != nil else { return }
     layout = nil
-    split = nil
+    joinTabGroups()
     changed()
+  }
+
+  /// Merge the two strips into one pinned group and one ordinary group.
+  func joinTabGroups() {
+    guard split != nil else { return }
+    split = nil
+    tabs = arranged(tabs)
   }
 
   /// Focuses a pane of a split window.

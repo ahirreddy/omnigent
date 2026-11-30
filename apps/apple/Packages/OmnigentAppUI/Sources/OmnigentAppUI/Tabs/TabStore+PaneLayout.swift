@@ -80,7 +80,7 @@ extension TabStore {
   }
 
   private func setLayout(_ tree: PaneLayout<String>, focus: String) {
-    split = nil
+    joinTabGroups()
     layout = tree.keys.count > 1 ? tree : nil
     selectedID = focus
     materialized.formUnion(tree.keys)
