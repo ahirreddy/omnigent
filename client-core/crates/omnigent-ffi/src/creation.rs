@@ -553,6 +553,30 @@ pub fn creation_readiness_warning(
     core::CreationCatalog::from(catalog).readiness_warning(&agent_id, &host_id)
 }
 
+/// A host-reported warning to show beside an agent in a defaults picker.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HarnessPickerNotice {
+    /// Short text for the menu row.
+    pub label: String,
+    /// The host reports that this harness cannot run.
+    pub blocks_selection: bool,
+}
+
+/// The selected host's reported readiness for one harness.
+#[must_use]
+#[uniffi::export]
+pub fn harness_picker_notice(
+    readiness: crate::configuration::HarnessReadiness,
+    harness: String,
+) -> Option<HarnessPickerNotice> {
+    core::HarnessReadiness::from(readiness)
+        .picker_notice(&harness)
+        .map(|(label, blocks_selection)| HarnessPickerNotice {
+            label: label.to_owned(),
+            blocks_selection,
+        })
+}
+
 /// Why `selection` cannot be created with the host's advertised `models`, or `None` when it can:
 /// readiness, an absolute workspace path, and an advertised, visible model.
 #[must_use]

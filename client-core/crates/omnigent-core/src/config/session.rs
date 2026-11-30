@@ -1000,9 +1000,7 @@ impl ConfigurationCatalog {
             Some(HarnessReadiness::NeedsAuthentication) => {
                 needs_authentication_reason(target.harness.as_deref())
             }
-            Some(HarnessReadiness::NotReady | HarnessReadiness::Unknown) => {
-                reason("This harness is not configured on the host.")
-            }
+            Some(_) => reason("This harness is not configured on the host."),
         }
     }
 }

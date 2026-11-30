@@ -134,6 +134,22 @@ fn every_readiness_and_a_host_and_catalog_map_both_ways() {
             HarnessReadiness::NeedsAuthentication,
         ),
         (CoreReadiness::Unknown, HarnessReadiness::Unknown),
+        (
+            CoreReadiness::BinaryMissing,
+            HarnessReadiness::BinaryMissing,
+        ),
+        (
+            CoreReadiness::VersionTooLow,
+            HarnessReadiness::VersionTooLow,
+        ),
+        (
+            CoreReadiness::TmuxUnavailable,
+            HarnessReadiness::TmuxUnavailable,
+        ),
+        (
+            CoreReadiness::CliUnresponsive,
+            HarnessReadiness::CliUnresponsive,
+        ),
     ] {
         assert_eq!(HarnessReadiness::from(on_core), on_ffi);
         assert_eq!(CoreReadiness::from(on_ffi), on_core);

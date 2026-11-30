@@ -99,14 +99,19 @@
     @Test("The host and agent pickers offer No default and the choices, and store the pick")
     func pickers() throws {
       let host = SettingsHost()
-      let screen = sheet(host, loaded)
+      var state = loaded
+      state.agents.append(
+        ProjectSettingsChoice(id: "b", title: "Agent B (Needs sign-in)", isDisabled: true))
+      let screen = sheet(host, state)
       defer { screen.close() }
       #expect(screen.pickers.count == 2)
       let menu = try screen.openMenu(screen.pickers[0])
       #expect(menu.titles == ["No default", "My Mac"])
       try screen.choose("My Mac", in: menu)
       #expect(host.draft.hostID == "mac")
-      try screen.pick("Agent A", in: screen.pickers[1])
+      let agents = try screen.openMenu(screen.pickers[1])
+      #expect(agents.item(named: "Agent B (Needs sign-in)")?.isEnabled == false)
+      try screen.choose("Agent A", in: agents)
       #expect(host.draft.agentID == "a")
       try screen.pick("No default", in: screen.pickers[1])
       #expect(host.draft.agentID == nil)

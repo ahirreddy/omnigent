@@ -294,7 +294,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   the session's `pull_request` yet (web `SessionTooltipDetails`).
 - [ ] **Mac sidebar:** the Inbox badge counts sessions that need you (matching the Dock and menu
   bar); the web counts pending requests plus unseen comments.
-- [ ] **Project settings:** show harness readiness in the agent picker.
 - [ ] **Mac sidebar:** "This Mac" in the Environment detail is a guess (the only online machine of a
   loopback server) until the app knows the host it runs; pass that id to `host_environments`.
 
@@ -611,6 +610,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Project settings** (2026-11-30). The agent picker shows the selected host's harness
+  readiness and keeps saved agent defaults when a host is offline or its catalog changes.
 
 - [x] **Project settings** (2026-11-30). Browse folders on the selected online host or enter a
   working directory directly. A stored offline host keeps its editable path.

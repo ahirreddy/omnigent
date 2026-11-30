@@ -56,10 +56,14 @@ nonisolated public struct ProjectSettingsChoice: Hashable, Sendable, Identifiabl
   /// What the picker shows.
   public var title: String
 
+  /// Whether the selected host explicitly reports this choice cannot run.
+  public var isDisabled: Bool
+
   /// Creates a choice.
-  public init(id: String, title: String) {
+  public init(id: String, title: String, isDisabled: Bool = false) {
     self.id = id
     self.title = title
+    self.isDisabled = isDisabled
   }
 }
 

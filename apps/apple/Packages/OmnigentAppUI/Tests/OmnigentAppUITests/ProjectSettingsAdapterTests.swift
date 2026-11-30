@@ -81,6 +81,52 @@ struct ProjectSettingsAdapterTests {
     #expect(!state(ProjectSettingsDraft()).hosts.contains { $0.id == projectSandboxHostChoice() })
   }
 
+  @Test("Agent choices follow only the selected host's reports and retain a saved agent")
+  func agentReadiness() async throws {
+    let server = newSessionServer()
+    server.route(
+      "/v1/hosts",
+      .json(
+        """
+        {"hosts":[{"host_id":"mac","name":"Mac","status":"online",
+        "configured_harnesses":{"claude-native":true,"codex-native":"binary-missing"}},
+        {"host_id":"box","name":"Box","status":"online",
+        "configured_harnesses":{"codex-native":"cli-unresponsive"}},
+        {"host_id":"off","name":"Off","status":"offline",
+        "configured_harnesses":{"claude-native":false}}]}
+        """))
+    let creation = try #require(try await signedInStore(server).creation())
+    await creation.loadCatalog()
+    let catalog = try #require(creation.catalog.value)
+    func choices(_ host: String?, hiding: Bool = false, selected: String? = nil)
+      -> [ProjectSettingsChoice]
+    {
+      ProjectSettingsAdapter.agentChoices(
+        catalog: catalog, hostID: host, selectedID: selected, hideUnconfigured: hiding)
+    }
+    let ready = ProjectSettingsChoice(id: "ag_claude", title: "Claude")
+    let missing = ProjectSettingsChoice(
+      id: "ag_codex", title: "Codex (Not installed)", isDisabled: true)
+    #expect(choices("mac") == [ready, missing])
+    #expect(choices("mac", hiding: true) == [ready])
+    #expect(choices("mac", hiding: true, selected: "ag_codex") == [ready, missing])
+    #expect(
+      choices("box") == [
+        ready, ProjectSettingsChoice(id: "ag_codex", title: "Codex (CLI not responding)"),
+      ])
+    for host in [nil, "off", "missing"] as [String?] {
+      #expect(choices(host) == [ready, ProjectSettingsChoice(id: "ag_codex", title: "Codex")])
+    }
+    var draft = ProjectSettingsDraft()
+    draft.hostID = "mac"
+    draft.agentID = "retired"
+    let project = ProjectSettingsAdapter.state(
+      projectName: "Alpha", settings: .loaded(Self.empty), catalog: .loaded(catalog), models: .idle,
+      draft: draft)
+    #expect(project.agents.last?.id == "retired")
+    #expect(ProjectSettingsAdapter.settings(draft, state: project).agentId == "retired")
+  }
+
   @Test func modelAndEffortFollowTheAgentAndModel() {
     var draft = ProjectSettingsDraft()
     #expect(!state(draft).showsModel && !state(draft).showsEffort)

@@ -119,8 +119,15 @@ public struct ProjectSettingsSheet: View {
       )
     }
     Section {
-      choicePicker("Agent", selection: $draft.agentID, choices: state.agents)
+      LabeledContent("Agent") {
+        Menu(state.agents.first { $0.id == draft.agentID }?.title ?? "No default") {
+          agentOption("No default", id: nil)
+          ForEach(state.agents) { agent in
+            agentOption(agent.title, id: agent.id).disabled(agent.isDisabled)
+          }
+        }
         .accessibilityIdentifier("project-settings-agent")
+      }
       if state.showsModel {
         choicePicker("Model", selection: $draft.model, choices: state.models)
           .accessibilityIdentifier("project-settings-model")
@@ -128,6 +135,18 @@ public struct ProjectSettingsSheet: View {
       if state.showsEffort {
         choicePicker("Effort", selection: $draft.effort, choices: state.efforts)
           .accessibilityIdentifier("project-settings-effort")
+      }
+    }
+  }
+
+  private func agentOption(_ title: String, id: String?) -> some View {
+    Button {
+      draft.agentID = id
+    } label: {
+      if draft.agentID == id {
+        Label(title, systemImage: "checkmark")
+      } else {
+        Text(title)
       }
     }
   }

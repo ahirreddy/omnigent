@@ -38,17 +38,50 @@ pub enum HarnessReadiness {
     NeedsAuthentication,
     /// Any other value. Never treated as ready.
     Unknown,
+    /// The CLI is not installed on the host.
+    BinaryMissing,
+    /// The installed CLI version is too old.
+    VersionTooLow,
+    /// The terminal multiplexer is unavailable on the host.
+    TmuxUnavailable,
+    /// The CLI did not respond to its version check.
+    CliUnresponsive,
 }
 
 impl HarnessReadiness {
+    /// A reported problem in the defaults picker and whether it prevents choosing that harness.
+    #[must_use]
+    pub fn picker_notice(self, harness: &str) -> Option<(&'static str, bool)> {
+        Some(match self {
+            Self::Ready => return None,
+            Self::NotReady => ("Needs setup", true),
+            Self::NeedsAuthentication if is_sdk_harness(Some(harness)) => {
+                ("May need sign-in", false)
+            }
+            Self::NeedsAuthentication => ("Needs sign-in", true),
+            Self::BinaryMissing => ("Not installed", true),
+            Self::VersionTooLow => ("Outdated", true),
+            Self::TmuxUnavailable => ("Needs tmux", true),
+            Self::CliUnresponsive => ("CLI not responding", false),
+            Self::Unknown => ("Readiness error", true),
+        })
+    }
+
     /// Maps one `configured_harnesses` value.
     #[must_use]
     pub fn from_value(value: &Value) -> Self {
-        match value {
-            Value::Bool(true) => Self::Ready,
-            Value::Bool(false) => Self::NotReady,
-            Value::String(text) if text == "needs-auth" => Self::NeedsAuthentication,
-            _ => Self::Unknown,
+        use crate::harness_setup::HarnessAvailability;
+        match HarnessAvailability::from_value(value) {
+            HarnessAvailability::Ready => Self::Ready,
+            HarnessAvailability::NotConfigured => Self::NotReady,
+            HarnessAvailability::NeedsAuth => Self::NeedsAuthentication,
+            HarnessAvailability::BinaryMissing => Self::BinaryMissing,
+            HarnessAvailability::VersionTooLow => Self::VersionTooLow,
+            HarnessAvailability::TmuxUnavailable => Self::TmuxUnavailable,
+            HarnessAvailability::Other(status) if status == "cli-unresponsive" => {
+                Self::CliUnresponsive
+            }
+            HarnessAvailability::Other(_) => Self::Unknown,
         }
     }
 }
@@ -922,9 +955,7 @@ impl CreationCatalog {
                 needs_authentication_reason(agent.harness.as_deref())
             }
             None => reason("The host has not reported readiness for this harness."),
-            Some(HarnessReadiness::NotReady | HarnessReadiness::Unknown) => {
-                reason("Configure this harness on the host before starting a session.")
-            }
+            Some(_) => reason("Configure this harness on the host before starting a session."),
         }
     }
 
@@ -1469,6 +1500,47 @@ mod tests {
         let pinned = creation_body(&selection(), "", &codex, Some("Fix the build"));
         assert!(pinned.get("cost_control_mode_override").is_none());
         assert!(pinned.get("smart_routing_message").is_none());
+    }
+
+    #[test]
+    fn picker_distinguishes_host_readiness_reports() {
+        for (wire, notice) in [
+            (serde_json::json!(true), None),
+            (serde_json::json!(false), Some(("Needs setup", true))),
+            (
+                serde_json::json!("needs-auth"),
+                Some(("Needs sign-in", true)),
+            ),
+            (
+                serde_json::json!("binary-missing"),
+                Some(("Not installed", true)),
+            ),
+            (
+                serde_json::json!("version-too-low"),
+                Some(("Outdated", true)),
+            ),
+            (
+                serde_json::json!("tmux-unavailable"),
+                Some(("Needs tmux", true)),
+            ),
+            (
+                serde_json::json!("cli-unresponsive"),
+                Some(("CLI not responding", false)),
+            ),
+            (
+                serde_json::json!("new-report"),
+                Some(("Readiness error", true)),
+            ),
+        ] {
+            assert_eq!(
+                HarnessReadiness::from_value(&wire).picker_notice("codex-native"),
+                notice
+            );
+        }
+        assert_eq!(
+            HarnessReadiness::NeedsAuthentication.picker_notice("claude-sdk"),
+            Some(("May need sign-in", false))
+        );
     }
 
     #[test]

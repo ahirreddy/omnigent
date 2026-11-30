@@ -146,6 +146,14 @@ pub enum HarnessReadiness {
     NeedsAuthentication,
     /// Any other value; never treated as ready.
     Unknown,
+    /// The CLI is not installed on the host.
+    BinaryMissing,
+    /// The installed CLI version is too old.
+    VersionTooLow,
+    /// The terminal multiplexer is unavailable on the host.
+    TmuxUnavailable,
+    /// The CLI did not respond to its version check.
+    CliUnresponsive,
 }
 
 /// One harness's readiness on a host.
@@ -365,6 +373,10 @@ impl From<omnigent_core::creation::HarnessReadiness> for HarnessReadiness {
             R::NotReady => Self::NotReady,
             R::NeedsAuthentication => Self::NeedsAuthentication,
             R::Unknown => Self::Unknown,
+            R::BinaryMissing => Self::BinaryMissing,
+            R::VersionTooLow => Self::VersionTooLow,
+            R::TmuxUnavailable => Self::TmuxUnavailable,
+            R::CliUnresponsive => Self::CliUnresponsive,
         }
     }
 }
@@ -376,6 +388,10 @@ impl From<HarnessReadiness> for omnigent_core::creation::HarnessReadiness {
             HarnessReadiness::NotReady => Self::NotReady,
             HarnessReadiness::NeedsAuthentication => Self::NeedsAuthentication,
             HarnessReadiness::Unknown => Self::Unknown,
+            HarnessReadiness::BinaryMissing => Self::BinaryMissing,
+            HarnessReadiness::VersionTooLow => Self::VersionTooLow,
+            HarnessReadiness::TmuxUnavailable => Self::TmuxUnavailable,
+            HarnessReadiness::CliUnresponsive => Self::CliUnresponsive,
         }
     }
 }

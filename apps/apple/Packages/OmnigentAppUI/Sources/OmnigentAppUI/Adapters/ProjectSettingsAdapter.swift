@@ -63,10 +63,10 @@ enum ProjectSettingsAdapter {
     }
     state.hosts = keeping(draft.hostID, in: hosts, unavailable: true)
     state.hostTakesFolder = draft.hostID.map { !$0.hasPrefix(sandbox) } ?? false
-    let creatable = (catalog.value?.agents ?? []).filter(\.supportsCreation)
-    let agents = PickerVisibilityAdapter.shown(creatable, selectedID: draft.agentID).map {
-      ProjectSettingsChoice(id: $0.id, title: $0.name)
-    }
+    let agents = agentChoices(
+      catalog: catalog.value, hostID: state.browsableHost?.id, selectedID: draft.agentID,
+      hideUnconfigured: InterfacePreferences.read(InterfacePreferences.hideUnconfiguredHarnessesKey)
+    )
     state.agents = keeping(draft.agentID, in: agents, unavailable: true)
     guard draft.agentID != nil else { return state }
     let listed = (models.value ?? []).filter { $0.hidden != true }
@@ -80,6 +80,32 @@ enum ProjectSettingsAdapter {
     state.showsEffort = !efforts.isEmpty || draft.effort != nil
     state.efforts = keeping(draft.effort, in: efforts, unavailable: false)
     return state
+  }
+
+  /// Labels the selected machine's reported problems. Unreported readiness leaves a default selectable.
+  static func agentChoices(
+    catalog: OmnigentCoreFFI.CreationCatalog?, hostID: String?, selectedID: String?,
+    hideUnconfigured: Bool
+  ) -> [ProjectSettingsChoice] {
+    guard let catalog else { return [] }
+    let reports = catalog.hosts.first { $0.hostId == hostID && $0.isAvailable }?.configuredHarnesses
+    let readiness = Dictionary(
+      (reports ?? []).map { ($0.harness, $0.readiness) }, uniquingKeysWith: { first, _ in first })
+    let agents = PickerVisibilityAdapter.shown(
+      catalog.agents.filter(\.supportsCreation), selectedID: selectedID)
+    return agents.compactMap { agent in
+      let report = readiness[agent.harnessId] ?? agent.harness.flatMap { readiness[$0] }
+      let notice = report.flatMap {
+        harnessPickerNotice(readiness: $0, harness: agent.harness ?? agent.harnessId)
+      }
+      let blocked = notice?.blocksSelection == true
+      if blocked && hideUnconfigured && agent.pickerSection == .harness && agent.id != selectedID {
+        return nil
+      }
+      return ProjectSettingsChoice(
+        id: agent.id, title: notice.map { "\(agent.name) (\($0.label))" } ?? agent.name,
+        isDisabled: blocked)
+    }
   }
 
   /// `choices` plus `stored` when it is not among them.
