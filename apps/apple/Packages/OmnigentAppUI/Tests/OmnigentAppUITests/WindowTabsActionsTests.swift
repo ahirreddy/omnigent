@@ -313,15 +313,23 @@ extension WindowTabsActionsTests {
       return true
     }
     let web = try #require(URL(string: "https://example.com"))
+    let server = try #require(window.session.connection.connectedServer)
+    let base = try #require(URL(string: server.baseUrl))
+    let template = base.appending(components: "gadget", "template", "onboarding")
     let mail = try #require(URL(string: "mailto:a@example.com"))
-    let inApp = window.tabs.linkOpener(fallback, inApp: true, in: "conv_a")
+    let view = connectedView(window.session, WindowSelection())
+    let inApp = view.serverLinkOpener(
+      window.tabs.linkOpener(fallback, inApp: true, in: "conv_a"), openSettings: nil)
     #expect(await inApp.open(web))
     #expect(await inApp.open(mail))
-    #expect(window.browser.madeURLs == [web])
+    #expect(await inApp.open(template))
+    #expect(window.browser.madeURLs == [web, template])
     #expect(opened.urls == [mail])
-    let outside = window.tabs.linkOpener(fallback, inApp: false, in: "conv_a")
+    let outside = view.serverLinkOpener(
+      window.tabs.linkOpener(fallback, inApp: false, in: "conv_a"), openSettings: nil)
     #expect(await outside.open(web))
-    #expect(opened.urls == [mail, web])
+    #expect(await outside.open(template))
+    #expect(opened.urls == [mail, web, template])
   }
 
   @Test("Sub-agents open in their own window when asked; a Terminal default shows the TUI once")
