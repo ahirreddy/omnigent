@@ -37,7 +37,9 @@ struct TintedTextEditor: View {
       // Read here so a bump draws the text view with the box's new text.
       .onChange(of: revision) {}
       .onChange(of: text, initial: true) { draftChanged(style) }
-      .onChange(of: style) { if retint(style) { revision += 1 } }
+      .onChange(of: style) {
+        if retint(style, plain: String(editor.value.characters)) { revision += 1 }
+      }
   }
 
   /// The tints and what they follow.
@@ -50,47 +52,45 @@ struct TintedTextEditor: View {
     /// `plain` with only its tokens' tints.
     func styled(_ plain: String) -> AttributedString {
       var text = AttributedString(plain)
-      apply(to: &text, plain: plain)
+      apply(to: &text, tokens: ComposerTokens(draft: plain, source: source).tokens)
       return text
     }
 
-    /// Whether `text`'s colors are `plain`'s: the base color with its tokens' tints. Other
-    /// attributes the editor adds don't count.
-    func isTinted(_ text: AttributedString, plain: String) -> Bool {
-      let tokens = ComposerTokens(draft: plain, source: source).tokens
+    /// Checks the expected colors in place, ignoring unrelated attributes added by the editor.
+    func isTinted(_ text: AttributedString, tokens: [ComposerTokens.Token]) -> Bool {
       if tokens.isEmpty {
         return text.runs.allSatisfy { $0.foregroundColor == base && $0.backgroundColor == nil }
       }
-      return spans(of: text) == spans(of: styled(plain))
+      var cursor = text.startIndex
+      var offset = 0
+      for token in tokens {
+        let start = text.characters.index(cursor, offsetBy: token.range.lowerBound - offset)
+        let end = text.characters.index(start, offsetBy: token.range.count)
+        guard matches(text[cursor..<start], foreground: base),
+          matches(
+            text[start..<end], foreground: tint, background: token.kind == .mention ? fill : nil)
+        else { return false }
+        cursor = end
+        offset = token.range.upperBound
+      }
+      return matches(text[cursor..<text.endIndex], foreground: base)
     }
 
-    /// The colored runs, with neighbours of the same colors joined.
-    private func spans(of text: AttributedString) -> [TintSpan] {
-      var spans: [TintSpan] = []
-      var start = 0
-      for run in text.runs {
-        let foreground: Color? = run.foregroundColor
-        let background: Color? = run.backgroundColor
-        let end =
-          start + text.characters.distance(from: run.range.lowerBound, to: run.range.upperBound)
-        defer { start = end }
-        if let last = spans.last, last.foreground == foreground, last.background == background {
-          spans[spans.count - 1] = TintSpan(
-            start: last.start, end: end, foreground: foreground, background: background)
-        } else {
-          spans.append(
-            TintSpan(start: start, end: end, foreground: foreground, background: background))
-        }
+    private func matches(_ text: AttributedSubstring, foreground: Color, background: Color? = nil)
+      -> Bool
+    {
+      let colors = text.runs[\.foregroundColor, \.backgroundColor]
+      return colors.allSatisfy { actualForeground, actualBackground, _ in
+        actualForeground == foreground && actualBackground == background
       }
-      return spans
     }
 
     /// Clears every attribute of `text`, gives it the base color, then tints its tokens.
-    func apply(to text: inout AttributedString, plain: String) {
+    func apply(to text: inout AttributedString, tokens: [ComposerTokens.Token]) {
       var base = AttributeContainer()
       base.foregroundColor = self.base
       text.setAttributes(base)
-      for token in ComposerTokens(draft: plain, source: source).tokens {
+      for token in tokens {
         let start = text.characters.index(text.startIndex, offsetBy: token.range.lowerBound)
         let end = text.characters.index(start, offsetBy: token.range.count)
         text[start..<end].foregroundColor = tint
@@ -107,14 +107,6 @@ struct TintedTextEditor: View {
       Color(uiColor: .label)
     #endif
   }()
-
-  /// A colored run, by character offsets.
-  private struct TintSpan: Equatable {
-    let start: Int
-    let end: Int
-    let foreground: Color?
-    let background: Color?
-  }
 
   /// The editor's text, outside SwiftUI's state: typing it needs no update of the view.
   private final class EditorBox {
@@ -153,8 +145,8 @@ struct TintedTextEditor: View {
   /// The draft follows the typed text and the tints its tokens; either change draws the text
   /// view again in one update.
   private func follow(_ style: TintStyle) {
-    let retinted = retint(style)
     let plain = String(editor.value.characters)
+    let retinted = retint(style, plain: plain)
     if plain != text {
       text = plain
     } else if retinted {
@@ -173,11 +165,11 @@ struct TintedTextEditor: View {
   /// Puts the tints where the text's tokens are now, keeping the selection, when they moved
   /// (a character typed after a token takes its tint until here).
   /// - Returns: Whether the tints moved.
-  private func retint(_ style: TintStyle) -> Bool {
-    let plain = String(editor.value.characters)
-    guard !style.isTinted(editor.value, plain: plain) else { return false }
+  private func retint(_ style: TintStyle, plain: String) -> Bool {
+    let tokens = ComposerTokens(draft: plain, source: style.source).tokens
+    guard !style.isTinted(editor.value, tokens: tokens) else { return false }
     editor.value.transform(updating: &selection.value) { text in
-      style.apply(to: &text, plain: plain)
+      style.apply(to: &text, tokens: tokens)
     }
     return true
   }

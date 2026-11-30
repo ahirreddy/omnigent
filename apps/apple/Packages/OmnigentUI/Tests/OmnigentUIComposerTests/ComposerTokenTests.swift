@@ -141,28 +141,38 @@ struct ComposerTokenTests {
     func typingAfterTints() throws {
       var state = ComposerSamples.idle
       state.slashCommands = commands
-      state.mentions = ["x"]
+      state.mentions = ["x", "résumé"]
       let model = ComposerScreenModel(state: state)
       let screen = openComposer(model, ComposerActionLog().actions)
       defer { screen.close() }
       let textView = try #require(screen.textView)
       // The text view's own insert, as the input system sends each key; then real key presses.
-      for character in "/review @x more" {
+      for character in "/review 👩‍💻 @x @résumé more" {
         textView.insertText(
           String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
         screen.settle(0.02)
       }
       try screen.type(" text")
       screen.settle()
-      #expect(model.draft == "/review @x more text")
+      #expect(model.draft == "/review 👩‍💻 @x @résumé more text")
       #expect(textView.string == model.draft)
       let storage = NSAttributedString(attributedString: textView.attributedString())
       let command = unsafe storage.attribute(.foregroundColor, at: 1, effectiveRange: nil)
-      let mention = unsafe storage.attribute(.backgroundColor, at: 9, effectiveRange: nil)
-      let typed = unsafe storage.attribute(.backgroundColor, at: 12, effectiveRange: nil)
       #expect((command as? NSColor) != nil, "the command is tinted")
-      #expect(mention != nil, "the mention has its fill")
-      #expect(typed == nil, "text after the mention has none")
+      let string = storage.string
+      for mention in ["@x", "@résumé"] {
+        let indices = try #require(string.range(of: mention))
+        let range = NSRange(indices, in: string)
+        #expect(
+          unsafe storage.attribute(.backgroundColor, at: range.location, effectiveRange: nil) != nil
+        )
+        #expect(
+          unsafe storage.attribute(.backgroundColor, at: NSMaxRange(range), effectiveRange: nil)
+            == nil)
+      }
+      let word = try #require(string.range(of: "more"))
+      let typed = word.lowerBound.utf16Offset(in: string)
+      #expect(unsafe storage.attribute(.backgroundColor, at: typed, effectiveRange: nil) == nil)
     }
 
     /// Each character's text color as its text view's appearance draws it, by relative
