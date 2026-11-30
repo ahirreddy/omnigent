@@ -62,9 +62,8 @@
       // As ``ReadingProseStyle`` scales the chat text size with Dynamic Type.
       let percent = UIFontMetrics(forTextStyle: .body).scaledValue(
         for: 100, compatibleWith: traits)
-      let ramp = TypeRamp(body: CGFloat(appearance.chatFontSize) * percent / 100)
       var reading = values
-      reading.typeRamp = ramp
+      reading.typeRamp = TypeRamp(body: CGFloat(appearance.chatFontSize) * percent / 100)
       let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
       let isEnabled =
         values.messageTextRenderer == .textKit && !appearance.isCLI
@@ -73,7 +72,7 @@
       let bubbleColor = ThemeColor.userBubble.resolve(in: values).resolve(in: values)
       let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       guard
-        style != self.style || ramp != self.ramp || isEnabled != self.isEnabled
+        style != self.style || isEnabled != self.isEnabled
           || wrapsCode != self.wrapsCode
           || values.layoutWidth != layoutWidth || maxWidth != self.maxWidth
           || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
@@ -89,7 +88,7 @@
           codeRadius: Theme.Radius.large)
       }
       self.style = style
-      self.ramp = ramp
+      self.ramp = style.ramp
       self.isEnabled = isEnabled
       self.wrapsCode = wrapsCode
       layoutWidth = values.layoutWidth

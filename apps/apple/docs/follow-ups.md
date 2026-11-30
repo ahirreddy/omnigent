@@ -217,8 +217,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
     horizontally, and the preference survives row reuse.
   - a drawing taller than 16,384 pixels (about 5,400 pt at 3x) keeps its row SwiftUI's; split
     such a run into tiles instead.
-  - Bold Text: drawn runs keep regular weights (`MessageTextStyle` has no legibility weight),
-    on the Mac too.
+  - [x] The rich transcript on Mac, iPhone and iPad follows Bold Text for prose and code.
+    Changing it updates cached rows and table measurement.
   - Memory: drawings are kept under the shared 256 MB budget (`MessageTextRasters`); a long
     answer at 3x is tens of MB. Measure on a device and lower the budget for iPhone if needed.
   - Still drawn on the main thread: a message that scrolls into view before the prewarm has

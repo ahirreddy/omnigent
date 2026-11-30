@@ -48,7 +48,8 @@ nonisolated extension MessageTextBuilder {
     let text = ordered ? "\(number)." : "\u{2022}"
     let attributes: [NSAttributedString.Key: Any] = [
       .font: ordered
-        ? PlatformFont.monospacedDigitSystemFont(ofSize: ramp.body, weight: .regular) : font,
+        ? PlatformFont.monospacedDigitSystemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
+        : font,
       .foregroundColor: palette.secondary,
       .messageAccessibility: MessageAccessibilityMark(ordered ? .number(text) : .bullet),
     ]
@@ -245,8 +246,8 @@ nonisolated struct MessageTableColumns {
   /// Whether `table` draws as text: no cell wraps and the whole fits ``widest``. Measured with
   /// the plain text in the body font.
   static func fits(_ table: MarkdownTable, ramp: TypeRamp) -> Bool {
-    let regular = PlatformFont.systemFont(ofSize: ramp.body)
-    let bold = PlatformFont.systemFont(ofSize: ramp.body, weight: .semibold)
+    let regular = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
+    let bold = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.semibold))
     func plain(_ cell: AttributedString, _ font: PlatformFont) -> NSAttributedString {
       NSAttributedString(string: String(cell.characters), attributes: [.font: font])
     }

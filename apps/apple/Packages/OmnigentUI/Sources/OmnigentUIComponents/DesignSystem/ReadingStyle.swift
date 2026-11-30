@@ -6,6 +6,8 @@ import SwiftUI
 nonisolated struct TypeRamp: Hashable, Sendable {
   /// Body prose, in points.
   var body: CGFloat
+  /// Native text measurement and drawing use the same accessibility weight.
+  var usesBoldText = false
 
   /// Heading sizes as multiples of the body, H1 to H4; deeper levels use H4.
   static let headingScales: [CGFloat] = [1.4, 1.25, 1.1, 1]

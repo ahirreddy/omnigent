@@ -261,4 +261,43 @@
       #expect(built == 1)
     }
   }
+
+  extension MessageTextDocumentTests {
+    @Test("Bold Text rebuilds cached prose and code while keeping emphasis and font sizes")
+    func boldText() throws {
+      var environment = EnvironmentValues()
+      environment.legibilityWeight = .regular
+      let code = MessageCodeFont()
+      let regular = MessageTextStyle(environment: environment, code: code)
+      environment.legibilityWeight = .bold
+      let bold = MessageTextStyle(environment: environment, code: code)
+      #expect(!regular.hasSameLook(as: bold))
+      let blocks = MarkdownParser.parse(
+        "Plain **strong** *italic* `inline`.\n\n```swift\nblock\n```")
+      let documents = MessageTextDocuments(limit: 4)
+      func document(_ style: MessageTextStyle) -> MessageTextDocument {
+        let key = MessageTextDocumentKey(text: "sample", piece: 0, style: style, linked: [])
+        return documents.document(for: key) {
+          var builder = MessageTextBuilder(palette: MessageTextPalette(style))
+          return builder.document(blocks)
+        }
+      }
+      let before = document(regular)
+      let after = document(bold)
+      #expect(after !== before)
+      #expect(document(bold) === after)
+      for word in ["Plain", "strong", "italic", "inline", "block"] {
+        let old = try #require(MessageTextFixture.font(at: word, in: before.text))
+        let new = try #require(MessageTextFixture.font(at: word, in: after.text))
+        #expect(MessageTextFixture.weight(of: new) > MessageTextFixture.weight(of: old), "\(word)")
+        #expect(new.pointSize == old.pointSize)
+        #expect(
+          new.fontDescriptor.symbolicTraits.contains(.italic)
+            == old.fontDescriptor.symbolicTraits.contains(.italic))
+        #expect(
+          new.fontDescriptor.symbolicTraits.contains(.monoSpace)
+            == old.fontDescriptor.symbolicTraits.contains(.monoSpace))
+      }
+    }
+  }
 #endif

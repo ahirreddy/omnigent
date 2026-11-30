@@ -310,4 +310,30 @@
       #expect(abs(wrapped.idealHeight(at: textRowWidth) - wrappedHeight) < 1)
     }
   }
+
+  extension TranscriptCollectionTextTests {
+    @Test("Changing Bold Text replaces the cached document for a conversation row")
+    func boldText() throws {
+      let style = textRowStyle { $0.legibilityWeight = .regular }
+      let row = textRow(TranscriptFixture.answer("a-weight", "A paragraph with **emphasis**."))
+      func document() throws -> MessageTextDocument {
+        let message = try #require(style.message(for: row, version: 0))
+        return try #require(style.document(for: message))
+      }
+      let before = try document()
+      let serial = style.serial
+      style.environment.values?.legibilityWeight = .bold
+      #expect(style.refresh())
+      #expect(style.serial > serial)
+      let after = try document()
+      #expect(after.serial != before.serial)
+      let font = try #require(
+        unsafe after.text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+      let original = try #require(
+        unsafe before.text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+      #expect(font == UIFont.systemFont(ofSize: original.pointSize, weight: .semibold))
+      #expect(!style.refresh())
+      #expect(try document() === after)
+    }
+  }
 #endif

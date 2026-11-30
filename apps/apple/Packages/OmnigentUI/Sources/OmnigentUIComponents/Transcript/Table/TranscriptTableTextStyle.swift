@@ -42,9 +42,8 @@
     func refresh() -> Bool {
       guard let values = environment.values else { return false }
       let appearance = values.transcriptAppearance
-      let ramp = TypeRamp(body: CGFloat(appearance.chatFontSize))
       var reading = values
-      reading.typeRamp = ramp
+      reading.typeRamp = TypeRamp(body: CGFloat(appearance.chatFontSize))
       let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
       let isEnabled =
         values.messageTextRenderer == .textKit && !appearance.isCLI
@@ -53,7 +52,7 @@
       let bubble = NSColor(Color(ThemeColor.userBubble.resolve(in: values).resolve(in: values)))
       let labelSize = values.typeRamp.body
       guard
-        style != self.style || ramp != self.ramp || isEnabled != self.isEnabled
+        style != self.style || isEnabled != self.isEnabled
           || values.layoutWidth != layoutWidth || maxWidth != self.maxWidth
           || bubble != self.bubble || labelSize != self.labelSize
           || values.promptCommands != promptCommands
@@ -63,7 +62,7 @@
         makeRasterStyle()
       }
       self.style = style
-      self.ramp = ramp
+      self.ramp = style.ramp
       self.isEnabled = isEnabled
       layoutWidth = values.layoutWidth
       self.maxWidth = maxWidth

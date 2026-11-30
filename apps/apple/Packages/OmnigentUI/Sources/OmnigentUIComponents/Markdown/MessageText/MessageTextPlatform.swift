@@ -18,23 +18,29 @@ nonisolated enum MessageTextPlatform {
   /// `base` in its italic face, or `base` where it has none.
   static func italic(_ base: PlatformFont) -> PlatformFont {
     #if os(macOS)
-      NSFont(descriptor: base.fontDescriptor.withSymbolicTraits(.italic), size: base.pointSize)
+      NSFont(
+        descriptor: base.fontDescriptor.withSymbolicTraits(
+          base.fontDescriptor.symbolicTraits.union(.italic)), size: base.pointSize)
         ?? base
     #else
-      base.fontDescriptor.withSymbolicTraits(.traitItalic)
+      base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitItalic))
         .map { UIFont(descriptor: $0, size: base.pointSize) } ?? base
     #endif
   }
 
   /// The system font's serif italic at `size`, which inline math is set in.
-  static func serifItalic(size: CGFloat) -> PlatformFont {
-    let base = PlatformFont.systemFont(ofSize: size)
+  static func serifItalic(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
+    let base = PlatformFont.systemFont(ofSize: size, weight: weight)
     #if os(macOS)
       let serif = base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor
-      return NSFont(descriptor: serif.withSymbolicTraits(.italic), size: size) ?? base
+      return NSFont(
+        descriptor: serif.withSymbolicTraits(serif.symbolicTraits.union(.italic)), size: size)
+        ?? base
     #else
       let serif = base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor
-      return serif.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: size) }
+      return serif.withSymbolicTraits(serif.symbolicTraits.union(.traitItalic)).map {
+        UIFont(descriptor: $0, size: size)
+      }
         ?? base
     #endif
   }

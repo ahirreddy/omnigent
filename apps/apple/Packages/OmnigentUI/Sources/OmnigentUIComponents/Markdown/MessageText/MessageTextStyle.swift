@@ -24,9 +24,8 @@ nonisolated struct MessageCodeFont: Hashable, Sendable {
 
   /// The code font for text whose size is `base` at the default setting, as
   /// ``CodeTypography/font(size:)`` makes it.
-  func font(size base: CGFloat) -> PlatformFont {
+  func font(size base: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
     let points = (base * scale).rounded()
-    let weight: PlatformFont.Weight = isHeavier ? .medium : .regular
     guard !family.isEmpty else { return .monospacedSystemFont(ofSize: points, weight: weight) }
     return MessageTextPlatform.font(family: family, size: points, weight: weight)
       ?? .monospacedSystemFont(ofSize: points, weight: weight)
@@ -58,6 +57,7 @@ nonisolated struct MessageTextStyle: Hashable, Sendable {
 
   @MainActor init(environment: EnvironmentValues, code: MessageCodeFont) {
     ramp = environment.typeRamp
+    ramp.usesBoldText = environment.legibilityWeight == .bold
     self.code = code
     scale = environment.displayScale
     isDark = environment.colorScheme == .dark
@@ -69,6 +69,19 @@ nonisolated struct MessageTextStyle: Hashable, Sendable {
     codeSurface = resolved(.codeSurface)
     hover = resolved(.hover)
     border = resolved(.border)
+  }
+}
+
+nonisolated extension TypeRamp {
+  /// Keep emphasis distinct from ordinary text when the reader enables Bold Text.
+  func weight(_ base: PlatformFont.Weight) -> PlatformFont.Weight {
+    guard usesBoldText else { return base }
+    switch base {
+    case .regular: return .semibold
+    case .medium, .semibold: return .bold
+    case .bold: return .heavy
+    default: return base
+    }
   }
 }
 
@@ -107,8 +120,10 @@ nonisolated struct MessageTextPalette: @unchecked Sendable {
     codeSurface = PlatformColor(Color(style.codeSurface))
     hover = PlatformColor(Color(style.hover))
     border = PlatformColor(Color(style.border))
-    sectionFont = .systemFont(ofSize: MessageTextPlatform.captionSize, weight: .medium)
-    codeFont = style.code.font(size: style.ramp.code)
+    sectionFont = .systemFont(
+      ofSize: MessageTextPlatform.captionSize, weight: style.ramp.weight(.medium))
+    codeFont = style.code.font(
+      size: style.ramp.code, weight: style.ramp.weight(style.code.isHeavier ? .medium : .regular))
     let tokens: [CodeToken] =
       [.inserted, .deleted, .header]
       + [SyntaxToken.keyword, .string, .comment, .number, .type].map(CodeToken.syntax)
@@ -120,18 +135,18 @@ nonisolated struct MessageTextPalette: @unchecked Sendable {
   func font(size: CGFloat, weight: PlatformFont.Weight = .regular, italic: Bool = false)
     -> PlatformFont
   {
-    let base = PlatformFont.systemFont(ofSize: size, weight: weight)
+    let base = PlatformFont.systemFont(ofSize: size, weight: style.ramp.weight(weight))
     return italic ? MessageTextPlatform.italic(base) : base
   }
 
   /// Inline code at `size`, semibold inside strong text, as ``TypeRamp/sizingCode(in:size:)``.
   func inlineCode(size: CGFloat, strong: Bool) -> PlatformFont {
-    .monospacedSystemFont(ofSize: size, weight: strong ? .semibold : .regular)
+    .monospacedSystemFont(ofSize: size, weight: style.ramp.weight(strong ? .semibold : .regular))
   }
 
   /// Inline math in its Unicode form, as ``TypeRamp/sizingMath(in:size:)`` sets it.
   func math(size: CGFloat) -> PlatformFont {
-    MessageTextPlatform.serifItalic(size: size)
+    MessageTextPlatform.serifItalic(size: size, weight: style.ramp.weight(.regular))
   }
 
   /// A code token's color, as ``CodeHighlighting`` colors it.
