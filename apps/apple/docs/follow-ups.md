@@ -431,10 +431,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   line numbers, and the toolbar has no table insert, undo/redo or copy buttons (the system's
   Undo and Copy work). Unsaved edits are asked about on window close and quit (Mac) and saved
   on tab close and when the scene goes to the background (iOS).
-- [ ] **List paging, left:** a list reload asks for every loaded row in one request, so past the
-  server's 1,000-row page cap the rows beyond it fall out until Load more reads them again; a
-  folder's pages are dropped on a reload (the folder reads its first page again); search and the
-  quick filters still match loaded sessions only (the web's tabs query the server).
+- [x] **Sidebar reload:** refresh preserves a loaded window beyond 1,000 ordinary sessions by
+  following the server cursor. A failed page leaves the previous window visible for a retry.
+- [ ] **Sidebar search and quick filters:** inline results cover loaded sessions. Command-K
+  searches session titles and messages on the server.
 - [ ] **Canvas:** Return and Space open a card only with keyboard
   navigation on (System Settings), as a Mac's buttons take the focus.
 - [ ] **Toasts:** fork's "Session created [Open]" should use `TransientBanner` (fork flow).

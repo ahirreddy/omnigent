@@ -89,6 +89,8 @@ pub(crate) struct ListWindow {
     /// Rows the loaded pages selected (family members appended to them not counted); a reload
     /// asks for as many, so pages stay loaded.
     rows: u32,
+    /// A window larger than one server page is replaced only after its final read succeeds.
+    reload_pages: Option<ReloadPages>,
     /// The cursor after the loaded rows; `None` once every session is loaded.
     next_cursor: Option<String>,
     /// A "Load more" read is in flight.
@@ -115,6 +117,68 @@ pub(crate) struct ListWindow {
     pins_answered: bool,
     /// Ends the wait after [`HELD_PAGE_MAX_MS`].
     hold_timer: Option<AbortHandle>,
+}
+
+struct ReloadPages {
+    remaining: u32,
+    pages: Vec<SessionPage>,
+    cursors: BTreeSet<String>,
+    more_requested: bool,
+}
+
+impl ReloadPages {
+    fn new(rows: u32) -> Option<Self> {
+        (rows > CANVAS_PAGE_LIMIT).then(|| Self {
+            remaining: rows,
+            pages: Vec::new(),
+            cursors: BTreeSet::new(),
+            more_requested: false,
+        })
+    }
+
+    fn next_read(&mut self, page: &SessionPage) -> Result<Option<(String, u32)>, SessionError> {
+        self.remaining = self
+            .remaining
+            .saturating_sub(u32::try_from(page.selected_rows).unwrap_or(u32::MAX));
+        let next = match &page.next_cursor {
+            Some(cursor) if !self.cursors.insert(cursor.clone()) => {
+                return Err(SessionError::InvalidPagination);
+            }
+            Some(cursor) if self.remaining > 0 => {
+                Some((cursor.clone(), self.remaining.min(CANVAS_PAGE_LIMIT)))
+            }
+            _ => None,
+        };
+        Ok(next)
+    }
+
+    fn finish(self, last: SessionPage, sessions: &crate::runtime::Sessions) -> SessionPage {
+        let mut pages = self.pages.into_iter();
+        let Some(mut result) = pages.next() else {
+            return last;
+        };
+        for page in pages.chain([last]) {
+            result.selected_rows += page.selected_rows;
+            result.sessions.extend(page.sessions);
+            result.rows.extend(page.rows);
+            result.next_cursor = page.next_cursor;
+        }
+        // Appended family members can show again on a later page. Present live summaries
+        // in first-seen order and persist the most recent wire row for each id.
+        let mut seen = BTreeSet::new();
+        let ids: Vec<_> = result
+            .sessions
+            .into_iter()
+            .map(|row| row.id)
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        result.sessions = sessions.shown_summaries(&ids);
+        seen.clear();
+        result.rows.reverse();
+        result.rows.retain(|row| seen.insert(row.id.clone()));
+        result.rows.reverse();
+        result
+    }
 }
 
 /// The longest a first page waits for the reads that replace the saved list with it.
@@ -215,15 +279,9 @@ impl Engine {
         self.list.early_pins = None;
         self.list.pins_answered = false;
         self.list.held = None;
+        self.list.reload_pages = ReloadPages::new(self.list.rows);
+        self.read_reload_page(None, self.list.reload_limit());
         let generation = self.list.generation;
-        let limit = self.list.reload_limit();
-        let listed = self.list.listed;
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
-        self.host.spawn(async move {
-            let result = sessions.listed_page(None, limit, listed).await;
-            post(&tx, Msg::List(ListMsg::Loaded { generation, result }));
-        });
         // The demo's few sessions are all on its one page.
         if self.is_demo() {
             return;
@@ -237,10 +295,38 @@ impl Engine {
         self.refresh_folders();
     }
 
+    fn read_reload_page(&self, after: Option<String>, limit: u32) {
+        let generation = self.list.generation;
+        let listed = self.list.listed;
+        let sessions = Arc::clone(&self.sessions);
+        let tx = self.sender();
+        self.host.spawn(async move {
+            let result = sessions.listed_page(after.as_deref(), limit, listed).await;
+            post(&tx, Msg::List(ListMsg::Loaded { generation, result }));
+        });
+    }
+
     fn list_loaded(&mut self, generation: u64, result: Result<SessionPage, SessionError>) {
         if generation != self.list.generation || !self.is_connected() {
             return;
         }
+        let mut more_requested = false;
+        let result = match (self.list.reload_pages.take(), result) {
+            (Some(mut reload), Ok(page)) => match reload.next_read(&page) {
+                Ok(Some((cursor, limit))) => {
+                    reload.pages.push(page);
+                    self.list.reload_pages = Some(reload);
+                    self.read_reload_page(Some(cursor), limit);
+                    return;
+                }
+                Ok(None) => {
+                    more_requested = reload.more_requested;
+                    Ok(reload.finish(page, &self.sessions))
+                }
+                Err(error) => Err(error),
+            },
+            (_, result) => result,
+        };
         self.schedule_list_reconcile();
         match result {
             Ok(page) if self.list.holds_for_saved => {
@@ -251,7 +337,12 @@ impl Engine {
                 }));
                 self.release_held_page(false);
             }
-            Ok(page) => self.show_page(page),
+            Ok(page) => {
+                self.show_page(page);
+                if more_requested {
+                    self.load_more_sessions();
+                }
+            }
             Err(error) => {
                 self.leave_early();
                 self.list_failed(error);
@@ -387,6 +478,10 @@ impl Engine {
     /// already loading.
     fn load_more_sessions(&mut self) {
         if !self.is_connected() || self.list.loading_more {
+            return;
+        }
+        if let Some(reload) = &mut self.list.reload_pages {
+            reload.more_requested = true;
             return;
         }
         let Some(cursor) = self.list.next_cursor.clone() else {

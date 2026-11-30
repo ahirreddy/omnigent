@@ -216,6 +216,94 @@ fn a_reload_counts_the_rows_pages_selected_not_their_appended_family_members() {
     );
 }
 
+#[test]
+fn a_large_reload_commits_all_pages_together_and_recovers_after_a_later_read_fails() {
+    let mut harness = Harness::new(UrlPolicy::Development);
+    harness.local_server();
+    let path = "/v1/sessions";
+    harness.http.route_query(
+        path,
+        "pinned",
+        "true",
+        respond(200, r#"{"data":[],"has_more":false}"#),
+    );
+    harness
+        .http
+        .route(path, respond(200, &family_page("old", 1_000, 0, true)));
+    let core = Arc::clone(&harness.core);
+    harness
+        .run(async move { core.connect("http://127.0.0.1:6767".into(), None).await })
+        .unwrap();
+    harness.http.route_query(
+        path,
+        "after",
+        "old999",
+        respond(200, &family_page("tail", 3, 0, false)),
+    );
+    harness.core.load_more_sessions();
+    harness.pump();
+    harness.events.take();
+
+    harness
+        .http
+        .route(path, respond(200, &family_page("new", 1_000, 1, true)));
+    harness
+        .http
+        .route_query(path, "after", "new999", respond(503, "{}"));
+    harness.core.refresh_sessions();
+    harness.pump();
+    assert_eq!(last_reset_rows(&harness.events.take()), None);
+
+    // One ordinary row disappeared, a previous member moved into an older page, and the
+    // family member appended to the first page is now present there with a newer title.
+    let later = json!({"data":[
+        {"id":"tail0","title":"retained","status":"idle","created_at":1,"updated_at":1},
+        {"id":"old0","title":"moved","status":"idle","created_at":1,"updated_at":1},
+        {"id":"newm0","title":"new title","status":"idle","created_at":1,"updated_at":1}
+    ],"has_more":true,"last_id":"newm0"})
+    .to_string();
+    harness
+        .http
+        .route_query(path, "after", "new999", respond(200, &later));
+    harness.http.route_query(
+        path,
+        "after",
+        "newm0",
+        respond(200, &family_page("next", 1, 0, false)),
+    );
+    harness.core.refresh_sessions();
+    // A concurrent Load more must wait for the refreshed final cursor.
+    harness.core.load_more_sessions();
+    harness.pump();
+    let events = harness.events.take();
+    let mut resets = events.iter().filter_map(|event| match event {
+        CoreEvent::SessionListChanged {
+            change: SessionListChange::Reset { sessions },
+        } => Some(sessions),
+        _ => None,
+    });
+    let rows = resets.next().expect("complete replacement");
+    assert!(resets.next().is_none());
+    assert_eq!(rows.len(), 1_003);
+    assert!(rows.iter().all(|row| row.id != "tail1"));
+    for (id, title) in [
+        ("tail0", "retained"),
+        ("old0", "moved"),
+        ("newm0", "new title"),
+    ] {
+        assert!(rows.iter().any(|row| row.id == id && row.title == title));
+    }
+    assert!(list_queries(&harness, "limit").ends_with(&[
+        Some("1000".into()),
+        Some("3".into()),
+        Some("50".into())
+    ]));
+    assert_eq!(
+        list_queries(&harness, "after").last().unwrap().as_deref(),
+        Some("newm0")
+    );
+}
+
 /// How many rows the last list reset carried.
 fn last_reset_rows(events: &[CoreEvent]) -> Option<usize> {
     events.iter().rev().find_map(|event| match event {
