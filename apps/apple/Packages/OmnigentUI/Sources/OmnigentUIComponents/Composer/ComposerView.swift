@@ -229,7 +229,8 @@ public struct ComposerView: View {
       text: $draft, placeholder: rules.placeholder,
       minLines: isExpanded ? 10 : (fillsWindow ? 3 : 1),
       maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8),
-      identifier: "composer-input", tokens: tokens
+      identifier: "composer-input", tokens: tokens,
+      arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
     )
     .focused($isFocused)
     .locksEditor(unless: isEditable, focus: $isFocused)
@@ -244,10 +245,10 @@ public struct ComposerView: View {
       keyboard.handleTab(press)
     }
     .onKeyPress(.escape, phases: .down) { _ in keyboard.handleEscape() }
-    .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
-      keyboard.handleArrow(press)
+    .onChange(of: draft) {
+      if highlightedCompletion != 0 { highlightedCompletion = 0 }
+      if recall.offset != nil, !recall.isBrowsing(draft) { recall = PromptRecall() }
     }
-    .onChange(of: draft) { highlightedCompletion = 0 }
     .accessibilityLabel("Message")
     .accessibilityAction(named: isExpanded ? "Collapse Editor" : "Expand Editor") {
       isExpanded.toggle()

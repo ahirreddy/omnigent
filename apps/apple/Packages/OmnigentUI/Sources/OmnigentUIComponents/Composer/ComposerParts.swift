@@ -151,12 +151,14 @@ struct GrowingTextEditor: View {
   let identifier: String
   /// What the draft's tints follow.
   let tokens: ComposerTokenSource
+  let arrow: (KeyPress, Bool) -> KeyPress.Result
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ScaledMetric private var lineHeight: CGFloat
 
   init(
     text: Binding<String>, placeholder: String, minLines: Int, maxLines: Int, identifier: String,
-    tokens: ComposerTokenSource = ComposerTokenSource()
+    tokens: ComposerTokenSource = ComposerTokenSource(),
+    arrow: @escaping (KeyPress, Bool) -> KeyPress.Result
   ) {
     _text = text
     self.placeholder = placeholder
@@ -164,6 +166,7 @@ struct GrowingTextEditor: View {
     self.maxLines = maxLines
     self.identifier = identifier
     self.tokens = tokens
+    self.arrow = arrow
     _lineHeight = ScaledMetric(wrappedValue: Theme.Typography.editorLineHeight, relativeTo: .body)
   }
 
@@ -189,7 +192,7 @@ struct GrowingTextEditor: View {
         .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hidden()
-      TintedTextEditor(text: $text, source: tokens)
+      TintedTextEditor(text: $text, source: tokens, arrow: arrow)
         .proseStyle()
         .scrollContentBackground(.hidden)
         .accessibilityIdentifier(identifier)

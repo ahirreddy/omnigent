@@ -1,5 +1,9 @@
 import SwiftUI
 
+#if os(macOS)
+  import AppKit
+#endif
+
 /// The composer editor's own keys; they act only while it has focus.
 ///
 /// - Completions: Up and Down move the highlight, Return and Tab apply it, Esc dismisses. A
@@ -160,7 +164,12 @@ struct ComposerKeyboard {
     return .handled
   }
 
-  func handleArrow(_ press: KeyPress) -> KeyPress.Result {
+  func handleArrow(_ press: KeyPress, atBoundary: Bool, editor: ComposerPasteReferences)
+    -> KeyPress.Result
+  {
+    #if os(macOS)
+      guard editor.activeEditor?.hasMarkedText() != true else { return .ignored }
+    #endif
     guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
     let isUp = press.key == .upArrow
     if !completions.items.isEmpty {
@@ -168,11 +177,14 @@ struct ComposerKeyboard {
       highlighted = (highlighted + (isUp ? count - 1 : 1)) % count
       return .handled
     }
+    guard atBoundary, !press.modifiers.contains(.shift),
+      state.quotes.isEmpty || recall.isBrowsing(draft)
+    else { return .ignored }
     return isUp ? recallOlder() : recallNewer()
   }
 
   private func recallOlder() -> KeyPress.Result {
-    if draft.isEmpty, !recall.isBrowsing(draft),
+    if !rules.hasContent, !recall.isBrowsing(draft),
       let queued = actions.extras.history.takeLastQueued?()
     {
       draft = queued

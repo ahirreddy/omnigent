@@ -143,14 +143,100 @@
       screen.settle()
       try screen.pressUp()
       #expect(model.draft == "newest")
+      try screen.pressUp(.command)
       try screen.pressUp()
       #expect(model.draft == "older")
+      try screen.pressUp(.command)
       try screen.pressUp()
       #expect(model.draft == "older", "nothing older stays where it is")
+      try screen.pressDown(.command)
       try screen.pressDown()
       #expect(model.draft == "newest")
       try screen.pressDown()
       #expect(model.draft.isEmpty, "back to what the field had")
+    }
+
+    @Test(
+      "Arrows navigate inside a recalled multiline prompt, including wrapped text and selections")
+    func recallAtCaretBoundary() throws {
+      let prompt = "Start\n" + String(repeating: "wrap here 🌿 ", count: 24) + "\nEnd"
+      log.prompts = ["older", prompt]
+      var actions = log.actions
+      actions.extras.history = log.history
+      let model = ComposerScreenModel(state: ComposerViewState())
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      let editor = try #require(screen.textView)
+      try screen.pressUp()
+      #expect(model.draft == prompt)
+      let leaf = try #require(prompt.lastIndex(of: "🌿"))
+      let inside = leaf.utf16Offset(in: prompt)
+      editor.setSelectedRange(NSRange(location: inside, length: 0))
+      screen.settle()
+      try screen.pressUp()
+      #expect(model.draft == prompt)
+      #expect(editor.selectedRange().location < inside)
+      try screen.pressDown()
+      #expect(model.draft == prompt)
+      editor.setSelectedRange(NSRange(location: 0, length: 3))
+      screen.settle()
+      try screen.pressUp()
+      #expect(model.draft == prompt)
+      try screen.pressUp(.shift)
+      #expect(model.draft == prompt)
+      try screen.pressUp(.command)
+      try screen.pressUp()
+      #expect(model.draft == "older")
+      try screen.pressDown()
+      #expect(model.draft == prompt)
+      try screen.pressDown()
+      #expect(model.draft.isEmpty)
+    }
+
+    @Test("Marked text and a manual edit retain ownership of the recalled draft")
+    func recallLeavesCompositionAndEdits() throws {
+      log.prompts = ["earlier", "current"]
+      var actions = log.actions
+      actions.extras.history = log.history
+      let model = ComposerScreenModel(state: ComposerViewState())
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      let editor = try #require(screen.textView)
+      try screen.pressUp()
+      editor.setMarkedText(
+        "t", selectedRange: NSRange(location: 1, length: 0),
+        replacementRange: NSRange(location: 6, length: 1))
+      #expect(editor.hasMarkedText())
+      try screen.pressDown()
+      #expect(model.draft == "current")
+      editor.unmarkText()
+      model.draft = "edited"
+      screen.settle()
+      model.draft = "current"
+      screen.settle()
+      try screen.pressDown()
+      #expect(model.draft == "current")
+    }
+
+    @Test("A draft with files keeps the queue intact and a quote keeps the draft intact")
+    func recallWithDraftExtras() throws {
+      log.lastQueued = "queued"
+      log.prompts = ["sent"]
+      var actions = log.actions
+      actions.extras.history = log.history
+      var state = ComposerViewState()
+      state.attachments = [DraftAttachment(id: "file", title: "note.txt", kind: .file)]
+      state.quotes = [ComposerQuote(text: "My quotation")]
+      let model = ComposerScreenModel(state: state)
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      try screen.pressUp()
+      #expect(model.draft.isEmpty)
+      model.state.quotes = []
+      screen.settle()
+      try screen.pressUp()
+      #expect(model.draft == "sent")
+      #expect(log.lastQueued == "queued")
     }
 
     @Test("Up in a field with typed text leaves it alone")

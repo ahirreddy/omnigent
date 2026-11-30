@@ -71,10 +71,15 @@ final class ComposerPasteReferences {
       let value: String
     }
 
-    func caret() -> Caret? {
+    var activeEditor: NSTextView? {
       guard let host, host.isActive, let editor = unsafe host.window?.firstResponder as? NSTextView,
         editor.isEditable
       else { return nil }
+      return editor
+    }
+
+    func caret() -> Caret? {
+      guard let editor = activeEditor else { return nil }
       return Caret(editor: editor, range: editor.selectedRange(), value: editor.string)
     }
 

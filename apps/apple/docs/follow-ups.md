@@ -402,8 +402,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   showing the same URL; the right panel has no pinned-tabs setting (its tabs are fixed).
 - [ ] **Composer:** `/mcp` lists the agent's MCP servers as text; the web's panel also shows the
   host's own MCP servers for the harness and signs in to registry services.
-- [ ] **Composer:** Up and Down recall history only from an empty field or while browsing it
-  (SwiftUI's editor does not expose the caret, so the web's "caret on the first line" rule is out).
+- [x] **Composer history:** Up starts recall from an empty field. In a recalled prompt, Up at
+  the beginning and Down at the end browse history. Within the text the arrows move the caret.
 - [ ] **File comments:** the Comments panel (Open/Sent, Edit, Resolve, Reopen, Delete, Address
   All) is ported; per-comment "Copy link" and the web's inline thread popover on a marked line
   are not (a marker opens the panel at that comment). Seen comments are kept per device, as on

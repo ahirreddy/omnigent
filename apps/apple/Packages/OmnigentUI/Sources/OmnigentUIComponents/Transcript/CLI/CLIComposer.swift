@@ -219,7 +219,8 @@ public struct CLIComposer: View {
           commands: state.slashCommands, isShell: shellHint != nil,
           mentions: state.mentions
             + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
-        textColor: palette.userText.color
+        textColor: palette.userText.color,
+        arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
       )
       .cliFont()
       .foregroundStyle(palette.userText.color)
@@ -256,10 +257,10 @@ public struct CLIComposer: View {
       keyboard.handleTab(press)
     }
     .onKeyPress(.escape, phases: .down) { _ in keyboard.handleEscape() }
-    .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
-      keyboard.handleArrow(press)
+    .onChange(of: draft) {
+      if highlightedCompletion != 0 { highlightedCompletion = 0 }
+      if recall.offset != nil, !recall.isBrowsing(draft) { recall = PromptRecall() }
     }
-    .onChange(of: draft) { if highlightedCompletion != 0 { highlightedCompletion = 0 } }
     .accessibilityLabel("Message")
     .accessibilityHint(
       isEditable

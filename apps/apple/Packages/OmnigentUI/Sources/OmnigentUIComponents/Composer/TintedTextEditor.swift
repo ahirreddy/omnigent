@@ -15,6 +15,7 @@ struct TintedTextEditor: View {
   /// The untinted text's color. Every character carries one: text with none draws black, even
   /// in dark mode.
   var textColor: Color = Self.systemText
+  let arrow: (KeyPress, Bool) -> KeyPress.Result
 
   @State private var editor = EditorBox()
   @State private var selection = SelectionBox()
@@ -26,6 +27,13 @@ struct TintedTextEditor: View {
     let style = TintStyle(
       source: source, base: textColor, tint: accent, fill: accent.opacity(0.12))
     TextEditor(text: typed(style), selection: selected)
+      .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
+        let edge = press.key == .upArrow ? editor.value.startIndex : editor.value.endIndex
+        let atBoundary =
+          !editor.updateScheduled
+          && selection.value.indices(in: editor.value) == .insertionPoint(edge)
+        return arrow(press, atBoundary)
+      }
       // Read here so a bump draws the text view with the box's new text.
       .onChange(of: revision) {}
       .onChange(of: text, initial: true) { draftChanged(style) }
