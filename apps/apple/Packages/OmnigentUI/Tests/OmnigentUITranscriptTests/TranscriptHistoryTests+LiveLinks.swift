@@ -24,6 +24,12 @@
         ).environment(\.transcriptFocus, focus),
         width: Self.width, height: 80)
       defer { window.close() }
+      let field = try #require(window.searchFields.first)
+      #expect(
+        await window.waitUntil {
+          guard let editor = field.currentEditor() else { return false }
+          return editor === window.window.firstResponder
+        })
       #expect(await window.waitUntil { find.selected == "recent" && log.entries == ["older"] })
       live.prepend([Row(id: "older", role: .assistant, text: "another match")])
       #expect(await window.waitUntil { find.matches == ["older", "recent"] })

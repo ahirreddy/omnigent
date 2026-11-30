@@ -268,8 +268,9 @@ import OmnigentPlatform
           .font(.headline.weight(.semibold))
           .accessibilityAddTraits(.isHeader)
         if let search {
-          SettingsSearchField(
-            text: search.query, focusToken: searchFocus,
+          MacSearchField(
+            text: search.query, placeholder: "Search Settings", identifier: "settings-search",
+            focusToken: searchFocus,
             submit: { if let first = search.results.first { search.pick(first) } })
         }
       }

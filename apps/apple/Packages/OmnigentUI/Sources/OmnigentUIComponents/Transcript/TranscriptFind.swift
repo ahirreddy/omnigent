@@ -101,7 +101,6 @@ struct TranscriptFindBar: View {
   let liveRows: LiveTranscriptRows?
   let loadOlder: (() -> Void)?
   @Environment(\.transcriptFocus) private var focus
-  @FocusState private var fieldFocused: Bool
   @State private var lastPageStart: String?
   @State private var isSearching = false
   @State private var submittedQuery = ""
@@ -122,11 +121,15 @@ struct TranscriptFindBar: View {
       historyReads: state.historyReads, hasMoreHistory: state.hasMoreHistory,
       loadingHistory: state.isLoadingHistory)
     return HStack {
-      TextField("Find in Conversation", text: $find.query)
-        .textFieldStyle(.roundedBorder)
-        .focused($fieldFocused)
-        .onSubmit { find.step(forward: true) }
-        .accessibilityIdentifier("transcript-find-query")
+      #if os(macOS)
+        MacSearchField(
+          text: $find.query, placeholder: "Find in Conversation",
+          identifier: "transcript-find-query",
+          focusOnInsertion: true, dismiss: { find.close() }, focusToken: find.focusRequest,
+          submit: { find.step(forward: true) })
+      #else
+        TextField("Find in Conversation", text: $find.query).onSubmit { find.step(forward: true) }
+      #endif
       if !find.query.isEmpty {
         if isSearching || state.isLoadingHistory {
           ProgressView().controlSize(.mini).accessibilityLabel("Searching")
@@ -145,7 +148,6 @@ struct TranscriptFindBar: View {
       Button("Done") { find.close() }
     }
     .controlSize(.small).padding(.horizontal, 10).padding(.vertical, 5).background(.bar)
-    .onChange(of: find.focusRequest, initial: true) { fieldFocused = true }
     .onChange(of: find.navigationRequest) {
       if let id = find.selected { focus?.focus(id, in: state.header.id) }
     }
