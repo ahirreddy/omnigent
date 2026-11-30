@@ -54,6 +54,11 @@ _PENDING_USER_MESSAGE = {
     "role": "user",
     "content": [{"type": "input_text", "text": "hello from history"}],
 }
+_STOP_MARKER = {
+    **_PENDING_USER_MESSAGE,
+    "id": "stop",
+    "content": [{"type": "input_text", "text": CANCELLATION_MARKER_TEXT}],
+}
 _ITEMS_PAGE = {
     "object": "list",
     "data": [_PENDING_USER_MESSAGE],
@@ -100,13 +105,21 @@ class _CatchUpServerClient(_HistoryServerClient):
     """Return no history until the test exposes a missed user item."""
 
     def __init__(self) -> None:
-        self.expose_item = False
+        self.items: list[dict[str, Any]] = []
+        self.unavailable_tail = False
 
     async def get(self, url: str, **kwargs: Any) -> _HistoryServerClient._Resp:
-        del kwargs
         if url.rstrip("/").endswith(f"/sessions/{SESSION_ID}/items"):
-            page = _ITEMS_PAGE if self.expose_item else {"data": [], "has_more": False}
-            return self._Resp(page)
+            cursor = kwargs.get("params", {}).get("after")
+            start = next((i + 1 for i, item in enumerate(self.items) if item["id"] == cursor), 0)
+            await asyncio.sleep(0)
+            if self.unavailable_tail:
+                if start == 0:
+                    return self._Resp({"data": self.items[:1], "has_more": True})
+                unavailable = self._Resp({})
+                unavailable.status_code = 503
+                return unavailable
+            return self._Resp({"data": self.items[start:], "has_more": False})
         if url.rstrip("/").endswith("/items"):
             return self._Resp({"data": [], "has_more": False})
         return self._Resp({})
@@ -311,33 +324,30 @@ async def test_without_suppress_recovery_turn_starts_recovery_turn_from_history(
         )
 
 
-class _StoppedTurnServerClient(_HistoryServerClient):
-    """History of a turn the user stopped: the request, then Stop's cancellation marker."""
-
-    async def get(self, url: str, **kwargs: Any) -> _HistoryServerClient._Resp:
-        del kwargs
-        if url.rstrip("/").endswith("/items"):
-            marker = {
-                "id": "msg_002",
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": CANCELLATION_MARKER_TEXT}],
-            }
-            return self._Resp({**_ITEMS_PAGE, "data": [_PENDING_USER_MESSAGE, marker]})
-        return self._Resp({})
-
-
 @pytest.mark.asyncio
-async def test_a_stopped_turn_starts_no_recovery_turn(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("temporarily_incomplete", [False, True])
+async def test_a_stopped_turn_starts_no_recovery_turn(
+    caplog: pytest.LogCaptureFixture, temporarily_incomplete: bool
+) -> None:
     """A history ending on Stop's cancellation marker has nothing to resume on reconnect.
 
     Reconnect host (``retry_session``) relaunches the runner without
     ``suppress_recovery_turn``; it must not call the model for a turn the user stopped.
     """
-    app, _pm, harness = _build_sdk_app(_StoppedTurnServerClient())
+    server = _CatchUpServerClient()
+    server.items = [_PENDING_USER_MESSAGE, _STOP_MARKER]
+    app, _pm, harness = _build_sdk_app(server)
     caplog.set_level(logging.INFO, logger="omnigent.runner.app")
 
     async with _runner_client(app) as client:
+        if temporarily_incomplete:
+            server.unavailable_tail = True
+            retry = await client.post(
+                "/v1/sessions", json=_session_init_payload(suppress_recovery_turn=False)
+            )
+            assert retry.status_code == 503
+            assert not harness.posted_bodies
+            server.unavailable_tail = False
         init_resp = await client.post(
             "/v1/sessions",
             json=_session_init_payload(suppress_recovery_turn=False),
@@ -349,6 +359,49 @@ async def test_a_stopped_turn_starts_no_recovery_turn(caplog: pytest.LogCaptureF
     (init_row,) = _init_rows(caplog)
     assert init_row["recovery_turn"] == "none"
     assert init_row["history_len"] == 2
+
+
+@pytest.mark.asyncio
+async def test_reconnect_scan_skips_stop_then_delivers_next_input_once() -> None:
+    from omnigent.runner.app import _session_histories_ref
+
+    server = _CatchUpServerClient()
+    app, _, harness = _build_sdk_app(server)
+    async with _runner_client(app) as client:
+        result = await client.post(
+            "/v1/sessions", json=_session_init_payload(suppress_recovery_turn=True)
+        )
+        assert result.status_code == 201
+        _session_histories_ref[SESSION_ID] = []
+        try:
+            server.items.extend([_PENDING_USER_MESSAGE, _STOP_MARKER])
+            server.unavailable_tail = True
+            await app.state.catch_up_scan()
+            assert _session_histories_ref[SESSION_ID] == []
+            assert not harness.posted_bodies
+            server.unavailable_tail = False
+            await asyncio.gather(app.state.catch_up_scan(), app.state.catch_up_scan())
+            if turn := app.state.active_turns.get(SESSION_ID):
+                await asyncio.wait_for(turn, timeout=5)
+            assert not harness.posted_bodies
+            server.items.append(
+                {
+                    **_PENDING_USER_MESSAGE,
+                    "id": "next",
+                    "content": [{"type": "input_text", "text": "A new request"}],
+                }
+            )
+            await asyncio.gather(app.state.catch_up_scan(), app.state.catch_up_scan())
+            if turn := app.state.active_turns.get(SESSION_ID):
+                await asyncio.wait_for(turn, timeout=5)
+            assert len(harness.posted_bodies) == 1
+            assert [
+                item.get("id")
+                for item in _session_histories_ref[SESSION_ID]
+                if item.get("role") == "user"
+            ] == ["msg_001", "stop", "next"]
+        finally:
+            _session_histories_ref.pop(SESSION_ID, None)
 
 
 @pytest.mark.asyncio
@@ -367,7 +420,7 @@ async def test_catch_up_turn_hides_browser_tools_without_renderer_evidence() -> 
         assert init_resp.status_code == 201, init_resp.text
 
         _session_histories_ref[SESSION_ID] = []
-        server_client.expose_item = True
+        server_client.items.append(_PENDING_USER_MESSAGE)
         try:
             await app.state.catch_up_scan()
             for _ in range(100):

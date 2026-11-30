@@ -214,25 +214,40 @@ async def test_interrupt_inserts_cancellation_items_in_history() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interrupt_cancel_floor_finalizes_stuck_turn() -> None:
-    """The cancel floor: interrupt force-cancels a turn the harness never finishes.
-
-    Sister to ``test_interrupt_inserts_cancellation_items_in_history``, but the
-    gate is NEVER released — the harness stream stays blocked forever, and the
-    forwarded interrupt (recorded by the stub but ignored) does not unblock it.
-    The turn can therefore only end because the runner force-cancels its turn
-    task (``_cancel_active_turn``). If that floor regresses to forward-only, the
-    turn stays stuck and no cancellation marker is ever appended.
-    """
-    import asyncio as _aio
-
+@pytest.mark.parametrize("harness_end", ["stuck", "eof", "cancelled", "incomplete", "completed"])
+async def test_interrupt_cancel_floor_finalizes_stuck_turn(
+    harness_end: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent Stops close the owned response once, even when the harness never answers."""
     from omnigent.runner.app import _session_histories_ref
 
-    gate = _aio.Event()  # never set — only the floor's task-cancel can end the turn
-    app, _pm, _hc = _build_interrupt_app(gate)
+    gate = asyncio.Event()
+    response = {"id": "resp_stop", "model": "test-agent", "status": "in_progress"}
+    frames = [
+        _sse({"type": "response.created", "response": response})
+        + _sse({"type": "response.in_progress", "response": response})
+        + _sse({"type": "response.output_text.delta", "delta": "Visible before Stop."}),
+        _sse({"type": "response.output_text.delta", "delta": "Never seen."}),
+    ]
+    if harness_end == "eof":
+        frames[-1] = ": end\n\n"
+    elif harness_end != "stuck":
+        frames[-1] = _sse(
+            {"type": f"response.{harness_end}", "response": {**response, "status": harness_end}}
+        )
+    app, _pm, harness = _build_interrupt_app(gate, sse_frames=frames)
+    if harness_end != "stuck":
+        forward = harness.post
+
+        async def respond_to_interrupt(*args: Any, **kwargs: Any) -> Any:
+            reply = await forward(*args, **kwargs)
+            gate.set()
+            return reply
+
+        monkeypatch.setattr(harness, "post", respond_to_interrupt)
 
     async with _runner_client(app) as client:
-        conv_id = "97d2b96d733e685433e2b3864eb97652"
+        conv_id = uuid.uuid4().hex
         create_resp = await client.post(
             "/v1/sessions",
             json={"session_id": conv_id, "agent_id": "ag_int_test"},
@@ -249,25 +264,34 @@ async def test_interrupt_cancel_floor_finalizes_stuck_turn() -> None:
             },
         )
         assert resp.status_code == 202
-        # Deterministic: the harness stream sets post_seen when it begins, so
-        # the turn is in flight and blocked on the gate before we interrupt.
-        await _aio.wait_for(_hc.post_seen.wait(), timeout=5.0)
-
-        int_resp = await client.post(
-            f"/v1/sessions/{conv_id}/events",
-            json={"type": "interrupt"},
+        queue = app.state.session_event_queues[conv_id]
+        async with asyncio.timeout(5):
+            while (await queue.get())["type"] != "response.output_text.delta":
+                pass
+        stops = await asyncio.gather(
+            *(
+                client.post(f"/v1/sessions/{conv_id}/events", json={"type": "interrupt"})
+                for _ in range(2)
+            )
         )
-        # The handler awaits the cancel, so the turn is finalized by the time
-        # this returns — capture history before the client context tears down.
-        assert int_resp.status_code == 204, int_resp.text
+        assert [stop.status_code for stop in stops] == [204, 204]
+        after_stop = _drain_session_event_queue(queue)
+        terminals = [
+            event
+            for event in after_stop
+            if event["type"] in {"response.completed", "response.cancelled", "response.incomplete"}
+        ]
+        assert len(terminals) == 1, after_stop
+        assert terminals[0]["response"]["id"] == response["id"]
+        if harness_end in {"stuck", "eof"}:
+            assert terminals[0]["type"] == "response.incomplete"
+            assert terminals[0]["response"]["incomplete_details"]["reason"] == "user_interrupt"
+        else:
+            assert terminals[0]["type"] == f"response.{harness_end}"
+        assert len(harness.posted_bodies) == 1
         markers = _interrupt_markers(list(_session_histories_ref.get(conv_id, [])))
 
-    assert len(markers) == 1, (
-        f"The cancel floor must finalize a stuck turn even though the gate was "
-        f"never released; got {len(markers)} interrupted markers. 0 means the "
-        f"turn is still blocked — interrupt only forwarded to the harness "
-        f"without cancelling the runner turn task."
-    )
+    assert len(markers) == 1
 
 
 @pytest.mark.asyncio

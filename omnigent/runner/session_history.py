@@ -25,7 +25,7 @@ _logger = logging.getLogger("omnigent.runner.app")
 
 class _LoadHistoryAsInputFn(Protocol):
     async def __call__(
-        self, session_id: str, drop_item_id: str | None = None
+        self, session_id: str, drop_item_id: str | None = None, *, require_complete: bool = False
     ) -> list[_JsonObject]: ...
 
 
@@ -114,6 +114,8 @@ def build_session_history(
     async def _load_history_as_input(
         session_id: str,
         drop_item_id: str | None = None,
+        *,
+        require_complete: bool = False,
     ) -> list[_JsonObject]:
         all_items: list[_JsonObject] = []
         after_cursor: str | None = None
@@ -131,13 +133,7 @@ def build_session_history(
                     timeout=10.0,
                 )
                 if resp.status_code != 200:
-                    _logger.warning(
-                        "History load returned %d for session=%s",
-                        resp.status_code,
-                        session_id,
-                        extra={"session_id": session_id},
-                    )
-                    break
+                    raise httpx.HTTPError(f"Session history returned HTTP {resp.status_code}")
             except httpx.HTTPError:
                 _logger.warning(
                     "History load failed for session=%s",
@@ -145,6 +141,8 @@ def build_session_history(
                     exc_info=True,
                     extra={"session_id": session_id},
                 )
+                if require_complete:
+                    raise
                 break
             page = resp.json()
             page_items = page.get("data", [])
@@ -152,12 +150,12 @@ def build_session_history(
                 break
             all_items.extend(page_items)
             last_id = page_items[-1].get("id")
-            if last_id:
-                _last_server_item_id[session_id] = last_id
             if not page.get("has_more", False):
                 break
             after_cursor = last_id
 
+        if all_items and (last_id := all_items[-1].get("id")):
+            _last_server_item_id[session_id] = last_id
         if drop_item_id is not None:
             all_items = [it for it in all_items if it.get("id") != drop_item_id]
 

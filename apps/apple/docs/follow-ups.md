@@ -154,9 +154,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   their running harness supports it. A confirmed refusal keeps the message available for retry.
   An unconfirmed receipt retains its identity. Older and unsupported runners keep the draft
   editable until the turn ends.
-- [ ] **Runner restart:** after a server restart the newly bound runner resumes a stopped turn with
-  no new user message (one extra model call), and the stopped reply's partial text is never
-  saved to item history.
+- [x] **Runner restart:** a new binding and a tunnel reconnect skip the saved Stop marker.
+  A runner that has to end a scaffold turn itself closes the response so the server saves
+  the text shown before Stop. A later user message starts one new turn.
 - [x] **Session delete:** the server returns the runner's resource-cleanup failure and keeps the
   session and its files so deletion can be retried after the browser becomes available.
 - [x] **Message retry:** exact regular-session retries reuse a durable runner acceptance receipt.

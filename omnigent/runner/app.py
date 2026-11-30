@@ -656,15 +656,17 @@ def _encode_sse_event(event: Mapping[str, object]) -> bytes:
     return f"data: {_json.dumps(event)}\n\n".encode()
 
 
-_INPUT_LIFECYCLE_EVENT_TYPES = frozenset(
+_TERMINAL_RESPONSE_TYPES = frozenset(
     {
-        "response.in_progress",
         "response.completed",
         "response.failed",
         "response.cancelled",
         "response.incomplete",
     }
 )
+
+
+_INPUT_LIFECYCLE_EVENT_TYPES = _TERMINAL_RESPONSE_TYPES | {"response.in_progress"}
 
 
 def _input_identity(source: Mapping[str, object]) -> dict[str, str | int]:
@@ -3878,7 +3880,15 @@ def create_runner_app(
             await _seed_last_server_item_id(session_id)
             history = []
         else:
-            history = await _load_history_as_input(session_id)
+            try:
+                history = await _load_history_as_input(
+                    session_id, require_complete=not _suppress_recovery
+                )
+            except httpx.HTTPError:
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "Cannot check the end of session history yet."},
+                )
         # A runner-connect init carries no suppress flag, yet the server may
         # forward the first message concurrently. A forward already past its
         # active-turn check starts the turn itself; a recovery turn started now
@@ -7549,6 +7559,7 @@ def create_runner_app(
             _inject_mcp_schemas(event_body, _mcp_schemas)
             _response_data: _JsonObject = {}
             _terminal_response_type: str | None = None
+            published_terminal_id: str | None = None
             _dispatch_tasks: list[_asyncio.Task[object]] = []
             _stream_failed_error: _JsonObject | None = None
             # A sign-in refusal kept from the chat while its message waits to be resent.
@@ -7564,6 +7575,27 @@ def create_runner_app(
                     _held_refusal.update(turn_input_identity)
                 _publish_event(conv_id, _held_refusal)
                 _held_refusal = None
+
+            def _missing_stop_terminal() -> _JsonObject | None:
+                # A stuck scaffold can close without an event for the relay to flush its text.
+                if (
+                    not _response_id
+                    or _response_id == published_terminal_id
+                    or conv_id not in _interrupted_sessions
+                    or conv_id in _desynced_sessions
+                    or is_native_harness(harness_name)
+                    or not _owns_live_turn()
+                ):
+                    return None
+                return {
+                    "type": "response.incomplete",
+                    "response": {
+                        **_response_data,
+                        "status": "incomplete",
+                        "incomplete_details": {"reason": "user_interrupt"},
+                    },
+                    **turn_input_identity,
+                }
 
             async def _finish_harness_stream() -> _JsonObject | None:
                 """Settle the owned outcome after stream close and pending dispatches."""
@@ -7612,6 +7644,8 @@ def create_runner_app(
                 if holding:
                     _hold_message_for_sign_in(conv_id, _stream_failed_error)
                     _held_refusal = None
+                if lifecycle_event is None:
+                    lifecycle_event = _missing_stop_terminal()
                 if lifecycle_event is not None:
                     _publish_event(conv_id, lifecycle_event)
                 _on_proxy_stream_end(
@@ -8166,6 +8200,13 @@ def create_runner_app(
                                     frame_lines[data_index] = f"data: {_json.dumps(event)}"
                                     raw_sse_bytes = ("\n".join(frame_lines) + "\n\n").encode()
                             if not _defer_publish and event.get("type") != "response.created":
+                                if event.get("type") in _TERMINAL_RESPONSE_TYPES:
+                                    published_response = event.get("response")
+                                    if (
+                                        isinstance(published_response, dict)
+                                        and published_response.get("id") == _response_id
+                                    ):
+                                        published_terminal_id = _response_id
                                 _publish_event(conv_id, event)
                             if dispatch is not None and event.get(_RUNNER_DISPATCHED_FIELD):
                                 pass
@@ -8305,6 +8346,8 @@ def create_runner_app(
                 )
 
             except asyncio.CancelledError:
+                if stopped := _missing_stop_terminal():
+                    _publish_event(conv_id, stopped)
                 if conv_id in _desynced_sessions:
                     # A respawn or model-switch resync tore the turn down: a kept refusal
                     # still reports its message undelivered. Stop and interrupt don't cancel
@@ -9907,6 +9950,8 @@ def create_runner_app(
         wake_on_async_result=_wake_on_async_result,
     )
 
+    catch_up_history_lock = asyncio.Lock()
+
     async def _catch_up_scan() -> None:
         global _server_accepts_inferred_status, _server_accepts_input_only_failures
         invalidate_server_workflow_flag(server_client)
@@ -9943,10 +9988,15 @@ def create_runner_app(
         # bounded retries; the server is reachable again now, so re-deliver
         # those stranded wakes or the parent never learns its child finished.
         _retry_stranded_wakes()
+        async with catch_up_history_lock:
+            await _catch_up_histories()
+
+    async def _catch_up_histories() -> None:
         for session_id in list(_session_histories):
             if _is_native_harness(session_id):
                 continue
             try:
+                turn_epoch = _turn_bind_epoch.get(session_id)
                 after_id = _last_server_item_id.get(session_id)
                 all_new: list[_JsonObject] = []
                 while True:
@@ -9962,7 +10012,7 @@ def create_runner_app(
                         timeout=10.0,
                     )
                     if resp.status_code != 200:
-                        break
+                        raise httpx.HTTPError(f"Session history returned HTTP {resp.status_code}")
                     page = resp.json()
                     page_items = page.get("data", [])
                     if not page_items:
@@ -9971,19 +10021,28 @@ def create_runner_app(
                     last_id = page_items[-1].get("id")
                     if last_id:
                         after_id = last_id
-                        _last_server_item_id[session_id] = last_id
                     if not page.get("has_more", False):
                         break
                 if not all_new:
                     continue
+                if after_id:
+                    _last_server_item_id[session_id] = after_id
                 new_items = _convert_raw_items_to_input(all_new)
-                _session_histories.setdefault(session_id, []).extend(
-                    new_items,
-                )
+                history = _session_histories.get(session_id)
+                if history is None or not new_items:
+                    continue
+                # Live forwards may have consumed these same durable items during the outage.
+                known_ids = {item["id"] for item in history if item.get("id")}
+                history.extend(item for item in new_items if item.get("id") not in known_ids)
+                tail = new_items[-1]
                 if (
                     session_id not in _active_turns
-                    and new_items
-                    and new_items[-1].get("role") == "user"
+                    and _turn_bind_epoch.get(session_id) == turn_epoch
+                    and _ingest_next_seq.get(session_id, 0)
+                    == _ingest_now_serving.get(session_id, 0)
+                    and tail.get("role") == "user"
+                    and tail.get("id") not in known_ids
+                    and not is_cancellation_marker(tail)
                 ):
                     _begin_turn_slot(session_id)
                     _publish_turn_status(session_id, "running")
