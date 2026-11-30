@@ -1,5 +1,6 @@
 public import Foundation
 import OmnigentCoreFFI
+import OmnigentWorkspaceUI
 
 extension ComposerStore {
   /// The query of the `@` mention being typed at the end of `draft`: an `@` at the start or
@@ -7,10 +8,8 @@ extension ComposerStore {
   /// - Parameter draft: The composer text.
   /// - Returns: The text after the `@`, possibly empty.
   public static func mentionQuery(in draft: String) -> String? {
-    guard let sign = draft.lastIndex(of: "@") else { return nil }
-    if sign != draft.startIndex, !draft[draft.index(before: sign)].isWhitespace { return nil }
-    let query = draft[draft.index(after: sign)...]
-    return query.contains(where: \.isWhitespace) ? nil : String(query)
+    guard let sign = WorkspacePaths.mentionStart(in: draft) else { return nil }
+    return String(draft[draft.index(after: sign)...])
   }
 
   /// Tags `path` (a workspace file, or a folder ending in `/`) to go with the next message.

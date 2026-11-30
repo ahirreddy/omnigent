@@ -183,5 +183,9 @@ struct MentionQueryTests {
     #expect(ComposerStore.mentionQuery(in: "mail me@example") == nil)
     #expect(ComposerStore.mentionQuery(in: "@src/main.swift and") == nil)
     #expect(ComposerStore.mentionQuery(in: "no mention") == nil)
+    #expect(ComposerStore.mentionQuery(in: "@old\u{2003}@新/🪴") == "新/🪴")
+    #expect(ComposerStore.mentionQuery(in: "@old\r\nnext") == nil)
+    #expect(ComposerStore.mentionQuery(in: "@src/@nested") == nil)
+    #expect(ComposerStore.mentionQuery(in: "@src/@\u{301}") == "src/@\u{301}")
   }
 }

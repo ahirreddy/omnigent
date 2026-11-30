@@ -1,3 +1,4 @@
+import OmnigentWorkspaceUI
 import SwiftUI
 
 /// `/` command and `@` mention completions for the current draft.
@@ -32,7 +33,7 @@ struct ComposerCompletions {
 
   init(draft: String, commands: [SlashCommand], mentions: [String]) {
     self.draft = draft
-    if let token = Self.commandToken(in: draft), !commands.isEmpty {
+    if !commands.isEmpty, let token = Self.commandToken(in: draft) {
       let isInline = !draft[..<token.lowerBound].allSatisfy(\.isWhitespace)
       items = Self.commandItems(
         token: String(draft[token]), commands: isInline ? commands.filter(\.isSkill) : commands)
@@ -40,7 +41,9 @@ struct ComposerCompletions {
       mentionFolder = nil
       return
     }
-    if let mentionStart = Self.mentionStart(in: draft), !mentions.isEmpty {
+    if !mentions.isEmpty,
+      let mentionStart = OmnigentWorkspaceUI.WorkspacePaths.mentionStart(in: draft)
+    {
       let query = String(draft[draft.index(after: mentionStart)...])
       items = Self.mentionItems(query: query, candidates: mentions)
       prefixRange = mentionStart..<draft.endIndex
@@ -119,16 +122,9 @@ struct ComposerCompletions {
     }
   }
 
-  /// Where the `@` mention being typed at the end of `draft` starts.
-  private static func mentionStart(in draft: String) -> String.Index? {
-    guard let sign = draft.lastIndex(of: "@") else { return nil }
-    let follows = sign == draft.startIndex || draft[draft.index(before: sign)].isWhitespace
-    return follows && !draft[sign...].contains(where: \.isWhitespace) ? sign : nil
-  }
-
   /// Whether `draft` ends in an `@` mention being typed.
   static func isTypingMention(_ draft: String) -> Bool {
-    mentionStart(in: draft) != nil
+    OmnigentWorkspaceUI.WorkspacePaths.mentionStart(in: draft) != nil
   }
 
   /// The draft without the token being completed (a picked path becomes a chip instead).

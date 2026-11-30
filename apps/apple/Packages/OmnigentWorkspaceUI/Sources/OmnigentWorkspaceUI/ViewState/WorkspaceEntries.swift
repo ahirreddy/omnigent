@@ -219,6 +219,18 @@ nonisolated public struct ChangesList: Hashable, Sendable {
 
 /// Path text helpers for display only. Validation and normalization belong to the core.
 nonisolated public enum WorkspacePaths {
+  /// The start of a workspace `@path` being typed at the end of a composer draft.
+  /// - Parameter draft: The text before the insertion point.
+  /// - Returns: The `@` index, including when its path is still empty.
+  public static func mentionStart(in draft: String) -> String.Index? {
+    // A UTF-8 scan skips allocating or walking graphemes in plain text and pasted single words.
+    guard draft.utf8.lastIndex(of: UInt8(ascii: "@")) != nil,
+      let sign = draft.lastIndex(where: { $0 == "@" || $0.isWhitespace }), draft[sign] == "@",
+      sign == draft.startIndex || draft[draft.index(before: sign)].isWhitespace
+    else { return nil }
+    return sign
+  }
+
   /// The last segment of `path`.
   /// - Parameter path: An environment-relative path.
   /// - Returns: The name, or `""` for the root.
