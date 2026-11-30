@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 public import OmnigentCoreFFI
+import OmnigentWorkspaceUI
 
 /// How the user ordered the PR list.
 public enum PullRequestListOrder: Hashable, Sendable {
@@ -105,32 +106,74 @@ extension SessionPanelStore {
 
   /// Looks up the current branch only on a capable host. Failed reads preserve established associations.
   func refreshBranchCandidates() async {
-    guard let scope = listScope, servesPullRequestMethod("ListBranchPullRequests") else { return }
+    guard let scope = writeKey("list"), reportedHostAvailability != .offline,
+      servesPullRequestMethod("GetPullRequest")
+    else { return }
+    let discoverBranches = listScope != nil && servesPullRequestMethod("ListBranchPullRequests")
     branchGeneration += 1
     let generation = branchGeneration
+    var readOverview = false
     do {
       let info = try await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
-      guard generation == branchGeneration, scope == listScope else { return }
-      if currentBranch != info.branch || branchReader != info.selectedAccount {
-        discoveredPulls = .idle
-      }
-      observedListScope = scope
-      guard info.provider == "github" else {
-        discoveredBranch = nil
-        discoveredPulls = .idle
-        return
-      }
-      discoveredBranch = info.branch
-      branchReader = info.selectedAccount
-      guard let branch = info.branch, !branch.isEmpty else { return }
-      let result = try await core.branchPullRequests(sessionId: sessionID, branch: branch)
-      guard generation == branchGeneration, scope == listScope else { return }
-      if discoveredPulls != .loaded(result) { discoveredPulls = .loaded(result) }
+      guard generation == branchGeneration, scope == writeKey("list") else { return }
+      readOverview = true
+      baseRemoteScope = scope
+      workspaceBaseChoices = info.baseRemotes
+      guard discoverBranches else { return }
+      try await readBranchCandidates(info, scope: scope, generation: generation)
     } catch {
-      guard generation == branchGeneration, scope == listScope else { return }
+      guard generation == branchGeneration, scope == writeKey("list") else { return }
+      if !readOverview && !coreError(error).isConnectivityProblem { workspaceBaseChoices = [] }
+      guard discoverBranches else { return }
       observedListScope = scope
       if discoveredPulls.value == nil { discoveredPulls = .failed(coreError(error)) }
     }
+  }
+
+  private func readBranchCandidates(_ info: PullRequestInfo, scope: String, generation: Int)
+    async throws
+  {
+    if currentBranch != info.branch || branchReader != info.selectedAccount {
+      discoveredPulls = .idle
+    }
+    observedListScope = scope
+    guard info.provider == "github" else {
+      discoveredBranch = nil
+      discoveredPulls = .idle
+      return
+    }
+    discoveredBranch = info.branch
+    branchReader = info.selectedAccount
+    guard let branch = info.branch, !branch.isEmpty else { return }
+    let result = try await core.branchPullRequests(sessionId: sessionID, branch: branch)
+    guard generation == branchGeneration, scope == listScope else { return }
+    if discoveredPulls != .loaded(result) { discoveredPulls = .loaded(result) }
+  }
+
+  /// Workspace remotes offered by the currently connected viewer's host.
+  public var workspaceBaseRemotes: [PullRequestBaseRemote] {
+    guard let scope = baseRemoteScope, scope == writeKey("list"),
+      offersPullRequests, servesPullRequestMethod("GetPullRequest"),
+      reportedHostAvailability != .offline, workspaceBaseChoices.count > 1
+    else { return [] }
+    return workspaceBaseChoices
+  }
+
+  /// Sets the checkout's base. A fresh host read reconciles a lost acknowledgement.
+  public func setBaseRemote(_ remote: PullRequestBaseRemote) async {
+    guard let scope = baseRemoteScope, workspaceBaseRemotes.contains(remote), !remote.selected,
+      pendingEdit == nil
+    else { return }
+    let result = await edit(.baseRemote) { core, session in
+      try await core.setPullRequestBaseRemote(
+        sessionId: session, remote: remote.name, repository: remote.repository)
+    }
+    guard writeKey("list") == scope else { return }
+    if let result {
+      workspaceBaseChoices = result.baseRemotes
+      referenceInfo = result
+    }
+    await reloadPullRequests()
   }
 
   /// Resolves a full link, or a number relative to the host's current repository, without linking it.

@@ -63,6 +63,7 @@ def info_for_viewer(info: dict[str, Any], viewer: PullRequestViewer) -> dict[str
         return info
     hidden = {"accounts"} | ({"selected_account"} if viewer is PullRequestViewer.VIEWER else set())
     shown: dict[str, Any] = {key: value for key, value in info.items() if key not in hidden}
+    shown.pop("workspace_base_remotes", None)
     shown["owner_only_changes"] = True
     auth = info.get("auth")
     if isinstance(auth, dict):

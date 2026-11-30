@@ -535,12 +535,26 @@ pub struct PullRequestInfo {
     /// The account the host reads and writes this PR as.
     #[uniffi(default)]
     pub selected_account: Option<String>,
+    /// The host's authorized choices for the workspace's base.
+    #[uniffi(default)]
+    pub base_remotes: Vec<PullRequestBaseRemote>,
     /// What the provider calls a PR ("merge request"); `None` for "pull request".
     #[uniffi(default)]
     pub request_name: Option<String>,
     /// The workspace checkout's forge host, independent of the selected pull request.
     #[uniffi(default)]
     pub workspace_host: Option<String>,
+}
+
+/// A Git remote on the workspace's code host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct PullRequestBaseRemote {
+    /// Git's name for it.
+    pub name: String,
+    /// Its repository.
+    pub repository: String,
+    /// The explicitly configured base.
+    pub selected: bool,
 }
 
 /// An account the provider's CLI is signed in as on the host.
@@ -629,6 +643,15 @@ impl From<core::PullRequestInfo> for PullRequestInfo {
             provider: info.provider,
             accounts: info.accounts.into_iter().map(Into::into).collect(),
             selected_account: info.selected_account,
+            base_remotes: info
+                .base_remotes
+                .into_iter()
+                .map(|remote| PullRequestBaseRemote {
+                    name: remote.name,
+                    repository: remote.repository,
+                    selected: remote.selected,
+                })
+                .collect(),
             request_name: info.request_name,
         }
     }
@@ -1017,6 +1040,24 @@ impl ClientCore {
             .await
             .map(Into::into)
             .map_err(CoreError::from)
+    }
+
+    /// Saves a reported workspace remote as the provider's base.
+    ///
+    /// # Errors
+    ///
+    /// As the account preference, also refusing an unavailable or unconfirmed remote.
+    pub async fn set_pull_request_base_remote(
+        &self,
+        session_id: String,
+        remote: String,
+        repository: String,
+    ) -> Result<PullRequestInfo, CoreError> {
+        self.sessions()
+            .set_pull_request_base_remote(&session_id, &remote, &repository)
+            .await
+            .map(Into::into)
+            .map_err(Into::into)
     }
 
     /// Turns off `pr_url`'s auto-merge.

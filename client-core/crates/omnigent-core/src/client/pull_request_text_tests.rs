@@ -313,3 +313,53 @@ fn choosing_an_account_saves_it_for_the_pr_and_answers_the_info_read_as_it() {
     assert_eq!(bodies[0], json!({"account": "bot", "pr_url": PR}));
     assert_eq!(bodies[1], json!({"account": ""}));
 }
+
+#[test]
+fn base_remote_is_an_owner_workspace_write_and_requires_confirmation() {
+    let before = json!({"available":true, "provider":"github","capabilities":{"base_remote_selection":true},
+        "workspace_base_remotes":[{"name":"origin","repository":"example/fork","selected":false},{"name":"upstream","repository":"example/app","selected":true}]});
+    let mut after = before.clone();
+    after["workspace_base_remotes"][0]["selected"] = json!(true);
+    let conflicting = after.to_string();
+    after["workspace_base_remotes"][1]["selected"] = json!(false);
+    let transport = RouteTransport::local();
+    transport.ok(INFO, before.to_string());
+    transport.enqueue(
+        "POST",
+        &format!("{INFO}/preferences"),
+        vec![
+            Reply::json(200, before.to_string()),
+            Reply::json(200, conflicting),
+            Reply::json(200, after.to_string()),
+        ],
+    );
+    let core = connected(transport);
+    let change = |remote, repo| block_on(core.set_pull_request_base_remote("conv_a", remote, repo));
+    assert!(matches!(
+        change("origin", "example/other"),
+        Err(SessionError::InvalidInput { .. })
+    ));
+    change("upstream", "example/app").unwrap();
+    assert_eq!(core.transport().writes().len(), 0);
+    for _ in 0..2 {
+        assert!(matches!(
+            change("origin", "example/fork"),
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+    }
+    assert!(change("origin", "example/fork").unwrap().base_remotes[0].selected);
+    for post in core.transport().writes() {
+        assert_eq!(body_json(&post), json!({"remote":"origin"}));
+    }
+    for mask in ["owner_only_changes", "capability", "legacy"] {
+        let mut denied = before.clone();
+        if mask == "owner_only_changes" {
+            denied[mask] = json!(true);
+        } else if mask == "legacy" {
+            denied.as_object_mut().unwrap().remove("capabilities");
+        } else {
+            denied["capabilities"]["base_remote_selection"] = json!(false);
+        }
+        assert_eq!(info(&denied).base_remotes.len(), 0);
+    }
+}

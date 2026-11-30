@@ -308,6 +308,10 @@ public struct PullRequestPanelExtras {
   public var reviewersTruncated = false
   /// The accounts to pick from while the upstream repository can't be reached.
   public var accountChoices: [PullRequestAccountChoice] = []
+  /// The checkout remotes offered for this workspace, with the selected remote checked.
+  public var baseRemotes: [PullRequestChip] = []
+  /// Saves a choice for the checkout.
+  public var setBaseRemote: (@MainActor (String) -> Void)?
   /// Each listed PR's checks and offline state, by URL.
   public var rows: [String: PullRequestRowExtras] = [:]
   /// What the provider calls a PR, for the list's wording.

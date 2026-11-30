@@ -8,6 +8,44 @@ import Testing
 @testable import OmnigentUIComponents
 
 extension PullRequestPanelTests {
+  @Test func workspaceBaseChoicesRequireAnAvailableOwnedCheckout() async throws {
+    let server = AppServer()
+    server.route(
+      "/v1/info",
+      .json(#"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true}"#))
+    server.route("/v1/sessions/conv_a/pull-requests", .json(#"{"data":[],"synced":true}"#))
+    let path = "/v1/sessions/conv_a/resources/github"
+    let offered =
+      #"{"available":true,"provider":"github","capabilities":{"base_remote_selection":true},"workspace_base_remotes":[{"name":"origin","repository":"example/fork","selected":false},{"name":"upstream","repository":"example/app","selected":true}]}"#
+    server.route(path, .json(offered))
+    let connection = try await signedInStore(server)
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    await panel.reloadPullRequests()
+    #expect(
+      PullRequestPanelSlots.extras(panel, canEdit: true).baseRemotes.map(\.id) == [
+        "origin", "upstream",
+      ])
+    #expect(PullRequestPanelSlots.extras(panel, canEdit: false).baseRemotes.isEmpty)
+    #expect(
+      PullRequestPanelSlots.extras(panel, canEdit: true, sandbox: .asleep).baseRemotes.isEmpty)
+    let origin = try #require(panel.workspaceBaseRemotes.first)
+    let applied = offered.replacingOccurrences(of: #""selected":true"#, with: #""selected":false"#)
+      .replacingOccurrences(
+        of: #"example/fork","selected":false"#, with: #"example/fork","selected":true"#)
+    server.route(path + "/preferences", method: "POST", .json(applied))
+    await panel.setBaseRemote(origin)
+    #expect(panel.editError == nil)
+    #expect(
+      try server.posted(path + "/preferences").first as? [String: String] == ["remote": "origin"])
+    server.route(path, .json(applied))
+    await panel.reloadPullRequests()
+    #expect(panel.workspaceBaseRemotes.filter(\.selected).map(\.name) == ["origin"])
+    panel.viewedScope = { PullRequestViewedScope(server: "https://example.org", user: "another") }
+    #expect(panel.workspaceBaseRemotes.isEmpty)
+    await panel.setBaseRemote(origin)
+    #expect(server.requests("POST", path + "/preferences").count == 1)
+  }
+
   @Test func discoveringAWorkspaceBranchKeepsUserChoicesAndProviderSearchScoped() async throws {
     let server = AppServer()
     let prefix = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"

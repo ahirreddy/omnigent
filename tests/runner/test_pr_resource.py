@@ -274,6 +274,49 @@ def test_attaching_a_pr_keeps_the_workspace_repo(
     assert removed["workspace_repo"] == upstream
 
 
+def test_workspace_base_remotes_are_same_forge_checkout_choices(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git(repo, "remote", "add", "origin", "https://github.com/example/fork.git")
+    _git(repo, "remote", "add", "upstream", "https://github.com/example/main.git")
+    _git(repo, "remote", "add", "mirror", "https://gitlab.com/example/main.git")
+    _git(repo, "config", "remote.upstream.gh-resolved", "base")
+    _stub_gh(monkeypatch, {})
+    assert pr_resource.pr_info(str(repo))["workspace_base_remotes"] == [
+        {"name": "origin", "repository": "example/fork", "selected": False},
+        {"name": "upstream", "repository": "example/main", "selected": True},
+    ]
+    with pytest.raises(ValueError, match="could not set"):
+        pr_resource.set_pr_preference(str(repo), remote="origin")
+    with pytest.raises(ValueError, match="Choose a Git remote"):
+        pr_resource.set_pr_preference(str(repo), remote="--unset")
+
+    original_gh = github_resource._gh
+
+    def change_base(
+        argv: Sequence[str], *, cwd: str, token: str | None = None
+    ) -> tuple[int | None, str, str]:
+        if list(argv) == ["repo", "set-default", "origin"]:
+            _git(repo, "config", "--unset", "remote.upstream.gh-resolved")
+            _git(repo, "config", "remote.origin.gh-resolved", "base")
+            return 0, "", ""
+        return original_gh(argv, cwd=cwd, token=token)
+
+    monkeypatch.setattr(github_resource, "_gh", change_base)
+    info = pr_resource.set_pr_preference(str(repo), remote="origin")
+    assert [choice["name"] for choice in info["workspace_base_remotes"] if choice["selected"]] == [
+        "origin"
+    ]
+    _git(repo, "config", "omnigent.gitprovider", "gitlab")
+    overview = {
+        "provider": "github",
+        "auth": {"cli": {"available": True}},
+        "capabilities": {"base_remote_selection": True},
+    }
+    pr_resource._add_workspace_repo(str(repo), overview)
+    assert "workspace_base_remotes" not in overview
+
+
 def test_without_remotes_the_provider_names_the_workspace_repo(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -530,6 +573,7 @@ def test_reads_and_preferences_for_an_ssh_alias_origin_reach_github(
     calls = _stub_gh(
         monkeypatch,
         {
+            ("repo", "set-default", "upstream"): (0, "", ""),
             ("pr", "view"): (0, json.dumps({"number": 7}), ""),
             ("pr", "diff"): (0, "alias-patch", ""),
             ("api",): (0, json.dumps(files), ""),

@@ -31,6 +31,8 @@ public final class SessionPanelStore {
   public internal(set) var hostPullRequestMethods: CreationLoad<Set<String>> = .idle
   /// The last host read failed while an earlier detail is still on screen.
   public internal(set) var detailRefreshError: CoreError?
+  var baseRemoteScope: String?
+  var workspaceBaseChoices: [PullRequestBaseRemote] = []
   var observedListScope: String?
   var discoveredBranch: String?
   var branchReader: String?
@@ -55,7 +57,7 @@ public final class SessionPanelStore {
   /// The open pull request's live detail.
   public internal(set) var detail: CreationLoad<PullRequestInfo> = .idle
   /// The workspace-scoped PR info, shared by chat reference readers.
-  public private(set) var referenceInfo: PullRequestInfo?
+  public internal(set) var referenceInfo: PullRequestInfo?
   @ObservationIgnored private var readingReferenceInfo = false
 
   /// Reads the checkout identity only when a message contains a PR reference.

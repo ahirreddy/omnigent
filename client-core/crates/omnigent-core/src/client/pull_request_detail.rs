@@ -402,6 +402,17 @@ pub enum PullRequestAvailability {
     Unavailable,
 }
 
+/// A checkout remote the workspace provider offers as its pull request base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestBaseRemote {
+    /// Git's local remote name.
+    pub name: String,
+    /// The repository on the workspace forge.
+    pub repository: String,
+    /// Git's explicitly configured provider base.
+    pub selected: bool,
+}
+
 /// An account the provider's CLI is signed in as on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestAccount {
@@ -450,6 +461,8 @@ pub struct PullRequestInfo {
     pub accounts: Vec<PullRequestAccount>,
     /// The account the host reads and writes this PR as.
     pub selected_account: Option<String>,
+    /// Checkout-scoped choices. Empty unless the host explicitly offers them to this viewer.
+    pub base_remotes: Vec<PullRequestBaseRemote>,
     /// What the provider calls a PR ("merge request"); `None` for GitHub's "pull request".
     pub request_name: Option<String>,
     /// The workspace checkout's forge host, independent of the selected pull request.
@@ -829,7 +842,25 @@ impl PullRequestInfo {
             .transpose()?;
         let warnings = strings(object, "warnings")?;
         let display = opt_object(object, "provider_display")?;
-        let capabilities = PullRequestCapabilities::decode(opt_object(object, "capabilities")?)?;
+        let offered = opt_object(object, "capabilities")?;
+        let capabilities = PullRequestCapabilities::decode(offered)?;
+        let base_remotes = if offered.is_some()
+            && capabilities.base_remote_selection
+            && opt_bool(object, "owner_only_changes")? != Some(true)
+        {
+            each_object(object, "workspace_base_remotes")?
+                .into_iter()
+                .map(|remote| {
+                    Ok(PullRequestBaseRemote {
+                        name: req_str(remote, "name")?,
+                        repository: req_str(remote, "repository")?,
+                        selected: opt_bool(remote, "selected")?.unwrap_or(false),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        } else {
+            Vec::new()
+        };
         let mut all_warnings = warnings.clone();
         all_warnings.extend(strings(object, "discovery_warnings")?);
         let linked = opt_array(object, "prs")?
@@ -872,6 +903,7 @@ impl PullRequestInfo {
             capabilities,
             pull_request,
             accounts: decode_accounts(object)?,
+            base_remotes,
             selected_account: selected_account(object)?,
             request_name: display
                 .map(|display| opt_str(display, "request_name"))
@@ -909,6 +941,7 @@ impl PullRequestInfo {
             pull_request: None,
             polling: PullRequestPolling::WITHOUT_INFO,
             accounts: Vec::new(),
+            base_remotes: Vec::new(),
             selected_account: None,
             request_name: None,
         }

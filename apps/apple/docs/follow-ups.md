@@ -272,8 +272,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Right panel, Pull Requests:** supports review threads and replies, title and description
   edits with attachments, provider account selection, a resizable file tree, split diffs,
   stored pull requests while the host is offline, and polling while checks run.
-- [ ] **Pull request base remote:** the native client decodes the provider capability. The
-  inspector still needs a picker on hosts that support choosing the base remote.
+- [x] **Pull request base remote:** the inspector lets owners switch between eligible GitHub
+  remotes reported by the workspace and shows the host-confirmed choice. Each pull request
+  keeps its own account preference.
 - [x] **Right panel, Agents:** the list uses the reported harness mark on the parent and on
   identified coding children. Other children keep their role icons. Add agent remains hidden
   in both clients.

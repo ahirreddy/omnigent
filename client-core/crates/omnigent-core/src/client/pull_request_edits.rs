@@ -517,6 +517,55 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
+    /// Changes the workspace's base to a remote the host currently offers to this viewer.
+    ///
+    /// # Errors
+    ///
+    /// Refuses stale choices before writing. An unconfirmed write may already have applied.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn set_pull_request_base_remote(
+        &self,
+        session_id: &str,
+        remote: &str,
+        repository: &str,
+    ) -> Result<PullRequestInfo, SessionError> {
+        let epoch = lock(&self.state).epoch;
+        let info = self.pull_request_info(session_id, None).await?;
+        if !self.is_current_epoch(epoch) {
+            return Err(SessionError::NotConnected);
+        }
+        let selected = |choice: &super::pull_request_detail::PullRequestBaseRemote| {
+            choice.name == remote && choice.repository == repository
+        };
+        let Some(choice) = info.base_remotes.iter().find(|choice| selected(choice)) else {
+            return Err(SessionError::InvalidInput {
+                reason: "This base remote is no longer available. Refresh the pull requests."
+                    .into(),
+            });
+        };
+        if choice.selected && info.base_remotes.iter().filter(|row| row.selected).count() == 1 {
+            return Ok(info);
+        }
+        // The account RPC takes a tracked PR. The checkout preference has its own owner-only route.
+        let path = github_path(session_id, "preferences")?;
+        let request = self.prepare("POST", &path, &[], Some(&json!({"remote": remote})))?;
+        if request.epoch != epoch {
+            return Err(SessionError::NotConnected);
+        }
+        let result = self.write(request).await;
+        self.dispatch();
+        let answer = acknowledgement(&path, &result?)?;
+        let info = PullRequestInfo::from_value(&answer)
+            .map_err(|detail| SessionError::DeliveryUncertain { detail })?;
+        let mut confirmed = info.base_remotes.iter().filter(|row| row.selected);
+        if !confirmed.next().is_some_and(selected) || confirmed.next().is_some() {
+            return Err(SessionError::DeliveryUncertain {
+                detail: "The host did not confirm the new base remote. Refresh the pull requests to check.".into(),
+            });
+        }
+        Ok(info)
+    }
+
     /// Turns off `pr_url`'s auto-merge.
     ///
     /// # Errors

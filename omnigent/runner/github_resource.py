@@ -1550,7 +1550,13 @@ def _set_preference(
             _config.set_github_account_preference(_repo_argument(reference), account or None)
         return
     if remote:
-        _gh(["repo", "set-default", remote], cwd=root)
+        if remote.startswith("-"):
+            raise ValueError("Choose a Git remote name or repository.")
+        code, _, _ = _gh(["repo", "set-default", remote], cwd=root)
+        if code != 0:
+            raise ValueError(
+                "GitHub CLI could not set the base repository. Refresh the workspace remotes."
+            )
     if account is not None:
         key = _workspace_key(root)
         if key:

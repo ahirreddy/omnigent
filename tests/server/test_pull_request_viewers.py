@@ -27,6 +27,9 @@ _ALL_ON = dict.fromkeys((field.name for field in fields(ProviderCapabilities)), 
 def _info() -> dict[str, Any]:
     return {
         "object": "session.github.info",
+        "workspace_base_remotes": [
+            {"name": "origin", "repository": "example/app", "selected": True}
+        ],
         "accounts": list(_ACCOUNTS),
         "selected_account": "owner-login",
         "auth": {
@@ -62,6 +65,7 @@ def test_anyone_else_sees_no_accounts_and_no_change_controls(
     info = _info()
     shown = info_for_viewer(info, viewer)
 
+    assert "workspace_base_remotes" not in shown
     assert "accounts" not in shown
     assert shown["auth"]["accounts"] is None
     assert shown.get("selected_account") == selected

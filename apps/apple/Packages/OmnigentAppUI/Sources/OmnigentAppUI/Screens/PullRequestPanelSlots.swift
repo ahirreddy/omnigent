@@ -55,6 +55,7 @@ enum PullRequestPanelSlots {
     extras.notSyncedHint = PullRequestAdapter.notSyncedHint(panel, sandbox: sandbox)
     if canEdit {
       extras.accountChoices = PullRequestDetailAdapter.unresolvedAccountChoices(panel.detail)
+      if sandbox == .awake { addBaseRemotes(to: &extras, panel: panel) }
     }
     extras.reviewersTruncated = panel.reviewCandidates.value?.hasMore == true
     if panel.openPullRequest != nil {
@@ -82,13 +83,34 @@ enum PullRequestPanelSlots {
     extras.showsLastLoadedDetail = panel.showsLastLoadedHostDetail
     extras.hostAvailability = panel.reportedHostAvailability
     extras.hostStatusChanged = { availability in
-      if panel.observeHostAvailability(availability), panel.openPullRequest != nil {
-        Task { await panel.reloadDetail() }
+      if panel.observeHostAvailability(availability) {
+        Task {
+          if panel.pullRequests == .idle {
+            await panel.reloadDetail()
+          } else {
+            await panel.refreshPullRequestsIfShown()
+          }
+        }
       }
     }
     extras.error = panel.editError?.message
     extras.actions = actions(panel, canEdit: canEdit)
     return extras
+  }
+
+  private static func addBaseRemotes(
+    to extras: inout PullRequestPanelExtras, panel: SessionPanelStore
+  ) {
+    let remotes = panel.workspaceBaseRemotes
+    extras.baseRemotes = remotes.map {
+      PullRequestChip(
+        id: $0.name, title: "\($0.name) · \($0.repository)",
+        systemImage: $0.selected ? "checkmark" : nil)
+    }
+    extras.setBaseRemote = { name in
+      guard let remote = remotes.first(where: { $0.name == name }) else { return }
+      Task { await panel.setBaseRemote(remote) }
+    }
   }
 
   private static func addHostControls(

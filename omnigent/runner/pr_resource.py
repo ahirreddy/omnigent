@@ -203,9 +203,10 @@ def _configured_provider(root: str) -> str | None:
     return (out.strip().lower() or None) if rc == 0 else None
 
 
-def _workspace_providers(root: str) -> list[ProviderResolution]:
+def _workspace_providers(root: str, urls: list[str] | None = None) -> list[ProviderResolution]:
     """Find every provider in the checkout, retaining the preferred display order."""
-    urls = _remote_urls(root)
+    if urls is None:
+        urls = _remote_urls(root)
     first_host = next((host for url in urls if (host := host_of(url))), None)
     configured = _configured_provider(root)
     found = {configured: ProviderResolution(configured, first_host)} if configured else {}
@@ -266,6 +267,25 @@ def _add_workspace_repo(root: str, info: dict[str, Any]) -> None:
     base_url = next((url for name, url in urls if resolved.get(name) == "base"), None)
     # Origin comes first; if unrecognized, a recognized upstream must not stand in for it.
     preferred = resolve_remote(base_url or urls[0][1])
+    capabilities = info.get("capabilities") or {}
+    if (
+        preferred is not None
+        and preferred.provider == info.get("provider") == "github"
+        and capabilities.get("base_remote_selection") is True
+        and ((info.get("auth") or {}).get("cli") or {}).get("available")
+        and _workspace_providers(root, [url for _, url in urls])[0].provider == "github"
+    ):
+        info["workspace_base_remotes"] = [
+            {
+                "name": name,
+                "repository": parsed.repository,
+                "selected": resolved.get(name) == "base",
+            }
+            for name, url in urls
+            if not name.startswith("-")
+            and (parsed := resolve_remote(url)) is not None
+            and (parsed.provider, parsed.host) == (preferred.provider, preferred.host)
+        ]
     if "workspace_repo" in info:
         # gh falls back to a github.com remote when it doesn't know origin's host.
         if not _keeps_provider_workspace_repo(info["workspace_repo"], preferred):

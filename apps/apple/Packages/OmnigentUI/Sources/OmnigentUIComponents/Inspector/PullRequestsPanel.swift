@@ -57,6 +57,7 @@ public struct PullRequestsPanel: View {
         }
       }
     }
+    .safeAreaInset(edge: .top, spacing: 0) { PullRequestBaseRemotePicker(extras: extras) }
     .task { refresh?() }
     .environment(\.pullRequestMarkdownSearch, extras.markdownSearch)
     .whileVisible(actions.watch)

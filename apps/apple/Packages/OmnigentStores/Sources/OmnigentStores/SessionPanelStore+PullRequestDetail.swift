@@ -80,6 +80,8 @@ nonisolated public enum PullRequestEdit: Equatable, Sendable {
   case lifecycle
   /// Choosing the provider account.
   case account
+  /// Changing the workspace checkout's base repository.
+  case baseRemote
 }
 
 extension SessionPanelStore {
