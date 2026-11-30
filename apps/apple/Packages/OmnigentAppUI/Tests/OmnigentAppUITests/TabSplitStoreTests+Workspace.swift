@@ -181,6 +181,25 @@ extension TabSplitStoreTests {
     }
   }
 
+  @Test("A restored group keeps its visible tab when the other group closes")
+  func restoreRemainingGroup() {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "session")).id
+    let left = store.open(.newTab).id
+    let right = store.open(.newTab, select: false).id
+    store.show(right, in: .trailing)
+    store.setTilingEnabled(true)
+    store.close(right)
+
+    let relaunched = TabStore(store.snapshot)
+    store.setTilingEnabled(false)
+    for classic in [store, relaunched] {
+      #expect(classic.splitState == nil)
+      #expect(classic.visibleIDs == [left])
+      #expect(classic.tab(chat) != nil)
+    }
+  }
+
   @Test("A saved tile that outlives its sibling still shows when tiling is restored")
   func switchAfterClosingSelectedTile() throws {
     let store = TabStore(tilingEnabled: true)
