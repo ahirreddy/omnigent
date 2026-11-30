@@ -274,8 +274,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   offered); the agent rows show role icons, not each native harness's logo.
 - [ ] **Transcript selection popup:** SwiftUI selects within one text block, so Reply and Ask in
   side chat quote at most one paragraph or code block (the web can select across messages).
-- [ ] **Tabs:** the titlebar tab row reserves a fixed estimated width for the trailing controls.
-  Four viewers may leave a gap or push items into overflow; measure it instead.
+- [x] **Mac tabs:** the titlebar measures the space beside New Tab and the session controls
+  after AppKit lays them out, including when the number of viewers changes in a split.
 - [ ] **Lint:** `SupportingScreens`, `AdapterTests` and `NativeAppE2EUITests` have pre-existing
   swift-format/lint findings.
 

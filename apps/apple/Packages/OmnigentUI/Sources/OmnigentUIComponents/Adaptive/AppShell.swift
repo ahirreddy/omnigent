@@ -229,6 +229,22 @@ final class TitlebarStripSpace {
   var isSidebarHidden: Bool
   /// The button widths the shown screen's trailing toolbar items take, if it reports them.
   var trailingItems: Int?
+  #if os(macOS)
+    /// The part of the detail width outside the strip after AppKit placed the toolbar.
+    var measuredRoom: (reserved: CGFloat, sidebarHidden: Bool)?
+  #endif
+
+  /// Uses the estimate until the toolbar has laid out its controls in this sidebar state.
+  func stripWidth(sidebarHidden: Bool) -> CGFloat {
+    #if os(macOS)
+      if let room = measuredRoom, room.sidebarHidden == sidebarHidden {
+        return max(TitlebarMetrics.minimumStrip, (detailWidth - room.reserved).rounded(.down))
+      }
+    #endif
+    return TitlebarMetrics.stripWidth(
+      detailWidth: detailWidth, isSidebarHidden: sidebarHidden, trailingItems: trailingItems)
+  }
+
   /// Counts the times the strip was offered to the toolbar again, as a new item, after the
   /// toolbar left it out. Only the titlebar's items read it.
   var stripOffer = 0
@@ -248,9 +264,7 @@ struct TitlebarTabStrip: View {
   var body: some View {
     let tabs = tabs()
     let isSidebarHidden = space.isSidebarHidden
-    let stripWidth = TitlebarMetrics.stripWidth(
-      detailWidth: space.detailWidth, isSidebarHidden: isSidebarHidden,
-      trailingItems: space.trailingItems)
+    let stripWidth = space.stripWidth(sidebarHidden: isSidebarHidden)
     TabStrip(
       state: tabs.state, actions: tabs.actions, isInTitlebar: true, includesControls: false
     )

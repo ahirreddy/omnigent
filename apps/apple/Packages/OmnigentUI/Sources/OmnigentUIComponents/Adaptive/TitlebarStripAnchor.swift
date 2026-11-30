@@ -13,6 +13,7 @@
       }
     }
 
+    private var room: TitlebarControlMeasurement?
     private var waitsForSidebarLayout = false
     private var contentWidth: CGFloat?
     /// The strip's width at the last sizing, in or out of the toolbar.
@@ -32,13 +33,15 @@
       super.viewDidMoveToWindow()
       let center = NotificationCenter.default
       center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
-      guard let content = unsafe window?.contentView else { return }
+      room = nil
+      guard let window = unsafe window, let content = window.contentView else { return }
       cancelOffer()
       space?.offeredWidth = nil
       contentWidth = content.frame.width
       center.addObserver(
         self, selector: #selector(contentResized(_:)), name: NSView.frameDidChangeNotification,
         object: content)
+      room = TitlebarControlMeasurement(anchor: self, window: window)
       sizeItem()
     }
 
@@ -104,11 +107,7 @@
     }
 
     private var stripWidth: CGFloat? {
-      space.map {
-        TitlebarMetrics.stripWidth(
-          detailWidth: $0.detailWidth, isSidebarHidden: isSidebarHidden,
-          trailingItems: $0.trailingItems)
-      }
+      space?.stripWidth(sidebarHidden: isSidebarHidden)
     }
 
     /// Gives the strip's toolbar item the strip's width now, ahead of SwiftUI's next update.
@@ -120,6 +119,7 @@
         if narrowed { scheduleOffer() }
         return
       }
+      if !waitsForSidebarLayout { room?.schedule() }
       if let itemWidth, itemWidth.isActive {
         if waitsForSidebarLayout, width > itemWidth.constant, unsafe window?.inLiveResize == false {
           return
