@@ -10,13 +10,24 @@ struct ArchivedSessionsPane: View {
   let projects: [SettingChoice]
   let hasMore: Bool
   let actions: ServerSettingsActions
+  var selectedProject: String?
+  var revision = 0
+  var projectFailure: String?
+  @State private var retry = 0
   @AppStorage(ArchivedRetention.key) private var storedRetention: String?
   @State private var project: String?
   @State private var selection: Set<String> = []
   @State private var pendingDelete: DeleteRequest?
 
   var body: some View {
-    Section { filters }
+    Section {
+      filters
+      if let projectFailure {
+        Text(projectFailure).foregroundStyle(.secondary)
+        Button("Retry project list") { retry += 1 }
+      }
+    }
+    .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
     if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
     if shown.isEmpty {
       Section {
@@ -38,13 +49,14 @@ struct ArchivedSessionsPane: View {
 
   private var retentionDays: Int? { ArchivedRetention.days(storedRetention) }
 
-  /// The project filter, dropped once no loaded session is in it.
+  /// The server's chosen filter, or the local selection for a standalone list.
   private var shownProject: String? {
-    project.flatMap { id in projects.contains { $0.id == id } ? id : nil }
+    if actions.selectArchiveProject != nil { return selectedProject }
+    return project.flatMap { id in projects.contains { $0.id == id } ? id : nil }
   }
 
   private var shown: [SessionSummary] {
-    guard let shownProject else { return sessions }
+    guard actions.selectArchiveProject == nil, let shownProject else { return sessions }
     return sessions.filter { info[$0.id]?.projectID == shownProject }
   }
 
@@ -69,7 +81,18 @@ struct ArchivedSessionsPane: View {
     .accessibilityIdentifier("settings.archived.retention")
     .settingsSearchAnchor("settings.archived.retention")
     if !projects.isEmpty {
-      Picker("Project", selection: Binding(get: { shownProject }, set: { project = $0 })) {
+      Picker(
+        "Project",
+        selection: Binding(
+          get: { shownProject },
+          set: { id in
+            if let select = actions.selectArchiveProject {
+              select(projects.first { $0.id == id })
+            } else {
+              project = id
+            }
+          })
+      ) {
         Text("All projects").tag(String?.none)
         ForEach(projects) { Text($0.title).tag(Optional($0.id)) }
       }

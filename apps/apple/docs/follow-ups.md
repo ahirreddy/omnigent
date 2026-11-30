@@ -435,9 +435,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   also reviews a remote runner, which native onboarding doesn't offer (see Onboarding above).
 - [ ] **Session overview:** Files changed counts the Changes list as the host reports it. Confirm
   how untracked files contribute to the line counts.
-- [ ] **Settings › Archived (Mac):** retention uses a session's last change, not the server's
-  `omnigent.archived_at` label (the core's session summary does not carry it), and the project
-  filter covers loaded pages only (the web pages through every archived session).
+- [x] **Settings › Archived:** retention uses the archive timestamp when the server supplies it.
+  The project picker discovers archive memberships beyond the visible page, including legacy
+  labels and archived-only projects. Selecting a project pages its own archived sessions.
 - [ ] **Session view parity left:** shared sessions' author badges (`ConversationViewState`
   `isShared`/`viewerName` need the signed-in user's identity, which no store exposes); Download in
   the Files panel; the error card's Continue in another directory, Fork session

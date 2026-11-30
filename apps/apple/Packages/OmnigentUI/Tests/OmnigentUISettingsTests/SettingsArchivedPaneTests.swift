@@ -212,6 +212,18 @@
       #expect(try screen.shows("My session"))
     }
 
+    @Test("An archived-only project can be selected before any of its rows are displayed")
+    func requestsServerFilter() throws {
+      var actions = self.actions
+      actions.selectArchiveProject = { [log] choice in log.record(choice?.title ?? "All") }
+      let screen = screen(
+        actions: actions, projects: [SettingChoice(id: "late", title: "Older project")])
+      defer { screen.close() }
+      let picker = try #require(screen.popUps.last)
+      try screen.choose("Older project", inPopUp: picker)
+      #expect(log.entries == ["Older project"])
+    }
+
     @Test("selected rows a filter hides aren't acted on")
     func filterHidesSelection() throws {
       let projects = [SettingChoice(id: "p2", title: "Two")]

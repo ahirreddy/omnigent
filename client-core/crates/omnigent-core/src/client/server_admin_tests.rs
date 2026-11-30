@@ -489,6 +489,79 @@ fn archived_page_asks_for_archived_and_drops_others() {
 }
 
 #[test]
+fn archived_project_pages_keep_the_raw_cursor_and_owner_scoped_membership() {
+    let core = connected(RouteTransport::local());
+    let mut rows = Vec::new();
+    for (id, owner, project_id, label, archived) in [
+        ("filed", "local", Some("p1"), None, true),
+        ("legacy", "local", None, Some("Work"), true),
+        ("shared", "other", None, Some("Work"), true),
+        ("deleted", "local", Some("gone"), None, true),
+        (
+            "active",
+            "local",
+            Some("active-project"),
+            Some("Active"),
+            false,
+        ),
+    ] {
+        rows.push(json!({"id":id,"owner":owner,"project_id":project_id,"labels":label.map(|label| json!({"omni_project":label})),
+            "title":id,"status":"idle","created_at":1,"updated_at":1,"archived":archived}));
+    }
+    core.transport().ok(
+        "/v1/sessions",
+        json!({"data":rows,"has_more":true,"last_id":"active"}).to_string(),
+    );
+    let names = block_on(core.archived_project_memberships(None, 100)).unwrap();
+    assert_eq!(names.ids.into_iter().collect::<Vec<_>>(), ["gone", "p1"]);
+    assert_eq!(names.labels.into_iter().collect::<Vec<_>>(), ["Work"]);
+    assert_eq!(names.next_cursor.as_deref(), Some("active"));
+    let project = crate::projects::ProjectSummary {
+        id: Some("p1".into()),
+        name: "Work".into(),
+        icon: None,
+        muted: false,
+    };
+    let page = block_on(core.archived_project_page(&project, Some("previous"), 50)).unwrap();
+    assert_eq!(
+        page.sessions
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["filed", "legacy"]
+    );
+    assert_eq!(page.next_cursor.as_deref(), Some("active"));
+    let requests: Vec<_> = core
+        .transport()
+        .taken()
+        .into_iter()
+        .filter(|request| path_of(request) == "/v1/sessions")
+        .collect();
+    assert_eq!(
+        query_value(&requests[0], "visibility").as_deref(),
+        Some("archived")
+    );
+    assert_eq!(
+        query_value(&requests[1], "visibility").as_deref(),
+        Some("all")
+    );
+    assert_eq!(
+        query_value(&requests[1], "project").as_deref(),
+        Some("Work")
+    );
+    assert_eq!(
+        query_value(&requests[1], "after").as_deref(),
+        Some("previous")
+    );
+    for request in requests {
+        assert_eq!(
+            query_value(&request, "include_archived").as_deref(),
+            Some("true")
+        );
+    }
+}
+
+#[test]
 fn mcp_services_stop_at_a_cursor_that_comes_back() {
     let page =
         |cursor: &str| Reply::json(200, format!(r#"{{"data":[],"next_cursor":"{cursor}"}}"#));

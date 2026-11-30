@@ -40,9 +40,7 @@ struct ServerSettingsWiring {
     actions.changeSharing = { change in
       Task { await store.updateSharing(ServerSettingsAdapter.update(change)) }
     }
-    actions.unarchive = { ids in Task { await store.unarchive(ids) } }
-    actions.delete = { ids in Task { await store.delete(ids) } }
-    actions.loadMoreArchived = { Task { await store.loadMoreArchived() } }
+    archivedActions(&actions)
     actions.saveTitleInstructions = { await store.saveTitleInstructions($0) }
     actions.advisor = AdvisorMapping.actions(advisor)
     if let connection, store.info.value?.adminView == true {
@@ -58,6 +56,20 @@ struct ServerSettingsWiring {
     }
     actions.openSession = openSession
     return actions
+  }
+
+  private func archivedActions(_ actions: inout ServerSettingsActions) {
+    actions.unarchive = { ids in Task { await store.unarchive(ids) } }
+    actions.delete = { ids in Task { await store.delete(ids) } }
+    actions.discoverArchivedProjects = { await store.discoverArchivedProjects() }
+    actions.selectArchiveProject = { choice in
+      let project = choice.map {
+        OmnigentCoreFFI.ProjectSummary(
+          id: $0.id.hasPrefix("label:") ? nil : $0.id, name: $0.title, icon: nil)
+      }
+      Task { await store.selectArchiveProject(project) }
+    }
+    actions.loadMoreArchived = { Task { await store.loadMoreArchived() } }
   }
 
   /// Members and Policies: password resets, removals, invites and default policies.

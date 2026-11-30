@@ -34,6 +34,12 @@ public final class ServerSettingsStore {
   /// The last write's failure.
   public private(set) var error: CoreError?
 
+  /// Project choices for the archive filter, scoped to this server and viewer.
+  public let archiveProjects: ArchivedProjectsStore
+  /// Project whose archive pages are shown. An absent filter shows all accessible archives.
+  public private(set) var archivedProject: ProjectSummary?
+  private var archivedRequest = UUID()
+  private var readingArchivedPage = false
   private let core: ClientCore
   private var archivedCursor: String?
 
@@ -42,6 +48,7 @@ public final class ServerSettingsStore {
 
   init(core: ClientCore) {
     self.core = core
+    archiveProjects = ArchivedProjectsStore(core: core)
   }
 
   /// Reads what the server offers and the caller may manage.
@@ -143,40 +150,6 @@ public final class ServerSettingsStore {
   public func loadImportHosts() async {
     importHosts = .loading
     importHosts = await read { try await $0.importHosts() }
-  }
-
-  /// Reads the first page of archived sessions, replacing what was loaded.
-  public func loadArchived() async {
-    archived = .loading
-    archivedCursor = nil
-    hasMoreArchived = false
-    await readArchivedPage(appending: [])
-  }
-
-  /// Reads the next page of archived sessions.
-  public func loadMoreArchived() async {
-    guard hasMoreArchived, let loaded = archived.value else { return }
-    error = nil
-    await readArchivedPage(appending: loaded)
-  }
-
-  private func readArchivedPage(appending loaded: [SessionSummary]) async {
-    let cursor = archivedCursor
-    do {
-      let page = try await core.archivedSessions(
-        after: cursor, limit: Self.archivedPageSize)
-      let known = Set(loaded.map(\.id))
-      archived = .loaded(loaded + page.sessions.filter { !known.contains($0.id) })
-      archivedCursor = page.nextCursor
-      hasMoreArchived = page.nextCursor != nil
-    } catch {
-      // A later page failing leaves the sessions already shown, and the cursor to retry from.
-      if cursor == nil {
-        archived = .failed(coreError(error))
-      } else {
-        self.error = coreError(error)
-      }
-    }
   }
 
   /// Removes an account, then reloads the list.
@@ -327,7 +300,16 @@ public final class ServerSettingsStore {
         failures.append(coreError(error))
       }
     }
-    if let rows = archived.value { archived = .loaded(rows.filter { !done.contains($0.id) }) }
+    if !done.isEmpty {
+      archiveProjects.invalidate()
+      if let rows = archived.value {
+        archivedRequest = UUID()
+        readingArchivedPage = false
+        archived = .loaded(rows.filter { !done.contains($0.id) })
+      } else if case .loading = archived {
+        await loadArchived()
+      }
+    }
     if let first = failures.first {
       error =
         failures.count == 1 && sessionIDs.count == 1
@@ -360,6 +342,55 @@ public final class ServerSettingsStore {
     } catch {
       self.error = coreError(error)
       return false
+    }
+  }
+}
+
+extension ServerSettingsStore {
+  func loadArchived(project: ProjectSummary?) async {
+    archivedProject = project
+    archivedRequest = UUID()
+    readingArchivedPage = false
+    archived = .loading
+    archivedCursor = nil
+    hasMoreArchived = false
+    await readArchivedPage(appending: [])
+  }
+
+  /// Reads the next page of archived sessions.
+  public func loadMoreArchived() async {
+    guard !readingArchivedPage, hasMoreArchived, let loaded = archived.value else { return }
+    error = nil
+    await readArchivedPage(appending: loaded)
+  }
+
+  private func readArchivedPage(appending loaded: [SessionSummary]) async {
+    let request = archivedRequest
+    let cursor = archivedCursor
+    readingArchivedPage = true
+    defer { if request == archivedRequest { readingArchivedPage = false } }
+    do {
+      let page: ArchivedSessionPage
+      if let project = archivedProject {
+        page = try await core.archivedSessionsInProject(
+          project: project,
+          after: cursor, limit: Self.archivedPageSize)
+      } else {
+        page = try await core.archivedSessions(after: cursor, limit: Self.archivedPageSize)
+      }
+      guard request == archivedRequest, !Task.isCancelled else { return }
+      let known = Set(loaded.map(\.id))
+      archived = .loaded(loaded + page.sessions.filter { !known.contains($0.id) })
+      archivedCursor = page.nextCursor
+      hasMoreArchived = page.nextCursor != nil
+    } catch {
+      guard request == archivedRequest, !Task.isCancelled else { return }
+      // A later page failing leaves the sessions already shown, and the cursor to retry from.
+      if cursor == nil {
+        archived = .failed(coreError(error))
+      } else {
+        self.error = coreError(error)
+      }
     }
   }
 }

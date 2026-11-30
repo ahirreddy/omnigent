@@ -232,7 +232,11 @@ public struct ServerSettingsView: View {
     case .archived:
       ArchivedSessionsPane(
         sessions: state.archived, info: state.archivedInfo, projects: state.archivedProjects,
-        hasMore: state.hasMoreArchived, actions: actions)
+        hasMore: state.hasMoreArchived, actions: actions,
+        selectedProject: state.selectedArchiveProject,
+        revision: state.archiveProjectRevision, projectFailure: state.archiveProjectFailure
+      )
+      .id([selectedServer, state.account?.userID])
     default: adminPane(pane)
     }
   }

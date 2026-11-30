@@ -314,6 +314,26 @@ pub struct ArchivedSessionPage {
     pub next_cursor: Option<String>,
 }
 
+impl From<omnigent_core::sessions::SessionPage> for ArchivedSessionPage {
+    fn from(page: omnigent_core::sessions::SessionPage) -> Self {
+        Self {
+            sessions: page.sessions.into_iter().map(Into::into).collect(),
+            next_cursor: page.next_cursor,
+        }
+    }
+}
+
+/// Project names and first-class IDs from archived rows, keeping the archive itself paged.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ArchivedProjectMembershipPage {
+    /// Legacy project names.
+    pub labels: Vec<String>,
+    /// First-class project IDs to resolve against the caller's project directory.
+    pub ids: Vec<String>,
+    /// Raw cursor, including pages containing only active rows on an older host.
+    pub next_cursor: Option<String>,
+}
+
 /// The import sources, in menu order.
 #[must_use]
 #[uniffi::export]
@@ -553,8 +573,44 @@ impl ClientCore {
         self.sessions()
             .archived_session_page(after.as_deref(), limit)
             .await
-            .map(|page| ArchivedSessionPage {
-                sessions: page.sessions.into_iter().map(Into::into).collect(),
+            .map(Into::into)
+            .map_err(CoreError::from)
+    }
+
+    /// An owner-scoped archive page, with active and unrelated rows removed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::archived_sessions`].
+    pub async fn archived_sessions_in_project(
+        &self,
+        project: crate::sessions::ProjectSummary,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<ArchivedSessionPage, CoreError> {
+        self.sessions()
+            .archived_project_page(&project.into(), after.as_deref(), limit)
+            .await
+            .map(Into::into)
+            .map_err(CoreError::from)
+    }
+
+    /// Archived project memberships from one page of the discovery scan.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::archived_sessions`].
+    pub async fn archived_project_memberships(
+        &self,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<ArchivedProjectMembershipPage, CoreError> {
+        self.sessions()
+            .archived_project_memberships(after.as_deref(), limit)
+            .await
+            .map(|page| ArchivedProjectMembershipPage {
+                labels: page.labels.into_iter().collect(),
+                ids: page.ids.into_iter().collect(),
                 next_cursor: page.next_cursor,
             })
             .map_err(CoreError::from)

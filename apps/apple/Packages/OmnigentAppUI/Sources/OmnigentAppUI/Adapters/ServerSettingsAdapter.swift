@@ -30,7 +30,12 @@ enum ServerSettingsAdapter {
     state.archivedInfo = Dictionary(
       archived.map { ($0.id, archivedInfo($0, userID: info?.userId)) },
       uniquingKeysWith: { first, _ in first })
-    state.archivedProjects = archivedProjects(archived, projects: projects)
+    state.archivedProjects =
+      store.archiveProjects.choices.value?.map(archiveChoice)
+      ?? archivedProjects(archived, projects: projects)
+    state.selectedArchiveProject = store.archivedProject.map(archiveChoice)?.id
+    state.archiveProjectRevision = store.archiveProjects.revision
+    state.archiveProjectFailure = store.archiveProjects.error?.message
     state.titleInstructions = titleInstructions(store.titleInstructions)
     state.advisor = AdvisorMapping.state(advisor, info: info)
     return state
@@ -154,6 +159,10 @@ enum ServerSettingsAdapter {
       canDelete: session.owner == nil || session.owner == userID)
   }
 
+  static func archiveChoice(_ project: OmnigentCoreFFI.ProjectSummary) -> SettingChoice {
+    SettingChoice(id: project.id ?? "label:\(project.name)", title: project.name)
+  }
+
   /// The projects the archived sessions are filed in, by name.
   static func archivedProjects(
     _ sessions: [OmnigentCoreFFI.SessionSummary], projects: [OmnigentCoreFFI.ProjectSummary]
@@ -163,8 +172,10 @@ enum ServerSettingsAdapter {
       uniquingKeysWith: { first, _ in first })
     var seen = Set<String>()
     let choices = sessions.compactMap { session -> SettingChoice? in
-      guard let key = projectKey(session), seen.insert(key).inserted else { return nil }
-      let title = session.projectId.flatMap { names[$0] } ?? session.projectLabel ?? "Project"
+      guard let key = projectKey(session),
+        let title = session.projectId.flatMap({ names[$0] }) ?? session.projectLabel,
+        seen.insert(key).inserted
+      else { return nil }
       return SettingChoice(id: key, title: title)
     }
     return choices.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }

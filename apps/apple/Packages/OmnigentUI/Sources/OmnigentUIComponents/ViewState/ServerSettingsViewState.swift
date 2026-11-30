@@ -42,8 +42,14 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
   public var account: ServerAccountState?
   /// Per archived session (by id): its project, archive time and whether it can be deleted.
   public var archivedInfo: [String: ArchivedSessionInfo] = [:]
-  /// Projects with loaded archived sessions, for the Archived pane's filter.
+  /// Projects with archived sessions, including memberships beyond the displayed pages.
   public var archivedProjects: [SettingChoice] = []
+  /// Selected server-side archive filter.
+  public var selectedArchiveProject: String?
+  /// Restarts discovery after a successful archive mutation.
+  public var archiveProjectRevision = 0
+  /// A failed archive project scan may be retried independently of reading sessions.
+  public var archiveProjectFailure: String?
   /// The caller's title instructions, for the Sessions pane.
   public var titleInstructions: TitleInstructionsState = .loading
   /// Omni Advisor, where the server offers it.
@@ -143,6 +149,10 @@ public struct ServerSettingsActions {
   public var unarchive: (@MainActor ([String]) -> Void)?
   /// Delete sessions.
   public var delete: (@MainActor ([String]) -> Void)?
+  /// Loads the index while the archive pane is mounted.
+  public var discoverArchivedProjects: (@MainActor () async -> Void)?
+  /// Chooses the project for subsequent archive pages, or all projects.
+  public var selectArchiveProject: (@MainActor (SettingChoice?) -> Void)?
   /// Load more archived sessions.
   public var loadMoreArchived: (@MainActor () -> Void)?
   /// Save the caller's title instructions (`nil` clears them); returns whether they saved.

@@ -409,6 +409,17 @@ pub struct SessionPage {
     pub rows: Vec<SessionListItem>,
 }
 
+/// Distinct project memberships from one archive page.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArchivedProjectMemberships {
+    /// Legacy project names reported on archived sessions.
+    pub labels: BTreeSet<String>,
+    /// First-class project IDs reported on archived sessions.
+    pub ids: BTreeSet<String>,
+    /// The next raw page, even when none of its rows belonged to a project.
+    pub next_cursor: Option<String>,
+}
+
 /// The summaries of session list rows saved on this device, as the list shows them with no other
 /// read merged in: repeated ids and side chats dropped.
 ///
@@ -1326,6 +1337,26 @@ enum ListScope {
 /// rows. Never for a search, which the server does not expand.
 pub(super) const EXPAND_FAMILIES: (&str, &str) = ("expand_families", "true");
 
+/// Settings pages keep the raw cursor, even when an older server returns active rows.
+fn archive_settings_query(
+    after: Option<&str>,
+    limit: u32,
+    project: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, SessionError> {
+    let mut query = page_query(after, limit)?;
+    query.extend([
+        ("sort_by", "updated_at".into()),
+        ("include_archived", "true".into()),
+    ]);
+    if let Some(name) = project {
+        query.push(("visibility", "all".into()));
+        query.push(("project", name.into()));
+    } else {
+        query.push(("visibility", "archived".into()));
+    }
+    Ok(query)
+}
+
 /// The list query `NativeLab` sent, plus the explicit `visibility` the repo requires.
 fn list_query(
     after: Option<&str>,
@@ -1480,6 +1511,87 @@ impl<T: HttpTransport> ClientCore<T> {
         result.map(|mut page| {
             page.sessions.retain(|session| session.is_archived);
             page
+        })
+    }
+
+    /// One page of archived sessions filed in a caller-owned project. Older servers can return
+    /// active rows or ignore a project filter; keep only matching archived memberships.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::archived_session_page`].
+    #[allow(
+        clippy::future_not_send,
+        reason = "WASM transports are !Send by design"
+    )]
+    pub async fn archived_project_page(
+        &self,
+        project: &super::projects::ProjectSummary,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<SessionPage, SessionError> {
+        let viewer = self
+            .connected_server()
+            .ok_or(SessionError::NotConnected)?
+            .user_id;
+        let query = archive_settings_query(after, limit, Some(&project.name))?;
+        let result = self.read_list(&query, after).await;
+        self.dispatch();
+        result.map(|mut page| {
+            page.sessions
+                .retain(|row| row.is_archived && project.contains(row, Some(&viewer)));
+            page
+        })
+    }
+
+    /// Archived memberships on one page, without retaining historical rows in the sidebar cache.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::archived_session_page`].
+    #[allow(
+        clippy::future_not_send,
+        reason = "WASM transports are !Send by design"
+    )]
+    pub async fn archived_project_memberships(
+        &self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<ArchivedProjectMemberships, SessionError> {
+        let query = archive_settings_query(after, limit, None)?;
+        let response = self
+            .read(self.prepare("GET", "/v1/sessions", &query, None)?)
+            .await;
+        self.dispatch();
+        let response = response?;
+        let page = SessionList::from_json(&response.body)
+            .map_err(|error| malformed("/v1/sessions")(error.to_string()))?;
+        let next_cursor = page
+            .next_cursor(after)
+            .map_err(|_| SessionError::InvalidPagination)?
+            .map(str::to_owned);
+        let mut labels = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for row in page.data {
+            if row.archived.value() != Some(&true) {
+                continue;
+            }
+            if let Some(label) = row
+                .labels
+                .value()
+                .and_then(|labels| labels.get(PROJECT_LABEL))
+                .filter(|label| !label.is_empty())
+            {
+                labels.insert(label.clone());
+            }
+            if let Some(id) = row.project_id.into_value().filter(|id| !id.is_empty()) {
+                ids.insert(id);
+            }
+        }
+        Ok(ArchivedProjectMemberships {
+            labels,
+            ids,
+            next_cursor,
         })
     }
 
