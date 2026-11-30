@@ -39,8 +39,8 @@ public final class TabDragTracker {
   /// The pane a release would show the dragged tab in. In a split it is the other pane, under
   /// the pointer or under the strip section the tab is over; else either edge of the content.
   public var target: TabPane? {
-    guard tileLayout == nil else { return nil }
     if let section { return section }
+    guard tileLayout == nil else { return nil }
     guard let location, contentFrame.width > 0, contentFrame.contains(location) else {
       return nil
     }

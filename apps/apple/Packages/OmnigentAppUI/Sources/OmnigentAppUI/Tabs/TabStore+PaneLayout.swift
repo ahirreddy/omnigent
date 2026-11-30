@@ -18,13 +18,12 @@ extension TabStore {
     setLayout(tree, focus: focus)
   }
 
-  /// Split a tab with another open tab, or a new-tab page if every tab is visible.
+  /// Start an empty pane so the user can choose its content.
   public func splitPane(_ id: String, axis: TerminalSplitAxis) {
     guard tab(id) != nil else { return }
     select(id)
     guard let tree = currentLayout else { return }
-    let visible = Set(tree.keys)
-    let partner = tabs.first { !visible.contains($0.id) } ?? open(.newTab, select: false)
+    let partner = open(.newTab, select: false)
     setLayout(tree.splitting(id, with: partner.id, axis: axis), focus: partner.id)
   }
 
@@ -36,6 +35,26 @@ extension TabStore {
     setLayout(rest.splitting(anchor, with: id, axis: edge.axis, before: edge.isBefore), focus: id)
   }
 
+  /// Drop a tab into a pane. Two visible tabs exchange places.
+  func showTab(_ id: String, inPane target: String) {
+    guard id != target, tab(id) != nil, let tree = currentLayout,
+      tree.keys.contains(target)
+    else { return }
+    let next = tree.keys.contains(id) ? tree.swapping(id, target) : tree.replacing(target, with: id)
+    setLayout(next, focus: id)
+  }
+
+  /// Remove a pane while keeping its tab open.
+  func hidePane(_ id: String) {
+    guard let tree = currentLayout, let index = tree.keys.firstIndex(of: id),
+      let remaining = tree.removing(id)
+    else { return }
+    let keys = remaining.keys
+    let focus =
+      selectedID.flatMap { keys.contains($0) ? $0 : nil } ?? keys[min(index, keys.count - 1)]
+    setLayout(remaining, focus: focus)
+  }
+
   /// Save the divider ratio at a path in the split tree.
   public func resizePane(at path: [Int], to ratio: Double) {
     guard let layout else { return }
@@ -45,7 +64,7 @@ extension TabStore {
 
   private func setLayout(_ tree: PaneLayout<String>, focus: String) {
     split = nil
-    layout = tree
+    layout = tree.keys.count > 1 ? tree : nil
     selectedID = focus
     materialized.formUnion(tree.keys)
     changed()

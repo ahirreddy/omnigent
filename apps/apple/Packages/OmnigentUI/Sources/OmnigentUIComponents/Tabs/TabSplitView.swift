@@ -89,6 +89,15 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
     return layout
   }
 
+  private var dropLayout: PaneLayout<String>? {
+    guard actions.showTabInPane != nil, sizeClass != .compact else { return visibleLayout }
+    if let visibleLayout { return visibleLayout }
+    if showsBoth, let split, let left = split.leadingID, let right = split.trailingID {
+      return .split(axis: .columns, ratio: split.fraction, first: .pane(left), second: .pane(right))
+    }
+    return (shownID as? String).map { .pane($0) }
+  }
+
   /// The left pane's share, following the divider while it is dragged.
   private var fraction: Double {
     liveFraction ?? split?.fraction ?? 0.5
@@ -137,7 +146,7 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
     .overlay {
       if let target = tracker?.tileTarget {
         GeometryReader { _ in
-          let frame = target.preview
+          let frame = target.highlight
           RoundedRectangle(cornerRadius: Theme.Radius.medium)
             .fill(ThemeColor.focus.opacity(0.18))
             .frame(width: frame.width, height: frame.height)
@@ -148,21 +157,19 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
         TabDropPreview(isSplit: showsBoth, fraction: split?.fraction ?? 0.5)
       }
     }
-    .onChange(of: visibleLayout, initial: true) { _, tree in tracker?.tileLayout = tree }
+    .onChange(of: dropLayout, initial: true) { _, tree in tracker?.tileLayout = tree }
 
     #if os(iOS)
       .dropDestination(for: String.self) { items, location in
         guard let showInPane = actions.showInPane,
           let id = items.lazy.compactMap(TabDropPayload.tabID(in:)).first
         else { return false }
-        if let tree = visibleLayout,
-          let target = TabTileDrop.find(in: tree, size: measured.size, at: location),
-          id != target.id, let move = actions.movePane
+        if let tree = dropLayout,
+          let target = TabTileDrop.find(in: tree, size: measured.size, at: location)
         {
-          move(id, target.id, target.edge)
-          return true
+          return target.perform(id, actions: actions)
         }
-        if visibleLayout != nil { return false }
+        if dropLayout != nil { return false }
         showInPane(id, location.x < measured.value / 2 ? .leading : .trailing)
         return true
       }

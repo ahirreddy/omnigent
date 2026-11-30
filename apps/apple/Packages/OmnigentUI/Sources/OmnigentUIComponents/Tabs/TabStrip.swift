@@ -209,7 +209,7 @@ public struct TabStrip: View {
     tracker?.end()
     withAnimation(reduceMotion ? nil : Theme.Motion.feedback) { drag = nil }
     if overTile {
-      if let drop { actions.movePane?(tab.id, drop.id, drop.edge) }
+      if let drop { _ = drop.perform(tab.id, actions: actions) }
       return
     }
     switch release {

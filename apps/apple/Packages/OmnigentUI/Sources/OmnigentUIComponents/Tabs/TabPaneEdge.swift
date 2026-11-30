@@ -22,8 +22,19 @@ nonisolated struct TabTileDrop {
   var preview: CGRect
   var paneFrame: CGRect
 
-  func targetsCenter(_ point: CGPoint) -> Bool {
-    paneFrame.insetBy(dx: paneFrame.width / 4, dy: paneFrame.height / 4).contains(point)
+  var isCenter: Bool
+  var highlight: CGRect { isCenter ? paneFrame : preview }
+
+  @MainActor func perform(_ source: String, actions: TabActions) -> Bool {
+    guard source != id else { return false }
+    if isCenter {
+      guard let show = actions.showTabInPane else { return false }
+      show(source, id)
+    } else {
+      guard let move = actions.movePane else { return false }
+      move(source, id, edge)
+    }
+    return true
   }
 
   static func find(in layout: PaneLayout<String>, size: CGSize, at point: CGPoint) -> Self? {
@@ -48,6 +59,7 @@ nonisolated struct TabTileDrop {
     let span = edge.axis == .columns ? frame.width : frame.height
     return Self(
       id: pane.key, edge: edge, preview: frame.divided(atDistance: span / 2, from: side).slice,
-      paneFrame: frame)
+      paneFrame: frame,
+      isCenter: frame.insetBy(dx: frame.width / 4, dy: frame.height / 4).contains(point))
   }
 }

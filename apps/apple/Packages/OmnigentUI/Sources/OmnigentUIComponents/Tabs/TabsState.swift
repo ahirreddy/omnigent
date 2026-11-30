@@ -333,6 +333,10 @@ public struct TabActions {
   public var splitPane: (@MainActor (String, TerminalSplitAxis) -> Void)?
   /// Move a tab to the specified edge of a visible tab.
   public var movePane: (@MainActor (String, String, TabPaneEdge) -> Void)?
+  /// Show an open tab in a pane, swapping when both are visible.
+  public var showTabInPane: (@MainActor (String, String) -> Void)?
+  /// Remove a pane while keeping its tab available.
+  public var hidePane: (@MainActor (String) -> Void)?
   /// Apply a new arrangement of the visible panes and keep one focused.
   public var arrangePanes: (@MainActor (PaneLayout<String>, String) -> Void)?
   /// Resize a divider by its path from the root.

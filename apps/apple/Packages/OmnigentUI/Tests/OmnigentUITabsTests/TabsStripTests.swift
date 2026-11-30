@@ -17,17 +17,26 @@
       state.paneLayout = .split(
         axis: .columns, ratio: 0.5, first: .pane("one"), second: .pane("two"))
       var actions = TabSpy().basicActions
-      actions.arrangePanes = { _, _ in }
+      state.selectedID = "one"
+      var applied: [String] = []
+      actions.arrangePanes = { layout, _ in applied = layout.keys }
       let screen = OffscreenWindow(
-        TabStripControls(state: state, actions: actions).frame(width: 240, height: 54),
-        width: 240, height: 54)
+        TabStripControls(state: state, actions: actions).frame(width: 680, height: 520),
+        width: 680, height: 520)
       defer { screen.close() }
       try screen.clickControl(at: 1)
-      #expect(await screen.waitUntil { screen.popoverWindow != nil })
-      let popover = try #require(screen.popoverWindow?.contentView)
-      let text = try screen.shownText(under: popover)
+      #expect(await screen.waitUntil { screen.window.attachedSheet != nil })
+      let editor = try #require(screen.window.attachedSheet?.contentView)
+      let text = try screen.shownText(under: editor)
       #expect(text.contains("Arrange Panes"))
-      #expect(text.contains("Drag to an edge to split, or to the center to swap."))
+      #expect(text.contains("Move or Swap…"))
+      try screen.clickControl(at: screen.controlFrames.count - 1)
+      #expect(try screen.shows("Choose a destination pane"))
+      let tiles = screen.controlFrames.filter { $0.height > 64 }
+      let right = try #require(tiles.max { $0.midX < $1.midX })
+      try screen.click(CGPoint(x: right.midX, y: right.midY))
+      #expect(applied == ["two", "one"])
+      #expect(try screen.shows("Move or Swap…"))
     }
 
     private func strip(_ state: TabsState, _ actions: TabActions, width: CGFloat = 700) -> some View

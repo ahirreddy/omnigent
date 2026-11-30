@@ -20,12 +20,12 @@ struct TabSplitTests {
       #expect(target.id == "lower")
       #expect(target.edge == edge)
       #expect(target.preview.contains(point))
-      #expect(!target.targetsCenter(point))
+      #expect(!target.isCenter)
     }
     #expect(TabTileDrop.find(in: tree, size: size, at: CGPoint(x: -1, y: 0)) == nil)
     let center = CGPoint(x: 600, y: 450)
     let swap = try #require(TabTileDrop.find(in: tree, size: size, at: center))
-    #expect(swap.id == "lower" && swap.targetsCenter(center))
+    #expect(swap.id == "lower" && swap.isCenter)
   }
 
   @Test("Layout presets preserve every pane in order and divide space evenly")

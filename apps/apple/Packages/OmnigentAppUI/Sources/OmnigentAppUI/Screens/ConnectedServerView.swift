@@ -299,8 +299,6 @@ public struct ConnectedServerView: View {
   #endif
 }
 
-// MARK: Tabs
-
 extension ConnectedServerView {
   var windowTabs: WindowTabs {
     WindowTabs(
@@ -327,7 +325,9 @@ extension ConnectedServerView {
           kept, shownID: shownID, split: store?.splitState, layout: store?.layout,
           actions: store.map(routes.actions) ?? TabActions()
         ) { tab in
-          ObservationScope("tab") { tabContent(tab, routes: routes) }
+          WorkspacePane(tab: tab, store: store, session: session, browser: tabContext.browser) {
+            ObservationScope("tab") { tabContent(tab, routes: routes) }
+          }
         }
         if store == nil, page == nil { detail(tabs.page).zIndex(1) }
       }
@@ -337,8 +337,7 @@ extension ConnectedServerView {
     #endif
   }
 
-  /// A tab's content: a session's chat through ``detail(_:)``, the other kinds through their
-  /// tab views.
+  /// The content of a workspace tab.
   private func tabContent(_ tab: AppTab, routes: WindowTabs) -> some View {
     let tabs = session.tabs
     return Group {

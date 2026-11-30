@@ -27,6 +27,32 @@ extension TabSplitStoreTests {
     #expect(store.selectedID == hidden)
   }
 
+  @Test("New splits wait for a choice, and moving or hiding panes preserves every open tab")
+  func editWorkspace() throws {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "session")).id
+    let shell = store.open(.terminal(sessionID: "session", terminalID: "shell"), select: false).id
+    store.splitPane(chat, axis: .columns)
+    let blank = try #require(store.selected)
+    #expect(blank.content == .newTab)
+    #expect(store.currentLayout?.keys == [chat, blank.id])
+    store.showTab(shell, inPane: blank.id)
+    #expect(store.currentLayout?.keys == [chat, shell])
+    store.showTab(shell, inPane: chat)
+    #expect(store.currentLayout?.keys == [shell, chat])
+    store.movePane(blank.id, beside: chat, edge: .below)
+    #expect(store.currentLayout?.keys == [shell, chat, blank.id])
+    store.hidePane(chat)
+    #expect(store.selectedID == blank.id)
+    store.hidePane(blank.id)
+    #expect(store.selectedID == shell && store.layout == nil)
+    store.hidePane(shell)
+    store.showTab(chat, inPane: blank.id)
+    #expect(store.selectedID == shell)
+    #expect(Set(store.tabs.map(\.id)) == [chat, shell, blank.id])
+    #expect(store.closed.isEmpty)
+  }
+
   @Test("Mixed splits, moves and resizes survive a session restore")
   func workspacePanes() throws {
     let store = TabStore()

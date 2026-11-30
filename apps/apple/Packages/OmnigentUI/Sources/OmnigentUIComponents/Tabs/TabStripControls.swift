@@ -26,7 +26,9 @@ public struct TabStripControls: View {
         PaneArrangerButton(
           layout: layout, focused: id,
           title: { id in state.tabs.first { $0.id == id }?.displayTitle ?? id },
-          select: actions.select, apply: apply, split: actions.splitPane)
+          select: actions.select, apply: apply, split: actions.splitPane,
+          available: state.tabs.filter { !layout.keys.contains($0.id) },
+          insert: actions.movePane, hide: actions.hidePane)
       }
       TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
       if let issue = state.issue {

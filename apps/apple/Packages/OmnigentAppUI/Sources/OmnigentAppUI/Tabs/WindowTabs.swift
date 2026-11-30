@@ -97,6 +97,8 @@ struct WindowTabs {
       actions.focusedTabID = store.selectedID
       actions.splitPane = { store.splitPane($0, axis: $1) }
       actions.arrangePanes = store.arrangePanes
+      actions.showTabInPane = store.showTab
+      actions.hidePane = store.hidePane
       actions.movePane = { store.movePane($0, beside: $1, edge: $2) }
       actions.resizePane = { store.resizePane(at: $0, to: $1) }
       actions.showInPane = { store.show($0, in: $1) }
