@@ -233,6 +233,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
       Side Chat and Message (its submenu has Copy, Fork from Here, Copy Link, Share and Copy
       Message ID). Copy and paste into Notes: plain text, no list bullets, visible text.
     - Reply and Ask in Side Chat quote the selection into the composer or a side chat.
+    - To select across messages on iPhone or iPad, choose Select Across Messages from the edit
+      menu, the message menu or VoiceOver actions. Adjust the native text handles, use Earlier
+      Message or Later Message to include more history, then choose Copy, Reply or Ask in Side Chat.
     - Long press a prompt's bubble padding and an answer's "Worked for" line: the message's
       context menu lifts the row. A tap ends a selection.
     - Tap a link in an answer: it opens (and a workspace file opens in the app).

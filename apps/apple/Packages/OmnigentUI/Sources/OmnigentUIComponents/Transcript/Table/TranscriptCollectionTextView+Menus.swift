@@ -42,7 +42,11 @@
       let copy = values.copyWithConfirmation
       var sections: [UIMenuElement] = []
       let quotes = MessageActionItem.quoteItems(for: row, actions: actions).map(Self.menuAction)
-      if !quotes.isEmpty { sections.append(UIMenu(options: .displayInline, children: quotes)) }
+      let across = quoteAction()
+      if !quotes.isEmpty || across != nil {
+        sections.append(
+          UIMenu(options: .displayInline, children: quotes + [across].compactMap { $0 }))
+      }
       var main: [UIMenuElement] = MessageActionItem.items(
         for: row, actions: actions, copy: copy
       ).map(Self.menuAction)
@@ -74,9 +78,25 @@
       return action
     }
 
+    /// The selected run's original UTF-16 range is mapped to its plain text when the menu action runs.
+    private func quoteAction(range: NSRange? = nil) -> UIAction? {
+      guard let id = shown?.id, let select = style.environment.values?.selectAcrossMessages else {
+        return nil
+      }
+      return UIAction(
+        title: TranscriptQuotePicker.actionTitle, image: UIImage(systemName: "text.cursor")
+      ) { [weak self] _ in
+        guard let self, self.shown?.id == id else { return }
+        let selection = range.flatMap { range in
+          self.document.map { TranscriptQuoteAnchor(document: $0.text, range: range) }
+        }
+        select(id, selection)
+      }
+    }
+
     /// What the edit menu offers for `selected` text after Copy: Reply and Ask in side chat
     /// quoting it, where the conversation has them, then the message's own menu.
-    func selectionMenu(for selected: String) -> [UIMenuElement] {
+    func selectionMenu(for selected: String, range: NSRange) -> [UIMenuElement] {
       guard let values = style.environment.values else { return [] }
       let actions = values.conversationActions
       var own: [UIMenuElement] = []
@@ -96,6 +116,7 @@
             ask(selected)
           })
       }
+      if let across = quoteAction(range: range) { own.append(across) }
       let menu = messageMenu()
       if !menu.isEmpty {
         let image = UIImage(systemName: "text.bubble")
@@ -116,13 +137,21 @@
           for: message.row, actions: actions, copy: values.copyWithConfirmation
         ).filter { $0.unavailableReason == nil }
         + MessageActionItem.quoteItems(for: message.row, actions: actions)
-      return items.map { item in
+      var result = items.map { item in
         let perform = item.perform
         return UIAccessibilityCustomAction(name: item.title) { _ in
           perform()
           return true
         }
       }
+      if let select = values.selectAcrossMessages, let id = shown?.id {
+        result.append(
+          UIAccessibilityCustomAction(name: TranscriptQuotePicker.actionTitle) { _ in
+            select(id, nil)
+            return true
+          })
+      }
+      return result
     }
   }
 #endif

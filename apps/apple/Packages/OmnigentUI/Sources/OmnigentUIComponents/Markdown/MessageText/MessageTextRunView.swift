@@ -18,7 +18,7 @@
     var copyFileCitation: (@MainActor (String) -> Void)?
     var openURL: ((URL) -> Void)?
     /// The app's actions for selected text, which the edit menu offers after Copy.
-    var selectionActions: ((String) -> [UIMenuElement])?
+    var selectionActions: ((String, NSRange) -> [UIMenuElement])?
     /// The actions VoiceOver offers on each of the run's elements.
     var accessibilityActions: () -> [UIAccessibilityCustomAction] = { [] }
     /// Each block's control, for a code block's language in what VoiceOver reads.
@@ -195,7 +195,7 @@
       let selected = run.text.messageCopyText(in: range)
         .trimmingCharacters(in: .whitespacesAndNewlines)
       guard !selected.isEmpty else { return nil }
-      var own = selectionActions?(selected) ?? []
+      var own = selectionActions?(selected, range) ?? []
       if let copyFileCitation,
         let path = run.fileCitations.first(where: { NSIntersectionRange($0.range, range) == range }
         )?.path

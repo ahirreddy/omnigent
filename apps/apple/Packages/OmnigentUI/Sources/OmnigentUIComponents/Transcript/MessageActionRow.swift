@@ -211,6 +211,10 @@ private struct MessageActionsHost: ViewModifier {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.copyWithConfirmation) private var copy
 
+  #if os(iOS)
+    @Environment(\.selectAcrossMessages) private var selectAcrossMessages
+  #endif
+
   private var revealed: Bool {
     #if os(macOS)
       pinned || isHovered || focus.wrappedValue || voiceOverEnabled
@@ -241,6 +245,11 @@ private struct MessageActionsHost: ViewModifier {
           ForEach(MessageActionItem.quoteItems(for: row, actions: actions)) { item in
             Button(item.title, action: item.perform)
           }
+          #if os(iOS)
+            if let selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
+              Button(TranscriptQuotePicker.actionTitle) { selectAcrossMessages(row.id, nil) }
+            }
+          #endif
         #endif
       }
   }
@@ -271,8 +280,19 @@ struct MessageContextMenu: View {
   let actions: ConversationActions
   @Environment(\.copyWithConfirmation) private var copy
 
+  #if os(iOS)
+    @Environment(\.selectAcrossMessages) private var selectAcrossMessages
+  #endif
+
   var body: some View {
     #if !os(macOS)
+      #if os(iOS)
+        if let selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
+          Button(TranscriptQuotePicker.actionTitle, systemImage: "text.cursor") {
+            selectAcrossMessages(row.id, nil)
+          }
+        }
+      #endif
       // The Mac quotes a selection from its popup; touch quotes the whole message here.
       let quotes = MessageActionItem.quoteItems(for: row, actions: actions)
       if !quotes.isEmpty {

@@ -98,6 +98,7 @@
     /// What the rows' heights were measured for besides their width.
     var metrics: TranscriptTableMetrics?
     var sessionID: String?
+    weak var quoteSheet: UINavigationController?
     var needsFraming = false
     var pendingShow: (id: String, placement: Placement)?
     var historyPrefetch = TranscriptHistoryPrefetch()
@@ -171,8 +172,9 @@
       isCLI: Bool, environment values: EnvironmentValues
     ) {
       _ = collectionView
-      if environment.values == nil {
-        environment.values = values
+      if environment.values == nil || sessionID != state.header.id || self.isCLI != isCLI {
+        environment.values = quoteEnvironment(
+          environment.values ?? values, session: state.header.id, isCLI: isCLI)
         metrics = TranscriptTableMetrics(values)
         syncTextStyle(values, wrapsCode: textStyle.wrapsCode)
       }
@@ -214,6 +216,7 @@
     func take(_ state: ConversationViewState) {
       self.state = state
       if state.header.id != sessionID {
+        dismissQuote()
         sessionID = state.header.id
         follow.reset()
         needsFraming = true
@@ -227,7 +230,7 @@
     /// The transcript's environment changed: the cells take it, and a new text size measures
     /// every row again, keeping the reader on the row they read.
     func environmentChanged(_ values: EnvironmentValues, wrapsCode: Bool = true) {
-      environment.values = values
+      environment.values = quoteEnvironment(values, session: sessionID, isCLI: isCLI)
       syncTextStyle(values, wrapsCode: wrapsCode)
       let next = TranscriptTableMetrics(values)
       guard next != metrics else { return }

@@ -385,6 +385,7 @@
       func makeCoordinator() -> TranscriptListController { controller }
 
       static func dismantleUIView(_ view: UICollectionView, coordinator: TranscriptListController) {
+        coordinator.dismissQuote()
         coordinator.saveReadingPlace()
       }
 

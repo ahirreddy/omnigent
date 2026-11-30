@@ -128,7 +128,7 @@
       view.copyFileCitation = { [weak self] path in
         self?.style.environment.values?.copyFileCitation(path)
       }
-      view.selectionActions = { [weak self] in self?.selectionMenu(for: $0) ?? [] }
+      view.selectionActions = { [weak self] in self?.selectionMenu(for: $0, range: $1) ?? [] }
       view.accessibilityActions = { [weak self] in self?.messageAccessibilityActions() ?? [] }
       view.makeChrome = { [weak self, weak document] block in
         guard let self, let chrome = document?.chrome[block] else { return nil }
