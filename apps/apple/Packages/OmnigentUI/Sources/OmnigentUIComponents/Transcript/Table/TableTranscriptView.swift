@@ -290,6 +290,9 @@
   private struct TranscriptTableEnvironmentFeed {
     let controller: TranscriptListController
     @Environment(\.layoutWidth) private var layoutWidth
+    #if os(iOS)
+      @AppStorage(codeBlockWordWrapKey) private var wrapsCode = true
+    #endif
 
     func cellEnvironment(_ source: EnvironmentValues) -> EnvironmentValues {
       var values = source
@@ -362,7 +365,9 @@
       func makeUIView(context: Context) -> UIView { UIView() }
 
       func updateUIView(_ view: UIView, context: Context) {
-        controller.environmentChanged(cellEnvironment(context.environment))
+        let preference = $wrapsCode
+        controller.textStyle.unwrapCode = { preference.wrappedValue = false }
+        controller.environmentChanged(cellEnvironment(context.environment), wrapsCode: wrapsCode)
       }
     }
 

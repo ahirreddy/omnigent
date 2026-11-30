@@ -311,15 +311,20 @@ struct CodeBlockView: View {
           .lineLimit(1)
           .layoutPriority(1)
         Spacer(minLength: Theme.Spacing.small)
-        Toggle(isOn: $wrapsLines) {
-          Image(systemName: "text.word.spacing")
-        }
-        .toggleStyle(.button)
-        .buttonStyle(.borderless)
-        .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-        .foregroundStyle(.secondary)
-        .help(wrapsLines ? "Scroll long lines" : "Wrap long lines")
-        .accessibilityLabel("Wrap code lines")
+        #if os(iOS)
+          CodeWrapControl(wraps: $wrapsLines)
+            .frame(width: Theme.Control.target, height: Theme.Control.target)
+        #else
+          Toggle(isOn: $wrapsLines) {
+            Image(systemName: "text.word.spacing")
+          }
+          .toggleStyle(.button)
+          .buttonStyle(.borderless)
+          .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
+          .foregroundStyle(.secondary)
+          .help(wrapsLines ? "Scroll long lines" : "Wrap long lines")
+          .accessibilityLabel("Wrap code lines")
+        #endif
         CodeBlockDownloadButton(code: code, language: language)
         CopyButton(text: code, label: "Copy code", showsLabel: true)
       }

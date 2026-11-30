@@ -139,12 +139,13 @@
       runView = view
     }
 
-    /// A block's controls over the drawing: a code block's Download and Copy, a table's row.
+    /// A block’s controls over the drawing: code actions or a table’s controls.
     private func makeChrome(_ chrome: MessageTextChrome) -> UIView? {
       switch chrome {
       case .code(let code, let language):
         guard let palette = style.palette else { return nil }
-        return MessageTextCodeControls(code: code, language: language, palette: palette)
+        return MessageTextCodeControls(
+          code: code, language: language, palette: palette, unwrap: style.unwrapCode)
       case .table(let table):
         return MessageTextTableControls.make(table: table, environment: style.environment.values)
       }

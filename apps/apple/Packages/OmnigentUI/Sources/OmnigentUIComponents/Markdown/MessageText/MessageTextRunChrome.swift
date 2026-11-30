@@ -3,10 +3,10 @@
   import SwiftUI
   import UIKit
 
-  /// A code block's Download and Copy over its header in a drawn run, as ``CodeBlockView`` shows
-  /// them: Copy says "Copied" for a moment, Download saves the code through the system's file
-  /// exporter. The drawing has the language label; code always wraps in a drawn run.
+  /// A drawn code header: unwrapping hands the row to the horizontally scrollable code view.
+  /// Download exports the original code, and Copy shows a brief confirmation.
   final class MessageTextCodeControls: UIView {
+    let wrapButton = TouchCodeWrapButton(type: .system)
     let downloadButton = UIButton(type: .system)
     let copyButton = UIButton(type: .system)
     /// What Copy and Download give.
@@ -14,12 +14,16 @@
     private let language: String?
     private var reset: Task<Void, Never>?
 
-    init(code: String, language: String?, palette: MessageTextPalette) {
+    init(
+      code: String, language: String?, palette: MessageTextPalette,
+      unwrap: @escaping @MainActor () -> Void
+    ) {
       self.code = code
       self.language = language
       super.init(frame: .zero)
       let size = palette.style.ramp.body
       let symbol = UIImage.SymbolConfiguration(pointSize: size)
+      wrapButton.show(wrapped: true, symbol: symbol) { _ in unwrap() }
       downloadButton.setImage(
         UIImage(systemName: "arrow.down.circle", withConfiguration: symbol), for: .normal)
       downloadButton.accessibilityLabel = "Download code"
@@ -36,7 +40,7 @@
       }
       copyButton.configuration = copy
       copyButton.addTarget(self, action: #selector(copyCode), for: .primaryActionTriggered)
-      for button in [downloadButton, copyButton] {
+      for button in [wrapButton, downloadButton, copyButton] {
         button.tintColor = palette.secondary
         addSubview(button)
       }
@@ -56,6 +60,7 @@
       downloadButton.frame = CGRect(
         x: copyButton.frame.minX - Theme.Spacing.small - target, y: top, width: target,
         height: target)
+      wrapButton.frame = downloadButton.frame.offsetBy(dx: -target - Theme.Spacing.small, dy: 0)
     }
 
     // Only the buttons take touches: the rest of the header is the run's text.

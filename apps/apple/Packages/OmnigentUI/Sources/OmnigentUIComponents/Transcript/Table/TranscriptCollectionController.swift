@@ -172,7 +172,7 @@
       if environment.values == nil {
         environment.values = values
         metrics = TranscriptTableMetrics(values)
-        syncTextStyle(values)
+        syncTextStyle(values, wrapsCode: textStyle.wrapsCode)
       }
       self.actions = actions
       self.isCLI = isCLI
@@ -224,9 +224,9 @@
 
     /// The transcript's environment changed: the cells take it, and a new text size measures
     /// every row again, keeping the reader on the row they read.
-    func environmentChanged(_ values: EnvironmentValues) {
+    func environmentChanged(_ values: EnvironmentValues, wrapsCode: Bool = true) {
       environment.values = values
-      syncTextStyle(values)
+      syncTextStyle(values, wrapsCode: wrapsCode)
       let next = TranscriptTableMetrics(values)
       guard next != metrics else { return }
       metrics = next

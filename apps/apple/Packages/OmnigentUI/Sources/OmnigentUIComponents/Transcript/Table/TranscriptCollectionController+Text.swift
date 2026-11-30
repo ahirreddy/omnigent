@@ -122,12 +122,15 @@
     /// Takes the transcript's environment for the text rows: a new style has every row pick its
     /// kind again, and the text rows on screen show again in it, once SwiftUI's update that
     /// handed the environment over is done.
-    func syncTextStyle(_ values: EnvironmentValues) {
+    func syncTextStyle(_ values: EnvironmentValues, wrapsCode: Bool) {
       let wasEnabled = textStyle.isEnabled
-      guard textStyle.refresh(from: values) else { return }
+      let wasWrapped = textStyle.wrapsCode
+      guard textStyle.refresh(from: values, wrapsCode: wrapsCode) else { return }
       prewarmed = [:]
       textStyle.notePrewarms(width: model.width)
-      if textStyle.isEnabled != wasEnabled { textKindsChanged = true }
+      if textStyle.isEnabled != wasEnabled || textStyle.wrapsCode != wasWrapped {
+        textKindsChanged = true
+      }
       guard !awaitsTextStyle else { return }
       awaitsTextStyle = true
       MainRunLoop.perform { [weak self] in

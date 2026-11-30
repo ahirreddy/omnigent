@@ -106,7 +106,7 @@
       #expect(actions.contains("Reply"))
     }
 
-    @Test("A code block's Copy and Download sit over its drawn header, for its code")
+    @Test("A drawn code header offers Wrap, Download and Copy for the original code")
     func codeControls() throws {
       let style = textRowStyle()
       let (view, window) = try shownTextRow(
@@ -117,6 +117,10 @@
       let header = try #require(run.raster.chromeFrames.values.first)
       #expect(controls.frame.minY == header.minY + run.raster.topInset)
       #expect(controls.code == "let x = 1")
+      #expect(controls.wrapButton.accessibilityLabel == "Wrap code lines")
+      #expect(controls.wrapButton.accessibilityTraits.contains(.selected))
+      #expect(controls.wrapButton.frame.maxX < controls.downloadButton.frame.minX)
+      #expect(controls.downloadButton.accessibilityLabel == "Download code")
       #expect(controls.copyButton.accessibilityLabel == "Copy code")
       // A package test has no application to send a control's actions; the button's runs.
       controls.copyCode()

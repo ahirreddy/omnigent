@@ -263,4 +263,51 @@
       #expect(controller.readingAnchor()?.id == anchor.id)
     }
   }
+  extension TranscriptCollectionTextTests {
+    @Test("Unwrapped code scrolls on a narrow phone and keeps the choice when its row returns")
+    func codeWrap() async throws {
+      let defaults = UserDefaults.standard
+      let previous = defaults.object(forKey: codeBlockWordWrapKey)
+      defer { defaults.set(previous, forKey: codeBlockWordWrapKey) }
+      defaults.set(true, forKey: codeBlockWordWrapKey)
+      let conversation = collectionSession(turns: 16)
+      let line = String(repeating: "0123456789", count: 32)
+      let codeIndex = try #require(conversation.state.rows.firstIndex { $0.id == "a-last" })
+      conversation.state.rows[codeIndex].text = "A long line:\n\n```swift\n\(line)\n```"
+      conversation.append(
+        TranscriptFixture.user("u-next", "Next?"),
+        TranscriptFixture.answer("a-next", "Done.", responseID: "r-next"))
+      let (window, controller) = try await screen(conversation)
+      defer { window.close() }
+      let index = try #require(controller.model.index(of: "a-last"))
+      let drawn = try #require(controller.realizedHost(at: index) as? TranscriptCollectionTextView)
+      let header = try #require(drawn.runView?.chromeViews.values.first as? MessageTextCodeControls)
+      let wrappedHeight = drawn.idealHeight(at: textRowWidth)
+      header.wrapButton.sendActions(for: .primaryActionTriggered)
+      await window.settle(.milliseconds(300))
+      #expect(!defaults.bool(forKey: codeBlockWordWrapKey))
+      let hosted = try #require(controller.realizedHost(at: index) as? TranscriptCollectionRowHost)
+      #expect(hosted.idealHeight(at: textRowWidth) < wrappedHeight)
+      let scroller = try #require(
+        window.views(UIScrollView.self).first { $0.contentSize.width > $0.bounds.width + 100 })
+      scroller.setContentOffset(CGPoint(x: 100, y: 0), animated: false)
+      #expect(scroller.contentOffset.x == 100)
+      controller.show("u10", at: .top)
+      await window.settle()
+      #expect(controller.realizedHost(at: index) == nil)
+      controller.show("a-last", at: .center)
+      await window.settle(.milliseconds(300))
+      let restored = try #require(
+        controller.realizedHost(at: index) as? TranscriptCollectionRowHost)
+      let wrap = try #require(
+        window.views(TouchCodeWrapButton.self).first { $0.isDescendant(of: restored.rowView) })
+      #expect(!wrap.isSelected)
+      wrap.sendActions(for: .primaryActionTriggered)
+      await window.settle(.milliseconds(300))
+      #expect(defaults.bool(forKey: codeBlockWordWrapKey))
+      let wrapped = try #require(
+        controller.realizedHost(at: index) as? TranscriptCollectionTextView)
+      #expect(abs(wrapped.idealHeight(at: textRowWidth) - wrappedHeight) < 1)
+    }
+  }
 #endif

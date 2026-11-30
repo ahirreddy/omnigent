@@ -213,8 +213,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
     session author's avatar, and the latest answer (its action row); host those parts inside
     the text row, as the Mac's `TranscriptTableBlockView` and `TranscriptTableAccessoryView`;
   - CLI style (the Mac's `TranscriptTableCLICell` has no iOS counterpart yet);
-  - a code block's Wrap toggle: a drawn run always wraps its code, so the text row has only
-    Download and Copy;
+  - [x] Code headers offer Wrap, Download and Copy. Turning Wrap off lets code scroll
+    horizontally, and the preference survives row reuse.
   - a drawing taller than 16,384 pixels (about 5,400 pt at 3x) keeps its row SwiftUI's; split
     such a run into tiles instead.
   - Bold Text: drawn runs keep regular weights (`MessageTextStyle` has no legibility weight),

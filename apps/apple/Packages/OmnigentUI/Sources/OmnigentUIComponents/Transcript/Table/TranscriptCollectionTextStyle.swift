@@ -3,11 +3,8 @@
   import SwiftUI
   import UIKit
 
-  /// The style iPhone and iPad text rows (``TranscriptCollectionTextView``) draw in, read from
-  /// the transcript's environment: the reading ramp at its text size, the built text's style and
-  /// palette, the column, the bubble's color and the scale runs are drawn at. ``serial`` rises
-  /// when any of it changes, and rows showing the old style show again. It also says which
-  /// messages a text row draws, and builds, draws and measures their runs.
+  /// Builds and measures iPhone and iPad text rows in the transcript’s current style.
+  /// A change to ``serial`` makes visible rows check their renderer and layout again.
   @MainActor
   final class TranscriptCollectionTextStyle {
     let environment: TranscriptTableEnvironment
@@ -25,6 +22,8 @@
     private(set) var captionHeight: CGFloat = 0
     /// Whether settled messages draw as text: the TextKit renderer, chat style, rich output.
     private(set) var isEnabled = false
+    private(set) var wrapsCode = true
+    var unwrapCode: () -> Void = {}
     /// The display's pixels per point, which runs draw at.
     private(set) var scale: CGFloat = 0
     /// The layers' colors for drawn runs.
@@ -45,19 +44,18 @@
       self.environment = environment
     }
 
-    /// Reads the environment again.
-    /// - Returns: Whether the style changed.
+    /// Refreshes the style from the current environment and reports changes.
     @discardableResult
     func refresh() -> Bool {
       guard let values = environment.values else { return false }
-      return refresh(from: values)
+      return refresh(from: values, wrapsCode: wrapsCode)
     }
 
     /// Takes the transcript's environment `values`, without reading ``environment``: SwiftUI's
     /// update that hands them over would come to depend on what it writes.
     /// - Returns: Whether the style changed.
     @discardableResult
-    func refresh(from values: EnvironmentValues) -> Bool {
+    func refresh(from values: EnvironmentValues, wrapsCode: Bool) -> Bool {
       let appearance = values.transcriptAppearance
       let traits = UITraitCollection(
         preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
@@ -76,6 +74,7 @@
       let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       guard
         style != self.style || ramp != self.ramp || isEnabled != self.isEnabled
+          || wrapsCode != self.wrapsCode
           || values.layoutWidth != layoutWidth || maxWidth != self.maxWidth
           || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
           || captionFont.pointSize != self.captionFont.pointSize
@@ -92,6 +91,7 @@
       self.style = style
       self.ramp = ramp
       self.isEnabled = isEnabled
+      self.wrapsCode = wrapsCode
       layoutWidth = values.layoutWidth
       (self.maxWidth, promptCommands) = (maxWidth, values.promptCommands)
       self.bubbleColor = bubbleColor
@@ -256,11 +256,10 @@
       return size
     }
 
-    /// Whether `document` draws whole at `width`: no table wider than the column, and not
-    /// taller than a layer shows, as far as its size is known.
+    /// Unwrapped code, overflowing tables and runs taller than one layer use the hosted row.
     func canDraw(_ document: MessageTextDocument, width: CGFloat) -> Bool {
       let overflows = MessageTextBlockSpan.spans(in: document.text).values.contains {
-        $0.overflows(width: width, wraps: true)
+        $0.overflows(width: width, wraps: wrapsCode)
       }
       guard !overflows else { return false }
       let size = MessageTextSizes.shared.size(document: document.serial, width: width)
