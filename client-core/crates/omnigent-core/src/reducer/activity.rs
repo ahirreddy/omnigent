@@ -312,69 +312,17 @@ impl Projector<'_> {
     /// content this client does not know.
     fn message_row(&self, message: &MessageData, role: RowRole, text: Option<&str>) -> Row {
         let text = text.map_or_else(|| content::visible_text(&message.content), str::to_owned);
-        let mut attachments = Vec::new();
-        let mut details = Vec::new();
-        for (index, part) in message.content.iter().enumerate() {
-            match part {
-                ContentPart::Attachment(part) => {
-                    attachments.push(self.attachment(index, part));
-                }
-                ContentPart::Unknown { part_type, detail } if !detail.is_empty() => {
-                    details.push(DetailSection::new(
-                        &format!("content-{index}"),
-                        &part_type.replace('_', " "),
-                        detail.clone(),
-                        true,
-                    ));
-                }
-                ContentPart::Text { .. }
-                | ContentPart::Private { .. }
-                | ContentPart::Unknown { .. } => {}
-            }
-        }
-        let mut row = self.row(role, text.clone());
-        row.attachments = attachments;
+        let mut row = self.row(role, text);
         row.interrupted = message.interrupted;
-        if !details.is_empty() {
-            row.activity = Some(Activity {
-                kind: ActivityKind::Unknown,
-                title: "Message content".to_owned(),
-                summary: bounded(&text, SUMMARY_CHARS),
-                status: self
-                    .item
-                    .status
-                    .as_ref()
-                    .map(|status| status.as_str().to_owned()),
-                details,
-            });
-        }
+        apply_message_parts(
+            &mut row,
+            &message.content,
+            self.item
+                .status
+                .as_ref()
+                .map(omnigent_protocol::ItemStatus::as_str),
+        );
         row
-    }
-
-    fn attachment(&self, index: usize, part: &content::AttachmentPart) -> Attachment {
-        let kind = match part.kind {
-            content::AttachmentKind::Image => AttachmentKind::Image,
-            content::AttachmentKind::File => AttachmentKind::File,
-            content::AttachmentKind::Audio => AttachmentKind::Audio,
-            content::AttachmentKind::Video => AttachmentKind::Video,
-        };
-        let title = part
-            .filename
-            .clone()
-            .unwrap_or_else(|| format!("{} attachment", capitalized(kind.as_str())));
-        Attachment {
-            id: format!("{}-attachment-{index}", self.item.id),
-            kind,
-            title: bounded(&title, TITLE_CHARS),
-            reference: part
-                .reference()
-                .map(|reference| bounded(reference, REFERENCE_CHARS)),
-            mime_type: part
-                .mime_type
-                .as_deref()
-                .map(|mime| bounded(mime, TITLE_CHARS)),
-            is_embedded: part.embedded,
-        }
     }
 
     fn function_call(&self, call: &FunctionCallData) -> Row {
@@ -726,5 +674,65 @@ impl Projector<'_> {
             sections(&[("payload", "Event details", &details, true)]),
             None,
         )
+    }
+}
+
+/// Adds the same attachment references and unknown-part details to committed and failed messages.
+pub(super) fn apply_message_parts(row: &mut Row, parts: &[ContentPart], status: Option<&str>) {
+    let mut attachments = Vec::new();
+    let mut details = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        match part {
+            ContentPart::Attachment(part) => {
+                attachments.push(attachment(&row.id, index, part));
+            }
+            ContentPart::Unknown { part_type, detail } if !detail.is_empty() => {
+                details.push(DetailSection::new(
+                    &format!("content-{index}"),
+                    &part_type.replace('_', " "),
+                    detail.clone(),
+                    true,
+                ));
+            }
+            ContentPart::Text { .. }
+            | ContentPart::Private { .. }
+            | ContentPart::Unknown { .. } => {}
+        }
+    }
+    row.attachments = attachments;
+    if !details.is_empty() {
+        row.activity = Some(Activity {
+            kind: ActivityKind::Unknown,
+            title: "Message content".to_owned(),
+            summary: bounded(&row.text, SUMMARY_CHARS),
+            status: status.map(str::to_owned),
+            details,
+        });
+    }
+}
+
+fn attachment(row_id: &str, index: usize, part: &content::AttachmentPart) -> Attachment {
+    let kind = match part.kind {
+        content::AttachmentKind::Image => AttachmentKind::Image,
+        content::AttachmentKind::File => AttachmentKind::File,
+        content::AttachmentKind::Audio => AttachmentKind::Audio,
+        content::AttachmentKind::Video => AttachmentKind::Video,
+    };
+    let title = part
+        .filename
+        .clone()
+        .unwrap_or_else(|| format!("{} attachment", capitalized(kind.as_str())));
+    Attachment {
+        id: format!("{row_id}-attachment-{index}"),
+        kind,
+        title: bounded(&title, TITLE_CHARS),
+        reference: part
+            .reference()
+            .map(|reference| bounded(reference, REFERENCE_CHARS)),
+        mime_type: part
+            .mime_type
+            .as_deref()
+            .map(|mime| bounded(mime, TITLE_CHARS)),
+        is_embedded: part.embedded,
     }
 }

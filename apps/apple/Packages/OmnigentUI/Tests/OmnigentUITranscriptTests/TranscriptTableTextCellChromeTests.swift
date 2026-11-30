@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  import OmnigentViewTextReading
   import SwiftUI
   import Testing
 
@@ -31,6 +32,20 @@
       actions.forkFrom = { forked($0.id) }
       actions.messageURL = { URL(string: "https://example.com/c?message=\($0.id)") }
       return actions
+    }
+
+    @Test("Startup messages show their delivery outcome without offering an item link")
+    func startupDeliveryCaption() async throws {
+      var refused = Fixture.user("first", "First input")
+      refused.startupDelivery = .notDelivered
+      var uncertain = Fixture.user("second", "Second input")
+      uncertain.startupDelivery = .unconfirmed
+      let screen = try await textTableScreen([refused, uncertain], actions: everyAction())
+      defer { screen.close() }
+      for label in ["Not delivered", "Delivery unconfirmed"] {
+        #expect(try await screen.waitUntil { try screen.shows(label) })
+      }
+      #expect(MessageActionItem.items(for: refused, actions: everyAction()).map(\.kind) == [.copy])
     }
 
     /// A text cell showing `message` with `actions`.

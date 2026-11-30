@@ -354,6 +354,7 @@ class Conversation:
 class StartupInputOptions(BaseModel):
     """Request options retained only while a startup input awaits delivery."""
 
+    delivery_outcome: Literal["not_delivered", "unconfirmed"] | None = None
     model_override: str | None = None
     tools: list[dict[str, Any]] | None = None
     background_titles_enabled: bool = False

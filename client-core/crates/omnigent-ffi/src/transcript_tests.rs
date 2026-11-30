@@ -27,6 +27,7 @@ fn row(id: &str) -> Row {
         is_activity_only: false,
         origin_session_id: None,
         question_replies: Vec::new(),
+        startup_delivery: None,
     }
 }
 

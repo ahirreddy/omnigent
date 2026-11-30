@@ -134,6 +134,23 @@ struct PendingMessagesTests {
     #expect(pending.rows.count == 1)
   }
 
+  @Test("a failed startup copy only retires its matching queued input")
+  func failedStartupCopy() throws {
+    var pending = PendingMessages()
+    let first = pending.add(text: "same text", attachments: [], transcript: [])
+    let matching = try #require(first)
+    _ = pending.add(text: "same text", attachments: [], transcript: [])
+    var failed = userRow("pending_1", "same text")
+    failed.startupDelivery = .unconfirmed
+    pending.retireEchoes(in: [failed])
+    #expect(pending.rows.count == 2)
+    pending.acknowledge(matching, itemID: nil, pendingID: "pending_1")
+    pending.retireEchoes(in: [failed])
+    #expect(pending.rows.count == 1)
+    pending.retireEchoes(in: [failed, userRow("echo", "same text")])
+    #expect(pending.rows.isEmpty)
+  }
+
   @Test("a blank message shows nothing; files alone show, and any new user row echoes them")
   func blankAndFileOnlyMessages() throws {
     var pending = PendingMessages()

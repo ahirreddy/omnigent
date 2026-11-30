@@ -13,6 +13,8 @@ public struct PendingMessages: Equatable, Sendable {
     let precedingUserRowID: String?
     /// The persisted item, once the server acknowledged it.
     var itemID: String?
+    /// The queued input, when the server identified it before startup.
+    var pendingID: String?
   }
 
   private(set) var entries: [Entry] = []
@@ -49,7 +51,7 @@ public struct PendingMessages: Equatable, Sendable {
     entries.append(
       Entry(
         rowID: rowID, text: trimmed, attachments: attachments,
-        precedingUserRowID: transcript.last { $0.role == .user }?.id))
+        precedingUserRowID: transcript.last { $0.role == .user && $0.startupDelivery == nil }?.id))
     generation += 1
     return rowID
   }
@@ -58,9 +60,11 @@ public struct PendingMessages: Equatable, Sendable {
   /// - Parameters:
   ///   - rowID: The message's row.
   ///   - itemID: The item, when the server persisted one.
-  mutating func acknowledge(_ rowID: String, itemID: String?) {
+  ///   - pendingID: The pending input, when the server queued it.
+  mutating func acknowledge(_ rowID: String, itemID: String?, pendingID: String? = nil) {
     guard let index = entries.firstIndex(where: { $0.rowID == rowID }) else { return }
     entries[index].itemID = itemID
+    entries[index].pendingID = pendingID
   }
 
   /// Removes a message that was not sent.
@@ -78,13 +82,17 @@ public struct PendingMessages: Equatable, Sendable {
   mutating func retireEchoes(in transcript: [Row]) {
     guard !entries.isEmpty else { return }
     let before = entries.count
-    let users = transcript.filter { $0.role == .user && !$0.isEphemeral }
+    let users = transcript.filter {
+      $0.role == .user && !$0.isEphemeral && $0.startupDelivery == nil
+    }
     // A message that reads as a runtime notice ("[System: …]") is echoed as one.
     let echoes = transcript.filter {
       !$0.isEphemeral && ($0.role == .user || $0.activity?.kind == .systemNotice)
     }
     for row in echoes where !claimedRowIDs.contains(row.id) {
-      if let index = entries.firstIndex(where: { $0.itemID == row.id }) {
+      if let index = entries.firstIndex(where: {
+        (row.startupDelivery == nil ? $0.itemID : $0.pendingID) == row.id
+      }) {
         claimedRowIDs.insert(row.id)
         entries.remove(at: index)
       }

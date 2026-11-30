@@ -428,8 +428,19 @@ class ManagedStartupInputs:
             neighbors = await asyncio.to_thread(self._neighbor_item_ids, session_id, item.id)
             if neighbors is not None:
                 preceding, following = neighbors
+                options = (
+                    item.data.startup_options
+                    if isinstance(item.data, (MessageData, SlashCommandData))
+                    else None
+                )
                 failed.append(
-                    {**entry, "preceding_item_ids": preceding, "following_item_ids": following}
+                    {
+                        **entry,
+                        "preceding_item_ids": preceding,
+                        "following_item_ids": following,
+                        "delivery_outcome": (options.delivery_outcome if options else None)
+                        or "unconfirmed",
+                    }
                 )
         return queued, failed
 

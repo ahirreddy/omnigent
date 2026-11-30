@@ -3269,6 +3269,19 @@ class SqlAlchemyConversationStore(ConversationStore):
                 session.delete(row)
             else:
                 row.status = encode_item_status(status)
+                if status == "failed" or expected == "failed":
+                    [decoded] = self._decode_item_data_batch([row.data])
+                    payload = json.loads(decoded)
+                    options = payload.get("startup_options") or {}
+                    if status == "failed":
+                        # A claimed input may have reached the harness before its echo expired.
+                        options["delivery_outcome"] = (
+                            "not_delivered" if expected == "in_progress" else "unconfirmed"
+                        )
+                    else:
+                        options.pop("delivery_outcome", None)
+                    payload["startup_options"] = options
+                    row.data = self._encode_item_data(json.dumps(payload))
             return True
 
         return run_write_transaction(

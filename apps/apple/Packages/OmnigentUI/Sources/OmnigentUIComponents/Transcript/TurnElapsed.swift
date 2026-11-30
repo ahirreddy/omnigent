@@ -81,3 +81,18 @@ struct TurnStatusRow<Glyph: View, Caption: View>: View {
     .accessibilityElement(children: .combine)
   }
 }
+
+/// The delivery evidence for a persisted startup prompt.
+struct StartupDeliveryLabel: View {
+  let outcome: StartupDelivery
+  let rowID: String
+
+  var body: some View {
+    Label(
+      outcome == .notDelivered ? "Not delivered" : "Delivery unconfirmed",
+      systemImage: "exclamationmark.circle"
+    )
+    .font(.caption).foregroundStyle(.secondary)
+    .accessibilityIdentifier("message-undelivered-\(rowID)")
+  }
+}

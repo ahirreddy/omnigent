@@ -18,6 +18,12 @@ nonisolated extension OmnigentUIComponents.Row {
       originSessionId: row.originSessionId,
       questionReplies: row.questionReplies.map {
         OmnigentUIComponents.QuestionReply(question: $0.question, answer: $0.answer)
+      },
+      startupDelivery: row.startupDelivery.map {
+        switch $0 {
+        case .notDelivered: .notDelivered
+        case .unconfirmed: .unconfirmed
+        }
       })
   }
 }

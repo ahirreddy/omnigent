@@ -13262,7 +13262,7 @@
             "title": "External Session Id"
           },
           "failed_inputs": {
-            "description": "Durable managed-startup inputs that were never delivered, e.g. because the sandbox host did not come online. Same shape as `pending_inputs`, in submission order; their file blocks keep ids that still resolve under this session. Each also carries `preceding_item_ids` and `following_item_ids`: up to 20 ids each of the transcript items saved just before it (newest first) and just after it (oldest first). Empty when nothing failed.",
+            "description": "Durable managed-startup inputs the server stopped waiting for. `delivery_outcome` is `not_delivered` for known failures and `unconfirmed` when the harness may have received the input. Older servers omit the outcome. In submission order, their file blocks keep ids that still resolve under this session. Each also carries `preceding_item_ids` and `following_item_ids`: up to 20 ids each of the transcript items saved just before it (newest first) and just after it (oldest first). Empty when nothing failed.",
             "items": {
               "additionalProperties": true,
               "type": "object"
@@ -15525,6 +15525,21 @@
             "default": false,
             "title": "Background Titles Enabled",
             "type": "boolean"
+          },
+          "delivery_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_delivered",
+                  "unconfirmed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Outcome"
           },
           "model_override": {
             "anyOf": [

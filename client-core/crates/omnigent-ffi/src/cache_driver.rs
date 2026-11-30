@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use futures::future::AbortHandle;
 use omnigent_core::message_cache::{
-    self as cache, CacheError, CacheScope, SavedConversation, SavedProjects, SavedSessionList,
+    self as cache, CacheError, CacheScope, SavedProjects, SavedSessionList,
 };
 use omnigent_core::realtime::ConnectionState;
 use omnigent_protocol::{ConversationItem, ServerStreamEvent, SessionListItem, SessionSnapshot};
@@ -380,12 +380,9 @@ impl Engine {
         let Some(session) = driver.saved.session.clone() else {
             return;
         };
-        let saved = SavedConversation::new(
-            now,
-            session,
-            driver.sync.history_items_raw(),
-            &driver.saved.streamed,
-        );
+        let saved = driver
+            .sync
+            .saved_conversation_raw(now, session, &driver.saved.streamed);
         cache.save_conversation(&scope, session_id, saved);
     }
 

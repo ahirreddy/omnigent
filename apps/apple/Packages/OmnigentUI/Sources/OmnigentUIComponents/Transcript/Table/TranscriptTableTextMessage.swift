@@ -67,6 +67,11 @@
       }
     }
 
+    private static func promptStatus(_ message: Row) -> TranscriptTableAccessory? {
+      if let outcome = message.startupDelivery { return .startupDelivery(outcome) }
+      return message.interrupted ? .interrupted : nil
+    }
+
     /// The message row `row` shows, when a text cell can draw all of it at `ramp`.
     /// - Parameters:
     ///   - row: The row.
@@ -110,7 +115,7 @@
           split: MessageTextSplits.shared.split(body.markdown, ramp: ramp),
           entries: attachments + body.entries + unsupported, promptFold: body.fold)
         made = made.fromSession(message.originSessionId, expands: expandsOrigin, ramp: ramp)
-        if message.interrupted { made.belowBubble = .interrupted }
+        made.belowBubble = promptStatus(message)
         // A shared session shows another author's initials beside their prompt.
         if decoration.showsAvatar { made.avatar = message.author }
       case .tool:

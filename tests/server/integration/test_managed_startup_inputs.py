@@ -1301,6 +1301,7 @@ async def test_undelivered_inputs_name_the_transcript_items_around_them(
     await startup.record_launch_failure(session_id, "spend limit reached")
     snapshot = (await env.client.get(f"/v1/sessions/{session_id}")).json()
     first, second = snapshot["failed_inputs"]
+    assert first["delivery_outcome"] == second["delivery_outcome"] == "not_delivered"
     # Each side names the nearest 20 items, skipping the other undelivered input.
     assert first["preceding_item_ids"] == []
     assert first["following_item_ids"] == earlier[:20]
@@ -1636,6 +1637,8 @@ async def test_unconfirmed_native_submission_stops_holding_later_inputs(
 
     [failed] = env.conv_store.list_pending_inputs(session_id)
     assert failed.id == entry.id and failed.status == "failed"
+    _, [copy] = await startup.snapshot(session_id)
+    assert copy["delivery_outcome"] == "unconfirmed"
     assert not await startup.has_undelivered(session_id)
     assert pending_inputs.pending_id_for_stable_id(session_id, entry.id) is None
     [notice] = env.conv_store.list_items(session_id).data

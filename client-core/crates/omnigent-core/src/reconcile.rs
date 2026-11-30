@@ -524,10 +524,12 @@ pub fn history_snapshot(
         .iter()
         .map(|request| Decision::pending(request.clone(), &session.id))
         .collect();
+    let mut rows = history_rows(items)?;
+    LiveReducer::place_failed_inputs(&mut rows, &session.failed_inputs, items.iter());
     Ok(ConversationSnapshot {
         revision: 0,
         header,
-        rows: history_rows(items)?,
+        rows,
         decisions,
         event_state: event_state_from_snapshot(session),
     })
@@ -1108,6 +1110,7 @@ impl ConversationSync {
         let applied = reducer.apply(&event);
         self.reducer = Some(reducer);
         let mut outcome = applied?;
+        self.older.settle_startup(&event);
         self.ledger.record_event(&self.session_id, &event);
         if let Some(request) = &outcome.effects.browser_action {
             if self.browser_actions.contains(&request.action_id) {
@@ -1189,14 +1192,7 @@ impl ConversationSync {
         };
         // Composed on a copy so a read that cannot be shown leaves paging as it was.
         let mut older = self.older.clone();
-        let inherited_before = crate::session_tools::side_chat_inherited_before(
-            session.labels.value(),
-            session.harness.value().map(String::as_str),
-            session.created_at,
-        );
-        let (own, older_cursor) = older::own_items(items, older_cursor, inherited_before);
-        let items = older.compose(&own, older_cursor);
-        older.inherited_before = inherited_before;
+        let items = older.compose_snapshot(session, items, older_cursor);
         let authoritative = history_snapshot(session, &items, header)?;
         let mut current = self.baseline.clone().map_or_else(
             || LiveReducer::new(authoritative.clone()),
@@ -1207,7 +1203,9 @@ impl ConversationSync {
         );
         let mut again = self.hydration_requested_again();
         for event in &self.buffered {
-            again |= current.apply(event)?.effects.reconcile;
+            let effects = current.apply(event)?.effects;
+            older.settle_startup(event);
+            again |= effects.reconcile;
         }
         // What the stream said about the turn during the read is newer than the read.
         let mut header = authoritative.header;

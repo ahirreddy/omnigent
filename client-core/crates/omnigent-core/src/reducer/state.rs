@@ -282,6 +282,8 @@ pub struct Row {
     pub response_id: Option<String>,
     /// The reply was cut off by a stop or interrupt.
     pub interrupted: bool,
+    /// The disposition of a startup input which has no transcript item.
+    pub startup_delivery: Option<omnigent_protocol::sessions::StartupDelivery>,
     /// The human author.
     pub author: Option<String>,
     /// The agent that wrote it.
@@ -310,6 +312,7 @@ impl Row {
             call_id: None,
             response_id: None,
             interrupted: false,
+            startup_delivery: None,
             author: None,
             agent: None,
             created_at: None,

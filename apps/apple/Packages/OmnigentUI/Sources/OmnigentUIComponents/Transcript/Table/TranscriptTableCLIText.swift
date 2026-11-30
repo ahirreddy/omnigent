@@ -38,7 +38,8 @@ nonisolated struct TranscriptTableCLIText: Sendable {
       // The hosted prompt preserves links across CLI quote and command runs.
       guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
         !message.text.isEmpty, message.attachments.isEmpty,
-        message.activity == nil, !message.interrupted, message.originSessionId == nil,
+        message.activity == nil, !message.interrupted, message.startupDelivery == nil,
+        message.originSessionId == nil,
         let spec = spec(of: message, rendering: rendering, linked: decoration.linkedText)
       else { return nil }
       return Self(

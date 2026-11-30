@@ -374,6 +374,15 @@ impl LiveReducer {
             E::SessionInputConsumed(consumed) => {
                 let item = consumed.data.item()?;
                 let mut effects = self.commit_item(item)?;
+                if let Some(id) = &consumed.data.cleared_pending_id
+                    && let Some(at) = self
+                        .snap
+                        .rows
+                        .iter()
+                        .position(|row| row.startup_delivery.is_some() && row.id == *id)
+                {
+                    self.remove_row(at);
+                }
                 effects.consumed_item_id = Some(consumed.data.item_id.clone());
                 effects
                     .consumed_pending_id

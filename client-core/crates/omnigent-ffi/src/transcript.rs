@@ -161,6 +161,25 @@ impl From<FailureRecovery> for omnigent_core::recovery::FailureRecovery {
     }
 }
 
+/// The server's disposition for a startup prompt without a transcript item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum StartupDelivery {
+    /// The prompt never reached the harness.
+    NotDelivered,
+    /// The harness did not confirm receipt.
+    Unconfirmed,
+}
+
+impl From<omnigent_protocol::sessions::StartupDelivery> for StartupDelivery {
+    fn from(value: omnigent_protocol::sessions::StartupDelivery) -> Self {
+        use omnigent_protocol::sessions::StartupDelivery as Outcome;
+        match value {
+            Outcome::NotDelivered => Self::NotDelivered,
+            Outcome::Unconfirmed => Self::Unconfirmed,
+        }
+    }
+}
+
 /// One transcript or activity row, keyed by a stable id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct Row {
@@ -200,6 +219,9 @@ pub struct Row {
     /// order, which `text` shows as the web does. Empty for any other row.
     #[uniffi(default)]
     pub question_replies: Vec<QuestionReply>,
+    /// The disposition of a startup input which has no transcript item.
+    #[uniffi(default)]
+    pub startup_delivery: Option<StartupDelivery>,
 }
 
 /// One edit to the row list. Apply in order; indexes are positions after every earlier op.
@@ -480,6 +502,7 @@ impl From<core::Row> for Row {
             agent: row.agent,
             created_at: row.created_at,
             origin_session_id: row.origin_session_id,
+            startup_delivery: row.startup_delivery.map(Into::into),
             question_replies: row.question_replies.into_iter().map(Into::into).collect(),
         }
     }

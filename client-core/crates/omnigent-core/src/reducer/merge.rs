@@ -71,7 +71,11 @@ impl LiveReducer {
             .collect();
         let mut anchors: BTreeMap<String, String> = BTreeMap::new();
         let mut stale_text: BTreeSet<String> = BTreeSet::new();
-        for message in &authoritative.rows {
+        for message in authoritative
+            .rows
+            .iter()
+            .filter(|row| row.startup_delivery.is_none())
+        {
             let matched = previews.iter().enumerate().find(|(_, preview)| {
                 preview.id == message.id
                     || self.matches_activity(preview, message)

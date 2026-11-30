@@ -2577,9 +2577,10 @@ class SessionResponse(BaseModel):
         Ordinary native sends use the in-memory
         :mod:`omnigent.runtime.pending_inputs` index; startup inputs also
         survive server restart in the conversation store.
-    :param failed_inputs: Durable managed-startup inputs that were never
-        delivered, e.g. because the sandbox host did not come online. Same
-        shape as ``pending_inputs``, in submission order; their file blocks
+    :param failed_inputs: Durable managed-startup inputs the server stopped
+        waiting for. ``delivery_outcome`` is ``not_delivered`` for known failures
+        and ``unconfirmed`` when the harness may have received the input. Older
+        servers omit the outcome. In submission order, their file blocks
         keep ids that still resolve under this session. Each also carries
         ``preceding_item_ids`` and ``following_item_ids``: up to 20 ids each
         of the transcript items saved just before it (newest first) and just

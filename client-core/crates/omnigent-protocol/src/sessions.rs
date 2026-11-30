@@ -270,6 +270,35 @@ pub struct PendingInput {
     pub created_by: Option<String>,
 }
 
+/// How far a failed startup submission got before the server stopped waiting for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupDelivery {
+    /// The server knows that the input did not reach the harness.
+    NotDelivered,
+    /// Delivery was attempted without a receipt, or an older server did not distinguish the cause.
+    #[default]
+    #[serde(other)]
+    Unconfirmed,
+}
+
+/// An input which stopped waiting for delivery, with its nearest transcript neighbors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedInput {
+    /// Message content and submitting identity.
+    #[serde(flatten)]
+    pub input: PendingInput,
+    /// Older servers reported refused and unacknowledged submissions in the same array.
+    #[serde(default)]
+    pub delivery_outcome: StartupDelivery,
+    /// Items saved before the input, newest first. Older servers omit both lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preceding_item_ids: Option<Vec<String>>,
+    /// Items saved after the input, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following_item_ids: Option<Vec<String>>,
+}
+
 /// The caller's permission level on a session (`permission_level`): 1 view and pin, 2 edit and
 /// rename, 4 owner. Unknown means read-only (fail closed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -582,6 +611,13 @@ pub struct SessionSnapshot {
     /// Accepted messages awaiting consumption.
     #[serde(default, deserialize_with = "null_as_default")]
     pub pending_inputs: Vec<PendingInput>,
+    /// Durable startup messages the server stopped waiting to deliver or confirm.
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub failed_inputs: Vec<FailedInput>,
     /// Workspace path.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub workspace: Field<String>,

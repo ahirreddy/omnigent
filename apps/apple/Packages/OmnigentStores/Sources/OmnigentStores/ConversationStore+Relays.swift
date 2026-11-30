@@ -46,7 +46,7 @@ extension ConversationStore {
   func messageAccepted(_ rowID: String?, _ sent: MessageSent) {
     guard let rowID else { return }
     sendingListStatus[rowID] = nil
-    pendingMessages.acknowledge(rowID, itemID: sent.itemId)
+    pendingMessages.acknowledge(rowID, itemID: sent.itemId, pendingID: sent.pendingId)
     retireEchoedMessages()
     digestRows()
   }

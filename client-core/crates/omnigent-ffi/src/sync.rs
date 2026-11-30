@@ -285,9 +285,14 @@ impl ConversationSync {
         lock(&self.inner).published().is_some()
     }
 
-    /// The history held, for this device's saved copy.
-    pub(crate) fn history_items_raw(&self) -> core::HistoryItems {
-        lock(&self.inner).history_for_cache()
+    /// Captures one consistent snapshot for this device's saved copy.
+    pub(crate) fn saved_conversation_raw(
+        &self,
+        now: u64,
+        session: SessionSnapshot,
+        streamed: &[ConversationItem],
+    ) -> omnigent_core::message_cache::SavedConversation {
+        lock(&self.inner).saved_conversation(now, session, streamed)
     }
 
     /// Shows this device's saved copy before the first hydration.

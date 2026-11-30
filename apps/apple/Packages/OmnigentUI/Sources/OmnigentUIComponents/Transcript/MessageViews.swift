@@ -80,6 +80,7 @@ struct MessageRowView: View, Equatable {
           AuthorAvatar(name: author)
         }
       }
+      if let outcome = row.startupDelivery { StartupDeliveryLabel(outcome: outcome, rowID: row.id) }
       if row.interrupted { InterruptedLabel(rowID: row.id) }
       if !isCollapsedOrigin {
         MessageActionRow(

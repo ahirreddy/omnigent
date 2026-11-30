@@ -43,6 +43,7 @@ struct MessageActionItem: Identifiable {
           kind: .copy, title: "Copy", menuTitle: "Copy", systemImage: "doc.on.doc",
           identifier: "message-copy-\(row.id)", perform: { Pasteboard.copy(text) }))
     }
+    guard row.startupDelivery == nil else { return items }
     if let edit = actions.editSentMessage, isEditable(row, viewerID: actions.viewerID) {
       items.append(
         Self(
@@ -94,7 +95,8 @@ struct MessageActionItem: Identifiable {
   /// A message Edit and resend can copy, as on the web: one the server has (not a message still
   /// being sent), with text, written by the viewer or by no one in particular.
   static func isEditable(_ row: Row, viewerID: String?) -> Bool {
-    row.role == .user && !row.isEphemeral && !row.isStreaming && row.activity == nil
+    row.role == .user && row.startupDelivery == nil && !row.isEphemeral && !row.isStreaming
+      && row.activity == nil
       && !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && (row.author == nil || row.author == viewerID)
   }

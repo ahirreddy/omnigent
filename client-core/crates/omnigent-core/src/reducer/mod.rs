@@ -22,6 +22,7 @@
 mod activity;
 mod children;
 mod events;
+mod failed_inputs;
 mod live;
 mod markers;
 mod merge;

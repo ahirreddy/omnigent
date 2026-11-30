@@ -56,6 +56,8 @@ pub struct OlderHistoryRequest {
 /// The history known above the newest page.
 #[derive(Debug, Clone, Default)]
 pub(super) struct OlderHistory {
+    /// Startup messages without receipts, repositioned as more of their neighbors become visible.
+    pub(super) failed_inputs: Vec<omnigent_protocol::sessions::FailedInput>,
     /// Known items older than `newest`, oldest first.
     items: Vec<ConversationItem>,
     /// The newest page as last read, oldest first.
@@ -126,6 +128,42 @@ impl OlderHistory {
         project_history_rows(page.iter().chain(needed), &outputs)
     }
 
+    pub(super) fn compose_snapshot(
+        &mut self,
+        session: &omnigent_protocol::SessionSnapshot,
+        items: &[ConversationItem],
+        older_cursor: Option<&str>,
+    ) -> Vec<ConversationItem> {
+        self.inherited_before = crate::session_tools::side_chat_inherited_before(
+            session.labels.value(),
+            session.harness.value().map(String::as_str),
+            session.created_at,
+        );
+        self.failed_inputs.clone_from(&session.failed_inputs);
+        let (own, cursor) = own_items(items, older_cursor, self.inherited_before);
+        self.compose(&own, cursor)
+    }
+
+    pub(super) fn settle_startup(&mut self, event: &omnigent_protocol::ServerStreamEvent) {
+        let omnigent_protocol::ServerStreamEvent::SessionInputConsumed(consumed) = event else {
+            return;
+        };
+        let Some(id) = &consumed.data.cleared_pending_id else {
+            return;
+        };
+        let count = self.failed_inputs.len();
+        self.failed_inputs
+            .retain(|input| input.input.pending_id != *id);
+        if self.failed_inputs.len() != count
+            && let Ok(item) = consumed.data.item()
+        {
+            // A receipt replayed over a stale read also belongs in the next on-disk snapshot.
+            if !self.newest.iter().any(|known| known.id == item.id) {
+                self.newest.push(item);
+            }
+        }
+    }
+
     /// The newest page landed with `page` (oldest first) and its cursor for older items.
     /// Returns the whole known history, oldest first.
     pub(super) fn compose(
@@ -182,8 +220,14 @@ impl OlderHistory {
         }
     }
 
-    fn restore(&mut self, history: HistoryItems, inherited_before: Option<i64>) {
+    fn restore(
+        &mut self,
+        history: HistoryItems,
+        inherited_before: Option<i64>,
+        failed_inputs: Vec<omnigent_protocol::sessions::FailedInput>,
+    ) {
         *self = Self {
+            failed_inputs,
             items: history.older,
             newest: history.newest,
             cursor: history.cursor,
@@ -262,8 +306,21 @@ impl ConversationSync {
                 cursor: saved.older_cursor.clone(),
             },
             inherited_before,
+            session.failed_inputs,
         );
         Ok(self.adopt(snapshot))
+    }
+
+    /// Saves the latest startup delivery evidence alongside the history and subsequent stream items.
+    #[must_use]
+    pub fn saved_conversation(
+        &self,
+        now: u64,
+        mut session: omnigent_protocol::SessionSnapshot,
+        streamed: &[ConversationItem],
+    ) -> SavedConversation {
+        session.failed_inputs.clone_from(&self.older.failed_inputs);
+        SavedConversation::new(now, session, self.history_for_cache(), streamed)
     }
 
     /// The next older page and its current generation, without marking it as loading.
@@ -343,7 +400,14 @@ impl ConversationSync {
         let changes = self
             .reducer
             .as_mut()
-            .map(|reducer| reducer.prepend_history(rows))
+            .map(|reducer| {
+                let mut changes = reducer.prepend_history(rows);
+                changes.rows.extend(reducer.reposition_failed_inputs(
+                    &self.older.failed_inputs,
+                    self.older.items.iter().chain(&self.older.newest),
+                ));
+                changes
+            })
             .unwrap_or_default();
         Ok(self.publish(changes))
     }

@@ -612,3 +612,147 @@ fn answered_cards_recover_plan_verdicts_and_only_recorded_answers() {
     assert_eq!(cards[1].title, "Plan rejected");
     assert_eq!(cards[1].detail("feedback"), Some("Add a rollback step."));
 }
+
+#[test]
+fn failed_startup_messages_keep_their_place_on_page_and_cached_reopen() {
+    let snapshot = SessionSnapshot::from_value(serde_json::json!({
+        "id":"conv_a","status":"idle","created_at":10,
+        "pending_inputs":[{"pending_id":"waiting","content":"same text"}],
+        "failed_inputs":[
+            {"pending_id":"first","created_by":"reader", "delivery_outcome":"not_delivered",
+             "content":[{"type":"input_text","text":"same text"},{"type":"input_file","file_id":"file_1","filename":"notes.txt"}],
+             "preceding_item_ids":["hidden"],"following_item_ids":["after"]},
+            {"pending_id":"second","content":"unconfirmed", "delivery_outcome":"unconfirmed",
+             "preceding_item_ids":["unknown"],"following_item_ids":["after"]}
+        ]
+    })).unwrap();
+    let mut sync = ConversationSync::new("conv_a");
+    let request = sync.open_stream();
+    sync.finish_hydration_page(
+        &request,
+        &snapshot,
+        &[message("new", "same text")],
+        Some("new"),
+    )
+    .unwrap();
+    let initial = ["first", "second", "new"];
+    assert_eq!(row_ids(&sync), initial);
+    let rows = &sync.published().unwrap().rows;
+    assert_eq!(rows[0].text, "same text");
+    assert_eq!(rows[0].author.as_deref(), Some("reader"));
+    assert_eq!(rows[0].attachments[0].reference.as_deref(), Some("file_1"));
+    assert_eq!(
+        rows[0].startup_delivery,
+        Some(omnigent_protocol::sessions::StartupDelivery::NotDelivered)
+    );
+    let cached = SavedConversation::new(0, snapshot.clone(), sync.history_for_cache(), &[]);
+    let cache = decode_conversation(&encode_conversation(&cached).unwrap(), "conv_a").unwrap();
+    let mut reopened = ConversationSync::new("conv_a");
+    reopened.restore_saved(&cache).unwrap();
+    assert_eq!(row_ids(&reopened), initial);
+    let page = [
+        message("before", "before"),
+        ConversationItem::from_value(serde_json::json!({
+            "id":"hidden","type":"message","role":"user","is_meta":true,"content":"context"
+        }))
+        .unwrap(),
+        message("after", "after"),
+    ];
+    for reader in [&mut sync, &mut reopened] {
+        let mut applied = reader.published().unwrap().rows.clone();
+        let next = reader.begin_older_history().unwrap();
+        let result = reader.finish_older_history(&next, &page, None).unwrap();
+        crate::reducer::apply_row_ops(&mut applied, &result.changes.rows).unwrap();
+        assert_eq!(reader.published().unwrap().rows, applied);
+        assert_eq!(
+            row_ids(reader),
+            ["before", "first", "second", "after", "new"]
+        );
+    }
+    let again = sync.open_stream();
+    sync.finish_hydration_page(
+        &again,
+        &idle_session(),
+        &[message("new", "same text")],
+        None,
+    )
+    .unwrap();
+    assert_eq!(row_ids(&sync), ["new"]);
+}
+
+#[test]
+fn an_exact_late_receipt_retires_only_its_copy_across_paging_and_cache() {
+    let session = SessionSnapshot::from_value(serde_json::json!({
+        "id":"conv_a","created_at":10,"status":"idle","failed_inputs":[
+            {"pending_id":"unconfirmed","content":"same text"},
+            {"pending_id":"still_waiting","content":"same text"},
+            {"pending_id":"committed_id","content":"superseded"}
+        ]
+    }))
+    .unwrap();
+    let mut sync = ConversationSync::new("conv_a");
+    let first = sync.open_stream();
+    let newest = [message("committed_id", "same text")];
+    sync.finish_hydration_page(&first, &session, &newest, Some("committed_id"))
+        .unwrap();
+    assert_eq!(
+        row_ids(&sync),
+        ["committed_id", "unconfirmed", "still_waiting"]
+    );
+    let in_flight = sync.request_hydration().unwrap();
+    let receipt = serde_json::json!({
+        "type":"session.input.consumed","data":{"type":"message","item_id":"confirmed",
+        "cleared_pending_id":"unconfirmed","data":{"role":"user","content":"same text"}}
+    });
+    sync.handle_event(receipt).unwrap();
+    assert_eq!(
+        row_ids(&sync),
+        ["committed_id", "still_waiting", "confirmed"]
+    );
+    sync.finish_hydration_page(&in_flight, &session, &newest, Some("committed_id"))
+        .unwrap();
+    let page = sync.begin_older_history().unwrap();
+    sync.finish_older_history(&page, &[message("early", "early")], None)
+        .unwrap();
+    assert_eq!(
+        row_ids(&sync),
+        ["early", "committed_id", "confirmed", "still_waiting"]
+    );
+    let saved = sync.saved_conversation(0, session, &[]);
+    assert!(
+        saved
+            .session
+            .failed_inputs
+            .iter()
+            .all(|input| input.input.pending_id != "unconfirmed")
+    );
+    let mut reopened = ConversationSync::new("conv_a");
+    reopened.restore_saved(&saved).unwrap();
+    assert_eq!(row_ids(&reopened), row_ids(&sync));
+}
+
+#[test]
+fn legacy_failed_startup_message_in_side_chat_uses_notice_and_retains_uncertainty() {
+    let snapshot = SessionSnapshot::from_value(serde_json::json!({
+        "id":"side", "created_at":10, "status":"idle", "harness":"claude-native",
+        "labels":{"omnigent.side_chat":"1"},"failed_inputs":[{"pending_id":"old","content":"side input"}]
+    })).unwrap();
+    let mut parent = message("parent", "parent history");
+    parent.created_at = Some(2);
+    let mut own = message("own", "own history");
+    own.created_at = Some(11);
+    let notice = ConversationItem::from_value(
+        serde_json::json!({"id":"notice", "type":"error", "created_at":12,
+        "code":"startup_input_failed", "message":"Startup failed", "source":"execution"}),
+    )
+    .unwrap();
+    let mut sync = ConversationSync::new("side");
+    let request = sync.open_stream();
+    sync.finish_hydration_page(&request, &snapshot, &[parent, own, notice], None)
+        .unwrap();
+    assert_eq!(row_ids(&sync), ["own", "old", "notice"]);
+    assert_eq!(
+        sync.published().unwrap().rows[1].startup_delivery,
+        Some(omnigent_protocol::sessions::StartupDelivery::Unconfirmed)
+    );
+}

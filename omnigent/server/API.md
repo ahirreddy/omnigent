@@ -521,8 +521,10 @@ Fields:
     which already carry the message in `items`.
 
   failed_inputs (array, default `[]`)
-    Saved startup inputs (see `initial_input` below) that were never
-    delivered, e.g. because the managed sandbox host did not come online.
+    Saved startup inputs (see `initial_input` below) whose delivery failed or
+    could not be confirmed. `delivery_outcome` is `not_delivered` for a known
+    refusal and `unconfirmed` when the harness may have received the input.
+    Older servers omit the outcome.
     Same `{pending_id, content, created_by?}` shape as `pending_inputs`, in
     submission order. File blocks keep their `file_id`, so attachments stay
     downloadable from this session. Each also carries `preceding_item_ids`

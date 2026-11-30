@@ -88,6 +88,7 @@ struct CLIUserBand: View, Equatable {
       if let activity = row.activity {
         UnsupportedContentView(activity: activity, rowID: row.id)
       }
+      if let outcome = row.startupDelivery { StartupDeliveryLabel(outcome: outcome, rowID: row.id) }
       if row.interrupted { CLIInterruptedLine(rowID: row.id) }
     }
     .cliMarker(Text(verbatim: "\u{203A}").foregroundStyle(palette.prompt.color))

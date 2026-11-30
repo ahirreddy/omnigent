@@ -208,6 +208,14 @@ nonisolated public struct QuestionReply: Hashable, Sendable {
   }
 }
 
+/// The server's disposition for a startup prompt without a transcript item.
+nonisolated public enum StartupDelivery: Hashable, Sendable {
+  /// The prompt never reached the harness.
+  case notDelivered
+  /// The harness did not confirm receipt.
+  case unconfirmed
+}
+
 /// One transcript or activity row, keyed by a stable id.
 nonisolated public struct Row: Hashable, Sendable, Identifiable {
   /// Stable id: the server item id, or `live:...` / `event:...` for previews.
@@ -243,6 +251,8 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
   /// A user message that is only a reply to Codex async questions: each answered question, in
   /// order, which ``text`` shows as the web does. Empty for any other row.
   public var questionReplies: [QuestionReply]
+  /// The disposition of a startup input which has no transcript item.
+  public var startupDelivery: StartupDelivery?
 
   /// Creates a row.
   /// - Parameters:
@@ -262,13 +272,14 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
   ///   - createdAt: When the server wrote it.
   ///   - originSessionId: The session that sent it.
   ///   - questionReplies: The questions it answers.
+  ///   - startupDelivery: The disposition of a startup input without a committed item.
   public init(
     id: String, role: RowRole, text: String = "", isStreaming: Bool = false,
     activity: Activity? = nil, attachments: [Attachment] = [], callId: String? = nil,
     responseId: String? = nil, interrupted: Bool = false, author: String? = nil,
     agent: String? = nil, isEphemeral: Bool = false, isActivityOnly: Bool = false,
     createdAt: Date? = nil, originSessionId: String? = nil,
-    questionReplies: [QuestionReply] = []
+    questionReplies: [QuestionReply] = [], startupDelivery: StartupDelivery? = nil
   ) {
     self.id = id
     self.role = role
@@ -286,5 +297,6 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
     self.createdAt = createdAt
     self.originSessionId = originSessionId
     self.questionReplies = questionReplies
+    self.startupDelivery = startupDelivery
   }
 }
