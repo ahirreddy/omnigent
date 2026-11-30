@@ -66,6 +66,39 @@
       #expect(scroll.contentView.bounds.minX > 0)
     }
 
+    @Test("A right-aligned number stays at the same pixel when its field editor opens")
+    func focusedGlyphPosition() throws {
+      let table = MarkdownTable(
+        header: [AttributedString("Long numeric column heading")],
+        rows: [[AttributedString("144")]],
+        alignments: [.trailing])
+      let window = OffscreenWindow(
+        MacMarkdownTable(table: table), width: 320, height: 200, appearance: .aqua)
+      defer { window.close() }
+      let field = try #require(
+        window.allViews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "144" })
+      let image = try #require(field.bitmapImageRepForCachingDisplay(in: field.bounds))
+      field.cacheDisplay(in: field.bounds, to: image)
+      let ink = try #require(
+        (0..<image.pixelsWide).first { column in
+          (0..<image.pixelsHigh).contains { row in
+            guard let color = image.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else {
+              return false
+            }
+            return color.alphaComponent > 0.6
+              && max(color.redComponent, color.greenComponent, color.blueComponent) < 0.5
+          }
+        })
+      let atRest = field.bounds.width * CGFloat(ink) / CGFloat(image.pixelsWide)
+      let origin = window.window.convertPoint(toScreen: field.convert(NSPoint.zero, to: nil))
+      try window.click(field)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      let glyph = unsafe editor.firstRect(
+        forCharacterRange: NSRange(location: 0, length: 1), actualRange: nil)
+      #expect(abs(glyph.minX - origin.x - atRest) < 4)
+      #expect(atRest > field.bounds.width / 2)
+    }
+
     @Test("Interactive links, workspace citations and inline math retain their Markdown controls")
     func interactiveCells() {
       var link = AttributedString("docs")

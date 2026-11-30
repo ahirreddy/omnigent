@@ -83,16 +83,31 @@
             let text = builder.inline(
               value, size: style.ramp.body, weight: rowIndex == 0 ? .semibold : .regular,
               codeSize: style.ramp.body, color: palette.text)
-            if field.attributedStringValue != text { field.attributedStringValue = text }
             let alignment = column < table.alignments.count ? table.alignments[column] : .leading
             field.alignment =
               alignment == .center ? .center : (alignment == .trailing ? .right : .left)
+            let displayed = aligned(text, to: field.alignment)
+            if field.attributedStringValue != displayed { field.attributedStringValue = displayed }
             let natural = min(MessageTableColumns.maximum, field.fittingSize.width.rounded(.up))
             widths[column] = max(widths[column], natural)
             index += 1
           }
         }
         place(rows: rows, widths: widths)
+      }
+
+      /// The label draws its attributed text, while the shared field editor reads the control's alignment.
+      private func aligned(_ text: NSAttributedString, to alignment: NSTextAlignment)
+        -> NSAttributedString
+      {
+        guard alignment != .left else { return text }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byWordWrapping
+        let displayed = NSMutableAttributedString(attributedString: text)
+        displayed.addAttribute(
+          .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        return displayed
       }
 
       private func place(rows: [[AttributedString]], widths: [CGFloat]) {
