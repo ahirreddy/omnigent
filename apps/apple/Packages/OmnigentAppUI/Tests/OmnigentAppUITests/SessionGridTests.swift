@@ -110,6 +110,18 @@ struct SessionGridTests {
       tabs.showChat("conv_a")
       tabs.show(.grid(grid.id))
       #expect(tabs.currentGrid?.name == "Workspace comparison")
+
+      let screen = mounted.screen
+      try screen.click(center(of: "grid-pane-title-conv_a", in: screen))
+      #expect(tabs.currentSessionID == "conv_a")
+      try screen.click(center(of: "arrange-panes", in: screen))
+      try await settle(screen, untilShowing: "Remove from Grid")
+      try screen.click(center(of: "arrange-pane-conv_b", in: screen))
+      try screen.click(center(of: "arrange-close-pane", in: screen))
+      try await settle(screen, until: "the surviving conversation") {
+        screen.window.attachedSheet == nil && tabs.page == .session("conv_a")
+      }
+      #expect(tabs.group("conv_b").tabs.first?.content == .chat(sessionID: "conv_b"))
     }
   }
 #endif

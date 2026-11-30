@@ -86,7 +86,8 @@ private struct SessionGridPage: View {
         PaneArrangerButton(
           layout: grid.layout, focused: tabs.currentSessionID ?? grid.lastActive,
           title: { title($0) ?? $0 }, select: tabs.focusGridCell,
-          apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) })
+          apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) },
+          closeLabel: "Remove from Grid", closeTab: tabs.removeGridCell)
         Button("Workspace", systemImage: "sidebar.right") { tabs.shownPanel.wrappedValue.toggle() }
           .labelStyle(.iconOnly).help("Toggle Workspace")
       }
@@ -141,14 +142,26 @@ private struct SessionGridPage: View {
     return actions
   }
 
+  private func gridCellTitle(_ cell: SidebarGrid) -> some View {
+    Button {
+      tabs.focusGridCell(cell.id)
+    } label: {
+      HStack(spacing: 5) {
+        if let number = grid.layout.paneNumbers[cell.id] { PaneNumberBadge(number) }
+        Text(cell.title)
+      }
+    }
+    .buttonStyle(.plain).lineLimit(1)
+    .accessibilityIdentifier("grid-pane-title-\(cell.id)")
+    .gridCellDrag(cell.id, grid: grid.id, account: tabs.gridAccount)
+  }
+
   private func gridCell(_ cell: SidebarGrid) -> some View {
     let conversation = chat(cell.id)
     let focused = cell.id == tabs.currentSessionID
     return VStack(spacing: 0) {
       HStack {
-        Button(cell.title) { tabs.focusGridCell(cell.id) }
-          .buttonStyle(.plain).lineLimit(1)
-          .gridCellDrag(cell.id, grid: grid.id, account: tabs.gridAccount)
+        gridCellTitle(cell)
         Spacer()
         if conversation?.state.terminalAvailable == true {
           let terminal = tabs.viewMode(cell.id) == .terminal
@@ -163,8 +176,10 @@ private struct SessionGridPage: View {
           tabs.showChat(cell.id)
         }
         .labelStyle(.iconOnly)
-        Button("Close Pane", systemImage: "xmark") { tabs.removeGridCell(cell.id) }
-          .labelStyle(.iconOnly)
+        Button("Remove \(cell.title) from Grid", systemImage: "xmark") {
+          tabs.removeGridCell(cell.id)
+        }
+        .labelStyle(.iconOnly).help("Remove \(cell.title) from this grid")
       }
       .buttonStyle(.borderless).padding(.horizontal, 8).padding(.vertical, 4)
       .background(focused ? Color.accentColor.opacity(0.16) : .clear)

@@ -11,6 +11,7 @@ public struct PaneArrangerButton: View {
   let available: [TabItemState]
   let insert: ((String, String, TabPaneEdge) -> Void)?
   let hide: ((String) -> Void)?
+  let closeLabel: LocalizedStringKey
   let closeTab: ((String) -> Void)?
   @State private var presented = false
   @State private var afterDismiss: (() -> Void)?
@@ -21,7 +22,7 @@ public struct PaneArrangerButton: View {
     select: @escaping (String) -> Void, apply: @escaping (PaneLayout<String>, String) -> Void,
     split: ((String, TerminalSplitAxis) -> Void)? = nil, available: [TabItemState] = [],
     insert: ((String, String, TabPaneEdge) -> Void)? = nil, hide: ((String) -> Void)? = nil,
-    closeTab: ((String) -> Void)? = nil
+    closeLabel: LocalizedStringKey = "Close Tab", closeTab: ((String) -> Void)? = nil
   ) {
     self.layout = layout
     self.focused = focused
@@ -32,6 +33,7 @@ public struct PaneArrangerButton: View {
     self.available = available
     self.insert = insert
     self.hide = hide
+    self.closeLabel = closeLabel
     self.closeTab = closeTab
   }
 
@@ -53,7 +55,7 @@ public struct PaneArrangerButton: View {
   private var editor: some View {
     PaneLayoutEditor(
       layout: layout, focused: focused, title: title, select: select, apply: apply,
-      split: split, available: available, insert: insert, hide: hide,
+      split: split, available: available, insert: insert, hide: hide, closeLabel: closeLabel,
       closeTab: closeTab.map { close in
         { id in
           // The tab can need a confirmation sheet of its own.
@@ -78,6 +80,7 @@ private struct PaneLayoutEditor: View {
   let available: [TabItemState]
   let insert: ((String, String, TabPaneEdge) -> Void)?
   let hide: ((String) -> Void)?
+  let closeLabel: LocalizedStringKey
   let closeTab: ((String) -> Void)?
   @Environment(\.dismiss) private var dismiss
   @State private var partner: String?
@@ -136,8 +139,9 @@ private struct PaneLayoutEditor: View {
             }
           }
           if let closeTab {
-            Button("Close Tab") { closeTab(focused) }
-              .help("Close \(title(focused))")
+            Button(closeLabel) { closeTab(focused) }
+              .help(title(focused))
+              .accessibilityIdentifier("arrange-close-pane")
           }
         }
         if let split {
