@@ -218,13 +218,12 @@
 
     // MARK: Cursor rects
 
-    /// Whether the window keeps its cursor rects while a reader scrolls and rebuilds them once
-    /// the scroll ends: each step's rebuild redoes every view's and waits on the window server.
-    /// `omnigent:transcript-cursor-rects live` rebuilds them at every step.
+    /// Pausing cursor rects is opt-in: enabling them after a scroll synchronously asks the
+    /// window server which window is under the pointer.
     static let pausesCursorRects = pausesCursorRects(in: .standard)
 
     static func pausesCursorRects(in defaults: UserDefaults) -> Bool {
-      defaults.string(forKey: "omnigent:transcript-cursor-rects") != "live"
+      defaults.string(forKey: "omnigent:transcript-cursor-rects") == "paused"
     }
 
     /// Pauses the window's cursor rects while the reader scrolls, or gives them back.

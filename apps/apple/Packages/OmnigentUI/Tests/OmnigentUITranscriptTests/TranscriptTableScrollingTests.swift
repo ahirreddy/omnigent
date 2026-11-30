@@ -197,10 +197,12 @@
       #expect(renders["rows", default: 0] == 0, "\(renders)")
     }
 
-    @Test("A reader's scroll pauses the window's cursor rects until it ends, or the chat hides")
-    func scrollPausesCursorRects() async throws {
+    @Test("The window keeps its cursor rects through a reader scroll by default")
+    func scrollKeepsCursorRects() async throws {
       let defaults = try #require(UserDefaults(suiteName: "cursor-rects-\(UUID().uuidString)"))
-      #expect(TranscriptTableController.pausesCursorRects(in: defaults), "paused by default")
+      #expect(!TranscriptTableController.pausesCursorRects(in: defaults))
+      defaults.set("paused", forKey: "omnigent:transcript-cursor-rects")
+      #expect(TranscriptTableController.pausesCursorRects(in: defaults))
       defaults.set("live", forKey: "omnigent:transcript-cursor-rects")
       #expect(!TranscriptTableController.pausesCursorRects(in: defaults))
       let (driver, controller) = try await screen(session())
@@ -211,12 +213,12 @@
       #expect(host.areCursorRectsEnabled)
       window.liveScroll(scrollView, began: true)
       driver.move(to: driver.offset - 200)
-      #expect(!host.areCursorRectsEnabled, "paused while the reader scrolls")
+      #expect(host.areCursorRectsEnabled == !TranscriptTableController.pausesCursorRects)
       window.liveScroll(scrollView, began: false)
-      #expect(host.areCursorRectsEnabled, "rebuilt once the scroll ends")
+      #expect(host.areCursorRectsEnabled, "enabled after the scroll ends")
       // A wheel's steps pause them too, until no step follows for a moment.
       controller.readerScrolled()
-      #expect(!host.areCursorRectsEnabled)
+      #expect(host.areCursorRectsEnabled == !TranscriptTableController.pausesCursorRects)
       window.run(for: TranscriptTableController.wheelEnd + 0.1)
       #expect(host.areCursorRectsEnabled)
       // A chat hidden mid-scroll gives them back to the window.
