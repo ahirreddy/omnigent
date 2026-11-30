@@ -137,7 +137,7 @@
       return raster.activate().textView
     }
 
-    private func point(at offset: Int, in editor: MessageTextKitView) throws -> CGPoint {
+    func point(at offset: Int, in editor: MessageTextKitView) throws -> CGPoint {
       let segment = try #require(
         SelectionWatcher.WatcherView.containerBounds(
           of: NSRange(location: offset, length: 1), in: editor))

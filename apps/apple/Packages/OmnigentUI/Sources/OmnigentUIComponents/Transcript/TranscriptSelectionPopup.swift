@@ -143,9 +143,14 @@ import SwiftUI
       private static let mounted = NSHashTable<WatcherView>.weakObjects()
 
       static func containing(_ text: NSTextView, at windowPoint: CGPoint) -> WatcherView? {
+        guard let window = unsafe text.window else { return nil }
+        return containing(windowPoint, in: window)
+      }
+
+      static func containing(_ point: CGPoint, in window: NSWindow) -> WatcherView? {
         mounted.allObjects.first { watcher in
-          unsafe watcher.window === text.window
-            && watcher.bounds.contains(watcher.convert(windowPoint, from: nil))
+          unsafe watcher.window === window
+            && watcher.bounds.contains(watcher.convert(point, from: nil))
         }
       }
 

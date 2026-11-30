@@ -14,6 +14,10 @@
     private(set) var text = ""
     private(set) var rect = CGRect.null
     private var lastPoint: CGPoint?
+    private var isSelecting = false
+    private var history: TranscriptQuoteHistory?
+    private weak var table: TranscriptTableNSView?
+    private let session: String?
 
     init?(origin: MessageTextKitView, event: NSEvent) {
       guard event.clickCount == 1,
@@ -24,11 +28,28 @@
       self.watcher = watcher
       self.origin = origin
       self.document = document
+      table = document as? TranscriptTableNSView
+      session = table?.owner?.sessionID
       anchor = Self.insertion(in: origin, at: event.locationInWindow)
     }
 
     /// Called by AppKit's native selection tracking and once more with its final mouse-up.
     func extend(with event: NSEvent) {
+      guard !isSelecting else { return }
+      isSelecting = true
+      defer { isSelecting = false }
+      guard table?.owner?.sessionID == session else {
+        clear()
+        return
+      }
+      if let history, let origin, let window = unsafe table?.window, event.window === window,
+        event.type == .leftMouseDragged,
+        isInOwnPane(event.locationInWindow, window: window),
+        let end = history.visibleEnd(at: event.locationInWindow)
+      {
+        highlight(end, event: event, origin: origin)
+        return
+      }
       guard let origin, let document, let window = unsafe origin.window,
         event.window === window, event.type == .leftMouseUp || event.locationInWindow != lastPoint,
         [.leftMouseDragged, .leftMouseUp].contains(event.type)
@@ -49,13 +70,7 @@
         clear()
         return
       }
-      var pieces: [Piece] = []
-      collect(in: document, into: &pieces)
-      pieces.sort {
-        let lhs = $0.frame
-        let rhs = $1.frame
-        return lhs.maxY == rhs.maxY ? lhs.minX < rhs.minX : lhs.maxY > rhs.maxY
-      }
+      let pieces = Self.pieces(in: document)
       guard let first = pieces.firstIndex(where: { $0.contains(origin) }),
         let last = pieces.firstIndex(where: { $0.contains(hit) }), first != last
       else {
@@ -65,16 +80,28 @@
       select(pieces, from: first, to: last, event: event, origin: origin)
     }
 
+    static func pieces(in document: NSView) -> [Piece] {
+      var pieces: [Piece] = []
+      collect(in: document, into: &pieces)
+      pieces.sort {
+        let lhs = $0.frame
+        let rhs = $1.frame
+        return lhs.maxY == rhs.maxY ? lhs.minX < rhs.minX : lhs.maxY > rhs.maxY
+      }
+      return pieces
+    }
+
     private func select(
-      _ pieces: [Piece], from first: Int, to last: Int, event: NSEvent, origin: MessageTextKitView
+      _ pieces: [Piece], from first: Int, to last: Int, event: NSEvent, origin: MessageTextKitView,
+      endpoint: CGPoint? = nil
     ) {
-      let point = event.locationInWindow
+      let point = endpoint ?? event.locationInWindow
       var removed = selected
       var priorHighlights = highlights
       highlights = []
       rect = .null
       var fragments: [String] = []
-      for index in min(first, last)...max(first, last) {
+      for index in max(0, min(first, last))...min(pieces.count - 1, max(first, last)) {
         let piece = pieces[index]
         let id = ObjectIdentifier(piece.view)
         let previous = removed.removeValue(forKey: id)
@@ -133,7 +160,7 @@
       text = ""
     }
 
-    private struct EditorSelection {
+    struct EditorSelection {
       let content: MessageTextContentView
       let serial: UInt64
       let activated: MessageTextRasterView?
@@ -153,7 +180,7 @@
         editor.string.utf16.count)
     }
 
-    private struct Piece {
+    struct Piece {
       let view: NSView
       var frame: CGRect { view.convert(view.bounds, to: nil) }
       func contains(_ target: NSView) -> Bool { target === view || target.isDescendant(of: view) }
@@ -170,6 +197,18 @@
         return EditorSelection(content: content, serial: content.document.serial, activated: nil)
       }
 
+      var document: NSAttributedString? {
+        if let raster = view as? MessageTextRasterView { return raster.document.text }
+        return (view as? MessageTextContentView)?.document.text
+      }
+
+      var plainText: String? {
+        if let document {
+          return document.messageCopyText(in: NSRange(location: 0, length: document.length))
+        }
+        return displayedText
+      }
+
       var displayedText: String? {
         if let accessory = view as? TranscriptTableAccessoryView,
           case .collapsedOrigin(_, let preview) = accessory.rootView.accessory
@@ -183,7 +222,7 @@
       }
     }
 
-    private func collect(in view: NSView, into result: inout [Piece]) {
+    private static func collect(in view: NSView, into result: inout [Piece]) {
       guard !view.isHidden else { return }
       let piece = Piece(view: view)
       if view is MessageTextRasterView || view is MessageTextContentView
@@ -202,5 +241,100 @@
         dirtyRect.fill()
       }
     }
+  }
+
+  extension TranscriptDragSelection {
+    /// AppKit asks the original text view to autoscroll even after its table row has been reused.
+    func autoscroll(with event: NSEvent, otherwise native: () -> Bool) -> Bool {
+      guard let origin, let table, let controller = table.owner,
+        let window = unsafe table.window, event.window === window,
+        let watcher, unsafe watcher.window === window
+      else { return native() }
+      guard controller.sessionID == session else { return false }
+      let viewport = controller.clipView.convert(controller.clipView.bounds, to: nil)
+      let point = event.locationInWindow
+      guard point.x >= viewport.minX, point.x < viewport.maxX, isInOwnPane(point, window: window)
+      else { return false }
+      guard point.y <= viewport.minY || point.y >= viewport.maxY else { return native() }
+      if history == nil {
+        history = TranscriptQuoteHistory(controller: controller, origin: origin, anchor: anchor)
+      }
+      guard let history else { return native() }
+      history.rememberViewport()
+      let delta = point.y < viewport.minY ? viewport.minY - point.y : viewport.maxY - point.y
+      let limit = max(1, viewport.height / 3)
+      let moved: Bool
+      if abs(delta) > limit {
+        // A fast drag still passes through every row it quotes.
+        let before = controller.clipView.bounds.minY
+        controller.move(to: before + (delta > 0 ? limit : -limit))
+        moved = controller.clipView.bounds.minY != before
+      } else {
+        moved = table.autoscroll(with: event)
+      }
+      if moved {
+        table.layoutSubtreeIfNeeded()
+        history.rememberViewport()
+        if let end = history.visibleEnd(at: point) {
+          highlight(end, event: event, origin: origin)
+        }
+      }
+      return moved
+    }
+
+    /// Leaves AppKit's normal selection in place while its originating row remains visible.
+    func finish(with event: NSEvent, originalSelection: Bool) {
+      defer { history = nil }
+      guard let history, history.needsVisibleOwner else {
+        if originalSelection { extend(with: event) }
+        return
+      }
+      clear()
+      guard let table, let window = unsafe table.window, event.window === window,
+        let watcher, unsafe watcher.window === window,
+        isInOwnPane(event.locationInWindow, window: window),
+        let end = history.visibleEnd(at: event.locationInWindow)
+      else { return }
+      history.rememberViewport()
+      let visible = end.pieces
+      let index = end.index
+      // A table or folded prompt is quoted as a whole. A nearby text run owns Copy.
+      let owner =
+        end.piece.document == nil
+        ? (end.down
+          ? visible[...index].last { $0.document != nil }
+          : visible[index...].first { $0.document != nil })
+        : end.piece
+      guard let owner, let entry = owner.activeEditor() else { return }
+      let editor = entry.content.textView
+      guard
+        let quote = history.text(
+          through: end, editor: owner.view === end.piece.view ? editor : nil),
+        window.makeFirstResponder(editor)
+      else {
+        if entry.activated != nil { entry.clear() }
+        return
+      }
+      editor.acceptScrollSelection(self)
+      highlight(end, event: event, origin: editor)
+      text = quote
+      if entry.activated != nil { selected[ObjectIdentifier(owner.view)] = entry }
+    }
+
+    private func isInOwnPane(_ point: CGPoint, window: NSWindow) -> Bool {
+      guard let pane = SelectionWatcher.WatcherView.containing(point, in: window) else {
+        return true
+      }
+      return pane === watcher
+    }
+
+    private func highlight(
+      _ end: TranscriptQuoteHistory.End, event: NSEvent, origin: MessageTextKitView
+    ) {
+      select(
+        end.pieces, from: end.down ? -1 : end.pieces.count, to: end.index,
+        event: event, origin: origin, endpoint: end.point)
+    }
+
   }
 #endif

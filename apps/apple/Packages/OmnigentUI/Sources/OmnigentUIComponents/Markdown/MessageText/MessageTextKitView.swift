@@ -18,6 +18,16 @@
     /// Told when the view gives up the keyboard.
     var resigned: (() -> Void)?
     private(set) var dragSelection: TranscriptDragSelection?
+    private weak var trackingSelection: TranscriptDragSelection?
+
+    func acceptScrollSelection(_ selection: TranscriptDragSelection) {
+      dragSelection = selection
+    }
+
+    override func autoscroll(with event: NSEvent) -> Bool {
+      guard let trackingSelection else { return super.autoscroll(with: event) }
+      return trackingSelection.autoscroll(with: event) { super.autoscroll(with: event) }
+    }
 
     private func endDragSelection() {
       dragSelection?.clear()
@@ -142,15 +152,19 @@
       endDragSelection()
       let drag = TranscriptDragSelection(origin: self, event: event)
       dragSelection = drag
+      trackingSelection = drag
       super.mouseDown(with: event)
       // AppKit consumes the drag and mouse-up in its native text tracking loop.
       if let released = NSApp.currentEvent, released.type == .leftMouseUp,
-        released.timestamp >= event.timestamp, let drag, dragSelection === drag
+        released.timestamp >= event.timestamp, let drag
       {
-        drag.extend(with: released)
+        drag.finish(with: released, originalSelection: dragSelection === drag)
+        if unsafe window?.firstResponder !== self { dragSelection = nil }
         NotificationCenter.default.post(
-          name: NSTextView.didChangeSelectionNotification, object: self)
+          name: NSTextView.didChangeSelectionNotification,
+          object: unsafe drag.watcher?.window?.firstResponder)
       }
+      trackingSelection = nil
       if drag?.text.isEmpty != false { dragSelection = nil }
     }
 
