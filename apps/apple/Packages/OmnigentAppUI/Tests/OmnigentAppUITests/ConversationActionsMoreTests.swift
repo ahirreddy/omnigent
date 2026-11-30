@@ -269,3 +269,76 @@ func transcriptDocument() throws {
   #expect(document.text == "{\"line\":1}\n")
   #expect(TranscriptExport.readableContentTypes == [TranscriptExport.contentType])
 }
+
+extension ConversationWiringTests {
+  @Test(
+    "Recovery from a child absent from the list forks the displayed child, under its own grants")
+  func unlistedChildRecovery() async throws {
+    let server = threeSessionServer()
+    let child = "conv_side"
+    let path = "/v1/sessions/\(child)"
+    let record =
+      #"{"id":"conv_side","parent_session_id":"conv_a","status":"idle","created_at":1,"agent_id":"ag_child","permission_level":1,"host_id":"mac"}"#
+    server.route(path, .json(record))
+    server.route(path + "/items", .json(#"{"data":[],"has_more":false}"#))
+    let streams = FakeEventStreamTransport()
+    let connection = try await signedInStore(server, streams: streams)
+    try await eventually("the session list") { connection.sessionList.isLoaded }
+    let session = ServerSession(connection: connection, opener: ExternalURLOpener { _ in true })
+    session.keepOpen([child])
+    let conversation = try #require(connection.openConversation(child))
+    defer { session.keepOpen([]) }
+    try await eventually("the child stream") {
+      streams.openedStreams.contains { $0.request.url.contains(path + "/stream") }
+    }
+    let opened = try #require(
+      streams.openedStreams.first { $0.request.url.contains(path + "/stream") })
+    opened.sink.response(
+      status: 200, headers: [HttpHeader(name: "Content-Type", value: "text/event-stream")])
+    opened.sink.chunk(
+      bytes: Data(#"event: session.heartbeat\#ndata: {"type":"session.heartbeat"}\#n\#n"#.utf8))
+    try await eventually("the child transcript header") {
+      conversation.isHydrated && conversation.header?.id == child
+    }
+    let view = connectedView(session, WindowSelection(.session("conv_a")))
+    let chat = try #require(view.chat(child, in: "conv_a", sideChatOf: "conv_a"))
+    #expect(chat.summary == nil)
+    let recover = try #require(chat.forkable(ConversationActions()).forkToRecover)
+    recover(true)
+    try await eventually("the child's recovery form") { chat.forkFlow.context != nil }
+    #expect(chat.forkFlow.context?.source.id == child)
+    #expect(chat.forkFlow.context?.kind == .anotherDirectory)
+    chat.forkFlow.cancel()
+    server.route(path, .json(#"{"detail":"Read access revoked"}"#, status: 403))
+    recover(false)
+    try await eventually("the failed child lookup") { !chat.failures.isEmpty }
+    #expect(chat.forkFlow.context == nil)
+    #expect(try server.posted("/v1/sessions/conv_a/fork").isEmpty)
+  }
+
+  @Test(
+    "A pending source lookup belongs to its original form and account", arguments: [true, false])
+  func abandonSourceLookup(cancel: Bool) async throws {
+    let flow = ForkFlow()
+    var isCurrent = true
+    let gate = RouteGate()
+    defer { gate.release() }
+    let resolve: @MainActor () async -> Void = {
+      await flow.resolveRecoverySource(
+        "conv_src", isCurrent: { isCurrent },
+        load: { _ in
+          await gate.pass()
+          return .failure(.InvalidUrl(message: "No access"))
+        },
+        report: { Issue.record("Reported an old lookup: \($0)") },
+        use: { _ in Issue.record("Opened the old source") })
+    }
+    let lookup = Task { await resolve() }
+    try await eventually("the source lookup") { gate.arrivals == 1 }
+    await resolve()
+    if cancel { flow.cancel() } else { isCurrent = false }
+    gate.release()
+    await lookup.value
+    #expect(gate.arrivals == 1)
+  }
+}

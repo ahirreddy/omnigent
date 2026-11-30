@@ -190,11 +190,34 @@ extension ConversationContainer {
 
   /// The error card's fork past a failure only a new session gets past.
   func addRecoveryFork(to actions: inout ConversationActions) {
-    guard let source = forkSource else { return }
-    actions.forkToRecover = { elsewhere in
-      beginFork(
-        ForkContext(
-          source: source, upToResponseID: nil, kind: elsewhere ? .anotherDirectory : .session))
+    if let source = forkSource {
+      actions.forkToRecover = { elsewhere in
+        beginFork(
+          ForkContext(
+            source: source, upToResponseID: nil, kind: elsewhere ? .anotherDirectory : .session))
+      }
+    } else if summary == nil, let header = conversation.header,
+      !conversation.isClosed, (header.permissionLevel ?? 1) >= 1,
+      makeForkStore != nil, let recoverySourceStore
+    {
+      let id = conversation.sessionID
+      let coordinator = forkRequests ?? forkFlow.requests
+      guard let owner = coordinator.owner() else { return }
+      actions.forkToRecover = { elsewhere in
+        guard owner == coordinator.owner(), let sourceStore = recoverySourceStore() else { return }
+        Task {
+          await forkFlow.resolveRecoverySource(
+            id, isCurrent: { !conversation.isClosed && owner == coordinator.owner() },
+            load: sourceStore.nestedSource, report: { failures.append($0) },
+            use: { source in
+              await openFork(
+                ForkContext(
+                  source: source, upToResponseID: nil,
+                  kind: elsewhere ? .anotherDirectory : .session)
+              )
+            })
+        }
+      }
     }
   }
 }

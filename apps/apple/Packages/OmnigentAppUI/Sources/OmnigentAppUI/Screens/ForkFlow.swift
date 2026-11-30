@@ -17,6 +17,7 @@ final class ForkFlow {
   private(set) var requests = ForkRequests()
   private var owner: String?
   private var reattachedRoute: ForkResultRoute?
+  @ObservationIgnored private var sourceLookup: UUID?
   private var directoryCheck: UUID?
   private var directoryProblem: String?
 
@@ -44,6 +45,32 @@ final class ForkFlow {
       errorMessage: directoryProblem ?? store.errorMessage ?? catalogError ?? modelsError)
     applySandboxOptions(to: &state.options, store: store, sourceID: context.source.id)
     return state
+  }
+
+  /// A directly opened child may have no sidebar row. Resolve its own source and read grant.
+  func resolveRecoverySource(
+    _ sessionID: String, isCurrent: () -> Bool,
+    load: @MainActor (String) async -> Result<OmnigentCoreFFI.SessionSummary, CoreError>,
+    report: (String) -> Void, use: (OmnigentCoreFFI.SessionSummary) async -> Void
+  ) async {
+    guard context == nil, sourceLookup == nil, isCurrent() else { return }
+    let token = UUID()
+    sourceLookup = token
+    let result = await load(sessionID)
+    guard sourceLookup == token else { return }
+    sourceLookup = nil
+    guard isCurrent() else { return }
+    switch result {
+    case .success(let source):
+      guard source.id == sessionID else { return }
+      if let reason = forkUnavailableReason(source: source) {
+        report(reason)
+        return
+      }
+      await use(source)
+    case .failure(let error):
+      report(error.message)
+    }
   }
 
   /// Opens the sheet for `context` and loads the agents and hosts it offers.
@@ -213,6 +240,7 @@ final class ForkFlow {
 
   func cancel(acknowledgeUncertain: Bool = true) {
     // A sheet binding can write `nil` while nothing shows; writing state then would loop.
+    sourceLookup = nil
     guard context != nil else { return }
     directoryCheck = nil
     directoryProblem = nil

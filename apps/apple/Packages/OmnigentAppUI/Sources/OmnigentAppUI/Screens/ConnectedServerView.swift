@@ -277,6 +277,7 @@ public struct ConnectedServerView: View {
       terminalNames: session.declaredTerminalNames(in: id),
       sessionActions: sidebarActions.sessions,
       makeForkStore: { connection.makeForkStore() }, forkRequests: session.forkRequests,
+      recoverySourceStore: { connection.creation() },
       menuContext: ConversationContainer.menuContext(
         connection.sessionList, session: summary, sideChatOf: source),
       makeShareStore: { connection.share(sessionID: id) },

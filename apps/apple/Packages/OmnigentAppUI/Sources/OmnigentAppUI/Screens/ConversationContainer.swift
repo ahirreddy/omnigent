@@ -51,6 +51,7 @@ struct ConversationContainer: View {
   /// Creates the fork sheet's store; `nil` hides Fork.
   var makeForkStore: (@MainActor () -> ForkStore?)?
   var forkRequests: ForkRequests?
+  var recoverySourceStore: (@MainActor () -> CreationStore?)?
   /// Projects and sharing, for the session menu's Move and owner-only items.
   var menuContext = SessionMenuContext()
   /// Creates the Share sheet's store; `nil` hides Share.

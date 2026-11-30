@@ -302,14 +302,16 @@ extension ConversationContainer {
 
 extension ConversationContainer {
   func beginFork(_ context: ForkContext) {
+    Task { await openFork(context) }
+  }
+
+  func openFork(_ context: ForkContext) async {
     guard let makeForkStore else { return }
-    Task {
-      await forkFlow.begin(
-        context, requests: forkRequests,
-        route: ForkResultRoute(
-          open: tabRoutes?.openSession ?? openSession, report: { failures.append($0) }),
-        makeStore: makeForkStore)
-    }
+    await forkFlow.begin(
+      context, requests: forkRequests,
+      route: ForkResultRoute(
+        open: tabRoutes?.openSession ?? openSession, report: { failures.append($0) }),
+      makeStore: makeForkStore)
   }
 
   /// The session's forkable summary, when this app can fork it.
