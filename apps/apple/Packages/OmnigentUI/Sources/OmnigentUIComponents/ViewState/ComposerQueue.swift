@@ -97,3 +97,23 @@ public struct ComposerQuoteActions {
     self.editLead = editLead
   }
 }
+
+/// A prompt already held by the native harness. The action targets that existing submission.
+nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable {
+  /// The host's identifier for this input.
+  public let id: String
+  /// The prompt or attachment description shown in the composer.
+  public let text: String
+  /// The host's token for starting this input, when available.
+  public let action: String?
+  /// Whether queue membership is confirmed.
+  public let isQueued: Bool
+
+  /// Creates a status row from a host receipt.
+  public init(id: String, text: String, action: String?, isQueued: Bool = true) {
+    self.id = id
+    self.text = text
+    self.action = action
+    self.isQueued = isQueued
+  }
+}

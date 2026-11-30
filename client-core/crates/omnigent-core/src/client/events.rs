@@ -56,6 +56,26 @@ pub struct MessageSubmission {
     pub pending_id: Option<String>,
 }
 
+/// A submission still owned by the native harness queue.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct HarnessQueueItem {
+    /// Harness-scoped identity.
+    pub id: String,
+    /// Human-readable message preview.
+    pub text: String,
+    /// Valid only for the queue and preceding turn observed by the runner.
+    pub action: Option<String>,
+}
+
+/// The live queue and the scope of its Submit now action.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct HarnessQueue {
+    /// All waiting messages, the first after interrupting, or one idle item.
+    pub scope: String,
+    /// The harness's waiting submissions, in order.
+    pub items: Vec<HarnessQueueItem>,
+}
+
 /// A sent message and the composer state after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageSent {
@@ -707,6 +727,89 @@ impl<T: HttpTransport> ClientCore<T> {
             .await;
         self.dispatch();
         result
+    }
+
+    /// Reads waiting submissions from the live native harness.
+    ///
+    /// # Errors
+    ///
+    /// Returns transport, session and decoding errors.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn harness_queue(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<HarnessQueue>, SessionError> {
+        validate_identifier(session_id)?;
+        let path = format!("/v1/sessions/{session_id}/native_queue");
+        let request = self.prepare("GET", &path, &[], None)?;
+        let value = match self.read_json(request, &path).await {
+            Err(SessionError::HttpStatus { status: 404 | 405 }) => {
+                let snapshot = format!("/v1/sessions/{session_id}");
+                let request = self.prepare(
+                    "GET",
+                    &snapshot,
+                    &[("include_items", "false".to_owned())],
+                    None,
+                )?;
+                let value = self.read_json(request, &snapshot).await?;
+                let pending = value.get("pending_inputs").and_then(Value::as_array);
+                let mut items = Vec::new();
+                for input in pending.into_iter().flatten() {
+                    let input: omnigent_protocol::sessions::PendingInput =
+                        serde_json::from_value(input.clone()).map_err(|err| {
+                            SessionError::MalformedResponse {
+                                detail: err.to_string(),
+                            }
+                        })?;
+                    let text = omnigent_protocol::content::visible_text(&input.content);
+                    items.push(HarnessQueueItem {
+                        id: input.pending_id,
+                        text: if text.is_empty() {
+                            "Attachment".to_owned()
+                        } else {
+                            text
+                        },
+                        action: None,
+                    });
+                }
+                return Ok(Some(HarnessQueue {
+                    scope: "pending".to_owned(),
+                    items,
+                }));
+            }
+            read => read?,
+        };
+        if value.get("acknowledged_by").and_then(Value::as_str) != Some("harness") {
+            return Ok(None);
+        }
+        serde_json::from_value(value)
+            .map(Some)
+            .map_err(|err| SessionError::MalformedResponse {
+                detail: err.to_string(),
+            })
+    }
+
+    /// Advances an already admitted submission without posting its contents again.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the referenced queue changed or the host cannot confirm the action.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub async fn start_harness_queue(
+        &self,
+        session_id: &str,
+        action: &str,
+    ) -> Result<(), SessionError> {
+        validate_identifier(session_id)?;
+        validate_identifier(action)?;
+        let path = format!("/v1/sessions/{session_id}/native_queue/{action}");
+        let reply = self.write_json("POST", &path, &json!({})).await?;
+        if reply.get("acknowledged_by").and_then(Value::as_str) != Some("harness") {
+            return Err(SessionError::MalformedResponse {
+                detail: "The host did not confirm the queue action.".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Reads the live harness's explicit queue and steer capabilities.

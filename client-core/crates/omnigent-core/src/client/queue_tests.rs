@@ -595,3 +595,26 @@ fn reviewed_native_retry_is_scoped_to_the_original_account_server_and_session() 
         assert_ne!(separate["data"]["stable_id"], FIRST_SEND_ID);
     }
 }
+
+#[test]
+fn legacy_pending_receipts_are_visible_without_an_unconfirmed_start_action() {
+    let transport = RouteTransport::local();
+    let path = "/v1/sessions/conv_a/native_queue";
+    transport.respond(Some("GET"), path, None, Reply::json(404, "{}"));
+    transport.ok(
+        "/v1/sessions/conv_a",
+        r#"{"pending_inputs":[{"pending_id":"p1","content":"follow up"}]}"#,
+    );
+    let core = live(transport);
+    let queue = block_on(core.harness_queue("conv_a")).unwrap().unwrap();
+    assert_eq!(queue.scope, "pending");
+    assert_eq!(queue.items.len(), 1);
+    assert_eq!(queue.items[0].id, "p1");
+    assert_eq!(queue.items[0].text, "follow up");
+    assert_eq!(queue.items[0].action, None);
+    core.transport().ok("/v1/sessions/conv_a/native_queue/stale", "{}");
+    assert!(matches!(
+        block_on(core.start_harness_queue("conv_a", "stale")),
+        Err(SessionError::MalformedResponse { .. })
+    ));
+}

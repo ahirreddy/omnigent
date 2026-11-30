@@ -38,6 +38,27 @@ extension ConversationWiringTests {
       livenessSheets: SessionLivenessSheets())
   }
 
+  @Test("Only an empty Claude prompt with a matching queue can advance the legacy terminal")
+  func legacyQueueHint() {
+    let rows = [HarnessQueueItem(id: "receipt", text: "follow up", action: nil)]
+    let pending =
+      "❯ first\n\n❯ follow up\n  ctrl+x ctrl+s to send now\n\n───\n❯ Press up to edit queued messages\n───\n"
+    #expect(ClaudeTerminalQueue(screen: pending, pending: rows).canSubmit)
+    #expect(
+      !ClaudeTerminalQueue(
+        screen: pending.replacingOccurrences(
+          of: "Press up to edit queued messages", with: "my draft"), pending: rows
+      ).canSubmit)
+    #expect(
+      !ClaudeTerminalQueue(
+        screen: pending.replacingOccurrences(of: "follow up", with: "different"), pending: rows
+      ).canSubmit)
+    #expect(
+      !ClaudeTerminalQueue(
+        screen: pending.replacingOccurrences(of: "ctrl+x ctrl+s", with: "ctrl+g"), pending: rows
+      ).canSubmit)
+  }
+
   @Test("An open composer discovers native timing when a turn starts and follows later changes")
   func runningSubmissionModes() async throws {
     let server = threeSessionServer()

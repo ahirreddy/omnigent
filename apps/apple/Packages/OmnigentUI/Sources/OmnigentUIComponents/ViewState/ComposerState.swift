@@ -170,6 +170,14 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   public var mentionCandidates: [String]
   /// Queued and steering messages while the agent works.
   public var queue: [QueuedMessage]
+  /// The user prompt associated with the running turn.
+  public var activePrompt: String?
+  /// Inputs the host has received and is tracking.
+  public var harnessQueue: [HarnessQueuedPrompt] = []
+  /// Which inputs a native start action can advance.
+  public var harnessQueueScope: String?
+  /// Whether a new start action must wait for confirmation.
+  public var startingHarnessQueue = false
   /// In a session, or starting a new one (Start session).
   public var purpose: ComposerPurpose
   /// Whether the draft and its menus take input. A new session keeps them while it can't start,

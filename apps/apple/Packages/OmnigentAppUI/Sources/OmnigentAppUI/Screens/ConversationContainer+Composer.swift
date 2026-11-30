@@ -4,6 +4,12 @@ import OmnigentUIComponents
 
 /// The composer's session tools: side chats, goals, PR review comments and the liveness row.
 extension ConversationContainer {
+  /// Keeps the composer chip's PRs current while the chat shows.
+  var composerWatch: (@MainActor (Bool) async -> Void)? {
+    guard showsWorkspaceFiles, let panel else { return nil }
+    return { resumed in await panel.watch(.composer, resumed: resumed) }
+  }
+
   var extras: ComposerExtraActions {
     let conversation = conversation
     var extras = ComposerAdapter.extras(

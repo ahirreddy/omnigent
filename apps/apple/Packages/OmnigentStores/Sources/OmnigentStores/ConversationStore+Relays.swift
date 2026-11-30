@@ -43,10 +43,12 @@ extension ConversationStore {
   /// - Parameters:
   ///   - rowID: The message's row, from ``showSending(_:attachments:)``.
   ///   - sent: The acknowledgement.
-  func messageAccepted(_ rowID: String?, _ sent: MessageSent) {
+  ///   - queued: Whether the user requested delivery after this turn.
+  func messageAccepted(_ rowID: String?, _ sent: MessageSent, queued: Bool = false) {
     guard let rowID else { return }
     sendingListStatus[rowID] = nil
-    pendingMessages.acknowledge(rowID, itemID: sent.itemId, pendingID: sent.pendingId)
+    pendingMessages.acknowledge(
+      rowID, itemID: sent.itemId, pendingID: sent.pendingId, queued: queued)
     retireEchoedMessages()
     digestRows()
   }

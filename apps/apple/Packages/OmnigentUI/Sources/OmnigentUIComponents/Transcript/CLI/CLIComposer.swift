@@ -140,6 +140,7 @@ public struct CLIComposer: View {
         if !state.designRequests.isEmpty {
           DesignRequestStrip(rows: state.designRequests, actions: actions.extras.designRequests)
         }
+        HarnessInputStatus(state: state, actions: actions.extras)
         if !state.queue.isEmpty {
           QueueStrip(
             queue: state.queue, isRunning: state.isRunning, canSteer: state.canSteer,

@@ -1,0 +1,132 @@
+import Foundation
+import Observation
+import OmnigentCoreFFI
+import OmnigentStores
+import OmnigentTerminalUI
+import OmnigentUIComponents
+
+/// Older hosts expose pending receipts and Claude's live terminal separately.
+struct ClaudeTerminalQueue: Equatable {
+  let ids: [String]
+  let canSubmit: Bool
+
+  init(screen: String, pending: [HarnessQueueItem]) {
+    let lines = screen.components(separatedBy: .newlines).map {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard let frame = lines.lastIndex(where: Self.isRule),
+      let top = lines[..<frame].lastIndex(where: Self.isRule),
+      let hint = lines[..<top].lastIndex(of: "ctrl+x ctrl+s to send now")
+    else {
+      ids = []
+      canSubmit = false
+      return
+    }
+    let prompt = lines[(top + 1)..<frame].filter { !$0.isEmpty }
+    let empty =
+      prompt == ["❯"] || prompt == ["❯ Press up to edit queued messages"]
+      || prompt == ["❯ Press up to edit queued messages"]
+    var remaining = lines[..<hint]
+    var matches: [String] = []
+    // Walk backward from the actual action hint so earlier transcript echoes do not match.
+    for row in pending.reversed() {
+      let text = row.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      guard !text.isEmpty else { break }
+      while remaining.last?.isEmpty == true { remaining = remaining.dropLast() }
+      guard let start = remaining.lastIndex(where: { $0.hasPrefix("❯") }) else { break }
+      let display = ([String(remaining[start].dropFirst())] + Array(remaining[(start + 1)...]))
+        .joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      guard display == text else { break }
+      matches.append(row.id)
+      remaining = remaining[..<start]
+    }
+    ids = Array(matches.reversed())
+    canSubmit = empty && !ids.isEmpty && ids == pending.map(\.id)
+  }
+
+  private static func isRule(_ line: String) -> Bool {
+    line.count >= 3 && line.allSatisfy { $0 == "─" }
+  }
+}
+
+@Observable @MainActor
+final class ClaudeQueuePresentation {
+  var visible: ClaudeTerminalQueue?
+  var pressedIDs: [String] = []
+}
+
+struct NativeQueueWatch: Equatable {
+  let session: String
+  let enabled: Bool
+  let running: Bool
+}
+
+extension ConversationContainer {
+  var nativeQueueWatch: NativeQueueWatch {
+    NativeQueueWatch(
+      session: conversation.sessionID, enabled: conversation.composer.tracksNativeQueue,
+      running: conversation.isRunning)
+  }
+
+  func watchNativeQueue(_ presentation: ClaudeQueuePresentation) async {
+    let composer = conversation.composer
+    guard composer.tracksNativeQueue else { return }
+    repeat {
+      await composer.refreshNativeQueue()
+      guard !Task.isCancelled else { return }
+      let visible = legacyClaudeQueue()
+      if visible != presentation.visible { presentation.visible = visible }
+      if !presentation.pressedIDs.isEmpty, presentation.pressedIDs != visible?.ids {
+        presentation.pressedIDs = []
+      }
+      let waiting = composer.nativeQueue?.items.isEmpty == false
+      guard conversation.isRunning || waiting else { return }
+      do {
+        try await Task.sleep(for: .seconds(waiting ? 1 : 3))
+      } catch { return }
+    } while !Task.isCancelled
+  }
+
+  func nativeQueueActions(_ extras: ComposerExtraActions, _ presentation: ClaudeQueuePresentation)
+    -> ComposerExtraActions
+  {
+    guard conversation.composer.nativeQueue?.scope == "pending" else { return extras }
+    var actions = extras
+    actions.startHarnessQueue = { id in
+      guard isSessionOwner, !ComposerAdapter.isReadOnly(conversation),
+        let visible = legacyClaudeQueue(), visible == presentation.visible,
+        visible.canSubmit, visible.ids.first == id, presentation.pressedIDs != visible.ids,
+        let connection = harnessSurface?.connection, connection.state == .attached(readOnly: false)
+      else { return }
+      presentation.pressedIDs = visible.ids
+      connection.send([0x18, 0x13])
+    }
+    return actions
+  }
+
+  func legacyClaudeQueue() -> ClaudeTerminalQueue? {
+    guard let queue = conversation.composer.nativeQueue, queue.scope == "pending",
+      !queue.items.isEmpty,
+      conversation.header?.settings?.harness == "claude-native"
+        || conversation.composer.configuration?.harness == "claude-native",
+      let surface = harnessSurface, case .attached = surface.connection?.state
+    else { return nil }
+    return ClaudeTerminalQueue(screen: surface.visibleText(), pending: queue.items)
+  }
+
+  func applyTerminalQueue(
+    _ presentation: ClaudeQueuePresentation, to state: inout ComposerViewState
+  ) {
+    guard let queue = presentation.visible, !queue.ids.isEmpty, state.harnessQueueScope == "pending"
+    else { return }
+    state.harnessQueueScope = "all"
+    let canStart =
+      queue.canSubmit && !state.isReadOnly && isSessionOwner && presentation.pressedIDs != queue.ids
+    state.harnessQueue = state.harnessQueue.map { row in
+      HarnessQueuedPrompt(
+        id: row.id, text: row.text,
+        action: canStart && queue.ids.first == row.id ? row.id : nil,
+        isQueued: row.isQueued || queue.ids.contains(row.id))
+    }
+  }
+}

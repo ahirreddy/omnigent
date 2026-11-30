@@ -248,6 +248,15 @@ struct ConversationStoreEventTests {
     let hidden = transcriptRow("a", activityOnly: true, interrupted: true)
     #expect(TranscriptDigest(rows: [hidden]).isEmpty)
     #expect(!TranscriptDigest(rows: [hidden]).lastInterrupted)
+    let active = transcriptRow("accepted", role: .user, text: "working")
+    var queued = transcriptRow("waiting", role: .user, text: "next")
+    queued.isEphemeral = true
+    #expect(TranscriptDigest(rows: [active, queued, hidden]).lastConsumedPrompt == "working")
+    var consumed = queued
+    consumed.isEphemeral = false
+    #expect(
+      TranscriptDigest.isAffected(by: [.update(index: 1, row: consumed)], in: [active, queued]))
+    #expect(TranscriptDigest(rows: [active, consumed]).lastConsumedPrompt == "next")
     let digest = TranscriptDigest(rows: [
       transcriptRow("a"), transcriptRow("b", interrupted: true), hidden,
     ])

@@ -6,6 +6,24 @@ import OmnigentUIComponents
 /// Builds the composer's view state from a ``ConversationStore`` and turns the composer's
 /// inputs into store calls.
 enum ComposerAdapter {
+  private static func applyNativeQueue(
+    _ store: ConversationStore, to state: inout ComposerViewState
+  ) {
+    let composer = store.composer
+    guard composer.tracksNativeQueue else { return }
+    state.activePrompt = store.isRunning ? store.transcriptDigest.lastConsumedPrompt : nil
+    let explicit = store.pendingMessages.queuedReceiptIDs
+    state.harnessQueue =
+      composer.nativeQueue?.items.map {
+        HarnessQueuedPrompt(
+          id: $0.id, text: $0.text, action: $0.action,
+          isQueued: composer.nativeQueue?.scope != "pending" || explicit.contains($0.id))
+      } ?? []
+    state.harnessQueueScope = composer.nativeQueue?.scope
+    state.startingHarnessQueue =
+      composer.startingQueueAction != nil || composer.nativeQueueIsStale
+  }
+
   /// The composer's view state.
   /// - Parameters:
   ///   - store: The conversation.
@@ -36,6 +54,7 @@ enum ComposerAdapter {
       context: context(store, server: server), canSteer: composer.supportsSteering)
     state.canQueueWhileRunning = composer.supportsBusyQueue
     state.isReadOnly = isReadOnly(store)
+    applyNativeQueue(store, to: &state)
     state.configuration?.busyReason = configurationBusyReason(store)
     // With no model chosen and no default named, the model it has been running on is shown.
     if state.configuration?.usesModelReport == false, state.configuration?.baseModel == nil {
@@ -184,6 +203,7 @@ enum ComposerAdapter {
     extras.submitToHarness = { intent in
       isRunning() && composer.submitDraftToHarness(queueAfterTurn: intent == .queue)
     }
+    extras.startHarnessQueue = { action in Task { await composer.startNativeQueue(action) } }
     extras.restoreUnsent = { composer.restoreUnsent() }
     extras.history = history(composer, prompts: prompts)
     extras.stagePastedText = composer.stagePastedText

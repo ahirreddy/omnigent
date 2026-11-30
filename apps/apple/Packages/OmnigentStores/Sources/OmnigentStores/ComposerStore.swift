@@ -44,12 +44,22 @@ public final class ComposerStore {
       {
         submissionHarnessRevision &+= 1
         nativeSubmissionModes = nil
+        nativeQueue = nil
+        nativeQueueIsStale = false
+        queueReadRevision &+= 1
       }
       if configuration != oldValue { refreshRules() }
     }
   }
   /// Timing modes reported by the live native terminal.
   public internal(set) var nativeSubmissionModes: NativeSubmissionModes?
+  /// The host's most recent view of the admitted queue.
+  public internal(set) var nativeQueue: HarnessQueue?
+  /// Whether the latest attempt to read the native queue failed.
+  public internal(set) var nativeQueueIsStale = false
+  /// The queue action awaiting the host’s acknowledgement.
+  public internal(set) var startingQueueAction: String?
+  @ObservationIgnored var queueReadRevision = 0
   @ObservationIgnored var submissionHarnessRevision = 0
   let submissionModesRead = ConfigurationRead<NativeSubmissionModes>()
   /// Their display labels.
@@ -294,18 +304,6 @@ public final class ComposerStore {
       lastError = coreError(error)
     }
     refreshAttachments()
-  }
-
-  /// The user reviewed an uncertain send; sending is allowed again.
-  public func acknowledgeUncertainSend() {
-    do {
-      _ = try core.acknowledgeUncertainSend(sessionId: sessionID)
-      onSendConfirmed = nil
-      lastError = nil
-    } catch {
-      lastError = coreError(error)
-    }
-    refreshBlocked()
   }
 
   func streamReady() {

@@ -15,6 +15,7 @@ public struct PendingMessages: Equatable, Sendable {
     var itemID: String?
     /// The queued input, when the server identified it before startup.
     var pendingID: String?
+    var submittedToQueue = false
   }
 
   private(set) var entries: [Entry] = []
@@ -56,15 +57,24 @@ public struct PendingMessages: Equatable, Sendable {
     return rowID
   }
 
+  /// Receipts for explicit queue submissions that are still awaiting consumption.
+  public var queuedReceiptIDs: Set<String> {
+    Set(entries.compactMap { $0.submittedToQueue ? $0.pendingID : nil })
+  }
+
   /// Records the persisted item the server acknowledged for a message.
   /// - Parameters:
   ///   - rowID: The message's row.
   ///   - itemID: The item, when the server persisted one.
   ///   - pendingID: The pending input, when the server queued it.
-  mutating func acknowledge(_ rowID: String, itemID: String?, pendingID: String? = nil) {
+  ///   - queued: Whether the sender explicitly chose to queue the input.
+  mutating func acknowledge(
+    _ rowID: String, itemID: String?, pendingID: String? = nil, queued: Bool = false
+  ) {
     guard let index = entries.firstIndex(where: { $0.rowID == rowID }) else { return }
     entries[index].itemID = itemID
     entries[index].pendingID = pendingID
+    entries[index].submittedToQueue = queued
   }
 
   /// Removes a message that was not sent.

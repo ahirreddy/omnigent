@@ -28,6 +28,30 @@
       return openComposer(ComposerScreenModel(state: state), log.actions)
     }
 
+    @Test(
+      "Admitted messages show their native state and advance at split widths",
+      arguments: [220, 520])
+    func nativeQueueStatus(width: Int) throws {
+      var state = ComposerViewState()
+      state.activePrompt = "original request"
+      state.harnessQueueScope = "all"
+      state.harnessQueue = [
+        .init(id: "one", text: "next request", action: "receipt"),
+        .init(id: "two", text: "last request", action: nil),
+      ]
+      var invoked: [String] = []
+      var actions = ComposerExtraActions()
+      actions.startHarnessQueue = { invoked.append($0) }
+      let screen = OffscreenWindow(
+        HarnessInputStatus(state: state, actions: actions), width: CGFloat(width), height: 230)
+      defer { screen.close() }
+      #expect(try screen.shows("Active"))
+      #expect(try screen.shows("Queued"))
+      #expect(try screen.shows("Submit all now"))
+      try screen.clickElement("harness-queue-start")
+      #expect(invoked == ["receipt"])
+    }
+
     @Test("Send now and Remove act on their own row")
     func rowButtons() throws {
       let screen = open(Self.two)

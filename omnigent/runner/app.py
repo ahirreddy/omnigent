@@ -8411,6 +8411,38 @@ def create_runner_app(
             body.get("model_override") if isinstance(body, dict) else None,
             extra={"session_id": conversation_id},
         )
+        if body_type in ("native_queue_read", "native_queue_start"):
+            from websockets.exceptions import WebSocketException
+
+            action = body.get("action") if body_type == "native_queue_start" else None
+            if body_type == "native_queue_start" and not isinstance(action, str):
+                return JSONResponse({"error": "missing_queue_action"}, status_code=400)
+            harness = await _submission_harness_name(conversation_id)
+            try:
+                if harness == "claude-native":
+                    from omnigent.harnesses.claude_native.queued_input import native_queue
+
+                    directory = await _claude_prompt_bridge_dir(conversation_id)
+                    queue = await asyncio.to_thread(
+                        native_queue, directory, conversation_id, action
+                    )
+                elif harness == "codex-native":
+                    from omnigent.harnesses.codex_native.submission import (
+                        native_queue as codex_queue,
+                    )
+
+                    state = await _codex_native_bridge_state_for_session(
+                        conversation_id, action="queue"
+                    )
+                    if state is None or state.session_id != conversation_id:
+                        return JSONResponse({"error": "queue_unavailable"}, status_code=409)
+                    queue = await codex_queue(state, action)
+                else:
+                    return JSONResponse({"error": "queue_unavailable"}, status_code=404)
+            except (ValueError, RuntimeError, OSError, WebSocketException, KeyError, TypeError):
+                _logger.debug("Native queue unavailable", exc_info=True)
+                return JSONResponse({"error": "queue_unavailable"}, status_code=409)
+            return JSONResponse({"acknowledged_by": "harness", **queue})
         if body_type == "native_submission_modes":
             return JSONResponse(
                 {

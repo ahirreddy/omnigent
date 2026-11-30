@@ -32,10 +32,11 @@ extension ComposerStore {
       let failure = await finishDelivery { _, _ in
         let sent = try await postMessage(
           message, extras: extras, harness: harness, timing: nativeTiming)
-        transcript?.messageAccepted(pendingRow, sent)
+        transcript?.messageAccepted(pendingRow, sent, queued: nativeTiming == .queue)
       }
       guard let failure else {
         reviewComments.removeAll { attached.contains($0.id) }
+        if transcript?.isRunning == true || nativeTiming != nil { await refreshNativeQueue() }
         await sendFollowUps()
         return
       }
@@ -199,6 +200,18 @@ extension ComposerStore {
     unsentOffers.append(offer)
     draftStored?(savedDraft)
     return false
+  }
+
+  /// The user reviewed an uncertain send; sending is allowed again.
+  public func acknowledgeUncertainSend() {
+    do {
+      _ = try core.acknowledgeUncertainSend(sessionId: sessionID)
+      onSendConfirmed = nil
+      lastError = nil
+    } catch {
+      lastError = coreError(error)
+    }
+    refreshBlocked()
   }
 
   /// A reconnect or live echo can settle a send after its POST has already failed.

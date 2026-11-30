@@ -81,6 +81,34 @@ struct ComposerQueueTests {
     #expect(composer.text == "local")
   }
 
+  @Test(
+    "An admitted prompt survives reopening and Submit now addresses the original queue",
+    arguments: ["codex", "claude"])
+  func admittedInput(harness: String) async throws {
+    let live = try await LiveComposer(
+      fields: harness == "codex" ? codexFields : claudeFields("default"))
+    let queue = "/v1/sessions/conv_a/native_queue"
+    let action = String(repeating: "f", count: 64)
+    let scope = harness == "codex" ? "first" : "all"
+    let waiting =
+      #"{"acknowledged_by":"harness","scope":"\#(scope)","items":[{"id":"first","text":"follow up","action":"\#(action)"}]}"#
+    live.server.route(queue, .json(waiting))
+    live.server.route("\(queue)/\(action)", method: "POST", .json(waiting))
+    await live.composer.loadConfiguration()
+    await live.composer.refreshNativeQueue()
+    #expect(live.composer.nativeQueue?.items.first?.text == "follow up")
+    let gate = live.server.hold("\(queue)/\(action)", method: "POST")
+    let submit = Task { await live.composer.startNativeQueue(action) }
+    try await eventually("promotion in flight") { gate.arrivals == 1 }
+    await live.composer.startNativeQueue(action)
+    live.server.route(queue, .json(#"{"acknowledged_by":"harness","scope":"one","items":[]}"#))
+    gate.release()
+    await submit.value
+    #expect(live.composer.nativeQueue?.items.isEmpty == true)
+    #expect(live.postedTexts.isEmpty)
+    #expect(live.server.requests(to: "\(queue)/\(action)", method: "POST").count == 1)
+  }
+
   @Test("An offline native host returns the message to the draft and never drains it on reconnect")
   func refusedNativeTiming() async throws {
     let live = try await LiveComposer()

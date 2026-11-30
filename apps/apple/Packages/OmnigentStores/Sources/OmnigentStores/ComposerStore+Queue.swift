@@ -11,6 +11,46 @@ extension ComposerStore {
     case queue, steer
   }
 
+  /// Whether the session is attached to a harness with a native queue.
+  public var tracksNativeQueue: Bool {
+    let names = [
+      configuration?.wrapper, configuration?.harness, terminalSettings?.wrapper,
+      terminalSettings?.harness,
+    ]
+    return names.contains("claude-native") || names.contains("codex-native")
+  }
+
+  /// A failed or superseded read leaves the last confirmed queue on screen.
+  public func refreshNativeQueue() async {
+    guard tracksNativeQueue else { return }
+    queueReadRevision &+= 1
+    let revision = queueReadRevision
+    do {
+      let snapshot = try await core.harnessQueue(sessionId: sessionID)
+      guard !Task.isCancelled, revision == queueReadRevision else { return }
+      if nativeQueue != snapshot { nativeQueue = snapshot }
+      nativeQueueIsStale = false
+    } catch {
+      guard !Task.isCancelled, revision == queueReadRevision else { return }
+      nativeQueueIsStale = true
+    }
+  }
+
+  /// Asks the harness to start the input identified by its current action token.
+  public func startNativeQueue(_ action: String) async {
+    guard !nativeQueueIsStale, startingQueueAction == nil,
+      nativeQueue?.items.contains(where: { $0.action == action }) == true
+    else { return }
+    startingQueueAction = action
+    defer { startingQueueAction = nil }
+    do {
+      try await core.startHarnessQueue(sessionId: sessionID, action: action)
+    } catch {
+      commandNotice = "Couldn’t confirm Submit now. Check the queue before trying again."
+    }
+    await refreshNativeQueue()
+  }
+
   /// Queues the draft (text, quotes, uploaded files and `@` paths) to send after the running
   /// turn, and clears it. Files still uploading keep everything in the draft.
   public func queueDraft() {
@@ -214,7 +254,7 @@ extension ComposerStore {
     do {
       let sent = try await postMessage(
         message.text, extras: message.extras, harness: configuration?.harness, timing: nativeTiming)
-      transcript?.messageAccepted(pendingRow, sent)
+      transcript?.messageAccepted(pendingRow, sent, queued: nativeTiming == .queue)
       setText(fromCore: sent.draft)
       queue.finish(id, failure: nil)
       followUps.remove(id)

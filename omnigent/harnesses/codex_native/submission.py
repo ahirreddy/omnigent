@@ -52,3 +52,80 @@ async def queue_input(
         or queued.get("clientUserMessageId") != message_id
     ):
         raise InjectionDeliveryAmbiguous("Codex did not confirm this queued message.")
+
+
+async def native_queue(state: CodexNativeBridgeState, action: str | None) -> dict[str, object]:
+    """Read the thread-owned queue. Starting the first item may interrupt its preceding turn."""
+    import hashlib
+
+    from omnigent.harnesses.codex_native.app_server import CodexAppServerResponseError
+
+    client = client_for_transport(state.socket_path, client_name="omnigent-codex-native-runner")
+    try:
+        async with asyncio.timeout(4):
+            await client.connect()
+            thread = {"threadId": state.thread_id}
+
+            async def list_items() -> list[dict]:
+                rows = []
+                params: dict[str, object] = {**thread, "limit": 100}
+                cursors: set[str] = set()
+                while True:
+                    page = (await client.request("thread/queue/list", params)).get("result")
+                    if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                        raise ValueError("The native queue returned an invalid page.")
+                    rows.extend(page["data"])
+                    cursor = page.get("nextCursor")
+                    if cursor is None or cursor == "":
+                        return rows
+                    if not isinstance(cursor, str) or cursor in cursors:
+                        raise ValueError("The native queue returned an invalid cursor.")
+                    cursors.add(cursor)
+                    params["cursor"] = cursor
+
+            data = await list_items()
+            items = []
+            for index, row in enumerate(data):
+                parts = [part.get("text") or part.get("name") for part in row["input"]]
+                text = " ".join(part for part in parts if isinstance(part, str))
+                token = hashlib.sha256(
+                    f"{state.thread_id}/{state.active_turn_id}/{row['id']}".encode()
+                ).hexdigest()
+                items.append(
+                    {
+                        "id": row["id"],
+                        "text": text or "Attachment",
+                        "action": token if index == 0 or not state.active_turn_id else None,
+                    }
+                )
+            if action is not None:
+                selected = next((row for row in items if row["action"] == action), None)
+                if selected is None:
+                    raise ValueError("The queued input or active turn changed.")
+                start = {**thread, "queuedSubmissionId": selected["id"]}
+                try:
+                    await client.request("thread/queue/start", start)
+                except CodexAppServerResponseError as exc:
+                    if (
+                        exc.message != "thread already has an active or pending turn"
+                        or not state.active_turn_id
+                    ):
+                        raise
+                    await client.request(
+                        "turn/interrupt", {**thread, "turnId": state.active_turn_id}
+                    )
+                    # The harness may drain the item by itself as the interrupted turn ends.
+                    while True:
+                        remaining = await list_items()
+                        if not any(row["id"] == selected["id"] for row in remaining):
+                            break
+                        try:
+                            await client.request("thread/queue/start", start)
+                            break
+                        except CodexAppServerResponseError as retry:
+                            if retry.message != "thread already has an active or pending turn":
+                                raise
+                        await asyncio.sleep(0.1)
+            return {"scope": "first" if state.active_turn_id else "one", "items": items}
+    finally:
+        await client.close()

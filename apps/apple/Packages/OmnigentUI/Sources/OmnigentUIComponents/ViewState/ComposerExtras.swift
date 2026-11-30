@@ -239,6 +239,8 @@ public struct ComposerExtraActions {
   public var editQueued: (@MainActor (QueuedMessage, String) -> Void)?
   /// Send a queued message now.
   public var sendQueuedNow: (@MainActor (QueuedMessage) -> Void)?
+  /// Start input that has already reached the harness.
+  public var startHarnessQueue: (@MainActor (String) -> Void)?
   /// Remove a queued message.
   public var removeQueued: (@MainActor (QueuedMessage) -> Void)?
   /// Reorder queued messages.

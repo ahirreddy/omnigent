@@ -771,6 +771,69 @@ async def test_list_session_resources_local_fallback_lists_default(
 
 
 @pytest.mark.asyncio
+async def test_native_queue_reads_and_starts_existing_harness_items(
+    client: httpx.AsyncClient,
+) -> None:
+    action = "c" * 64
+    payload = {
+        "acknowledged_by": "harness",
+        "scope": "all",
+        "items": [{"id": "waiting", "text": "next", "action": action}],
+    }
+    runner = _FakeRunnerClient(payload=payload)
+    set_runner_router(_FakeRunnerRouter(runner))  # type: ignore[arg-type]
+    set_runner_client(runner)  # type: ignore[arg-type]
+    path = "/v1/sessions/64a784c3aa907d1774f44313546947c6/native_queue"
+    read = await client.get(path)
+    assert read.status_code == 200 and read.json() == payload
+    assert (await client.post(f"{path}/invalid")).status_code == 400
+    assert (await client.post(f"{path}/{action}")).status_code == 200
+    assert [event for _, event in runner.post_json_calls] == [
+        {"type": "native_queue_read"},
+        {"type": "native_queue_start", "action": action},
+    ]
+    legacy = _FakeRunnerClient(payload={})
+    set_runner_router(_FakeRunnerRouter(legacy))  # type: ignore[arg-type]
+    set_runner_client(legacy)  # type: ignore[arg-type]
+    assert (await client.get(path)).status_code == 404
+    assert (await client.post(f"{path}/{action}")).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_shared_native_queue_reader_cannot_start_an_item(runner_globals_reset: None) -> None:
+    del runner_globals_reset
+    session_id = "64a784c3aa907d1774f44313546947c6"
+    permissions = _StubPermissionStore()
+    permissions.add_grant("alice@example.com", session_id, LEVEL_READ)
+    app = _sessions_app(
+        _ConversationStore(),
+        auth_provider=UnifiedAuthProvider(source="header", local_single_user=False),
+        permission_store=permissions,
+    )
+    action = "c" * 64
+    runner = _FakeRunnerClient(
+        payload={
+            "acknowledged_by": "harness",
+            "scope": "all",
+            "items": [{"id": "waiting", "text": "next", "action": action}],
+        }
+    )
+    set_runner_router(_FakeRunnerRouter(runner))  # type: ignore[arg-type]
+    set_runner_client(runner)  # type: ignore[arg-type]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://server",
+        headers={"X-Forwarded-Email": "alice@example.com"},
+    ) as viewer:
+        path = f"/v1/sessions/{session_id}/native_queue"
+        read = await viewer.get(path)
+        assert read.status_code == 200
+        assert read.json()["items"] == [{"id": "waiting", "text": "next", "action": None}]
+        assert (await viewer.post(f"{path}/{action}")).status_code == 403
+    assert [body for _, body in runner.post_json_calls] == [{"type": "native_queue_read"}]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stable_id", [None, "a" * 32, "private-invalid-id"])
 async def test_claude_native_message_forwards_to_runner_without_persisting(
     client: httpx.AsyncClient,

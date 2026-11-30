@@ -92,6 +92,7 @@ struct ConversationContainer: View {
   // Not private: a test passes its own objects to watch them.
   // swiftlint:disable:next private_swiftui_state
   @State var failureList = ConversationFailures()
+  @State private var legacyQueue = ClaudeQueuePresentation()
   // swiftlint:disable:next private_swiftui_state
   @State var harnessSurface: TerminalSurfaceController?
   // swiftlint:disable:next private_swiftui_state
@@ -168,6 +169,7 @@ struct ConversationContainer: View {
       }
       await composer.loadSkills()
     }
+    .task(id: nativeQueueWatch) { await watchNativeQueue(legacyQueue) }
     .modifier(WorkspacePanelReader(chat: windowLoadsPanel ? nil : self))
     .task { if !windowLoadsPanel { await panel?.loadBrowserTarget() } }
     // The composer's chip keeps its PRs' checks and merge state current.
@@ -206,12 +208,6 @@ struct ConversationContainer: View {
     .modifier(ChangedFilesFollower(revision: changedFilesRevision, workspace: ownPanelWorkspace))
   }
 
-  /// Keeps the composer chip's PRs current while the chat shows.
-  private var composerWatch: (@MainActor (Bool) async -> Void)? {
-    guard showsWorkspaceFiles, let panel else { return nil }
-    return { resumed in await panel.watch(.composer, resumed: resumed) }
-  }
-
   /// The workspace this chat's own right panel shows; none where the window shows the
   /// session's panel and follows its files itself.
   private var ownPanelWorkspace: WorkspaceBrowserModel? {
@@ -234,6 +230,7 @@ struct ConversationContainer: View {
       conversation, isStopping: isStopping, dismissedError: dismissedSendError, server: server,
       submitWithCommandReturn: composerPreferences.submitWithCommandReturn,
       windowShowsOutage: connectionHealth.map(ConnectionIssuesBanner.showsOutage) ?? false)
+    applyTerminalQueue(legacyQueue, to: &composer)
     composer.prefersSteer = composerPreferences.alwaysSteer
     composer.designRequests = DesignRequestAdapter.rows(designOutbox, in: conversation.sessionID)
     if conversation.header?.settings?.sideChatSourceId != nil {
@@ -384,7 +381,7 @@ extension ConversationContainer {
         // Dismissing also drops a message the banner offered to restore.
         composer.discardUnsent()
       },
-      extras: extras)
+      extras: nativeQueueActions(extras, legacyQueue))
   }
 
   /// Sends the composer's draft.

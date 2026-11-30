@@ -561,3 +561,31 @@ def test_claude_submission_keys_match_the_live_version(
     )
     if mode == "steer" and expected:
         assert submission_keys(tmp_path, mode) == ("C-g",)
+
+
+def test_native_queue_consumes_duplicates_once_and_waits_for_complete_records(
+    tmp_path: Path,
+) -> None:
+    from omnigent.harnesses.claude_native.queued_input import _Journal
+
+    path = tmp_path / "turns.jsonl"
+    journal = _Journal(path, "main")
+    event = {
+        "type": "queue-operation",
+        "sessionId": "main",
+        "operation": "enqueue",
+        "content": "same",
+    }
+    first = json.dumps(event) + "\n"
+    path.write_text(first + json.dumps({**event, "sessionId": "child"}) + "\n" + first.rstrip())
+    initial = journal.read()
+    assert len(initial) == 1 and initial[0][1] == "same"
+    with path.open("a") as stream:
+        stream.write("\n")
+    both = journal.read()
+    assert len(both) == 2 and both[0] == initial[0] and both[0][0] != both[1][0]
+    with path.open("a") as stream:
+        stream.write(json.dumps({**event, "operation": "dequeue"}) + "\n")
+    assert journal.read() == both[1:]
+    path.write_text("")
+    assert journal.read() == []

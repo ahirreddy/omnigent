@@ -26,6 +26,26 @@ pub struct NativeSubmissionModes {
     pub can_steer: bool,
 }
 
+/// A message currently in the harness queue.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HarnessQueueItem {
+    /// Stable row identity within this session.
+    pub id: String,
+    /// Message preview.
+    pub text: String,
+    /// A promotion handle scoped to the observed state.
+    pub action: Option<String>,
+}
+
+/// The runner's live queue.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HarnessQueue {
+    /// Whether promotion affects all items or one.
+    pub scope: String,
+    /// Messages in native queue order.
+    pub items: Vec<HarnessQueueItem>,
+}
+
 /// A file a message from outside the composer carries (a design tool's screenshot).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExternalAttachment {
@@ -190,6 +210,49 @@ impl ClientCore {
     #[must_use]
     pub fn confirm_received_send(&self, session_id: String) -> bool {
         self.sessions().confirm_received_send(&session_id)
+    }
+
+    /// Reads messages still held by the running harness.
+    ///
+    /// # Errors
+    ///
+    /// Returns a session error if the queue could not be read.
+    pub async fn harness_queue(
+        &self,
+        session_id: String,
+    ) -> Result<Option<HarnessQueue>, CoreError> {
+        Ok(self
+            .sessions()
+            .harness_queue(&session_id)
+            .await?
+            .map(|queue| HarnessQueue {
+                scope: queue.scope,
+                items: queue
+                    .items
+                    .into_iter()
+                    .map(|row| HarnessQueueItem {
+                        id: row.id,
+                        text: row.text,
+                        action: row.action,
+                    })
+                    .collect(),
+            }))
+    }
+
+    /// Promotes the original queued input.
+    ///
+    /// # Errors
+    ///
+    /// Returns a session error if the queue changed or the host refused.
+    pub async fn start_harness_queue(
+        &self,
+        session_id: String,
+        action: String,
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .sessions()
+            .start_harness_queue(&session_id, &action)
+            .await?)
     }
 
     /// Reads the live terminal's supported submission modes.

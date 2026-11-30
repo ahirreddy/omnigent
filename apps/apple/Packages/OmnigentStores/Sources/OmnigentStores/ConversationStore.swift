@@ -358,6 +358,8 @@ public struct TranscriptDigest: Equatable, Sendable {
   public var isEmpty: Bool
   /// The last transcript row was interrupted.
   public var lastInterrupted: Bool
+  /// The latest user input echoed by the harness, excluding local previews and failed deliveries.
+  public var lastConsumedPrompt: String?
   /// The latest in-progress tool's title.
   public var activityTitle: String?
 
@@ -367,6 +369,7 @@ public struct TranscriptDigest: Equatable, Sendable {
       guard case .update(let index, let updated) = operation, rows.indices.contains(Int(index))
       else { return true }
       let previous = rows[Int(index)]
+      if previous.role == .user || updated.role == .user { return previous != updated }
       return previous.isActivityOnly != updated.isActivityOnly
         || previous.interrupted != updated.interrupted
         || previous.activity?.status != updated.activity?.status
@@ -380,6 +383,11 @@ public struct TranscriptDigest: Equatable, Sendable {
     let transcript = rows.lazy.filter { !$0.isActivityOnly }
     isEmpty = transcript.isEmpty
     lastInterrupted = transcript.last?.interrupted == true
+    if let input = transcript.last(where: {
+      $0.role == .user && !$0.isEphemeral && $0.startupDelivery == nil
+    }) {
+      lastConsumedPrompt = input.text.isEmpty ? input.attachments.first?.title : input.text
+    }
     activityTitle =
       transcript.last { $0.activity?.status == "in_progress" }?.activity?.title
   }

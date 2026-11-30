@@ -8,6 +8,7 @@ import binascii
 import contextlib
 import itertools
 import json
+import re
 import secrets
 import time
 import weakref
@@ -1183,6 +1184,63 @@ def register_events_routes(
                 "session is not bound to this runner", code=ErrorCode.FORBIDDEN
             )
         return user_id, conv
+
+    async def _native_queue(
+        request: Request, session_id: str, action: str | None
+    ) -> dict[str, Any]:
+        access = await _require_access_and_level(
+            _get_user_id(request, auth_provider),
+            session_id,
+            LEVEL_OWNER if action else LEVEL_READ,
+            permission_store,
+            conversation_store,
+        )
+        conv = access.conversation or await asyncio.to_thread(
+            conversation_store.get_conversation, session_id
+        )
+        if conv is None:
+            raise _session_not_found()
+        if not _is_native_terminal_session(conv) or _codex_side_chat_thread_id(conv) is not None:
+            raise HTTPException(status_code=404, detail="No native queue for this session.")
+        event = (
+            {"type": "native_queue_start", "action": action}
+            if action
+            else {"type": "native_queue_read"}
+        )
+        result = await _forward_session_change_to_runner(session_id, runner_router, event)
+        if not action and result is not None and result.status_code in (204, 404, 405, 501):
+            raise HTTPException(status_code=404, detail="This host has no native queue reader.")
+        if result is None or result.status_code != 200:
+            raise HTTPException(
+                status_code=409,
+                detail="The host could not confirm the queue action."
+                if action
+                else "The host could not read the native queue.",
+            )
+        try:
+            reply = json.loads(result.body)
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict) or reply.get("acknowledged_by") != "harness":
+            raise HTTPException(
+                status_code=409 if action else 404,
+                detail="The host did not confirm the native queue.",
+            )
+        if access.level is not None and access.level < LEVEL_OWNER:
+            for item in reply.get("items", []):
+                if isinstance(item, dict):
+                    item["action"] = None
+        return reply
+
+    @event_router.get("/sessions/{session_id}/native_queue", include_in_schema=False)
+    async def read_native_queue(request: Request, session_id: str) -> dict[str, Any]:
+        return await _native_queue(request, session_id, None)
+
+    @event_router.post("/sessions/{session_id}/native_queue/{action}", include_in_schema=False)
+    async def start_native_queue(request: Request, session_id: str, action: str) -> dict[str, Any]:
+        if not re.fullmatch(r"[0-9a-f]{64}", action):
+            raise HTTPException(status_code=400, detail="Invalid queue action.")
+        return await _native_queue(request, session_id, action)
 
     @event_router.get("/sessions/{session_id}/native_submission_modes", include_in_schema=False)
     async def native_submission_modes(request: Request, session_id: str) -> dict[str, object]:
