@@ -1,11 +1,11 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentTestSupport
-import OmnigentUIComponents
 import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
+@testable import OmnigentUIComponents
 
 /// The sidebar's kept state is the one a build from the list gives, its reader is told when a
 /// row can have moved and not when a session says something new, and a row's own reader is told
@@ -203,6 +203,41 @@ struct SidebarStateMemoTests {
     #expect(observationNotifies(reads) { second.apply(Self.row(1) { $0.status = .running }) })
     #expect(memo.state(list: second, display: display, server: nil).list.sessions.count == 3)
     #expect(memo.builds == 3)
+  }
+
+  @Test("A changed sidebar count invalidates only the rows that display it")
+  func independentCounts() {
+    let list = SidebarBenchmarks.list(4)
+    let live = SidebarAdapter.live(list)
+    let running = { _ = live.filterCount(.running) }
+    let needsYou = { _ = live.filterCount(.needsResponse) }
+    let inbox = { _ = live.inboxBadge() }
+    #expect(
+      !observationNotifies({
+        inbox()
+        needsYou()
+      }) {
+        list.apply(Self.row(1) { $0.status = .running })
+      })
+    #expect(live.filterCount(.running) == 1)
+    #expect(observationNotifies(running) { list.apply(Self.row(1) { $0.status = .idle }) })
+    #expect(
+      !observationNotifies({
+        running()
+        needsYou()
+      }) { list.unreadIDs = ["s2"] })
+    #expect(live.inboxBadge() == "1")
+    #expect(observationNotifies(inbox) { list.unreadIDs = [] })
+    #expect(
+      observationNotifies(needsYou) {
+        list.apply(
+          Self.row(2) {
+            $0.status = .needsResponse
+            $0.pendingRequests = 1
+          })
+      })
+    #expect(live.filterCount(.needsResponse) == 1)
+    #expect(live.inboxBadge() == "1")
   }
 
   @Test("A row's reader is told of its own session, and of its draft only where it shows one")

@@ -65,17 +65,35 @@ public struct SidebarLive {
   public var row: @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?
   /// The counts on the top rows.
   public var counts: @MainActor () -> SidebarCounts
+  private var readInboxBadge: (@MainActor () -> String?)?
+  private var readFilterCount: (@MainActor (SessionFilter) -> Int?)?
 
   /// Creates the readers.
   /// - Parameters:
   ///   - row: One session's row.
   ///   - counts: The top rows' counts.
+  ///   - inboxBadge: A reader that observes just the Inbox.
+  ///   - filterCount: A reader that observes just the given filter.
   public init(
     row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
-    counts: @escaping @MainActor () -> SidebarCounts
+    counts: @escaping @MainActor () -> SidebarCounts,
+    inboxBadge: (@MainActor () -> String?)? = nil,
+    filterCount: (@MainActor (SessionFilter) -> Int?)? = nil
   ) {
     self.row = row
     self.counts = counts
+    readInboxBadge = inboxBadge
+    readFilterCount = filterCount
+  }
+
+  @MainActor func inboxBadge() -> String? {
+    if let readInboxBadge { return readInboxBadge() }
+    return counts().inboxBadge
+  }
+
+  @MainActor func filterCount(_ filter: SessionFilter) -> Int? {
+    if let readFilterCount { return readFilterCount(filter) }
+    return counts().filters[filter]
   }
 }
 

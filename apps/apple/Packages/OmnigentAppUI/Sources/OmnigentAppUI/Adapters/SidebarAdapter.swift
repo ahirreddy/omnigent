@@ -87,7 +87,11 @@ enum SidebarAdapter {
   /// The Inbox badge's approvals, as the web counts them: pending requests, and at least one for
   /// each session that needs the user, a session parked in its terminal included.
   static func approvals(_ totals: AttentionTotals) -> Int {
-    max(Int(totals.requests), Int(totals.sessionsNeedingYou))
+    approvals(requests: totals.requests, sessions: totals.sessionsNeedingYou)
+  }
+
+  private static func approvals(requests: UInt32, sessions: UInt32) -> Int {
+    Int(max(requests, sessions))
   }
 
   /// The Inbox badge as the web's: approvals, unread sessions without one, unseen file comments,
@@ -96,8 +100,14 @@ enum SidebarAdapter {
   static func counts(_ totals: AttentionTotals, list: SessionListStore, pages: PagesStore?)
     -> SidebarCounts
   {
-    var counts = counts(totals)
+    includingInboxPages(counts(totals), list: list, pages: pages)
+  }
+
+  private static func includingInboxPages(
+    _ counts: SidebarCounts, list: SessionListStore, pages: PagesStore?
+  ) -> SidebarCounts {
     guard let pages else { return counts }
+    var counts = counts
     // Archived sessions' comments are dropped as they are read.
     counts.inbox += pages.unseenComments(viewerID: list.viewerID).count
     if pages.offered?.automationInbox == true {
@@ -124,7 +134,20 @@ enum SidebarAdapter {
       row: { id, showsDraft in
         row(id, list: list, showsDraft: showsDraft)
       },
-      counts: { counts(list.attentionTotals, list: list, pages: pages) })
+      counts: { counts(list.attentionTotals, list: list, pages: pages) },
+      inboxBadge: {
+        let pending = approvals(
+          requests: list[total: \.requests], sessions: list[total: \.sessionsNeedingYou])
+        let base = SidebarCounts(inbox: pending + Int(list[total: \.unread]))
+        return includingInboxPages(base, list: list, pages: pages).inboxBadge
+      },
+      filterCount: { filter in
+        switch filter {
+        case .running: Int(list[total: \.working])
+        case .needsResponse: Int(list[total: \.sessionsNeedingYou])
+        default: nil
+        }
+      })
   }
 
   static func row(

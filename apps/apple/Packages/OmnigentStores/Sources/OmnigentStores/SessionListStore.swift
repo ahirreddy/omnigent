@@ -27,6 +27,12 @@ public final class SessionListStore {
   /// and Needs you, Dock, menu bar); `requests` is the pending decisions behind it.
   public private(set) var attentionTotals = AttentionTotals(
     sessionsNeedingYou: 0, requests: 0, working: 0, failed: 0, unread: 0)
+
+  /// Observe a single attention count without waking up for changes to the other counts.
+  public subscript(total field: KeyPath<AttentionTotals, UInt32>) -> UInt32 {
+    access(keyPath: \.[total: field])
+    return _attentionTotals[keyPath: field]
+  }
   /// Sessions with activity the user has not seen, as the core reports them (`unreadChanged`):
   /// the server's per-viewer read state, with this device's marks as the fallback. Opening or
   /// focusing a session (`ConnectionStore.setView`) marks it seen.
@@ -347,9 +353,20 @@ extension SessionListStore {
       if several != hasSeveralVisible { hasSeveralVisible = several }
     }
     if let ids = change.needsResponse { needsResponse = ids.compactMap { sessionsByID[$0] } }
-    if change.totals != attentionTotals { attentionTotals = change.totals }
+    updateTotals(change.totals)
     if change.visible != nil || moves { placementRevision += 1 }
     tellFollowers()
+  }
+
+  private func updateTotals(_ totals: AttentionTotals) {
+    guard totals != _attentionTotals else { return }
+    let fields: [KeyPath<AttentionTotals, UInt32>] = [
+      \.sessionsNeedingYou, \.requests, \.working, \.failed, \.unread,
+    ]
+    let changed = fields.filter { _attentionTotals[keyPath: $0] != totals[keyPath: $0] }
+    for field in changed { _$observationRegistrar.willSet(self, keyPath: \.[total: field]) }
+    attentionTotals = totals
+    for field in changed { _$observationRegistrar.didSet(self, keyPath: \.[total: field]) }
   }
 
   private func unreadChanged(from previous: Set<String>) {

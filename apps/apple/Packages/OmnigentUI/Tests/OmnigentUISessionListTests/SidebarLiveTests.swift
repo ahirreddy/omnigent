@@ -40,6 +40,7 @@ struct SidebarArrangementTests {
   final class SidebarLiveSource {
     var rows: [String: SidebarRowContent] = [:]
     var counts = SidebarCounts()
+    var usesIndividualCounts = false
     /// Whether each session's row was last read with its draft.
     @ObservationIgnored var draftReads: [String: Bool] = [:]
     /// How many times the counts were read.
@@ -54,7 +55,9 @@ struct SidebarArrangementTests {
         counts: { [self] in
           countReads += 1
           return counts
-        })
+        },
+        inboxBadge: usesIndividualCounts ? { @MainActor in self.counts.inboxBadge } : nil,
+        filterCount: usesIndividualCounts ? { @MainActor in self.counts.filters[$0] } : nil)
     }
   }
 
@@ -163,8 +166,8 @@ struct SidebarArrangementTests {
       if isLive { #expect(source.draftReads == ["beta": true, "gamma": false]) }
     }
 
-    @Test("The quick filters count what the host counts now")
-    func countsAreLive() throws {
+    @Test("The quick filters count what the host counts now", arguments: [false, true])
+    func countsAreLive(individual: Bool) throws {
       var state = Self.state
       state.list.filterCounts = [.running: 21]
       let spy = SidebarSpy(state)
@@ -173,6 +176,7 @@ struct SidebarArrangementTests {
       #expect(try stated.shownText().contains("21"), "the state's count")
 
       let source = SidebarLiveSource()
+      source.usesIndividualCounts = individual
       source.counts = SidebarCounts(inbox: 34, filters: [.running: 55, .needsResponse: 89])
       let screen = sidebar(spy, source)
       defer { screen.close() }
@@ -184,8 +188,7 @@ struct SidebarArrangementTests {
       screen.settle()
       shown = try screen.shownText()
       #expect(shown.contains("144") && !shown.contains("55"))
-      // The Inbox row and the two filters read it; one read would be the rows' parent drawing.
-      #expect(source.countReads == reads + 3, "each row that shows a count reads it")
+      #expect(source.countReads == (individual ? 0 : reads + 3))
     }
 
     @Test("A collapsed section's header marks a hidden session that needs the user now")

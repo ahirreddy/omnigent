@@ -472,8 +472,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   - Grouped by status or by last update, the sidebar builds its state for each list change
     to see whether a row regrouped. The core's index knows the order; it could report the
     section too.
-  - A count in the sidebar's top rows draws the three rows that show counts (Inbox, Running,
-    Needs response), whichever count changed. A reader per count would draw one.
   - A draft's first character and its last one deleted cost about twice a key (11-13 ms
     against 5-6 in the measured window, which has no menu bar). It is not the sidebar: the
     time is in the window's layout pass and the toolbar's items updating. Send's enabled
@@ -614,6 +612,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Sidebar navigation counts (2026-11-30).** Inbox, Running and Needs you observe their
+  own counts. An unread mark updates Inbox without redrawing either quick filter.
 
 - [x] **Find in a conversation.** On Mac, Command-F opens transcript search. Command-G and
   Shift-Command-G step through matching messages and tool rows, including older pages.

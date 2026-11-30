@@ -10,7 +10,6 @@ struct SidebarNavigationRows: View {
   @Environment(\.openGadgets) private var openGadgets
 
   var body: some View {
-    let counts: @MainActor () -> SidebarCounts = { actions.live?.counts() ?? state.counts }
     Label("New session", systemImage: "plus.bubble")
       .neutralSidebarIcon()
       .fontWeight(.medium)
@@ -35,10 +34,11 @@ struct SidebarNavigationRows: View {
     if let failure = state.pagesFailure {
       SidebarPagesFailureRow(failure: failure, retry: actions.retryPages)
     }
-    SidebarCountedRow(counts: counts) { counts in
+    ObservationScope("sidebar-inbox-count") {
+      let badge = if let live = actions.live { live.inboxBadge() } else { state.counts.inboxBadge }
       Label("Inbox", systemImage: "tray")
         .neutralSidebarIcon()
-        .badge(counts.inboxBadge.map { Text($0) })
+        .badge(badge.map { Text($0) })
     }
     .tag(SidebarDestination.inbox)
     .sidebarSelection(selection == .inbox)
@@ -68,32 +68,27 @@ struct SidebarNavigationRows: View {
         .accessibilityIdentifier("sidebar-usage")
     }
     if let setQuickFilter = actions.setQuickFilter {
-      quickFilter(.running, counts: counts, set: setQuickFilter)
-      quickFilter(.needsResponse, counts: counts, set: setQuickFilter)
+      quickFilter(.running, set: setQuickFilter)
+      quickFilter(.needsResponse, set: setQuickFilter)
     }
   }
 
   private func quickFilter(
-    _ filter: SessionFilter, counts: @escaping @MainActor () -> SidebarCounts,
+    _ filter: SessionFilter,
     set: @escaping @MainActor (SessionFilter?) -> Void
   ) -> some View {
-    SidebarCountedRow(counts: counts) { counts in
+    ObservationScope("sidebar-count-\(filter.rawValue)") {
+      let count =
+        if let live = actions.live { live.filterCount(filter) } else {
+          state.counts.filters[filter]
+        }
       QuickFilterRow(
-        filter: filter, isActive: state.quickFilter == filter, count: counts.filters[filter]
+        filter: filter, isActive: state.quickFilter == filter, count: count
       ) {
         set(state.quickFilter == filter ? nil : filter)
       }
     }
   }
-}
-
-/// A top row that shows a count. The count is read in this body, so a new one draws this row
-/// and not the list around it.
-private struct SidebarCountedRow<Row: View>: View {
-  let counts: @MainActor () -> SidebarCounts
-  @ViewBuilder let row: (SidebarCounts) -> Row
-
-  var body: some View { row(counts()) }
 }
 
 /// In place of Automations, Usage and Canvas while the pages the server offers could not be
