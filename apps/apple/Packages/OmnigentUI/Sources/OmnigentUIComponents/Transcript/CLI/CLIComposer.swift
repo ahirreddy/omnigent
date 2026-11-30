@@ -206,13 +206,14 @@ public struct CLIComposer: View {
 
   private var editor: some View {
     let inset = Self.inset
-    let lines = CGFloat(layout == .touch ? ComposerBarMetrics.maxLines : 8)
+    let lines = layout == .touch ? ComposerBarMetrics.maxLines : 8
     return EditorHeightLayout(
       minHeight: size.line + inset.top + inset.bottom,
-      maxHeight: size.line * lines + inset.top + inset.bottom
+      maxHeight: size.line * CGFloat(lines) + inset.top + inset.bottom
     ) {
       Text(verbatim: draft.isEmpty ? " " : draft + (draft.hasSuffix("\n") ? " " : ""))
         .cliFont()
+        .lineLimit(lines + 1)
         .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hidden()

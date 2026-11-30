@@ -182,13 +182,14 @@ struct GrowingTextEditor: View {
 
   var body: some View {
     // The editor does not size to its text; a hidden copy measures it. A layout (not state)
-    // clamps the height, so there is no measure-and-update feedback loop.
+    // clamps the height. One extra measured line accounts for leading at the cutoff.
     EditorHeightLayout(
       minHeight: lineHeight * CGFloat(minLines) + verticalInsets,
       maxHeight: lineHeight * CGFloat(maxLines) + verticalInsets
     ) {
       Text(verbatim: text.isEmpty ? " " : text + (text.hasSuffix("\n") ? " " : ""))
         .proseStyle()
+        .lineLimit(maxLines + 1)
         .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hidden()

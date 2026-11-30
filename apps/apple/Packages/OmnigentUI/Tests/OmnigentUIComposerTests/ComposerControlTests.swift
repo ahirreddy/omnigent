@@ -159,22 +159,35 @@
       #expect(MainLoop.settle(until: { editorHeight() < collapsed + 1 }))
     }
 
-    @Test("the editor grows with its text and then stops growing")
+    @Test("Long drafts keep their full editable text when the measured height is capped")
     func editorGrows() throws {
-      let model = ComposerScreenModel(state: bare())
-      let screen = openComposer(model, log.actions)
-      defer { screen.close() }
-      let editorHeight = { screen.textView?.enclosingScrollView?.frame.height ?? 0 }
-      let one = editorHeight()
-      model.draft = "1\n2\n3"
-      #expect(MainLoop.settle(until: { editorHeight() > one * 2 }))
-      model.draft = String(repeating: "line\n", count: 100)
-      screen.settle(0.4)
-      let capped = editorHeight()
-      model.draft = String(repeating: "line\n", count: 500)
-      screen.settle(0.4)
-      #expect(capped < 300)
-      #expect(editorHeight() == capped)
+      for style in TranscriptStyle.allCases {
+        let model = ComposerScreenModel(state: bare())
+        @Bindable var bound = model
+        let screen = OffscreenWindow(
+          TranscriptComposer(
+            draft: ComposerDraft { $bound.draft }, state: model.state, actions: log.actions,
+            focusRequest: 0, hasTextChanged: { _ in }
+          )
+          .transcriptAppearance(TranscriptAppearance(style: style)), width: 320, height: 520)
+        defer { screen.close() }
+        let editor = try #require(screen.textView)
+        let height = { editor.enclosingScrollView?.frame.height ?? 0 }
+        let one = height()
+        model.draft = "1\n2\n3"
+        #expect(MainLoop.settle(until: { height() > one * 2 }))
+        model.draft = String(repeating: "line\n", count: 100)
+        #expect(MainLoop.settle(until: { editor.string == model.draft }))
+        let capped = height()
+        #expect(capped > one * 3 && capped < 300)
+        for separator in [" ", "\n"] {
+          model.draft = String(repeating: "wrapped text" + separator, count: 500) + "end"
+          #expect(MainLoop.settle(until: { editor.string == model.draft }))
+          #expect(height() == capped)
+        }
+        model.draft = "short"
+        #expect(MainLoop.settle(until: { editor.string == "short" && height() == one }))
+      }
     }
 
     @Test("the Add menu offers attachments and the session's actions")
