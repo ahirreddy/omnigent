@@ -40,6 +40,19 @@ struct AgentTreeStateTests {
     #expect(AgentTreeLayout.layout([]).size == .zero)
   }
 
+  @Test("the list and graph announce a known harness and retain the role for other agents")
+  func harnessIdentity() {
+    var child = AgentTreeNode(id: "child", name: "Reviewer", harness: "codex-native", role: .review)
+    #expect(child.knownHarness?.identifier == "codex")
+    #expect(child.accessibilityLabel == "Reviewer, Codex, Idle")
+    child.name = "Codex"
+    #expect(child.accessibilityLabel == "Codex, Idle")
+    child.name = "Reviewer"
+    child.harness = "custom-worker"
+    #expect(child.knownHarness == nil)
+    #expect(child.accessibilityLabel == "Reviewer, Idle")
+  }
+
   @Test("a failure's help names its first error line")
   func statusHelp() {
     let failed = AgentTreeNode(

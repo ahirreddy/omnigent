@@ -25,7 +25,8 @@ enum AgentTreeAdapter {
   static func node(_ node: AgentNode) -> AgentTreeNode {
     AgentTreeNode(
       id: node.sessionId, parentID: node.parentId, depth: Int(node.depth), name: node.name,
-      role: role(node.role), activity: activity(node.activity), statusLabel: node.statusLabel,
+      harness: node.harness, role: role(node.role), activity: activity(node.activity),
+      statusLabel: node.statusLabel,
       statusDetail: node.statusDetail, isSettled: node.isSettled, preview: node.preview,
       routedModel: node.routedModel, childCount: Int(node.childCount))
   }

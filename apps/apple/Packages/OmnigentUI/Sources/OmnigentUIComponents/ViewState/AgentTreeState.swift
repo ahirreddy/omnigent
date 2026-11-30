@@ -88,6 +88,8 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
   public var depth: Int
   /// Its name.
   public var name: String
+  /// The harness reported for this session, if known.
+  public var harness: String?
   /// What it does.
   public var role: AgentTreeRole
   /// Where it stands.
@@ -110,7 +112,7 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
   /// Creates a node.
   public init(
     id: String, parentID: String? = nil, depth: Int = 0, name: String,
-    role: AgentTreeRole = .generic, activity: AgentTreeActivity = .idle,
+    harness: String? = nil, role: AgentTreeRole = .generic, activity: AgentTreeActivity = .idle,
     statusLabel: String = "Idle", statusDetail: String? = nil, isSettled: Bool = false,
     preview: String? = nil, routedModel: String? = nil, childCount: Int = 0
   ) {
@@ -118,6 +120,7 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
     self.parentID = parentID
     self.depth = depth
     self.name = name
+    self.harness = harness
     self.role = role
     self.activity = activity
     self.statusLabel = statusLabel
@@ -126,6 +129,19 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable {
     self.preview = preview
     self.routedModel = routedModel
     self.childCount = childCount
+  }
+
+  var knownHarness: HarnessAppearance? {
+    guard let harness else { return nil }
+    let appearance = HarnessAppearance(harness: harness)
+    return appearance.identifier == "fallback" ? nil : appearance
+  }
+
+  var accessibilityLabel: String {
+    if let label = knownHarness?.label, label != name {
+      return "\(name), \(label), \(statusLabel)"
+    }
+    return "\(name), \(statusLabel)"
   }
 
   /// "Working: tunnel closed".

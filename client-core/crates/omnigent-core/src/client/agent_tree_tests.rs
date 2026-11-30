@@ -434,6 +434,40 @@ fn repeated_child_rows_and_back_edges_are_counted_and_displayed_once() {
 }
 
 #[test]
+fn the_tree_distinguishes_native_children_from_agents_with_similar_names() {
+    let rows = [
+        json!({"id": "claude", "labels": {"omnigent.wrapper": "claude-code-native-ui-subagent"}}),
+        json!({"id": "codex", "labels": {"omnigent.wrapper": "codex-native-ui"}}),
+        json!({"id": "pi", "tool": "pi"}),
+        json!({"id": "other", "tool": "pipeline", "labels": {"omnigent.wrapper": "custom-ui"}}),
+    ];
+    let transport = lone_root(children(&json!(rows)));
+    for id in ["claude", "codex", "pi", "other"] {
+        respond(
+            &transport,
+            &format!("/v1/sessions/{id}/child_sessions"),
+            children(&json!([])),
+        );
+    }
+    let tree = block_on(connected(transport).agent_tree("conv_r")).unwrap();
+    let harnesses: Vec<_> = tree
+        .nodes
+        .iter()
+        .map(|node| node.harness.as_deref())
+        .collect();
+    assert_eq!(
+        harnesses,
+        [
+            None,
+            Some("claude-native"),
+            Some("codex-native"),
+            Some("pi-native"),
+            None
+        ]
+    );
+}
+
+#[test]
 fn a_codex_side_chat_in_the_tree_is_marked_as_one() {
     let transport = lone_root(children(&json!([
         {"id": "conv_w", "busy": false, "tool": "Euclid",

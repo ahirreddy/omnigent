@@ -14,12 +14,13 @@ struct AgentTreeAdapterTests {
     let node = AgentNode(
       sessionId: "conv_a", parentId: "conv_root", depth: 2, name: "Investigate auth",
       role: .explore, activity: .needsYou, statusLabel: "Needs you", statusDetail: nil,
-      isSettled: false, preview: "Reading files", routedModel: "sonnet", childCount: 3)
+      isSettled: false, preview: "Reading files", routedModel: "sonnet", childCount: 3,
+      harness: "claude-native")
     let mapped = AgentTreeAdapter.node(node)
     #expect(mapped.id == "conv_a" && mapped.parentID == "conv_root" && mapped.depth == 2)
     #expect(mapped.role == .explore && mapped.activity == .needsYou)
     #expect(mapped.preview == "Reading files" && mapped.routedModel == "sonnet")
-    #expect(mapped.childCount == 3)
+    #expect(mapped.childCount == 3 && mapped.harness == "claude-native")
     for activity in [AgentActivity.launching, .working, .done, .failed, .disconnected, .idle] {
       #expect(AgentTreeAdapter.activity(activity) != .needsYou)
     }

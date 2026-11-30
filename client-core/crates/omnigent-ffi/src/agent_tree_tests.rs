@@ -103,8 +103,11 @@ fn a_tree_is_read_from_its_root_with_every_field() {
             routed_model: Some("claude-sonnet".into()),
             child_count: 0,
             is_side_chat: false,
+            harness: None,
         }
     );
+    assert_eq!(tree.nodes[0].harness.as_deref(), Some("claude-native"));
+    assert_eq!(tree.nodes[2].harness, None);
     assert!(tree.nodes[2].is_side_chat);
     assert_eq!(tree.nodes[2].activity, AgentActivity::Failed);
     assert_eq!(tree.nodes[2].status_detail.as_deref(), Some("boom"));

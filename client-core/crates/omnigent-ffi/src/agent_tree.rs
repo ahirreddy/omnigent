@@ -112,6 +112,9 @@ pub struct AgentNode {
     /// A side chat (Codex's `/side` fork) rather than a sub-agent; never the root.
     #[uniffi(default)]
     pub is_side_chat: bool,
+    /// The harness reported for this session, if known.
+    #[uniffi(default = None)]
+    pub harness: Option<String>,
 }
 
 impl From<core::AgentNode> for AgentNode {
@@ -130,6 +133,7 @@ impl From<core::AgentNode> for AgentNode {
             routed_model: node.routed_model,
             child_count: node.child_count,
             is_side_chat: node.is_side_chat,
+            harness: node.harness,
         }
     }
 }

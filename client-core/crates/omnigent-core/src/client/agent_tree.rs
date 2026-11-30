@@ -295,6 +295,16 @@ impl ChildSessionRow {
     }
 }
 
+/// Native wrappers give the child an agent type in place of its harness.
+fn wrapper_harness(wrapper: &str) -> Option<&str> {
+    let full = wrapper.strip_suffix("-subagent").unwrap_or(wrapper);
+    let harness = full.strip_suffix("-ui")?;
+    harness.ends_with("-native").then_some(match harness {
+        "claude-code-native" => "claude-native",
+        other => other,
+    })
+}
+
 /// One agent in the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AgentNode {
@@ -308,6 +318,8 @@ pub struct AgentNode {
     pub name: String,
     /// What it does, for its icon.
     pub role: AgentRole,
+    /// The harness identified by the session or its native wrapper.
+    pub harness: Option<String>,
     /// Where it stands.
     pub status: AgentStatus,
     /// Its latest message, one line.
@@ -460,6 +472,13 @@ impl<T: HttpTransport> ClientCore<T> {
             parent_id: None,
             depth: 0,
             name: root_name(&root),
+            harness: root
+                .labels
+                .value()
+                .and_then(|labels| labels.get(WRAPPER_LABEL))
+                .and_then(|wrapper| wrapper_harness(wrapper))
+                .map(str::to_owned)
+                .or_else(|| root.harness.value().map(|id| canonical_harness(Some(id)))),
             role: AgentRole::Generic,
             status: root_status(&root),
             preview: self.latest_message(&root.id).await?,
@@ -489,6 +508,11 @@ impl<T: HttpTransport> ClientCore<T> {
                 depth,
                 name: child.display_name(),
                 role: child.role(),
+                harness: child
+                    .label(WRAPPER_LABEL)
+                    .and_then(wrapper_harness)
+                    .or_else(|| (child.tool.as_deref() == Some("pi")).then_some("pi-native"))
+                    .map(str::to_owned),
                 status: child.status(),
                 preview: child.last_message_preview.clone(),
                 routed_model: child.routed_model.clone(),

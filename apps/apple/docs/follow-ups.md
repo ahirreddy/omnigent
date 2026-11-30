@@ -270,8 +270,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   stored pull requests while the host is offline, and polling while checks run.
 - [ ] **Pull request base remote:** the native client decodes the provider capability. The
   inspector still needs a picker on hosts that support choosing the base remote.
-- [ ] **Right panel, Agents:** no Add agent (the web renders its button hidden, so it is not
-  offered); the agent rows show role icons, not each native harness's logo.
+- [x] **Right panel, Agents:** the list uses the reported harness mark on the parent and on
+  identified coding children. Other children keep their role icons. Add agent remains hidden
+  in both clients.
 - [ ] **Transcript selection popup:** SwiftUI selects within one text block, so Reply and Ask in
   side chat quote at most one paragraph or code block (the web can select across messages).
 - [x] **Mac tabs:** the titlebar measures the space beside New Tab and the session controls

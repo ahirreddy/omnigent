@@ -59,8 +59,7 @@ struct AgentTreeGraph: View {
     } label: {
       VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
         HStack(spacing: Theme.Spacing.extraSmall) {
-          Image(systemName: node.role.systemImage).foregroundStyle(.secondary)
-            .accessibilityHidden(true)
+          AgentTreeIdentityIcon(node: node)
           Text(node.name).font(.callout.weight(.medium)).lineLimit(1)
           Spacer(minLength: 0)
           if let cost = node.costLabel { AgentCostTag(label: cost) }
@@ -85,7 +84,7 @@ struct AgentTreeGraph: View {
     .buttonStyle(.plain)
     .disabled(open == nil)
     .help("\(node.name): \(node.statusHelp)")
-    .accessibilityLabel("\(node.name), \(node.statusLabel)")
+    .accessibilityLabel(node.accessibilityLabel)
     .accessibilityAddTraits(isCurrent ? .isSelected : [])
   }
 

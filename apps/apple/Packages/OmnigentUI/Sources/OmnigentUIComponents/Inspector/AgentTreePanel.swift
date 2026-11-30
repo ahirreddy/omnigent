@@ -127,7 +127,7 @@ private struct AgentTreeRow: View {
     )
     .opacity(node.isSettled && !isCurrent ? 0.6 : 1)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(node.name), \(node.statusLabel)")
+    .accessibilityLabel(node.accessibilityLabel)
     .accessibilityAddTraits(isCurrent ? .isSelected : [])
     .accessibilityIdentifier(node.depth == 0 ? "agents.main" : "agents.child-\(node.id)")
   }
@@ -157,10 +157,7 @@ private struct AgentTreeRow: View {
       }
       VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
         HStack(spacing: Theme.Spacing.extraSmall) {
-          Image(systemName: node.role.systemImage)
-            .foregroundStyle(.secondary)
-            .frame(width: 16)
-            .accessibilityHidden(true)
+          AgentTreeIdentityIcon(node: node)
           Text(node.name)
             .font(node.depth == 0 ? .callout.weight(.semibold) : .callout)
             .lineLimit(1)
@@ -184,6 +181,23 @@ private struct AgentTreeRow: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())
+  }
+}
+
+/// The coding harness for a known session, or the agent's functional role.
+struct AgentTreeIdentityIcon: View {
+  let node: AgentTreeNode
+
+  var body: some View {
+    Group {
+      if node.knownHarness != nil {
+        HarnessIcon(harness: node.harness)
+      } else {
+        Image(systemName: node.role.systemImage).foregroundStyle(.secondary)
+      }
+    }
+    .frame(width: 16)
+    .accessibilityHidden(true)
   }
 }
 
