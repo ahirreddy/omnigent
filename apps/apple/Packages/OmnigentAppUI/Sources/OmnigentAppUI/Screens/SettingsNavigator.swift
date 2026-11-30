@@ -86,6 +86,10 @@ public final class SettingsNavigator {
   /// Whether a server's settings have shown and said which panes they offer.
   public private(set) var hasServerPanes = false
 
+  /// The server whose settings the user last selected.
+  var settingsServerURL: String?
+  var indexedSettingsAccount: SettingsSearchAccount?
+
   /// Records the panes the shown server's settings offer, for Settings search.
   /// - Parameter panes: The panes.
   public func recordServerPanes(_ panes: [ServerSettingsPane]) {

@@ -17,7 +17,7 @@ public struct ServerSettingsContainer: View {
   @State private var servers: [ConnectionStore] = []
   @State private var selected: String?
   @State private var pane: ServerSettingsPane?
-  @State private var stores: [String: ServerSettingsStore] = [:]
+  @State private var stores: [SettingsSearchAccount: ServerSettingsStore] = [:]
   @State private var openFailure: String?
 
   /// Creates the settings.
@@ -43,8 +43,9 @@ public struct ServerSettingsContainer: View {
 
   /// The settings.
   public var body: some View {
-    let store = selected.flatMap { stores[$0] }
     let connection = servers.first { $0.supervisedServerURL == selected }
+    let account = SettingsSearchAccount(connection)
+    let store = account.flatMap { stores[$0] }
     var state = ServerSettingsAdapter.state(
       store, servers: servers.map(Self.choice),
       projects: connection?.sessionList.projects ?? [],
@@ -60,28 +61,27 @@ public struct ServerSettingsContainer: View {
           pane, connection: connection, info: store?.info.value, navigator: navigator)
       }
     )
+    .id(store.map(ObjectIdentifier.init))
     .onAppear {
       refresh()
       showRequest()
     }
     .onChange(of: selected) { refresh() }
     .onChange(of: navigator.serverRequest) { showRequest() }
-    // Settings search offers the panes this server shows.
-    .onChange(of: state.panes, initial: true) { _, panes in navigator.recordServerPanes(panes) }
-  }
-
-  /// The server panes Settings search offers: those the shown server's settings offer, or,
-  /// before they have shown, those every signed-in server offers.
-  /// - Parameters:
-  ///   - navigator: The Settings navigator.
-  ///   - connections: The signed-in connections.
-  /// - Returns: The panes.
-  public static func searchablePanes(
-    navigator: SettingsNavigator,
-    connections: [ConnectionStore] = SupervisionConnections.shared.connections
-  ) -> [ServerSettingsPane] {
-    if navigator.hasServerPanes { return navigator.serverPanes }
-    return connections.isEmpty ? [] : ServerSettingsAdapter.panes(nil)
+    .onChange(of: store?.info.value.map(ServerSettingsAdapter.panes)) { _, panes in
+      if let account, let panes {
+        navigator.recordServerPanes(panes, for: account)
+      }
+    }
+    .onChange(of: account, initial: true) { _, account in
+      guard let account else { return }
+      navigator.settingsServerURL = account.serverURL
+      if let info = stores[account]?.info.value {
+        navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
+      } else if stores[account] == nil {
+        refresh()
+      }
+    }
   }
 
   /// Harnesses and Custom Agents run over the connection's own stores. As on the web, agents
@@ -119,13 +119,16 @@ public struct ServerSettingsContainer: View {
   private func refresh() {
     servers = connections()
     let ids = servers.compactMap(\.supervisedServerURL)
-    if selected.map(ids.contains) != true { selected = ids.first }
-    stores = stores.filter { ids.contains($0.key) }
-    guard let selected, stores[selected] == nil,
-      let connection = servers.first(where: { $0.supervisedServerURL == selected }),
+    if selected.map(ids.contains) != true {
+      selected = Self.server(navigator.settingsServerURL, in: ids) ?? ids.first
+    }
+    let accounts = Set(servers.compactMap(SettingsSearchAccount.init))
+    stores = stores.filter { accounts.contains($0.key) }
+    guard let connection = servers.first(where: { $0.supervisedServerURL == selected }),
+      let account = SettingsSearchAccount(connection), stores[account] == nil,
       let store = connection.serverSettings()
     else { return }
-    stores[selected] = store
+    stores[account] = store
   }
 
   /// Shows the server and pane another window asked for.

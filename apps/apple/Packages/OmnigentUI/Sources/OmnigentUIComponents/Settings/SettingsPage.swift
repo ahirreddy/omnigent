@@ -1,3 +1,5 @@
+import OmnigentPlatform
+
 #if os(macOS)
   public import SwiftUI
 
@@ -67,13 +69,25 @@
     public var body: some View {
       HStack(spacing: 0) {
         SettingsPageSidebar(
-          categories: categories, shownID: shown?.id, select: { selection = $0 }, back: back,
+          categories: categories, shownID: shown?.id,
+          select: { category in
+            guard selection != category else { return }
+            reveal = nil
+            selection = category
+          }, back: back,
           search: search.map { search in
             SettingsSidebarSearch(
               query: $query, focusRequest: search.focusRequest,
               results: SettingsSearchIndex.results(query, in: search.entries), pick: pick)
           })
         pane
+      }
+      .onChange(of: query.isEmpty) { _, empty in
+        if !empty { reveal = nil }
+      }
+      .task(id: query.isEmpty) {
+        guard !query.isEmpty, !Task.isCancelled else { return }
+        await search?.loadServerPanes()
       }
       .themeCanvas()
       .sheet(isPresented: $showsShortcuts) { KeyboardShortcutsSheet() }

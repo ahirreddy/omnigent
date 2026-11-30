@@ -114,6 +114,34 @@ struct ServerSettingsWiringTests {
     ServerSettingsAdapter.state(wiring.store, servers: [])
   }
 
+  @Test(
+    "Cold Settings search reads only the selected account and drops results for a replaced connection"
+  )
+  func searchBeforeOpeningServers() async throws {
+    let server = settingsServer()
+    let connection = try await signedInStore(server)
+    let other = settingsServer()
+    let replacement = try await signedInStore(other)
+    server.route("/v1/info", .json(everyPageInfo))
+    server.route("/v1/me", .json(#"{"user_id":"ada","is_admin":true}"#))
+    let otherReads = other.requests("GET", "/v1/me").count
+    let navigator = SettingsNavigator()
+    func panes(_ connections: [ConnectionStore]) -> [ServerSettingsPane] {
+      ServerSettingsContainer.searchablePanes(navigator: navigator, connections: connections)
+    }
+    #expect(panes([connection]).contains(.archived))
+    #expect(!panes([connection]).contains(.members))
+    await ServerSettingsContainer.loadSearchPanes(
+      navigator: navigator, connections: [connection, replacement])
+    #expect(panes([connection]).contains(.members))
+    #expect(other.requests("GET", "/v1/me").count == otherReads)
+    #expect(!panes([replacement]).contains(.members))
+    #expect(panes([]).isEmpty)
+    server.route("/v1/me", .json(#"{"user_id":"ada","is_admin":false}"#))
+    await ServerSettingsContainer.loadSearchPanes(navigator: navigator, connections: [connection])
+    #expect(!panes([connection]).contains(.members))
+  }
+
   @Test("Each pane reads what it shows")
   func panesLoad() async throws {
     let (wiring, _) = try await wired()

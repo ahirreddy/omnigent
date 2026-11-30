@@ -24,11 +24,13 @@ let package = Package(
   ],
   dependencies: [
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentWebLayer"),
   ],
   targets: [
     .target(
       name: "OmnigentBrowser",
+      dependencies: [.product(name: "OmnigentPlatform", package: "OmnigentPlatform")],
       swiftSettings: swiftSettings
     ),
     .target(

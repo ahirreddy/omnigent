@@ -140,6 +140,15 @@
         }
         .sheet(isPresented: $showsShortcuts) { KeyboardShortcutsSheet() }
         .task { router.screenAppeared() }
+        .onChange(of: router.searchQuery.isEmpty) { _, empty in
+          if !empty { reveal = nil }
+        }
+        .task(id: router.searchQuery.isEmpty) {
+          guard !router.searchQuery.isEmpty, !Task.isCancelled else { return }
+          await ServerSettingsContainer.loadSearchPanes(
+            navigator: router.navigator,
+            connections: SupervisionConnections.shared.connections(including: connection))
+        }
         .toolbar {
           ToolbarItem(placement: .confirmationAction) {
             Button("Done") { router.isPresented = false }
@@ -179,7 +188,12 @@
         }
         router.show(.app(page), server: server)
       case .serverPane(let pane):
-        router.show(.server(pane), server: server)
+        guard
+          let selected = ServerSettingsContainer.searchServerURL(
+            navigator: router.navigator,
+            connections: SupervisionConnections.shared.connections(including: connection))
+        else { return }
+        router.show(.server(pane), server: selected)
       case .shortcut:
         showsShortcuts = true
         return

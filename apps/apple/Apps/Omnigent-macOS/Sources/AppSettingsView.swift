@@ -83,7 +83,13 @@ struct AppSettingsView: View {
     return SettingsSearchConfiguration(
       entries: SettingsSearchIndex.entries(scope),
       focusRequest: Bindable(navigator).focusesSearch,
-      openServerPane: { pane in navigator.show(.server(url: nil, pane: pane)) })
+      loadServerPanes: { await ServerSettingsContainer.loadSearchPanes(navigator: navigator) },
+      openServerPane: { pane in
+        guard let server = ServerSettingsContainer.searchServerURL(navigator: navigator) else {
+          return
+        }
+        navigator.show(.server(url: server, pane: pane))
+      })
   }
 
   /// A tab as a category of the page.

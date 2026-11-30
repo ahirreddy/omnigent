@@ -1,3 +1,4 @@
+import OmnigentPlatform
 public import SwiftUI
 
 /// Clear browsing data for one profile, with a time range.
@@ -166,7 +167,7 @@ public struct BrowserSettingsView: View {
         Text("Custom").tag("custom")
       }
       .accessibilityIdentifier("settings.browser.searchEngine")
-      .id("settings.browser.searchEngine")
+      .modifier(SearchableSettingsRow("settings.browser.searchEngine"))
       if settings.searchEngineID == "custom" {
         TextField("Search URL with %s", text: $settings.customSearchTemplate)
         if !BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate) {

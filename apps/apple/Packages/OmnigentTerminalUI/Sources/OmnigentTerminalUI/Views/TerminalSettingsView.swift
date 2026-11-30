@@ -1,3 +1,4 @@
+import OmnigentPlatform
 public import SwiftUI
 
 /// Terminal settings: font, scrollback, Option as Alt and cursor blink, kept across launches
@@ -33,17 +34,19 @@ public struct TerminalSettingsView: View {
         Stepper(value: $appearance.fontSize, in: TerminalPreferences.fontSizes, step: 1) {
           LabeledContent("Size", value: "\(Int(appearance.fontSize)) pt")
         }
-        if families.isEmpty {
-          LabeledContent(
-            "Family", value: appearance.fontFamily ?? TerminalFonts.systemFamily ?? "Default")
-        } else {
-          Picker("Family", selection: $appearance.fontFamily) {
-            Text("System (\(TerminalFonts.systemFamily ?? "Default"))").tag(String?.none)
-            ForEach(families, id: \.self) { Text($0).tag(Optional($0)) }
+        Group {
+          if families.isEmpty {
+            LabeledContent(
+              "Family", value: appearance.fontFamily ?? TerminalFonts.systemFamily ?? "Default")
+          } else {
+            Picker("Family", selection: $appearance.fontFamily) {
+              Text("System (\(TerminalFonts.systemFamily ?? "Default"))").tag(String?.none)
+              ForEach(families, id: \.self) { Text($0).tag(Optional($0)) }
+            }
           }
-          .accessibilityIdentifier("settings.terminal-font-family")
-          .id("settings.terminal-font-family")
         }
+        .accessibilityIdentifier("settings.terminal-font-family")
+        .modifier(SearchableSettingsRow("settings.terminal-font-family"))
       }
       Section("Behavior") {
         Picker("Scrollback", selection: $appearance.scrollback) {
@@ -61,7 +64,7 @@ public struct TerminalSettingsView: View {
           ForEach(TerminalClipboardPolicy.allCases) { Text($0.title).tag($0) }
         }
         .accessibilityIdentifier("settings.terminal-clipboard")
-        .id("settings.terminal-clipboard")
+        .modifier(SearchableSettingsRow("settings.terminal-clipboard"))
       } header: {
         Text("Clipboard")
       } footer: {

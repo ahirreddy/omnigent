@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -14,6 +15,19 @@
     private let selection = EditedValue("General")
     private let focusRequest = EditedValue(false)
     private let log = ActionLog()
+    private let family = EditedValue("")
+    private let familyReady = EditedValue(true)
+
+    private struct FontRow: View {
+      let ready: EditedValue<Bool>
+      let family: EditedValue<String>
+      var body: some View {
+        if ready.value {
+          TextField("Font family", text: family.binding)
+            .modifier(SearchableSettingsRow("settings.code-font-family"))
+        }
+      }
+    }
 
     private var categories: [SettingsPageCategory] {
       [
@@ -25,6 +39,7 @@
           content: AnyView(
             Form {
               Toggle("Mode", isOn: .constant(true)).settingsSearchAnchor("settings.appearance")
+              FontRow(ready: familyReady, family: family)
             }
             .formStyle(.grouped))),
         SettingsPageCategory(
@@ -70,6 +85,53 @@
       #expect(selection.value == "Appearance")
       #expect(try screen.shows("Mode"))
       #expect(try screen.shows("Servers"), "the categories are back")
+    }
+
+    @Test("Return puts subsequent typing in the matched field, including a repeated result")
+    func resultFocusesItsOwnField() async throws {
+      let screen = screen()
+      defer { screen.close() }
+      for text in ["Menlo", "Mono"] {
+        try type("code font family", in: screen)
+        try screen.press(keyCode: 36, characters: "\r")
+        await screen.settleTasks()
+        screen.settle()
+        try screen.type(text)
+        #expect(family.value.hasSuffix(text))
+        #expect(try #require(screen.searchFields.first).stringValue.isEmpty)
+      }
+    }
+
+    @Test("A result waits for a control loaded after the destination pane opens")
+    func delayedResult() async throws {
+      familyReady.value = false
+      let screen = screen()
+      defer { screen.close() }
+      try type("code font family", in: screen)
+      try screen.press(keyCode: 36, characters: "\r")
+      await screen.settleTasks()
+      #expect(selection.value == "Appearance")
+      familyReady.value = true
+      await screen.settleTasks()
+      screen.settle()
+      try screen.type("Mono")
+      #expect(family.value == "Mono")
+    }
+
+    @Test("A delayed result leaves focus in a newer search")
+    func newQueryCancelsPendingFocus() async throws {
+      familyReady.value = false
+      let screen = screen()
+      defer { screen.close() }
+      try type("code font family", in: screen)
+      try screen.press(keyCode: 36, characters: "\r")
+      await screen.settleTasks()
+      try type("keyboard", in: screen)
+      familyReady.value = true
+      await screen.settleTasks()
+      try screen.type(" x")
+      #expect(try #require(screen.searchFields.first).stringValue == "keyboard x")
+      #expect(family.value.isEmpty)
     }
 
     @Test("a server pane result asks for that pane")

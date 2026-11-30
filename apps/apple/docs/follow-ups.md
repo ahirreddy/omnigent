@@ -602,14 +602,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
     isn't in the Settings search (it shows only while a server turns the panel on).
 - [ ] **Find:** the transcript has no find of its own (the Find menu reaches a text view's find
   bar or a browser tab's).
-- [ ] **Settings search:**
-  - Rows in the General, Notifications, Local Server and Terminal panes that their own packages
-    draw scroll into view but aren't marked; rows drawn by OmnigentUI are marked for two seconds.
-  - Before Settings › Servers has shown, server-pane results are the panes every signed-in
-    server offers; the shown server's own panes replace them once it shows.
-  - Picking a result doesn't put the keyboard in the row's control: a row's `.focused` would
-    make every searchable row a key view, and a Mac's toggles and pickers take the focus only
-    with keyboard navigation on.
 
 ## Product decisions
 
@@ -619,6 +611,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Settings search.** Picking a row scrolls to its control and marks it for two seconds,
+  including rows in Browser, Notifications, Local Server and Terminal. A control that supports
+  keyboard focus receives it when it appears. Mac toggles and pickers follow the system keyboard
+  navigation setting. Starting a search reads the selected signed-in account's server panes.
 
 - [x] **Local server shutdown.** A foreground server releases its discovery record and
   sidecars when it receives SIGTERM. The next launch can discover a new server.

@@ -1,3 +1,4 @@
+import OmnigentPlatform
 public import SwiftUI
 
 /// A browser surface: optional toolbar plus the active engine's content, or an explicit
@@ -180,7 +181,7 @@ public struct BrowserEngineSettingsView: View {
         }
       }
       .accessibilityIdentifier("settings.browserEngine")
-      .id("settings.browserEngine")
+      .modifier(SearchableSettingsRow("settings.browserEngine"))
       if case .unavailable(let error) = provider.availability(of: preferences.engine) {
         Text(error.localizedDescription)
           .font(.caption)

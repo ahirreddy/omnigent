@@ -1,4 +1,5 @@
 import AppKit
+import OmnigentPlatform
 public import SwiftUI
 
 /// Settings: General, Notifications, the app's extra tabs, Local Server and Advanced, handed in
@@ -206,7 +207,7 @@ struct NotificationSettingsTab: View {
       Section {
         Toggle("Play sound", isOn: $preferences.soundEnabled)
           .accessibilityIdentifier("settings.notifications.play-sound")
-          .id("settings.notifications.play-sound")
+          .modifier(SearchableSettingsRow("settings.notifications.play-sound"))
         Picker("Sound", selection: $preferences.soundName) {
           ForEach(soundNames, id: \.self) { Text($0).tag($0) }
         }

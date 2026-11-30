@@ -112,13 +112,25 @@ struct ServerSettingsContainerTests {
     let otherServer = settingsServer()
     let other = try await signedInStore(otherServer, url: "http://127.0.0.1:7777")
     otherServer.route("/v1/info", .json(everyPageInfo))
+    otherServer.route("/v1/me", .json(#"{"user_id":"ada","is_admin":false}"#))
     let page = try await page(also: other)
     defer { page.screen.close() }
+    func offersMembers() -> Bool {
+      ServerSettingsContainer.searchablePanes(
+        navigator: page.navigator, connections: [page.connection, other]
+      ).contains(.members)
+    }
+    try await settle(page.screen, until: "the first server's Members result", offersMembers)
     #expect(otherServer.requests("GET", "/v1/mcp-registry/services").isEmpty)
     try await show(.mcp, url: "HTTP://127.0.0.1:7777/", on: page)
     try await settle(page.screen, until: "the other server's services") {
       !otherServer.requests("GET", "/v1/mcp-registry/services").isEmpty
     }
+    #expect(
+      ServerSettingsContainer.searchServerURL(
+        navigator: page.navigator, connections: [page.connection, other])
+        == other.connectedServer?.baseUrl)
+    #expect(!offersMembers())
   }
 
   @Test("A browser-only MCP service opens the server's web settings; a failure says so")

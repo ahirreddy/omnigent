@@ -32,11 +32,15 @@ let package = Package(
     // Keep equal to SPARKLE_VERSION in scripts/release/fetch-sparkle-tools.sh.
     .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentPlatform"),
   ],
   targets: [
     .target(name: "OmnigentDeepLinks", swiftSettings: mainActorSwiftSettings),
     .target(
-      name: "OmnigentDesktop", dependencies: ["OmnigentDeepLinks"], exclude: ["Update"],
+      name: "OmnigentDesktop",
+      dependencies: [
+        "OmnigentDeepLinks", .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+      ], exclude: ["Update"],
       resources: [.copy("SSH/Resources/connect-ssh.sh")],
       swiftSettings: mainActorSwiftSettings),
     .target(

@@ -1,4 +1,5 @@
 import AppKit
+import OmnigentPlatform
 public import SwiftUI
 import UniformTypeIdentifiers
 
@@ -144,7 +145,7 @@ struct LocalServerSettingsTab: View {
     Section {
       Toggle("Show Omnigent in the menu bar", isOn: $preferences.showsMenuBarExtra)
         .accessibilityIdentifier("settings.local-server.menu-bar")
-        .id("settings.local-server.menu-bar")
+        .modifier(SearchableSettingsRow("settings.local-server.menu-bar"))
     } header: {
       Text("Menu Bar")
     }

@@ -23,12 +23,16 @@ let package = Package(
   products: [.library(name: "OmnigentTerminalUI", targets: ["OmnigentTerminalUI"])],
   dependencies: [
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentGhosttyKit"),
   ],
   targets: [
     .target(
       name: "OmnigentTerminalUI",
-      dependencies: [.product(name: "OmnigentGhosttyKit", package: "OmnigentGhosttyKit")],
+      dependencies: [
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+        .product(name: "OmnigentGhosttyKit", package: "OmnigentGhosttyKit"),
+      ],
       resources: [.copy("Resources/repl-tui.jsonl")],
       swiftSettings: mainActorSwiftSettings
     ),
