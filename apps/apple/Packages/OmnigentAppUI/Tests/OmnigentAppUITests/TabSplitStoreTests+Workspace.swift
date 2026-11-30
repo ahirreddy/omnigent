@@ -5,6 +5,28 @@ import Testing
 @testable import OmnigentAppUI
 
 extension TabSplitStoreTests {
+  @Test("Arranging a legacy split preserves hidden tabs and ignores a stale preview")
+  func arrangeLegacySplit() throws {
+    let store = TabStore()
+    let first = store.open(.chat(sessionID: "session")).id
+    let second = store.open(.newTab).id
+    store.show(second, in: .trailing)
+    let hidden = store.open(.newTab, select: false).id
+    let preview = try #require(store.currentLayout)
+    let swapped = preview.moving(first, to: second, edge: nil)
+    store.arrangePanes(swapped, focus: first)
+    #expect(store.layout == swapped && store.selectedID == first)
+    #expect(store.visibleIDs == [first, second])
+    #expect(store.tab(hidden) != nil)
+    let stacked = swapped.moving(first, to: second, edge: .above)
+    store.arrangePanes(stacked, focus: second)
+    #expect(store.snapshot.layout == stacked && store.selectedID == second)
+    store.select(hidden)
+    store.arrangePanes(swapped, focus: first)
+    #expect(store.visibleIDs == [first, hidden])
+    #expect(store.selectedID == hidden)
+  }
+
   @Test("Mixed splits, moves and resizes survive a session restore")
   func workspacePanes() throws {
     let store = TabStore()

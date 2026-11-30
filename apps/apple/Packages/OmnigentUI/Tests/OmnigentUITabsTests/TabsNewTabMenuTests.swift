@@ -63,6 +63,20 @@
       #expect(spy.calls == ["new tab"])
     }
 
+    @Test(
+      "The remote entry can check availability or reconnect from the plus menu",
+      arguments: [RemoteBrowserLaunchIssue.unconfirmed, .serverDisabled, .offline])
+    func recoverRemoteBrowser(issue: RemoteBrowserLaunchIssue) throws {
+      var calls = 0
+      var actions = NewTabPageActions()
+      actions.recoverRemoteBrowser = { calls += 1 }
+      let screen = try controls(NewTabPageState(remoteBrowserIssue: issue), actions, spy: TabSpy())
+      defer { screen.close() }
+      let menu = try screen.openMenu(control: 0)
+      try screen.choose(issue.menuTitle, in: menu)
+      #expect(calls == 1)
+    }
+
     @Test("Terminal is there but disabled when the agent declares none")
     func noTerminals() throws {
       let spy = TabSpy()

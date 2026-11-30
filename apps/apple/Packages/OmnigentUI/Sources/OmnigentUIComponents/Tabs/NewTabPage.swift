@@ -8,6 +8,30 @@ nonisolated public enum NewTabTerminals: Hashable, Sendable {
   case declared([String])
 }
 
+/// Why a streamed browser cannot be opened immediately.
+nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
+  case unconfirmed, serverDisabled, offline, missingConnector
+
+  var menuTitle: String {
+    switch self {
+    case .unconfirmed: "Remote Browser (check availability)"
+    case .serverDisabled: "Remote Browser (unavailable on this server)"
+    case .offline: "Remote Browser (reconnect)"
+    case .missingConnector: "Remote Browser (unavailable in this build)"
+    }
+  }
+
+  /// The explanation shown on the New Tab page.
+  public var detail: String {
+    switch self {
+    case .unconfirmed: "Check this server and open a live browser on the session’s host."
+    case .serverDisabled: "Enable remote browser streaming on the server, then try again."
+    case .offline: "Reconnect to this server to open a live browser."
+    case .missingConnector: "This build cannot stream a remote browser."
+    }
+  }
+}
+
 /// What the new-tab page offers. Everything opens in the page's session.
 nonisolated public struct NewTabPageState: Hashable, Sendable {
   /// The session the page's tabs open in.
@@ -18,8 +42,13 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   public var terminals: NewTabTerminals
   /// The remote browser profiles on the agent's machine; empty offers the default profile.
   public var remoteBrowserProfiles: [String]
+  /// The reason the remote entry offers recovery or instructions.
+  public var remoteBrowserIssue: RemoteBrowserLaunchIssue?
   /// The server explicitly declined remote browser support.
-  public var remoteBrowserUnavailable: Bool
+  public var remoteBrowserUnavailable: Bool {
+    get { remoteBrowserIssue == .serverDisabled }
+    set { remoteBrowserIssue = newValue ? .serverDisabled : nil }
+  }
 
   /// Creates the state.
   /// - Parameters:
@@ -28,16 +57,18 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   ///   - terminals: The session's declared terminals.
   ///   - remoteBrowserProfiles: Remote browser profiles.
   ///   - remoteBrowserUnavailable: The server does not offer streamed browsing.
+  ///   - remoteBrowserIssue: The availability or recovery message for the streamed browser.
   public init(
     sessionTitle: String? = nil, canOpenBrowser: Bool = false,
     terminals: NewTabTerminals = .unknown, remoteBrowserProfiles: [String] = [],
-    remoteBrowserUnavailable: Bool = false
+    remoteBrowserUnavailable: Bool = false, remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
   ) {
     self.sessionTitle = sessionTitle
     self.canOpenBrowser = canOpenBrowser
     self.terminals = terminals
     self.remoteBrowserProfiles = remoteBrowserProfiles
-    self.remoteBrowserUnavailable = remoteBrowserUnavailable
+    self.remoteBrowserIssue =
+      remoteBrowserIssue ?? (remoteBrowserUnavailable ? .serverDisabled : nil)
   }
 }
 
@@ -55,6 +86,8 @@ public struct NewTabPageActions {
   public var openBrowser: (@MainActor () -> Void)?
   /// Open a remote browser tab in a profile; `nil` hides it.
   public var openRemoteBrowser: (@MainActor (String) -> Void)?
+  /// Checks availability and launches, or reconnects an offline window.
+  public var recoverRemoteBrowser: (@MainActor () -> Void)?
 
   /// Creates the actions.
   /// - Parameters:
@@ -82,13 +115,13 @@ public struct NewTabPageActions {
   /// Whether anything opens in the session.
   func offersLaunchers(in state: NewTabPageState) -> Bool {
     openPullRequests != nil || newSideChat != nil || newTerminal != nil || browser(in: state) != nil
-      || openRemoteBrowser != nil || state.remoteBrowserUnavailable
+      || openRemoteBrowser != nil || state.remoteBrowserIssue != nil
   }
 }
 
 extension NewTabPageState {
   /// The primary launch always uses the default profile when the host offers it.
-  var remoteBrowserProfile: String {
+  public var remoteBrowserProfile: String {
     remoteBrowserProfiles.contains("default") ? "default" : remoteBrowserProfiles.first ?? "default"
   }
 
@@ -188,12 +221,12 @@ public struct NewTabPage: View {
       }
       if let openRemoteBrowser = actions.openRemoteBrowser {
         remoteBrowser(openRemoteBrowser)
-      } else if state.remoteBrowserUnavailable {
+      } else if let issue = state.remoteBrowserIssue {
         launcher(
-          "Remote Browser", detail: "This server doesn’t offer live browser streaming",
+          "Remote Browser", detail: issue.detail,
           systemImage: TabKind.remoteBrowser.systemImage, identifier: "newtab-remote-browser",
-          action: {}
-        ).disabled(true)
+          action: actions.recoverRemoteBrowser ?? {}
+        ).disabled(actions.recoverRemoteBrowser == nil)
       }
     }
   }

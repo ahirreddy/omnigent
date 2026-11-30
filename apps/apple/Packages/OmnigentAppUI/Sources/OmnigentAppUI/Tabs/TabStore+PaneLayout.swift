@@ -2,7 +2,7 @@ public import OmnigentUIComponents
 
 extension TabStore {
   /// Promote the original two-pane view when the user starts tiling its tabs.
-  private var currentLayout: PaneLayout<String>? {
+  var currentLayout: PaneLayout<String>? {
     if let layout { return layout }
     if let state = splitState, let left = state.leadingID, let right = state.trailingID {
       return .split(
@@ -10,6 +10,12 @@ extension TabStore {
         first: .pane(left), second: .pane(right))
     }
     return selectedID.map { .pane($0) }
+  }
+
+  /// Apply an arrangement only while its panes still belong to this view.
+  func arrangePanes(_ tree: PaneLayout<String>, focus: String) {
+    guard tree.isValid, Set(tree.keys) == visibleIDs, visibleIDs.contains(focus) else { return }
+    setLayout(tree, focus: focus)
   }
 
   /// Split a tab with another open tab, or a new-tab page if every tab is visible.

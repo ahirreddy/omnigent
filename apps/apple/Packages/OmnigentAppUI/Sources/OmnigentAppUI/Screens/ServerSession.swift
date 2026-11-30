@@ -49,6 +49,8 @@ public final class ServerSession {
   let remoteBrowsersForced: Bool
   /// A successful capability read confirmed that this server does not offer streamed tabs.
   var remoteBrowserUnavailable = false
+  /// The connected account that supplied the last streaming capability.
+  var remoteBrowserOfferAccount: String?
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   /// Files to show once their session's workspace opens: path and character offset.

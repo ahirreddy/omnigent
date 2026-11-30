@@ -136,6 +136,13 @@ extension ConnectedServerView {
         .accessibilityIdentifier("newtab-remote-browser-opening")
     } else {
       NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
+        .safeAreaInset(edge: .top, spacing: 0) {
+          if let group = routes.store, let message = group.remoteBrowserLaunchErrors[tab.id] {
+            TabFailureBanner(message: message) {
+              group.remoteBrowserLaunchErrors.removeValue(forKey: tab.id)
+            }
+          }
+        }
     }
   }
 
@@ -229,8 +236,17 @@ extension ConnectedServerView {
 struct NewTabOptionsLoading: ViewModifier {
   let session: ServerSession
 
+  private struct Load: Equatable {
+    let sessionID: String?
+    let accountID: String?
+    let reconnections: Int
+  }
+
   func body(content: Content) -> some View {
-    let sessionID = session.tabs.currentSessionID
-    return content.task(id: sessionID) { await session.loadRemoteBrowserProfiles(sessionID) }
+    let load = Load(
+      sessionID: session.tabs.currentSessionID,
+      accountID: session.connection.connectedServer?.accountId,
+      reconnections: session.connection.health.reconnections)
+    return content.task(id: load) { await session.loadRemoteBrowserProfiles(load.sessionID) }
   }
 }

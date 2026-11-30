@@ -83,6 +83,10 @@ private struct SessionGridPage: View {
           .buttonStyle(.plain).font(.headline)
           .contextMenu { Button("Rename Grid", action: rename) }
         Spacer()
+        PaneArrangerButton(
+          layout: grid.layout, focused: tabs.currentSessionID ?? grid.lastActive,
+          title: { title($0) ?? $0 }, select: tabs.focusGridCell,
+          apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) })
         Button("Workspace", systemImage: "sidebar.right") { tabs.shownPanel.wrappedValue.toggle() }
           .labelStyle(.iconOnly).help("Toggle Workspace")
       }

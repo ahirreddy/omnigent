@@ -59,10 +59,10 @@ extension WindowTabsActionsTests {
     window.session.remoteBrowsers?.offered = true
     let launch = try #require(window.tabs.newTabActions(replacing: nil).openRemoteBrowser)
     launch("work")
-    try await eventually("the refusal") { !window.failures.messages.isEmpty }
+    try await eventually("the refusal") { !group.remoteBrowserLaunchErrors.isEmpty }
     let page = try #require(group.selected)
     #expect(page.content == .newTab && group.openingRemoteBrowsers.isEmpty)
-    #expect(window.failures.messages.count == 1)
+    #expect(window.failures.messages.isEmpty)
     window.server.route(
       path, method: "POST",
       .json(
@@ -71,6 +71,7 @@ extension WindowTabsActionsTests {
     #expect(group.selectedID == page.id)
     #expect(group.selected?.content == .remoteBrowser(sessionID: "conv_a", tabID: "btab_retry"))
     #expect(group.tabs.count == 2)
+    #expect(group.remoteBrowserLaunchErrors.isEmpty)
   }
 
   @Test(

@@ -42,6 +42,8 @@ struct WindowTabs {
   var supportsSplit = true
   /// Opens a session in another window, where the platform has windows.
   var openInNewWindow: (@MainActor (String) -> Void)?
+  /// Presents the session chooser when a page has no tab strip of its own.
+  var chooseNewTabSession: (@MainActor () -> Void)?
   /// Where the remembered terminal (``PreferredTerminal``) is read.
   var preferences = UserDefaults.standard
 
@@ -94,6 +96,7 @@ struct WindowTabs {
     if supportsSplit {
       actions.focusedTabID = store.selectedID
       actions.splitPane = { store.splitPane($0, axis: $1) }
+      actions.arrangePanes = store.arrangePanes
       actions.movePane = { store.movePane($0, beside: $1, edge: $2) }
       actions.resizePane = { store.resizePane(at: $0, to: $1) }
       actions.showInPane = { store.show($0, in: $1) }
@@ -120,7 +123,8 @@ extension WindowTabs {
     let groups = groups
     guard let store, let sessionID = groups.currentSessionID else {
       var commands = TabCommandActions(
-        newTab: { groups.show(.newSession) }, selectTab: { _ in }, showAllTabs: nil, count: 0)
+        newTab: chooseNewTabSession ?? { groups.show(.newSession) },
+        selectTab: { _ in }, showAllTabs: nil, count: 0)
       addHistory(to: &commands, selected: nil)
       return commands
     }
@@ -130,6 +134,7 @@ extension WindowTabs {
       selectTab: { store.select(position: $0) },
       showAllTabs: showAll,
       count: store.tabs.count)
+    if groups.currentGrid != nil, let chooseNewTabSession { commands.newTab = chooseNewTabSession }
     addHistory(to: &commands, selected: selected)
     if let selected {
       // A primary chat leaves only with its session, so Close Tab is disabled on it.
@@ -196,7 +201,7 @@ extension WindowTabs {
       sessionTitle: session.connection.sessionList.sessionWithoutActivity(current)?.title,
       canOpenBrowser: browser != nil, terminals: terminals,
       remoteBrowserProfiles: Self.profileNames(profiles.map(\.name)),
-      remoteBrowserUnavailable: session.remoteBrowserUnavailable)
+      remoteBrowserIssue: session.remoteBrowserLaunchIssue)
   }
 
   /// The new-tab page's actions. Each replaces the page's tab `id` (or opens one when `nil`)
@@ -227,16 +232,32 @@ extension WindowTabs {
           .browser(browserID: page.id), in: current, replacing: id, browserState: page.state)
       }
     }
-    if session.remoteBrowsers?.offered == true {
-      actions.openRemoteBrowser = { profile in
-        let target = id ?? groups.group(current).open(.newTab).id
-        Task {
-          await openRemoteBrowser(
-            in: current, profile: profile, replacing: target, requiring: .newTab)
-        }
+    let launch: @MainActor (String) -> Void = { profile in
+      let target = id ?? groups.group(current).open(.newTab).id
+      Task {
+        await openRemoteBrowser(
+          in: current, profile: profile, replacing: target, requiring: .newTab)
       }
     }
+    switch session.remoteBrowserLaunchIssue {
+    case nil: actions.openRemoteBrowser = launch
+    case .unconfirmed, .serverDisabled: actions.recoverRemoteBrowser = { launch("default") }
+    case .offline: actions.recoverRemoteBrowser = { session.reconnect() }
+    case .missingConnector: break
+    }
     return actions
+  }
+
+  /// The picker explicitly supplies the owning session, even if another was last on screen.
+  func openRemoteBrowserFromPicker(in sessionID: String) {
+    groups.show(.session(sessionID))
+    let id = groups.group(sessionID).open(.newTab).id
+    let actions = newTabActions(replacing: id)
+    if let open = actions.openRemoteBrowser {
+      open(newTabState.remoteBrowserProfile)
+    } else {
+      actions.recoverRemoteBrowser?()
+    }
   }
 
   /// Shows `content` in a session's group, in the tab `id` when it is still open there, else
@@ -249,50 +270,6 @@ extension WindowTabs {
     let tab = groups.group(sessionID).open(content, replacing: id, browserState: browserState)
     groups.show(.session(sessionID))
     return tab
-  }
-
-  /// A direct launch may add a tab; a UI action requires its original page.
-  func openRemoteBrowser(
-    in sessionID: String, profile: String, url: String? = nil, replacing requestedID: String?,
-    requiring content: AppTabContent? = nil,
-    encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
-  ) async {
-    guard let remote = session.remoteBrowsers else { return }
-    let group = groups.group(sessionID)
-    let original = requestedID.flatMap(group.tab)
-    if let content, original?.content != content { return }
-    let id = original?.id
-    let launch = UUID()
-    if let id {
-      guard group.openingRemoteBrowsers[id] == nil else { return }
-      group.openingRemoteBrowsers[id] = launch
-    }
-    defer { if let id { group.finishRemoteBrowserLaunch(id, matching: launch) } }
-    let opened = await remote.open(sessionID: sessionID, url: url, profile: profile)
-    let canShow =
-      id.map {
-        group.openingRemoteBrowsers[$0] == launch && group.tab($0)?.content == original?.content
-      } ?? true
-    guard let opened else {
-      if canShow { fail(remote.lastError ?? "The remote browser tab could not be created.") }
-      return
-    }
-    if canShow {
-      do {
-        let state = try encode(opened.record)
-        let content = AppTabContent.remoteBrowser(sessionID: sessionID, tabID: opened.tab.id)
-        group.open(content, replacing: id, browserState: state)
-        return
-      } catch {
-        fail("The remote browser tab could not be saved: \(error)")
-      }
-    }
-    // The tab was closed or repurposed while its host was provisioning.
-    do {
-      try await remote.close(sessionID: sessionID, tabID: opened.tab.id)
-    } catch {
-      fail("The unused remote browser tab could not be closed: \(error)")
-    }
   }
 
   /// Opens a browser tab at `url` (the server's web app by default) in a session's tabs.

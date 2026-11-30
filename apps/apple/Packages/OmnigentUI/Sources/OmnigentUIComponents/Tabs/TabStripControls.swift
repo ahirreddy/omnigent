@@ -21,6 +21,13 @@ public struct TabStripControls: View {
   public var body: some View {
     HStack(spacing: Theme.Spacing.extraSmall) {
       NewTabButton(actions: actions)
+      if let apply = actions.arrangePanes, let layout = state.paneLayout, let id = state.selectedID
+      {
+        PaneArrangerButton(
+          layout: layout, focused: id,
+          title: { id in state.tabs.first { $0.id == id }?.displayTitle ?? id },
+          select: actions.select, apply: apply, split: actions.splitPane)
+      }
       TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
       if let issue = state.issue {
         Image(systemName: "exclamationmark.triangle")

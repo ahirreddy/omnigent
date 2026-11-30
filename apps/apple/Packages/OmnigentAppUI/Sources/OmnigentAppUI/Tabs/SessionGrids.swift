@@ -145,17 +145,17 @@ extension SessionTabGroups {
 
   /// Moving a cell to the center swaps positions; its edges split the new neighbor.
   func moveGridCell(_ source: String, beside target: String, edge: TabPaneEdge?) {
-    guard source != target, let grid = currentGrid, let account = gridAccount,
-      grid.sessions.contains(source), grid.sessions.contains(target)
+    guard let grid = currentGrid, source != target, grid.sessions.contains(target) else { return }
+    arrangeGrid(grid.id, layout: grid.layout.moving(source, to: target, edge: edge), focus: source)
+  }
+
+  /// Keep a grid edit tied to the grid whose preview the user opened.
+  func arrangeGrid(_ id: String, layout: PaneLayout<String>, focus: String) {
+    guard let grid = currentGrid, grid.id == id, let account = gridAccount,
+      layout.isValid, Set(layout.keys) == Set(grid.sessions), grid.sessions.contains(focus)
     else { return }
-    gridLibrary.update(grid.id, in: account) {
-      if let edge, let rest = $0.layout.removing(source) {
-        $0.layout = rest.splitting(target, with: source, axis: edge.axis, before: edge.isBefore)
-      } else {
-        $0.layout = $0.layout.swapping(source, target)
-      }
-    }
-    focusGridCell(source)
+    gridLibrary.update(id, in: account) { $0.layout = layout }
+    focusGridCell(focus)
   }
 
   func removeGridCell(_ id: String) {

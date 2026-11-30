@@ -66,6 +66,20 @@
       #expect(spy.calls == ["side chat", "remote default"])
     }
 
+    @Test(
+      "Remote Browser explains the capability state and offers recovery on the page",
+      arguments: [RemoteBrowserLaunchIssue.unconfirmed, .serverDisabled, .offline])
+    func recoverRemoteBrowser(issue: RemoteBrowserLaunchIssue) throws {
+      var calls = 0
+      var actions = NewTabPageActions()
+      actions.recoverRemoteBrowser = { calls += 1 }
+      let screen = try page(NewTabPageState(remoteBrowserIssue: issue), actions)
+      defer { screen.close() }
+      #expect(try screen.shows(issue.detail))
+      try screen.clickElement("newtab-remote-browser")
+      #expect(calls == 1)
+    }
+
     @Test("A session's one declared terminal starts directly")
     func oneTerminal() throws {
       let spy = TabSpy()

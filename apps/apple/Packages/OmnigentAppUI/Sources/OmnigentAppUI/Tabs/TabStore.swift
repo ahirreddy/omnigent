@@ -57,6 +57,8 @@ public final class TabStore {
   }
   /// In-flight host launches keyed by the local tab that requested the stream.
   var openingRemoteBrowsers: [String: UUID] = [:]
+  /// An explicit launch failure belongs to the New Tab page that can retry it.
+  var remoteBrowserLaunchErrors: [String: String] = [:]
   var pendingCloseTabs: [String] = []
   var dismissedSideChats: Set<String> = []
   @ObservationIgnored var stoppingSideChats: Set<String> = []
@@ -355,19 +357,16 @@ public final class TabStore {
     tabs = arranged(tabs)
   }
 
-  func finishRemoteBrowserLaunch(_ id: String, matching launch: UUID? = nil) {
-    guard let current = openingRemoteBrowsers[id], launch == nil || launch == current else {
-      return
-    }
-    openingRemoteBrowsers.removeValue(forKey: id)
-  }
-
   func remove(
     at index: Int, remember: Bool, retiring: Bool = true, notify: Bool = true
   ) {
     var tab = tabs.remove(at: index)
     finishRemoteBrowserLaunch(tab.id)
-    if retiring { tab = retire(tab) }
+    if retiring {
+      tab = retire(tab)
+    } else {
+      clearRemoteBrowserLaunchError(tab.id)
+    }
     materialized.remove(tab.id)
     if let layout {
       let remaining = layout.removing(tab.id)
@@ -387,7 +386,8 @@ public final class TabStore {
   }
 
   func retire(_ tab: AppTab) -> AppTab {
-    willClose?(tab) ?? tab
+    clearRemoteBrowserLaunchError(tab.id)
+    return willClose?(tab) ?? tab
   }
 
   func changed() {

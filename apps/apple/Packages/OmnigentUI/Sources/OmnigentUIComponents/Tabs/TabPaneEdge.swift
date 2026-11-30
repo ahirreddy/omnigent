@@ -20,6 +20,11 @@ nonisolated struct TabTileDrop {
   var id: String
   var edge: TabPaneEdge
   var preview: CGRect
+  var paneFrame: CGRect
+
+  func targetsCenter(_ point: CGPoint) -> Bool {
+    paneFrame.insetBy(dx: paneFrame.width / 4, dy: paneFrame.height / 4).contains(point)
+  }
 
   static func find(in layout: PaneLayout<String>, size: CGSize, at point: CGPoint) -> Self? {
     let panes = layout.geometry(in: CGRect(origin: .zero, size: size)).panes
@@ -42,6 +47,7 @@ nonisolated struct TabTileDrop {
     }
     let span = edge.axis == .columns ? frame.width : frame.height
     return Self(
-      id: pane.key, edge: edge, preview: frame.divided(atDistance: span / 2, from: side).slice)
+      id: pane.key, edge: edge, preview: frame.divided(atDistance: span / 2, from: side).slice,
+      paneFrame: frame)
   }
 }

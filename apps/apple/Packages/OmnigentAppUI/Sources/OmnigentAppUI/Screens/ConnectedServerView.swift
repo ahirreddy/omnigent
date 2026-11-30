@@ -32,6 +32,7 @@ public struct ConnectedServerView: View {
     "-OmnigentShowTabOverview")
   @State private var overviewPresenter = TabOverviewPresenter()
   @State private var tabFailure: String?
+  @State private var showsNewTabSessions = false
   @State private var tabCommandRelay = FocusedActionsRelay<TabCommandActions>()
   #if os(macOS)
     @State private var chromeWiring = SessionChromeWiring()
@@ -96,6 +97,7 @@ public struct ConnectedServerView: View {
       detail: {
         ObservationScope("detail") {
           tabDetail
+            .modifier(SessionlessNewTab(tabs: tabs, isPresented: $showsNewTabSessions))
             .safeAreaInset(edge: .top, spacing: 0) {
               VStack(spacing: 0) {
                 ConnectionIssuesBanner(connection: connection) { session.reconnect() }
@@ -304,17 +306,14 @@ extension ConnectedServerView {
     WindowTabs(
       session: session, context: tabContext, showAll: { showsTabOverview = true },
       fail: { tabFailure = $0 }, supportsSplit: sizeClass != .compact,
-      openInNewWindow: openInNewWindow)
+      openInNewWindow: openInNewWindow, chooseNewTabSession: { showsNewTabSessions = true })
   }
 
-  /// The shown session's tabs, or a session-less page over them. The tabs stay mounted under a
-  /// page, and a split session's panes are tabs of the same stack, so recently shown chats
-  /// (``KeptAliveTabs``) are still built when a session comes back, split or not.
+  /// Keeps session tabs mounted beneath session-less pages and split panes.
   @ViewBuilder private var tabDetail: some View {
     let tabs = session.tabs
     let routes = windowTabs
     let store = tabs.current
-    // A session-less page shows among the kept-alive tabs, which stay built underneath it.
     let page = store == nil ? tabs.page.map(Self.pageTab) : nil
     // Read here, not in a tab's content: the split view would follow the selection as well,
     // and render the shown tab a second time for each switch.

@@ -166,6 +166,8 @@ nonisolated public struct TabsState: Hashable, Sendable {
   public var issue: String?
   /// The two panes, when the window is split; ``selectedID`` is the focused pane's tab.
   public var split: TabSplitState?
+  /// Current workspace panes, including the single pane before the first split.
+  public var paneLayout: PaneLayout<String>?
 
   /// Creates the state.
   /// - Parameters:
@@ -174,15 +176,18 @@ nonisolated public struct TabsState: Hashable, Sendable {
   ///   - recentlyClosed: Closed tabs, most recent first.
   ///   - issue: A save or restore problem.
   ///   - split: The panes, when split.
+  ///   - paneLayout: The visible panes in the arrangement preview.
   public init(
     tabs: [TabItemState] = [], selectedID: String? = nil,
-    recentlyClosed: [TabItemState] = [], issue: String? = nil, split: TabSplitState? = nil
+    recentlyClosed: [TabItemState] = [], issue: String? = nil, split: TabSplitState? = nil,
+    paneLayout: PaneLayout<String>? = nil
   ) {
     self.tabs = tabs
     self.selectedID = selectedID
     self.recentlyClosed = recentlyClosed
     self.issue = issue
     self.split = split
+    self.paneLayout = paneLayout
   }
 
   /// Pinned tabs, in order.
@@ -328,6 +333,8 @@ public struct TabActions {
   public var splitPane: (@MainActor (String, TerminalSplitAxis) -> Void)?
   /// Move a tab to the specified edge of a visible tab.
   public var movePane: (@MainActor (String, String, TabPaneEdge) -> Void)?
+  /// Apply a new arrangement of the visible panes and keep one focused.
+  public var arrangePanes: (@MainActor (PaneLayout<String>, String) -> Void)?
   /// Resize a divider by its path from the root.
   public var resizePane: (@MainActor ([Int], Double) -> Void)?
   /// The tab receiving keyboard input.

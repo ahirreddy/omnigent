@@ -33,7 +33,7 @@ enum TabAdapter {
       },
       selectedID: tabs.selectedID,
       recentlyClosed: tabs.closed.reversed().map { item($0, session: session, browser: nil) },
-      issue: issue, split: tabs.splitState)
+      issue: issue, split: tabs.splitState, paneLayout: tabs.currentLayout)
   }
 
   /// One tab.

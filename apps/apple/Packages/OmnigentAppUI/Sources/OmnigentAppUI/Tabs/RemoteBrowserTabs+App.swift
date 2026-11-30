@@ -41,28 +41,51 @@ public enum RemoteBrowserAvailability {
   }
 }
 
+enum RemoteBrowserOffer { case available, disabled, unknown }
+
 extension ServerSession {
   /// Asks the server whether it offers remote tabs, then reads the remote browser profiles of a
   /// session's machine for the new-tab menus.
   /// - Parameter sessionID: The session, or `nil` for none.
   func loadRemoteBrowserProfiles(_ sessionID: String?) async {
-    guard let remoteBrowsers else { return }
-    if !remoteBrowsersForced, let core = connection.core {
-      do {
-        let offered = try await core.remoteBrowsersOffered()
-        guard !Task.isCancelled else { return }
-        remoteBrowsers.offered = offered
-        remoteBrowserUnavailable = !offered
-      } catch {
-        // Keep the last answer: a failed read says nothing about the feature.
-        Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
-          .error(
-            "Reading remote browser availability failed: \(String(describing: error), privacy: .public)"
-          )
-      }
+    _ = await refreshRemoteBrowserOffer()
+    guard !Task.isCancelled, let sessionID, remoteBrowserLaunchIssue == nil else { return }
+    await remoteBrowsers?.loadProfiles(sessionID: sessionID)
+  }
+
+  /// A failed read leaves the last confirmed capability intact.
+  func refreshRemoteBrowserOffer() async -> RemoteBrowserOffer {
+    guard let remoteBrowsers else { return .disabled }
+    if remoteBrowsersForced { return remoteBrowsers.offered ? .available : .disabled }
+    guard let core = connection.core, let server = connection.connectedServer else {
+      return .unknown
     }
-    guard let sessionID, remoteBrowsers.offered else { return }
-    await remoteBrowsers.loadProfiles(sessionID: sessionID)
+    do {
+      let offered = try await core.remoteBrowsersOffered()
+      guard !Task.isCancelled, connection.connectedServer == server else { return .unknown }
+      remoteBrowserOfferAccount = server.accountId
+      remoteBrowsers.offered = offered
+      remoteBrowserUnavailable = !offered
+      return offered ? .available : .disabled
+    } catch {
+      Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
+        .error(
+          "Reading remote browser availability failed: \(String(describing: error), privacy: .public)"
+        )
+      return .unknown
+    }
+  }
+
+  var remoteBrowserLaunchIssue: RemoteBrowserLaunchIssue? {
+    guard let remoteBrowsers else { return .missingConnector }
+    if connection.isOffline || connection.health.visibleDisruption != nil { return .offline }
+    if let remoteBrowserOfferAccount,
+      remoteBrowserOfferAccount != connection.connectedServer?.accountId
+    {
+      return .unconfirmed
+    }
+    if remoteBrowsers.offered { return nil }
+    return remoteBrowserUnavailable ? .serverDisabled : .unconfirmed
   }
 }
 
@@ -141,5 +164,108 @@ struct RemoteBrowserTabContainer: View {
         .error("Unreadable remote tab record: \(String(describing: error), privacy: .public)")
       return nil
     }
+  }
+}
+
+extension WindowTabs {
+  /// A direct launch may add a tab; a UI action requires its original page.
+  func openRemoteBrowser(
+    in sessionID: String, profile: String, url: String? = nil, replacing requestedID: String?,
+    requiring content: AppTabContent? = nil,
+    encode: (RemoteBrowserTabRecord) throws -> Data = { try $0.encoded() }
+  ) async {
+    guard let remote = session.remoteBrowsers else { return }
+    let group = groups.group(sessionID)
+    let original = requestedID.flatMap(group.tab)
+    if let content, original?.content != content { return }
+    let id = original?.id
+    let launch = UUID()
+    guard group.beginRemoteBrowserLaunch(launch, for: id) else { return }
+    defer { group.finishRemoteBrowserLaunch(id, matching: launch) }
+    func report(_ message: String) {
+      reportRemoteBrowserError(message, in: group, pageID: content == .newTab ? id : nil)
+    }
+    let server = session.connection.connectedServer
+    if content == .newTab, let issue = session.remoteBrowserLaunchIssue {
+      let error = await remoteBrowserAvailabilityError(issue)
+      guard session.connection.connectedServer == server,
+        group.ownsRemoteBrowserLaunch(launch, replacing: original)
+      else { return }
+      if let error {
+        report(error)
+        return
+      }
+    }
+    let opened = await remote.open(sessionID: sessionID, url: url, profile: profile)
+    let canShow =
+      session.connection.connectedServer == server
+      && group.ownsRemoteBrowserLaunch(launch, replacing: original)
+    guard let opened else {
+      if canShow { report(remote.lastError ?? "The remote browser tab could not be created.") }
+      return
+    }
+    if canShow {
+      do {
+        let state = try encode(opened.record)
+        let content = AppTabContent.remoteBrowser(sessionID: sessionID, tabID: opened.tab.id)
+        group.open(content, replacing: id, browserState: state)
+        return
+      } catch {
+        report("The remote browser tab could not be saved: \(error)")
+      }
+    }
+    await discardRemoteBrowser(sessionID: sessionID, tabID: opened.tab.id)
+  }
+
+  private func reportRemoteBrowserError(_ message: String, in group: TabStore, pageID: String?) {
+    if let pageID {
+      group.remoteBrowserLaunchErrors[pageID] = message
+    } else {
+      fail(message)
+    }
+  }
+
+  private func remoteBrowserAvailabilityError(_ issue: RemoteBrowserLaunchIssue) async -> String? {
+    guard issue == .unconfirmed || issue == .serverDisabled else { return issue.detail }
+    switch await session.refreshRemoteBrowserOffer() {
+    case .available: return nil
+    case .disabled: return RemoteBrowserLaunchIssue.serverDisabled.detail
+    case .unknown: return "Couldn’t check remote browser availability. Try Remote Browser again."
+    }
+  }
+
+  private func discardRemoteBrowser(sessionID: String, tabID: String) async {
+    do {
+      try await session.remoteBrowsers?.close(sessionID: sessionID, tabID: tabID)
+    } catch {
+      fail("The unused remote browser tab could not be closed: \(error)")
+    }
+  }
+}
+
+extension TabStore {
+  func beginRemoteBrowserLaunch(_ launch: UUID, for id: String?) -> Bool {
+    guard let id else { return true }
+    guard openingRemoteBrowsers[id] == nil else { return false }
+    clearRemoteBrowserLaunchError(id)
+    openingRemoteBrowsers[id] = launch
+    return true
+  }
+
+  func ownsRemoteBrowserLaunch(_ launch: UUID, replacing original: AppTab?) -> Bool {
+    guard let original else { return true }
+    return openingRemoteBrowsers[original.id] == launch
+      && tab(original.id)?.content == original.content
+  }
+
+  func finishRemoteBrowserLaunch(_ id: String?, matching launch: UUID? = nil) {
+    guard let id, let current = openingRemoteBrowsers[id], launch == nil || launch == current else {
+      return
+    }
+    openingRemoteBrowsers.removeValue(forKey: id)
+  }
+
+  func clearRemoteBrowserLaunchError(_ id: String) {
+    if remoteBrowserLaunchErrors[id] != nil { remoteBrowserLaunchErrors.removeValue(forKey: id) }
   }
 }

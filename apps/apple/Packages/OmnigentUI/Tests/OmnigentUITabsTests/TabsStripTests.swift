@@ -11,6 +11,25 @@
   @Suite("Tabs: the strip's buttons", .serialized)
   @MainActor
   struct TabsStripTests {
+    @Test("The tab strip opens an arranger showing the visible panes")
+    func arrangePanes() async throws {
+      var state = TabFixture.pair
+      state.paneLayout = .split(
+        axis: .columns, ratio: 0.5, first: .pane("one"), second: .pane("two"))
+      var actions = TabSpy().basicActions
+      actions.arrangePanes = { _, _ in }
+      let screen = OffscreenWindow(
+        TabStripControls(state: state, actions: actions).frame(width: 240, height: 54),
+        width: 240, height: 54)
+      defer { screen.close() }
+      try screen.clickControl(at: 1)
+      #expect(await screen.waitUntil { screen.popoverWindow != nil })
+      let popover = try #require(screen.popoverWindow?.contentView)
+      let text = try screen.shownText(under: popover)
+      #expect(text.contains("Arrange Panes"))
+      #expect(text.contains("Drag to an edge to split, or to the center to swap."))
+    }
+
     private func strip(_ state: TabsState, _ actions: TabActions, width: CGFloat = 700) -> some View
     {
       TabStrip(state: state, actions: actions).frame(width: width, height: 38)

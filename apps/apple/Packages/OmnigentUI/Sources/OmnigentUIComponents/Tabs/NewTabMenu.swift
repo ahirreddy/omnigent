@@ -74,12 +74,13 @@ struct NewTabMenu: View {
     }
     if let openRemoteBrowser = actions.openRemoteBrowser {
       remoteBrowser(openRemoteBrowser)
-    } else if options.state.remoteBrowserUnavailable {
+    } else if let issue = options.state.remoteBrowserIssue {
       Button(
-        "Remote Browser (unavailable on this server)",
-        systemImage: TabKind.remoteBrowser.systemImage
-      ) {}
-      .disabled(true)
+        issue.menuTitle, systemImage: TabKind.remoteBrowser.systemImage,
+        action: actions.recoverRemoteBrowser ?? {}
+      )
+      .disabled(actions.recoverRemoteBrowser == nil)
+      .help(issue.detail)
       .accessibilityIdentifier("tab-new-remote-browser")
     }
   }

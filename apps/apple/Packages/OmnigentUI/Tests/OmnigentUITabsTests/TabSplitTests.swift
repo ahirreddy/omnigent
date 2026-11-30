@@ -20,8 +20,35 @@ struct TabSplitTests {
       #expect(target.id == "lower")
       #expect(target.edge == edge)
       #expect(target.preview.contains(point))
+      #expect(!target.targetsCenter(point))
     }
     #expect(TabTileDrop.find(in: tree, size: size, at: CGPoint(x: -1, y: 0)) == nil)
+    let center = CGPoint(x: 600, y: 450)
+    let swap = try #require(TabTileDrop.find(in: tree, size: size, at: center))
+    #expect(swap.id == "lower" && swap.targetsCenter(center))
+  }
+
+  @Test("Layout presets preserve every pane in order and divide space evenly")
+  func arrangePresets() {
+    for count in 1...10 {
+      let tree = (1..<count).reduce(PaneLayout<Int>.pane(0)) {
+        $0.splitting($1 - 1, with: $1, axis: .rows)
+      }
+      for preset in PaneArrangement.allCases {
+        let arranged = tree.arranged(preset)
+        #expect(arranged.isValid && arranged.keys == Array(0..<count))
+        let frames = arranged.geometry(in: CGRect(x: 0, y: 0, width: 600, height: 600)).panes
+        if preset == .columns {
+          #expect(frames.allSatisfy { abs($0.frame.width * CGFloat(count) - 600) < 0.001 })
+        }
+        if preset == .rows {
+          #expect(frames.allSatisfy { abs($0.frame.height * CGFloat(count) - 600) < 0.001 })
+        }
+        if preset == .grid && count == 4 {
+          #expect(frames.allSatisfy { $0.frame.size == CGSize(width: 300, height: 300) })
+        }
+      }
+    }
   }
 
   @Test("Panes share the width by the fraction but never go below their minimum")
