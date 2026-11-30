@@ -29,6 +29,30 @@
       #expect(log.events.isEmpty)
     }
 
+    @Test(
+      "A read-only reader can open a fork without sending from either composer",
+      arguments: [ComposerLayoutStyle.card, .touch], [false, true])
+    func forkToContinue(layout: ComposerLayoutStyle, cli: Bool) throws {
+      var state = readOnly
+      state.isReadOnly = true
+      var actions = log.actions
+      var forkCount = 0
+      actions.extras.forkToContinue = { forkCount += 1 }
+      let draft = Binding.constant("Draft on the original")
+      let view = Group {
+        if cli {
+          CLIComposer(draft: draft, state: state, actions: actions)
+        } else {
+          ComposerView(draft: draft, state: state, actions: actions)
+        }
+      }
+      let screen = OffscreenWindow(view.environment(\.composerLayoutStyle, layout))
+      defer { screen.close() }
+      try screen.clickElement("composer-fork-to-continue")
+      #expect(forkCount == 1)
+      #expect(log.events.isEmpty)
+    }
+
     @Test("a composer that turns read-only while it has the keyboard stops taking typing")
     func turnsReadOnly() throws {
       let model = ComposerScreenModel(state: ComposerSamples.idle)

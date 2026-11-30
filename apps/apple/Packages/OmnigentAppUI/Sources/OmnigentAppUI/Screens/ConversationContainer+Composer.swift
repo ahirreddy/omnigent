@@ -36,7 +36,14 @@ extension ConversationContainer {
         blockedReason: { TasksAdapter.blockedReason(conversation) })
     }
     extras.designRequests = DesignRequestAdapter.actions(designOutbox)
-    extras.liveness.fork = forkSession
+    let fork = forkSession
+    extras.liveness.fork = fork
+    if !conversation.isClosed, !conversation.isOffline, let header = conversation.header,
+      !header.isPlaceholder, header.settings?.closed != true, header.readOnly,
+      (header.permissionLevel ?? 1) >= 1
+    {
+      extras.forkToContinue = fork
+    }
     addHostMoves(to: &extras.liveness, sheets: livenessSheets)
     let signInOpener = signInOpener
     let serverURL = server?.baseUrl

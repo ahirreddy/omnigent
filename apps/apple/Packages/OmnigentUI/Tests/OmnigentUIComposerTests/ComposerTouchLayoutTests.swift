@@ -83,6 +83,7 @@
       let screen = open(state)
       defer { screen.close() }
       #expect(try screen.shows("Archived"))
+      #expect(try !screen.shows("Fork to continue"))
       #expect(!screen.allViews.contains { $0 is NSTextView })
     }
 

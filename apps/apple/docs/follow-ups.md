@@ -394,7 +394,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   the sidebar's "Omnigent" band is still empty); possibly AppShell's nested NavigationStack.
 - [ ] **Folded Duo UI tests:** XCUITest can't navigate (the outer display is captured rotated and the
   back button isn't found); Duo is verified by screenshots only.
-- [ ] **Read-only sessions:** consider a "Fork to continue" action on the read-only composer row.
+- [x] **Read-only sessions:** a viewer can choose **Fork to continue** from the composer.
+  The server checks read access before creating the viewer's own copy.
 - [ ] **Split view under the titlebar:** a split pane's transcript stops at the toolbar, so the Mac
   draws its flat toolbar background over the panes instead of the soft scroll edge. Extending the
   panes under the bar (`ignoresSafeArea` with `safeAreaPadding`, or an open-top clip) moved the
@@ -448,8 +449,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Settings › Archived:** retention uses the archive timestamp when the server supplies it.
   The project picker discovers archive memberships beyond the visible page, including legacy
   labels and archived-only projects. Selecting a project pages its own archived sessions.
-- [ ] **Session view parity left:** shared sessions' author badges (`ConversationViewState`
-  `isShared`/`viewerName` need the signed-in user's identity, which no store exposes); Download in
+- [x] **Shared conversations:** another contributor's prompt shows their initials and accessible
+  name on Mac, iPhone and iPad, using the signed-in account and the session's grants.
+- [ ] **Session view parity left:** Download in
   the Files panel; the error card's Continue in another directory, Fork session
   and sign-in link / Copy code; the approval card naming its sub-agent; per-session right-panel
   state; hiding the Pull Requests tab without git.

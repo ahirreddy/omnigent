@@ -78,6 +78,21 @@ fn posts_a_truncated_fork_and_records_its_summary() {
 }
 
 #[test]
+fn losing_read_access_creates_no_local_fork() {
+    let core = connected(forking(Reply::json(
+        403,
+        r#"{"detail":"Read access required"}"#,
+    )));
+    let recorder = record(&core);
+    assert!(block_on(core.fork_session(&request())).is_err());
+    assert_eq!(core.transport().writes().len(), 1);
+    assert!(!recorder.take().iter().any(|event| matches!(
+        event,
+        ClientEvent::SessionsChanged { .. } | ClientEvent::InventoryInvalidated
+    )));
+}
+
+#[test]
 fn a_list_page_that_lags_the_fork_keeps_its_row() {
     let core = connected(forking(Reply::json(201, FORKED)));
     block_on(core.fork_session(&request())).unwrap();
@@ -473,13 +488,20 @@ fn the_plan_says_why_a_start_is_unavailable() {
 }
 
 #[test]
-fn read_only_and_unbound_sessions_cannot_fork() {
+fn forking_requires_read_access_and_an_agent_binding() {
     assert_eq!(fork_unavailable_reason(&source()), None);
     let read_only = SessionSummary {
         is_read_only: true,
         ..source()
     };
-    assert!(fork_unavailable_reason(&read_only).is_some());
+    assert_eq!(fork_unavailable_reason(&read_only), None);
+    for level in [0, 1, 2, 4] {
+        let viewer = SessionSummary {
+            permission_level: Some(level),
+            ..read_only.clone()
+        };
+        assert_eq!(fork_unavailable_reason(&viewer).is_none(), level >= 1);
+    }
     let no_agent = SessionSummary {
         configuration: None,
         ..source()

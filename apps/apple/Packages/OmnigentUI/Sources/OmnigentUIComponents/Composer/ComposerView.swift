@@ -91,7 +91,7 @@ public struct ComposerView: View {
   /// The composer.
   public var body: some View {
     if layout == .touch, state.isReadOnly {
-      ReadOnlyComposerBar(reason: state.availability.reason)
+      ReadOnlyComposerBar(reason: state.availability.reason, fork: actions.extras.forkToContinue)
     } else {
       composer
     }
@@ -129,12 +129,15 @@ public struct ComposerView: View {
         apply: { keyboard.apply($0) })
       VStack(alignment: .leading, spacing: isCollapsed ? 0 : Theme.Spacing.small) {
         if let reason = state.availability.reason {
-          Label(reason, systemImage: "lock")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, Theme.Spacing.small)
-            .padding(.top, Theme.Spacing.extraSmall)
-            .accessibilityIdentifier("composer-unavailable")
+          HStack {
+            Label(reason, systemImage: "lock")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("composer-unavailable")
+            if let fork = actions.extras.forkToContinue { ForkToContinueButton(action: fork) }
+          }
+          .padding(.horizontal, Theme.Spacing.small)
+          .padding(.top, Theme.Spacing.extraSmall)
         }
         ComposerDraftAccessories(state: state, actions: actions)
         if layout == .card {

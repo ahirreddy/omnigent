@@ -118,7 +118,8 @@ public struct CLIComposer: View {
   /// The composer.
   public var body: some View {
     if layout == .touch, state.isReadOnly {
-      ReadOnlyComposerBar(reason: state.availability.reason, isCLI: true)
+      ReadOnlyComposerBar(
+        reason: state.availability.reason, isCLI: true, fork: actions.extras.forkToContinue)
     } else {
       composer
     }
@@ -148,6 +149,9 @@ public struct CLIComposer: View {
           state: state, actions: actions, draft: draft, dismissedDraft: dismissedCompletionsDraft,
           highlighted: highlightedCompletion, attachFolder: { keyboard.attach($0) },
           apply: { keyboard.apply($0) })
+        if state.isReadOnly, let fork = actions.extras.forkToContinue {
+          ForkToContinueButton(action: fork)
+        }
         ComposerDraftAccessories(state: state, actions: actions)
       }
       .transcriptColumn()

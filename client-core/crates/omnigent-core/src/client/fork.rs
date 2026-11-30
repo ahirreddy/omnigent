@@ -189,8 +189,9 @@ pub fn agent_root_name(name: &str) -> &str {
 /// Why `source` cannot be forked from this app, or `None` when it can.
 #[must_use]
 pub fn fork_unavailable_reason(source: &SessionSummary) -> Option<String> {
-    if source.is_read_only {
-        return Some("You have read-only access to this session.".to_owned());
+    // Fork reads the source and creates a session owned by the caller.
+    if source.permission_level.is_some_and(|level| level < 1) {
+        return Some("You do not have read access to this session.".to_owned());
     }
     let bound = source
         .configuration

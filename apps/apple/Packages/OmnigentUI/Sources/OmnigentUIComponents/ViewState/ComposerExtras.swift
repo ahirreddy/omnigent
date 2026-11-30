@@ -209,6 +209,8 @@ public struct ComposerPasteTarget {
 
 /// Composer actions beyond send and stop. `nil` hides the control.
 public struct ComposerExtraActions {
+  /// Opens the ordinary whole-session fork sheet for a read-only viewer.
+  public var forkToContinue: (@MainActor () -> Void)?
   /// When present, pasting in the focused editor also inserts references to its staged files.
   public var pasteTarget: ComposerPasteTarget?
   /// Stages a large clipboard paste synchronously. A refusal leaves the normal text paste active.

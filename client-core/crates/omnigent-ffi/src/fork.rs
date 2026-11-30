@@ -203,7 +203,7 @@ impl From<core::ForkPlan> for ForkPlan {
     }
 }
 
-/// Why `source` cannot be forked from this app (read-only, or no agent bound), or `None`.
+/// Why `source` cannot be forked from this app (no read access or no agent bound), or `None`.
 #[must_use]
 #[uniffi::export]
 pub fn fork_unavailable_reason(source: SessionSummary) -> Option<String> {
@@ -256,6 +256,7 @@ mod tests {
             workspace: "/work/project".into(),
             agent_name: "codex-native-ui".into(),
             is_read_only: read_only,
+            permission_level: Some(if read_only { 1 } else { 4 }),
             configuration: Some(CoreConfiguration {
                 agent_id: Some("ag_clone".into()),
                 harness: Some("codex-native".into()),
@@ -278,7 +279,12 @@ mod tests {
             Some("The host list has not loaded.")
         );
         assert_eq!(fork_unavailable_reason(source(false)), None);
-        assert!(fork_unavailable_reason(source(true)).is_some());
+        assert_eq!(fork_unavailable_reason(source(true)), None);
+        let denied = SessionSummary {
+            permission_level: Some(0),
+            ..source(true)
+        };
+        assert!(fork_unavailable_reason(denied).is_some());
     }
 
     #[test]

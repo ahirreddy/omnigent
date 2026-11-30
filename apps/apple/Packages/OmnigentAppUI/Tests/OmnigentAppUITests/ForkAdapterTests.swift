@@ -53,10 +53,13 @@ struct ForkAdapterTests {
     #expect(ForkAdapter.forkPoint(row(responseID: nil)) == nil)
   }
 
-  @Test("Read-only viewers and unbound sessions get no Fork")
+  @Test("A read-only viewer can fork a bound session, and a revoked reader cannot")
   func gate() {
     #expect(forkUnavailableReason(source: source()) == nil)
-    #expect(forkUnavailableReason(source: source(readOnly: true)) != nil)
+    var viewer = source(readOnly: true)
+    #expect(forkUnavailableReason(source: viewer) == nil)
+    viewer.permissionLevel = 0
+    #expect(forkUnavailableReason(source: viewer) != nil)
   }
 
   @Test("The sheet shows the core's plan, the source first")
