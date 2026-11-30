@@ -297,8 +297,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Markdown: file links** to paths outside the workspace are not linked: the web opens them
   in its viewer through `?base=host` reads, which the core's workspace paths refuse by design
   (`workspace/path.rs`). Needs host-absolute list and read in the core and the file viewer.
-- [ ] **CLI style on iOS:** the request review sheet opened from the dock keeps the system sheet
-  background instead of the terminal canvas.
+- [x] **CLI style on iOS:** the request list and detail opened from the dock use the
+  terminal canvas in the active color scheme.
 - [ ] **CLI style on iOS:** the unfolded iPhone Duo is untested; the Xcode 27.2 simulator has no
   unfold control (the inner display stays off).
 - [ ] **iOS navigation bar:** scrolled to the top, a conversation's large title is not drawn (chat

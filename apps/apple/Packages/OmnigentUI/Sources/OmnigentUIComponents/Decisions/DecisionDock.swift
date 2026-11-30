@@ -282,6 +282,13 @@ struct DecisionSheet: View {
   let close: () -> Void
   @Environment(DecisionDrafts.self) private var drafts: DecisionDrafts?
 
+  #if os(iOS)
+    @Environment(\.transcriptAppearance) private var appearance
+    @Environment(\.cliPalette) private var palette
+
+    private var canvas: Color? { appearance.isCLI ? palette.canvas.color : nil }
+  #endif
+
   private var model: DecisionDockModel {
     DecisionDockModel(state: state, selectedID: path.last, isExpanded: true, layoutWidth: .compact)
   }
@@ -294,9 +301,16 @@ struct DecisionSheet: View {
         }
         .accessibilityIdentifier("sheet-decision-select-\(card.id)")
       }
+      #if os(iOS)
+        .scrollContentBackground(canvas == nil ? .automatic : .hidden)
+        .background(canvas)
+      #endif
       .navigationTitle("Requests")
       .navigationDestination(for: String.self) { id in
         detail(id)
+          #if os(iOS)
+            .background(canvas)
+          #endif
       }
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
