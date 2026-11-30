@@ -63,6 +63,12 @@ struct DraftArchiveFileTests {
     if flush {
       archive.flush()
       #expect(ComposerDraftArchive(fileURL: fileURL).draft(account: "a", session: "s") == last)
+      let next = SavedDraft(text: "after flush")
+      archive.record(next, account: "a", session: "another-session")
+      try await eventually("the next autosave after flushing") {
+        ComposerDraftArchive(fileURL: fileURL).draft(account: "a", session: "another-session")
+          == next
+      }
     }
     try await eventually("newest draft on disk") {
       ComposerDraftArchive(fileURL: fileURL).draft(account: "a", session: "s") == last
