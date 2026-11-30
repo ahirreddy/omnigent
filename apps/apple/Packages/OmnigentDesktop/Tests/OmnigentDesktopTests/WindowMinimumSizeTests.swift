@@ -1,7 +1,6 @@
+import OmnigentPlatform
 import SwiftUI
 import Testing
-
-@testable import OmnigentDesktop
 
 @Suite("Window minimum size")
 struct WindowMinimumSizeTests {

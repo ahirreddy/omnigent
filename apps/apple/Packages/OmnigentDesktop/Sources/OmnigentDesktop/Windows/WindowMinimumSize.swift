@@ -1,3 +1,4 @@
+import OmnigentPlatform
 public import SwiftUI
 
 /// Gives a window a fixed minimum size without measuring its content.
@@ -22,29 +23,5 @@ public struct WindowMinimumSize<Content: View>: View {
   /// The content in a layout that reports `minimum` for small proposals.
   public var body: some View {
     MinimumSizeLayout(minimum: minimum) { content }
-  }
-}
-
-/// Reports the proposal clamped to `minimum`, without asking its child.
-struct MinimumSizeLayout: Layout {
-  let minimum: CGSize
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    Self.size(for: proposal, minimum: minimum)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    for subview in subviews {
-      subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-    }
-  }
-
-  /// The proposal with unspecified dimensions read as the minimum, never below it.
-  static func size(for proposal: ProposedViewSize, minimum: CGSize) -> CGSize {
-    CGSize(
-      width: max(minimum.width, proposal.width ?? minimum.width),
-      height: max(minimum.height, proposal.height ?? minimum.height))
   }
 }
