@@ -10,21 +10,18 @@ struct DesignRequestStrip: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
       ForEach(rows) { row in
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-          Image(systemName: row.tool.systemImage)
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text(row.label).font(.callout).lineLimit(1)
-            stateLabel(row.state)
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+            summary(row)
+              .frame(idealWidth: 144, maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: Theme.Spacing.small) { buttons(row) }
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          ViewThatFits(in: .horizontal) {
-            buttons(row).labelStyle(.titleAndIcon)
-            buttons(row).labelStyle(.iconOnly)
+          VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+            summary(row)
+            FlowLayout(spacing: Theme.Spacing.small) { buttons(row) }
           }
-          .fixedSize()
         }
+        .labelStyle(.titleAndIcon)
         .buttonStyle(.borderless)
         .controlSize(.small)
         .tint(.secondary)
@@ -37,19 +34,31 @@ struct DesignRequestStrip: View {
     }
   }
 
+  private func summary(_ row: DesignRequestRow) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+      Image(systemName: row.tool.systemImage)
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
+        Text(row.label).font(.callout).lineLimit(2)
+          .accessibilityIdentifier("design-request-label-\(row.id.uuidString)")
+        stateLabel(row.state)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
   @ViewBuilder
   private func buttons(_ row: DesignRequestRow) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if let actions, case .failed(_, true) = row.state {
-        Button("Retry", systemImage: "arrow.clockwise") { actions.retry(row.id) }
-          .help("Send this request again")
-          .accessibilityIdentifier("design-request-retry")
-      }
-      if let actions, row.state != .sending, row.state != .slow {
-        Button("Remove", systemImage: "xmark") { actions.remove(row.id) }
-          .help("Remove this request")
-          .accessibilityIdentifier("design-request-remove")
-      }
+    if let actions, case .failed(_, true) = row.state {
+      Button("Retry", systemImage: "arrow.clockwise") { actions.retry(row.id) }
+        .help("Send this request again")
+        .accessibilityIdentifier("design-request-retry")
+    }
+    if let actions, row.state != .sending, row.state != .slow {
+      Button("Remove", systemImage: "xmark") { actions.remove(row.id) }
+        .help("Remove this request")
+        .accessibilityIdentifier("design-request-remove")
     }
   }
 

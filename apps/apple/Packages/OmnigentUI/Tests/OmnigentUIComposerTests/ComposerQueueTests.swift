@@ -40,6 +40,32 @@
     }
 
     @Test(
+      "Failed browser design requests stay readable in split chats", arguments: [220, 320, 520])
+    func splitDesignRequest(width: Int) throws {
+      let row = DesignRequestRow(
+        id: UUID(), tool: .annotate, label: "Annotate the heading on the checkout page",
+        state: .failed("The request could not be sent. Try again.", canRetry: true))
+      var retried: UUID?
+      var removed: UUID?
+      let screen = OffscreenWindow(
+        DesignRequestStrip(
+          rows: [row], actions: .init(retry: { retried = $0 }, remove: { removed = $0 })),
+        width: CGFloat(width), height: 300)
+      defer { screen.close() }
+      try screen.withAccessibilityTree {
+        let text = try screen.accessibilityFrame("design-request-label-\(row.id.uuidString)")
+        #expect(text.width >= 120)
+        for name in ["design-request-retry", "design-request-remove"] {
+          let button = try screen.accessibilityFrame(name)
+          #expect(button.width > 0 && button.minX >= -1 && button.maxX <= CGFloat(width + 1))
+        }
+      }
+      try screen.clickElement("design-request-retry")
+      try screen.clickElement("design-request-remove")
+      #expect(retried == row.id && removed == row.id)
+    }
+
+    @Test(
       "A failed queued message keeps its text and actions usable in a split",
       arguments: [220, 320, 520])
     func splitQueue(width: Int) throws {
