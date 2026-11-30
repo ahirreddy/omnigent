@@ -16,7 +16,7 @@
 use serde_json::{Map, Value};
 
 use super::json::{as_object, opt_str};
-use super::requests::validate_identifier;
+use super::requests::{acknowledgement, validate_identifier};
 use super::sessions::{SessionSummary, decode_snapshot_value};
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::policy::is_identifier;
@@ -147,7 +147,7 @@ pub struct ForkPlan {
     pub host_id: Option<String>,
     /// Why "Clone & start" is unavailable, or `None` when it is available.
     pub start_unavailable_reason: Option<String>,
-    /// The hosts the copy can start on (not managed sandboxes), the source's first.
+    /// The hosts the copy can start on, including its own reusable online sandbox.
     pub hosts: Vec<ForkHost>,
     /// The server can fork onto a new managed sandbox.
     pub offers_sandbox: bool,
@@ -237,16 +237,29 @@ pub fn fork_plan(source: &SessionSummary, catalog: Option<&CreationCatalog>) -> 
             catalog
                 .hosts
                 .iter()
-                .filter(|host| host.sandbox_provider.is_none())
+                .filter(|host| {
+                    host.sandbox_provider.is_none()
+                        || (catalog.capabilities.sibling_sessions
+                            && host.status == "online"
+                            && Some(&host.host_id) == host_id.as_ref())
+                })
                 .map(|host| ForkHost {
                     host_id: host.host_id.clone(),
                     name: host.name.clone(),
-                    unavailable_reason: host_unavailable_reason(Some(host)),
+                    unavailable_reason: host_unavailable_reason(
+                        Some(host),
+                        catalog.capabilities.sibling_sessions,
+                    ),
                 })
                 .collect()
         })
         .unwrap_or_default();
-    hosts.sort_by_key(|host| Some(&host.host_id) != host_id.as_ref());
+    hosts.sort_by_key(|host| {
+        (
+            host.unavailable_reason.is_some(),
+            Some(&host.host_id) != host_id.as_ref(),
+        )
+    });
     ForkPlan {
         hosts,
         offers_sandbox: catalog.is_some_and(|catalog| catalog.capabilities.managed_sandboxes),
@@ -272,15 +285,18 @@ fn start_unavailable_reason(
     let Some(catalog) = catalog else {
         return Some("The host list has not loaded.".to_owned());
     };
-    host_unavailable_reason(catalog.hosts.iter().find(|host| host.host_id == host_id))
+    host_unavailable_reason(
+        catalog.hosts.iter().find(|host| host.host_id == host_id),
+        catalog.capabilities.sibling_sessions,
+    )
 }
 
-fn host_unavailable_reason(host: Option<&CreationHost>) -> Option<String> {
+fn host_unavailable_reason(host: Option<&CreationHost>, source_sandbox: bool) -> Option<String> {
     let reason = |text: &str| Some(text.to_owned());
     let Some(host) = host else {
         return reason("The original session's host is no longer registered.");
     };
-    if host.sandbox_provider.is_some() {
+    if host.sandbox_provider.is_some() && !source_sandbox {
         return reason("Starting a copy on a managed sandbox is not available here.");
     }
     if host.status != "online" {
@@ -401,7 +417,7 @@ impl<T: HttpTransport> ClientCore<T> {
     ///
     /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::InvalidTitle`],
     /// and [`CreationError::Unavailable`] for a start path that is not absolute or a host that
-    /// is unknown, a sandbox or offline (with the host read errors). The fork `POST`:
+    /// is unknown, offline or another session's sandbox (with the source and host read errors). The fork `POST`:
     /// [`SessionError::Rejected`] (nothing was created), [`SessionError::Forbidden`],
     /// [`SessionError::Unauthorized`] (the connection ends), and
     /// [`SessionError::DeliveryUncertain`] when the fork may exist. A failed launch is
@@ -422,6 +438,7 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     async fn fork(&self, request: &ForkRequest) -> Result<ForkedSession, SessionError> {
         validate_request(request)?;
+        let epoch = lock(&self.state).epoch;
         if let Some(start) = &request.start {
             let hosts = self
                 .host_rows()
@@ -431,7 +448,17 @@ impl<T: HttpTransport> ClientCore<T> {
                 .collect::<Result<Vec<_>, String>>()
                 .map_err(|detail| SessionError::MalformedResponse { detail })?;
             let host = hosts.iter().find(|host| host.host_id == start.host_id);
-            if let Some(reason) = host_unavailable_reason(host) {
+            // Re-read the source binding before reusing its sandbox; another session's is never a target.
+            let source_sandbox = if host
+                .is_some_and(|row| row.sandbox_provider.is_some() && row.status == "online")
+                && self.creation_capabilities().await?.sibling_sessions
+            {
+                let (source, _) = self.fetch_snapshot(&request.source_id).await?;
+                source.snapshot.host_id.value() == Some(&start.host_id)
+            } else {
+                false
+            };
+            if let Some(reason) = host_unavailable_reason(host, source_sandbox) {
                 return Err(CreationError::Unavailable(reason).into());
             }
         }
@@ -444,16 +471,26 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         let request = &request;
         let path = format!("/v1/sessions/{}/fork", request.source_id);
-        let acknowledgement = self.write_json("POST", &path, &fork_body(request)).await?;
+        let acknowledgement = self.fork_post(epoch, &path, &fork_body(request)).await?;
         let receipt = self.accept_fork(acknowledgement)?;
         let launch = match &request.start {
             None => RunnerLaunch::NotRequested,
-            Some(start) => match self.launch_runner(start, &receipt.session_id).await {
+            Some(start) => match self.launch_runner(start, &receipt.session_id, epoch).await {
                 Ok(runner_id) => RunnerLaunch::Launched { runner_id },
                 Err(error) => RunnerLaunch::Failed(error),
             },
         };
         Ok(ForkedSession { receipt, launch })
+    }
+
+    /// Keep the clone and its runner on the connection that authorized the destination.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    async fn fork_post(&self, epoch: u64, path: &str, body: &Value) -> Result<Value, SessionError> {
+        let prepared = self.prepare("POST", path, &[], Some(body))?;
+        if prepared.epoch != epoch {
+            return Err(SessionError::NotConnected);
+        }
+        acknowledgement(path, &self.write(prepared).await?)
     }
 
     /// Records the fork's snapshot. An acknowledgement without a usable id is uncertain.
@@ -501,6 +538,7 @@ impl<T: HttpTransport> ClientCore<T> {
         &self,
         start: &ForkStart,
         session_id: &str,
+        epoch: u64,
     ) -> Result<String, SessionError> {
         let git = start
             .branch
@@ -510,8 +548,14 @@ impl<T: HttpTransport> ClientCore<T> {
                 branch_name: branch.to_owned(),
                 ..CreationGit::default()
             });
-        self.launch_session_runner(&start.host_id, session_id, &start.workspace, git.as_ref())
-            .await
+        self.launch_session_runner_at_epoch(
+            &start.host_id,
+            session_id,
+            &start.workspace,
+            git.as_ref(),
+            epoch,
+        )
+        .await
     }
 
     /// `POST /v1/hosts/{host_id}/runners` for `session_id` in `workspace`, with a worktree's
@@ -526,6 +570,20 @@ impl<T: HttpTransport> ClientCore<T> {
         session_id: &str,
         workspace: &str,
         git: Option<&CreationGit>,
+    ) -> Result<String, SessionError> {
+        let epoch = lock(&self.state).epoch;
+        self.launch_session_runner_at_epoch(host_id, session_id, workspace, git, epoch)
+            .await
+    }
+
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    async fn launch_session_runner_at_epoch(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        workspace: &str,
+        git: Option<&CreationGit>,
+        epoch: u64,
     ) -> Result<String, SessionError> {
         let mut body = Map::new();
         body.insert("session_id".into(), Value::String(session_id.to_owned()));
@@ -549,7 +607,7 @@ impl<T: HttpTransport> ClientCore<T> {
             body.insert("git".into(), Value::Object(block));
         }
         let path = format!("/v1/hosts/{host_id}/runners");
-        let acknowledgement = self.write_json("POST", &path, &Value::Object(body)).await;
+        let acknowledgement = self.fork_post(epoch, &path, &Value::Object(body)).await;
         lock(&self.state).request_rehydration(session_id);
         let acknowledgement = acknowledgement?;
         let object = as_object(&acknowledgement, "runner launch")

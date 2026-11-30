@@ -9,7 +9,9 @@ use super::fork::{
     fork_target_carries_history, fork_unavailable_reason,
 };
 use super::sessions::SessionSummary;
-use super::test_support::{Reply, RouteTransport, body_json, connected, path_of, record};
+use super::test_support::{
+    LOCAL, Reply, RouteTransport, body_json, connected, path_of, record, still_pending,
+};
 use super::{ClientEvent, SessionError};
 use crate::config::session::SessionConfiguration;
 use crate::creation::{CreationAgent, CreationCatalog, CreationError, CreationHost};
@@ -330,6 +332,90 @@ fn forks_onto_a_new_sandbox_but_never_also_a_host() {
     assert_eq!(core.transport().writes().len(), 1);
 }
 
+fn sandbox_server(enabled: bool, source_host: &str, status: &str) -> RouteTransport {
+    let transport = forking(Reply::json(201, FORKED));
+    transport.ok(
+        "/v1/info",
+        json!({"single_user":true,"accounts_enabled":false,
+        "sibling_sessions":enabled})
+        .to_string(),
+    );
+    transport.ok(
+        "/v1/hosts",
+        json!({"hosts":[{"host_id":"host_a","name":"Sandbox",
+        "status":status,"sandbox_provider":"modal"}]})
+        .to_string(),
+    );
+    transport.ok(
+        "/v1/sessions/conv_src",
+        json!({"id":"conv_src", "status":"idle",
+        "created_at":1, "host_id":source_host})
+        .to_string(),
+    );
+    transport.respond(
+        Some("POST"),
+        RUNNERS,
+        None,
+        Reply::json(200, r#"{"runner_id":"runner_a"}"#),
+    );
+    transport
+}
+
+#[test]
+fn a_shared_sandbox_start_checks_the_current_source_before_either_write() {
+    for (enabled, source_host, status, allowed) in [
+        (false, "host_a", "online", false),
+        (true, "another", "online", false),
+        (true, "host_a", "offline", false),
+        (true, "host_a", "online", true),
+    ] {
+        let transport = sandbox_server(enabled, source_host, status);
+        let core = connected(transport);
+        let result = block_on(core.fork_session(&ForkRequest {
+            start: Some(start()),
+            ..request()
+        }));
+        if allowed {
+            assert!(matches!(
+                result.unwrap().launch,
+                RunnerLaunch::Launched { .. }
+            ));
+            assert_eq!(posts(core.transport()), [FORK, RUNNERS]);
+            let writes = core.transport().writes();
+            assert!(body_json(&writes[0]).get("host_type").is_none());
+        } else {
+            assert!(matches!(
+                result,
+                Err(SessionError::Creation(CreationError::Unavailable(_)))
+            ));
+            assert_eq!(posts(core.transport()), Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn reconnecting_during_the_sandbox_binding_check_sends_no_fork() {
+    let transport = sandbox_server(true, "host_a", "online");
+    let gate = transport.gate("GET", "/v1/sessions/conv_src");
+    let core = connected(transport);
+    let request = ForkRequest {
+        start: Some(start()),
+        ..request()
+    };
+    let mut pending = Box::pin(core.fork_session(&request));
+    assert!(still_pending(pending.as_mut()));
+    core.disconnect();
+    block_on(core.connect(
+        crate::auth::endpoint::ServerEndpoint::new(LOCAL).unwrap(),
+        None,
+        None,
+    ))
+    .unwrap();
+    gate.open();
+    assert_eq!(block_on(pending), Err(SessionError::NotConnected));
+    assert_eq!(posts(core.transport()), Vec::<String>::new());
+}
+
 #[test]
 fn a_failed_launch_still_returns_the_fork() {
     let transport = forking(Reply::json(201, FORKED));
@@ -448,6 +534,38 @@ fn the_plan_offers_the_source_first_then_switch_targets() {
             .len(),
         0
     );
+}
+
+#[test]
+fn only_the_sources_online_sandbox_is_offered_when_reuse_is_supported() {
+    let mut catalog = catalog("online", Some("modal"));
+    catalog.hosts.extend([
+        CreationHost {
+            host_id: "host_other".into(),
+            ..catalog.hosts[0].clone()
+        },
+        CreationHost {
+            host_id: "host_regular".into(),
+            sandbox_provider: None,
+            ..catalog.hosts[0].clone()
+        },
+    ]);
+    let choices = |catalog: &CreationCatalog| {
+        fork_plan(&source(), Some(catalog))
+            .hosts
+            .into_iter()
+            .map(|host| host.host_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(choices(&catalog), ["host_regular"]);
+    catalog.capabilities.sibling_sessions = true;
+    assert_eq!(choices(&catalog), ["host_a", "host_regular"]);
+    assert_eq!(
+        fork_plan(&source(), Some(&catalog)).start_unavailable_reason,
+        None
+    );
+    catalog.hosts[0].status = "offline".into();
+    assert_eq!(choices(&catalog), ["host_regular"]);
 }
 
 #[test]
