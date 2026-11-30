@@ -67,7 +67,8 @@ struct SessionRow: View {
   }
 
   private var content: some View {
-    HStack(alignment: .center, spacing: Theme.Spacing.small) {
+    let metadata = visibleDetails
+    return HStack(alignment: .center, spacing: Theme.Spacing.small) {
       if isSelecting {
         Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
           .foregroundStyle(isChecked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -97,7 +98,7 @@ struct SessionRow: View {
             .lineLimit(1)
             .accessibilityHidden(true)
         }
-        if project != nil || detailLine != nil {
+        if project != nil || !metadata.isEmpty {
           HStack(spacing: Theme.Spacing.tiny) {
             if let project {
               if let icon = project.icon {
@@ -107,9 +108,9 @@ struct SessionRow: View {
               }
               Text(project.name)
             }
-            if let line = detailLine {
+            if !metadata.isEmpty {
               if project != nil { Text("\u{00B7}") }
-              Text(line)
+              Text(metadata.map(\.value).joined(separator: " \u{00B7} "))
             }
           }
           .font(.caption)
@@ -173,15 +174,10 @@ struct SessionRow: View {
     // One element for the row, except while its title is edited in place: a combined row
     // would hide the field from VoiceOver and from keyboard access.
     .accessibilityElement(children: Self.accessibilityChildren(isRenaming: inlineRename != nil))
-    .accessibilityLabel(accessibilityLabel)
+    .accessibilityLabel(accessibilityText(for: metadata))
     .accessibilityAddTraits(isSelecting && isChecked ? .isSelected : [])
     .accessibilityActions { menu.accessibilityItems }
     .accessibilityIdentifier("session-row-\(session.id)")
-  }
-
-  /// How the row's parts read: as one element, or each on its own while the title is edited.
-  static func accessibilityChildren(isRenaming: Bool) -> AccessibilityChildBehavior {
-    isRenaming ? .contain : .combine
   }
 
   /// Whether the session is alive for its harness mark: a turn runs or waits on the user, or its
@@ -254,36 +250,20 @@ struct SessionRow: View {
     }
   }
 
-  private var detailLine: String? {
-    let parts = [
-      details.contains(.environment) ? info.environment : nil,
-      details.contains(.repo) ? info.repo : nil,
-      details.contains(.branch) ? info.branch : nil,
-    ].compactMap { $0 }.filter { !$0.isEmpty }
-    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
-  }
+  typealias Detail = (kind: SessionRowDetail, value: String)
 
-  private var workMarker: SidebarMarker {
-    .work(backgroundOnly: info.backgroundOnly, unread: isUnread)
-  }
-
-  private var accessibilityLabel: String {
-    var parts = [session.title]
-    if let project { parts.append(project.name) }
-    switch session.attention {
-    case .needsYou:
-      parts.append(attention > 1 ? "Needs you, \(attention) requests" : "Needs you")
-    case .failed, .unread: parts.append(session.attention.label)
-    case .working: parts.append(workMarker.accessibilityText)
-    case .idle: break
+  private var visibleDetails: [Detail] {
+    let fields: [(SessionRowDetail, String?)] = [
+      (.environment, info.environment), (.repo, info.repo), (.branch, info.branch),
+    ]
+    return fields.compactMap { kind, value in
+      guard details.contains(kind), let value, !value.isEmpty else { return nil }
+      return (kind, value)
     }
-    if let goal = info.goal { parts.append(goal.detail) }
-    if info.isDisconnected { parts.append(info.disconnectedLabel) }
-    if session.isPinned { parts.append("Pinned") }
-    if session.isMuted { parts.append("Muted") }
-    if info.isShared { parts.append("Shared") }
-    parts.append("updated \(RelativeTime.short(session.updatedDate, now: now ?? Date())) ago")
-    return parts.joined(separator: ", ")
+  }
+
+  var workMarker: SidebarMarker {
+    .work(backgroundOnly: info.backgroundOnly, unread: isUnread)
   }
 }
 

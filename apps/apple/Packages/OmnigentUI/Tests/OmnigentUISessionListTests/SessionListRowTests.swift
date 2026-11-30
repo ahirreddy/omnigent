@@ -20,6 +20,7 @@
     var isSelecting = false
     var isChecked = false
     var rename: InlineRename?
+    var width: CGFloat = 280
 
     var body: some View {
       SessionRow(
@@ -34,7 +35,7 @@
           confirmStop: { spy.calls.append("stop prompt") }),
         isSelecting: isSelecting, isChecked: isChecked, inlineRename: rename
       )
-      .frame(width: 280, height: 32)
+      .frame(width: width, height: 32)
     }
   }
 
@@ -310,6 +311,43 @@
       #expect(text(day * 30) == "1mo")
       #expect(text(day * 365) == "1y")
       #expect(RelativeTime.short(.distantPast, now: .distantFuture).hasSuffix("y"))
+    }
+  }
+
+  extension SessionListRowTests {
+    @Test("A narrow row reads its full enabled details and draft to VoiceOver")
+    func readsDetailsAndDraft() throws {
+      let branch = "feature/branch-with-a-long-name"
+      let info = SessionRowInfo(
+        environment: "Laptop", repo: "example-repo", branch: branch, hasDraft: true)
+      let screen = OffscreenWindow(
+        RowHost(
+          spy: spy, session: session, info: info, details: [.environment, .branch], width: 165),
+        width: 165, height: 32)
+      defer { screen.close() }
+      let label = try screen.words(of: "session-row-s").joined(separator: " | ")
+      for expected in [session.title, "Environment Laptop", "Branch \(branch)", "Draft"] {
+        #expect(label.contains(expected), "\(label)")
+      }
+      #expect(!label.contains("example-repo"), "\(label)")
+    }
+
+    @Test(
+      "Running rows read unread activity once, with the enabled details", arguments: [false, true])
+    func readsCurrentStatus(backgroundOnly: Bool) throws {
+      var working = session
+      working.attention = .working
+      var info = SessionRowInfo(repo: "example-repo", branch: "hidden-branch", hasDraft: true)
+      info.backgroundOnly = backgroundOnly
+      let screen = OffscreenWindow(
+        RowHost(spy: spy, session: working, info: info, isUnread: true, details: [.repo]))
+      defer { screen.close() }
+      let label = try screen.words(of: "session-row-s").joined(separator: " | ")
+      #expect(label.contains("Running") == !backgroundOnly, "\(label)")
+      #expect(label.components(separatedBy: ", ").count(where: { $0 == "Unread" }) == 1, "\(label)")
+      #expect(label.contains("Repo example-repo"), "\(label)")
+      #expect(!label.contains("Draft"), "\(label)")
+      #expect(!label.contains("hidden-branch"), "\(label)")
     }
   }
 #endif
