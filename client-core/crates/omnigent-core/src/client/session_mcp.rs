@@ -7,10 +7,12 @@
 
 use serde_json::{Value, json};
 
+use super::automations::has_connection;
 use super::harness_inventory::inventory_family;
 use super::json::{as_object, opt_array, opt_bool, opt_str, req_str};
-use super::requests::validate_identifier;
-use super::{ClientCore, SessionError};
+use super::requests::{InfoReadMode, validate_identifier};
+use super::{ClientCore, SessionError, lock};
+use crate::config::session::canonical_harness;
 use crate::http::HttpTransport;
 
 pub use super::session_mcp_rows::{
@@ -172,40 +174,68 @@ impl<T: HttpTransport> ClientCore<T> {
         session: McpPanelSession<'_>,
     ) -> Result<McpPanel, SessionError> {
         validate_identifier(session.session_id)?;
-        let claude_sdk = session.harness == Some("claude-sdk");
-        // claude-sdk runs the Claude Code CLI, so on a host it lists the host's Claude servers.
-        let host_family = if claude_sdk {
-            session.host_id.map(|_| "claude")
+        let harness = canonical_harness(session.harness);
+        let claude_sdk = harness == "claude-sdk";
+        let epoch = lock(&self.state).epoch;
+        let family = if claude_sdk {
+            Some("claude")
         } else {
-            session.harness.and_then(inventory_family)
+            inventory_family(&harness)
         };
-        let agent = match session.agent_id {
-            Some(agent_id) => Some(read(self.agent_mcp(agent_id).await)),
-            None => None,
+        let host_id = match session.host_id {
+            Some(host) => Some(host.to_owned()),
+            None => {
+                self.session_inventory_host(session.session_id, family.is_some())
+                    .await
+            }
         };
-        let host = match (host_family, session.host_id) {
-            (Some(_), Some(host_id)) => Some(read(self.host_mcp_servers(host_id).await)),
-            _ => None,
+        // A standalone Claude SDK session has no host inventory.
+        let host_family = family.filter(|_| !claude_sdk || host_id.is_some());
+        let current = || {
+            self.is_current_epoch(epoch)
+                .then_some(())
+                .ok_or(SessionError::NotConnected)
         };
+        current()?;
+        let (agent, host, live) = futures::future::join3(
+            async {
+                match session.agent_id {
+                    Some(id) => Some(read(self.agent_mcp(id).await)),
+                    None => None,
+                }
+            },
+            async {
+                match (host_family, host_id.as_deref()) {
+                    (Some(_), Some(id)) => Some(read(self.host_mcp_servers(id).await)),
+                    _ => None,
+                }
+            },
+            async {
+                if claude_sdk {
+                    Some(read(self.live_mcp_servers(session.session_id).await))
+                } else {
+                    None
+                }
+            },
+        )
+        .await;
+        current()?;
         let has_registry = matches!(&agent, Some(SourceRead::Loaded(agent))
             if agent.servers.iter().any(|server| server.transport == "registry"));
         let registry = if has_registry {
-            match self.mcp_services().await {
+            match self.session_registry(epoch).await {
                 // A server without the registry has no account state to show.
-                Err(SessionError::HttpStatus { status: 404 }) => None,
-                answer => Some(read(answer)),
+                Err(SessionError::HttpStatus { status: 404 }) | Ok(None) => None,
+                Ok(Some(services)) => Some(SourceRead::Loaded(services)),
+                Err(_) => Some(SourceRead::Failed),
             }
         } else {
             None
         };
-        let live = if claude_sdk {
-            Some(read(self.live_mcp_servers(session.session_id).await))
-        } else {
-            None
-        };
+        current()?;
         let mut panel = mcp_panel(&McpPanelSources {
             host_family: host_family.map(str::to_owned),
-            has_host: session.host_id.is_some(),
+            has_host: host_id.is_some(),
             claude_sdk,
             agent,
             host,
@@ -213,8 +243,27 @@ impl<T: HttpTransport> ClientCore<T> {
             live,
         });
         (panel.settings_harness, panel.settings_host_id) =
-            mcp_settings_target(session.harness, session.host_id);
+            mcp_settings_target(Some(&harness), host_id.as_deref());
         Ok(panel)
+    }
+
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    async fn session_registry(
+        &self,
+        epoch: u64,
+    ) -> Result<Option<Vec<super::server_admin::McpService>>, SessionError> {
+        let info = self.server_info(InfoReadMode::Share).await?;
+        let enabled = as_object(&info, "server info")
+            .and_then(|object| has_connection(object, "mcp"))
+            .map_err(malformed("/v1/info"))?;
+        if !self.is_current_epoch(epoch) {
+            return Err(SessionError::NotConnected);
+        }
+        if enabled {
+            self.mcp_services().await.map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Reconnects the session harness's MCP server `name`; `Ok(Some(reason))` when the harness

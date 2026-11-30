@@ -76,6 +76,8 @@ nonisolated public struct McpServersPanelState: Hashable, Sendable {
     }
   }
 
+  /// The session binding to read; absent while offline.
+  public var scopeID: UUID?
   /// The servers.
   public var rows: [Row]
   /// Why rows may be missing, or where live status comes from.
@@ -91,9 +93,12 @@ nonisolated public struct McpServersPanelState: Hashable, Sendable {
   ///   - status: Status line.
   ///   - failure: Unmatched reconnect failure.
   ///   - isLoading: Not read yet.
+  ///   - scopeID: The session binding to read.
   public init(
-    rows: [Row] = [], status: String? = nil, failure: String? = nil, isLoading: Bool = false
+    rows: [Row] = [], status: String? = nil, failure: String? = nil, isLoading: Bool = false,
+    scopeID: UUID? = nil
   ) {
+    self.scopeID = scopeID
     self.rows = rows
     self.status = status
     self.failure = failure

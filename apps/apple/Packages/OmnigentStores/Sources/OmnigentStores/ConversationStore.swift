@@ -18,6 +18,7 @@ public final class ConversationStore {
   public private(set) var header: SessionHeader? {
     didSet {
       let settings = header?.settings
+      composer.mcp.updateSession(.init(settings))
       if settings.map(composer.acceptsTerminalSettings) != false {
         tools.scopeGoal(to: .init(harness: settings?.harness, wrapper: settings?.wrapper))
         tools.observeGoal(header?.goalObservation)
@@ -101,7 +102,7 @@ public final class ConversationStore {
     composer.transcript = self
   }
 
-  /// What the composer's `/context`, `/mcp` and held sends read. Read on demand, never while
+  /// What the composer's `/context` and held sends read. Read on demand, never while
   /// rendering.
   private var composerFacts: ConversationFacts {
     let usage = sections.first { $0.id == "usage" }
@@ -112,7 +113,7 @@ public final class ConversationStore {
     return ConversationFacts(
       tokensUsed: number("context_tokens"), contextWindow: number("context_window"),
       items: transcriptRows.count, isRunning: isRunning, hostOnline: settings?.hostOnline ?? false,
-      mcpSession: .init(settings), permissionLevel: header?.permissionLevel)
+      permissionLevel: header?.permissionLevel)
   }
 
   /// Observes the row `rowID` on its own, for a view that shows only that row (see

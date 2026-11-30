@@ -1,7 +1,7 @@
 import Foundation
 public import OmnigentCoreFFI
 
-/// What the composer reads from its conversation for `/context`, `/mcp` and held sends.
+/// What the composer reads from its conversation for `/context` and held sends.
 struct ConversationFacts: Equatable {
   /// Tokens in context, once a turn reported them.
   var tokensUsed: UInt64?
@@ -13,8 +13,6 @@ struct ConversationFacts: Equatable {
   var isRunning: Bool
   /// The session's host reads connected.
   var hostOnline: Bool
-  /// What the `/mcp` panel reads.
-  var mcpSession = McpPanelStore.Session()
   /// The viewer's permission level on the session; `nil` when unknown.
   var permissionLevel: Int64?
 }

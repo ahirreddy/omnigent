@@ -261,6 +261,10 @@ fn the_panel_reads_each_source_and_reconnect_reports_a_refusal() {
     let transport = RouteTransport::local();
     transport
         .ok(
+            "/v1/info",
+            r#"{"single_user":true,"accounts_enabled":false,"enabled_connections":["mcp"]}"#,
+        )
+        .ok(
             "/v1/agents/agent_1",
             r#"{"name":"Helper","loads_user_settings":true,
                 "mcp_servers":[{"name":"search","transport":"registry"}]}"#,
@@ -328,6 +332,98 @@ fn the_panel_reads_each_source_and_reconnect_reports_a_refusal() {
         block_on(core.session_mcp_panel(other)),
         Err(SessionError::InvalidIdentifier { .. })
     ));
+}
+
+#[test]
+fn a_worker_uses_its_parents_host_without_inventing_browser_or_registry_access() {
+    let transport = RouteTransport::local();
+    transport
+        .ok(
+            "/v1/sessions",
+            r#"{"object":"list","data":[
+            {"id":"worker","status":"idle","created_at":1,"parent_session_id":"parent"}
+        ],"has_more":false}"#,
+        )
+        .ok(
+            "/v1/sessions/parent",
+            r#"{"id":"parent","status":"idle","created_at":1,"host_id":"parent_host","items":[]}"#,
+        )
+        .ok(
+            "/v1/hosts/parent_host/mcp-servers",
+            r#"{"mcp_servers":[
+            {"name":"browser","harness":"codex"},{"name":"elsewhere","harness":"claude"}
+        ]}"#,
+        )
+        .ok(
+            "/v1/agents/agent_1",
+            r#"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
+        );
+    let core = connected(transport);
+    block_on(core.sessions()).unwrap();
+    let session = McpPanelSession {
+        session_id: "worker",
+        agent_id: Some("agent_1"),
+        harness: Some("native-codex"),
+        host_id: None,
+    };
+    let panel = block_on(core.session_mcp_panel(session)).unwrap();
+    assert_eq!(panel.settings_host_id.as_deref(), Some("parent_host"));
+    assert_eq!(
+        panel
+            .rows
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["browser", "search"]
+    );
+    assert!(
+        panel
+            .rows
+            .iter()
+            .all(|row| row.live.is_none() && row.sign_in.is_none())
+    );
+    assert!(
+        !core
+            .transport()
+            .lines()
+            .iter()
+            .any(|line| line.contains("/mcp-registry/"))
+    );
+    core.transport()
+        .ok("/v1/hosts/parent_host/mcp-servers", r#"{"mcp_servers":[]}"#);
+    let refreshed = block_on(core.session_mcp_panel(session)).unwrap();
+    assert_eq!(refreshed.rows.len(), 1);
+    assert_eq!(refreshed.rows[0].name, "search");
+}
+
+#[test]
+fn a_panel_read_across_disconnect_cannot_return_stale_host_rows_or_start_registry_login() {
+    let transport = RouteTransport::local();
+    let gate = transport.gate("GET", "/v1/hosts/host_a/mcp-servers");
+    transport.ok("/v1/hosts/host_a/mcp-servers", r#"{"mcp_servers":[]}"#);
+    transport.ok(
+        "/v1/agents/agent_a",
+        r#"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
+    );
+    let core = connected(transport);
+    let session = McpPanelSession {
+        session_id: "conv_a",
+        agent_id: Some("agent_a"),
+        harness: Some("codex-native"),
+        host_id: Some("host_a"),
+    };
+    let mut pending = std::pin::pin!(core.session_mcp_panel(session));
+    assert!(crate::client::test_support::still_pending(pending.as_mut()));
+    core.disconnect();
+    gate.open();
+    assert_eq!(block_on(pending), Err(SessionError::NotConnected));
+    assert!(
+        !core
+            .transport()
+            .lines()
+            .iter()
+            .any(|line| line.contains("/mcp-registry/"))
+    );
 }
 
 #[test]

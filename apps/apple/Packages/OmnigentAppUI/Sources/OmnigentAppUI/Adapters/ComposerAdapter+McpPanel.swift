@@ -19,7 +19,12 @@ extension ComposerAdapter {
   {
     guard let header = store.header, header.settings?.isSideChat != true else { return nil }
     let mcp = store.composer.mcp
-    guard let panel = mcp.panel else { return McpServersPanelState(isLoading: true) }
+    guard !store.isOffline else {
+      return McpServersPanelState(status: "MCP server status is unavailable while offline.")
+    }
+    guard let panel = mcp.panel else {
+      return McpServersPanelState(isLoading: true, scopeID: mcp.scopeID)
+    }
     var registrySignIn = server.flatMap { URL(string: $0.baseUrl) }
     registrySignIn?.append(path: "settings/mcp")
     let rows = panel.rows.map { row in
@@ -32,7 +37,9 @@ extension ComposerAdapter {
       panel.rows.contains { $0.liveName == failure.name }
         ? nil : "Reconnecting \(failure.name) failed: \(failure.message)"
     }
-    return McpServersPanelState(rows: rows, status: panel.status, failure: failure)
+    let signInError = mcp.signInFailed ? "The browser could not open the sign-in page." : nil
+    return McpServersPanelState(
+      rows: rows, status: panel.status, failure: signInError ?? failure, scopeID: mcp.scopeID)
   }
 
   /// One row: its symbol, account and live lines, and its button.
@@ -79,7 +86,7 @@ extension ComposerAdapter {
   ///   - openHarness: Opens the Harnesses pane on a host and harness.
   /// - Returns: The actions.
   static func mcpActions(
-    _ mcp: McpPanelStore, signIn: @escaping @MainActor (URL) -> Void,
+    _ mcp: McpPanelStore, signIn: @escaping @MainActor (URL) async -> Bool,
     openSettings: (@MainActor (ServerSettingsPane) -> Void)?,
     openHarness: (@MainActor (HarnessSettingsFocus) -> Void)? = nil
   ) -> McpServersPanelActions {
@@ -94,11 +101,13 @@ extension ComposerAdapter {
     } else if let openSettings {
       openHarnesses = { openSettings(.harnesses) }
     }
+    let scope = mcp.scopeID
     return McpServersPanelActions(
       watch: { await mcp.watch() },
       perform: { action in
+        guard scope == mcp.scopeID else { return }
         switch action {
-        case .signIn(let url): signIn(url)
+        case .signIn(let url): Task { await mcp.signIn { await signIn(url) } }
         case .signInFromSettings: openSettings?(.mcp)
         case .reconnect(let name, _, _): Task { await mcp.reconnect(name) }
         }

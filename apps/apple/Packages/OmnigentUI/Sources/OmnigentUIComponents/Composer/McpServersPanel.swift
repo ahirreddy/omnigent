@@ -4,6 +4,13 @@ import SwiftUI
 /// with their account and live state, a sign-in or Reconnect button where one helps, and a link
 /// to the harness settings. It reads the servers while it shows.
 struct McpServersPanel: View {
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var refreshCount = 0
+  private struct Read: Equatable {
+    let scope: UUID?
+    let refresh: Int
+    let active: Bool
+  }
   let state: McpServersPanelState
   let actions: McpServersPanelActions
 
@@ -12,9 +19,17 @@ struct McpServersPanel: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      VStack(alignment: .leading, spacing: 0) {
-        Text("MCP servers").font(.callout.weight(.semibold))
-        Text("Enabled for this session").font(.caption).foregroundStyle(.secondary)
+      HStack {
+        VStack(alignment: .leading, spacing: 0) {
+          Text("MCP servers").font(.callout.weight(.semibold))
+          Text("Enabled for this session").font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if state.scopeID != nil, actions.watch != nil {
+          Button("Refresh", systemImage: "arrow.clockwise") { refreshCount += 1 }
+            .labelStyle(.iconOnly).controlSize(.small)
+            .accessibilityLabel("Refresh MCP servers")
+        }
       }
       .padding(.horizontal, Theme.Spacing.medium)
       EditorHeightLayout(minHeight: 0, maxHeight: Self.maxHeight) {
@@ -26,7 +41,10 @@ struct McpServersPanel: View {
     .padding(.vertical, Theme.Spacing.small)
     .glassSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
     .padding(.horizontal, Theme.Spacing.small)
-    .task { await actions.watch?() }
+    .task(id: Read(scope: state.scopeID, refresh: refreshCount, active: scenePhase == .active)) {
+      guard state.scopeID != nil, scenePhase == .active else { return }
+      await actions.watch?()
+    }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("mcp-servers-panel")
   }

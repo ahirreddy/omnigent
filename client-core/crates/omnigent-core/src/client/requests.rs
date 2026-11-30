@@ -437,6 +437,27 @@ impl<T: HttpTransport> ClientCore<T> {
         self.learn_session_host(session_id).await.is_some()
     }
 
+    /// A session's host inventory may live on a known ancestor even on a single-replica server.
+    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    pub(super) async fn session_inventory_host(
+        &self,
+        session_id: &str,
+        reads_inventory: bool,
+    ) -> Option<String> {
+        {
+            let state = lock(&self.state);
+            if let Some(host) = state.routing.session_host(session_id) {
+                return Some(host.to_owned());
+            }
+            if !reads_inventory
+                || !(state.routes_by_host() || state.routing.parent(session_id).is_some())
+            {
+                return None;
+            }
+        }
+        self.read_host_chain(session_id).await
+    }
+
     /// Learns a session's routing host from snapshots, which any replica serves: the session's,
     /// then each ancestor's until one names a host (a sub-agent runs on its parent's runner), as
     /// the web client does, reading at most [`MAX_HOST_CHAIN_READS`] snapshots.
@@ -484,21 +505,24 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     async fn read_routing_snapshot(&self, session_id: &str) -> Option<()> {
         let path = format!("/v1/sessions/{session_id}");
-        let request = {
+        let (request, epoch) = {
             let state = lock(&self.state);
             let connection = state.connection.as_ref()?;
-            connection
+            let request = connection
                 .request("GET", &path, &ROUTING_SNAPSHOT_QUERY, "application/json")
-                .ok()?
+                .ok()?;
+            (request, state.epoch)
         };
         let response = self.transport.send(request).await.ok()?;
         if !(200..300).contains(&response.status) {
             return None;
         }
         let decoded = decode_snapshot(&response.body).ok()?;
-        decoded
-            .projection
-            .record_routing(&mut lock(&self.state).routing);
+        let mut state = lock(&self.state);
+        if state.epoch != epoch || !state.is_connected() {
+            return None;
+        }
+        decoded.projection.record_routing(&mut state.routing);
         Some(())
     }
 

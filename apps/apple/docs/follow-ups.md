@@ -407,8 +407,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   setting: the Mac app follows the system's text sizes, and Chat text size is under Transcript.
 - [ ] **Preferences, partly native:** in-app links open a new browser tab rather than reusing one
   showing the same URL; the right panel has no pinned-tabs setting (its tabs are fixed).
-- [ ] **Composer:** `/mcp` lists the agent's MCP servers as text; the web's panel also shows the
-  host's own MCP servers for the harness and signs in to registry services.
+- [x] **Composer:** `/mcp` shows the agent's servers and the session host's servers for its
+  harness, including inherited hosts. It refreshes on return from sign-in or with Refresh.
+  Registry services use the server's web sign-in or native MCP Settings for typed credentials.
 - [x] **Composer history:** Up starts recall from an empty field. In a recalled prompt, Up at
   the beginning and Down at the end browse history. Within the text the arrows move the caret.
 - [ ] **File comments:** the Comments panel (Open/Sent, Edit, Resolve, Reopen, Delete, Address

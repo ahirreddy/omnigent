@@ -1,3 +1,4 @@
+public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
@@ -10,11 +11,15 @@ public final class McpPanelStore {
     var agentID: String?
     var harness: String?
     var hostID: String?
+    var hostOnline = false
+    var parentID: String?
 
     init(_ settings: SessionSettings? = nil) {
       agentID = settings?.agentId
       harness = settings?.harness
       hostID = settings?.hostId
+      hostOnline = settings?.hostOnline == true
+      parentID = settings?.parentId
     }
   }
 
@@ -42,8 +47,31 @@ public final class McpPanelStore {
   /// The latest reconnect that failed, until the panel closes.
   public private(set) var reconnectFailure: ReconnectFailure?
 
-  /// The session's agent, harness and routing host, read before each load.
-  var session: (() -> Session)?
+  /// Changes when a different session binding needs its own inventory.
+  public private(set) var scopeID = UUID()
+  /// A sign-in page that the system browser could not open.
+  public private(set) var signInFailed = false
+  private var details = Session()
+  @ObservationIgnored private var latestRead: UUID?
+
+  func updateSession(_ session: Session) {
+    guard session != details else { return }
+    details = session
+    scopeID = UUID()
+    panel = nil
+    reconnectFailure = nil
+    reconnecting = nil
+    signInFailed = false
+  }
+
+  /// Opens a host or registry sign-in page and keeps a failure on its originating panel.
+  public func signIn(open: @MainActor () async -> Bool) async {
+    let scope = scopeID
+    signInFailed = false
+    let opened = await open()
+    if scope == scopeID { signInFailed = !opened }
+  }
+
   private let sessionID: String
   private let core: ClientCore
 
@@ -56,8 +84,9 @@ public final class McpPanelStore {
   /// panel closes; a reconnect failure doesn't outlive it.
   public func watch() async {
     reconnectFailure = nil
-    defer { reconnectFailure = nil }
-    while !Task.isCancelled {
+    signInFailed = false
+    let scope = scopeID
+    while scope == scopeID, !Task.isCancelled {
       guard let delay = await load() else { return }
       try? await Task.sleep(for: .milliseconds(delay))
     }
@@ -67,33 +96,43 @@ public final class McpPanelStore {
   /// - Parameter name: The harness's name for it.
   public func reconnect(_ name: String) async {
     guard reconnecting == nil else { return }
+    let scope = scopeID
     reconnecting = name
     reconnectFailure = nil
     do {
-      if let refusal = try await core.reconnectLiveMcpServer(sessionId: sessionID, name: name) {
+      if let refusal = try await core.reconnectLiveMcpServer(sessionId: sessionID, name: name),
+        scope == scopeID
+      {
         reconnectFailure = ReconnectFailure(name: name, message: refusal)
       }
     } catch {
+      guard scope == scopeID else { return }
       let message = coreError(error).message
       reconnectFailure = ReconnectFailure(
         name: name, message: message.isEmpty ? "Couldn\u{2019}t reconnect. Try again." : message)
     }
+    guard scope == scopeID else { return }
     await load()
-    reconnecting = nil
+    if scope == scopeID { reconnecting = nil }
   }
 
   /// Reads the panel once.
   /// - Returns: When to read it again, in milliseconds.
   @discardableResult
   func load() async -> UInt32? {
-    let details = session?() ?? Session()
+    let scope = scopeID
+    let read = UUID()
+    latestRead = read
+    let result: McpPanel
     do {
-      panel = try await core.sessionMcpPanel(
+      result = try await core.sessionMcpPanel(
         sessionId: sessionID, agentId: details.agentID, harness: details.harness,
         hostId: details.hostID)
     } catch {
-      panel = McpPanel(rows: [], status: coreError(error).message, pollAfterMs: nil)
+      result = McpPanel(rows: [], status: coreError(error).message, pollAfterMs: nil)
     }
-    return panel?.pollAfterMs
+    guard scope == scopeID, latestRead == read, !Task.isCancelled else { return nil }
+    panel = result
+    return result.pollAfterMs
   }
 }

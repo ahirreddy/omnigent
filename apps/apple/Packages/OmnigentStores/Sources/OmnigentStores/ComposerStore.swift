@@ -169,7 +169,6 @@ public final class ComposerStore {
     self.sessionID = sessionID
     self.core = core
     mcp = McpPanelStore(sessionID: sessionID, core: core)
-    mcp.session = { [weak self] in self?.conversationFacts?()?.mcpSession ?? .init() }
   }
 
   /// Whether a send could start now.

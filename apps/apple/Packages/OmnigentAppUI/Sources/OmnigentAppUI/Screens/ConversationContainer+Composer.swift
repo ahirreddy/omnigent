@@ -49,7 +49,7 @@ extension ConversationContainer {
     extras.dismissQuickAnswer = ComposerAdapter.dismissQuickAnswer(conversation)
     extras.shellHint = { draft in ComposerAdapter.shellHint(conversation, draft: draft) }
     extras.mcp = ComposerAdapter.mcpActions(
-      conversation.composer.mcp, signIn: { url in Task { _ = await signInOpener.open(url) } },
+      conversation.composer.mcp, signIn: { url in await signInOpener.open(url) },
       openSettings: openSettings, openHarness: openHarness)
     return extras
   }

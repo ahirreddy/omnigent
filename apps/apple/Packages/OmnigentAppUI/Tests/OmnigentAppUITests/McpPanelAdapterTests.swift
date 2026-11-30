@@ -1,10 +1,11 @@
 import Foundation
 import OmnigentCoreFFI
-import OmnigentStores
+import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
 @testable import OmnigentAppUI
+@testable import OmnigentStores
 
 /// The `/mcp` panel's rows in the web's words, with the button each one offers.
 @Suite("Composer: /mcp panel rows")
@@ -68,5 +69,49 @@ struct McpPanelAdapterTests {
     #expect(loaded.live == "In this session: Not loaded")
     #expect(loaded.symbol == .idle)
     #expect(state(row(account: .connected)).symbol == .connected)
+  }
+}
+
+extension ConversationWiringTests {
+  @Test("A session registry sign-in refreshes its account and offline sessions offer no actions")
+  func mcpSignInRefresh() async throws {
+    let server = threeSessionServer()
+    server.route(
+      "/v1/agents/agent", .json(#"{"mcp_servers":[{"name":"search","transport":"registry"}]}"#))
+    server.route(
+      "/v1/hosts/host/mcp-servers",
+      .json(#"{"mcp_servers":[{"name":"chrome-devtools","harness":"codex"}]}"#))
+    server.route(
+      "/v1/info",
+      .json(#"{"single_user":true,"accounts_enabled":false,"enabled_connections":["mcp"]}"#))
+    let services = "/v1/mcp-registry/services"
+    server.route(
+      services,
+      .json(#"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":false}]}"#))
+    let wired = try await wired(
+      server, settings: ConversationFixtures.settings(harness: "codex-native"))
+    var container = wired.container
+    let opened = Opened()
+    container.signInOpener = ExternalURLOpener { url in
+      opened.urls.append(url)
+      return opened.succeeds
+    }
+    let actions = container.extras.mcp
+    await actions.watch?()
+    func panel() -> McpServersPanelState? {
+      ComposerAdapter.mcpPanel(wired.store, server: container.server)
+    }
+    #expect(panel()?.rows.map(\.name) == ["chrome-devtools", "search"])
+    let signIn = try #require(panel()?.rows.last?.action)
+    actions.perform?(signIn)
+    try await eventually("the account sign-in opens") { opened.urls.count == 1 }
+    #expect(opened.urls.first?.path == "/settings/mcp")
+    server.route(
+      services,
+      .json(#"{"data":[{"id":"search","title":"Search","auth":"oauth","connected":true}]}"#))
+    await actions.watch?()
+    #expect(panel()?.rows.last?.account == "Connected" && panel()?.rows.last?.action == nil)
+    wired.store.offlineChanged(true)
+    #expect(panel()?.rows.isEmpty == true && panel()?.scopeID == nil)
   }
 }

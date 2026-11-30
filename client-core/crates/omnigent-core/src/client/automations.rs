@@ -174,7 +174,7 @@ pub struct ServerPages {
     pub sidebar_saved_views: bool,
 }
 
-fn has_connection(info: &Map<String, Value>, name: &str) -> Result<bool, String> {
+pub(super) fn has_connection(info: &Map<String, Value>, name: &str) -> Result<bool, String> {
     Ok(opt_array(info, "enabled_connections")?
         .is_some_and(|connections| connections.iter().any(|entry| entry.as_str() == Some(name))))
 }
