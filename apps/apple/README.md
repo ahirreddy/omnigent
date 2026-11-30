@@ -106,6 +106,21 @@ compile-time difference is the `OMNIGENT_CHROMIUM` Swift condition, read in
 - Both editions register the `omnigent://` scheme. With both installed,
   LaunchServices picks one, so use `open -a <app> omnigent://...` to target one.
 
+### Arrange tabs in panes on the Mac
+
+Click **Layout** beside the tab strip to open **Arrange Panes**. Select a pane in the preview,
+choose **New Tab** or an existing tab under **Open in split**, then click **Split Right**
+or **Split Down**. You can split any pane again and drag the dividers to resize it.
+
+Each visible tab and its pane header share a number. Click the title in a pane header to
+choose what it displays. You can also right-click a tab and choose **Show in Pane** for a
+background tab or **Swap with Pane** for a visible one. The menu lists the number and title
+of each destination. Dragging a tab to the center of a pane puts it there. Dragging it to an
+edge creates a split on that side.
+
+Click **×** in a pane header to close its tab. Choose **Hide Pane** to keep the tab in the
+strip for later. The primary conversation stays open when you close its pane.
+
 ### Open a remote browser with live video
 
 Open a conversation on the host you want to browse from. Choose **+ → Remote Browser** in
