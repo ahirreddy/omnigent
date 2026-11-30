@@ -199,18 +199,22 @@ extension AppShell {
             to: visibility, holdsAnimations: SidebarSlide.holdsAnimations,
             liveResize: window?.inLiveResize == true) ? window : nil
         settlingWindow?.layoutIfNeeded()
+        let applied = columns.applySidebarRequest(visibility, in: settlingWindow)
       #endif
       columns.visibility = visibility
       var transaction = transaction
       #if os(macOS)
-        if SidebarSlide.holdsAnimations { transaction.disablesAnimations = true }
+        if applied || SidebarSlide.holdsAnimations {
+          transaction.animation = nil
+          transaction.disablesAnimations = true
+        }
       #endif
       withTransaction(transaction) {
         space.isSidebarHidden = visibility == .detailOnly
         if !columns.splitViewShows(visibility) { toggles.wrappedValue += 1 }
       }
       #if os(macOS)
-        settlingWindow?.layoutIfNeeded()
+        if !applied { settlingWindow?.layoutIfNeeded() }
       #endif
     }
   }

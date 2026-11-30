@@ -39,6 +39,20 @@ final class ShellColumns {
   }
 
   #if os(macOS)
+    /// Applies a toolbar request to this window's one-step sidebar, just as its View menu does.
+    func applySidebarRequest(_ visibility: NavigationSplitViewVisibility, in window: NSWindow?)
+      -> Bool
+    {
+      guard let window, window.isVisible, !window.inLiveResize,
+        visibility == .all || visibility == .detailOnly,
+        let sidebar, sidebar.canCollapse, SidebarSlide.collapsesAtOnce(sidebar),
+        !splitViewShows(visibility),
+        let controller = sidebar.viewController.parent as? NSSplitViewController
+      else { return false }
+      controller.toggleSidebar(nil)
+      return splitViewShows(visibility)
+    }
+
     /// A requested change or a concurrent resize must settle safely on both sides of the write.
     func needsLayoutAroundToggle(
       to visibility: NavigationSplitViewVisibility, holdsAnimations: Bool, liveResize: Bool

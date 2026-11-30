@@ -2,6 +2,7 @@
   import AppKit
   import OmnigentViewTesting
   import QuartzCore
+  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -81,6 +82,22 @@
 
       var transition: CATransition? {
         controller.splitView.layer?.animation(forKey: kCATransition) as? CATransition
+      }
+    }
+
+    @Test("The toolbar changes the attached sidebar once in its own window")
+    func nativeToolbarRequest() {
+      let split = Split(mode: .prerendered)
+      defer { split.close() }
+      let columns = ShellColumns(.all)
+      columns.sidebar = split.sidebarItem
+      #expect(!columns.applySidebarRequest(.automatic, in: split.window))
+      #expect(!columns.applySidebarRequest(.detailOnly, in: nil))
+      for visibility in [NavigationSplitViewVisibility.detailOnly, .all] {
+        #expect(columns.applySidebarRequest(visibility, in: split.window))
+        #expect(split.sidebarItem.isCollapsed == (visibility == .detailOnly))
+        #expect(!columns.applySidebarRequest(visibility, in: split.window))
+        MainLoop.run(for: SidebarSlide.duration + 0.05)
       }
     }
 
