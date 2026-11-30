@@ -600,8 +600,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
     the composer (three lines at least), so it never shows the web's empty space below.
   - The web's "Show Omnigent from anywhere" row has no native counterpart, and the panel's row
     isn't in the Settings search (it shows only while a server turns the panel on).
-- [ ] **Find:** the transcript has no find of its own (the Find menu reaches a text view's find
-  bar or a browser tab's).
 
 ## Product decisions
 
@@ -611,6 +609,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Find in a conversation.** On Mac, Command-F opens transcript search. Command-G and
+  Shift-Command-G step through matching messages and tool rows, including older pages.
 
 - [x] **Settings search.** Picking a row scrolls to its control and marks it for two seconds,
   including rows in Browser, Notifications, Local Server and Terminal. A control that supports
