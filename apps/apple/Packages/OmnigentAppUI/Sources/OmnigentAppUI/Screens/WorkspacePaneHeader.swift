@@ -7,16 +7,16 @@ struct WorkspacePane<Content: View>: View {
   let store: TabStore?
   let session: ServerSession
   let browser: (any BrowserTabHosting)?
-  @ViewBuilder let content: () -> Content
+  @ViewBuilder let content: Content
   @Environment(\.horizontalSizeClass) private var sizeClass
 
   var body: some View {
     VStack(spacing: 0) {
-      if let store, sizeClass != .compact, let number = store.currentLayout?.paneNumbers[tab.id] {
+      if let store, sizeClass != .compact, let number = store.splitLayout?.paneNumbers[tab.id] {
         WorkspacePaneHeader(
           tab: tab, number: number, store: store, session: session, browser: browser)
       }
-      content()
+      content
     }
   }
 }
@@ -71,7 +71,7 @@ private struct WorkspacePaneHeader: View {
 
   private func tabPicker(_ item: TabItemState, sideChats: SideChatNumbers) -> some View {
     Menu {
-      let numbers = store.currentLayout?.paneNumbers ?? [:]
+      let numbers = store.splitLayout?.paneNumbers ?? [:]
       ForEach(store.tabs) { candidate in
         let other = TabAdapter.item(
           candidate, session: session, browser: browser, sideChats: sideChats)

@@ -2,15 +2,20 @@ import CoreGraphics
 public import OmnigentUIComponents
 
 extension TabStore {
-  /// Promote the original two-pane view when the user starts tiling its tabs.
-  var currentLayout: PaneLayout<String>? {
+  /// The numbered panes, independent of the tab selected in an unsplit workspace.
+  var splitLayout: PaneLayout<String>? {
     if let layout { return layout }
     if let state = splitState, let left = state.leadingID, let right = state.trailingID {
       return .split(
         axis: .columns, ratio: PaneLayout<String>.clamped(state.fraction),
         first: .pane(left), second: .pane(right))
     }
-    return selectedID.map { .pane($0) }
+    return nil
+  }
+
+  /// Promote the original two-pane view when the user starts tiling its tabs.
+  var currentLayout: PaneLayout<String>? {
+    splitLayout ?? selectedID.map { .pane($0) }
   }
 
   /// Apply an arrangement only while its panes still belong to this view.
