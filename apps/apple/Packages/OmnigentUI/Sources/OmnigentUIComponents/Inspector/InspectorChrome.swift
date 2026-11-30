@@ -62,6 +62,7 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
     #else
       content.inspector(isPresented: relay.hand($isPresented)) {
         panel()
+          .unmeasuredMinimum(CGSize(width: 260, height: UnmeasuredMinimum.column.height))
           .onGeometryChange(
             for: CGFloat.self, of: { [widenWindow] in widenWindow ? $0.size.width : 0 },
             action: { width in

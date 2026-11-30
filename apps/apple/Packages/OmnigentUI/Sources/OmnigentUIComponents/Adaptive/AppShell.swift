@@ -193,7 +193,12 @@ extension AppShell {
       guard visibility != columns.visibility else { return }
       #if os(macOS)
         let window = unsafe columns.sidebar?.viewController.viewIfLoaded?.window
-        window?.layoutIfNeeded()
+        // AppKit is already laying out its one-step collapse when it reports that same state.
+        let settlingWindow =
+          columns.needsLayoutAroundToggle(
+            to: visibility, holdsAnimations: SidebarSlide.holdsAnimations,
+            liveResize: window?.inLiveResize == true) ? window : nil
+        settlingWindow?.layoutIfNeeded()
       #endif
       columns.visibility = visibility
       var transaction = transaction
@@ -205,7 +210,7 @@ extension AppShell {
         if !columns.splitViewShows(visibility) { toggles.wrappedValue += 1 }
       }
       #if os(macOS)
-        window?.layoutIfNeeded()
+        settlingWindow?.layoutIfNeeded()
       #endif
     }
   }

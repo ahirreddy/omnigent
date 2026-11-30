@@ -8,6 +8,21 @@
   @Suite("Toggling the sidebar just after a window resizes", .serialized)
   @MainActor
   struct AppShellSidebarToggleTests {
+    @Test("Only an already-applied one-step sidebar change skips the extra window layouts")
+    func nativeCollapseLayout() {
+      let columns = ShellColumns(.all)
+      let item = NSSplitViewItem(sidebarWithViewController: NSViewController())
+      columns.sidebar = item
+      item.isCollapsed = true
+      #expect(
+        !columns.needsLayoutAroundToggle(to: .detailOnly, holdsAnimations: true, liveResize: false))
+      #expect(columns.needsLayoutAroundToggle(to: .all, holdsAnimations: true, liveResize: false))
+      #expect(
+        columns.needsLayoutAroundToggle(to: .detailOnly, holdsAnimations: true, liveResize: true))
+      #expect(
+        columns.needsLayoutAroundToggle(to: .detailOnly, holdsAnimations: false, liveResize: false))
+    }
+
     /// A resize and the toggle's animated update in one layout pass makes the window run away.
     @Test("No layout is left waiting for the next pass when the toggle returns")
     func layoutSettlesAroundToggle() {

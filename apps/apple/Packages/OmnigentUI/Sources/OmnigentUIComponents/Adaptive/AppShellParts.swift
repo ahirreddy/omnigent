@@ -38,6 +38,15 @@ final class ShellColumns {
     self.visibility = visibility
   }
 
+  #if os(macOS)
+    /// A requested change or a concurrent resize must settle safely on both sides of the write.
+    func needsLayoutAroundToggle(
+      to visibility: NavigationSplitViewVisibility, holdsAnimations: Bool, liveResize: Bool
+    ) -> Bool {
+      liveResize || !holdsAnimations || !splitViewShows(visibility)
+    }
+  #endif
+
   /// Whether the split view shows `visibility` already, as when AppKit collapsed the sidebar
   /// and tells the binding. SwiftUI's own sidebar button sets the binding first, and the split
   /// view takes the value only as the shell renders.
