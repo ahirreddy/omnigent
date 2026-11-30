@@ -147,12 +147,13 @@ struct ShareAdapterStoreTests {
   @Test("People are listed by what they can do; the owner and the public grant aren't")
   func state() async throws {
     let store = try await shared(server())
-    let link = URL(string: "http://x/s/1")
+    let link = URL(string: "https://example.com:8443/site/c/conv_a?o=7")
     let state = ShareAdapter.state(store, link: link)
     #expect(state.grants.map(\.principal) == ["ann", "ben"])
     #expect(state.grants.map(\.role) == [.read, .edit])
     #expect(state.generalAccess == ShareAdapter.anyoneWithLink)
     #expect(state.link == link)
+    #expect(state.mobileLink?.absoluteString == "omnigent://example.com:8443/c/conv_a")
     #expect(state.errorMessage == nil)
   }
 
@@ -190,6 +191,39 @@ struct ShareAdapterStoreTests {
     toggle(true)
     try await eventually("the flag") { !fake.requests("PATCH", "/v1/sessions/conv_a").isEmpty }
     #expect(ShareAdapter.actions(try await shared(server())).setWorkspaceFiles == nil)
+  }
+
+  @Test("A mobile file code needs a confirmed workspace grant and leaves session grants unchanged")
+  func prepareMobileFile() async throws {
+    let fake = server()
+    let path = "/v1/sessions/conv_a"
+    let enabled =
+      #"{"id":"conv_a","status":"idle","created_at":1,"workspace":"/work","share_workspace_files":true}"#
+    fake.route(
+      path, method: "GET",
+      .json(#"{"id":"conv_a","status":"idle","created_at":1,"workspace":"/work"}"#))
+    fake.route(path, method: "PATCH", .json(#"{"detail":"Access denied"}"#, status: 403))
+    let store = try await shared(fake)
+    let prepare = try #require(ShareAdapter.actions(store).prepareMobileFile)
+    #expect(await !prepare())
+    #expect(store.error != nil)
+    fake.route(path, method: "GET", .json(enabled))
+    fake.route(path, method: "PATCH", .json(enabled))
+    #expect(await prepare())
+    #expect(await prepare())
+    #expect(fake.requests("PATCH", path).count == 2)
+    #expect(fake.requests("PUT", path + "/permissions").isEmpty)
+    #expect(ShareAdapter.actions(try await shared(server())).prepareMobileFile == nil)
+    fake.route(
+      "/v1/info",
+      .json(#"{"single_user":true,"accounts_enabled":false,"sharing_mode":"restricted_read_only"}"#)
+    )
+    fake.route(
+      path, method: "GET",
+      .json(#"{"id":"conv_a","status":"idle","created_at":1,"workspace":"/Users/alice"}"#))
+    let restricted = try await shared(fake)
+    #expect(ShareAdapter.actions(restricted).prepareMobileFile == nil)
+    #expect(fake.requests("PATCH", path).count == 2)
   }
 
   @Test("Each control reaches the server")

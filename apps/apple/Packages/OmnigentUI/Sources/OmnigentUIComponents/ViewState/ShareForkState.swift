@@ -44,6 +44,8 @@ nonisolated public struct ShareViewState: Hashable, Sendable {
   public var grants: [ShareGrant]
   /// The session link.
   public var link: URL?
+  /// Basename-less mobile URL for the session QR code.
+  public var mobileLink: URL?
   /// A change is being saved.
   public var isSaving: Bool
   /// The last save failed.
@@ -84,6 +86,10 @@ nonisolated public struct ShareViewState: Hashable, Sendable {
 
 /// Share sheet actions.
 public struct ShareActions {
+  /// The currently open workspace file, read only when showing the Share sheet.
+  public var mobileFile: (@MainActor () -> (path: String, link: URL)?)?
+  /// Confirms workspace sharing before showing the QR code for a file.
+  public var prepareMobileFile: (@MainActor () async -> Bool)?
   /// Change general access.
   public var setGeneralAccess: (@MainActor (String) -> Void)?
   /// Toggle workspace files.

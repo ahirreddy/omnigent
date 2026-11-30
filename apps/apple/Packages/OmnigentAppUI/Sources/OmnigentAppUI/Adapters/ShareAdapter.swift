@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentDeepLinks
 import OmnigentStores
 import OmnigentUIComponents
 
@@ -46,7 +47,8 @@ enum ShareAdapter {
       if case .failed(let error) = store.grants { error.message } else { nil }
     let policy = store.policy
     var blockedReason: String?
-    if policy?.sharingRestricted == true, let workspace = store.workspace,
+    if policy?.sharingRestricted == true,
+      let workspace = store.workspaceFiles?.workspace ?? store.workspace,
       workspaceSharingBlocked(workspace: workspace)
     {
       blockedReason =
@@ -74,6 +76,7 @@ enum ShareAdapter {
       state.roles = [.read]
       state.isReadOnlySharing = true
     }
+    state.mobileLink = link.flatMap { OmnigentDeepLinks.DeepLinkRoute.mobileShareURL(session: $0) }
     state.blockedReason = blockedReason
     state.managedBy = store.managedBy.map { $0.name.isEmpty ? "Automation" : $0.name }
     state.workspaceFiles = store.workspaceFiles?.enabled ?? false
@@ -125,6 +128,18 @@ enum ShareAdapter {
     // As the web: the files toggle shows only for a session with a working directory.
     if store.workspaceFiles?.workspace != nil {
       actions.setWorkspaceFiles = { enabled in Task { await store.setWorkspaceFiles(enabled) } }
+    }
+    if let workspace = store.workspaceFiles?.workspace, store.workspaceFilesError == nil,
+      store.grants.value != nil,
+      !(store.policy?.sharingRestricted == true && workspaceSharingBlocked(workspace: workspace))
+    {
+      actions.prepareMobileFile = {
+        guard !store.isSaving else { return false }
+        if store.workspaceFiles?.enabled == true { return true }
+        await store.setWorkspaceFiles(true)
+        return store.error == nil && store.workspaceFilesError == nil
+          && store.workspaceFiles?.enabled == true
+      }
     }
     return actions
   }

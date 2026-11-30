@@ -1,48 +1,19 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
 public import SwiftUI
 
-/// A pairing code as a QR image, for the Mac's Settings › Phone.
+/// A pairing code for Settings › Phone.
 public struct PairingQRCodeView: View {
   private let code: PairingCode
-  private let image: CGImage?
 
   /// Creates the view.
   /// - Parameter code: The code to show.
-  public init(code: PairingCode) {
-    self.code = code
-    image = Self.render(code.text)
-  }
+  public init(code: PairingCode) { self.code = code }
 
-  /// The QR code on a white tile, so it scans in dark mode too.
+  /// The server pairing code.
   public var body: some View {
-    Group {
-      if let image {
-        Image(decorative: image, scale: 1)
-          .interpolation(.none)
-          .resizable()
-          .scaledToFit()
-      } else {
-        Label("The code could not be drawn.", systemImage: "exclamationmark.triangle")
-          .foregroundStyle(.secondary)
-      }
-    }
-    .padding(12)
-    .background(.white, in: RoundedRectangle(cornerRadius: 12))
-    .accessibilityElement()
-    .accessibilityLabel("Pairing code for \(ServerIdentity.hostLabel(code.serverURL))")
+    QRCodeTile(
+      text: code.text, label: "Pairing code for \(ServerIdentity.hostLabel(code.serverURL))"
+    )
     .accessibilityIdentifier("pairing.qr-code")
-  }
-
-  /// The QR image for `text`, at one pixel per module; `nil` when Core Image can't encode it.
-  /// - Parameter text: The text.
-  /// - Returns: The image.
-  static func render(_ text: String) -> CGImage? {
-    let filter = CIFilter.qrCodeGenerator()
-    filter.message = Data(text.utf8)
-    filter.correctionLevel = "M"
-    guard let output = filter.outputImage else { return nil }
-    return CIContext().createCGImage(output, from: output.extent)
   }
 }
 

@@ -53,6 +53,27 @@ struct WebLinkRouteTests {
     #expect(DeepLinkRoute.fileCommentURL(session: page, path: "/outside", commentID: id) == nil)
   }
 
+  @Test("Mobile share links use the mobile origin and route, keeping only an explicit file")
+  func mobileShare() throws {
+    let page = try #require(URL(string: "https://example.com:8443/a%20b/c/conv_a?o=7#private"))
+    let session = try #require(DeepLinkRoute.mobileShareURL(session: page))
+    #expect(session.absoluteString == "omnigent://example.com:8443/c/conv_a")
+    #expect(
+      try OmnigentDeepLink(parsing: session.absoluteString).route
+        == .conversation(sessionID: "conv_a"))
+    let path = "Guide + Notes/café & ?.md"
+    let file = try #require(DeepLinkRoute.mobileShareURL(session: page, file: path))
+    #expect(
+      file.absoluteString == session.absoluteString
+        + "?file=Guide+%2B+Notes%2Fcaf%C3%A9+%26+%3F.md&fullscreen=1")
+    #expect(
+      try OmnigentDeepLink(parsing: file.absoluteString).route
+        == .file(sessionID: "conv_a", path: path, commentID: nil))
+    #expect(DeepLinkRoute.mobileShareURL(session: page, file: "../other") == nil)
+    let other = try #require(URL(string: "https://example.com/a/c/conv_a/missing"))
+    #expect(DeepLinkRoute.mobileShareURL(session: other) == nil)
+  }
+
   @Test("routes an extension's page by its extension and route, as the web's routes take them")
   func extensionPages() throws {
     let page = route("http://127.0.0.1:6767/extensions/example.hello-page/hello")

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentDeepLinks
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentUIComponents
@@ -183,10 +184,16 @@ extension ConversationContainer {
   func share(over shareStore: ShareStore?) -> (state: ShareViewState, actions: ShareActions)? {
     guard offersShare, let shareStore else { return nil }
     let link = SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID)
-    return (
-      ShareAdapter.state(shareStore, link: link),
-      ShareAdapter.actions(shareStore, openAutomation: openAutomationSharing)
-    )
+    var actions = ShareAdapter.actions(shareStore, openAutomation: openAutomationSharing)
+    if let link, let workspace {
+      actions.mobileFile = {
+        guard case .file(let path, _) = workspace.document,
+          let url = OmnigentDeepLinks.DeepLinkRoute.mobileShareURL(session: link, file: path)
+        else { return nil }
+        return (path, url)
+      }
+    }
+    return (ShareAdapter.state(shareStore, link: link), actions)
   }
 
   /// Reads the whole transcript, then asks where to save it.

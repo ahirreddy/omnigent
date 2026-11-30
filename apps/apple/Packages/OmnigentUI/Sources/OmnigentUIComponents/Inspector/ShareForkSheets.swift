@@ -61,6 +61,10 @@ public struct ShareSheet: View {
             .accessibilityIdentifier("share-workspace-files")
           }
         }
+        if let mobileLink = state.mobileLink {
+          ShareMobileSection(session: mobileLink, state: state, actions: actions)
+            .id(mobileLink)
+        }
         Section("People") {
           if state.grants.isEmpty {
             Text("No grants yet.").foregroundStyle(.secondary)

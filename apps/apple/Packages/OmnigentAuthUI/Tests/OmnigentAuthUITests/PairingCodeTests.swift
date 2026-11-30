@@ -22,7 +22,7 @@ struct PairingCodeTests {
 
   @Test("The QR image encodes the code")
   func renders() {
-    let image = PairingQRCodeView.render(PairingCode(serverURL: "https://a.example.com").text)
+    let image = QRCodeTile.render(PairingCode(serverURL: "https://a.example.com").text)
     #expect((image?.width ?? 0) > 20)
   }
 

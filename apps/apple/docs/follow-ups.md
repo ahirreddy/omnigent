@@ -361,8 +361,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   remembering the last sandbox repositories, and re-checking a chosen profile's revision before
   launch (the server rejects a stale one). Verified against fake servers only: the local
   server has `sandbox_profiles` off.
-- [ ] **Share sheet:** people search (the web's comes from an embedder-provided directory, not a
-  server API), the public access level picker and a QR code are not native yet.
+- [x] **Share sheet:** the server's public access levels and a mobile QR code are available.
+  A session code keeps the current permissions. A code for an open workspace file requires
+  confirmed workspace sharing.
+- [ ] **Share sheet people search:** the web gets suggestions from an embedder-provided directory.
+  Native accepts a typed principal.
 - [ ] **Archive Undo and worktrees:** after the server's grace the worktree is gone and Undo
   only warns; recreating it needs a runner launch with `existing_branch` for the unarchived
   session.
