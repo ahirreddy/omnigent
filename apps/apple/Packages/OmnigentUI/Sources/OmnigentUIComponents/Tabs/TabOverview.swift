@@ -12,7 +12,16 @@ extension TabsState {
     }
   }
 
-  /// The full-strip position for moving one card onto another. A group leader moves with its tabs.
+  /// Moves a tab within its pinned group and pane, preserving the current selection.
+  @MainActor
+  @discardableResult
+  func reorder(_ source: String, onto target: String, using actions: TabActions) -> Bool {
+    guard let index = overviewMoveIndex(for: source, onto: target) else { return false }
+    actions.move(source, index)
+    return true
+  }
+
+  /// The full-strip position for a drop. A group leader moves with its tabs.
   func overviewMoveIndex(for id: String, onto targetID: String) -> Int? {
     guard id != targetID, let from = tabs.firstIndex(where: { $0.id == id }),
       let to = tabs.firstIndex(where: { $0.id == targetID })

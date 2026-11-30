@@ -257,8 +257,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Harnesses:** Settings does not probe harness accounts on open
   (`POST /v1/hosts/{id}/harnesses/accounts/refresh`), lacks the gateway/personal credential cards
   of the web's Authenticate step, and has no MCP servers / skills / plugins tabs on the details.
-- [ ] **Tabs:** drag-to-reorder on iPad.
-- [ ] **Split view:** in iPad portrait the right pane's tab-strip section is narrow and clips titles.
 - [ ] **Split view on the unfolded Duo:** the hinge layout applies only when both sides of the
   crease are at least 320 pt in the detail column; with the sidebar shown it probably falls back
   to the fraction layout. Verify on hardware.
@@ -601,6 +599,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] The iPad tab strip and overview accept long-press drags to reorder tabs. Dropping a
+  strip tab onto the content places it in a pane. In portrait, either strip section reserves
+  room for its selected tab's title when the width permits.
 
 - [x] The Agents panel shows the root session’s family as a list or graph when opened from a
   nested chat. Mirrored requests count once across parents and children.

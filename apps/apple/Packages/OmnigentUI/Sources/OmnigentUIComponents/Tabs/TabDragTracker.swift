@@ -76,7 +76,7 @@ public final class TabDragTracker {
 }
 
 /// The text a tab drags as on iPad, so only a tab from this app's strip drops into a pane.
-enum TabDropPayload {
+nonisolated enum TabDropPayload {
   static let prefix = "omnigent-tab:"
 
   static func text(for id: String) -> String { prefix + id }
@@ -85,3 +85,38 @@ enum TabDropPayload {
     text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : nil
   }
 }
+
+#if os(iOS)
+  import CoreTransferable
+  import UniformTypeIdentifiers
+
+  /// Only one strip or overview accepts a reorder, even when two windows show the same session.
+  nonisolated struct TabReorderDrag: Codable, Transferable {
+    let scope: UUID
+    let tab: String
+
+    static var transferRepresentation: some TransferRepresentation {
+      CodableRepresentation(contentType: UTType(exportedAs: "ai.omnigent.tab-overview-card"))
+        .visibility(.ownProcess)
+      ProxyRepresentation(exporting: { (drag: Self) in TabDropPayload.text(for: drag.tab) })
+        .visibility(.ownProcess)
+    }
+
+    static func source(in items: [Self], scope: UUID) -> String? {
+      guard items.count == 1, let item = items.first, item.scope == scope else { return nil }
+      return item.tab
+    }
+  }
+
+  extension View {
+    func tabReorder(
+      _ tab: String, in scope: UUID, move: @escaping (String, String) -> Bool
+    ) -> some View {
+      draggable(TabReorderDrag(scope: scope, tab: tab))
+        .dropDestination(for: TabReorderDrag.self) { items, _ in
+          guard let source = TabReorderDrag.source(in: items, scope: scope) else { return false }
+          return move(source, tab)
+        }
+    }
+  }
+#endif

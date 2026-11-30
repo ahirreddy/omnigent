@@ -12,8 +12,12 @@ struct TabStripSection<Reorder: Gesture>: View {
   let isInTitlebar: Bool
   let actions: TabActions
   let drag: TabDrag?
+  let moveDroppedTab: (String, String) -> Bool
   let reorder: (TabItemState, [TabItemState], @escaping (TabItemState) -> CGFloat) -> Reorder
 
+  #if os(iOS)
+    @State private var reorderScope = UUID()
+  #endif
   @State private var available: CGFloat = 0
   /// Which ends of the scrolling tabs have tabs out of view, for the fade.
   @State private var overflow = TabOverflow()
@@ -117,6 +121,8 @@ struct TabStripSection<Reorder: Gesture>: View {
     .zIndex(dragged == nil ? 0 : 1)
     #if os(macOS)
       .gesture(reorder(tab, group, widthOf))
+    #elseif os(iOS)
+      .tabReorder(tab.id, in: reorderScope, move: moveDroppedTab)
     #endif
   }
 }

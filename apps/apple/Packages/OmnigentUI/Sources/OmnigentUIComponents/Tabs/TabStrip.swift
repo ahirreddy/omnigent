@@ -92,10 +92,10 @@ public struct TabStrip: View {
     let isFocused = pane == nil || split?.focused == pane
     return TabStripSection(
       tabs: tabs, activeID: active, isFocused: isFocused, isSplit: split != nil,
-      isInTitlebar: isInTitlebar, actions: actions, drag: drag
-    ) { tab, group, widthOf in
-      reorderGesture(tab, group: group, widthOf: widthOf)
-    }
+      isInTitlebar: isInTitlebar, actions: actions, drag: drag,
+      moveDroppedTab: { state.reorder($0, onto: $1, using: actions) },
+      reorder: { reorderGesture($0, group: $1, widthOf: $2) }
+    )
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: { frame in
@@ -177,7 +177,7 @@ public struct TabStrip: View {
         .onChanged { value in dragChanged(value, tab: tab, group: group, widthOf: widthOf) }
         .onEnded { value in dragEnded(value, tab: tab) }
     #else
-      // iPad tabs scroll with a swipe; reordering is in the overview.
+      // iPad uses a long-press drag, leaving a normal swipe free to scroll.
       DragGesture(minimumDistance: .infinity)
     #endif
   }

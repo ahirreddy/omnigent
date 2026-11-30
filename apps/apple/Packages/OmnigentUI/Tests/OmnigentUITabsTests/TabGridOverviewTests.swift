@@ -102,6 +102,16 @@
       #expect(overview.spy.calls == ["select three"])
     }
 
+    @Test("Reordering accepts one tab from the same strip or overview")
+    func dragScope() {
+      let scope = UUID()
+      let drag = TabReorderDrag(scope: scope, tab: "two")
+      #expect(TabReorderDrag.source(in: [drag], scope: scope) == "two")
+      #expect(TabReorderDrag.source(in: [drag], scope: UUID()) == nil)
+      #expect(TabReorderDrag.source(in: [], scope: scope) == nil)
+      #expect(TabReorderDrag.source(in: [drag, drag], scope: scope) == nil)
+    }
+
     @Test("Moving a card forwards the full strip index without selecting or dismissing")
     func move() {
       let spy = TabSpy()

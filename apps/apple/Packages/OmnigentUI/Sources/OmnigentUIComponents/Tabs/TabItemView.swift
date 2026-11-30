@@ -106,10 +106,6 @@ struct TabItemView: View {
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityAction { actions.select(tab.id) }
     .accessibilityIdentifier("tab-\(tab.kind.rawValue)-\(tab.id)")
-    #if os(iOS)
-      // iPad: drag a tab onto either half of the content to show it in that pane.
-      .draggable(TabDropPayload.text(for: tab.id))
-    #endif
   }
 
   private var menuItems: TabContextMenu {

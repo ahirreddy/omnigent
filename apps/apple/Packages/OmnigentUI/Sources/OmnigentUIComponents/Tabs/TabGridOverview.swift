@@ -1,7 +1,5 @@
 #if os(iOS)
-  import CoreTransferable
   import SwiftUI
-  import UniformTypeIdentifiers
 
   /// Safari's tab overview on iPhone and iPad: the shown tab zooms out into a grid of cards, one
   /// per tab of the shown session, and the chosen card zooms back in. Cards show the picture
@@ -130,13 +128,7 @@
       .buttonStyle(.plain)
       .accessibilityValue(isSelected ? "Selected" : "")
       .accessibilityIdentifier("tab-overview-row-\(tab.id)")
-      .draggable(TabGridDrag(overview: overviewID, tab: tab.id))
-      .dropDestination(for: TabGridDrag.self) { items, _ in
-        guard items.count == 1, let item = items.first, item.overview == overviewID else {
-          return false
-        }
-        return move(item.tab, onto: tab.id)
-      }
+      .tabReorder(tab.id, in: overviewID, move: move)
       .accessibilityActions { moveButtons(tab, index: index, matches: matches) }
       .contextMenu {
         moveButtons(tab, index: index, matches: matches)
@@ -166,9 +158,7 @@
 
     @discardableResult
     func move(_ source: String, onto target: String) -> Bool {
-      guard let index = state.overviewMoveIndex(for: source, onto: target) else { return false }
-      actions.move(source, index)
-      return true
+      state.reorder(source, onto: target, using: actions)
     }
 
     private func closeButton(_ tab: TabItemState) -> some View {
@@ -238,17 +228,6 @@
       } completion: {
         dismiss()
       }
-    }
-  }
-
-  /// A drag belongs to the overview that started it, even with the same session in two windows.
-  nonisolated private struct TabGridDrag: Codable, Transferable {
-    let overview: UUID
-    let tab: String
-
-    static var transferRepresentation: some TransferRepresentation {
-      CodableRepresentation(contentType: UTType(exportedAs: "ai.omnigent.tab-overview-card"))
-        .visibility(.ownProcess)
     }
   }
 
