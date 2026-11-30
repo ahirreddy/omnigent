@@ -1,5 +1,5 @@
 //! Reading a message attachment's bytes back for an inline preview, as the web's `SessionImage`
-//! does: only a file of the session on the connected server, within the preview MIME and size
+//! does: a session file or an embedded image from one persisted message, within the MIME and size
 //! limits ([`crate::attachments::preview`]).
 
 use super::requests::{connected_base_url, validate_identifier};
@@ -10,8 +10,7 @@ use crate::attachments::{
 use crate::http::{HttpHeader, HttpTransport, TransportError};
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The bytes of the attachment `reference` names (a file id, or a path or URL of one of
-    /// `session_id`'s files on this server).
+    /// Reads a scoped message-image reference or a file of `session_id` on this server.
     ///
     /// # Errors
     ///
@@ -43,8 +42,14 @@ impl<T: HttpTransport> ClientCore<T> {
         reference: &str,
     ) -> Result<AttachmentPreview, SessionError> {
         validate_identifier(session_id)?;
-        let file_id = self.attachment_file(session_id, reference)?;
-        let path = format!("/v1/sessions/{session_id}/resources/files/{file_id}/content");
+        let path = if let Some(path) =
+            crate::attachments::preview::message_image_path(reference, session_id)
+        {
+            path
+        } else {
+            let file_id = self.attachment_file(session_id, reference)?;
+            format!("/v1/sessions/{session_id}/resources/files/{file_id}/content")
+        };
         let mut prepared = self.prepare("GET", &path, &[], None)?;
         prepared
             .request

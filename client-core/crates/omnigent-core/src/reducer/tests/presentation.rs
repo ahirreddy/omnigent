@@ -401,6 +401,32 @@ fn unknown_blocks_show_as_message_content_and_attachments_keep_their_kind() {
 }
 
 #[test]
+fn message_images_keep_only_scoped_references() {
+    let image = "data:image/png;base64,aW1hZ2U=";
+    let row = visible(
+        "message",
+        json!({"role": "user", "content": [
+            {"type":"input_text","text":"here"},
+            {"type":"input_image","hidden":true,"image_url":image},
+            {"type":"input_image","file_id":"","image_url":image},
+            {"type":"input_image","image_url":image,"file_id":"file_a"},
+            {"type":"input_audio","data":"bytes"}
+        ]}),
+    )
+    .unwrap();
+    let references: Vec<_> = row
+        .attachments
+        .iter()
+        .map(|a| a.reference.as_deref())
+        .collect();
+    assert_eq!(
+        references,
+        [Some("message-image/item/2"), Some("file_a"), None]
+    );
+    assert!(!format!("{row:?}").contains("aW1hZ2U="));
+}
+
+#[test]
 fn empty_summaries_have_their_own_wording() {
     let reasoning = decode("reasoning", json!({"summary": []}));
     assert!(

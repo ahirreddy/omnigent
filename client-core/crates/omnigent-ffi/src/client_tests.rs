@@ -1882,6 +1882,39 @@ fn attachment_previews_fetch_only_this_sessions_files() {
         .unwrap();
     assert_eq!(preview.data, vec![1, 2, 3]);
     assert_eq!(preview.file_extension, "png");
+    let path = format!("/v1/sessions/{SESSION}/items/message_a/images/2");
+    harness.http.route(
+        &path,
+        crate::http::HttpResponse {
+            status: 200,
+            headers: vec![crate::http::HttpHeader {
+                name: "Content-Type".into(),
+                value: "image/png".into(),
+            }],
+            body: vec![4, 5],
+        },
+    );
+    let preview = harness
+        .call(|core| async move {
+            core.attachment_preview(SESSION.into(), "message-image/message_a/2".into())
+                .await
+        })
+        .unwrap();
+    assert_eq!(preview.data, [4, 5]);
+    for invalid in [
+        "message-image/../1",
+        "message-image/other/2#fragment",
+        "message-image/other/-1",
+    ] {
+        assert!(
+            harness
+                .call(|core| async move {
+                    core.attachment_preview(SESSION.into(), invalid.into())
+                        .await
+                })
+                .is_err()
+        );
+    }
     let error = harness
         .call(|core| async move {
             core.attachment_preview(SESSION.into(), "https://evil.example/x.png".into())

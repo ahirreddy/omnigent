@@ -62,7 +62,7 @@
       let view = transcriptScreen(AttachmentStrip(attachments: attachments))
       defer { view.close() }
       #expect(try view.shows("Audio"))
-      #expect(try view.shows("Embedded, not kept"))
+      #expect(try view.shows("Embedded preview unavailable"))
       let none = transcriptScreen(AttachmentStrip(attachments: []))
       defer { none.close() }
       #expect(none.controlFrames.isEmpty)

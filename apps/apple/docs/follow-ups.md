@@ -292,8 +292,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   the host picker when starting a session.
 - [ ] **CLI style:** fold the non-message hover host (`cliActions`) into the shared
   `messageActionsHost` once it takes arbitrary actions.
-- [ ] **Markdown: message attachments** whose bytes were inline (`data:` image blocks) stay
-  "Embedded, not kept" chips: the core drops embedded bytes from rows (the web shows them).
+- [x] **Message image attachments:** uploaded images use their session file; embedded raster
+  images are read on demand by message and content index. Servers without the message-image
+  route show an unavailable preview. Transcript rows and saved snapshots retain only references.
 - [ ] **Markdown: file links** to paths outside the workspace are not linked: the web opens them
   in its viewer through `?base=host` reads, which the core's workspace paths refuse by design
   (`workspace/path.rs`). Needs host-absolute list and read in the core and the file viewer.

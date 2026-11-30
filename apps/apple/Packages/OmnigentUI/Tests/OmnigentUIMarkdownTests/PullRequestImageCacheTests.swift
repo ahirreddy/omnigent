@@ -9,8 +9,8 @@
   struct PullRequestImageCacheTests {
     @Test func countAndByteLimitsEvictTheLeastRecentlyUsedImage() async throws {
       for cache in [
-        PullRequestImageCache(maxImages: 2, maxBytes: 32),
-        PullRequestImageCache(maxImages: 10, maxBytes: 4),
+        ScopedImageCache(maxImages: 2, maxBytes: 32),
+        ScopedImageCache(maxImages: 10, maxBytes: 4),
       ] {
         let page = cache.retain(["viewer"])
         var reads: [String] = []
@@ -34,7 +34,7 @@
     }
 
     @Test func matchingReadersShareWorkAndOnlyTwoImageReadsRunAtOnce() async throws {
-      let cache = PullRequestImageCache()
+      let cache = ScopedImageCache()
       let page = cache.retain(["viewer"])
       let started = AsyncGate()
       let release = AsyncGate()
@@ -65,8 +65,39 @@
       cache.release(page)
     }
 
+    @Test func scrollingAwayRemovesQueuedReadsWithoutCancellingOtherViewers() async throws {
+      let cache = ScopedImageCache()
+      let page = cache.retain(["chat"])
+      let bothStarted = AsyncGate()
+      let done = AsyncGate()
+      var started: [String] = []
+      func read(_ key: String) async throws -> Data {
+        try await cache.image(key, on: page) {
+          started.append(key)
+          if started.count == 2 { bothStarted.open() }
+          await done.wait()
+          return Data(key.utf8)
+        }
+      }
+      let first = Task { try await read("a") }
+      let second = Task { try await read("b") }
+      await bothStarted.wait()
+      let third = Task { try await read("c") }
+      let overlapping = Task { try await read("a") }
+      await Task.yield()
+      third.cancel()
+      overlapping.cancel()
+      await #expect(throws: CancellationError.self) { try await third.value }
+      await #expect(throws: CancellationError.self) { try await overlapping.value }
+      done.open()
+      #expect(try await first.value == Data("a".utf8))
+      #expect(try await second.value == Data("b".utf8))
+      #expect(Set(started) == ["a", "b"])
+      cache.release(page)
+    }
+
     @Test func aReleasedScopeCannotRepopulateItsReopenedPage() async throws {
-      let cache = PullRequestImageCache()
+      let cache = ScopedImageCache()
       let oldPage = cache.retain(["viewer"])
       let started = AsyncGate()
       let release = AsyncGate()

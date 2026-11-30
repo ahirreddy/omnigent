@@ -263,20 +263,22 @@ private struct AttachmentChip: View {
       .cardSurface(cornerRadius: Theme.Radius.medium)
     }
     .buttonStyle(.plain)
-    .disabled(open == nil || (attachment.reference == nil && !attachment.isEmbedded))
+    .disabled(!canOpen)
     .help(attachment.reference ?? attachment.title)
     .contextMenu {
-      if let reference = attachment.reference {
+      if let reference = attachment.reference, !attachment.isEmbedded {
         Button("Copy Reference", systemImage: "doc.on.doc") { Pasteboard.copy(reference) }
       }
     }
     .accessibilityLabel("\(attachment.kind.rawValue.capitalized) attachment, \(attachment.title)")
-    .accessibilityHint(open == nil ? "" : "Opens a preview")
+    .accessibilityHint(canOpen ? "Opens a preview" : "")
     .accessibilityIdentifier("attachment-\(attachment.id)")
   }
 
+  private var canOpen: Bool { open != nil && attachment.reference != nil && !attachment.isEmbedded }
+
   private var subtitle: String {
-    if attachment.isEmbedded { return "Embedded, not kept" }
+    if attachment.isEmbedded { return "Embedded preview unavailable" }
     return attachment.mimeType ?? attachment.kind.rawValue.capitalized
   }
 

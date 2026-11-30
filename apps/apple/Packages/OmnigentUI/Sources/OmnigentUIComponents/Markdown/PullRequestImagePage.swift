@@ -3,8 +3,8 @@ import SwiftUI
 /// Holds the current PR's images while this detail page is mounted, including its other tabs.
 struct PullRequestImagePage: ViewModifier {
   let reader: PullRequestImageReader?
-  var cache: PullRequestImageCache = .shared
-  @State private var page: PullRequestImageCache.Page?
+  var cache: ScopedImageCache = .shared
+  @State private var page: ScopedImageCache.Page?
 
   func body(content: Content) -> some View {
     content

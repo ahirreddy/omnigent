@@ -88,6 +88,20 @@ pub enum PreviewError {
     },
 }
 
+/// A reference to one embedded image in a persisted message, scoped by the owning session.
+pub(crate) fn message_image_reference(item_id: &str, index: usize) -> Option<String> {
+    (item_id.len() <= 256 && is_identifier(item_id))
+        .then(|| format!("message-image/{item_id}/{index}"))
+}
+
+/// Resolve only references minted by `message_image_reference`, never an external URL.
+pub(crate) fn message_image_path(reference: &str, session_id: &str) -> Option<String> {
+    let (item, index) = reference.strip_prefix("message-image/")?.split_once('/')?;
+    let index = index.parse::<usize>().ok()?;
+    (item.len() <= 256 && is_identifier(item))
+        .then(|| format!("/v1/sessions/{session_id}/items/{item}/images/{index}"))
+}
+
 /// The file id `reference` names, if it is exactly a file of `session_id` on the server at
 /// `base_url` (including its mount path).
 ///

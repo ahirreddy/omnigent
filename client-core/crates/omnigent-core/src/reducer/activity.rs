@@ -728,7 +728,15 @@ fn attachment(row_id: &str, index: usize, part: &content::AttachmentPart) -> Att
         title: bounded(&title, TITLE_CHARS),
         reference: part
             .reference()
-            .map(|reference| bounded(reference, REFERENCE_CHARS)),
+            .filter(|reference| !reference.is_empty())
+            .map(|reference| bounded(reference, REFERENCE_CHARS))
+            .or_else(|| {
+                if part.embedded && part.kind == content::AttachmentKind::Image {
+                    crate::attachments::preview::message_image_reference(row_id, index)
+                } else {
+                    None
+                }
+            }),
         mime_type: part
             .mime_type
             .as_deref()

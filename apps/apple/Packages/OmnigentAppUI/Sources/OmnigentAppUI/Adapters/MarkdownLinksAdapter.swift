@@ -90,13 +90,16 @@ struct MessageMediaEnvironment: ViewModifier {
   let report: @MainActor (String) -> Void
   @State private var fileLinks: WorkspaceFileLinks?
   @State private var imageLinks: WorkspaceFileLinks?
-  @State private var previews: AttachmentPreviews?
+  @State private var previews: (owner: ObjectIdentifier, reader: AttachmentPreviews)?
 
   func body(content: Content) -> some View {
     content
       .environment(\.workspaceFileLinks, fileLinks)
       .environment(\.workspaceImageLinks, imageLinks)
-      .environment(\.attachmentPreviews, previews)
+      .environment(
+        \.attachmentPreviews,
+        previews?.owner == ObjectIdentifier(conversation) ? previews?.reader : nil
+      )
       .task(id: [workspace, viewer].map { $0.map(ObjectIdentifier.init) }) {
         imageLinks = workspace.map { MarkdownLinksAdapter.links($0, report: report) }
         if let viewer, viewer !== workspace {
@@ -105,10 +108,16 @@ struct MessageMediaEnvironment: ViewModifier {
           fileLinks = imageLinks
         }
       }
-      .task(id: conversation.sessionID) {
-        previews = AttachmentPreviews { [conversation] reference in
+      .task(id: ObjectIdentifier(conversation)) {
+        previews?.reader.invalidate()
+        let reader = AttachmentPreviews { [conversation] reference in
           try await conversation.attachmentPreview(reference: reference)
         }
+        previews = (ObjectIdentifier(conversation), reader)
+      }
+      .onDisappear {
+        previews?.reader.invalidate()
+        previews = nil
       }
   }
 }

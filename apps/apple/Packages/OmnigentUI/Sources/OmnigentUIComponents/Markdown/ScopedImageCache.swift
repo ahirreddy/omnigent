@@ -1,9 +1,9 @@
 import Foundation
 
-/// Images shared by the open PR pages. The last page releases its scope, including pending reads.
+/// Session-authorized images share a bounded cache. The last page releases its scope and pending reads.
 @MainActor
-final class PullRequestImageCache {
-  static let shared = PullRequestImageCache()
+final class ScopedImageCache {
+  static let shared = ScopedImageCache()
 
   struct Page: Hashable {
     let scope: [String]
@@ -17,7 +17,7 @@ final class PullRequestImageCache {
 
   private struct Pending {
     let read: @MainActor () async throws -> Data
-    var waiters: [CheckedContinuation<Data, any Error>]
+    var waiters: [UUID: CheckedContinuation<Data, any Error>]
   }
 
   private let maxImages: Int
@@ -56,8 +56,8 @@ final class PullRequestImageCache {
     queue.removeAll { $0.page == page }
     for key in pending.keys.filter({ $0.page == page }) {
       running[key]?.cancel()
-      for waiter in pending.removeValue(forKey: key)?.waiters ?? [] {
-        waiter.resume(throwing: CancellationError())
+      if let request = pending.removeValue(forKey: key) {
+        for waiter in request.waiters.values { waiter.resume(throwing: CancellationError()) }
       }
     }
   }
@@ -80,18 +80,32 @@ final class PullRequestImageCache {
       kept.append(hit)
       return hit.data
     }
-    let data: Data = try await withCheckedThrowingContinuation { waiter in
-      if pending[key] != nil {
-        pending[key]?.waiters.append(waiter)
-      } else {
-        pending[key] = Pending(read: read, waiters: [waiter])
-        queue.append(key)
-        startReads()
+    let id = UUID()
+    let data: Data = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { waiter in
+        if pending[key] != nil {
+          pending[key]?.waiters[id] = waiter
+        } else {
+          pending[key] = Pending(read: read, waiters: [id: waiter])
+          queue.append(key)
+          startReads()
+        }
       }
+    } onCancel: {
+      Task { @MainActor in self.cancelWaiter(id, for: key) }
     }
     try Task.checkCancellation()
     guard holders[page.scope]?.page == page else { throw CancellationError() }
     return data
+  }
+
+  private func cancelWaiter(_ id: UUID, for key: Key) {
+    guard let waiter = pending[key]?.waiters.removeValue(forKey: id) else { return }
+    waiter.resume(throwing: CancellationError())
+    if pending[key]?.waiters.isEmpty == true, running[key] == nil {
+      pending.removeValue(forKey: key)
+      queue.removeAll { $0 == key }
+    }
   }
 
   private func startReads() {
@@ -119,7 +133,7 @@ final class PullRequestImageCache {
           keptBytes -= kept.removeFirst().data.count
         }
       }
-      for waiter in request.waiters { waiter.resume(with: result) }
+      for waiter in request.waiters.values { waiter.resume(with: result) }
     }
     startReads()
   }

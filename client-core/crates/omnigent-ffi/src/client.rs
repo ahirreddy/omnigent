@@ -1539,8 +1539,7 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
-    /// The bytes of a message attachment: `reference` is the file id or a path or URL of one of
-    /// `session_id`'s files on this server; nothing else is fetched.
+    /// Reads a projected message-image reference or a file of `session_id` on this server.
     ///
     /// # Errors
     ///

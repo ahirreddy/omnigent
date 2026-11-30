@@ -48,9 +48,23 @@
           .environment(\.workspaceFileLinks, viewer ?? links))
     }
 
-    @Test("A data image draws and opens large; Done closes it")
-    func dataImage() async throws {
-      let screen = imageScreen("data:image/png;base64,\(Self.pixelBase64)")
+    @Test(
+      "Embedded Markdown and attached images can be enlarged and saved", arguments: [false, true])
+    func dataImage(attachment: Bool) async throws {
+      let screen: OffscreenWindow<AnyView>
+      if attachment {
+        let reference = "message-image/item/0"
+        let part = Attachment(
+          id: "part", kind: .image, title: "A chart", reference: reference, isEmbedded: true)
+        let previews = AttachmentPreviews { address in
+          #expect(address == reference)
+          return pixel
+        }
+        screen = transcriptScreen(
+          AttachmentStrip(attachments: [part]).environment(\.attachmentPreviews, previews))
+      } else {
+        screen = imageScreen("data:image/png;base64,\(Self.pixelBase64)")
+      }
       defer { screen.close() }
       try await letTasksRun(screen)
       #expect(try !screen.shows("A chart"))
@@ -317,7 +331,7 @@
     func pagesSharePullRequestImages() async {
       let address =
         "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
-      let cache = PullRequestImageCache()
+      let cache = ScopedImageCache()
       let bytes = pixel
       var reads: [String] = []
       func opened(user: String = "owner", session: String = "a", route: String = "") async

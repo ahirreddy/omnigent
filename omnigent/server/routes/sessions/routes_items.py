@@ -7,9 +7,11 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import (
     APIRouter,
+    HTTPException,
     Query,
     Request,
 )
+from starlette.responses import Response
 
 from omnigent.entities import Conversation
 from omnigent.entities.conversation import ITEM_TYPE_TO_DATA_CLS
@@ -53,6 +55,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _child_session_summaries_from_conversations,
     _settle_orphaned_running_rows,
 )
+from omnigent.server.routes.sessions.message_images import message_image
 from omnigent.server.schemas import (
     AgentCostList,
     ChildSessionList,
@@ -64,6 +67,7 @@ from omnigent.server.schemas import (
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.conversation_store import SPAWN_TREE_READ_CAP, runner_seen_is_fresh
 from omnigent.stores.permission_store import PermissionStore
+from omnigent.util.uuid import uuid_to_bytes
 
 # ``?descendants=true`` depth: the default matches the CLI tree and the web
 # Agents rail; the cap bounds the in-memory walk.
@@ -231,6 +235,22 @@ def register_items_routes(
             last_id=page.last_id,
             has_more=page.has_more,
         )
+
+    @router.get("/sessions/{session_id}/items/{item_id}/images/{index}", response_class=Response)
+    async def get_message_image(
+        request: Request, session_id: str, item_id: str, index: int
+    ) -> Response:
+        """Read one image embedded in a visible message, with the same access as reading its history."""
+        user_id = _get_user_id(request, auth_provider)
+        await _require_access_and_level(
+            user_id, session_id, LEVEL_READ, permission_store, conversation_store
+        )
+        try:
+            uuid_to_bytes(item_id)
+        except ValueError as exc:
+            raise HTTPException(404, "Message image unavailable.") from exc
+        item = await asyncio.to_thread(conversation_store.get_item, session_id, item_id)
+        return await asyncio.to_thread(message_image, item, index)
 
     # ── GET /sessions/{session_id}/agent_costs ───────────────────
 

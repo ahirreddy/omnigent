@@ -25,7 +25,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from omnigent.entities import DEFAULT_ENVIRONMENT_ID, Conversation, ConversationItem, PagedList
+from omnigent.entities import (
+    DEFAULT_ENVIRONMENT_ID,
+    Conversation,
+    ConversationItem,
+    MessageData,
+    PagedList,
+)
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.host.frames import HOST_CAPABILITIES, HostHelloFrame
 from omnigent.host.workspace_tokens import TOKEN_TTL_S, WorkspaceGrant, verify_token
@@ -3652,6 +3658,73 @@ async def test_repository_branches_fall_back_without_waking_source(
     }
     assert len(host_reads) == (0 if source_state in {"old-runner", "unbound-runner"} else 1)
     wake.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_embedded_message_image_reads_only_its_granted_session(
+    runner_globals_reset: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.server.routes.sessions import message_images
+
+    session_id = "79b22ebd2309e48fdeb450c65611d51b"
+    other = "5d29bee4350489d66feafecfebd94a97"
+    item_id = "1" * 32
+    content = [
+        {"type": "input_text", "text": "Photo"},
+        {"type": "input_image", "image_url": "data:image/png;base64,cG5n"},
+        {"type": "input_image", "image_url": "data:image/svg+xml;base64,c3Zn"},
+        {"type": "input_image", "image_url": "https://example.invalid/a.png"},
+        {"type": "input_image", "image_url": "data:image/png;base64,cG5n", "private": True},
+        {"type": "input_image", "image_url": "data:image/png;base64,!"},
+        {"type": "input_image", "image_url": "data:image/png;base64,YWJjZA=="},
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": "anBn"},
+        },
+        {"type": "input_image", "file_id": "file_1", "image_url": "data:image/png;base64,cG5n"},
+    ]
+    message = MessageData(role="user", content=content)
+    item = ConversationItem(
+        id=item_id,
+        type="message",
+        status="completed",
+        response_id="response",
+        created_at=1,
+        data=message,
+    )
+    store = _ConversationStore()
+    read = Mock(
+        side_effect=lambda session, key: item if (session, key) == (session_id, item_id) else None
+    )
+    monkeypatch.setattr(store, "get_item", read, raising=False)
+    monkeypatch.setattr(message_images, "_MAX_IMAGE_BYTES", 3)
+    permissions = _StubPermissionStore()
+    app = _sessions_app(
+        store,
+        auth_provider=UnifiedAuthProvider(source="header", local_single_user=False),
+        permission_store=permissions,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://server",
+        headers={"X-Forwarded-Email": "alice@example.com"},
+    ) as client:
+        path = f"/v1/sessions/{session_id}/items/{item_id}/images"
+        assert (await client.get(f"{path}/1")).status_code == 404
+        read.assert_not_called()
+        for granted in (session_id, other):
+            permissions.add_grant("alice@example.com", granted, LEVEL_READ)
+        assert (
+            await client.get(f"/v1/sessions/{other}/items/{item_id}/images/1")
+        ).status_code == 404
+        for index, status in enumerate([404, 200, 415, 404, 404, 422, 413, 200, 404]):
+            response = await client.get(f"{path}/{index}")
+            assert response.status_code == status, response.text
+            if status == 200:
+                assert response.content == (b"png" if index == 1 else b"jpg")
+                assert response.headers["x-content-type-options"] == "nosniff"
+        item.data.is_meta = True
+        assert (await client.get(f"{path}/1")).status_code == 404
 
 
 @pytest.mark.asyncio
