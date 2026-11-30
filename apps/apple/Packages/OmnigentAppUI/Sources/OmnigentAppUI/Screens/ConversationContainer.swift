@@ -81,6 +81,7 @@ struct ConversationContainer: View {
   @State private var showsGoal = false
   // swiftlint:disable:next private_swiftui_state
   @State var modeRoute = ConversationModeRoute()
+  @State private var rowProjection = ConversationRowsProjection()
   @State private var textSource = ComposerTextSource()
   @State private var isStopping = false
   @State private var dismissedSendError: CoreError?
@@ -116,7 +117,7 @@ struct ConversationContainer: View {
       fork: $forkFlow.sheet,
       actions: routed(forkable(actions)), composerActions: composerActions,
       extras: extras(sharing: shareStore),
-      liveRows: ConversationAdapter.liveRows(conversation)
+      liveRows: ConversationAdapter.liveRows(conversation, projection: rowProjection)
     ) {
       harnessTerminal
     }

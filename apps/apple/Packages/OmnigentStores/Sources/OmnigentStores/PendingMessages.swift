@@ -17,7 +17,7 @@ public struct PendingMessages: Equatable, Sendable {
 
   private(set) var entries: [Entry] = []
   /// Changes whenever the rows do, so a transcript following the revision notices.
-  private(set) var generation: UInt64 = 0
+  public private(set) var generation: UInt64 = 0
   private var nextNumber = 0
   /// Echoes that already retired a message and can't retire another.
   private var claimedRowIDs: Set<String> = []

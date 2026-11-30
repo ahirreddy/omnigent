@@ -2,46 +2,6 @@ public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Why a row operation did not fit the rows it was applied to.
-public struct RowOpMismatch: Error, Equatable, Sendable {
-  /// What did not fit.
-  public let detail: String
-}
-
-/// Applies `ops` to `rows` in order, with the core's reference semantics (`apply_row_ops`):
-/// indexes are positions after every earlier op of the set.
-/// - Parameters:
-///   - ops: The operations.
-///   - rows: The rows to patch in place. On failure they keep the ops applied before it.
-/// - Throws: ``RowOpMismatch`` for an op that does not fit.
-public func applyRowOps(_ ops: [RowOp], to rows: inout [Row]) throws(RowOpMismatch) {
-  for operation in ops {
-    switch operation {
-    case .insert(let index, let row):
-      let position = Int(index)
-      guard position <= rows.count else {
-        throw RowOpMismatch(detail: "insert at \(index) is past \(rows.count) rows")
-      }
-      rows.insert(row, at: position)
-    case .update(let index, let row):
-      let position = Int(index)
-      guard position < rows.count else {
-        throw RowOpMismatch(detail: "update at \(index) is past \(rows.count) rows")
-      }
-      guard rows[position].id == row.id else {
-        throw RowOpMismatch(
-          detail: "update at \(index) targets \(rows[position].id), not \(row.id)")
-      }
-      rows[position] = row
-    case .remove(let id):
-      guard let position = rows.firstIndex(where: { $0.id == id }) else {
-        throw RowOpMismatch(detail: "no row \(id) to remove")
-      }
-      rows.remove(at: position)
-    }
-  }
-}
-
 /// One open conversation, updated in place from the core’s transcript events.
 @Observable
 public final class ConversationStore {
@@ -120,6 +80,7 @@ public final class ConversationStore {
   let listStatus: ListStatusExpectation
   /// The running status each message being sent shows in the session list, by its row.
   @ObservationIgnored var sendingListStatus: [String: ListStatusExpectation.Pending] = [:]
+  @ObservationIgnored let rowChangeReaders = NSHashTable<ConversationRowChanges>.weakObjects()
   @ObservationIgnored private var rowWatches = RowWatches()
   init(
     sessionID: String, core: ClientCore,
@@ -160,7 +121,9 @@ public final class ConversationStore {
   }
 
   /// What the transcript shows: ``rows``, then the messages still waiting for their echo.
-  public var displayRows: [Row] { rows + pendingMessages.rows }
+  public var displayRows: [Row] {
+    pendingMessages.entries.isEmpty ? rows : rows + pendingMessages.rows
+  }
 
   /// Changes whenever ``displayRows`` does, which ``revision`` alone misses for a message sent here.
   public var displayRevision: UInt64 { revision &+ pendingMessages.generation }
@@ -262,16 +225,20 @@ public final class ConversationStore {
     relayReportedMode()
     decisions.replace(cards)
     retireEchoedMessages()
+    publishRowChanges(.reset)
     rowWatches.refreshAll(from: rows)
     timeTurn(observed: false)
     digestRows()
   }
 
   func apply(revision: UInt64, change: TranscriptChange) {
+    let refreshDigest = TranscriptDigest.isAffected(by: change.rows, in: rows)
+    let pendingGeneration = pendingMessages.generation
     do throws(RowOpMismatch) {
-      try applyRowOps(change.rows, to: &rows)
+      if !change.rows.isEmpty { try applyRowOps(change.rows, to: &rows) }
     } catch {
       // The store diverged from the core; reopening asks the core for a full reset.
+      publishRowChanges(.reset)
       record(.RowOps(message: error.detail))
       core.openSession(sessionId: sessionID)
       return
@@ -284,9 +251,10 @@ public final class ConversationStore {
     }
     self.revision = revision
     retireEchoedMessages()
+    if !change.rows.isEmpty { publishRowChanges(.patch(change.rows)) }
     rowWatches.refresh(touchedBy: change.rows, in: rows)
     timeTurn(observed: true)
-    digestRows()
+    if refreshDigest || pendingGeneration != pendingMessages.generation { digestRows() }
   }
 
   func retireEchoedMessages() {
@@ -387,6 +355,19 @@ public struct TranscriptDigest: Equatable, Sendable {
   public var lastInterrupted: Bool
   /// The latest in-progress tool's title.
   public var activityTitle: String?
+
+  /// Streaming text leaves the activity summary intact even in very long transcripts.
+  static func isAffected(by ops: [RowOp], in rows: [Row]) -> Bool {
+    ops.contains { operation in
+      guard case .update(let index, let updated) = operation, rows.indices.contains(Int(index))
+      else { return true }
+      let previous = rows[Int(index)]
+      return previous.isActivityOnly != updated.isActivityOnly
+        || previous.interrupted != updated.interrupted
+        || previous.activity?.status != updated.activity?.status
+        || previous.activity?.title != updated.activity?.title
+    }
+  }
 
   /// The digest of `rows`.
   /// - Parameter rows: Every row; activity-only rows are skipped.

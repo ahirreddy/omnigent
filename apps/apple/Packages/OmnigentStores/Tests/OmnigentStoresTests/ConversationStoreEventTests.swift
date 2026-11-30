@@ -237,6 +237,13 @@ struct ConversationStoreEventTests {
 
   @Test("The status line's facts ignore activity rows and read the latest tool")
   func digest() {
+    let original = transcriptRow("answer", text: "first token")
+    let textUpdate = transcriptRow("answer", text: "next token")
+    #expect(!TranscriptDigest.isAffected(by: [.update(index: 0, row: textUpdate)], in: [original]))
+    #expect(
+      TranscriptDigest.isAffected(
+        by: [.update(index: 0, row: transcriptRow("answer", interrupted: true))], in: [original]))
+    #expect(TranscriptDigest.isAffected(by: [.insert(index: 0, row: original)], in: []))
     #expect(TranscriptDigest(rows: []).isEmpty)
     let hidden = transcriptRow("a", activityOnly: true, interrupted: true)
     #expect(TranscriptDigest(rows: [hidden]).isEmpty)

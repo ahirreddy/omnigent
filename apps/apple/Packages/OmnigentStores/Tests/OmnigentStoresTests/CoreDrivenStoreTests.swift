@@ -254,6 +254,16 @@ struct RowOpTests {
       isEphemeral: false, isActivityOnly: false)
   }
 
+  @Test func prependedPagePreservesRetainedRowsAndSequentialEdits() throws {
+    let retained = (200..<400).map { row("m\($0)") }
+    var rows = retained
+    var ops = (0..<200).map { RowOp.insert(index: UInt32($0), row: row("m\($0)")) }
+    ops.append(.update(index: 201, row: row("m201", "edited")))
+    ops.append(.remove(id: "m50"))
+    try applyRowOps(ops, to: &rows)
+    #expect(rows == (try OmnigentCoreFFI.applyRowOps(rows: retained, ops: ops)))
+  }
+
   @Test func appliesOpsInOrderLikeTheCore() throws {
     let ops: [RowOp] = [
       .insert(index: 0, row: row("a")),

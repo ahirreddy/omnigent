@@ -169,12 +169,14 @@ enum ConversationAdapter {
   }
 
   /// Reads the store's rows inside the transcript's body.
-  /// - Parameter store: The conversation.
+  /// - Parameters:
+  ///   - store: The conversation.
+  ///   - projection: The transcript's retained reader.
   /// - Returns: The reader.
-  static func liveRows(_ store: ConversationStore) -> LiveTranscriptRows {
-    LiveTranscriptRows {
-      (store.displayRows.map(OmnigentUIComponents.Row.init), store.displayRevision)
-    }
+  static func liveRows(
+    _ store: ConversationStore, projection: ConversationRowsProjection = .init()
+  ) -> LiveTranscriptRows {
+    LiveTranscriptRows { projection.read(store) }
   }
 
   /// The newest failure to show. Stream and transport failures describe a connection problem,
