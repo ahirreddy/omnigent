@@ -38,6 +38,20 @@
       }
       return dismissals.times == 1
     }
+
+    /// Hostless windows don't dispatch keyboard input. Deliver the edit to the field's registered target.
+    func search(_ query: String) async throws -> UISearchTextField {
+      let field = try #require(screen.views(UISearchTextField.self).first)
+      #expect(field.accessibilityIdentifier == "tab-overview-search")
+      let target = try #require(field.delegate as? SearchField.Coordinator)
+      let selector = #selector(SearchField.Coordinator.edited(_:))
+      let registered = field.actions(forTarget: target, forControlEvent: .editingChanged) ?? []
+      try #require(registered.contains(NSStringFromSelector(selector)))
+      field.text = query
+      target.edited(field)
+      await screen.settle()
+      return field
+    }
   }
 
   @MainActor
@@ -63,6 +77,41 @@
       let tablet = try await Overview(tabs(5), tablet: true)
       defer { tablet.screen.close() }
       #expect(tablet.screen.labels.contains("5 Tabs"))
+    }
+
+    @Test("Typing in the grid search narrows the cards and Done keeps a filtered-out active tab")
+    func search() async throws {
+      let overview = try await Overview(tabs(3))
+      defer { overview.screen.close() }
+      _ = try await overview.search("three")
+      #expect(overview.screen.labels.contains("1 of 3 Tabs"))
+      _ = try await overview.search("absent")
+      #expect(overview.screen.labels.contains("0 of 3 Tabs"))
+      try await overview.screen.activate("tab-overview-done")
+      #expect(await overview.dismissed())
+      #expect(overview.spy.calls.isEmpty)
+    }
+
+    @Test("Return in a filtered grid opens the first matching tab")
+    func submitSearch() async throws {
+      let overview = try await Overview(tabs(3))
+      defer { overview.screen.close() }
+      let field = try await overview.search("three")
+      #expect(field.delegate?.textFieldShouldReturn?(field) == true)
+      #expect(await overview.dismissed())
+      #expect(overview.spy.calls == ["select three"])
+    }
+
+    @Test("Moving a card forwards the full strip index without selecting or dismissing")
+    func move() {
+      let spy = TabSpy()
+      let grid = TabGridOverview(state: tabs(3), actions: spy.actions) {
+        Issue.record("Move dismissed the grid")
+      }
+      #expect(grid.move("three", onto: "one"))
+      #expect(!grid.move("closed", onto: "one"))
+      #expect(!grid.move("two", onto: "two"))
+      #expect(spy.calls == ["move three 0"])
     }
 
     @Test("Done goes back to the shown tab without selecting it again, once its zoom ends")

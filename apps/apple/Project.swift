@@ -74,6 +74,9 @@ let iOSApp = Target.target(
       "CADisableMinimumFrameDurationOnPhone": true,
       // iPad windows: each scene has its own server, tabs and session.
       "UIApplicationSceneManifest": ["UIApplicationSupportsMultipleScenes": true],
+      "UTExportedTypeDeclarations": [
+        ["UTTypeIdentifier": "ai.omnigent.tab-overview-card", "UTTypeConformsTo": ["public.data"]]
+      ],
       "UISupportedInterfaceOrientations": [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",

@@ -1,5 +1,35 @@
 public import SwiftUI
 
+extension TabsState {
+  /// Matching cards keep their strip order so a search can also be used to rearrange them.
+  func overviewTabs(matching query: String) -> [TabItemState] {
+    let tokens = query.split(whereSeparator: \.isWhitespace).map { QuickPickField.fold(String($0)) }
+    guard !tokens.isEmpty else { return tabs }
+    return tabs.filter { tab in
+      let fields = [tab.displayTitle, tab.subtitle, tab.link?.absoluteString, tab.kind.label]
+        .compactMap(\.self).map { QuickPickField($0, weight: 1, strategy: .fuzzy) }
+      return tokens.allSatisfy { token in fields.contains { $0.match(token) != nil } }
+    }
+  }
+
+  /// The full-strip position for moving one card onto another. A group leader moves with its tabs.
+  func overviewMoveIndex(for id: String, onto targetID: String) -> Int? {
+    guard id != targetID, let from = tabs.firstIndex(where: { $0.id == id }),
+      let to = tabs.firstIndex(where: { $0.id == targetID })
+    else { return nil }
+    let source = tabs[from]
+    let target = tabs[to]
+    guard source.isPinned == target.isPinned, source.pane == target.pane else { return nil }
+    if let group = source.groupID {
+      if source.leadsGroup && target.groupID == group { return nil }
+      if to < from && tabs[to..<from].contains(where: { $0.leadsGroup && $0.groupID == group }) {
+        return nil
+      }
+    }
+    return to
+  }
+}
+
 /// The strip's overview menu: every tab (the selected one checked), Show All Tabs, and the
 /// recently closed tabs.
 struct TabOverviewMenu: View {
@@ -72,14 +102,7 @@ public struct TabOverviewSheet: View {
     self.dismiss = dismiss
   }
 
-  private var matches: [TabItemState] {
-    let text = query.trimmingCharacters(in: .whitespaces)
-    guard !text.isEmpty else { return state.tabs }
-    return state.tabs.filter {
-      $0.displayTitle.localizedCaseInsensitiveContains(text)
-        || ($0.subtitle?.localizedCaseInsensitiveContains(text) ?? false)
-    }
-  }
+  private var matches: [TabItemState] { state.overviewTabs(matching: query) }
 
   /// The sheet.
   public var body: some View {

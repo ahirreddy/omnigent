@@ -337,7 +337,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   Find, and keyboard shortcuts. A mounted Mac test switched between two browser panes and chat,
   verified which page received each command, and kept both pages mounted.
 - [ ] **Tab grid:** cards picture a tab only after the overview has opened over it (others show
-  the icon and title), and the grid can't reorder or search tabs yet; the Mac's list sheet can.
+  the icon and title).
+- [x] **Tab grid search and reorder:** the iPhone and iPad overview filters title, subtitle and
+  address and can move cards by dragging or by choosing Move Earlier or Move Later. Filtered
+  moves keep the original tab-strip order as their reference.
 
 - [ ] **iPhone Duo unfolded:** the Xcode 27.2 simulator can't unfold, so the unfolded posture
   (safe areas, size classes, the `.division` region, camera position, `ArrangementView`'s axis)
