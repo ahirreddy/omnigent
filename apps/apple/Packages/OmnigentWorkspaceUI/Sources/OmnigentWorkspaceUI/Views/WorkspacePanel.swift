@@ -124,7 +124,8 @@ public struct WorkspaceDocumentView: View {
       case .loaded(let file):
         FileViewerView(
           file: file, line: line, source: model.source, actions: actions,
-          editor: actions.canEdit ? model.editors[file.path] : nil, review: review(for: file)
+          editor: actions.canEdit ? model.editors[file.path] : nil, review: review(for: file),
+          linkedCommentID: model.linkedCommentID
         )
         .id(file.path)
       }
@@ -143,12 +144,16 @@ public struct WorkspaceDocumentView: View {
 
   private func reopen() {
     guard let document = model.document else { return }
-    Task { await model.open(document) }
+    let commentID = model.linkedCommentID
+    Task { await model.open(document, commentID: commentID) }
   }
 
   /// Comments, and handing spans to the agent through the host's hooks.
   private func review(for file: WorkspaceFile) -> FileReviewContext? {
-    guard actions.canEdit || actions.mention != nil || actions.ask != nil else { return nil }
+    guard
+      actions.canEdit || actions.mention != nil || actions.ask != nil || actions.commentLink != nil
+        || model.linkedCommentID != nil
+    else { return nil }
     let model = model
     let mention = actions.mention
     let ask = actions.ask
@@ -159,6 +164,15 @@ public struct WorkspaceDocumentView: View {
       reveal: { line in model.reveal(line: line) },
       attach: mention.map { mention in { span in mention(span.reference) } },
       ask: ask)
+    if let id = model.linkedCommentID {
+      switch model.comments[path] {
+      case .loaded(let rows) where !rows.contains(where: { $0.id == id }):
+        review.linkedCommentNotice = "This comment is no longer available."
+      case .failed(let failure): review.linkedCommentNotice = failure.message
+      default: break
+      }
+    }
+    review.commentLink = actions.commentLink.map { make in { id in make(path, id) } }
     guard actions.canEdit else { return review }
     review.update = { comment, body, open throws(WorkspaceFailure) in
       try await model.updateComment(comment.id, on: path, body: body, open: open)

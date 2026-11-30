@@ -12,6 +12,8 @@ public struct FileViewerView: View {
   private let actions: WorkspaceActions
   private let editor: FileEditor?
   private let review: FileReviewContext?
+  private let linkedCommentID: String?
+  @State private var showsLinkedComment = false
   @State private var viewMode = UserDefaults.standard.choice(
     Self.viewModeKey, default: FileViewMode.preview)
   @State private var commenting: FileTextSpan?
@@ -36,10 +38,11 @@ public struct FileViewerView: View {
   ///   - actions: Host hooks for reveal and open.
   ///   - editor: Edits the file's text; `nil` keeps it read-only.
   ///   - review: Comments and agent actions; `nil` hides them.
+  ///   - linkedCommentID: A comment requested when opening the document.
   public init(
     file: WorkspaceFile, line: UInt64? = nil, source: any WorkspaceDataSource,
     actions: WorkspaceActions = .none, editor: FileEditor? = nil,
-    review: FileReviewContext? = nil
+    review: FileReviewContext? = nil, linkedCommentID: String? = nil
   ) {
     self.file = file
     self.line = line
@@ -47,6 +50,7 @@ public struct FileViewerView: View {
     self.actions = actions
     self.editor = editor
     self.review = review
+    self.linkedCommentID = linkedCommentID
   }
 
   /// The view.
@@ -55,7 +59,7 @@ public struct FileViewerView: View {
       FileHeader(
         file: file, source: source, actions: actions, modes: modes,
         viewMode: modes.count > 1 ? modeBinding : nil, review: showsTable ? nil : review,
-        showsComments: $showsComments
+        showsComments: commentsVisibility
       )
       .id(ObjectIdentifier(source))
       Divider()
@@ -103,6 +107,10 @@ public struct FileViewerView: View {
     .onChange(of: line, initial: true) {
       dismissedLine = nil
       if line != nil, routing.usesSourceEditor { largeFileMode = .edit }
+    }
+    .onChange(of: linkedCommentID, initial: true) { _, id in
+      selectedCommentID = id
+      showsLinkedComment = id != nil
     }
     .sheet(item: $commenting) { span in
       if let review { CommentComposer(span: span, add: review.add) }
@@ -156,10 +164,10 @@ public struct FileViewerView: View {
     layout {
       content.frame(maxWidth: .infinity, maxHeight: .infinity)
       // Comments anchor to lines, which the table does not show, as on the web.
-      if showsComments, let review, !showsTable {
+      if commentsVisibility.wrappedValue, let review, !showsTable {
         Divider()
         FileCommentsPanel(review: review, selectedID: $selectedCommentID) {
-          showsComments = false
+          commentsVisibility.wrappedValue = false
         }
         .frame(width: wide ? 300 : nil, height: wide ? nil : 300)
       }
@@ -169,6 +177,15 @@ public struct FileViewerView: View {
     } action: {
       width = $0
     }
+  }
+
+  private var commentsVisibility: Binding<Bool> {
+    Binding(
+      get: { showsComments || showsLinkedComment },
+      set: { value in
+        showsLinkedComment = false
+        showsComments = value
+      })
   }
 
   private func show(_ commentID: String) {
@@ -370,16 +387,5 @@ extension FileViewerView {
     return HTMLPreviewReview(
       path: file.path, review: review, source: source, isDirty: editor?.isDirty == true,
       selectedCommentID: $selectedCommentID, comment: { commenting = $0 }, show: show)
-  }
-}
-
-extension WorkspaceFile {
-  /// Its text, or a PDF's selected text, takes review comments.
-  var takesComments: Bool {
-    switch preview {
-    case .text: true
-    case .pdf(_, let truncated): !truncated
-    default: false
-    }
   }
 }

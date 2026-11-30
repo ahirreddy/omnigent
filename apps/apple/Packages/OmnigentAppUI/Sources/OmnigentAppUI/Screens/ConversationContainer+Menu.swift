@@ -208,7 +208,9 @@ extension ConversationContainer {
   /// The right panel's content, with a side chat started and failures reported through `routes`.
   func workspaceSlots(routes: SessionToolsAdapter.Routes) -> WorkspaceSlots {
     WorkspacePanelSlots(
-      workspace: workspace, panel: panel, terminals: terminals, tabRoutes: tabRoutes,
+      workspace: workspace,
+      sessionURL: SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID),
+      panel: panel, terminals: terminals, tabRoutes: tabRoutes,
       terminalNames: terminalNames, permissionLevel: conversation.header?.permissionLevel,
       canEdit: !(conversation.header?.readOnly ?? false),
       pullRequestSandbox: .of(conversation.header),

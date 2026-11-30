@@ -21,6 +21,23 @@ struct FileCommentsTests {
     browser.comments["src/main.rs"]?.value ?? []
   }
 
+  @Test("a file link reveals the exact sent comment and ordinary navigation clears the selection")
+  func linkedComment() async throws {
+    let (_, browser) = try await browserWithComment()
+    let path = "src/main.rs"
+    let span = try #require(FileTextSpan.line(3, in: WorkspaceSamples.mainText, path: path))
+    try await browser.addComment("The linked comment", on: span)
+    let id = try #require(comments(browser).first(where: { $0.body == "The linked comment" })?.id)
+    try await browser.updateComment(id, on: path, open: false)
+    await browser.open(.file(path: path, line: nil), commentID: id)
+    #expect(browser.linkedCommentID == id)
+    #expect(browser.document == .file(path: path, line: 3))
+    await browser.open(.file(path: path, line: nil), commentID: "removed")
+    #expect(browser.document == .file(path: path, line: nil))
+    await browser.open(.file(path: path, line: 1))
+    #expect(browser.linkedCommentID == nil)
+  }
+
   @Test("a comment is edited, resolved, reopened and deleted, and the list follows")
   func lifecycle() async throws {
     let (source, browser) = try await browserWithComment()

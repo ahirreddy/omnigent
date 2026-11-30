@@ -5,6 +5,7 @@ import OmnigentTerminalStores
 import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
+import OmnigentWorkspaceUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -321,6 +322,14 @@ extension WindowTabsActionsTests {
     let inApp = view.serverLinkOpener(
       window.tabs.linkOpener(fallback, inApp: true, in: "conv_a"), openSettings: nil)
     #expect(await inApp.open(web))
+    let comment = base.appending(components: "c", "conv_a").appending(queryItems: [
+      URLQueryItem(name: "file", value: "notes.md"),
+      URLQueryItem(name: "comment", value: "comment-1"),
+    ])
+    #expect(await inApp.open(comment))
+    try await eventually("the linked comment opens in the native workspace") {
+      window.session.workspaces["conv_a"]?.linkedCommentID == "comment-1"
+    }
     #expect(await inApp.open(mail))
     #expect(await inApp.open(template))
     #expect(window.browser.madeURLs == [web, template])

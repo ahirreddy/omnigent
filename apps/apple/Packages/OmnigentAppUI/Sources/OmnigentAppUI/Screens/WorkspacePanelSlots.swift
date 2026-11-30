@@ -1,4 +1,6 @@
+import Foundation
 import OmnigentCoreFFI
+import OmnigentDeepLinks
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentUIComponents
@@ -11,6 +13,8 @@ import SwiftUI
 /// tabs.
 struct WorkspacePanelSlots {
   let workspace: WorkspaceBrowserModel?
+  /// The web page of the session whose workspace these slots show.
+  var sessionURL: URL?
   let panel: SessionPanelStore?
   let terminals: TerminalStore?
   let tabRoutes: ConversationTabRoutes?
@@ -60,6 +64,12 @@ struct WorkspacePanelSlots {
     guard let workspace else { return slots }
     let mention = composer.map { composer in { (path: String) in composer.addMention(path) } }
     var actions = WorkspaceActionsAdapter.actions(workspace, mention: mention, report: report)
+    if let sessionURL {
+      actions.commentLink = { path, id in
+        OmnigentDeepLinks.DeepLinkRoute.fileCommentURL(
+          session: sessionURL, path: path, commentID: id)
+      }
+    }
     actions.canEdit = canEdit
     if canEdit, let composer {
       actions.ask = { span in WorkspaceReviewAdapter.ask(span, composer) }

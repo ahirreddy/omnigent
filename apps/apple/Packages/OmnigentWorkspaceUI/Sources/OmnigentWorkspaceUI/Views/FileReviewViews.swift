@@ -5,6 +5,10 @@ public import SwiftUI
 public struct FileReviewContext {
   /// The file's comments, open and sent.
   public var comments: [FileCommentLine]
+  /// A shareable web link for the given comment, including for read-only viewers.
+  public var commentLink: ((String) -> URL?)?
+  /// Why the linked comment could not be shown, once the read has finished.
+  public var linkedCommentNotice: String?
   /// The viewer may leave, edit, resolve and send comments.
   public var canComment: Bool
   /// Leaves a comment.
@@ -166,5 +170,16 @@ struct FileCommentsToggle: View {
     .help(isShown ? "Hide comments" : "Show comments")
     .accessibilityLabel("Comments, \(openCount) open")
     .accessibilityIdentifier("workspace.review.comments")
+  }
+}
+
+extension WorkspaceFile {
+  /// Its text, or a PDF's selected text, takes review comments.
+  var takesComments: Bool {
+    switch preview {
+    case .text: true
+    case .pdf(_, let truncated): !truncated
+    default: false
+    }
   }
 }

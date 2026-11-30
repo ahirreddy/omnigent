@@ -31,6 +31,7 @@ extension ConnectedServerView {
   func serverLinkOpener(
     _ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?
   ) -> ExternalURLOpener {
+    let account = connection.connectedServer?.accountId
     let baseURL = connection.connectedServer?.baseUrl
     let server = baseURL.flatMap(URL.init(string:))
     // iPhone and iPad Settings show the scene's own server.
@@ -51,6 +52,11 @@ extension ConnectedServerView {
         selection.wrappedValue = nil
       case .conversation(let sessionID):
         selection.wrappedValue = await session.showLinkedSession(sessionID)
+      case .file(let sessionID, let path, let commentID):
+        guard session.connection.connectedServer?.accountId == account,
+          let destination = await session.showLinkedFile(path, commentID: commentID, in: sessionID)
+        else { return false }
+        selection.wrappedValue = destination
       case .message(let sessionID, let messageID):
         focus.focus(messageID, in: sessionID)
         selection.wrappedValue = await session.showLinkedSession(sessionID)

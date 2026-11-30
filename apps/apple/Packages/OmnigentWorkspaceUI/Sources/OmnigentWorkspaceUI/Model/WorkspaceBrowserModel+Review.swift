@@ -36,11 +36,14 @@ extension WorkspaceBrowserModel {
     default: return
     }
     if comments[file.path]?.value == nil { comments[file.path] = .loading }
+    let visit = generation
+    let result: LoadState<[FileCommentLine]>
     do {
-      comments[file.path] = .loaded(try await source.comments(on: file.path, text: text))
+      result = .loaded(try await source.comments(on: file.path, text: text))
     } catch {
-      comments[file.path] = .failed(error)
+      result = .failed(error)
     }
+    if visit == generation { comments[file.path] = result }
   }
 
   /// Leaves a review comment on `span` and reads the file's comments again.

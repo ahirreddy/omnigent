@@ -22,6 +22,8 @@ final class SessionChromeState {
 
   /// Whether the right panel shows.
   let panel = ConversationPanelRoute()
+  /// A linked file can belong to a child while the window shows its parent’s strip.
+  var linkedFileSessionID: String?
   /// The right panel's tab.
   var inspectorTab = DefaultWorkspaceTab.stored().inspectorTab
   /// The session menu's Fork.

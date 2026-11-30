@@ -2,6 +2,7 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentTestSupport
 import OmnigentUIComponents
+import OmnigentWorkspaceUI
 import Testing
 
 @testable import OmnigentAppUI
@@ -34,6 +35,26 @@ extension ChildTabsTests {
     #expect(await session.showLinkedSession("conv_b") == .session("conv_b"))
     #expect(session.tabs.selected?.content == .chat(sessionID: "conv_b"))
     #expect(window.server.requests("GET", "/v1/sessions/conv_b/child_sessions").isEmpty)
+  }
+
+  @Test("a linked side chat comment opens the child's file in the owner's inspector")
+  func linkedChildFile() async throws {
+    let window = try await window()
+    let session = window.session
+    try await window.reportSideChat("conv_side")
+    let destination = await session.showLinkedFile(
+      "notes.md", commentID: "comment-2", in: "conv_side")
+    #expect(destination == .session("conv_a"))
+    #expect(
+      window.group.selected?.content == .sideChatSession(parentID: "conv_a", childID: "conv_side"))
+    #expect(session.tabs.chrome("conv_a").linkedFileSessionID == "conv_side")
+    try await eventually("the linked child's document") {
+      session.workspaces["conv_side"]?.linkedCommentID == "comment-2"
+    }
+    #expect(session.workspaces["conv_side"]?.document?.path == "notes.md")
+    #expect(session.workspaces["conv_a"]?.document == nil)
+    _ = await session.showLinkedFile("own.txt", commentID: nil, in: "conv_a")
+    #expect(session.tabs.chrome("conv_a").linkedFileSessionID == nil)
   }
 
   @Test("A link to a child the window has not seen finds where it runs from its agent tree")

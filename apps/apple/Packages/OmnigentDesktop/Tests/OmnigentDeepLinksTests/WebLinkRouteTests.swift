@@ -25,6 +25,34 @@ struct WebLinkRouteTests {
         == .approval(sessionID: "conv_a", elicitationID: "elic_1"))
   }
 
+  @Test("comment links round-trip through the web format in their original workspace")
+  func fileComment() throws {
+    let server = "https://example.com/tools/?o=7"
+    let page = try #require(URL(string: "https://example.com/tools/c/conv_child?o=7"))
+    let path = "Guide + Notes/café & ?.md"
+    let id = "comment+1"
+    let link = try #require(DeepLinkRoute.fileCommentURL(session: page, path: path, commentID: id))
+    #expect(link.absoluteString.contains("%2B"))
+    #expect(
+      route(link.absoluteString, server: server)
+        == .file(sessionID: "conv_child", path: path, commentID: id))
+    for other in [
+      "https://other.example.com/tools/?o=7", "https://example.com/app/?o=7",
+      "https://example.com/tools/?o=8", "https://example.com/tools/",
+    ] {
+      #expect(route(link.absoluteString, server: other) == nil)
+    }
+    #expect(
+      route("https://example.com/a%20b/c/conv_a?file=notes.md", server: "https://example.com/a%20b")
+        == .file(sessionID: "conv_a", path: "notes.md", commentID: nil))
+    let base = "http://127.0.0.1:6767/c/conv_a"
+    #expect(
+      route(base + "?file=a+b.txt&message=earlier")
+        == .file(sessionID: "conv_a", path: "a b.txt", commentID: nil))
+    #expect(route(base + "?file=..%2Fsecret&comment=one") == .conversation(sessionID: "conv_a"))
+    #expect(DeepLinkRoute.fileCommentURL(session: page, path: "/outside", commentID: id) == nil)
+  }
+
   @Test("routes an extension's page by its extension and route, as the web's routes take them")
   func extensionPages() throws {
     let page = route("http://127.0.0.1:6767/extensions/example.hello-page/hello")

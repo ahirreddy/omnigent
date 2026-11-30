@@ -3,6 +3,7 @@ import OSLog
 import OmnigentCoreFFI
 import OmnigentStores
 public import OmnigentUIComponents
+import OmnigentWorkspaceUI
 
 // A deep link or a notification can name a sub-agent or a side chat. It opens as a tab of the
 // session it runs under, as the agent list opens it, never as a session of its own.
@@ -26,7 +27,11 @@ extension ServerSession {
   /// - Returns: The page that shows it, for the window's selection.
   @discardableResult
   public func showLinkedSession(_ sessionID: String) async -> SidebarDestination {
-    guard let placement = await childPlacement(of: sessionID) else {
+    show(sessionID, placement: await childPlacement(of: sessionID))
+  }
+
+  private func show(_ sessionID: String, placement: ChildPlacement?) -> SidebarDestination {
+    guard let placement else {
       tabs.showChat(sessionID)
       return .session(sessionID)
     }
@@ -34,6 +39,26 @@ extension ServerSession {
       sessionID, in: placement.ownerID, isSideChat: placement.isSideChat, name: placement.name)
     tabs.show(.session(placement.ownerID))
     return .session(placement.ownerID)
+  }
+
+  /// Opens the linked conversation and its own workspace document, even in a parent's tab strip.
+  public func showLinkedFile(_ path: String, commentID: String?, in sessionID: String) async
+    -> SidebarDestination?
+  {
+    guard let account = connection.connectedServer?.accountId else { return nil }
+    let placement = await childPlacement(of: sessionID)
+    guard connection.connectedServer?.accountId == account else { return nil }
+    let destination = show(sessionID, placement: placement)
+    if case .session(let ownerID) = destination, SessionChromeState.isWindowHosted {
+      let chrome = tabs.chrome(ownerID)
+      chrome.linkedFileSessionID = ownerID == sessionID ? nil : sessionID
+      chrome.panel.choice = .open
+    }
+    if workspaces[sessionID] == nil { open(sessionID) }
+    if let workspace = workspaces[sessionID] {
+      Task { await workspace.open(.file(path: path, line: nil), commentID: commentID) }
+    }
+    return destination
   }
 
   /// Where `sessionID` shows when it runs under another session; `nil` for a top-level one. A

@@ -32,7 +32,7 @@ struct FileCommentsPanel: View {
           .padding(.horizontal, 12)
           .padding(.bottom, 6)
       }
-      if let failure {
+      if let failure = failure ?? review.linkedCommentNotice {
         Label(failure, systemImage: "exclamationmark.triangle")
           .font(.caption)
           .foregroundStyle(.red)
@@ -42,13 +42,15 @@ struct FileCommentsPanel: View {
       }
       list
     }
-    .onChange(of: selectedID) { _, id in
-      guard let id, let comment = review.comments.first(where: { $0.id == id }) else { return }
-      let shown: Tab = comment.isOpen ? .open : .sent
-      if tab != shown { tab = shown }
+    .onChange(of: selectedTab, initial: true) { _, selected in
+      if let selected, tab != selected { tab = selected }
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("workspace.comments")
+  }
+
+  private var selectedTab: Tab? {
+    review.comments.first { $0.id == selectedID }.map { $0.isOpen ? .open : .sent }
   }
 
   private var sent: [FileCommentLine] { review.comments.filter { !$0.isOpen } }
@@ -78,6 +80,7 @@ struct FileCommentsPanel: View {
 
   @ViewBuilder private var list: some View {
     let comments = tab == .open ? review.openComments : sent
+    let visibleSelection = comments.contains { $0.id == selectedID } ? selectedID : nil
     if comments.isEmpty {
       Text(tab == .open ? "No open comments." : "No sent comments.")
         .font(.callout)
@@ -101,7 +104,7 @@ struct FileCommentsPanel: View {
           }
           .padding(10)
         }
-        .onChange(of: selectedID) { _, id in
+        .onChange(of: visibleSelection, initial: true) { _, id in
           guard let id else { return }
           withAnimation(WorkspaceTheme.motion(.default)) { proxy.scrollTo(id, anchor: .center) }
         }
@@ -245,6 +248,12 @@ private struct CommentCard: View {
 
   @ViewBuilder private var actions: some View {
     HStack(spacing: 10) {
+      if let url = review.commentLink?(comment.id) {
+        Button("Copy Link", systemImage: "link") { WorkspacePlatform.copy(url.absoluteString) }
+          .labelStyle(.iconOnly)
+          .help("Copy link to this comment")
+          .accessibilityIdentifier("workspace.comment.copyLink")
+      }
       if let update = review.update, review.canComment {
         if comment.isOpen, comment.canModify {
           Button("Edit") {

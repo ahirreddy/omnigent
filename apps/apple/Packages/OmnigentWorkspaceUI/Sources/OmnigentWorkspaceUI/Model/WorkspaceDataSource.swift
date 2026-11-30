@@ -354,6 +354,8 @@ nonisolated public struct WorkspaceFileContents: Hashable, Sendable {
 
 /// Host hooks for actions the package cannot perform itself. `nil` hides the action.
 public struct WorkspaceActions {
+  /// The link to a comment on a workspace-relative file, when shareable.
+  public var commentLink: ((String, String) -> URL?)?
   /// Reveal the absolute path in Finder (macOS) or the Files app.
   public var reveal: ((String) -> Void)?
   /// Open the absolute path in the user's editor.

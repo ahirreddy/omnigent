@@ -176,6 +176,14 @@
         selection = nil
       case .conversation(let sessionID):
         showChat(sessionID)
+      case .file(let sessionID, let path, let commentID):
+        Task {
+          if let destination = await session?.showLinkedFile(
+            path, commentID: commentID, in: sessionID)
+          {
+            selection = destination
+          }
+        }
       case .message(let sessionID, let messageID):
         session?.transcriptFocus.focus(messageID, in: sessionID)
         showChat(sessionID)

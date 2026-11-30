@@ -143,6 +143,8 @@ public final class WorkspaceBrowserModel {
   public private(set) var openDocuments: [WorkspaceDocument] = []
   /// The open file, when `document` is a file.
   public private(set) var file: LoadState<WorkspaceFile> = .idle
+  /// The exact review comment requested by a link to this file.
+  public private(set) var linkedCommentID: String?
   /// The open diff, when `document` is a diff.
   public private(set) var diff: LoadState<FileDiff> = .idle
   /// Edits of text files, by path; they outlive their tab until saved or discarded.
@@ -162,7 +164,7 @@ public final class WorkspaceBrowserModel {
   var closeRequest: DocumentClose?
   var fileVisits: [String: WorkspaceFileVisits] = [:]
   var pendingFileVisit: WorkspaceFileVisit?
-  private var generation = 0
+  private(set) var generation = 0
 
   func replaceTab(_ previous: WorkspaceDocument, with next: WorkspaceDocument) {
     if let index = openDocuments.firstIndex(where: { $0.tabID == previous.tabID }) {
@@ -189,8 +191,10 @@ public final class WorkspaceBrowserModel {
   }
 
   /// Opens `document` as a tab (or in its existing tab) and shows it, reading it.
-  /// - Parameter document: The file or diff.
-  public func open(_ document: WorkspaceDocument) async {
+  /// - Parameters:
+  ///   - document: The file or diff.
+  ///   - commentID: The comment to reveal after the file and its anchors arrive.
+  public func open(_ document: WorkspaceDocument, commentID: String? = nil) async {
     // Excel and Parquet files open only on their table: no diff or line view, as on the web.
     let document =
       SpreadsheetFormat.of(path: document.path) == nil
@@ -203,6 +207,7 @@ public final class WorkspaceBrowserModel {
       openDocuments.append(document)
     }
     self.document = document
+    linkedCommentID = commentID
     tree.activePath = document.path
     // Left selected under another document, the row couldn't be clicked to open its diff again.
     if case .diff(changes.selection ?? "") = document {} else { changes.selection = nil }
@@ -216,9 +221,13 @@ public final class WorkspaceBrowserModel {
       } catch {
         result = .failed(error)
       }
+      guard current == generation else { return }
       if let loaded = result.value { prepareEditor(for: loaded) }
-      if current == generation { file = result }
-      if let loaded = result.value { await loadComments(for: loaded) }
+      file = result
+      if let loaded = result.value {
+        await loadComments(for: loaded)
+        revealLinkedComment(in: path, generation: current)
+      }
     case .diff(let path):
       file = .idle
       diff = .loading
@@ -230,6 +239,13 @@ public final class WorkspaceBrowserModel {
       }
       if current == generation { diff = result }
     }
+  }
+
+  private func revealLinkedComment(in path: String, generation request: Int) {
+    guard generation == request, let linkedCommentID,
+      let line = comments[path]?.value?.first(where: { $0.id == linkedCommentID })?.line
+    else { return }
+    reveal(line: line)
   }
 
   /// Marks `line` in the shown file without reading it again (a file comment's position, once

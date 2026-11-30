@@ -249,6 +249,11 @@ struct ServerWindowRoot: View {
       // A link to a conversation shows its chat, whichever of its tabs was selected; a
       // sub-agent's or side chat's shows in the strip of the session it runs under.
       Task { selection = await session.showLinkedSession(sessionID) }
+    case .file(let sessionID, let path, let commentID):
+      Task {
+        selection =
+          await session.showLinkedFile(path, commentID: commentID, in: sessionID) ?? selection
+      }
     case .message(let sessionID, let messageID):
       session.transcriptFocus.focus(messageID, in: sessionID)
       Task { selection = await session.showLinkedSession(sessionID) }

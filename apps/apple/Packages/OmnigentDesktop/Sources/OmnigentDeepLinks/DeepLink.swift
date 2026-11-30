@@ -27,6 +27,8 @@ nonisolated public enum DeepLinkRoute: Hashable, Sendable {
   /// A message in a conversation, `omnigent://host/c/<sessionID>?message=<messageID>` (the web's
   /// Copy link): a user message by its item id, an answer by its response id.
   case message(sessionID: String, messageID: String)
+  /// A workspace file, optionally with one review comment selected.
+  case file(sessionID: String, path: String, commentID: String?)
   /// An invite, `omnigent://host/register?invite=<token>`: Create Account with it.
   case register(invite: String)
   /// One of the web app's top-level pages, `omnigent://host/usage` and the others.
@@ -52,7 +54,8 @@ nonisolated public enum DeepLinkRoute: Hashable, Sendable {
   public var path: String {
     switch self {
     case .home: "/"
-    case .conversation(let sessionID), .message(let sessionID, _): "/c/\(sessionID)"
+    case .conversation(let sessionID), .message(let sessionID, _), .file(let sessionID, _, _):
+      "/c/\(sessionID)"
     case .register: "/register"
     case .page(let page): "/\(page.rawValue)"
     case .automation(let id): "/tasks/\(id)"
@@ -67,7 +70,8 @@ nonisolated public enum DeepLinkRoute: Hashable, Sendable {
   /// The session the route shows, if any.
   public var sessionID: String? {
     switch self {
-    case .conversation(let sessionID), .message(let sessionID, _), .approval(let sessionID, _):
+    case .conversation(let sessionID), .message(let sessionID, _), .file(let sessionID, _, _),
+      .approval(let sessionID, _):
       sessionID
     case .home, .register, .page, .automation, .workflow, .canvas, .extensionPage, .settings: nil
     }
@@ -242,6 +246,10 @@ nonisolated public struct OmnigentDeepLink: Hashable, Sendable {
     case "tasks": return .automation(id: id)
     case "workflows": return .workflow(id: id)
     case "c":
+      if let file = queryValue("file", in: query), DeepLinkRoute.isWorkspaceFile(file) {
+        let comment = queryValue("comment", in: query).flatMap { $0.isEmpty ? nil : $0 }
+        return .file(sessionID: id, path: file, commentID: comment)
+      }
       if let messageID = queryValue("message", in: query), !messageID.isEmpty {
         return .message(sessionID: id, messageID: messageID)
       }

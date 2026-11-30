@@ -66,7 +66,15 @@ struct SessionChromeContainer: ViewModifier {
   private var surface: SessionSurface? {
     guard let sessionID = session.tabs.currentSessionID, let chat = wiring.chat(sessionID)
     else { return nil }
-    return SessionSurface(chat: chat, kept: session.tabs.chrome(sessionID))
+    let kept = session.tabs.chrome(sessionID)
+    var linked: ConversationContainer?
+    if let child = kept.linkedFileSessionID,
+      session.tabs.selected?.content.discoverableChildID == child,
+      let target = wiring.chat(child), target.workspace?.document != nil
+    {
+      linked = target
+    }
+    return SessionSurface(chat: chat, kept: kept, linkedFileChat: linked)
   }
 }
 
@@ -77,10 +85,15 @@ struct SessionSurface {
   /// The session's chat, for its inputs only: it is not the view on screen.
   let chat: ConversationContainer
   let kept: SessionChromeState
+  let linkedFileChat: ConversationContainer?
   /// The session without its transcript: what the toolbar and the right panel read.
   let state: ConversationViewState
 
-  init(chat: ConversationContainer, kept: SessionChromeState) {
+  init(
+    chat: ConversationContainer, kept: SessionChromeState,
+    linkedFileChat: ConversationContainer? = nil
+  ) {
+    self.linkedFileChat = linkedFileChat
     self.chat = chat
     self.kept = kept
     state = chat.adorned(ConversationAdapter.chromeState(chat.conversation, summary: chat.summary))
@@ -103,8 +116,12 @@ struct SessionSurface {
     let (kept, conversation, report) = (kept, chat.conversation, report)
     var sessionActions = chat.sessionActions
     if let fork = forkSession { sessionActions.fork = { _ in fork() } }
+    var slots = chat.workspaceSlots(routes: toolRoutes)
+    if let linkedFileChat {
+      slots.documents = linkedFileChat.workspaceSlots(routes: linkedFileChat.toolRoutes).documents
+    }
     var extras = ConversationExtras(
-      sessionActions: sessionActions, slots: chat.workspaceSlots(routes: toolRoutes),
+      sessionActions: sessionActions, slots: slots,
       sandbox: chat.sandboxActions,
       share: chat.share(over: kept.shareStore),
       forkActions: kept.forkFlow.actions(open: open, report: report),

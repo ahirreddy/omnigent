@@ -60,6 +60,24 @@
       #expect(sentText.contains("Already sent"), "read: \(sentText)")
     }
 
+    @Test("a linked sent comment opens its tab and offers Copy Link to a read-only viewer")
+    func linkedSentComment() async throws {
+      var review = ReviewFixtures.context(comments: [Self.open, Self.sent], canComment: false)
+      review.commentLink = {
+        URL(string: "https://example.com/c/session?file=notes.md&comment=" + $0)
+      }
+      let screen = hosted(review, selected: Self.sent.id)
+      defer { screen.close() }
+      #expect(await settle(screen) { screen.segmentedPickers.first?.selectedSegment == 1 })
+      #expect(try shownString(screen).contains("Already sent"))
+      let copy = try #require(buttons(screen).last)
+      try screen.click(copy)
+      #expect(
+        SystemSideEffects.pasteboard.string(forType: .string)
+          == review.commentLink?(Self.sent.id)?.absoluteString)
+      #expect(!buttons(screen).contains { $0.hasDestructiveAction })
+    }
+
     @Test("empty tabs say so, and a read-only viewer is told")
     func empty() throws {
       let screen = hosted(ReviewFixtures.context(canComment: false))

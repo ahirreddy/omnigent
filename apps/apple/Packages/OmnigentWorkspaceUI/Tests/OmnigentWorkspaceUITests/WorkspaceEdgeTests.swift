@@ -123,10 +123,11 @@
       try await model.addComment(
         "Look here",
         on: FileTextSpan(path: path, start: 0, end: 2, firstLine: 1, lastLine: 1, text: "fn"))
+      let id = try #require(model.comments[path]?.value?.first?.id)
+      await model.open(.file(path: path, line: nil), commentID: id)
       let screen = OffscreenWindow(
         WorkspaceDocumentView(model: model, actions: editing()), width: 900, height: 480)
-      try screen.click(try #require(screen.appKitButtons.first))
-      await flush(screen)
+      #expect(await settle(screen) { screen.appKitButtons.contains(where: \.hasDestructiveAction) })
       return (source, screen)
     }
 
