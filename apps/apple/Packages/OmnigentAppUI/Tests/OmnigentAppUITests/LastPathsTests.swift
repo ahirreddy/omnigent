@@ -137,7 +137,7 @@ struct LastPathsTests {
     try await eventually("the list") { list.isLoaded }
     list.paging.loadProject(ProjectSummary(id: "p1", name: "Alpha", icon: nil))
     try await eventually("the folder") { list.paging.projects["p1"]?.isLoaded == true }
-    let paging = SidebarAdapter.paging(list.paging)
+    let paging = SidebarAdapter.paging(list)
     #expect(paging.loadedProjects == ["p1"])
     #expect(paging.projectsWithMore == ["p1"])
     #expect(paging.loadingProjects.isEmpty)

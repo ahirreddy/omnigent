@@ -218,34 +218,9 @@ public final class SessionListStore {
   }
   subscript(unreadOf sessionID: String) -> Bool { _unreadIDs.contains(sessionID) }
   subscript(draftOf sessionID: String) -> Bool { _draftSessionIDs.contains(sessionID) }
-
-  /// The sessions whose summary, attention or marks a change altered.
-  private struct ChangedSessions {
-    var summaries: [String] = []
-    var withoutActivity: [String] = []
-    var attention: [String] = []
-    var marks: [KeyPath<SessionListStore, Bool>] = []
-  }
-
 }
 
 extension SessionListStore {
-  /// Applies `change` to the dictionaries, notifying the readers of each changed session.
-  private func notifying(_ changed: ChangedSessions, _ change: () -> Void) {
-    let summaries: [KeyPath<SessionListStore, SessionSummary?>] =
-      changed.summaries.map { \.[summaryOf: $0] }
-      + changed.withoutActivity.map { \.[withoutActivityOf: $0] }
-    let attention: [KeyPath<SessionListStore, SessionAttention?>] =
-      changed.attention.map { \.[attentionOf: $0] }
-    for keyPath in summaries { _$observationRegistrar.willSet(self, keyPath: keyPath) }
-    for keyPath in attention { _$observationRegistrar.willSet(self, keyPath: keyPath) }
-    for keyPath in changed.marks { _$observationRegistrar.willSet(self, keyPath: keyPath) }
-    change()
-    for keyPath in summaries { _$observationRegistrar.didSet(self, keyPath: keyPath) }
-    for keyPath in attention { _$observationRegistrar.didSet(self, keyPath: keyPath) }
-    for keyPath in changed.marks { _$observationRegistrar.didSet(self, keyPath: keyPath) }
-  }
-
   func apply(_ change: SessionListChange) {
     // Every server row settles its session's expectation.
     switch change {
@@ -304,7 +279,7 @@ extension SessionListStore {
       ? index.reset(sessions: Array(serverSessions.values), unreadIds: Array(unreadIDs))
       : index.update(upserted: rows, removed: removed)
     changed.attention = change.attention.map(\.sessionId)
-    notifying(changed) {
+    changed.notifying(self, registrar: _$observationRegistrar) {
       withMutation(keyPath: \.sessionsByID) {
         for row in rows { _sessionsByID[row.id] = row }
         for id in removed { _sessionsByID[id] = nil }
@@ -355,7 +330,7 @@ extension SessionListStore {
     if let ids = change.needsResponse { needsResponse = ids.compactMap { sessionsByID[$0] } }
     updateTotals(change.totals)
     if change.visible != nil || moves { placementRevision += 1 }
-    tellFollowers()
+    tellFollowers { $0.sessionListChanged(self) }
   }
 
   private func updateTotals(_ totals: AttentionTotals) {
@@ -374,15 +349,16 @@ extension SessionListStore {
     var changed = ChangedSessions()
     changed.attention = change.attention.map(\.sessionId)
     changed.marks = unreadIDs.symmetricDifference(previous).map { \.[unreadOf: $0] }
-    notifying(changed) { setAttention(change.attention) }
+    changed.notifying(self, registrar: _$observationRegistrar) { setAttention(change.attention) }
     settle(change)
   }
 
   private func draftsChanged(from previous: Set<String>) {
     var changed = ChangedSessions()
-    changed.marks = draftSessionIDs.symmetricDifference(previous).map { \.[draftOf: $0] }
-    notifying(changed) {}
-    tellFollowers()
+    let ids = draftSessionIDs.symmetricDifference(previous)
+    changed.marks = ids.map { \.[draftOf: $0] }
+    changed.notifying(self, registrar: _$observationRegistrar) {}
+    tellFollowers { $0.sessionDraftsChanged(self, ids: ids) }
   }
 
   func queryChanged() {

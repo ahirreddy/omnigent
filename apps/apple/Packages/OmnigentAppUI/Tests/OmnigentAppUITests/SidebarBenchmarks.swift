@@ -98,6 +98,15 @@ struct SidebarBenchmarks {
     let reused = perCall(20) { _ in
       _ = memo.state(list: list, display: SessionDisplayOptions(), server: nil)
     }
+    for grouping in [SessionGrouping.default, .status] {
+      let display = SessionDisplayOptions(groupBy: grouping)
+      _ = memo.state(list: list, display: display, server: nil)
+      let draft = perCall(20) { index in
+        list.setDraft("s1", index.isMultiple(of: 2))
+        _ = memo.state(list: list, display: display, server: nil)
+      }
+      print("benchmark: 650 sessions, draft update and sidebar read, \(grouping): \(draft)")
+    }
     // What every server row cost before: the whole list through the core.
     let everyRow = perCall(20) { _ in
       _ = filterSessions(sessions: sessions, text: "", filter: .all)

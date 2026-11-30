@@ -59,7 +59,7 @@ final class SidebarStateMemo: SessionListFollower {
       servers: servers)
     // Paging is a store of its own and cheap to read, so a reused state takes it afresh.
     if var cached, !isStale, current == inputs {
-      cached.paging = SidebarAdapter.paging(list.paging)
+      cached.paging = SidebarAdapter.paging(list)
       return cached
     }
     let state = SidebarLoadSignposts.measure("sidebar state", detail: Self.signpostDetail) {
@@ -89,10 +89,34 @@ final class SidebarStateMemo: SessionListFollower {
     let next = SidebarAdapter.state(
       list: list, display: inputs.display, sorts: inputs.sorts, server: inputs.server,
       servers: inputs.servers)
+    notifyIfRearranged(from: cached, to: next, groups: true, filters: inputs.savedFilters)
+  }
+
+  func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>) {
+    guard list === followed, let inputs else { return }
+    let grouped = inputs.display.groupBy == .status
     let filters = inputs.savedFilters
-    if SidebarArrangement(next) != SidebarArrangement(cached)
+    let followsDrafts = grouped || filters.status != nil
+    if isStale {
+      if followsDrafts { sessionListChanged(list) }
+      return
+    }
+    let previous = followsDrafts ? cached : nil
+    let drafts = list.contents.draftSessionIDs
+    for id in ids { cached?.rowInfo[id]?.hasDraft = drafts.contains(id) }
+    guard let previous, let cached else { return }
+    notifyIfRearranged(
+      from: previous, to: cached, groups: grouped,
+      filters: filters.status == nil ? SidebarSessionFilters() : filters)
+  }
+
+  private func notifyIfRearranged(
+    from previous: SidebarViewState, to next: SidebarViewState, groups: Bool,
+    filters: SidebarSessionFilters
+  ) {
+    if (groups && SidebarArrangement(previous) != SidebarArrangement(next))
       || (filters != SidebarSessionFilters()
-        && filters.matching(next).map(\.id) != filters.matching(cached).map(\.id))
+        && filters.matching(previous).map(\.id) != filters.matching(next).map(\.id))
     {
       rearrangements += 1
     }

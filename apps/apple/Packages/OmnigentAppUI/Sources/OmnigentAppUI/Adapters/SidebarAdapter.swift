@@ -65,8 +65,7 @@ enum SidebarAdapter {
       projects: layout.projects, inboxCount: badges.inbox, showsCanvas: false,
       display: display, quickFilter: filter == .all || filter == .archived ? nil : filter,
       servers: choices, currentServerID: current?.id)
-    state.paging = paging(list.paging)
-    state.paging.loadedCount = contents.attention.count
+    state.paging = paging(list)
     state.groupSorts = sorts
     if display.details.contains(.project) {
       for project in list.projects {

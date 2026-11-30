@@ -100,10 +100,32 @@ struct SidebarStateMemoTests {
       #expect(!observationNotifies(reads) { change.apply(list) }, "\(change.step) told the list")
     }
     reads()
-    #expect(memo.builds == 1 + Self.ownChanges.count, "each change is in the next state read")
+    #expect(memo.builds == 1 + Self.ownChanges.filter { $0.step != "a draft" }.count)
     for change in Self.moves {
       #expect(observationNotifies(reads) { change.apply(list) }, "\(change.step) was not told")
     }
+  }
+
+  @Test("A draft entering or leaving a saved status filter updates just its cached row")
+  func draftsInSavedFilter() {
+    let list = SidebarBenchmarks.list(8)
+    let memo = SidebarStateMemo()
+    var filters = SidebarSessionFilters()
+    filters.status = "Draft"
+    func read() -> SidebarViewState {
+      memo.state(list: list, display: SessionDisplayOptions(), savedFilters: filters, server: nil)
+    }
+    let reads = { _ = read() }
+    for hasDraft in [true, false] {
+      #expect(observationNotifies(reads) { list.setDraft("s1", hasDraft) })
+      let state = read()
+      #expect(filters.matching(state).map(\.id) == (hasDraft ? ["s1"] : []))
+      #expect(state == SidebarAdapter.state(list: list, display: state.display, server: nil))
+      #expect(memo.builds == 1)
+    }
+    list.apply(Self.row(1) { $0.status = .running })
+    #expect(!observationNotifies(reads) { list.setDraft("s1", true) })
+    #expect(filters.matching(read()).isEmpty)
   }
 
   @Test("Grouped by status, a row that changes group is told to the list; its text is not")
@@ -122,6 +144,7 @@ struct SidebarStateMemoTests {
     #expect(told("a read mark"), "Done to Unread")
     #expect(told("a draft"), "Done to Draft")
     #expect(told("a status"), "Done to Working")
+    #expect(!observationNotifies(reads) { list.setDraft("s3", true) }, "it stays in Working")
     #expect(told("a request"), "Working to Needs attention")
     #expect(
       !observationNotifies(reads) {
@@ -204,7 +227,9 @@ struct SidebarStateMemoTests {
     #expect(memo.state(list: second, display: display, server: nil).list.sessions.count == 3)
     #expect(memo.builds == 3)
   }
+}
 
+extension SidebarStateMemoTests {
   @Test("A changed sidebar count invalidates only the rows that display it")
   func independentCounts() {
     let list = SidebarBenchmarks.list(4)
@@ -212,20 +237,22 @@ struct SidebarStateMemoTests {
     let running = { _ = live.filterCount(.running) }
     let needsYou = { _ = live.filterCount(.needsResponse) }
     let inbox = { _ = live.inboxBadge() }
+    let readsInboxAndNeedsYou = {
+      inbox()
+      needsYou()
+    }
     #expect(
-      !observationNotifies({
-        inbox()
-        needsYou()
-      }) {
+      !observationNotifies(readsInboxAndNeedsYou) {
         list.apply(Self.row(1) { $0.status = .running })
       })
     #expect(live.filterCount(.running) == 1)
     #expect(observationNotifies(running) { list.apply(Self.row(1) { $0.status = .idle }) })
+    let readsRunningAndNeedsYou = {
+      running()
+      needsYou()
+    }
     #expect(
-      !observationNotifies({
-        running()
-        needsYou()
-      }) { list.unreadIDs = ["s2"] })
+      !observationNotifies(readsRunningAndNeedsYou) { list.unreadIDs = ["s2"] })
     #expect(live.inboxBadge() == "1")
     #expect(observationNotifies(inbox) { list.unreadIDs = [] })
     #expect(

@@ -1,3 +1,4 @@
+import Observation
 public import OmnigentCoreFFI
 
 /// Told after each change to a ``SessionListStore``'s rows, attention, read marks or drafts.
@@ -5,6 +6,18 @@ public protocol SessionListFollower: AnyObject {
   /// The list changed; its values are already the new ones.
   /// - Parameter list: The list.
   func sessionListChanged(_ list: SessionListStore)
+  /// Only the draft marks for these sessions changed.
+  /// - Parameters:
+  ///   - list: The updated list.
+  ///   - ids: Sessions that gained or lost a draft.
+  func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>)
+}
+
+extension SessionListFollower {
+  /// Forwards draft changes to followers that refresh the whole list.
+  public func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>) {
+    sessionListChanged(list)
+  }
 }
 
 /// A follower the list does not keep alive.
@@ -27,6 +40,30 @@ public struct SessionListContents: Equatable, Sendable {
 }
 
 extension SessionListStore {
+  /// The sessions whose summary, attention or marks a change altered.
+  struct ChangedSessions {
+    var summaries: [String] = []
+    var withoutActivity: [String] = []
+    var attention: [String] = []
+    var marks: [KeyPath<SessionListStore, Bool>] = []
+
+    func notifying(_ list: SessionListStore, registrar: ObservationRegistrar, _ change: () -> Void)
+    {
+      let summaryKeys: [KeyPath<SessionListStore, SessionSummary?>] =
+        summaries.map { \.[summaryOf: $0] }
+        + withoutActivity.map { \.[withoutActivityOf: $0] }
+      let attentionKeys: [KeyPath<SessionListStore, SessionAttention?>] =
+        attention.map { \.[attentionOf: $0] }
+      for keyPath in summaryKeys { registrar.willSet(list, keyPath: keyPath) }
+      for keyPath in attentionKeys { registrar.willSet(list, keyPath: keyPath) }
+      for keyPath in marks { registrar.willSet(list, keyPath: keyPath) }
+      change()
+      for keyPath in summaryKeys { registrar.didSet(list, keyPath: keyPath) }
+      for keyPath in attentionKeys { registrar.didSet(list, keyPath: keyPath) }
+      for keyPath in marks { registrar.didSet(list, keyPath: keyPath) }
+    }
+  }
+
   /// Tells `follower` after each change, for a reader that decides for itself what a change
   /// means to it. The list holds it weakly.
   /// - Parameter follower: Who to tell.
@@ -35,7 +72,9 @@ extension SessionListStore {
     followers.append(WeakSessionListFollower(follower: follower))
   }
 
-  func tellFollowers() {
-    for entry in followers { entry.follower?.sessionListChanged(self) }
+  func tellFollowers(_ notify: (any SessionListFollower) -> Void) {
+    for entry in followers {
+      if let follower = entry.follower { notify(follower) }
+    }
   }
 }
