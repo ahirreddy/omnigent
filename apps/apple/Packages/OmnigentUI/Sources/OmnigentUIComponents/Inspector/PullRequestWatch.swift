@@ -20,7 +20,7 @@ private struct WhileVisible: ViewModifier {
 
   func body(content: Content) -> some View {
     let visible = scenePhase != .background && !isTabContentHidden
-    content.task(id: visible) {
+    content.task(id: visible && watch != nil) {
       guard let watch else { return }
       guard visible else {
         wasHidden = true

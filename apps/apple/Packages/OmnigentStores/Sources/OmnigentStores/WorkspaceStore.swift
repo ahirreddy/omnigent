@@ -13,13 +13,17 @@ public final class WorkspaceStore: WorkspaceDataSource {
   /// The environment, for example `default`.
   public let environmentID: String
   /// The environment, once ``loadEnvironment()`` read it.
-  public private(set) var environment: OmnigentCoreFFI.WorkspaceEnvironment?
+  public internal(set) var environment: OmnigentCoreFFI.WorkspaceEnvironment?
+  /// A successful detail without a root or a 404 confirms there is no workspace.
+  public internal(set) var environmentIsAbsent = false
+  @ObservationIgnored var environmentRead: Task<Void, Never>?
+  @ObservationIgnored var checkedConnection: Int?
   /// Bumped when the server invalidated the changed files: views showing them should reload.
   public private(set) var changesRevision = 0
   /// The changed files the core re-read on the last invalidation.
   public private(set) var lastChangedFiles: ChangedFilesUpdate?
   /// The last failure outside a data-source call (environment read, absolute location).
-  public private(set) var lastError: CoreError?
+  public internal(set) var lastError: CoreError?
   /// The signed-in user, who may edit and delete their own comments.
   @ObservationIgnored public var viewerID: () -> String? = { nil }
 
@@ -50,17 +54,6 @@ public final class WorkspaceStore: WorkspaceDataSource {
     self.sessionID = sessionID
     self.environmentID = environmentID
     self.core = core
-  }
-
-  /// Reads the environment, including its absolute root (for Reveal and Copy Path).
-  public func loadEnvironment() async {
-    do {
-      environment = try await core.workspaceEnvironment(
-        sessionId: sessionID, environmentId: environmentID)
-      lastError = nil
-    } catch {
-      lastError = coreError(error)
-    }
   }
 
   func changedFilesInvalidated(environmentID: String, update: ChangedFilesUpdate) {

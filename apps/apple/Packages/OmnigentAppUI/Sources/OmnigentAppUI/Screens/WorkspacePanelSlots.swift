@@ -20,6 +20,8 @@ struct WorkspacePanelSlots {
   let tabRoutes: ConversationTabRoutes?
   let terminalNames: DeclaredTerminals
   let permissionLevel: Int64?
+  /// The tabs backed by the viewer’s workspace file access.
+  var showsWorkspaceFiles = true
   /// The caller can change the session, so the Pull Requests tab offers its changes.
   var canEdit = true
   /// The session's managed sandbox, for the Pull Requests tab's offline wording.
@@ -50,6 +52,8 @@ struct WorkspacePanelSlots {
     if tabRoutes != nil { slots.openNew = { openNew } }
     slots.agents = agents
     slots.tasks = tasks
+    slots.showsWorkspaceFiles = showsWorkspaceFiles
+    guard showsWorkspaceFiles else { return slots }
     if let panel {
       slots.pullRequests = PullRequestAdapter.state(panel)
       slots.refreshPullRequests = { Task { await panel.reloadPullRequests() } }

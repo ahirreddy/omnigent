@@ -767,6 +767,64 @@ fn minimal_session(extra: &Value) -> SessionSnapshot {
 }
 
 #[test]
+fn workspace_file_access_comes_from_the_session_detail_even_for_hidden_children() {
+    let project = |extra| header_from_snapshot(&minimal_session(&extra), None).unwrap();
+    for (level, shared, allowed) in [
+        (json!(null), false, true),
+        (json!(2), false, true),
+        (json!(1), false, false),
+        (json!(1), true, true),
+    ] {
+        let header = project(json!({
+            "id": "child", "parent_session_id": "parent", "permission_level": level,
+            "share_workspace_files": shared
+        }));
+        let access = header.workspace_file_access.unwrap();
+        assert_eq!(access.editor || access.shared, allowed);
+    }
+    let detail = project(json!({"permission_level": 1}));
+    assert!(!detail.workspace_file_access.unwrap().shared);
+    let row = |level| {
+        SessionListItem::from_value(json!({
+            "id": SESSION, "status": "idle", "created_at": 1, "permission_level": level
+        }))
+        .unwrap()
+    };
+    assert!(
+        header_from_list_item(&row(json!(2)), None)
+            .unwrap()
+            .workspace_file_access
+            .is_none()
+    );
+    let retained = header_from_list_item(&row(Value::Null), Some(&detail)).unwrap();
+    assert_eq!(retained.workspace_file_access, detail.workspace_file_access);
+    let promoted = header_from_list_item(&row(json!(2)), Some(&retained)).unwrap();
+    assert!(promoted.workspace_file_access.unwrap().editor);
+    let revoked = header_from_list_item(&row(json!(1)), Some(&promoted)).unwrap();
+    assert!(!revoked.workspace_file_access.unwrap().editor);
+}
+
+#[test]
+fn workspace_file_access_keeps_newer_permission_when_sidebar_crosses_first_detail() {
+    let mut sync = ConversationSync::new(SESSION);
+    let opening = sync.open_stream();
+    let row = SessionListItem::from_value(json!({
+        "id": SESSION, "status": "idle", "created_at": 1, "permission_level": 1
+    }))
+    .unwrap();
+    sync.handle_list_rows(&[row]).unwrap();
+    let detail = minimal_session(&json!({"permission_level": 2, "share_workspace_files": false}));
+    sync.finish_hydration(&opening, &detail, &[]).unwrap();
+    let access = sync
+        .published()
+        .unwrap()
+        .header
+        .workspace_file_access
+        .unwrap();
+    assert!(!access.editor && !access.shared);
+}
+
+#[test]
 fn an_unknown_status_cannot_become_a_header() {
     let error = header_from_snapshot(
         &minimal_session(&serde_json::json!({"status": "odd"})),

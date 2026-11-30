@@ -32,10 +32,10 @@ public struct WorkspaceInspector: View {
 
   private var tabs: [InspectorTab] { labels.tabs }
 
-  /// The fixed tab on screen; Search falls back to Files when the server has no search.
-  private var shownTab: InspectorTab { tabs.contains(tab) ? tab : .files }
+  /// A hidden selection falls back to the first available tab.
+  private var shownTab: InspectorTab { tabs.contains(tab) ? tab : tabs.first ?? .agents }
 
-  private var documents: InspectorDocuments? { slots.documents }
+  private var documents: InspectorDocuments? { slots.visibleDocuments }
 
   /// A file or diff tab is on screen instead of the fixed tab.
   private var showsDocument: Bool { documents?.selected != nil }
@@ -115,7 +115,7 @@ public struct WorkspaceInspector: View {
       .tint(Theme.secondary)
       .labelsHidden()
       .accessibilityLabel("Right panel tab")
-      .accessibilityHint("Switches between files, changes, pull requests, agents and info")
+      .accessibilityHint("Switches the right panel")
     }
   #endif
 

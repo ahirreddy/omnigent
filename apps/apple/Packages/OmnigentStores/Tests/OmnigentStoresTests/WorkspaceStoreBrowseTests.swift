@@ -7,6 +7,41 @@ import Testing
 @testable import OmnigentStores
 
 extension WorkspaceStoreWriteTests {
+  @Test("Workspace availability survives runner blips and recovers from a confirmed absence")
+  func panelEnvironment() async throws {
+    let server = RouteServer()
+    let available = HttpResponse.json(try recorded("workspace/recorded-environment-default.json"))
+    let noRoot = HttpResponse.json(
+      #"{"id":"default","type":"environment","name":"workspace","metadata":{}}"#)
+    let transient = HttpResponse.json(#"{"error":{"code":"runner_unavailable"}}"#, status: 503)
+    let gitFailure = HttpResponse.json(#"{"error":{"code":"git_status_failed"}}"#, status: 500)
+    server.route(
+      base, method: "GET",
+      replies: [
+        transient, available, gitFailure, noRoot, transient, available, .json("{}", status: 404),
+        available,
+      ])
+    let connection = try await connectedStore(server)
+    let workspace = try #require(connection.workspace("conv_a"))
+    await workspace.checkPanelEnvironment(reconnections: 0)
+    #expect(!workspace.environmentIsAbsent && workspace.lastError != nil)
+    await workspace.checkPanelEnvironment(reconnections: 0)
+    await workspace.checkPanelEnvironment(reconnections: 0)
+    #expect(server.requests(to: base).count == 2)
+    await workspace.checkPanelEnvironment(reconnections: 1)
+    #expect(!workspace.environmentIsAbsent && workspace.environment?.root != nil)
+    await workspace.checkPanelEnvironment(reconnections: 1)
+    #expect(workspace.environmentIsAbsent)
+    await workspace.loadEnvironment()
+    #expect(workspace.environmentIsAbsent)
+    await workspace.loadEnvironment()
+    #expect(!workspace.environmentIsAbsent)
+    await workspace.loadEnvironment()
+    #expect(workspace.environmentIsAbsent && workspace.environment == nil)
+    await workspace.loadEnvironment()
+    #expect(!workspace.environmentIsAbsent)
+  }
+
   @Test("host folders preserve their base and a viewer cannot request them")
   func ownerFolder() async throws {
     let server = RouteServer()

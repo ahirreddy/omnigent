@@ -340,7 +340,7 @@ extension SessionChrome {
       show(tab)
     } else {
       inspectorTab.wrappedValue = tab
-      extras.slots.documents?.showPanel()
+      extras.slots.visibleDocuments?.showPanel()
       showsInspector.wrappedValue = true
     }
   }

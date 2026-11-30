@@ -246,6 +246,8 @@ extension ConversationScreen {
       let binding = $mode
       toggleMode = { binding.wrappedValue = binding.wrappedValue == .chat ? .terminal : .chat }
     }
+    var openChanges: (@MainActor () -> Void)?
+    if extras.slots.showsWorkspaceFiles { openChanges = { chrome.showPanel(.changes) } }
     var actions = SessionCommandActions(
       send: sendCommand,
       interrupt: composer.isRunning ? composerActions.interrupt : nil,
@@ -254,7 +256,7 @@ extension ConversationScreen {
       previousSession: extras.navigation.previousSession,
       nextSession: extras.navigation.nextSession,
       toggleViewMode: toggleMode,
-      openChanges: { chrome.showPanel(.changes) })
+      openChanges: openChanges)
     if chat, let configuration = composer.configuration, configuration.acceptsChanges {
       addModelCommands(to: &actions, configuration: configuration)
     }

@@ -489,6 +489,15 @@ impl SessionSettings {
     }
 }
 
+/// Workspace permission from the session detail, independent of its presence in the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceFileAccess {
+    /// The viewer can edit, or the server runs in single-user mode.
+    pub editor: bool,
+    /// The session explicitly shares files with read-only viewers.
+    pub shared: bool,
+}
+
 /// Session metadata shown with the conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionHeader {
@@ -504,6 +513,8 @@ pub struct SessionHeader {
     pub read_only: bool,
     /// Archived.
     pub archived: bool,
+    /// Workspace permission once a session detail has loaded.
+    pub workspace_file_access: Option<WorkspaceFileAccess>,
     /// The caller's permission level.
     pub permission_level: Option<i64>,
     /// A readable failure of the last turn.
@@ -547,6 +558,7 @@ impl SessionHeader {
             read_only: false,
             archived: false,
             permission_level: None,
+            workspace_file_access: None,
             failure_message: None,
             settings: None,
             sandbox_launch: None,

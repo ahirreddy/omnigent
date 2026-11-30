@@ -358,6 +358,9 @@ pub struct SessionHeader {
     pub read_only: bool,
     /// Archived.
     pub archived: bool,
+    /// Whether this session detail grants workspace file access. Unknown until the detail loads.
+    #[uniffi(default)]
+    pub workspace_files_allowed: Option<bool>,
     /// The caller's permission level.
     pub permission_level: Option<i64>,
     /// A readable failure of the last turn.
@@ -621,6 +624,9 @@ impl From<core::SessionHeader> for SessionHeader {
             read_only: header.read_only,
             archived: header.archived,
             permission_level: header.permission_level,
+            workspace_files_allowed: header
+                .workspace_file_access
+                .map(|access| access.editor || access.shared),
             failure_message: header.failure_message,
             settings: header.settings.map(Into::into),
             is_placeholder: header.metadata_revision.is_none(),

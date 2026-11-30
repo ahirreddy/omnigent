@@ -38,7 +38,7 @@ struct ConversationWiringTests {
     let store = ConversationStore(sessionID: "conv_a", core: try #require(connection.core))
     let header = SessionHeader(
       id: "conv_a", title: "A", status: .idle, readOnly: false, archived: false,
-      permissionLevel: 4, failureMessage: nil,
+      workspaceFilesAllowed: true, permissionLevel: 4, failureMessage: nil,
       settings: settings ?? ConversationFixtures.settings())
     store.apply(revision: 1, change: TranscriptChange(rows: [], header: header, sections: []))
     let opened = Opened()

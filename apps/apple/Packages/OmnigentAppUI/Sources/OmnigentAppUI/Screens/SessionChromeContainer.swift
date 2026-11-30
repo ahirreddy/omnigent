@@ -50,14 +50,16 @@ struct SessionChromeContainer: ViewModifier {
         message: { Text(kept?.failures.messages.joined(separator: "\n") ?? "") }
       )
       .task(id: chat?.conversation.sessionID) { await surface?.load() }
-      .modifier(PanelRefreshWhenSettled(conversation: chat?.conversation, panel: chat?.panel))
+      .modifier(WorkspacePanelReader(chat: chat, kept: kept))
+      .modifier(PanelRefreshWhenSettled(chat: chat))
       .modifier(
         WorkspacePanelDefaults(
           workspace: chat?.workspace, choice: kept.map { Bindable($0.panel).choice } ?? $noChoice)
       )
       .modifier(
         ChangedFilesFollower(
-          revision: chat?.changedFilesRevision ?? Self.noChanges, workspace: chat?.workspace)
+          revision: chat?.changedFilesRevision ?? Self.noChanges,
+          workspace: chat?.showsWorkspaceFiles == true ? chat?.workspace : nil)
       )
       .countsRenders("chrome")
   }
@@ -118,7 +120,9 @@ struct SessionSurface {
     if let fork = forkSession { sessionActions.fork = { _ in fork() } }
     var slots = chat.workspaceSlots(routes: toolRoutes)
     if let linkedFileChat {
-      slots.documents = linkedFileChat.workspaceSlots(routes: linkedFileChat.toolRoutes).documents
+      slots.documents = nil
+      slots.linkedDocuments =
+        linkedFileChat.workspaceSlots(routes: linkedFileChat.toolRoutes).documents
     }
     var extras = ConversationExtras(
       sessionActions: sessionActions, slots: slots,
@@ -131,7 +135,7 @@ struct SessionSurface {
       },
       shareOpened: { Task { await kept.shareStore?.load() } })
     extras.agentCosts = AgentTreeAdapter.costSource(conversation)
-    extras.overviewChanges = chat.workspace?.changes
+    extras.overviewChanges = slots.showsWorkspaceFiles ? chat.workspace?.changes : nil
     extras.terminalSplit = chat.terminalSplitControls(isRegularWidth: true, report: report)
     extras.chooseBrowserTarget = BrowserTargetAdapter.chooser(chat.panel, report: report)
     return extras
@@ -189,7 +193,9 @@ struct SessionSurface {
       toggleMode = { kept.mode = kept.mode == .chat ? .terminal : .chat }
     }
     var openChanges: (@MainActor () -> Void)?
-    if let panel = chat.tabRoutes?.windowPanel { openChanges = { panel.show(.changes) } }
+    if chat.showsWorkspaceFiles, let panel = chat.tabRoutes?.windowPanel {
+      openChanges = { panel.show(.changes) }
+    }
     var commands = SessionCommandActions(
       toggleInspector: { kept.panel.isShown.toggle() },
       previousSession: chat.navigation.previousSession, nextSession: chat.navigation.nextSession,
@@ -203,15 +209,10 @@ struct SessionSurface {
     TranscriptExport.finished(result, report: report)
   }
 
-  /// Reads what the chrome shows that the chat's own view read for itself: who the session is
-  /// shared with, and the right panel's features and pull requests.
+  /// Prepares the window’s session sharing controls and browser target.
   func load() async {
     if kept.shareStore == nil { kept.shareStore = chat.makeShareStore?() }
     await chat.panel?.loadBrowserTarget()
-    // Once per session for the window, as a kept chat read them: not again on each return.
-    guard !kept.hasReadPullRequests else { return }
-    kept.hasReadPullRequests = true
-    await chat.panel?.reloadPullRequests()
   }
 }
 
@@ -233,16 +234,17 @@ private struct SessionChromeCommands: ViewModifier {
 /// Re-reads the session's pull requests after a turn that may have opened or pushed to one.
 /// The turn is read here, so it renders nothing of the chrome.
 private struct PanelRefreshWhenSettled: ViewModifier {
-  let conversation: ConversationStore?
-  let panel: SessionPanelStore?
+  let chat: ConversationContainer?
 
   func body(content: Content) -> some View {
     // Only a turn that ran: a chat that only now opens is not a turn that ended.
-    content.onChange(of: conversation?.isRunning) { wasRunning, running in
+    content.onChange(of: chat?.conversation.isRunning) { wasRunning, running in
       if wasRunning == true, running == false {
-        Task { await panel?.refreshPullRequestsIfShown() }
+        if chat?.showsWorkspaceFiles == true {
+          Task { await chat?.panel?.refreshPullRequestsIfShown() }
+        }
         // The agent may have switched browsers, or the owner answered which one to use.
-        Task { await panel?.loadBrowserTarget() }
+        Task { await chat?.panel?.loadBrowserTarget() }
       }
     }
   }

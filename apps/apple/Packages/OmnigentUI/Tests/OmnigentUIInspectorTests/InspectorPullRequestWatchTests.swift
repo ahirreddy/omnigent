@@ -11,12 +11,14 @@
   struct InspectorPullRequestWatchTests {
     final class Watches {
       var started: [Bool] = []
+      var stopped = 0
     }
 
     /// The scene phase and tab visibility a test moves by hand.
     @Observable final class Place {
       var phase: ScenePhase = .active
       var hidden = false
+      var allowsFiles = false
     }
 
     private struct Host<Content: View>: View {
@@ -58,6 +60,39 @@
       place.hidden = true
       try await settle(screen)
       #expect(watches.started == [false, true])
+    }
+
+    @Test("Granting and revoking access on screen starts and cancels its PR watcher")
+    func accessChanges() async throws {
+      let (watches, place) = (Watches(), Place())
+      let screen = OffscreenWindow(
+        AnyView(PermissionWatch(place: place, watches: watches)), width: 300, height: 100)
+      defer { screen.close() }
+      try await settle(screen)
+      #expect(watches.started.isEmpty)
+      place.allowsFiles = true
+      try await settle(screen)
+      #expect(watches.started == [false])
+      place.allowsFiles = false
+      try await settle(screen)
+      #expect(watches.stopped == 1)
+    }
+
+    private struct PermissionWatch: View {
+      let place: Place
+      let watches: Watches
+
+      var body: some View {
+        var watch: (@MainActor (Bool) async -> Void)?
+        if place.allowsFiles {
+          watch = { resumed in
+            watches.started.append(resumed)
+            try? await Task.sleep(for: .seconds(30))
+            watches.stopped += 1
+          }
+        }
+        return Text("Pull requests").whileVisible(watch).environment(\.scenePhase, .active)
+      }
     }
 
     @Test("The Pull Requests tab watches through its action")

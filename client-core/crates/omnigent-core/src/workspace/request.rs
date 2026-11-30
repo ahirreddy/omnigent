@@ -503,6 +503,7 @@ impl WorkspaceRequest {
             | WorkspaceOperation::WriteFile(_)
             | WorkspaceOperation::DownloadFile(_)
             | WorkspaceOperation::SearchPaths(_) => NotFoundMeaning::Path,
+            WorkspaceOperation::GetEnvironment => NotFoundMeaning::Environment,
             WorkspaceOperation::FileDiff(_) => NotFoundMeaning::Diff,
             WorkspaceOperation::SearchContent(_) => NotFoundMeaning::ContentSearch,
             _ => NotFoundMeaning::Session,

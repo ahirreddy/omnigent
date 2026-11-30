@@ -54,7 +54,7 @@ pub use state::{
     Activity, ActivityKind, Attachment, AttachmentKind, ChangedFile, ChangedFiles,
     ConversationSnapshot, Decision, DetailSection, EVENT_PREFIX, LIVE_PREFIX, MAX_RECORDS,
     QuickAnswer, ReportedValue, Row, RowRole, SessionEventState, SessionHeader, SessionSettings,
-    TurnStatus,
+    TurnStatus, WorkspaceFileAccess,
 };
 
 /// Why an event could not be applied. The reducer state is unchanged.

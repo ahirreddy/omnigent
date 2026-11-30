@@ -210,7 +210,10 @@ extension ConversationContainer {
   /// The right panel's tabs, open files and "Open new" menu; none where the window shows the
   /// session's panel beside every tab.
   var workspaceSlots: WorkspaceSlots {
-    tabRoutes?.windowPanel == nil ? workspaceSlots(routes: toolRoutes) : WorkspaceSlots()
+    guard tabRoutes?.windowPanel != nil else { return workspaceSlots(routes: toolRoutes) }
+    var slots = WorkspaceSlots()
+    slots.showsWorkspaceFiles = showsWorkspaceFiles
+    return slots
   }
 
   /// The right panel's content, with a side chat started and failures reported through `routes`.
@@ -220,7 +223,7 @@ extension ConversationContainer {
       sessionURL: SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID),
       panel: panel, terminals: terminals, tabRoutes: tabRoutes,
       terminalNames: terminalNames, permissionLevel: conversation.header?.permissionLevel,
-      canEdit: !(conversation.header?.readOnly ?? false),
+      showsWorkspaceFiles: showsWorkspaceFiles, canEdit: !(conversation.header?.readOnly ?? false),
       pullRequestSandbox: .of(conversation.header),
       fileSandbox: fileSandbox,
       newSideChat: SessionToolsAdapter.sideChat(conversation, routes: routes),
@@ -278,7 +281,7 @@ extension ConversationContainer {
     extras.switchHost = liveness.switchHost
     extras.executionLogs = ExecutionLogsAdapter.source(conversation)
     extras.agentCosts = AgentTreeAdapter.costSource(conversation)
-    extras.overviewChanges = workspace?.changes
+    extras.overviewChanges = showsWorkspaceFiles ? workspace?.changes : nil
     extras.tasksPreview = { [tasks, conversation, summary] in
       TasksAdapter.preview(tasks: tasks, conversation: conversation, summary: summary)
     }

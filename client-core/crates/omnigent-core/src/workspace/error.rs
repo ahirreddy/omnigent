@@ -239,6 +239,8 @@ pub(super) enum NotFoundMeaning {
     Diff,
     /// Content search: the feature flag, or the session's filesystem.
     ContentSearch,
+    /// A single environment: only a 404 confirms it is absent.
+    Environment,
     /// A listing with no path of its own: the session or its filesystem.
     Session,
 }
@@ -293,7 +295,9 @@ pub(super) fn check(
                 message: failure.message_or(generic),
             }
         }
-        500 if failure.code.as_deref() == Some("git_status_failed") => {
+        500 if meaning != NotFoundMeaning::Environment
+            && failure.code.as_deref() == Some("git_status_failed") =>
+        {
             WorkspaceError::ChangesUnavailable {
                 message: failure.message_or(generic),
             }

@@ -34,7 +34,8 @@ pub use older::{HistoryItems, HistoryPaging, OlderHistoryRequest};
 use crate::reducer::{
     ChangeSet, ConversationSnapshot, Decision, Effects, LiveReducer, ProjectionError, ReducerError,
     ReportedValue, Row, SessionEventState, SessionHeader, SessionSettings, TurnStatus,
-    decode_event, diff_rows, drop_handback_results, interrupted_reply, project_item, sections,
+    WorkspaceFileAccess, decode_event, diff_rows, drop_handback_results, interrupted_reply,
+    project_item, sections,
 };
 use crate::sandbox_state::SandboxProfileName;
 
@@ -256,6 +257,7 @@ struct HeaderPatch<'a> {
     pending: bool,
     title: &'a Field<String>,
     permission_level: &'a Field<i64>,
+    shared_files: Option<bool>,
     archived: &'a Field<bool>,
     failure_message: Option<String>,
     settings: SettingsPatch,
@@ -293,6 +295,22 @@ impl HeaderPatch<'_> {
             Field::Null => true,
             Field::Absent => previous.is_none_or(|p| p.read_only),
         };
+        let workspace_file_access = self
+            .shared_files
+            .map(|shared| WorkspaceFileAccess {
+                editor: permission_level.is_none_or(|level| level >= 2),
+                shared,
+            })
+            .or_else(|| {
+                previous
+                    .and_then(|p| p.workspace_file_access)
+                    .map(|mut access| {
+                        if let Field::Present(level) = self.permission_level {
+                            access.editor = *level >= 2;
+                        }
+                        access
+                    })
+            });
         let archived = match self.archived {
             Field::Present(archived) => *archived,
             Field::Null => false,
@@ -314,6 +332,7 @@ impl HeaderPatch<'_> {
             read_only,
             archived,
             permission_level,
+            workspace_file_access,
             failure_message: self.failure_message,
             settings: Some(settings),
             sandbox_launch: None,
@@ -339,6 +358,13 @@ pub fn header_from_snapshot(
         pending: !session.pending_elicitations.is_empty(),
         title: &session.title,
         permission_level: &session.permission_level,
+        shared_files: Some(
+            session
+                .share_workspace_files
+                .value()
+                .copied()
+                .unwrap_or(false),
+        ),
         archived: &session.archived,
         failure_message: session.failure_message().map(str::to_owned),
         settings: SettingsPatch {
@@ -393,6 +419,7 @@ pub fn header_from_list_item(
             .is_some_and(|count| *count > 0),
         title: &row.title,
         permission_level: &row.permission_level,
+        shared_files: None,
         archived: &row.archived,
         failure_message,
         settings: SettingsPatch {
@@ -653,6 +680,7 @@ impl MetadataLedger {
             known.settings != header.settings
                 || known.status != header.status
                 || known.read_only != header.read_only
+                || known.workspace_file_access != header.workspace_file_access
                 || known.archived != header.archived
         });
         if changed {
@@ -1215,6 +1243,14 @@ impl ConversationSync {
             // Newer settings stand, but no earlier read knows the turn status better than this one.
             Some(newer) => SessionHeader {
                 status: read.status,
+                workspace_file_access: newer.workspace_file_access.or_else(|| {
+                    read.workspace_file_access.map(|mut access| {
+                        if let Some(level) = newer.permission_level {
+                            access.editor = level >= 2;
+                        }
+                        access
+                    })
+                }),
                 ..newer.clone()
             },
             None => read,

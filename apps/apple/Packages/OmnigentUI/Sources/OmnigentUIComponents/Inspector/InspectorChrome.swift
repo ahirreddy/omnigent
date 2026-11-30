@@ -153,7 +153,7 @@ private struct WorkspaceInspectorPresentation: ViewModifier {
         if isPresented, maximized {
           // A file in full screen leaves it on Escape, keeping its tab, as the web's viewer does.
           panel.fullScreenEscape(
-            isActive: handlesShortcuts && slots.documents?.selected != nil
+            isActive: handlesShortcuts && slots.visibleDocuments?.selected != nil
           ) { maximized = false }
         }
       }
@@ -175,7 +175,7 @@ private struct WorkspaceInspectorPresentation: ViewModifier {
   @ViewBuilder private var shortcuts: some View {
     if handlesShortcuts {
       Group {
-        if slots.search != nil {
+        if slots.showsWorkspaceFiles, slots.search != nil {
           Button("Search Files") { show(.search) }
             .keyboardShortcut(AppShortcuts.searchWorkspace)
         }
@@ -193,7 +193,7 @@ private struct WorkspaceInspectorPresentation: ViewModifier {
 
   private func show(_ panel: InspectorTab) {
     tab = panel
-    slots.documents?.showPanel()
+    slots.visibleDocuments?.showPanel()
     shows = true
   }
 }

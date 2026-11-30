@@ -103,6 +103,44 @@
       #expect(try !screen.shows("agents slot"))
     }
 
+    @Test("A hidden workspace selection and its open document fall back to a permitted tab")
+    func hiddenWorkspace() throws {
+      let host = WorkspaceHost()
+      host.tab = .pullRequests
+      host.selectedDocument = "one"
+      let screen = workspacePanel(
+        host,
+        slots: { host in
+          var slots = slotsWithDocuments(host)
+          slots.showsWorkspaceFiles = false
+          return slots
+        })
+      defer { screen.close() }
+      #expect(try screen.shows("agents slot"))
+      #expect(try !screen.shows("viewer of one"))
+      #expect(try !screen.shows("files slot"))
+      try screen.clickControl(at: 1)
+      #expect(host.tab == .info)
+      #expect(try screen.shows("Status"))
+    }
+
+    @Test("A permitted linked child document can open with the parent's file tabs hidden")
+    func permittedChildDocument() throws {
+      let host = WorkspaceHost()
+      host.selectedDocument = "two"
+      let screen = workspacePanel(
+        host,
+        slots: { host in
+          var slots = WorkspaceSlots()
+          slots.showsWorkspaceFiles = false
+          slots.linkedDocuments = host.documents
+          return slots
+        })
+      defer { screen.close() }
+      #expect(try screen.shows("viewer of two"))
+      #expect(try !screen.shows("Files"))
+    }
+
     @Test("Without content from the app, each tab has its own fallback")
     func fallbacks() throws {
       let host = WorkspaceHost()

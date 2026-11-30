@@ -168,7 +168,7 @@ struct ConversationContainer: View {
       }
       await composer.loadSkills()
     }
-    .task { if !windowLoadsPanel { await panel?.reloadPullRequests() } }
+    .modifier(WorkspacePanelReader(chat: windowLoadsPanel ? nil : self))
     .task { if !windowLoadsPanel { await panel?.loadBrowserTarget() } }
     // The composer's chip keeps its PRs' checks and merge state current.
     .whileVisible(composerWatch)
@@ -188,7 +188,7 @@ struct ConversationContainer: View {
     .onChange(of: conversation.isRunning) { _, running in
       Task { await composer.drainQueue(isRunning: running) }
       if !running, !windowLoadsPanel {
-        Task { await panel?.refreshPullRequestsIfShown() }
+        if showsWorkspaceFiles { Task { await panel?.refreshPullRequestsIfShown() } }
         Task { await panel?.loadBrowserTarget() }
       }
     }
@@ -208,14 +208,14 @@ struct ConversationContainer: View {
 
   /// Keeps the composer chip's PRs current while the chat shows.
   private var composerWatch: (@MainActor (Bool) async -> Void)? {
-    guard let panel else { return nil }
+    guard showsWorkspaceFiles, let panel else { return nil }
     return { resumed in await panel.watch(.composer, resumed: resumed) }
   }
 
   /// The workspace this chat's own right panel shows; none where the window shows the
   /// session's panel and follows its files itself.
   private var ownPanelWorkspace: WorkspaceBrowserModel? {
-    tabRoutes?.windowPanel == nil ? workspace : nil
+    tabRoutes?.windowPanel == nil && showsWorkspaceFiles ? workspace : nil
   }
 
   /// The chat's own panel: whether it shows, by the chat's choice or else the default where
@@ -240,23 +240,15 @@ struct ConversationContainer: View {
       composer.placeholder = SideChatCopy.placeholder
     }
     let indicators = SessionToolsAdapter.indicators(conversation, screen: screen)
-    let pullRequest = SessionToolsAdapter.pullRequestLabel(panel)
+    let filePanel = showsWorkspaceFiles ? panel : nil
+    let pullRequest = SessionToolsAdapter.pullRequestLabel(filePanel)
     if !indicators.isEmpty || pullRequest != nil {
       var tray = composer.tray ?? ComposerTray()
       tray.indicators = indicators
-      SessionToolsAdapter.setPullRequests(panel, label: pullRequest, on: &tray)
+      SessionToolsAdapter.setPullRequests(filePanel, label: pullRequest, on: &tray)
       composer.tray = tray
     }
     return composer
-  }
-
-  func showPullRequestInspector() {
-    if let panel = tabRoutes?.windowPanel {
-      panel.show(.pullRequests)
-    } else {
-      inspectorTab = .pullRequests
-      panelRoute.choice = .open
-    }
   }
 
   /// What the Add menu and the tray's indicators open.
@@ -279,11 +271,17 @@ struct ConversationContainer: View {
   }
 
   /// Shows the right panel on the Tasks tab: the window's, or this chat's own.
-  func showTasks() {
+  func showTasks() { showPanel(.tasks) }
+
+  func showPullRequestInspector() {
+    if showsWorkspaceFiles { showPanel(.pullRequests) }
+  }
+
+  private func showPanel(_ tab: InspectorTab) {
     if let panel = tabRoutes?.windowPanel {
-      panel.show(.tasks)
+      panel.show(tab)
     } else {
-      inspectorTab = .tasks
+      inspectorTab = tab
       panelRoute.choice = .open
     }
   }

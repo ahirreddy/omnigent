@@ -28,15 +28,27 @@ nonisolated public enum InspectorTab: String, Hashable, Sendable, CaseIterable, 
   /// - Parameters:
   ///   - hasSearch: The panel has content search.
   ///   - hasTasks: The panel has the Tasks tab.
+  ///   - showsWorkspaceFiles: The session permits browsing and has a workspace.
   /// - Returns: The tabs.
-  static func shown(hasSearch: Bool, hasTasks: Bool = false) -> [Self] {
-    allCases.filter { ($0 != .search || hasSearch) && ($0 != .tasks || hasTasks) }
+  static func shown(hasSearch: Bool, hasTasks: Bool = false, showsWorkspaceFiles: Bool = true)
+    -> [Self]
+  {
+    allCases.filter {
+      switch $0 {
+      case .files, .changes, .pullRequests: showsWorkspaceFiles
+      case .search: showsWorkspaceFiles && hasSearch
+      case .tasks: hasTasks
+      case .agents, .info: true
+      }
+    }
   }
 
   /// The tabs `slots` shows, in order.
   @MainActor
   static func shown(_ slots: WorkspaceSlots) -> [Self] {
-    shown(hasSearch: slots.search != nil, hasTasks: slots.tasks?.isShown() == true)
+    shown(
+      hasSearch: slots.search != nil, hasTasks: slots.tasks?.isShown() == true,
+      showsWorkspaceFiles: slots.showsWorkspaceFiles)
   }
 
   /// The label.
@@ -213,6 +225,8 @@ nonisolated public enum PullRequestsPanelState: Hashable, Sendable {
 /// file and diff tabs, the Pull Requests list and the "Open new" menu. `nil` shows the
 /// built-in fallback.
 public struct WorkspaceSlots {
+  /// The viewer may browse this session’s workspace and it has not been confirmed absent.
+  public var showsWorkspaceFiles = true
   /// The Files tab.
   public var files: AnyView?
   /// The Changes tab.
@@ -221,6 +235,12 @@ public struct WorkspaceSlots {
   public var search: AnyView?
   /// The open file and diff tabs.
   public var documents: InspectorDocuments?
+  /// A document from an independently permitted child in this session’s tab strip.
+  public var linkedDocuments: InspectorDocuments?
+  /// The open viewer belonging to the session that supplies its file reads.
+  var visibleDocuments: InspectorDocuments? {
+    linkedDocuments ?? (showsWorkspaceFiles ? documents : nil)
+  }
   /// The Pull Requests tab; `nil` lists the conversation's `pullRequests`.
   public var pullRequests: PullRequestsPanelState?
   /// Re-reads the pull requests; called when the tab shows.

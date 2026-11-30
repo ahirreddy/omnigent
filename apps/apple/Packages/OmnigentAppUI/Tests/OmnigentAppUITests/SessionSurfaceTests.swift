@@ -49,6 +49,26 @@ extension ConversationWiringTests {
       choice: choice, reveals: reveals)
   }
 
+  @Test("Both inspector placements follow the session detail's workspace grant")
+  func workspaceGrantInBothPanels() async throws {
+    let chrome = try await chrome()
+    let chat = chrome.wired.container
+    var header = try #require(chat.conversation.header)
+    header.workspaceFilesAllowed = nil
+    chat.conversation.apply(
+      revision: 2, change: TranscriptChange(rows: [], header: header, sections: []))
+    #expect(!chat.workspaceSlots.showsWorkspaceFiles, "A sidebar level alone does not grant files")
+    for (index, allowed) in [true, false, true].enumerated() {
+      header.permissionLevel = 1
+      header.workspaceFilesAllowed = allowed
+      chat.conversation.apply(
+        revision: UInt64(index + 3),
+        change: TranscriptChange(rows: [], header: header, sections: []))
+      #expect(chat.workspaceSlots.showsWorkspaceFiles == allowed)
+      #expect(chrome.surface.chrome.extras.slots.showsWorkspaceFiles == allowed)
+    }
+  }
+
   @Test("The panel's links open through the window, and one that would not open is reported")
   func chromeLinks() async throws {
     let chrome = try await chrome()
