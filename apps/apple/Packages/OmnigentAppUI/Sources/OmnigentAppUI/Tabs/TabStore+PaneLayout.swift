@@ -1,3 +1,4 @@
+import CoreGraphics
 public import OmnigentUIComponents
 
 extension TabStore {
@@ -46,13 +47,24 @@ extension TabStore {
 
   /// Remove a pane while keeping its tab open.
   func hidePane(_ id: String) {
-    guard let tree = currentLayout, let index = tree.keys.firstIndex(of: id),
-      let remaining = tree.removing(id)
+    guard let tree = currentLayout, tree.keys.contains(id), let remaining = tree.removing(id),
+      let focus = focusAfterRemoving(id, from: tree, remaining: remaining)
     else { return }
-    let keys = remaining.keys
-    let focus =
-      selectedID.flatMap { keys.contains($0) ? $0 : nil } ?? keys[min(index, keys.count - 1)]
     setLayout(remaining, focus: focus)
+  }
+
+  /// Keep focus in the pane that expands under the old pane's center.
+  func focusAfterRemoving(
+    _ id: String, from tree: PaneLayout<String>, remaining: PaneLayout<String>
+  ) -> String? {
+    if case .pane(let only) = remaining { return only }
+    if let selectedID, selectedID != id, remaining.keys.contains(selectedID) { return selectedID }
+    let area = CGRect(x: 0, y: 0, width: 1, height: 1)
+    guard let old = tree.geometry(in: area).panes.first(where: { $0.key == id }) else {
+      return remaining.keys.first
+    }
+    let center = CGPoint(x: old.frame.midX, y: old.frame.midY)
+    return remaining.geometry(in: area).panes.first { $0.frame.contains(center) }?.key
   }
 
   /// The adjacent visible tab in pane-number order, wrapping at either end.

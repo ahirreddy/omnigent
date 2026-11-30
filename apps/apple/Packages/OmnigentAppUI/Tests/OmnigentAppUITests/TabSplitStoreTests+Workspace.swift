@@ -83,6 +83,42 @@ extension TabSplitStoreTests {
     #expect(store.selectedID == chat && store.currentLayout?.paneNumbers.isEmpty == true)
   }
 
+  @Test("Close and hide keep keyboard focus where the selected pane was", arguments: [false, true])
+  func focusAfterClosingNestedPane(hide: Bool) throws {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "session")).id
+    store.splitPane(chat, axis: .columns)
+    let right = try #require(store.selectedID)
+    store.splitPane(chat, axis: .rows)
+    let lowerLeft = try #require(store.selectedID)
+    store.splitPane(right, axis: .rows)
+    let lowerRight = try #require(store.selectedID)
+
+    store.select(lowerLeft)
+    if hide { store.hidePane(lowerLeft) } else { store.requestClosePane(lowerLeft) }
+    #expect(store.selectedID == chat)
+    #expect((store.tab(lowerLeft) != nil) == hide)
+    store.select(lowerRight)
+    if hide { store.hidePane(lowerRight) } else { store.requestClosePane(lowerRight) }
+    #expect(store.selectedID == right)
+    #expect(store.visibleIDs == [chat, right])
+  }
+
+  @Test("Hiding a whole column focuses the resized pane underneath its old center")
+  func focusAfterClosingColumn() throws {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "session")).id
+    store.splitPane(chat, axis: .columns)
+    let right = try #require(store.selectedID)
+    store.splitPane(right, axis: .rows)
+    let lower = try #require(store.selectedID)
+    store.resizePane(at: [1], to: 0.25)
+    store.select(chat)
+    store.requestClosePane(chat)
+    #expect(store.selectedID == lower)
+    #expect(store.currentLayout?.keys == [right, lower])
+  }
+
   @Test("Mixed splits, moves and resizes survive a session restore")
   func workspacePanes() throws {
     let store = TabStore()

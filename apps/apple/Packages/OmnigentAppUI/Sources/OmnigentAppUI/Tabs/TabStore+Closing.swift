@@ -230,7 +230,11 @@ extension TabStore {
     if let layout {
       let remaining = layout.removing(tab.id)
       if case .split = remaining { self.layout = remaining } else { self.layout = nil }
-      if selectedID == tab.id { selectedID = remaining?.keys.first ?? tabs.first?.id }
+      if selectedID == tab.id {
+        selectedID =
+          remaining.flatMap { focusAfterRemoving(tab.id, from: layout, remaining: $0) }
+          ?? tabs.first?.id
+      }
     } else if let split {
       leaveSplit(tab.id, at: index, split: split)
     } else if selectedID == tab.id {
