@@ -134,10 +134,10 @@ private struct PaneLayoutEditor: View {
               Button("Hide Pane") { hide(focused) }
                 .help("Keep this tab open in the tab strip")
             }
-            if let closeTab {
-              Button("Close Tab") { closeTab(focused) }
-                .help("Close \(title(focused))")
-            }
+          }
+          if let closeTab {
+            Button("Close Tab") { closeTab(focused) }
+              .help("Close \(title(focused))")
           }
         }
         if let split {

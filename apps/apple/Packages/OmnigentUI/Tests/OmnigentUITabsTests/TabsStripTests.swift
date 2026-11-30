@@ -13,12 +13,14 @@
   struct TabsStripTests {
     @Test(
       "The arranger swaps panes and closes a closable tab after dismissal",
-      arguments: [false, true])
-    func arrangePanes(closable: Bool) async throws {
+      arguments: [false, true], [false, true])
+    func arrangePanes(closable: Bool, split: Bool) async throws {
       var state = TabFixture.pair
       state.tabs[0].isClosable = closable
-      state.paneLayout = .split(
-        axis: .columns, ratio: 0.5, first: .pane("one"), second: .pane("two"))
+      state.paneLayout =
+        split
+        ? .split(axis: .columns, ratio: 0.5, first: .pane("one"), second: .pane("two"))
+        : .pane("one")
       var actions = TabSpy().basicActions
       state.selectedID = "one"
       var applied: [String] = []
@@ -34,15 +36,17 @@
       let editor = try #require(screen.window.attachedSheet?.contentView)
       let text = try screen.shownText(under: editor)
       #expect(text.contains("Arrange Panes"))
-      #expect(text.contains("Move or Swap…"))
+      #expect(text.contains("Move or Swap…") == split)
       #expect(text.contains("Close Tab") == closable)
-      try screen.clickControl(at: screen.controlFrames.count - (closable ? 2 : 1))
-      #expect(try screen.shows("Choose a destination pane"))
-      let tiles = screen.controlFrames.filter { $0.height > 64 }
-      let right = try #require(tiles.max { $0.midX < $1.midX })
-      try screen.click(CGPoint(x: right.midX, y: right.midY))
-      #expect(applied == ["two", "one"])
-      #expect(try screen.shows("Move or Swap…"))
+      if split {
+        try screen.clickControl(at: screen.controlFrames.count - (closable ? 2 : 1))
+        #expect(try screen.shows("Choose a destination pane"))
+        let tiles = screen.controlFrames.filter { $0.height > 64 }
+        let right = try #require(tiles.max { $0.midX < $1.midX })
+        try screen.click(CGPoint(x: right.midX, y: right.midY))
+        #expect(applied == ["two", "one"])
+        #expect(try screen.shows("Move or Swap…"))
+      }
       if closable {
         try screen.clickControl(at: screen.controlFrames.count - 1)
         #expect(await screen.waitUntil { closed == "one" && screen.window.attachedSheet == nil })
