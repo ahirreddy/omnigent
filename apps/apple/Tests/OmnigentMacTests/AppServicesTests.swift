@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OmnigentAppBrowser
 import OmnigentAppUI
@@ -299,6 +300,59 @@ struct AppServicesTests {
 }
 
 extension AppServicesTests {
+  @Test func titlebarCommandsUseOnlyTheKeyWindow() throws {
+    let scratch = try TestScratch()
+    defer { scratch.remove() }
+    let services = scratch.services
+    let first = UUID()
+    let second = UUID()
+    var closed: [UUID] = []
+    let settings = SettingsNavigator()
+    for id in [first, second] {
+      var actions = TabCommandActions()
+      actions.closeTab = { closed.append(id) }
+      services.tabContext(for: id, settings: settings).reportCommands?(actions)
+    }
+    let registry = services.desktop.registry
+    registry.setKey(first, isKey: true)
+    services.keyWindowTabCommands?.closeTab?()
+    registry.setKey(second, isKey: true)
+    registry.setKey(first, isKey: false)
+    services.keyWindowTabCommands?.closeTab?()
+    #expect(closed == [first, second])
+    settings.open()
+    #expect(services.keyWindowTabCommands == nil)
+    settings.close()
+    #expect(services.keyWindowTabCommands != nil)
+    services.windowClosed(second)
+    #expect(services.keyWindowTabCommands == nil)
+  }
+
+  @Test func tabShortcutsRespectProtectedTabsAndOtherModifierCombinations() throws {
+    let scratch = try TestScratch()
+    defer { scratch.remove() }
+    let services = scratch.services
+    let window = UUID()
+    let context = services.tabContext(for: window, settings: SettingsNavigator())
+    services.desktop.registry.setKey(window, isKey: true)
+    var opened = 0
+    var closed = 0
+    var actions = TabCommandActions(newTab: { opened += 1 }, count: 1)
+    context.reportCommands?(actions)
+    #expect(services.performTabShortcut("t", modifiers: .command))
+    #expect(services.performTabShortcut("w", modifiers: .command))
+    #expect(!services.performTabShortcut("w", modifiers: [.command, .shift]))
+    #expect(!services.performTabShortcut("t", modifiers: [.command, .option]))
+    actions.closeTab = { closed += 1 }
+    context.reportCommands?(actions)
+    #expect(services.performTabShortcut("w", modifiers: .command))
+    context.reportCommands?(TabCommandActions())
+    #expect(!services.performTabShortcut("w", modifiers: .command))
+    context.reportCommands?(nil)
+    #expect(!services.performTabShortcut("t", modifiers: .command))
+    #expect(opened == 1 && closed == 1)
+  }
+
   @Test func aLaunchThatDeclinesTheNotificationPromptNeverAsks() async throws {
     let permission = Permission(.notDetermined)
     let scratch = try TestScratch(

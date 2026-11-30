@@ -78,6 +78,7 @@ struct OmnigentMacApp: App {
   var body: some Scene {
     let services = appDelegate.services
     let desktop = services.desktop
+    let tabCommands = services.keyWindowTabCommands
     let defaultServerURL = Self.newWindowServerURL(desktop: desktop)
     ServerWindowScene(
       defaultServerURL: defaultServerURL,
@@ -93,7 +94,16 @@ struct OmnigentMacApp: App {
       BrowserCommands()
       // The focused browser tab's menu. Edit > Find and View > Zoom already route to the page.
       BrowserTabCommands(includesFindAndZoom: false)
-      OmnigentTabCommands(closeWindow: { NSApp.keyWindow?.performClose(nil) })
+      OmnigentTabCommands(
+        windowActions: tabCommands,
+        resolveWindowActions: {
+          guard let actions = services.keyWindowTabCommands, let window = NSApp.keyWindow,
+            window.sheetParent == nil, window.attachedSheet == nil
+          else {
+            return nil
+          }
+          return actions
+        }, closeWindow: { NSApp.keyWindow?.performClose(nil) })
       OmnigentSessionCommands()
       if DebugCommands.isEnabled {
         DebugCommands()
@@ -126,6 +136,8 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
 
   /// Set when hosting tests: the delegate's state lives here, not with the user's.
   let testHostIsolation: TestHost.Isolation?
+
+  private var tabKeyMonitor: Any?
 
   /// App-wide services, created with the delegate's `DesktopController`.
   private(set) lazy var services =
@@ -211,6 +223,16 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     #endif
     Self.install(Self.appKitGuards, logger: services.logger)
     services.bind()
+    if !Self.isTestHost, tabKeyMonitor == nil {
+      tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        guard let window = NSApp.keyWindow, event.window === window,
+          window.sheetParent == nil, window.attachedSheet == nil,
+          self?.services.performTabShortcut(
+            event.charactersIgnoringModifiers?.lowercased(), modifiers: event.modifierFlags) == true
+        else { return event }
+        return nil
+      }
+    }
     takeNotificationTaps(notification, isTestHost: Self.isTestHost)
   }
 

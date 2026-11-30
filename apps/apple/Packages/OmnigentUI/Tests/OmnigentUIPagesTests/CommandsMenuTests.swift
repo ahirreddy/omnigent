@@ -11,6 +11,7 @@
   @MainActor
   private final class MenuLog {
     var calls: [String] = []
+    var tabActions = TabCommandActions()
 
     func log(_ name: String) -> @MainActor () -> Void {
       { [self] in calls.append(name) }
@@ -43,8 +44,7 @@
       get throws { try openMenu(control: 0) }
     }
 
-    /// Checks an item's shortcut, then runs it and checks what it did. A table of checks can
-    /// share one opened `menu`; otherwise this opens it.
+    /// Checks the shortcut and runs the item in a new or already open menu.
     fileprivate func expect(
       _ title: String, _ shortcut: KeyboardShortcut?, runs call: String, log: MenuLog,
       in menu: NSMenu? = nil
@@ -332,23 +332,23 @@
       #expect(try without.items.item(named: "New Tab")?.isEnabled == false)
     }
 
-    @Test("Close Tab closes the tab, and Close Window the window")
-    func closeTab() throws {
+    @Test("An open File menu closes the selected tab, or the window when empty")
+    func closeAfterWindowChange() throws {
       let log = MenuLog()
-      let screen = window(CloseMenuItems(actions: allActions(log), closeWindow: log.log("window")))
+      let screen = window(
+        CloseMenuItems(
+          actions: log.tabActions, closeWindow: log.log("window"), resolve: { log.tabActions }))
       defer { screen.close() }
-      try screen.expect("Close Tab", AppShortcuts.closeTab, runs: "close", log: log)
-      try screen.expect("Close Window", AppShortcuts.closeWindow, runs: "window", log: log)
-    }
-
-    @Test("With no tab left Close Tab closes the window")
-    func closeWindowWithoutTabs() throws {
-      let log = MenuLog()
-      var actions = allActions(log, count: 0)
-      actions.closeTab = nil
-      let screen = window(CloseMenuItems(actions: actions, closeWindow: log.log("window")))
-      defer { screen.close() }
-      try screen.expect("Close Tab", AppShortcuts.closeTab, runs: "window", log: log)
+      let menu = try screen.items
+      try screen.expect("Close Tab", AppShortcuts.closeTab, runs: "window", log: log, in: menu)
+      log.tabActions = allActions(log)
+      try screen.expect("Close Tab", AppShortcuts.closeTab, runs: "close", log: log, in: menu)
+      try screen.expect(
+        "Close Window", AppShortcuts.closeWindow, runs: "window", log: log, in: menu)
+      log.tabActions.closeTab = nil
+      log.calls = []
+      try screen.choose("Close Tab", in: menu)
+      #expect(log.calls.isEmpty)
     }
 
     @Test("A tab that can't close disables Close Tab instead of closing the window")

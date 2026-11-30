@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OSLog
 import Observation
@@ -51,6 +52,24 @@ final class AppServices {
   let browserTabs: BrowserTabHost
   /// Saves and restores each window's tabs; `nil` when Application Support is unavailable.
   let tabPersistence: TabPersistence?
+  /// Scene focus can be empty while AppKit's titlebar is the first responder.
+  private var windowTabCommands: [UUID: @MainActor () -> TabCommandActions?] = [:]
+
+  var keyWindowTabCommands: TabCommandActions? {
+    guard let key = desktop.registry.keyWindow else { return nil }
+    return windowTabCommands[key]?()
+  }
+
+  /// AppKit caches shortcut availability separately from an open File menu.
+  func performTabShortcut(_ key: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+    guard modifiers.intersection([.command, .shift, .control, .option, .function]) == .command,
+      key == "t" || key == "w", let actions = keyWindowTabCommands
+    else { return false }
+    if key == "w" { return actions.handleCloseTab() }
+    actions.newTab()
+    return true
+  }
+
   /// The floating New Agent panel and its system-wide shortcut.
   @ObservationIgnored let floatingNewAgent: FloatingNewAgentHost
   /// Set when the app starts quitting, so closing windows keep their saved tabs.
@@ -150,10 +169,24 @@ final class AppServices {
     flushDrafts()
   }
 
+  /// Registers the window's tab menu while the connected content is visible.
+  func tabContext(for window: UUID, settings: SettingsNavigator) -> TabWindowContext {
+    TabWindowContext(
+      window: window, persistence: tabPersistence, browser: browserTabs,
+      reportCommands: { [weak self] commands in
+        guard let commands else {
+          self?.windowTabCommands[window] = nil
+          return
+        }
+        self?.windowTabCommands[window] = { settings.isPresented ? nil : commands }
+      })
+  }
+
   /// A server window closed: unless the app is quitting, its page is forgotten and its browser
   /// pages close (sessions keep their saved tabs).
   /// - Parameter window: The window's instance.
   func windowClosed(_ window: UUID) {
+    windowTabCommands[window] = nil
     guard !isTerminating else { return }
     tabPersistence?.windowClosed(window)
     browserTabs.windowClosed(window)

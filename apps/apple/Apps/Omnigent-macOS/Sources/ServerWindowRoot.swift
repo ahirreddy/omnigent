@@ -69,8 +69,7 @@ struct ServerWindowRoot: View {
       // Under Settings nobody is reading the chat, so its turns notify.
       isWindowFocused: appearsActive && !settings.isPresented,
       openInNewWindow: { sessionID in openNewWindow(on: sessionID) },
-      tabContext: TabWindowContext(
-        window: id.instance, persistence: services.tabPersistence, browser: services.browserTabs),
+      tabContext: services.tabContext(for: id.instance, settings: settings),
       serverSwitching: serverSwitching(session, openSettingsAt: .settingsPage(settings))
     )
     .modifier(HostManagerPresentation(server: isReady ? id.serverURL : nil))

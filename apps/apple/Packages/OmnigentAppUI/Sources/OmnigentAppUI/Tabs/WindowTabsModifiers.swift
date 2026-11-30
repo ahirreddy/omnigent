@@ -14,7 +14,12 @@ struct TabCommandsPublishing: ViewModifier {
   let relay: FocusedActionsRelay<TabCommandActions>
 
   func body(content: Content) -> some View {
-    content.focusedSceneValue(\.tabCommands, relay.publish(tabs.commands))
+    let commands = relay.publish(tabs.commands)
+    content.focusedSceneValue(\.tabCommands, commands)
+      .onChange(of: commands?.menuSignature, initial: true) {
+        tabs.context.reportCommands?(commands)
+      }
+      .onDisappear { tabs.context.reportCommands?(nil) }
   }
 }
 

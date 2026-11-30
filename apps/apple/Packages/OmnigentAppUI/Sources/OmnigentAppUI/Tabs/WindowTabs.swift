@@ -3,7 +3,7 @@ import OmnigentCoreFFI
 import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentTerminalStores
-import OmnigentUIComponents
+public import OmnigentUIComponents
 
 /// What a window gives its tabs: its id, where tabs are saved, and the browser.
 public struct TabWindowContext {
@@ -14,18 +14,24 @@ public struct TabWindowContext {
   /// The browser for browser tabs; `nil` offers no Browser.
   public var browser: (any BrowserTabHosting)?
 
+  /// Publishes this window's tab commands to the desktop menu while the titlebar has focus.
+  public var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
+
   /// Creates a context.
   /// - Parameters:
   ///   - window: The window id.
   ///   - persistence: Tab saving.
   ///   - browser: The browser host.
+  ///   - reportCommands: Receives command changes and clears them when the content leaves.
   public init(
     window: UUID = UUID(), persistence: TabPersistence? = nil,
-    browser: (any BrowserTabHosting)? = nil
+    browser: (any BrowserTabHosting)? = nil,
+    reportCommands: (@MainActor (TabCommandActions?) -> Void)? = nil
   ) {
     self.window = window
     self.persistence = persistence
     self.browser = browser
+    self.reportCommands = reportCommands
   }
 }
 

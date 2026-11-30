@@ -50,6 +50,15 @@ public struct TabCommandActions {
   /// The page Back left, or a browser tab's next page (Command-]).
   public var goForward: (@MainActor () -> Void)?
 
+  /// Handles Close Tab, including a protected selection. An empty window may handle Close itself.
+  @MainActor public func handleCloseTab() -> Bool {
+    if let closeTab {
+      closeTab()
+      return true
+    }
+    return count >= 1
+  }
+
   /// Creates the actions.
   /// - Parameters:
   ///   - newTab: New tab.
@@ -120,22 +129,36 @@ public struct PageBackAction {
 /// `closeWindow`, which is also File > Close Window (Shift-Command-W). A tab that cannot close (a
 /// session's primary chat) disables Close Tab rather than closing the window.
 public struct OmnigentTabCommands: Commands {
-  @FocusedValue(\.tabCommands) private var actions
+  @FocusedValue(\.tabCommands) private var focusedActions
+  private let windowActions: TabCommandActions?
+  private let resolveWindowActions: (@MainActor () -> TabCommandActions?)?
+  private var actions: TabCommandActions? {
+    resolveWindowActions == nil ? focusedActions : windowActions
+  }
   private let closeWindow: (@MainActor () -> Void)?
 
   /// Creates the commands.
-  /// - Parameter closeWindow: Closes the key window (the Mac); `nil` where windows do not close.
-  public init(closeWindow: (@MainActor () -> Void)? = nil) {
+  /// - Parameters:
+  ///   - windowActions: Commands for the key window when AppKit owns keyboard focus.
+  ///   - resolveWindowActions: Looks up the active tab when a cached menu item is chosen.
+  ///   - closeWindow: Closes the key window on platforms that support it.
+  public init(
+    windowActions: TabCommandActions? = nil,
+    resolveWindowActions: (@MainActor () -> TabCommandActions?)? = nil,
+    closeWindow: (@MainActor () -> Void)? = nil
+  ) {
+    self.windowActions = windowActions
+    self.resolveWindowActions = resolveWindowActions
     self.closeWindow = closeWindow
   }
 
   /// The menus.
   public var body: some Commands {
     CommandGroup(after: .newItem) {
-      NewTabMenuItem(actions: actions)
+      NewTabMenuItem(actions: actions, resolve: resolveWindowActions)
     }
     CommandGroup(replacing: .saveItem) {
-      CloseMenuItems(actions: actions, closeWindow: closeWindow)
+      CloseMenuItems(actions: actions, closeWindow: closeWindow, resolve: resolveWindowActions)
     }
     CommandMenu("Tab") {
       TabMenuItems(actions: actions)
@@ -150,10 +173,15 @@ public struct OmnigentTabCommands: Commands {
 struct NewTabMenuItem: View {
   let actions: TabCommandActions?
 
+  var resolve: (@MainActor () -> TabCommandActions?)?
+
   var body: some View {
-    Button("New Tab") { actions?.newTab() }
-      .keyboardShortcut(AppShortcuts.newTab)
-      .disabled(actions == nil)
+    Button("New Tab") {
+      let target = resolve.map { $0() } ?? actions
+      target?.newTab()
+    }
+    .keyboardShortcut(AppShortcuts.newTab)
+    .disabled(actions == nil)
   }
 }
 
@@ -162,9 +190,12 @@ struct CloseMenuItems: View {
   let actions: TabCommandActions?
   let closeWindow: (@MainActor () -> Void)?
 
+  var resolve: (@MainActor () -> TabCommandActions?)?
+
   var body: some View {
     Button("Close Tab") {
-      if let close = actions?.closeTab { close() } else { closeWindow?() }
+      let target = resolve.map { $0() } ?? actions
+      if target?.handleCloseTab() != true { closeWindow?() }
     }
     .keyboardShortcut(AppShortcuts.closeTab)
     .disabled(actions?.closeTab == nil && (closeWindow == nil || (actions?.count ?? 0) > 0))
