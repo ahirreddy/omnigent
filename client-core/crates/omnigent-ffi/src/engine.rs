@@ -537,6 +537,7 @@ impl Engine {
 
     fn stop_realtime(&mut self) {
         self.cancel_list_timers();
+        self.list.folders.cancel_poll();
         if let Some(timer) = self.attention.timer.take() {
             timer.abort();
         }

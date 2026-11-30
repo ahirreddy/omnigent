@@ -373,3 +373,208 @@ fn a_load_watches_its_page_pins_and_folders_in_one_watch() {
     ids.sort();
     assert_eq!(ids, ["a", "f1"]);
 }
+
+const PROJECTS_PATH: &str = "/v1/sessions/projects";
+
+fn project_reads(harness: &Harness) -> usize {
+    harness
+        .http
+        .paths()
+        .iter()
+        .filter(|path| *path == PROJECTS_PATH)
+        .count()
+}
+
+fn project_events(events: &[CoreEvent]) -> Vec<(Vec<String>, ProjectSortMode)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            CoreEvent::ProjectsLoaded {
+                projects,
+                sort_mode,
+            } => Some((
+                projects
+                    .iter()
+                    .map(|project| project.name.clone())
+                    .collect(),
+                *sort_mode,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn projects_created_on_another_replica_show_without_a_session_or_project_push() {
+    let mut harness = server();
+    connect(&mut harness);
+    harness.pump();
+    let reads = project_reads(&harness);
+    harness.events.take();
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS - 1);
+    harness.core.refresh_sessions();
+    harness.pump();
+    assert_eq!(project_reads(&harness), reads);
+    harness.http.route(
+        PROJECTS_PATH,
+        respond(200, r#"[{"id":"p2","name":"Beta"}]"#),
+    );
+    harness.advance(1);
+    assert_eq!(project_reads(&harness), reads + 1);
+    assert_eq!(
+        project_events(&harness.events.take()),
+        [(vec![String::from("Beta")], ProjectSortMode::Manual)]
+    );
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS);
+    assert_eq!(project_reads(&harness), reads + 2);
+    assert_eq!(project_events(&harness.events.take()), []);
+    harness.http.route(
+        "/v1/projects/order",
+        respond(
+            200,
+            r#"{"sort_mode":"alphabetical","ordered_project_ids":[]}"#,
+        ),
+    );
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS);
+    assert_eq!(
+        project_events(&harness.events.take()),
+        [(vec![String::from("Beta")], ProjectSortMode::Alphabetical)]
+    );
+}
+
+#[test]
+fn failed_project_polls_preserve_the_list_and_retry_until_disconnected() {
+    let mut harness = server();
+    connect(&mut harness);
+    harness.pump();
+    harness.events.take();
+    harness
+        .http
+        .route(PROJECTS_PATH, respond(503, r#"{"detail":"offline"}"#));
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS);
+    let events = harness.events.take();
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        CoreEvent::ProjectsFailed { .. } | CoreEvent::ProjectsLoaded { .. }
+    )));
+    harness.http.route(PROJECTS_PATH, respond(200, "[]"));
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS);
+    assert_eq!(
+        project_events(&harness.events.take()),
+        [(Vec::new(), ProjectSortMode::Manual)]
+    );
+    harness.core.disconnect();
+    harness.pump();
+    let reads = project_reads(&harness);
+    harness.advance(2 * super::PROJECT_POLL_INTERVAL_MS);
+    assert_eq!(project_reads(&harness), reads);
+}
+
+#[test]
+fn a_project_push_supersedes_a_slow_poll_and_the_stale_reply_cannot_rearm_it() {
+    let mut harness = server();
+    connect(&mut harness);
+    harness.pump();
+    let (_, sink, _) = harness.sockets.last();
+    sink.opened();
+    sink.message(SocketMessage::Text {
+        text: json!({"type":"snapshot", "items":[]}).to_string(),
+    });
+    harness.pump();
+    let held = harness.http.hold(PROJECTS_PATH);
+    let reads = project_reads(&harness);
+    for _ in 0..6 {
+        harness.advance(super::PROJECT_POLL_INTERVAL_MS / 2);
+        sink.message(SocketMessage::Text {
+            text: json!({"type":"heartbeat"}).to_string(),
+        });
+        harness.pump();
+    }
+    assert_eq!(
+        project_reads(&harness),
+        reads + 1,
+        "only one poll in flight"
+    );
+    harness.events.take();
+    harness
+        .http
+        .route(PROJECTS_PATH, respond(200, r#"[{"id":"p2","name":"New"}]"#));
+    sink.message(SocketMessage::Text {
+        text: json!({"type":"projects_changed"}).to_string(),
+    });
+    harness.pump();
+    assert_eq!(
+        project_events(&harness.events.take()),
+        [(vec![String::from("New")], ProjectSortMode::Manual)]
+    );
+    harness
+        .http
+        .route(PROJECTS_PATH, respond(200, r#"[{"id":"p1","name":"Old"}]"#));
+    held.send(()).unwrap();
+    harness.pump();
+    assert_eq!(project_events(&harness.events.take()), []);
+    let reads = project_reads(&harness);
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS);
+    assert_eq!(project_reads(&harness), reads + 1);
+}
+
+#[test]
+fn an_old_accounts_in_flight_project_poll_cannot_change_the_new_sidebar() {
+    let mut harness = server();
+    connect(&mut harness);
+    harness.pump();
+    let held = harness.http.hold(PROJECTS_PATH);
+    harness.advance(super::PROJECT_POLL_INTERVAL_MS);
+    harness.core.disconnect();
+    harness.pump();
+    harness.http.route(
+        "/.well-known/omnigent.json",
+        respond(200, r#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#),
+    );
+    harness.http.route(
+        "/v1/info",
+        respond(
+            200,
+            r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#,
+        ),
+    );
+    harness.http.route(
+        "/auth/login",
+        respond(
+            200,
+            r#"{"token":"tok-reader","expires_in":3600,"user":{"id":"reader"}}"#,
+        ),
+    );
+    harness
+        .http
+        .route("/v1/me", respond(200, r#"{"user_id":"reader"}"#));
+    harness.http.route(
+        PROJECTS_PATH,
+        respond(200, r#"[{"id":"p2","name":"Reader"}]"#),
+    );
+    harness.events.take();
+    connect(&mut harness);
+    let core = Arc::clone(&harness.core);
+    let viewer = harness
+        .run(async move {
+            core.sign_in_with_password("reader".into(), "pw".into())
+                .await
+        })
+        .unwrap();
+    assert_eq!(viewer.user_id, "reader");
+    harness.pump();
+    assert_eq!(
+        project_events(&harness.events.take()),
+        [(vec![String::from("Reader")], ProjectSortMode::Manual)]
+    );
+    harness
+        .http
+        .route(PROJECTS_PATH, respond(500, r#"{"detail":"old reply"}"#));
+    held.send(()).unwrap();
+    harness.pump();
+    let late = harness.events.take();
+    assert!(!late.iter().any(|event| matches!(
+        event,
+        CoreEvent::ProjectsFailed { .. } | CoreEvent::ProjectsLoaded { .. }
+    )));
+}

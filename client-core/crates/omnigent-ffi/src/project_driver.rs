@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use futures::future::AbortHandle;
 use omnigent_core::SessionError;
 use omnigent_core::message_cache::SavedProjects;
 use omnigent_core::project_settings::ProjectSortMode as CoreSortMode;
@@ -26,6 +27,8 @@ use crate::sidebar::ProjectSortMode;
 
 /// How many sessions one folder page reads, as the web's folder.
 const PROJECT_PAGE_LIMIT: u32 = 20;
+/// Project discovery pushes reach only the server replica handling the write.
+const PROJECT_POLL_INTERVAL_MS: u64 = 60_000;
 /// How many sessions a folder's later pages read: Show more lists ten at a time from the loaded
 /// rows, and Show All Sessions reads every page one after another, so each takes more.
 const PROJECT_NEXT_PAGE_LIMIT: u32 = 100;
@@ -78,6 +81,10 @@ pub(crate) struct Folders {
     projects_answered: bool,
     /// Bumped by each projects read; older answers are dropped.
     projects_read: u64,
+    /// Armed only after a project read answers, independently of the sessions list.
+    poll: Option<AbortHandle>,
+    /// Cleared on an explicit read failure so recovery can clear its visible error.
+    reported_sort: Option<CoreSortMode>,
     /// The folders the sidebar shows open; kept across connections, as the sidebar keeps them.
     open: BTreeSet<String>,
     pages: BTreeMap<String, FolderPages>,
@@ -104,6 +111,7 @@ impl Folders {
     /// A new connection: the open folders and the known projects stay, nothing read on the old
     /// one does.
     pub(crate) fn for_new_connection(&mut self) -> Self {
+        self.cancel_poll();
         Self {
             open: std::mem::take(&mut self.open),
             known: std::mem::take(&mut self.known),
@@ -111,6 +119,12 @@ impl Folders {
             next_read: self.next_read,
             reported: std::mem::take(&mut self.reported),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn cancel_poll(&mut self) {
+        if let Some(timer) = self.poll.take() {
+            timer.abort();
         }
     }
 
@@ -183,10 +197,22 @@ pub(crate) enum FolderRead {
 impl Engine {
     /// Reads the projects and their sort order at once.
     pub(crate) fn read_projects(&mut self) {
+        self.start_project_read(false);
+    }
+
+    pub(crate) fn poll_projects(&mut self, read: u64) {
+        let folders = &self.list.folders;
+        if folders.poll.is_some() && folders.projects_read == read {
+            self.start_project_read(true);
+        }
+    }
+
+    fn start_project_read(&mut self, periodic: bool) {
         if !self.is_connected() {
             return;
         }
         let folders = &mut self.list.folders;
+        folders.cancel_poll();
         folders.projects_read = folders.projects_read.wrapping_add(1);
         let read = folders.projects_read;
         let sessions = Arc::clone(&self.sessions);
@@ -195,21 +221,43 @@ impl Engine {
             let (projects, mode) =
                 futures::future::join(sessions.projects(), sessions.project_sort_mode()).await;
             let result = projects.and_then(|projects| mode.map(|mode| (projects, mode)));
-            post(&tx, Msg::List(ListMsg::ProjectsLoaded { read, result }));
+            post(
+                &tx,
+                Msg::List(ListMsg::ProjectsLoaded {
+                    read,
+                    periodic,
+                    result,
+                }),
+            );
         });
     }
 
     pub(crate) fn projects_loaded(
         &mut self,
         read: u64,
+        periodic: bool,
         result: Result<(Vec<CoreProject>, CoreSortMode), SessionError>,
     ) {
         if read != self.list.folders.projects_read || !self.is_connected() {
             return;
         }
+        if !self.is_demo() {
+            let tx = self.sender();
+            self.list.folders.poll = Some(self.host.after(PROJECT_POLL_INTERVAL_MS, move || {
+                post(&tx, Msg::List(ListMsg::PollProjects { read }));
+            }));
+        }
         self.list.folders.projects_answered = true;
         match result {
             Ok((projects, mode)) => {
+                let folders = &mut self.list.folders;
+                if periodic
+                    && folders.projects.as_ref() == Some(&projects)
+                    && folders.reported_sort == Some(mode)
+                {
+                    return;
+                }
+                folders.reported_sort = Some(mode);
                 let viewer = match &self.phase {
                     crate::events::ConnectionPhase::Connected { server } => {
                         Some(server.user_id.as_str())
@@ -256,7 +304,10 @@ impl Engine {
                     self.sign_in_lost(error);
                     return;
                 }
-                self.emit(CoreEvent::ProjectsFailed { error });
+                if !periodic {
+                    self.list.folders.reported_sort = None;
+                    self.emit(CoreEvent::ProjectsFailed { error });
+                }
             }
         }
         self.release_held_page(false);

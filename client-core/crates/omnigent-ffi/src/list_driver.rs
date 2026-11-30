@@ -49,9 +49,12 @@ pub(crate) enum ListMsg {
     },
     /// Reload the changed project list without reloading its session pages.
     RefreshProjects,
+    /// A project poll came due for the indicated read generation.
+    PollProjects { read: u64 },
     /// The projects and their sort order were read.
     ProjectsLoaded {
         read: u64,
+        periodic: bool,
         result: Result<(Vec<CoreProject>, CoreSortMode), SessionError>,
     },
     /// The sidebar shows these folders open.
@@ -135,7 +138,12 @@ impl Engine {
             ListMsg::MoreLoaded { generation, result } => self.more_loaded(generation, result),
             ListMsg::PinsLoaded { generation, result } => self.pins_loaded(generation, result),
             ListMsg::RefreshProjects => self.read_projects(),
-            ListMsg::ProjectsLoaded { read, result } => self.projects_loaded(read, result),
+            ListMsg::PollProjects { read } => self.poll_projects(read),
+            ListMsg::ProjectsLoaded {
+                read,
+                periodic,
+                result,
+            } => self.projects_loaded(read, periodic, result),
             ListMsg::OpenFolders(open) => self.set_open_folders(open),
             ListMsg::LoadFolder(project, next) => self.load_folder(project, next),
             ListMsg::FolderLoaded {
