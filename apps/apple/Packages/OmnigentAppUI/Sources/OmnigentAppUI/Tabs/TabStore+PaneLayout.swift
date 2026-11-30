@@ -4,6 +4,7 @@ public import OmnigentUIComponents
 extension TabStore {
   /// The numbered panes, independent of the tab selected in an unsplit workspace.
   var splitLayout: PaneLayout<String>? {
+    guard tilingEnabled else { return nil }
     if let layout { return layout }
     if let state = splitState, let left = state.leadingID, let right = state.trailingID {
       return .split(
@@ -15,18 +16,19 @@ extension TabStore {
 
   /// Promote the original two-pane view when the user starts tiling its tabs.
   var currentLayout: PaneLayout<String>? {
-    splitLayout ?? selectedID.map { .pane($0) }
+    tilingEnabled ? (splitLayout ?? selectedID.map { .pane($0) }) : nil
   }
 
   /// Apply an arrangement only while its panes still belong to this view.
   func arrangePanes(_ tree: PaneLayout<String>, focus: String) {
-    guard tree.isValid, Set(tree.keys) == visibleIDs, visibleIDs.contains(focus) else { return }
+    guard tilingEnabled, tree.isValid, Set(tree.keys) == visibleIDs, visibleIDs.contains(focus)
+    else { return }
     setLayout(tree, focus: focus)
   }
 
   /// Start an empty pane so the user can choose its content.
   public func splitPane(_ id: String, axis: TerminalSplitAxis) {
-    guard tab(id) != nil else { return }
+    guard tilingEnabled, tab(id) != nil else { return }
     select(id)
     guard let tree = currentLayout else { return }
     let partner = open(.newTab, select: false)

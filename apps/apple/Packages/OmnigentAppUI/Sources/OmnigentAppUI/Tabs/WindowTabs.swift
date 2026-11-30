@@ -99,7 +99,7 @@ struct WindowTabs {
         groups.chrome(sessionID).mode = mode
       }
     }
-    if supportsSplit {
+    if supportsSplit && store.tilingEnabled {
       actions.focusedTabID = store.selectedID
       actions.splitPane = { store.splitPane($0, axis: $1) }
       actions.arrangePanes = store.arrangePanes
@@ -107,6 +107,10 @@ struct WindowTabs {
       actions.hidePane = store.hidePane
       actions.movePane = { store.movePane($0, beside: $1, edge: $2) }
       actions.resizePane = { store.resizePane(at: $0, to: $1) }
+    } else if supportsSplit {
+      actions.toggleSplit = { store.toggleSplit() }
+    }
+    if supportsSplit {
       actions.showInPane = { store.show($0, in: $1) }
       actions.focusPane = { store.focus($0) }
       actions.setSplitFraction = { store.setSplitFraction($0) }
@@ -168,7 +172,9 @@ extension WindowTabs {
       commands.supportsSplit = true
       commands.isSplit = store.split != nil || store.layout != nil
       commands.hasNumberedLayout = store.layout != nil
-      if let selected { commands.splitPane = { store.splitPane(selected.id, axis: $0) } }
+      if store.tilingEnabled, let selected {
+        commands.splitPane = { store.splitPane(selected.id, axis: $0) }
+      }
       commands.toggleSplit = { store.toggleSplit() }
       if commands.isSplit {
         commands.focusPane = { direction in

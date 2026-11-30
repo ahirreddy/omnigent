@@ -35,7 +35,7 @@ extension WindowTabs {
       .browser(browserID: page.id), placement: .endOfStrip, select: !supportsSplit,
       browserState: page.state)
     if supportsSplit {
-      if let sourceID,
+      if store.tilingEnabled, let sourceID,
         store.layout?.keys.contains(sourceID) == true || store.splitState?.trailingID == sourceID
       {
         store.movePane(tab.id, beside: sourceID, edge: .right)

@@ -71,6 +71,7 @@ nonisolated struct TabWindowView: Equatable, Codable, Sendable {
   var selectedID: String?
   var split: TabSplitSnapshot?
   var layout: PaneLayout<String>?
+  var alternatePanes: SavedTabPanes?
   var pages: [String: BrowserPage] = [:]
 
   struct BrowserPage: Equatable, Codable, Sendable {
@@ -83,6 +84,7 @@ nonisolated struct TabWindowView: Equatable, Codable, Sendable {
     selectedID = snapshot.selectedID
     split = snapshot.split
     layout = snapshot.layout
+    alternatePanes = snapshot.alternatePanes
     for tab in snapshot.tabs {
       guard case .browser(let id) = tab.content else { continue }
       pages[tab.id] = BrowserPage(id: id, title: tab.title, state: tab.browserState)
@@ -93,6 +95,7 @@ nonisolated struct TabWindowView: Equatable, Codable, Sendable {
     snapshot.selectedID = selectedID
     snapshot.split = split
     snapshot.layout = layout
+    snapshot.alternatePanes = alternatePanes
     for index in snapshot.tabs.indices {
       guard case .browser = snapshot.tabs[index].content, let page = pages[snapshot.tabs[index].id]
       else { continue }
@@ -165,7 +168,7 @@ nonisolated struct LegacyWindowRecord: Decodable, Sendable {
 /// reason instead of losing the rest.
 nonisolated enum LenientSnapshot {
   private enum CodingKeys: String, CodingKey {
-    case selectedID, tabs, closed, split, layout, dismissedSideChats
+    case selectedID, tabs, closed, split, layout, alternatePanes, dismissedSideChats
   }
 
   static func decode(from decoder: any Decoder) throws -> (TabWindowSnapshot, [String]) {
@@ -173,7 +176,7 @@ nonisolated enum LenientSnapshot {
     let tabs = try container.decode([LenientTab].self, forKey: .tabs)
     let closed = try container.decodeIfPresent([LenientTab].self, forKey: .closed) ?? []
     let split = try container.decodeIfPresent(LenientSplit.self, forKey: .split)
-    let snapshot = TabWindowSnapshot(
+    var snapshot = TabWindowSnapshot(
       tabs: tabs.compactMap(\.tab),
       selectedID: try container.decodeIfPresent(String.self, forKey: .selectedID),
       closed: closed.compactMap(\.tab), split: split?.split,
@@ -181,6 +184,7 @@ nonisolated enum LenientSnapshot {
       dismissedSideChats: try container.decodeIfPresent(
         Set<String>.self, forKey: .dismissedSideChats)
         ?? Set(closed.compactMap { $0.tab?.content.discoverableChildID }))
+    snapshot.alternatePanes = try? container.decode(SavedTabPanes.self, forKey: .alternatePanes)
     return (snapshot, (tabs + closed).compactMap(\.problem) + [split?.problem].compactMap { $0 })
   }
 
@@ -192,6 +196,7 @@ nonisolated enum LenientSnapshot {
     if !snapshot.dismissedSideChats.isEmpty {
       try container.encode(snapshot.dismissedSideChats, forKey: .dismissedSideChats)
     }
+    try container.encodeIfPresent(snapshot.alternatePanes, forKey: .alternatePanes)
     try container.encodeIfPresent(snapshot.layout, forKey: .layout)
     try container.encodeIfPresent(snapshot.split, forKey: .split)
   }

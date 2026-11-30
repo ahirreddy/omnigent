@@ -29,6 +29,7 @@ nonisolated public enum SettingsPortability {
     "omnigent:pinned-workspace-tabs", "omnigent:hide-unconfigured-harnesses",
     "omnigent:fold-assistant-narration", "omnigent:session-row-quick-actions",
     "omnigent:hidden-picker-agents", "web-theme", "omnigent:use-system-accent",
+    InterfacePreferences.tabTilingKey,
   ]
 
   /// Keys whose `"true"`/`"false"` text is kept as text (a tri-state the app stores as text);

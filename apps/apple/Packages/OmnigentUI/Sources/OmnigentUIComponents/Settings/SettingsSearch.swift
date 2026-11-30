@@ -163,6 +163,9 @@ public enum SettingsSearchIndex {
       anchor: "settings.session-row-quick-actions", keywords: ["sidebar", "pin", "archive"],
       macOnly: true),
     Row(
+      category: "Appearance", section: "Tabs", title: "Use tiling manager",
+      anchor: "settings.tab-tiling", keywords: ["split", "panes", "side by side", "layout"]),
+    Row(
       category: "Appearance", section: "Workspace", title: "Workspace panel",
       anchor: "settings.workspace-panel", keywords: ["right panel", "inspector"]),
     Row(

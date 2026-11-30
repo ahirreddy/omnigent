@@ -12,7 +12,7 @@ import Testing
 extension TabSplitStoreTests {
   @Test("Arranging a legacy split preserves hidden tabs and ignores a stale preview")
   func arrangeLegacySplit() throws {
-    let store = TabStore()
+    let store = TabStore(tilingEnabled: true)
     let first = store.open(.chat(sessionID: "session")).id
     let second = store.open(.newTab).id
     store.show(second, in: .trailing)
@@ -34,7 +34,7 @@ extension TabSplitStoreTests {
 
   @Test("New splits wait for a choice, and moving or hiding panes preserves every open tab")
   func editWorkspace() throws {
-    let store = TabStore()
+    let store = TabStore(tilingEnabled: true)
     let chat = store.open(.chat(sessionID: "session")).id
     let shell = store.open(.terminal(sessionID: "session", terminalID: "shell"), select: false).id
     store.splitPane(chat, axis: .columns)
@@ -62,7 +62,7 @@ extension TabSplitStoreTests {
 
   @Test("Closing pane content targets that tab and shell confirmation preserves the layout")
   func closePaneContent() throws {
-    let store = TabStore()
+    let store = TabStore(tilingEnabled: true)
     let chat = store.open(.chat(sessionID: "session")).id
     let shell = store.open(.terminal(sessionID: "session", terminalID: "shell"), select: false).id
     store.movePane(shell, beside: chat, edge: .right)
@@ -85,7 +85,7 @@ extension TabSplitStoreTests {
 
   @Test("Close and hide keep keyboard focus where the selected pane was", arguments: [false, true])
   func focusAfterClosingNestedPane(hide: Bool) throws {
-    let store = TabStore()
+    let store = TabStore(tilingEnabled: true)
     let chat = store.open(.chat(sessionID: "session")).id
     store.splitPane(chat, axis: .columns)
     let right = try #require(store.selectedID)
@@ -106,7 +106,7 @@ extension TabSplitStoreTests {
 
   @Test("Hiding a whole column focuses the resized pane underneath its old center")
   func focusAfterClosingColumn() throws {
-    let store = TabStore()
+    let store = TabStore(tilingEnabled: true)
     let chat = store.open(.chat(sessionID: "session")).id
     store.splitPane(chat, axis: .columns)
     let right = try #require(store.selectedID)
@@ -119,9 +119,47 @@ extension TabSplitStoreTests {
     #expect(store.currentLayout?.keys == [right, lower])
   }
 
+  @Test("Classic and tiled layouts keep their own assignments across switches and relaunch")
+  func switchLayoutMode() throws {
+    let tiled = TabStore(tilingEnabled: true)
+    let chat = tiled.open(.chat(sessionID: "session")).id
+    tiled.splitPane(chat, axis: .columns)
+    let right = try #require(tiled.selectedID)
+    tiled.splitPane(right, axis: .rows)
+    let bottom = try #require(tiled.selectedID)
+    let tree = try #require(tiled.layout)
+
+    let classic = TabStore(tiled.snapshot)
+    #expect(!classic.tilingEnabled && classic.currentLayout == nil)
+    #expect(classic.visibleIDs == [chat, bottom])
+    #expect(classic.pane(of: right) == .trailing)
+    classic.select(right)
+    classic.setSplitFraction(0.64)
+    let state = classic.splitState
+    let group = TabGroupRecord(savedAt: .now, snapshot: classic.snapshot)
+    let data = try JSONEncoder().encode(group)
+    var saved = try JSONDecoder().decode(TabGroupRecord.self, from: data).snapshot
+    let view = try JSONEncoder().encode(TabWindowView(saved))
+    let decoded = try JSONDecoder().decode(TabWindowView.self, from: view)
+    decoded.restore(into: &saved)
+    let relaunched = TabStore(
+      SessionTabGroups.normalized(saved, for: "session"), tilingEnabled: true)
+    #expect(relaunched.layout == tree && relaunched.selectedID == bottom)
+    relaunched.setTilingEnabled(false)
+    #expect(relaunched.splitState == state && relaunched.selectedID == right)
+    relaunched.splitPane(chat, axis: .rows)
+    #expect(Set(relaunched.tabs.map(\.id)) == [chat, right, bottom])
+    relaunched.close(bottom)
+    relaunched.toggleSplit()
+    relaunched.setTilingEnabled(true)
+    #expect(relaunched.visibleIDs == [chat, right] && relaunched.tab(bottom) == nil)
+    relaunched.setTilingEnabled(false)
+    #expect(relaunched.splitState == nil && relaunched.selectedID == right)
+  }
+
   @Test("Mixed splits, moves and resizes survive a session restore")
   func workspacePanes() throws {
-    let store = TabStore()
+    let store = TabStore(tilingEnabled: true)
     let first = store.open(.chat(sessionID: "session")).id
     let second = store.open(.terminal(sessionID: "session", terminalID: "shell")).id
     store.show(second, in: .trailing)
@@ -138,7 +176,8 @@ extension TabSplitStoreTests {
     let record = TabGroupRecord(savedAt: .now, snapshot: store.snapshot)
     let data = try JSONEncoder().encode(record)
     let reread = try JSONDecoder().decode(TabGroupRecord.self, from: data)
-    let restored = TabStore(SessionTabGroups.normalized(reread.snapshot, for: "session"))
+    let restored = TabStore(
+      SessionTabGroups.normalized(reread.snapshot, for: "session"), tilingEnabled: true)
     #expect(restored.layout == store.layout)
     #expect(restored.selectedID == first)
     let hidden = restored.open(.newTab, select: false).id
@@ -159,7 +198,7 @@ extension TabSplitStoreTests {
     @Test("A narrow pane keeps its tab selector and close button beside the layout menu")
     func compactPaneHeader() throws {
       let session = try ServerSession.demo()
-      let store = TabStore()
+      let store = TabStore(tilingEnabled: true)
       let chat = store.open(.chat(sessionID: "session")).id
       store.splitPane(chat, axis: .columns)
       let tab = try #require(store.selected)

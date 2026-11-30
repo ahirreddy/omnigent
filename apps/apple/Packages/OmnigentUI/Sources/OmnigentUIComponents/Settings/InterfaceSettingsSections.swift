@@ -36,6 +36,7 @@ public struct LinksAndSessionsSettingsSection: View {
 public struct InterfaceAppearanceSections: View {
   @AppStorage(InterfacePreferences.hideUnconfiguredHarnessesKey) private var hideUnconfigured =
     false
+  @AppStorage(InterfacePreferences.tabTilingKey) private var tabTiling = false
   @AppStorage(InterfacePreferences.workspacePanelKey) private var workspacePanel =
     WorkspacePanelDefault.collapsed
   @AppStorage(InterfacePreferences.defaultWorkspaceTabKey) private var workspaceTab =
@@ -99,6 +100,14 @@ public struct InterfaceAppearanceSections: View {
         .accessibilityIdentifier("settings.session-row-quick-actions")
         .settingsSearchAnchor("settings.session-row-quick-actions")
       #endif
+    }
+    Section("Tabs") {
+      Toggle(isOn: $tabTiling) {
+        Text("Use tiling manager")
+        Text("Arrange tabs in rows and columns. Turn off to use two side-by-side groups of tabs.")
+      }
+      .accessibilityIdentifier("settings.tab-tiling")
+      .settingsSearchAnchor("settings.tab-tiling")
     }
     Section {
       Picker("Workspace panel", selection: $workspacePanel) {

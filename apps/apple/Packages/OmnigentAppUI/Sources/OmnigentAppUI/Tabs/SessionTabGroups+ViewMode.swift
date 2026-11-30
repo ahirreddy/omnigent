@@ -11,6 +11,12 @@ final class SessionViewChoice {
 }
 
 extension SessionTabGroups {
+  func setTilingEnabled(_ enabled: Bool) {
+    guard tilingEnabled != enabled else { return }
+    tilingEnabled = enabled
+    for store in groups.values { store.setTilingEnabled(enabled) }
+  }
+
   /// A session's Chat or Terminal choice, for the window's life.
   /// - Parameter sessionID: The session (a side chat's own session for a side chat).
   /// - Returns: The choice.

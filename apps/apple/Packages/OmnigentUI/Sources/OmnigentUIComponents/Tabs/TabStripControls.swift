@@ -30,6 +30,19 @@ public struct TabStripControls: View {
           available: state.tabs.filter { !layout.keys.contains($0.id) },
           insert: actions.movePane, hide: actions.hidePane,
           closeTab: closeFocusedTab)
+      } else if let toggle = actions.toggleSplit {
+        let title = state.split == nil ? "Show Split View" : "Hide Split View"
+        Button(action: toggle) {
+          Image(systemName: "rectangle.split.2x1")
+            .frame(width: 26, height: 26)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .hoverHighlight()
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("tab-toggle-split")
       }
       TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
       if let issue = state.issue {

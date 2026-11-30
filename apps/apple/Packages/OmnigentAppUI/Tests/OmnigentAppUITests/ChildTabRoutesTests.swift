@@ -50,6 +50,7 @@ extension ChildTabsTests {
     #expect(group.split?.otherSelectedID == child.id, "the sub-agent still shows in its pane")
 
     // A link in the child's terminal stays beside that terminal in the parent's layout.
+    window.session.tabs.setTilingEnabled(true)
     group.splitPane(child.id, axis: .rows)
     group.movePane(terminal.id, beside: child.id, edge: .below)
     let oldLayout = try #require(group.layout)

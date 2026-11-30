@@ -331,6 +331,8 @@ public struct TabActions {
   /// Show a tab in a pane, splitting the window when it is not; `nil` where the window cannot
   /// split (compact widths).
   public var showInPane: (@MainActor (String, TabPane) -> Void)?
+  /// Show or hide the two tab groups in a classic split.
+  public var toggleSplit: (@MainActor () -> Void)?
   /// Split a tab or place it against the edge of a visible tab.
   public var splitPane: (@MainActor (String, TerminalSplitAxis) -> Void)?
   /// Move a tab to the specified edge of a visible tab.

@@ -236,6 +236,9 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
   /// Visible tabs in a recursively divided workspace.
   public var layout: PaneLayout<String>?
 
+  /// The arrangement to restore when switching split modes.
+  var alternatePanes: SavedTabPanes?
+
   /// Restores saved tabs, including snapshots written before dismissed side chats were recorded.
   /// - Parameter decoder: The saved tab state.
   /// - Throws: A decoding error if the snapshot cannot be read.

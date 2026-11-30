@@ -39,6 +39,7 @@ public struct ConnectedServerView: View {
   #endif
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.openSettingsAt) private var openSettingsAt
+  @AppStorage(InterfacePreferences.tabTilingKey) private var tabTiling = false
   @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
   @AppStorage(InterfacePreferences.openSubagentsInPanelKey) private var openSubagentsApart = false
 
@@ -112,6 +113,7 @@ public struct ConnectedServerView: View {
     .countsRenders("window")
     .environment(\.tabStatusDetails, TabAdapter.statusDetails(session))
     .environment(\.tabOverviewPresenter, overviewPresenter)
+    .onChange(of: tabTiling, initial: true) { _, enabled in session.tabs.setTilingEnabled(enabled) }
     .onAppear { overviewPresenter.open = { showsTabOverview = true } }
     .sessionPaletteActions(state: { sidebarState }, actions: sidebarActions, row: paletteRow)
     .modifier(

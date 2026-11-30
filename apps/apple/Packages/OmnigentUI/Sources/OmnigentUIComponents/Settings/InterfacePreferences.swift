@@ -13,6 +13,8 @@ nonisolated public enum InterfacePreferences {
   public static let hideUnconfiguredHarnessesKey = "omnigent:hide-unconfigured-harnesses"
   /// `omnigent:default-workspace-panel`: whether a chat opens with the right panel shown.
   public static let workspacePanelKey = "omnigent:default-workspace-panel"
+  /// Enables recursive tiling for workspace tabs on this device.
+  public static let tabTilingKey = "omnigent:tab-tiling"
   /// Whether opening the workspace panel grows its Mac window.
   public static let widenWindowForInspectorKey = "widen_window_for_right_sidebar"
   /// `omnigent:default-workspace-tab`: the right panel's first tab.

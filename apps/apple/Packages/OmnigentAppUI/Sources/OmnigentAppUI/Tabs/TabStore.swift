@@ -55,6 +55,9 @@ public final class TabStore {
   public internal(set) var materialized: Set<String> = []
   /// The split view, when the window has two panes.
   public internal(set) var split: Split?
+  private(set) var tilingEnabled: Bool
+  @ObservationIgnored var alternatePanes: SavedTabPanes?
+
   /// A workspace divided into rows and columns, keyed by visible tab.
   public internal(set) var layout: PaneLayout<String>?
   /// Tabs whose work settled while they were out of view, as Warp's unread dot; showing a tab
@@ -99,11 +102,24 @@ public final class TabStore {
   @ObservationIgnored public var willClose: (@MainActor (AppTab) -> AppTab)?
 
   /// Creates a store.
-  /// - Parameter snapshot: Restored tabs; nothing is built until selected.
-  public init(_ snapshot: TabWindowSnapshot = TabWindowSnapshot()) {
+  /// - Parameters:
+  ///   - snapshot: Restored tabs.
+  ///   - tilingEnabled: Whether the window supports arranging tabs into nested panes.
+  public init(_ snapshot: TabWindowSnapshot = TabWindowSnapshot(), tilingEnabled: Bool = false) {
+    self.tilingEnabled = tilingEnabled
     tabs = []
     closed = []
     load(snapshot)
+  }
+
+  func setTilingEnabled(_ enabled: Bool) {
+    guard tilingEnabled != enabled else { return }
+    let previous = SavedTabPanes(snapshot, tiling: tilingEnabled)
+    let next = alternatePanes ?? previous.forMode(enabled)
+    alternatePanes = previous
+    tilingEnabled = enabled
+    restorePanes(next)
+    changed()
   }
 
   /// The selected tab.
@@ -117,13 +133,15 @@ public final class TabStore {
 
   /// The window's state to save.
   public var snapshot: TabWindowSnapshot {
-    TabWindowSnapshot(
+    var saved = TabWindowSnapshot(
       tabs: tabs, selectedID: selectedID, closed: closed,
       split: split.map {
         TabSplitSnapshot(
           trailingIDs: tabs.map(\.id).filter($0.trailing.contains), focused: $0.focused,
           otherSelectedID: $0.otherSelectedID, fraction: $0.fraction)
       }, layout: layout, dismissedSideChats: dismissedSideChats)
+    saved.alternatePanes = alternatePanes
+    return saved
   }
 
   /// The split view's state for the strip and the panes.

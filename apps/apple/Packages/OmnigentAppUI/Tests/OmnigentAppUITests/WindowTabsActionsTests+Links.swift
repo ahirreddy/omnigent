@@ -5,9 +5,12 @@ import Testing
 @testable import OmnigentAppUI
 
 extension WindowTabsActionsTests {
-  @Test("A link from a chat opens beside it: the window splits, the chat stays on its side")
-  func linkOpensBesideTheChat() async throws {
+  @Test(
+    "A link from a chat opens beside it: the window splits, the chat stays on its side",
+    arguments: [false, true])
+  func linkOpensBesideTheChat(tiling: Bool) async throws {
     let window = try await window()
+    window.session.tabs.setTilingEnabled(tiling)
     window.session.tabs.open(.chat(sessionID: "conv_a"))
     let group = window.session.tabs.group("conv_a")
     let chat = try #require(group.selected)
@@ -35,7 +38,12 @@ extension WindowTabsActionsTests {
     window.tabs.openLinkBeside(address, in: "conv_a")
     let third = try #require(group.selected)
     #expect(group.tabs.map(\.id) == previous + [third.id])
-    #expect(group.layout?.keys == [leading, chat.id, third.id])
+    if tiling {
+      #expect(group.layout?.keys == [leading, chat.id, third.id])
+    } else {
+      #expect(group.visibleIDs == [leading, third.id])
+      #expect(group.pane(of: chat.id) == .trailing && group.layout == nil)
+    }
   }
 
   @Test("Links from a middle tab append on compact windows", arguments: [false, true])

@@ -41,6 +41,8 @@ public final class SessionTabGroups {
   }
   /// The grid the window shows. Sidebar rows observe it independently of ordinary navigation.
   private(set) var currentGridID: String?
+  @ObservationIgnored var tilingEnabled = InterfacePreferences.read(
+    InterfacePreferences.tabTilingKey)
   /// Each session's tabs, made the first time the session shows in this window.
   public private(set) var groups: [String: TabStore] = [:]
   /// Sessions in the order they were last shown, the most recent first.
@@ -248,7 +250,7 @@ public final class SessionTabGroups {
     if let loaded, Self.selectsHarness(loaded) { setViewMode(.terminal, for: sessionID) }
     var saved = Self.normalized(loaded ?? TabWindowSnapshot(), for: sessionID)
     if let pageInUse { saved = Self.reassigningPages(saved, inUse: pageInUse) }
-    let group = TabStore(saved)
+    let group = TabStore(saved, tilingEnabled: tilingEnabled)
     #if os(iOS)
       group.previews = previews
     #endif
@@ -387,10 +389,12 @@ extension SessionTabGroups {
         at: tabs.firstIndex { !$0.isPinned } ?? tabs.count)
     }
     let selected = snapshot.selectedID.flatMap { id in tabs.first { $0.id == id }?.id }
-    return TabWindowSnapshot(
+    var normalized = TabWindowSnapshot(
       tabs: tabs, selectedID: selected ?? tabs.first { $0.content == chat }?.id,
       closed: snapshot.closed.filter { fits($0.content) && !$0.content.isPrimaryChat },
       split: snapshot.split, layout: snapshot.layout,
       dismissedSideChats: snapshot.dismissedSideChats)
+    normalized.alternatePanes = snapshot.alternatePanes
+    return normalized
   }
 }

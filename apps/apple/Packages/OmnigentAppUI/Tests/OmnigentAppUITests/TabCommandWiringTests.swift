@@ -76,6 +76,11 @@ struct TabCommandWiringTests {
   @Test("The split commands move the tab across, change focus and resize")
   func splitCommands() throws {
     let window = try opened()
+    window.session.tabs.setTilingEnabled(false)
+    #expect(window.tabs.commands.splitPane == nil)
+    #expect(window.tabs.actions(window.store).arrangePanes == nil)
+    #expect(window.tabs.actions(window.store).movePane == nil)
+    #expect(window.tabs.actions(window.store).toggleSplit != nil)
     let (tabs, store) = (window.tabs, window.store)
     store.open(.terminal(sessionID: "s1", terminalID: "t1"))
     let shell = try #require(store.selected)
@@ -106,6 +111,7 @@ struct TabCommandWiringTests {
   @Test("Numbered panes cycle and swap without changing the split or selecting a hidden tab")
   func nestedPaneCommands() throws {
     let window = try opened()
+    window.session.tabs.setTilingEnabled(true)
     let (tabs, store) = (window.tabs, window.store)
     let chat = try #require(store.selectedID)
     store.open(.terminal(sessionID: "s1", terminalID: "hidden"), select: false)
