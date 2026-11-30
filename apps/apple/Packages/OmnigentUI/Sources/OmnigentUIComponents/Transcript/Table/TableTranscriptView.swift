@@ -287,6 +287,13 @@
   /// rows, so new rows do not hand every cell on screen the same environment again.
   private struct TranscriptTableEnvironmentFeed {
     let controller: TranscriptListController
+    @Environment(\.layoutWidth) private var layoutWidth
+
+    func cellEnvironment(_ source: EnvironmentValues) -> EnvironmentValues {
+      var values = source
+      values.layoutWidth = layoutWidth
+      return values
+    }
   }
 
   /// The controller's scroll view in the SwiftUI tree; each update hands it the rows.
@@ -317,9 +324,9 @@
         }
         if context.coordinator.skippedWhileHidden {
           context.coordinator.skippedWhileHidden = false
-          return
+          if controller.environment.values?.layoutWidth == layoutWidth { return }
         }
-        controller.environment.values = context.environment
+        controller.environment.values = cellEnvironment(context.environment)
       }
 
       func makeCoordinator() -> Coordinator { Coordinator() }
@@ -353,7 +360,7 @@
       func makeUIView(context: Context) -> UIView { UIView() }
 
       func updateUIView(_ view: UIView, context: Context) {
-        controller.environmentChanged(context.environment)
+        controller.environmentChanged(cellEnvironment(context.environment))
       }
     }
 

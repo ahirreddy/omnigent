@@ -39,12 +39,13 @@
         showsInspector: .constant(false), mode: .constant(.chat),
         actions: ConversationActions(), composerActions: ComposerActions(send: {})
       ) { EmptyView() }
-      let window = OffscreenWindow(AnyView(chat.layoutWidth(.regular)), width: 880, height: 600)
+      let window = OffscreenWindow(AnyView(chat.layoutWidth(.regular)), width: 1280, height: 600)
       defer { window.close() }
       try await letOpeningEnd(window)
       let editor = try #require(
         window.allViews.compactMap { $0 as? NSTextView }.first { $0.isEditable })
-      for (width, regular) in [(880, true), (320, false), (520, false), (568, false), (700, true)] {
+      for (width, regular) in [(1280, true), (320, false), (520, false), (568, false), (880, true)]
+      {
         window.window.setContentSize(CGSize(width: width, height: 600))
         try await letTasksRun(window, milliseconds: 250)
         #expect(
@@ -52,7 +53,14 @@
           "Turn rail at \(width) pt")
         #expect(window.allViews.contains { $0 === editor })
         #expect(editor.string == draft)
-        #expect(editor.bounds.width > CGFloat(width) * 0.6 && editor.bounds.width < CGFloat(width))
+        let answer = try #require(
+          window.allViews.compactMap { $0 as? TranscriptTableTextCell }
+            .first { $0.message?.role == .answer })
+        let gutter = regular ? Theme.Spacing.gutter : Theme.Spacing.compactGutter
+        let column = min(Theme.transcriptWidth, answer.bounds.width - gutter * 2)
+        #expect(abs(answer.contentFrame.width - column) <= 1, "Answer at \(width) pt")
+        #expect(abs(answer.contentFrame.midX - answer.bounds.midX) <= 1)
+        #expect(editor.bounds.width > column * 0.6 && editor.bounds.width <= column)
       }
     }
 

@@ -56,11 +56,13 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
 /// What a row's height depends on besides its content and width: the text's size and weight, and
 /// the transcript's appearance (style, text sizes, column). A change measures every row again.
 struct TranscriptTableMetrics: Equatable {
+  var layoutWidth: LayoutWidth
   var dynamicTypeSize: DynamicTypeSize
   var legibilityWeight: LegibilityWeight?
   var appearance: TranscriptAppearance
 
   init(_ environment: EnvironmentValues) {
+    layoutWidth = environment.layoutWidth
     dynamicTypeSize = environment.dynamicTypeSize
     legibilityWeight = environment.legibilityWeight
     appearance = environment.transcriptAppearance
