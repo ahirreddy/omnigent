@@ -131,12 +131,23 @@ extension ComposerStore {
   public func loadConfiguration() async {
     let revision = configurationRevision
     do {
-      let summary = try await core.configurationSnapshot(sessionId: sessionID)
-      guard !Task.isCancelled, revision == configurationRevision else { return }
+      guard
+        let summary = try await currentConfigurationRead(
+          snapshotRead, revision: revision,
+          load: { [core, sessionID] in
+            try await core.configurationSnapshot(sessionId: sessionID)
+          }),
+        !Task.isCancelled, revision == configurationRevision
+      else { return }
       if let read = summary.configuration, !acceptsConfiguration(read) { return }
       adopt(summary)
-      let catalog = try await core.configurationCatalog(sessionId: sessionID)
-      guard !Task.isCancelled, revision == configurationRevision else { return }
+      guard
+        let catalog = try await currentConfigurationRead(
+          catalogRead, revision: revision,
+          load: { [core, sessionID] in
+            try await core.configurationCatalog(sessionId: sessionID)
+          }), !Task.isCancelled, revision == configurationRevision
+      else { return }
       configurationCatalog = catalog
       try await loadNativeSubmissionModes()
       if revision == configurationRevision { configurationError = nil }

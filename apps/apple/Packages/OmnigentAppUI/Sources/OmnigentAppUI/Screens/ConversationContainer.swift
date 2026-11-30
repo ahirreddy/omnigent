@@ -156,7 +156,7 @@ struct ConversationContainer: View {
       composer.searchMentions = workspace.map(Self.mentionSearch)
       SessionToolsAdapter.watchForks(conversation, routes: toolRoutes)
     }
-    .task(id: composer.configurationRevision) {
+    .task(id: composer.configurationLoadID) {
       await composer.loadConfiguration()
       guard !Task.isCancelled else { return }
       if let agentID = composer.configuration?.agentId {

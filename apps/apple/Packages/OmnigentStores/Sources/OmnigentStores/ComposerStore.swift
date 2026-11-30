@@ -123,6 +123,8 @@ public final class ComposerStore {
   let sessionID: String
   @ObservationIgnored var uploadHTTP: (any HttpTransport)?
   @ObservationIgnored private var activeUploads: [UInt64: AttachmentUploadRequest] = [:]
+  let snapshotRead = ConfigurationRead<SessionSummary>()
+  let catalogRead = ConfigurationRead<ConfigurationCatalog>()
   let core: ClientCore
   /// The `/mcp` panel the draft opens.
   public let mcp: McpPanelStore
