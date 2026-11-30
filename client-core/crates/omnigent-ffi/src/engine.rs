@@ -269,6 +269,7 @@ pub(crate) struct Engine {
     pub(crate) attention: Attention,
     /// Read state of every known session, and the unread sessions last reported.
     pub(crate) read: core::read_state::ReadState,
+    pub(crate) read_epoch: u64,
     pub(crate) unread: BTreeSet<String>,
     /// The muted sessions with unseen activity last reported.
     pub(crate) muted_unseen: BTreeSet<String>,
@@ -310,6 +311,7 @@ impl Engine {
                 next_driver: 0,
                 attention: Attention::default(),
                 read: core::read_state::ReadState::new(),
+                read_epoch: 0,
                 unread: BTreeSet::new(),
                 muted_unseen: BTreeSet::new(),
                 list: crate::list_driver::ListWindow::default(),
@@ -441,7 +443,7 @@ impl Engine {
         self.set_phase(ConnectionPhase::Connected {
             server: server.clone(),
         });
-        self.read_reset();
+        self.read_epoch = self.read_epoch.wrapping_add(1);
         self.reset_list_window();
         // After the phase, so the app keeps the saved list until the server's replaces it.
         self.saved_connected(&server);

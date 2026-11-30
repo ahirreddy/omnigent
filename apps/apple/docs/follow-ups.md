@@ -189,8 +189,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 
 ## Apps
 
-- [ ] **Read state:** persist this device's read marks across relaunches; today they are kept in
-  memory only.
+- [x] **Read state:** this device remembers its read and unread marks per server and account
+  across relaunches. A failed write keeps the local mark until the server reports it.
 - [ ] **Phone supervision on a physical iPhone:** approve from the Lock Screen end to end (Face
   ID, background launch, the saved sign-in), and check that `BGAppRefreshTask` runs. The
   Simulator can't verify either; see [phone-supervision.md](phone-supervision.md).

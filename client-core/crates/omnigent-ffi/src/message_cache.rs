@@ -3,6 +3,8 @@
 //! thread, each into a temporary file renamed into place, so a reader never sees half a file.
 //! Every failure goes to the engine as [`SavedMsg::Failed`]; a damaged file is discarded.
 
+pub(crate) mod read_marks;
+
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -29,6 +31,10 @@ pub(crate) enum CacheFailureScope {
 
 /// Work for the writer thread.
 enum Job {
+    Marks {
+        scope: CacheScope,
+        job: read_marks::MarksJob,
+    },
     Conversation {
         scope: CacheScope,
         session_id: String,
@@ -419,6 +425,7 @@ impl Writer {
 
     fn handle_locked(&mut self, job: Job) {
         match job {
+            Job::Marks { scope, job } => self.handle_marks(&scope, job),
             Job::Conversation {
                 scope,
                 session_id,

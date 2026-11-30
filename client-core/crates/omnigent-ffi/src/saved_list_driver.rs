@@ -85,7 +85,10 @@ impl Engine {
         list: SavedSessionList,
         summaries: &[SessionSummary],
     ) {
+        // Publish once with the restored rows so a reconnect does not flash an empty badge.
+        self.read.clear();
         self.saved.scope = Some(scope);
+        self.restore_read_marks();
         self.saved.projects.clone_from(&list.projects);
         self.saved.list = Some(list);
         let projects = self.saved.projects.clone();

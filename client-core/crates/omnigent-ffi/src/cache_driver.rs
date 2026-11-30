@@ -144,6 +144,7 @@ impl Engine {
         if ends {
             self.leave_offline();
             self.leave_early();
+            self.read_reset();
         }
         if matches!(self.phase, ConnectionPhase::Disconnected) {
             self.flush_saves();
@@ -244,6 +245,10 @@ impl Engine {
         self.leave_offline();
         self.saved.list = None;
         let scope = CacheScope::new(&server.base_url, &server.user_id);
+        let same_saved_account = shown.is_some() && shown == scope;
+        if !same_saved_account {
+            self.read_reset();
+        }
         if scope != self.saved.scope {
             self.saved.projects = None;
         }
@@ -259,6 +264,9 @@ impl Engine {
                 self.drop_saved_list();
             }
             None => {}
+        }
+        if !same_saved_account {
+            self.restore_read_marks();
         }
         cache.save_last_account(&scope, self.host.unix_ms());
         for id in self.open_ids() {

@@ -469,7 +469,7 @@ impl Engine {
                 sessions: summaries.iter().cloned().map(Into::into).collect(),
             },
         });
-        self.read_observe(summaries);
+        self.observe_read_rows(summaries, false);
         self.emit(CoreEvent::SessionListLoaded);
         self.emit_list_paging();
     }

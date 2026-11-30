@@ -9,7 +9,7 @@ use crate::connection::UrlPolicy;
 use crate::decisions::DecisionResponse;
 use crate::engine::DEMO_TICK_MS;
 use crate::events::{CoreEvent, ErrorScope};
-use crate::test_support::{Harness, json};
+use crate::test_support::{Harness, TempFolder, json};
 
 fn unread_events(events: &[CoreEvent]) -> Vec<Vec<String>> {
     events
@@ -196,8 +196,38 @@ fn pending_decisions_read_fresh_without_opening_and_drop_answered_requests() {
 
 /// A connected harness whose session list is `row`.
 fn connected_listing(row: &str) -> Harness {
-    let mut harness = Harness::new(UrlPolicy::Development);
+    launch_with_listing(
+        Harness::new(UrlPolicy::Development),
+        row,
+        "local",
+        "http://127.0.0.1:6767",
+    )
+}
+
+fn launch_with_listing(mut harness: Harness, row: &str, viewer: &str, server: &str) -> Harness {
     harness.local_server();
+    if viewer != "local" {
+        harness.http.route(
+            "/.well-known/omnigent.json",
+            json(200, r#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#),
+        );
+        harness.http.route(
+            "/v1/info",
+            json(200, r#"{"single_user":false,"accounts_enabled":true}"#),
+        );
+        harness.http.route(
+            "/auth/login",
+            json(
+                200,
+                &serde_json::json!({"token":"example","expires_in":3600,"user":{"id":viewer}})
+                    .to_string(),
+            ),
+        );
+        harness.http.route(
+            "/v1/me",
+            json(200, &serde_json::json!({"user_id":viewer}).to_string()),
+        );
+    }
     harness.http.route(
         "/v1/sessions",
         json(
@@ -206,9 +236,19 @@ fn connected_listing(row: &str) -> Harness {
         ),
     );
     let core = Arc::clone(&harness.core);
+    let expected = viewer.to_owned();
+    let url = server.to_owned();
     harness
-        .run(async move { core.connect("http://127.0.0.1:6767".into(), None).await })
+        .run(async move { core.connect(url, Some(expected)).await })
         .unwrap();
+    if viewer != "local" {
+        harness
+            .call(|core| async move {
+                core.sign_in_with_password("reader".into(), "example".into())
+                    .await
+            })
+            .unwrap();
+    }
     harness
 }
 
@@ -310,4 +350,98 @@ fn a_mark_whose_caller_went_away_is_kept() {
     harness.pump();
     assert_eq!(harness.http.count(READ_STATE), 1);
     assert_eq!(unread_events(&harness.events.take()), [["conv_a"]]);
+}
+
+#[test]
+fn device_marks_survive_a_legacy_relaunch_and_stay_with_the_account() {
+    let folder = TempFolder::new("device-marks");
+    let server = "http://127.0.0.1:6767";
+    let launch =
+        |row, viewer, url| launch_with_listing(Harness::with_cache(&folder.0), row, viewer, url);
+    let mut first = launch(ROW, "local", server);
+    set_unread(&mut first, true).unwrap();
+    first.core.flush_message_cache();
+    drop(first);
+
+    for (viewer, url) in [("other", server), ("local", "http://127.0.0.1:6868")] {
+        let other = launch(ROW, viewer, url);
+        assert_eq!(
+            unread_events(&other.events.take()),
+            Vec::<Vec<String>>::new()
+        );
+    }
+    let mut second = launch(ROW, "local", server);
+    assert_eq!(unread_events(&second.events.take()), [["conv_a"]]);
+    assert_eq!(second.http.count(READ_STATE), 0);
+    set_unread(&mut second, false).unwrap();
+    second.core.flush_message_cache();
+    drop(second);
+
+    let updated = ROW.replace(r#""updated_at":100"#, r#""updated_at":1800000100"#);
+    let later = launch(&updated, "local", server);
+    assert_eq!(unread_events(&later.events.take()), [["conv_a"]]);
+}
+
+#[test]
+fn delivery_status_controls_when_a_server_row_supersedes_the_relaunched_mark() {
+    let row = ROW.replace(
+        r#""permission_level":4"#,
+        r#""permission_level":4,"viewer_last_seen":100"#,
+    );
+    for (status, accepted) in [(500, false), (204, true)] {
+        let folder = TempFolder::new("read-mark-delivery");
+        let launch = || {
+            launch_with_listing(
+                Harness::with_cache(&folder.0),
+                &row,
+                "local",
+                "http://127.0.0.1:6767",
+            )
+        };
+        let mut first = launch();
+        first
+            .http
+            .route_method("PUT", READ_STATE, json(status, "{}"));
+        assert_eq!(set_unread(&mut first, true).is_ok(), accepted);
+        first.core.flush_message_cache();
+        drop(first);
+
+        let second = launch();
+        let changes = unread_events(&second.events.take());
+        assert_eq!(
+            changes.first(),
+            Some(&vec!["conv_a".to_owned()]),
+            "cached rows do not settle writes"
+        );
+        assert_eq!(
+            changes.last().unwrap().is_empty(),
+            accepted,
+            "only a confirmed write yields to the live server"
+        );
+        if accepted {
+            second.core.flush_message_cache();
+            drop(second);
+            assert!(
+                unread_events(&launch().events.take()).is_empty(),
+                "the settled cached row shows without flashing the old mark"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_server_that_starts_reporting_read_state_supersedes_a_device_only_mark() {
+    let folder = TempFolder::new("upgraded-read-state");
+    let server = "http://127.0.0.1:6767";
+    let mut old = launch_with_listing(Harness::with_cache(&folder.0), ROW, "local", server);
+    set_unread(&mut old, true).unwrap();
+    old.core.flush_message_cache();
+    drop(old);
+    let row = ROW.replace(
+        r#""permission_level":4"#,
+        r#""permission_level":4,"viewer_last_seen":100"#,
+    );
+    let new = launch_with_listing(Harness::with_cache(&folder.0), &row, "local", server);
+    let changes = unread_events(&new.events.take());
+    assert_eq!(changes, [vec!["conv_a".to_owned()], Vec::new()]);
 }

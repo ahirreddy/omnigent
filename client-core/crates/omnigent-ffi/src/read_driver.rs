@@ -18,6 +18,7 @@ use crate::client::ClientCore;
 use crate::engine::{Engine, Msg, View};
 use crate::errors::CoreError;
 use crate::events::{CoreEvent, ErrorScope};
+use crate::message_cache::read_marks::MarkEdit;
 use crate::runtime::post;
 
 /// Where a mark's outcome goes: the `mark_session_seen` caller, or an `Error` event.
@@ -37,6 +38,7 @@ pub(crate) enum ReadMsg {
     },
     /// A write finished.
     Written {
+        epoch: u64,
         mark: ReadMark,
         result: Result<(), SessionError>,
         reply: ReadReply,
@@ -63,10 +65,17 @@ impl Engine {
                 self.write_mark(mark, Some(reply));
             }
             ReadMsg::Written {
+                epoch,
                 mark,
                 result,
                 reply,
-            } => self.read_written(&mark, result, reply),
+            } => {
+                if self.read_epoch == epoch && self.is_connected() {
+                    self.read_written(&mark, result, reply);
+                } else {
+                    answer(reply, result.map_err(CoreError::from));
+                }
+            }
         }
     }
 
@@ -79,8 +88,17 @@ impl Engine {
 
     /// New or changed summaries.
     pub(crate) fn read_observe(&mut self, sessions: &[SessionSummary]) {
+        self.observe_read_rows(sessions, true);
+    }
+
+    pub(crate) fn observe_read_rows(&mut self, sessions: &[SessionSummary], live: bool) {
         for session in sessions {
-            self.read.observe(session);
+            if let Some(mark) = self.read.observe_row(session, live) {
+                self.save_mark(MarkEdit::Confirm {
+                    mark,
+                    observed: true,
+                });
+            }
         }
         self.mark_viewed(SeenReason::Viewing);
         self.publish_unread();
@@ -89,6 +107,7 @@ impl Engine {
     /// Sessions that were deleted or lost access.
     pub(crate) fn read_removed(&mut self, ids: &[String]) {
         self.read.remove(ids);
+        self.save_mark(MarkEdit::Remove(ids.to_vec()));
         self.publish_unread();
     }
 
@@ -96,6 +115,23 @@ impl Engine {
     pub(crate) fn read_reset(&mut self) {
         self.read.clear();
         self.publish_unread();
+    }
+
+    pub(crate) fn restore_read_marks(&mut self) {
+        if let Some((cache, scope)) = self.cached() {
+            match cache.read_marks(&scope) {
+                Ok(marks) => self.read.restore_marks(marks),
+                Err(error) => self.error(ErrorScope::SessionList, error.into()),
+            }
+        }
+    }
+
+    fn save_mark(&self, edit: MarkEdit) {
+        if (self.is_connected() || self.saved.early.is_some() || self.saved.offline.is_some())
+            && let Some((cache, scope)) = self.cached()
+        {
+            cache.edit_marks(scope, edit, self.host.unix_ms());
+        }
     }
 
     /// The view changed from `previous`.
@@ -132,6 +168,12 @@ impl Engine {
             answer(reply, Ok(()));
             return;
         };
+        if self.is_connected() && !self.read.server_tracks_reads() {
+            self.read.mark_device_only(&mark);
+        }
+        if let Some(saved) = self.read.device_mark(&mark.session_id) {
+            self.save_mark(MarkEdit::Set(mark.session_id.clone(), saved));
+        }
         self.publish_unread();
         if !self.read.server_tracks_reads() || !self.is_connected() {
             answer(reply, Ok(()));
@@ -139,11 +181,22 @@ impl Engine {
         }
         let sessions = std::sync::Arc::clone(&self.sessions);
         let tx = self.sender();
+        let epoch = self.read_epoch;
+        let account = sessions.connected_server().map(|server| server.scope);
         self.host.spawn(async move {
-            let result = sessions.put_read_state(&mark).await;
+            let result = if account.is_some()
+                && sessions
+                    .connected_server()
+                    .is_some_and(|server| Some(server.scope) == account)
+            {
+                sessions.put_read_state(&mark).await
+            } else {
+                Err(SessionError::NotConnected)
+            };
             post(
                 &tx,
                 Msg::Read(ReadMsg::Written {
+                    epoch,
                     mark,
                     result,
                     reply,
@@ -162,6 +215,10 @@ impl Engine {
         match result {
             Ok(()) => {
                 self.read.mark_written(mark);
+                self.save_mark(MarkEdit::Confirm {
+                    mark: mark.clone(),
+                    observed: false,
+                });
                 answer(reply, Ok(()));
             }
             Err(error) => {

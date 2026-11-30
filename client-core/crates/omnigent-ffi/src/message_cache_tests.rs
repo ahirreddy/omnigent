@@ -265,3 +265,38 @@ fn forgetting_an_account_or_a_server_deletes_only_its_files() {
     );
     no_failures(&mut reports);
 }
+
+#[test]
+fn read_marks_merge_across_windows_and_removed_sessions_stay_forgotten() {
+    use super::read_marks::MarkEdit;
+    use omnigent_core::read_state::ReadState;
+
+    let folder = TempFolder::new("read-mark-windows");
+    let (left, mut left_reports) = store(&folder.0, 4096);
+    let (right, mut right_reports) = store(&folder.0, 4096);
+    let account = scope("reader");
+    let mut read = ReadState::new();
+    for (cache, id) in [(&left, "a"), (&right, "b")] {
+        read.mark_unread(id).unwrap();
+        cache.edit_marks(
+            account.clone(),
+            MarkEdit::Set(id.to_owned(), read.device_mark(id).unwrap()),
+            100,
+        );
+    }
+    left.flush();
+    right.flush();
+    assert_eq!(left.read_marks(&account).unwrap().len(), 2);
+    left.edit_marks(account.clone(), MarkEdit::Remove(vec!["a".to_owned()]), 110);
+    assert_eq!(
+        left.read_marks(&account)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    right.forget_account(&account);
+    assert!(right.read_marks(&account).unwrap().is_empty());
+    no_failures(&mut left_reports);
+    no_failures(&mut right_reports);
+}
