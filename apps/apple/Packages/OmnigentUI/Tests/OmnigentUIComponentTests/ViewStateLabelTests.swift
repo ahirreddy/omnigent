@@ -112,7 +112,7 @@ struct ViewStateLabelTests {
     #expect(ComposerSendIntent.queue.alternative(canSteer: false, canQueue: true) == nil)
   }
 
-  @Test("What Send does: with no queue support, steer or queue while running, else send")
+  @Test("What Send does: with no queue support, steer when available or send normally")
   func sendIntentResolve() {
     func resolve(
       running: Bool, steer: Bool, hasQueue: Bool = false, queue: Bool, prefers: Bool = true
@@ -122,7 +122,7 @@ struct ViewStateLabelTests {
         prefersSteer: prefers)
     }
     #expect(resolve(running: true, steer: true, queue: false) == .steer)
-    #expect(resolve(running: true, steer: false, queue: false) == .queue)
+    #expect(resolve(running: true, steer: false, queue: false) == .send)
     #expect(resolve(running: false, steer: true, queue: false) == .send)
     #expect(resolve(running: false, steer: true, hasQueue: true, queue: true) == .queue)
     #expect(resolve(running: false, steer: true, queue: true) == .send)

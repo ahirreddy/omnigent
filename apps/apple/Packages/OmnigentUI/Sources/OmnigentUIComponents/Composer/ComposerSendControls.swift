@@ -96,9 +96,6 @@ struct ComposerSendRules {
   var placeholder: String {
     if let status = state.statusPlaceholder { return status }
     if state.purpose == .session, let reason = state.availability.reason { return reason }
-    if state.isRunning, !state.canQueueWhileRunning, !state.canSteer {
-      return "Write a message for when this turn ends"
-    }
     guard state.placeholder == ComposerViewState().placeholder else { return state.placeholder }
     let lead =
       switch state.isRunning ? intent : .send {

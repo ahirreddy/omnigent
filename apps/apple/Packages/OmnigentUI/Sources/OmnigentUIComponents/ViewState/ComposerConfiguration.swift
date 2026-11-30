@@ -299,7 +299,7 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
   public static func resolve(
     isRunning: Bool, canSteer: Bool, hasQueue: Bool, canQueue: Bool, prefersSteer: Bool = true
   ) -> Self {
-    guard canQueue else { return isRunning ? (canSteer ? .steer : .queue) : .send }
+    guard canQueue else { return isRunning && canSteer ? .steer : .send }
     if hasQueue { return .queue }
     guard isRunning else { return .send }
     return canSteer && prefersSteer ? .steer : .queue

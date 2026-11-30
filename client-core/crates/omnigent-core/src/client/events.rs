@@ -722,17 +722,7 @@ impl<T: HttpTransport> ClientCore<T> {
         validate_identifier(session_id)?;
         let path = format!("/v1/sessions/{session_id}/native_submission_modes");
         let request = self.prepare("GET", &path, &[], None)?;
-        {
-            let state = lock(&self.state);
-            let server = state
-                .connected
-                .as_ref()
-                .filter(|_| state.epoch == request.epoch && state.is_connected())
-                .ok_or(SessionError::NotConnected)?;
-            if !server.queue_message_event {
-                return Ok((false, false));
-            }
-        }
+        // A session may support native input before the server-wide event list is refreshed.
         let value = match self.read_json(request, &path).await {
             Err(SessionError::HttpStatus { status: 404 | 405 }) => return Ok((false, false)),
             read => read?,

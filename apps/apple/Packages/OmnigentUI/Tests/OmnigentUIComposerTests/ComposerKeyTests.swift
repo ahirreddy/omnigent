@@ -139,6 +139,20 @@
       #expect(log.events == ["send", "queueDraft"])
     }
 
+    @Test("A running session without timing controls accepts follow-ups with either send key")
+    func followUpWithoutTimingModes() throws {
+      let state = with {
+        $0.isRunning = true
+        $0.canSteer = false
+        $0.canQueueWhileRunning = false
+      }
+      let screen = openComposer(ComposerScreenModel(draft: "follow up", state: state), log.actions)
+      defer { screen.close() }
+      try screen.pressReturn()
+      try screen.pressReturn(.command)
+      #expect(log.events == ["send", "send"])
+    }
+
     @Test("with messages queued, Return joins the queue and the other key steers")
     func queuedKeepsOrder() throws {
       let state = with {

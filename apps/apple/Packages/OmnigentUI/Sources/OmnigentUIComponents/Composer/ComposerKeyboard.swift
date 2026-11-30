@@ -66,11 +66,16 @@ struct ComposerKeyboard {
     // A pending request's Approve owns Command-Return while there is nothing to send.
     if press.modifiers == .command, commandReturnOwner == .approve { return .ignored }
     if press.modifiers.contains(.command), press.modifiers.contains(.option) {
-      guard let alternative = rules.alternative else { return .ignored }
-      perform(alternative)
+      if let alternative = rules.alternative {
+        perform(alternative)
+      } else if state.isRunning, rules.intent == .queue {
+        perform(.queue)
+      } else {
+        return .ignored
+      }
       return .handled
     }
-    if isSendAll(press), state.isRunning { return alternateWhileRunning() }
+    if isSendAll(press), state.isRunning, rules.intent != .send { return alternateWhileRunning() }
     if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
     if state.submitWithCommandReturn, !press.modifiers.contains(.command) { return .ignored }
     perform(rules.intent)

@@ -42,6 +42,7 @@ public final class ComposerStore {
     didSet {
       if configuration?.harness != oldValue?.harness || configuration?.wrapper != oldValue?.wrapper
       {
+        submissionHarnessRevision &+= 1
         nativeSubmissionModes = nil
       }
       if configuration != oldValue { refreshRules() }
@@ -49,7 +50,8 @@ public final class ComposerStore {
   }
   /// Timing modes reported by the live native terminal.
   public internal(set) var nativeSubmissionModes: NativeSubmissionModes?
-  @ObservationIgnored var submissionModeRead: UInt64 = 0
+  @ObservationIgnored var submissionHarnessRevision = 0
+  let submissionModesRead = ConfigurationRead<NativeSubmissionModes>()
   /// Their display labels.
   public internal(set) var configurationLabels: ConfigurationLabels?
   /// What the session may switch to, and the host's model preview.

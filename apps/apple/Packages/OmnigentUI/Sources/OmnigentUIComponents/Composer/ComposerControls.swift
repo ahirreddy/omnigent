@@ -8,10 +8,16 @@ struct AddMenu: View {
   let chooseFiles: () -> Void
   let choosePhotos: () -> Void
   let paste: ([NSItemProvider]) -> Void
+  var queue: (() -> Void)?
+  var queueEnabled = false
   @State private var runsWorkflow = false
 
   var body: some View {
     Menu {
+      if let queue {
+        Button("Queue after this turn", systemImage: "text.append", action: queue)
+          .disabled(!queueEnabled)
+      }
       Section("Add") {
         Button("Files and images\u{2026}", systemImage: "paperclip", action: chooseFiles)
           .disabled(!canAttach)

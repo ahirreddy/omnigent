@@ -196,7 +196,7 @@ struct ComposerRulesTests {
         isRunning: true, canSteer: true, hasQueue: false, canQueue: true, prefersSteer: false)
         == .queue)
     #expect(
-      Intent.resolve(isRunning: true, canSteer: false, hasQueue: false, canQueue: false) == .queue)
+      Intent.resolve(isRunning: true, canSteer: false, hasQueue: false, canQueue: false) == .send)
     #expect(Intent.steer.label == "Send now \u{00B7} steer")
     #expect(Intent.queue.label == "Queued \u{00B7} after this turn")
     #expect(Intent.send.label == nil)
@@ -297,7 +297,9 @@ extension ComposerRulesTests {
     state.canQueueWhileRunning = false
     state.prefersSteer = false
     let awaiting = ComposerSendRules(state: state, draft: "draft", canQueue: true)
-    #expect(awaiting.blockedReason(for: awaiting.intent) != nil)
+    #expect(awaiting.intent == .send)
+    #expect(awaiting.blockedReason(for: .send) == nil)
+    #expect(awaiting.blockedReason(for: .queue) != nil)
     #expect(awaiting.alternative == nil)
     state.slashCommands = [SlashCommand(name: "help", description: "Help")]
     let help = ComposerSendRules(state: state, draft: "/help", canQueue: true)
@@ -308,7 +310,8 @@ extension ComposerRulesTests {
     #expect(shell.intent == .send)
     for text in ["!hello", "/etc/hosts"] {
       let plain = ComposerSendRules(state: state, draft: text, canQueue: true)
-      #expect(plain.blockedReason(for: plain.intent) != nil)
+      #expect(plain.intent == .send)
+      #expect(plain.blockedReason(for: plain.intent) == nil)
     }
     state.canSteer = true
     let steerOnly = ComposerSendRules(state: state, draft: "draft", canQueue: true)

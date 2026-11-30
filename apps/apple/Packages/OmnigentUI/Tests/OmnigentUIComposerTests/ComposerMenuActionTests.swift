@@ -75,6 +75,25 @@
 
     // MARK: The Add menu
 
+    @Test("The Add menu and alternate shortcut submit directly to a queue-only harness")
+    func nativeQueueOnly() throws {
+      var state = ComposerSamples.running
+      state.canSteer = false
+      state.canQueueWhileRunning = true
+      var actions = log.actions
+      let log = log
+      actions.extras.submitToHarness = { intent in
+        log.events.append(intent == .queue ? "native queue" : "unexpected")
+        return true
+      }
+      let screen = openComposer(ComposerScreenModel(draft: "follow up", state: state), actions)
+      defer { screen.close() }
+      let menu = try screen.menu(at: 0)
+      try screen.choose("Queue after this turn", in: menu)
+      try screen.pressReturn([.command, .option])
+      #expect(log.events == ["native queue", "native queue"])
+    }
+
     @Test("Paste in the Add menu attaches the copied file")
     func addMenuPastes() async throws {
       let pasteboard = SystemSideEffects.pasteboard

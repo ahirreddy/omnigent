@@ -31,15 +31,27 @@ struct ComposerQueueTests {
     #expect(texts(composer) == ["one"])
   }
 
-  @Test("The live harness owns queued messages and receives each chosen timing once")
-  func nativeTiming() async throws {
-    let live = try await LiveComposer()
+  @Test(
+    "The live harness owns queued messages and receives each chosen timing once",
+    arguments: ["codex", "claude"])
+  func nativeTiming(harness: String) async throws {
+    let live = try await LiveComposer(
+      fields: harness == "codex" ? codexFields : claudeFields("default"))
+    let path = "/v1/sessions/conv_a/native_submission_modes"
+    live.server.route(path, .json(#"{"acknowledged_by":"harness","modes":["queue","steer"]}"#))
     live.server.route(
       "/v1/sessions/conv_a/events", method: "POST",
       .json(#"{"queued":true,"acknowledged_by":"harness"}"#))
     let composer = live.composer
     await composer.loadConfiguration()
-    composer.nativeSubmissionModes = .init(canQueue: true, canSteer: true)
+    let modeRead = live.server.hold(path, method: "GET")
+    composer.nativeSubmissionModes = nil
+    let refresh = Task { try await composer.loadNativeSubmissionModes() }
+    try await eventually("the live submission mode read") { modeRead.arrivals == 1 }
+    composer.configuration?.effort = "medium"
+    modeRead.release()
+    try await refresh.value
+    #expect(composer.supportsBusyQueue && composer.supportsSteering)
     let gate = live.server.hold("/v1/sessions/conv_a/events", method: "POST")
     composer.text = "wait"
     #expect(composer.submitDraftToHarness(queueAfterTurn: true))

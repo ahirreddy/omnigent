@@ -141,6 +141,7 @@ extension ComposerStore {
       else { return }
       if let read = summary.configuration, !acceptsConfiguration(read) { return }
       adopt(summary)
+      async let submissionModes: Void = loadNativeSubmissionModes()
       guard
         let catalog = try await currentConfigurationRead(
           catalogRead, revision: revision,
@@ -149,7 +150,7 @@ extension ComposerStore {
           }), !Task.isCancelled, revision == configurationRevision
       else { return }
       configurationCatalog = catalog
-      try await loadNativeSubmissionModes()
+      try await submissionModes
       if revision == configurationRevision { configurationError = nil }
     } catch {
       if !Task.isCancelled, revision == configurationRevision {
@@ -158,14 +159,12 @@ extension ComposerStore {
     }
   }
 
-  private func loadNativeSubmissionModes() async throws {
-    let configured = configuration
-    submissionModeRead &+= 1
-    let read = submissionModeRead
-    let modes = try await core.nativeSubmissionModes(sessionId: sessionID)
-    if !Task.isCancelled, read == submissionModeRead, configuration == configured,
-      nativeSubmissionModes != modes
-    {
+  func loadNativeSubmissionModes() async throws {
+    let revision = submissionHarnessRevision
+    let modes = try await submissionModesRead.value(revision: revision) { [core, sessionID] in
+      try await core.nativeSubmissionModes(sessionId: sessionID)
+    }
+    if !Task.isCancelled, revision == submissionHarnessRevision, nativeSubmissionModes != modes {
       nativeSubmissionModes = modes
     }
   }

@@ -83,10 +83,17 @@ struct ComposerControlParts: View {
   @ViewBuilder private var addMenu: some View {
     let attaches = state.acceptsAttachments && actions.addAttachments != nil
     let extras = actions.extras
-    if attaches || extras.newSideChat != nil || extras.setGoal != nil || extras.togglePlan != nil {
+    let offersQueue =
+      state.isRunning && state.canQueueWhileRunning && rules.intent != .send
+      && (extras.submitToHarness != nil || extras.queueDraft != nil)
+    if attaches || extras.newSideChat != nil || extras.setGoal != nil || extras.togglePlan != nil
+      || offersQueue
+    {
       AddMenu(
         canAttach: attaches && canAttach, extras: extras, chooseFiles: { isImporting = true },
-        choosePhotos: { isPickingPhotos = true }, paste: loadProviders
+        choosePhotos: { isPickingPhotos = true }, paste: loadProviders,
+        queue: offersQueue ? { perform(.queue) } : nil,
+        queueEnabled: rules.blockedReason(for: .queue) == nil
       )
       .tint(.secondary)
     }

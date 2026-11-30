@@ -274,7 +274,7 @@ fn concurrent_composers_reuse_the_protocol_but_read_each_sessions_live_modes() {
 }
 
 #[test]
-fn queue_protocol_refresh_and_reconnect_drop_old_advertisements() {
+fn native_modes_follow_the_session_even_when_server_info_lags() {
     const OLD: &str = r#"{"single_user":true,"accounts_enabled":false}"#;
     const NEW: &str =
         r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message"]}"#;
@@ -299,17 +299,13 @@ fn queue_protocol_refresh_and_reconnect_drop_old_advertisements() {
     block_on(core.reconnect()).unwrap();
     assert_eq!(
         block_on(core.native_submission_modes("conv_a")),
-        Ok((false, false))
+        Ok((true, false))
     );
+    core.transport()
+        .respond(Some("GET"), mode, None, Reply::json(404, "{}"));
     assert_eq!(
-        lines_after_connect(&core),
-        [
-            "GET /v1/info",
-            "GET /v1/info",
-            "GET /v1/sessions/conv_a/native_submission_modes",
-            "GET /v1/info",
-            "GET /v1/me"
-        ]
+        block_on(core.native_submission_modes("conv_a")),
+        Ok((false, false))
     );
     core.disconnect();
     assert!(matches!(
