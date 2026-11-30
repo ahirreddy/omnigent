@@ -37,7 +37,7 @@ struct MarkdownFormattingTests {
     #expect(MarkdownEditingDocument("~~~mermaid\na").blocks.first?.startsInSource == false)
     diagram.source = diagram.source.replacingOccurrences(of: "A --> B", with: "B --> C")
     #expect(document.source == original.replacingOccurrences(of: "A --> B", with: "B --> C"))
-    let match = try #require(document.nextMatch("B -->", after: nil))
+    let match = try #require(document.matches("B -->").first)
     #expect(match.block == diagram.id)
     let selected = document.rangeInDocument(match.range, block: diagram)
     #expect((document.source as NSString).substring(with: selected) == "B -->")
@@ -45,6 +45,19 @@ struct MarkdownFormattingTests {
     #expect(document.selection(for: comment) == match)
     diagram.source = ""
     #expect(document.source.contains("| A | B |\n\n\n\nEnd."))
+  }
+
+  @Test("Find counts live case-insensitive matches and keeps Unicode selections in their blocks")
+  func findMatches() throws {
+    let document = MarkdownEditingDocument("🐚Beta BETa\n\n~~~mermaid\nbeTa\n~~~")
+    let diagram = try #require(document.blocks.last)
+    let hits = document.matches(" beta ")
+    #expect(hits.map(\.block) == [0, 0, diagram.id])
+    #expect(hits.map(\.range.location) == [2, 7, 11])
+    diagram.source = "~~~mermaid\nupdated\n~~~"
+    #expect(document.matches("beta").count == 2)
+    #expect(document.matches("updated").first?.block == diagram.id)
+    #expect(document.matches("  \n").isEmpty)
   }
 
   @Test("inline formats wrap the selection, and wrapping again unwraps it")

@@ -69,6 +69,7 @@ struct CodeEditorTextView {
   var markdownDocument: MarkdownEditingDocument?
   var markdownBlock: MarkdownEditingBlock?
   var requestedSelection: MarkdownBlockSelection?
+  var focusOnAttach = true
   var citedLine: UInt64?
   /// Reports a selection of at least one character, or `nil`.
   let onSelection: (NSRange?) -> Void
@@ -205,7 +206,7 @@ struct CodeEditorTextView {
       guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
       (textView as? MarkdownCopyTextView)?.copiesMarkdown = copiesMarkdown
       (textView as? MarkdownCopyTextView)?.focusWhenAttached =
-        markdownBlock != nil && requestedSelection == nil
+        focusOnAttach && markdownBlock != nil && requestedSelection == nil
       textView.isRichText = false
       textView.importsGraphics = false
       textView.allowsUndo = true
@@ -274,7 +275,8 @@ struct CodeEditorTextView {
     func makeUIView(context: Context) -> UITextView {
       let textView = MarkdownCopyTextView()
       textView.copiesMarkdown = copiesMarkdown
-      textView.focusWhenAttached = markdownBlock != nil && requestedSelection == nil
+      textView.focusWhenAttached =
+        focusOnAttach && markdownBlock != nil && requestedSelection == nil
       textView.autocorrectionType = .no
       textView.autocapitalizationType = .none
       textView.spellCheckingType = .no

@@ -50,26 +50,26 @@ final class MarkdownEditingDocument {
     return NSRange(location: before + range.location, length: range.length)
   }
 
-  func nextMatch(_ query: String, after previous: MarkdownBlockSelection?)
-    -> MarkdownBlockSelection?
-  {
-    guard !query.isEmpty else { return nil }
-    var first: MarkdownBlockSelection?
+  /// Nonoverlapping UTF-16 selections in document order, including unsaved block edits.
+  func matches(_ query: String) -> [MarkdownBlockSelection] {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !needle.isEmpty else { return [] }
+    var matches: [MarkdownBlockSelection] = []
     for block in blocks {
-      var remaining = block.source.startIndex..<block.source.endIndex
-      while let range = block.source.range(of: query, options: .caseInsensitive, range: remaining) {
-        let hit = MarkdownBlockSelection(block: block.id, range: NSRange(range, in: block.source))
-        if first == nil { first = hit }
-        guard let previous else { return hit }
-        if block.id > previous.block
-          || (block.id == previous.block && hit.range.location >= NSMaxRange(previous.range))
-        {
-          return hit
-        }
-        remaining = range.upperBound..<block.source.endIndex
+      let text = block.source
+      var remaining = text.startIndex..<text.endIndex
+      var utf16Offset = 0
+      while let range = text.range(of: needle, options: .caseInsensitive, range: remaining),
+        !range.isEmpty
+      {
+        let location = utf16Offset + text[remaining.lowerBound..<range.lowerBound].utf16.count
+        let selection = NSRange(location: location, length: text[range].utf16.count)
+        matches.append(MarkdownBlockSelection(block: block.id, range: selection))
+        utf16Offset = NSMaxRange(selection)
+        remaining = range.upperBound..<text.endIndex
       }
     }
-    return first
+    return matches
   }
 
   func selection(for comment: FileCommentLine) -> MarkdownBlockSelection? {

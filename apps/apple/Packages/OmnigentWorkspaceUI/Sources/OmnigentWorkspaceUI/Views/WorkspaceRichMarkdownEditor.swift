@@ -13,9 +13,8 @@ struct WorkspaceRichMarkdownEditor: View {
   @State private var active: Int?
   @State private var controller = CodeEditorController()
   @State private var selected: NSRange?
-  @State private var query = ""
-  @State private var showsFind = false
-  @FocusState private var findFocused: Bool
+  @State private var findSelection: MarkdownBlockSelection?
+  @State private var findRequest: Int?
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -24,7 +23,7 @@ struct WorkspaceRichMarkdownEditor: View {
       }
       VStack(spacing: 0) {
         HStack {
-          if active != nil {
+          if active != nil || findSelection != nil {
             MarkdownToolbar(controller: controller, copyDocument: copy, insertTable: insert)
           } else {
             MarkdownTablePicker(insert: insert)
@@ -33,19 +32,19 @@ struct WorkspaceRichMarkdownEditor: View {
           }
           Spacer()
           Button("Find", systemImage: "magnifyingglass") {
-            showsFind = true
-            findFocused = true
+            findRequest = (findRequest ?? 0) + 1
           }
           .labelStyle(.iconOnly).keyboardShortcut("f", modifiers: .command)
         }
         .buttonStyle(.borderless).padding(.horizontal, 8)
-        if showsFind {
-          HStack {
-            TextField("Find in file", text: $query).focused($findFocused)
-              .onSubmit { find(using: proxy) }
-            Button("Next") { find(using: proxy) }.disabled(query.isEmpty)
-            Button("Done") { showsFind = false }
-          }.padding(.horizontal, 8)
+        if let findRequest {
+          MarkdownEditorFindBar(request: findRequest, document: document) { match in
+            findSelection = match
+            if let match { proxy.scrollTo(match.block, anchor: .center) }
+          } close: {
+            findSelection = nil
+            self.findRequest = nil
+          }
         }
         Divider()
         ScrollView {
@@ -75,9 +74,10 @@ struct WorkspaceRichMarkdownEditor: View {
           reveal(match, using: proxy)
         }
       }
-      .onChange(of: query) { requestedSelection = nil }
       .onChange(of: editor.textRevision) {
         active = nil
+        findSelection = nil
+        requestedSelection = nil
         document.replace(editor.text)
         setSelection(nil)
       }
@@ -85,7 +85,7 @@ struct WorkspaceRichMarkdownEditor: View {
   }
 
   @ViewBuilder private func row(_ block: MarkdownEditingBlock) -> some View {
-    let editing = active == block.id
+    let editing = (findSelection?.block ?? active) == block.id
     let action =
       editing
       ? (block.isDiagram ? "Diagram" : "Done")
@@ -95,7 +95,9 @@ struct WorkspaceRichMarkdownEditor: View {
         CodeEditorTextView(
           editor: editor, language: .markdown, controller: controller,
           copiesMarkdown: true, markdownDocument: document, markdownBlock: block,
-          requestedSelection: requestedSelection, onSelection: setSelection
+          requestedSelection: findSelection ?? requestedSelection,
+          focusOnAttach: findRequest == nil,
+          onSelection: setSelection
         )
         .id(ObjectIdentifier(block))
         .frame(
@@ -135,12 +137,15 @@ struct WorkspaceRichMarkdownEditor: View {
   }
 
   private func begin(_ block: MarkdownEditingBlock) {
+    findSelection = nil
+    findRequest = nil
     requestedSelection = nil
     active = block.id
     setSelection(nil)
   }
 
   private func finish() {
+    findSelection = nil
     requestedSelection = nil
     active = nil
     document.replace(document.source)
@@ -154,13 +159,14 @@ struct WorkspaceRichMarkdownEditor: View {
 
   private func insertTable(rows: Int, columns: Int, using proxy: ScrollViewProxy) {
     let before = document.source
-    let block = document.blocks.first { $0.id == active }
+    let block = document.blocks.first { $0.id == (findSelection?.block ?? active) }
     guard
       let table = document.insertTable(
         rows: rows, columns: columns, editing: block, selection: controller.selectedRange,
         selectedSource: selected)
     else { return }
     active = nil
+    findSelection = nil
     requestedSelection = nil
     editor.textEdited { document.source }
     document.rememberTableChange(from: before, editor: editor, undo: undo)
@@ -172,13 +178,8 @@ struct WorkspaceRichMarkdownEditor: View {
     MarkdownClipboard.copy(document.source, selection: selected ?? NSRange(location: 0, length: 0))
   }
 
-  private func find(using proxy: ScrollViewProxy) {
-    if let match = document.nextMatch(query, after: requestedSelection) {
-      reveal(match, using: proxy)
-    }
-  }
-
   private func reveal(_ match: MarkdownBlockSelection, using proxy: ScrollViewProxy) {
+    findSelection = nil
     active = match.block
     requestedSelection = match
     proxy.scrollTo(match.block, anchor: .center)
