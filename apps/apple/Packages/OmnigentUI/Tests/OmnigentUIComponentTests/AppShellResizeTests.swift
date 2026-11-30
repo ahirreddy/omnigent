@@ -41,6 +41,7 @@
   /// for the first and the toolbar folds the second.
   private struct TrailingItemsHarness: View {
     let mounts: ItemMounts
+    var trailing = 1
 
     var body: some View {
       AppShell(
@@ -49,7 +50,7 @@
         tabs: (TabsState(tabs: [TabFixture.tab("a")], selectedID: "a"), TabActions())
       ) { _ in
         Text("detail")
-          .preference(key: TitlebarTrailingItems.self, value: 1)
+          .preference(key: TitlebarTrailingItems.self, value: trailing)
           .toolbar {
             ForEach(["first", "second"], id: \.self) { name in
               ToolbarItem(placement: .primaryAction) {
@@ -64,16 +65,12 @@
   @Suite("The titlebar while the window resizes", .serialized)
   @MainActor
   struct AppShellResizeTests {
-    /// The toolbar lays out at the window's new width before the detail column is measured. A
-    /// strip still at its old width then leaves the trailing items too little room on the way
-    /// down and too much on the way up, and the toolbar folds a shown item or shows a folded
-    /// one for that one pass.
-    @Test("A resize step folds no shown trailing item and shows no folded one")
-    func resizeKeepsTrailingItems() throws {
-      let mounts = ItemMounts()
+    private func titledShell(mounts: ItemMounts, width: CGFloat, trailing: Int = 1)
+      -> OffscreenWindow<AnyView>
+    {
       let screen = OffscreenWindow(
-        AnyView(TrailingItemsHarness(mounts: mounts)), width: 1_100, height: 700)
-      defer { screen.close() }
+        AnyView(TrailingItemsHarness(mounts: mounts, trailing: trailing)), width: width, height: 700
+      )
       screen.window.contentView = nil
       screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
       screen.host.sceneBridgingOptions = [.toolbars, .title]
@@ -81,8 +78,50 @@
       screen.settle(0.5)
       // The toolbar places its items in the first pass after the window has them. A taller
       // window leaves the strip as it is.
-      screen.window.setContentSize(CGSize(width: 1_100, height: 701))
+      screen.window.setContentSize(CGSize(width: width, height: 701))
       screen.settle(0.5)
+      return screen
+    }
+
+    @Test("Growing the titlebar after a sidebar collapse keeps the trailing controls mounted")
+    func sidebarKeepsTrailingItems() throws {
+      let mounts = ItemMounts()
+      let screen = titledShell(mounts: mounts, width: 1_440, trailing: 2)
+      defer { screen.close() }
+      let toolbar = try #require(screen.window.toolbar)
+      let strip = try #require(toolbar.items.first?.view)
+      let originalWidth = strip.frame.width
+      let originalMounts = mounts.counts
+      #expect(originalMounts.keys.sorted() == ["first", "second"])
+      func findSplit(_ view: NSView) -> NSSplitViewController? {
+        if let split = view as? NSSplitView,
+          let controller = split.delegate as? NSSplitViewController,
+          controller.splitViewItems.contains(where: { $0.behavior == .sidebar })
+        {
+          return controller
+        }
+        return view.subviews.lazy.compactMap(findSplit).first
+      }
+      let controller = try #require(findSplit(screen.host))
+      controller.toggleSidebar(nil)
+      screen.settle(0.5)
+      #expect(strip.frame.width > originalWidth)
+      #expect(mounts.counts == originalMounts)
+      controller.toggleSidebar(nil)
+      screen.settle(0.5)
+      #expect(strip.frame.width == originalWidth)
+      #expect(mounts.counts == originalMounts)
+    }
+
+    /// The toolbar lays out at the window's new width before the detail column is measured. A
+    /// strip still at its old width then leaves the trailing items too little room on the way
+    /// down and too much on the way up, and the toolbar folds a shown item or shows a folded
+    /// one for that one pass.
+    @Test("A resize step folds no shown trailing item and shows no folded one")
+    func resizeKeepsTrailingItems() throws {
+      let mounts = ItemMounts()
+      let screen = titledShell(mounts: mounts, width: 1_100)
+      defer { screen.close() }
       let toolbar = try #require(screen.window.toolbar)
       let shownAtRest = toolbar.items.map(\.isVisible)
       #expect(shownAtRest == [true, true, true, true, false], "the second item is folded")

@@ -7,7 +7,13 @@
   /// trailing item or show a folded one for that pass.
   final class TitlebarStripAnchorView: NSView {
     var space: TitlebarStripSpace?
-    var isSidebarHidden = false
+    var isSidebarHidden = false {
+      didSet {
+        if oldValue != isSidebarHidden { settleSidebarWidth() }
+      }
+    }
+
+    private var waitsForSidebarLayout = false
     private var contentWidth: CGFloat?
     /// The strip's width at the last sizing, in or out of the toolbar.
     private var lastWidth: CGFloat?
@@ -34,6 +40,20 @@
         self, selector: #selector(contentResized(_:)), name: NSView.frameDidChangeNotification,
         object: content)
       sizeItem()
+    }
+
+    /// The toolbar still reserves the sidebar's old space inside the collapse. A wider strip
+    /// there would fold and remount its trailing controls before AppKit lays out the titlebar.
+    private func settleSidebarWidth() {
+      guard unsafe window != nil, !waitsForSidebarLayout else { return }
+      waitsForSidebarLayout = true
+      MainRunLoop.perform { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.waitsForSidebarLayout = false
+          if unsafe self.window != nil { self.sizeItem() }
+        }
+      }
     }
 
     @objc private func contentResized(_ notification: Notification) {
@@ -101,6 +121,9 @@
         return
       }
       if let itemWidth, itemWidth.isActive {
+        if waitsForSidebarLayout, width > itemWidth.constant, unsafe window?.inLiveResize == false {
+          return
+        }
         if itemWidth.constant != width { itemWidth.constant = width }
         return
       }
