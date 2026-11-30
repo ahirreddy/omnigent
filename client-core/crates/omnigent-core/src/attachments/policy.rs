@@ -16,8 +16,10 @@ pub const MAX_FILES_PER_DRAFT: usize = 8;
 pub const MAX_DRAFT_BYTES: usize = 50 * MIB;
 /// Most bytes all drafts together may hold.
 pub const MAX_STORED_BYTES: usize = 100 * MIB;
-/// Cap for `image/*` files.
-pub const MAX_IMAGE_BYTES: usize = 5 * MIB;
+/// Cap for raster images the server can downscale.
+pub const MAX_IMAGE_BYTES: usize = 50 * MIB;
+/// Cap for images the server preserves at their original size.
+pub const MAX_UNCOMPRESSED_IMAGE_BYTES: usize = 5 * MIB;
 /// Cap for PDFs.
 pub const MAX_PDF_BYTES: usize = 20 * MIB;
 /// Cap for text and code files.
@@ -343,18 +345,16 @@ pub fn resolve_media_type_under(
     Err(unsupported())
 }
 
-/// Largest upload accepted for `media_type`: 5 MiB for images, 20 MiB for PDFs, 50 MiB for a
-/// file delivered as a file, 10 MiB otherwise.
+/// Largest upload accepted for the resolved media type, matching the server's image compression
+/// and filesystem delivery limits.
 #[must_use]
 pub fn byte_limit(media_type: &str) -> usize {
-    if media_type.starts_with("image/") {
-        MAX_IMAGE_BYTES
-    } else if media_type == "application/pdf" {
-        MAX_PDF_BYTES
-    } else if media_type == FILESYSTEM_MEDIA_TYPE {
-        MAX_FILESYSTEM_BYTES
-    } else {
-        MAX_TEXT_BYTES
+    match media_type {
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" => MAX_IMAGE_BYTES,
+        image if image.starts_with("image/") => MAX_UNCOMPRESSED_IMAGE_BYTES,
+        "application/pdf" => MAX_PDF_BYTES,
+        FILESYSTEM_MEDIA_TYPE => MAX_FILESYSTEM_BYTES,
+        _ => MAX_TEXT_BYTES,
     }
 }
 
@@ -544,7 +544,7 @@ mod tests {
         let fixture: Value =
             fixture_json("AttachmentDraft--SupportedTypesExactCapsAndFilenameValidation.json");
         let supported = fixture["supportedTypes"].as_array().unwrap();
-        assert_eq!(supported.len(), 7);
+        assert_eq!(supported.len(), 12);
         for case in supported {
             let filename = case["filename"].as_str().unwrap();
             let declared = case["mediaType"].as_str().unwrap();

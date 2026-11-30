@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::test_support::Harness;
 
 #[test]
-fn the_offline_demo_uploads_an_attachment() {
+fn the_offline_demo_uploads_a_raster_image_over_five_mibibytes() {
     let mut harness = Harness::demo();
     let core = Arc::clone(&harness.core);
     harness
@@ -18,9 +18,9 @@ fn the_offline_demo_uploads_an_attachment() {
         .core
         .add_attachment(
             "demo-design".into(),
-            "notes.txt".into(),
-            Some("text/plain".into()),
-            b"notes".to_vec(),
+            "screen.png".into(),
+            Some("image/png".into()),
+            vec![0; 5 * 1024 * 1024 + 1],
         )
         .unwrap();
     let core = Arc::clone(&harness.core);

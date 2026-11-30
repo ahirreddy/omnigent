@@ -3,6 +3,31 @@
     {
       "filename": "a.png",
       "mediaType": "image/png",
+      "limitMiB": 50
+    },
+    {
+      "filename": "a.jpg",
+      "mediaType": "image/jpeg",
+      "limitMiB": 50
+    },
+    {
+      "filename": "a.webp",
+      "mediaType": "image/webp",
+      "limitMiB": 50
+    },
+    {
+      "filename": "a.gif",
+      "mediaType": "image/gif",
+      "limitMiB": 50
+    },
+    {
+      "filename": "a.svg",
+      "mediaType": "image/svg+xml",
+      "limitMiB": 5
+    },
+    {
+      "filename": "a.heic",
+      "mediaType": "image/heic",
       "limitMiB": 5
     },
     {
