@@ -44,6 +44,11 @@ extension TabStore {
     }
     tabs = arranged(tabs)
     selectedID = seen.contains(panes.selectedID ?? "") ? panes.selectedID : nil
+    if split == nil, selectedID == nil, let other = panes.split?.otherSelectedID,
+      seen.contains(other)
+    {
+      selectedID = other
+    }
     if let split {
       // The selection must be in the focused pane and the other tab in the other one.
       if selectedID.flatMap(pane(of:)) != split.focused {
