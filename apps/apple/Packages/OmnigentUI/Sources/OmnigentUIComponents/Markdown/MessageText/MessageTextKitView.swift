@@ -17,6 +17,13 @@
     var linkAt: ((CGPoint) -> URL?)?
     /// Told when the view gives up the keyboard.
     var resigned: (() -> Void)?
+    private(set) var dragSelection: TranscriptDragSelection?
+
+    private func endDragSelection() {
+      dragSelection?.clear()
+      dragSelection = nil
+    }
+
     private var pointerArea: NSTrackingArea?
     /// Where the pointer is in the window; tests give their own, the real one is far away.
     var pointerLocation: (() -> NSPoint)?
@@ -64,9 +71,12 @@
       -> Bool
     {
       let plain = types.filter { $0 == .string || $0.rawValue == "NSStringPboardType" }
-      guard !plain.isEmpty, selectedRange().length > 0 else { return false }
+      let crossRun = dragSelection?.text
+      guard !plain.isEmpty, selectedRange().length > 0 || crossRun?.isEmpty == false else {
+        return false
+      }
       pboard.declareTypes(plain, owner: nil)
-      let text = copiedSelection
+      let text = crossRun.flatMap { $0.isEmpty ? nil : $0 } ?? copiedSelection
       return plain.allSatisfy { pboard.setString(text, forType: $0) }
     }
 
@@ -77,7 +87,10 @@
       if resigned, selected.length > 0 {
         setSelectedRange(NSRange(location: selected.location, length: 0))
       }
-      if resigned { self.resigned?() }
+      if resigned {
+        endDragSelection()
+        self.resigned?()
+      }
       return resigned
     }
 
@@ -101,6 +114,9 @@
     }
 
     override func keyDown(with event: NSEvent) {
+      if !(event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "c") {
+        endDragSelection()
+      }
       // In a list that scrolls for them, a read-only text's arrows, Page Up and Down and Space
       // scroll the list, as a reader of a page expects; Shift-arrows still select.
       if !isEditable, let list = enclosingKeyScroller, list.scrollsForKey(event) { return }
@@ -123,7 +139,19 @@
       if let window = unsafe window, window.firstResponder !== self {
         window.makeFirstResponder(self)
       }
+      endDragSelection()
+      let drag = TranscriptDragSelection(origin: self, event: event)
+      dragSelection = drag
       super.mouseDown(with: event)
+      // AppKit consumes the drag and mouse-up in its native text tracking loop.
+      if let released = NSApp.currentEvent, released.type == .leftMouseUp,
+        released.timestamp >= event.timestamp, let drag, dragSelection === drag
+      {
+        drag.extend(with: released)
+        NotificationCenter.default.post(
+          name: NSTextView.didChangeSelectionNotification, object: self)
+      }
+      if drag?.text.isEmpty != false { dragSelection = nil }
     }
 
     override func updateTrackingAreas() {
@@ -161,6 +189,7 @@
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       super.viewWillMove(toWindow: newWindow)
+      if newWindow == nil { endDragSelection() }
       if newWindow == nil, isOverLinkNow {
         isOverLinkNow = false
         NSCursor.arrow.set()

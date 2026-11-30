@@ -100,7 +100,8 @@ import SwiftUI
       for popup in subviews {
         let size = popup.sizeThatFits(.unspecified)
         let above = selection.minY - gap - size.height
-        let top = above >= 0 ? above : selection.maxY + gap
+        let preferred = above >= 0 ? above : selection.maxY + gap
+        let top = min(max(gap, preferred), max(gap, bounds.height - size.height - gap))
         let widest = max(gap, bounds.width - gap - size.width)
         let leading = min(max(selection.midX - size.width / 2, gap), widest)
         popup.place(
@@ -139,6 +140,15 @@ import SwiftUI
     final class WatcherView: NSView {
       var changed: (@MainActor (TranscriptSelection?) -> Void)?
       var clearRequest = 0
+      private static let mounted = NSHashTable<WatcherView>.weakObjects()
+
+      static func containing(_ text: NSTextView, at windowPoint: CGPoint) -> WatcherView? {
+        mounted.allObjects.first { watcher in
+          unsafe watcher.window === text.window
+            && watcher.bounds.contains(watcher.convert(windowPoint, from: nil))
+        }
+      }
+
       private var monitor: Any?
       private var selectionObserver: (any NSObjectProtocol)?
 
@@ -151,6 +161,7 @@ import SwiftUI
         stop()
         // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
         guard unsafe window != nil else { return }
+        Self.mounted.add(self)
         // A drag selects inside the text view's own tracking loop, which the mouse-down
         // starts and the mouse-up ends, so the selection is read once that event is handled.
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .keyUp]
@@ -171,12 +182,18 @@ import SwiftUI
             guard let self, let window = unsafe self.window,
               let responder = window.firstResponder, ObjectIdentifier(responder) == sender
             else { return }
+            if let text = responder as? MessageTextKitView, let event = NSApp.currentEvent,
+              event.type == .leftMouseDragged
+            {
+              text.dragSelection?.extend(with: event)
+            }
             Task { @MainActor [weak self] in self?.refresh() }
           }
         }
       }
 
       func stop() {
+        Self.mounted.remove(self)
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
@@ -206,6 +223,19 @@ import SwiftUI
       private func refresh() {
         guard let window = unsafe window, let editor = selectionEditor(in: window) else {
           changed?(nil)
+          return
+        }
+        if let crossRun = (editor as? MessageTextKitView)?.dragSelection, !crossRun.text.isEmpty,
+          !crossRun.rect.isNull
+        {
+          guard crossRun.watcher === self else {
+            changed?(nil)
+            return
+          }
+          let rect = convert(crossRun.rect, from: nil).intersection(bounds)
+          let quote = crossRun.text.trimmingCharacters(in: .whitespacesAndNewlines)
+          changed?(
+            rect.isEmpty || quote.isEmpty ? nil : TranscriptSelection(text: quote, rect: rect))
           return
         }
         let range = editor.selectedRange()

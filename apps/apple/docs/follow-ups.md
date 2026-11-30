@@ -274,8 +274,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Right panel, Agents:** the list uses the reported harness mark on the parent and on
   identified coding children. Other children keep their role icons. Add agent remains hidden
   in both clients.
-- [ ] **Transcript selection popup:** SwiftUI selects within one text block, so Reply and Ask in
-  side chat quote at most one paragraph or code block (the web can select across messages).
+- [x] **Mac transcript selection popup:** drag between displayed message text runs to quote them
+  with Reply or Ask in side chat, or copy them. Folded prompts contribute their displayed preview
+  and intervening wide tables contribute their cells. The gesture stays inside one visible pane.
 - [x] **Mac tabs:** the titlebar measures the space beside New Tab and the session controls
   after AppKit lays them out, including when the number of viewers changes in a split.
 - [ ] **Lint:** `SupportingScreens`, `AdapterTests` and `NativeAppE2EUITests` have pre-existing
