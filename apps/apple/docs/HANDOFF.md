@@ -19,7 +19,8 @@ Read `apps/apple/AGENTS.md` and `apps/apple/README.md` first, then `follow-ups.m
 
 ## Branches on the fork
 
-- `apple-native-scaffold` includes upstream main at `ddc1dfa2d6`, merged in `06a02c7193`.
+- `apple-native-scaffold` includes upstream main at `c3ef3b84d3`, merged in `937f359a5f`.
+  The native composer accepts MP4, MOV and WebM when the server offers file delivery.
   The merged Claude hooks, session resources, feature flags and database migrations passed
   their affected Python suites. The core tests include receipt reconciliation after reconnect.
 - `browser-tunnel` and `remote-browser-provision-2` merged in `2095b2525f`. The remote runner
@@ -143,11 +144,17 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 
 ## Completion by priority
 
-**Goals and the running model.** In a Claude Code or Codex native session, enter
+On Mac, choose **Layout** in the tab strip and select a pane to split it right or down.
+Drop a tile on an edge to move it, or in the center to swap. The tab, pane header and layout
+map share a number. A pane’s × closes its tab. For the primary chat, × closes its pane and
+keeps the session tab available. Signed guest tests exercised both drops and both close paths.
+
+**Goals, model, effort and permissions.** In a Claude Code or Codex native session, enter
 `/goal` in chat to open its controls, or `/goal <objective>` to set one. The
 conversation and its sidebar row show the confirmed goal. A terminal clear removes
-both indicators. Changing the model in the terminal updates the chat picker and
-session inspector. To verify, switch between two sessions, then reopen the first
+both indicators. The composer and inspector follow the running model and reasoning
+effort. A permission change updates the mode control. Signed guest checks saw idle changes
+from both real terminals before another turn. To verify, switch between two sessions, then reopen the first
 after changing its model or clearing its goal in the terminal. Each conversation
 should recover its own latest state. Use an updated server and owning runner for
 durable goal and model reports. An older server can return a configured model on
