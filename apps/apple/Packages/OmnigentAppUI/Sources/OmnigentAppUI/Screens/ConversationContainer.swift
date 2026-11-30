@@ -150,20 +150,20 @@ struct ConversationContainer: View {
     )
     .task {
       if shareStore == nil { shareStore = makeShareStore?() }
-      // As the web, an owner's grants say whether others write here, for author badges.
       if offersShare, let shareStore, ConversationAdapter.ownedByViewer(summary, server: server) {
         await shareStore.load()
       }
       composer.searchMentions = workspace.map(Self.mentionSearch)
-      // A queued `/side` asks for its fork's tab when it goes out after the turn.
       SessionToolsAdapter.watchForks(conversation, routes: toolRoutes)
+    }
+    .task(id: composer.configurationRevision) {
       await composer.loadConfiguration()
+      guard !Task.isCancelled else { return }
       if let agentID = composer.configuration?.agentId {
         await conversation.loadAgentInfo(agentID: agentID)
       }
       await composer.loadSkills()
     }
-    // Reads the features too; the composer tray links the session's pull requests.
     .task { if !windowLoadsPanel { await panel?.reloadPullRequests() } }
     .task { if !windowLoadsPanel { await panel?.loadBrowserTarget() } }
     // The composer's chip keeps its PRs' checks and merge state current.

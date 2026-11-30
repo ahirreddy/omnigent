@@ -60,6 +60,42 @@ struct ConfigurationChoiceTests {
     #expect(!composer.isApplyingConfiguration)
   }
 
+  @Test("Selecting the saved effort again changes the terminal after an external effort change")
+  func reselectEffort() async throws {
+    let live = try await loaded(codexFields + #","reported_reasoning_effort":{"value":"low"}"#)
+    let composer = live.composer
+    #expect(composer.configuration?.effort == "high")
+    #expect(composer.configuration?.reportedReasoningEffort == .value(value: "low"))
+    live.server.route(
+      path, method: "PATCH",
+      snapshot(codexFields + #","reported_reasoning_effort":{"value":"high"}"#))
+    await composer.selectEffort("high")
+    let requests = live.server.requests(to: path, method: "PATCH")
+    #expect(requests.count == 1)
+    let request = try #require(requests.first)
+    let body = try live.server.body(of: request)
+    #expect(body["reasoning_effort"] as? String == "high")
+    #expect(body["model_override"] == nil)
+    #expect(composer.configurationError == nil)
+  }
+
+  @Test("A configuration read for the previous terminal cannot restore its picker after a switch")
+  func staleReadAfterSwitch() async throws {
+    let live = try await loaded(codexFields)
+    let gate = live.server.hold(path, method: "GET")
+    let refresh = Task { await live.composer.loadConfiguration() }
+    try await eventually("the configuration read to start") { gate.arrivals > 0 }
+    var switched = try #require(live.conversation.header)
+    switched.settings?.harness = "claude-native"
+    switched.settings?.wrapper = "claude-code-native-ui"
+    live.conversation.apply(revision: 2, change: .init(rows: [], header: switched, sections: nil))
+    gate.release()
+    await refresh.value
+    #expect(live.composer.configuration == nil)
+    #expect(live.composer.approvalModeMenu == nil)
+    #expect(live.composer.configurationRevision == 1)
+  }
+
   @Test("A refused model goes back to the server's value with the reason, and is sent once")
   func refusedModel() async throws {
     let live = try await loaded(codexFields)

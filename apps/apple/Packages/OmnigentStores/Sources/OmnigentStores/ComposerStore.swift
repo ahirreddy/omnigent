@@ -149,7 +149,11 @@ public final class ComposerStore {
   @ObservationIgnored public var awaitSideChatFork: (@MainActor () -> (@MainActor () -> Void)?)?
   /// The approval mode the harness last reported on the stream.
   @ObservationIgnored var reportedApprovalMode: String?
-  @ObservationIgnored var terminalModelSettings: SessionSettings?
+  @ObservationIgnored var lastApprovalSectionMode: String?
+  /// Changes when an external harness switch invalidates the loaded picker and its actions.
+  public internal(set) var configurationRevision = 0
+  @ObservationIgnored var terminalSettings: SessionSettings?
+  @ObservationIgnored var supersededTerminal: SessionRuntimeIdentity?
   /// Returns once the events the core sent before its answer are applied: a refused send's
   /// working state is withdrawn by then.
   @ObservationIgnored var eventsBeforeAnswer: @MainActor () async -> Void = {}

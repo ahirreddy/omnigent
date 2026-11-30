@@ -120,7 +120,7 @@ extension ComposerStore {
 
   func refreshRules() {
     rules = ConfigurationRules(
-      configuration: withTerminalModel(configuration), catalog: configurationCatalog,
+      configuration: withTerminalReports(configuration), catalog: configurationCatalog,
       skills: skills,
       options: commandOptions)
   }
@@ -129,14 +129,21 @@ extension ComposerStore {
   /// ``configurationError``; a failed host model preview is in the catalog's
   /// `modelOptionsError` and does not hide the harness list.
   public func loadConfiguration() async {
+    let revision = configurationRevision
     do {
       let summary = try await core.configurationSnapshot(sessionId: sessionID)
+      guard !Task.isCancelled, revision == configurationRevision else { return }
+      if let read = summary.configuration, !acceptsConfiguration(read) { return }
       adopt(summary)
-      configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
+      let catalog = try await core.configurationCatalog(sessionId: sessionID)
+      guard !Task.isCancelled, revision == configurationRevision else { return }
+      configurationCatalog = catalog
       try await loadNativeSubmissionModes()
-      configurationError = nil
+      if revision == configurationRevision { configurationError = nil }
     } catch {
-      configurationError = coreError(error)
+      if !Task.isCancelled, revision == configurationRevision {
+        configurationError = coreError(error)
+      }
     }
   }
 
@@ -187,6 +194,7 @@ extension ComposerStore {
       return
     }
     var edit = configurationEdit(baseline: baseline)
+    edit.effortSelected = true
     edit.effort = effort
     await apply(edit)
   }
@@ -203,6 +211,15 @@ extension ComposerStore {
     do {
       let summary = try await core.switchHarness(
         sessionId: sessionID, targetId: agentID, baseline: baseline)
+      if let next = summary.configuration,
+        SessionRuntimeIdentity(baseline).conflicts(with: .init(next))
+      {
+        transcript?.tools.scopeGoal(to: .init(harness: next.harness, wrapper: next.wrapper))
+        supersededTerminal = .init(baseline)
+        terminalSettings = nil
+        lastApprovalSectionMode = nil
+        reportedApprovalMode = nil
+      }
       adopt(summary)
       configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
       try await loadNativeSubmissionModes()
@@ -217,18 +234,25 @@ extension ComposerStore {
   /// and ``configurationError`` says so.
   /// - Parameter value: The mode's wire value.
   public func selectApprovalMode(_ value: String) async {
+    let revision = configurationRevision
     let settled = configuration?.approvalMode
     isApplyingConfiguration = true
     defer { isApplyingConfiguration = false }
     show(approvalMode: value)
+    let previousReport = lastApprovalSectionMode
     do {
-      adopt(try await core.setApprovalMode(sessionId: sessionID, value: value))
+      let result = try await core.setApprovalMode(sessionId: sessionID, value: value)
+      guard revision == configurationRevision else { return }
+      adoptMode(result, since: previousReport)
       configurationError = nil
     } catch {
+      guard revision == configurationRevision else { return }
       let failure = coreError(error)
       show(approvalMode: settled)
       do {
-        adopt(try await core.configurationSnapshot(sessionId: sessionID))
+        let read = try await core.configurationSnapshot(sessionId: sessionID)
+        guard revision == configurationRevision else { return }
+        adoptMode(read, since: previousReport)
         configurationError = failure
       } catch {
         configurationError = .InvalidState(
@@ -268,15 +292,18 @@ extension ComposerStore {
   /// Sends `edit`. Its model and effort show at once; a failure shows the last values the
   /// server gave again and is kept in ``configurationError``.
   private func apply(_ edit: ConfigurationEdit) async {
+    let revision = configurationRevision
     let settled = configuration
     isApplyingConfiguration = true
     defer { isApplyingConfiguration = false }
     show(model: edit.model, effort: edit.effort)
     do {
       let summary = try await core.applyConfiguration(sessionId: sessionID, edit: edit)
+      guard revision == configurationRevision else { return }
       adopt(summary)
       configurationError = nil
     } catch {
+      guard revision == configurationRevision else { return }
       show(model: settled?.modelOverride, effort: settled?.effort)
       configurationError = coreError(error)
     }
@@ -295,36 +322,35 @@ extension ComposerStore {
     if configuration?.approvalMode != mode { configuration?.approvalMode = mode }
   }
 
-  /// Keeps a picker edit's baseline aligned with model changes made in the terminal.
-  func adoptModelReport(_ settings: SessionSettings?) {
-    terminalModelSettings = settings
-    let updated = withTerminalModel(configuration)
-    if updated != configuration { configuration = updated }
-  }
-
-  private func withTerminalModel(_ value: SessionConfiguration?) -> SessionConfiguration? {
-    guard let settings = terminalModelSettings, var value,
-      value.harness == settings.harness, value.agentId == settings.agentId,
-      usesHarnessModelReport(harness: settings.harness, wrapper: settings.wrapper)
-    else { return value }
-    value.baseModel = settings.baseModel
-    return value
-  }
-
   /// The harness reported its approval mode on the stream. A session that never switched has no
   /// label for its configuration to read, so this is the only word on its mode.
   /// - Parameter mode: The mode's raw value; `nil` when none was reported.
   func harnessReported(mode: String?) {
-    guard let mode, mode != reportedApprovalMode else { return }
+    guard let mode, mode != lastApprovalSectionMode else { return }
+    lastApprovalSectionMode = mode
     reportedApprovalMode = mode
     show(approvalMode: mode)
+  }
+
+  private func adoptMode(_ summary: SessionSummary, since previous: String?) {
+    if lastApprovalSectionMode == previous, let mode = summary.configuration?.approvalMode {
+      reportedApprovalMode = mode
+    }
+    adopt(summary)
   }
 
   /// Takes the server's `summary` as the session's configuration. A choice already shown is
   /// usually what comes back, so only what differs is assigned.
   private func adopt(_ summary: SessionSummary) {
-    var read = withTerminalModel(summary.configuration)
-    if read?.approvalMode == nil { read?.approvalMode = reportedApprovalMode }
+    var read = withTerminalReports(summary.configuration)
+    if let read, let previous = configuration,
+      SessionRuntimeIdentity(previous).conflicts(with: .init(read)),
+      terminalSettings.map({ SessionRuntimeIdentity($0).conflicts(with: .init(read)) }) != false
+    {
+      lastApprovalSectionMode = nil
+      reportedApprovalMode = nil
+    }
+    if let reportedApprovalMode { read?.approvalMode = reportedApprovalMode }
     if configuration != read { configuration = read }
     if workspace != summary.workspace { workspace = summary.workspace }
     let labels = read.map { OmnigentCoreFFI.configurationLabels(configuration: $0) }

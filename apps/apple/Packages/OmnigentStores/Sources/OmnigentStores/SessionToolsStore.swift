@@ -25,13 +25,33 @@ public final class SessionToolsStore {
   private var isReadingAgentTree = false
   /// Most recent timestamped terminal observation, including a confirmed clear.
   public private(set) var lastGoalObservation: SessionGoalObservation?
-  @ObservationIgnored var goalChanged: ((SessionListStore.OpenGoal) -> Void)?
+  @ObservationIgnored var goalChanged: ((SessionListStore.OpenGoal?) -> Void)?
+  private var goalScope = SessionGoalScope.unknown
   private var goalRevision: UInt64 = 0
   private var goalReadSequence: UInt64 = 0
 
+  func scopeGoal(to next: SessionGoalScope) {
+    guard next != .unknown, next != goalScope else { return }
+    let previous = goalScope
+    goalScope = next
+    goalRevision &+= 1
+    if previous == .unknown, lastGoalObservation.map({ next.accepts($0.source) }) ?? !isGoalLoaded {
+      return
+    }
+    lastGoalObservation = nil
+    goal = nil
+    isGoalLoaded = false
+    goalChanged?(nil)
+  }
+
+  /// Whether a sidebar or transcript observation belongs to this conversation's current terminal.
+  public func acceptsGoal(_ observation: SessionGoalObservation?) -> Bool {
+    observation.map { goalScope.accepts($0.source) } ?? false
+  }
+
   /// Applies only newer observations. A sparse snapshot leaves the last known goal intact.
   public func observeGoal(_ observation: SessionGoalObservation?) {
-    guard let observation,
+    guard let observation, acceptsGoal(observation),
       lastGoalObservation.map({ $0.reportedAt < observation.reportedAt }) ?? true
     else { return }
     lastGoalObservation = observation
@@ -160,7 +180,10 @@ public final class SessionToolsStore {
   private func setGoal(_ goal: SessionGoal?) {
     if goal != self.goal { self.goal = goal }
     if !isGoalLoaded { isGoalLoaded = true }
-    goalChanged?(.init(goal: goal, reportedAt: lastGoalObservation?.reportedAt ?? .min))
+    goalChanged?(
+      .init(
+        goal: goal, reportedAt: lastGoalObservation?.reportedAt ?? .min,
+        source: lastGoalObservation?.source ?? goalScope.source))
   }
 
   /// Runs one request, keeping its failure. Returns whether it succeeded.

@@ -61,20 +61,31 @@ extension ConversationStore {
   }
 
   /// A new terminal model report also updates the baseline of the composer's next edit.
-  func relayModelReport(after previous: SessionHeader?) {
+  func relayTerminalReports(after previous: SessionHeader?) {
     let settings = header?.settings
     guard
       settings?.baseModel != previous?.settings?.baseModel
+        || settings?.reportedReasoningEffort != previous?.settings?.reportedReasoningEffort
         || settings?.agentId != previous?.settings?.agentId
         || settings?.harness != previous?.settings?.harness
         || settings?.wrapper != previous?.settings?.wrapper
     else { return }
-    composer.adoptModelReport(settings)
+    composer.adoptTerminalReports(settings)
   }
 
   /// Tells the composer the mode the harness last reported, which its chip shows.
   func relayReportedMode() {
-    let section = sections.first { $0.id == "approval" } ?? sections.first { $0.id == "permission" }
+    let settings = header?.settings
+    if let settings, !composer.acceptsTerminalSettings(settings) { return }
+    let wrapper = settings?.wrapper ?? composer.configuration?.wrapper
+    let control = goalControl(
+      wrapper: wrapper, harness: settings?.harness, agentName: nil, parentId: nil)
+    let section =
+      switch control {
+      case .managed: sections.first { $0.id == "approval" }
+      case .command: sections.first { $0.id == "permission" }
+      case nil: sections.first { $0.id == "approval" } ?? sections.first { $0.id == "permission" }
+      }
     composer.harnessReported(mode: section?.details.first { $0.id == "mode" }?.text)
   }
 }

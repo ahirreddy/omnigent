@@ -297,3 +297,36 @@ extension ChildTabsTests {
     #expect(server.requests("DELETE", "/v1/sessions/conv_a/codex_goal").isEmpty)
   }
 }
+
+extension GoalAndPlanActionsTests {
+  @Test("A new terminal ignores the prior terminal's goal even if an old sidebar page is replayed")
+  func switchedGoalOwner() async throws {
+    let store = try await codexStore(server())
+    var original = try #require(store.header)
+    let goal = SessionGoal(
+      objective: "Original terminal", status: "active", tokenBudget: nil,
+      tokensUsed: 0, timeUsedSeconds: 0, canPause: true, canResume: false)
+    let old = SessionGoalObservation(source: "codex-native", reportedAt: 2, goal: goal)
+    original.goalObservation = old
+    store.apply(revision: 2, change: .init(rows: [], header: original, sections: nil))
+    #expect(store.tools.goal == goal)
+    var next = original
+    next.settings = Fixtures.settings(harness: "claude-native", wrapper: "claude-code-native-ui")
+    store.apply(revision: 3, change: .init(rows: [], header: next, sections: nil))
+    store.tools.observeGoal(old)
+    #expect(store.tools.goal == nil)
+    #expect(!store.tools.isGoalLoaded)
+    let summary = Fixtures.summary(
+      store.sessionID,
+      configuration: Fixtures.configuration(
+        harness: "claude-native", wrapper: "claude-code-native-ui"))
+    var staleList = summary
+    staleList.goalObservation = old
+    #expect(SidebarAdapter.rowInfo(staleList, isOwned: true).goal == nil)
+    next.goalObservation = .init(source: "claude-native", reportedAt: 1, goal: goal)
+    store.reset(revision: 4, rows: [], header: next, sections: [], decisions: [])
+    #expect(
+      SessionToolsAdapter.goalSheet(store, summary: staleList)?.goal?.objective == goal.objective)
+    #expect(store.tools.lastGoalObservation?.source == "claude-native")
+  }
+}

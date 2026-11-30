@@ -44,6 +44,8 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   public var usesModelReport = false
   /// The selected reasoning effort; `nil` is the model's default.
   public var selectedEffort: String?
+  /// Terminal observation. An older server supplies only the configured effort.
+  public var reportedEffort: ReportedValue?
   /// The configuration is being applied.
   public var isApplying: Bool
   /// Why the model catalog could not load, if it failed.
@@ -72,7 +74,19 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
 
   /// The effort the picker checks: none while Smart Routing picks it.
-  public var pickedEffort: String? { isSmartRoutingOn ? Self.noSelection : selectedEffort }
+  public var pickedEffort: String? {
+    if isSmartRoutingOn { return Self.noSelection }
+    return observedSelection
+  }
+
+  private var observedSelection: String? {
+    switch reportedEffort {
+    case .value(let effort): effort
+    case .harnessDefault: nil
+    case .notReported: Self.noSelection
+    case nil: selectedEffort
+    }
+  }
 
   /// A picker selection no row has, so no row is checked while the selection is unknown.
   private static let noSelection = "\u{0}smart-routing"
@@ -169,7 +183,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   /// The effort after the current one, wrapping (Control-Option-E); `nil` with fewer than two.
   public var nextEffort: String? {
     guard efforts.count > 1 else { return nil }
-    let current = (selectedEffort ?? defaultEffort).flatMap { efforts.firstIndex(of: $0) }
+    let current = (observedSelection ?? defaultEffort).flatMap { efforts.firstIndex(of: $0) }
     return efforts[current.map { ($0 + 1) % efforts.count } ?? 0]
   }
 
@@ -194,10 +208,17 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
 
   /// The effort the chip names, or `nil` when the model has no effort choice.
   public var effortTitle: String? {
+    switch reportedEffort {
+    case .value(let effort): return Self.effortLabel(effort)
+    case .harnessDefault: return defaultEffortTitle
+    case .notReported: return "Effort not reported"
+    case nil: break
+    }
     if isSmartRoutingOn { return nil }
-    if let selectedEffort { return Self.effortLabel(selectedEffort) }
-    guard !efforts.isEmpty else { return nil }
-    return defaultEffort.map(Self.effortLabel)
+    let effort = selectedEffort ?? (efforts.isEmpty ? nil : defaultEffort)
+    guard let effort else { return nil }
+    let label = Self.effortLabel(effort)
+    return usesModelReport ? "\(label) (configured)" : label
   }
 
   /// `Agent · Model · Effort`, for the chip's help and accessibility.

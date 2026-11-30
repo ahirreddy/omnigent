@@ -253,7 +253,7 @@ extension SidebarAdapter {
       isDisconnected: configuration.map { executionUnavailableReason(configuration: $0) != nil }
         ?? false)
     info.createdBy = isOwned ? (session.owner == nil ? nil : "You") : session.owner
-    info.goal = session.goalObservation?.goal.map(SessionToolsAdapter.goal)
+    info.goal = session.currentGoalObservation?.goal.map(SessionToolsAdapter.goal)
     info.backgroundOnly = session.backgroundWorkRunning && session.status == .idle
     info.projectID = session.projectId
     info.projectLabel = session.projectLabel

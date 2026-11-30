@@ -7,6 +7,7 @@ extension ComposerAdapter {
     _ composer: ComposerStore, settings: OmnigentCoreFFI.SessionSettings?
   ) -> ComposerConfiguration? {
     guard let loaded = composer.configuration else { return settings.map(configuration) }
+    if let settings, !composer.acceptsTerminalSettings(settings) { return configuration(composer) }
     if let settings,
       (settings.agentId != nil && settings.agentId != loaded.agentId)
         || (settings.harness != nil && settings.harness != loaded.harness)
@@ -19,14 +20,16 @@ extension ComposerAdapter {
     return configuration(composer, report: settings)
   }
 
-  private static func showReportedModel(
+  private static func showTerminalReports(
     _ value: inout ComposerConfiguration, wrapper: String?,
-    report: OmnigentCoreFFI.SessionSettings? = nil
+    effort: OmnigentCoreFFI.ReportedValue?, report: OmnigentCoreFFI.SessionSettings? = nil
   ) {
     guard usesHarnessModelReport(harness: value.harness, wrapper: wrapper) else { return }
     if let report, report.harness != nil || report.wrapper != nil || report.baseModel != nil {
       value.baseModel = report.baseModel
     }
+    value.reportedEffort = (report?.reportedReasoningEffort ?? effort).map(
+      OmnigentUIComponents.ReportedValue.init)
     value.usesModelReport = true
     value.selectedModelId =
       value.modelOptions.option(reported: value.baseModel)?.id ?? value.baseModel
@@ -40,7 +43,8 @@ extension ComposerAdapter {
       modelOptions: settings.modelOptions.map(OmnigentUIComponents.ModelOption.init),
       selectedModelId: settings.modelOverride.reportedID, baseModel: settings.baseModel,
       selectedEffort: settings.reasoningEffort.reportedID)
-    showReportedModel(&configuration, wrapper: settings.wrapper)
+    showTerminalReports(
+      &configuration, wrapper: settings.wrapper, effort: settings.reportedReasoningEffort)
     if settings.routingMode == "on" { configuration.smartRouting = .enabled }
     return configuration
   }
@@ -74,7 +78,12 @@ extension ComposerAdapter {
       selectedEffort: composer.supportsEffortChoice ? current?.effort : nil,
       isApplying: composer.isApplyingConfiguration,
       errorMessage: composer.configurationError?.message)
-    showReportedModel(&configuration, wrapper: current?.wrapper, report: report)
+    if usesHarnessModelReport(harness: current?.harness, wrapper: current?.wrapper) {
+      configuration.selectedEffort = current?.effort
+    }
+    showTerminalReports(
+      &configuration, wrapper: current?.wrapper, effort: current?.reportedReasoningEffort,
+      report: report)
     configuration.smartRouting = smartRouting(composer)
     return configuration
   }

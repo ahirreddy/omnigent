@@ -33,7 +33,8 @@ enum ConversationAdapter {
     state.historyReads = store.olderHistoryReads
     state.sendCount = store.sendCount
     state.approvalModeTitle = approvalModeTitle(store)
-    state.effortTitle = ComposerAdapter.configuration(store.composer).effortTitle
+    state.effortTitle =
+      ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
     return state
   }
 
@@ -94,7 +95,8 @@ enum ConversationAdapter {
     state.historyReads = store.olderHistoryReads
     state.sendCount = store.sendCount
     state.approvalModeTitle = approvalModeTitle(store)
-    state.effortTitle = ComposerAdapter.configuration(store.composer).effortTitle
+    state.effortTitle =
+      ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
     return state
   }
 
@@ -116,7 +118,8 @@ enum ConversationAdapter {
       errorMessage: errorMessage(store),
       summary: summary.map(OmnigentUIComponents.SessionSummary.init))
     state.approvalModeTitle = approvalModeTitle(store)
-    state.effortTitle = ComposerAdapter.configuration(store.composer).effortTitle
+    state.effortTitle =
+      ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
     return state
   }
 
@@ -147,9 +150,14 @@ enum ConversationAdapter {
   private static func header(
     _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
   ) -> OmnigentUIComponents.SessionHeader {
-    store.header.map(OmnigentUIComponents.SessionHeader.init)
-      ?? OmnigentUIComponents.SessionHeader(
+    guard var header = store.header else {
+      return OmnigentUIComponents.SessionHeader(
         id: store.sessionID, title: summary?.title ?? "Loading\u{2026}")
+    }
+    if let settings = header.settings, !store.composer.acceptsTerminalSettings(settings) {
+      header.settings = nil
+    }
+    return OmnigentUIComponents.SessionHeader(header)
   }
 
   /// A page of older history is in flight.

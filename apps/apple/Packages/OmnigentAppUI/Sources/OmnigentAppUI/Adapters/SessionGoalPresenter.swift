@@ -30,8 +30,9 @@ struct SessionGoalPresenter: ViewModifier {
   }
 
   private var fallback: FallbackRead? {
-    guard control == .managed, currentSummary?.goalObservation == nil,
-      conversation.header?.goalObservation == nil, !isHidden,
+    guard control == .managed,
+      !conversation.tools.acceptsGoal(currentSummary?.currentGoalObservation),
+      !conversation.tools.acceptsGoal(conversation.header?.goalObservation), !isHidden,
       scenePhase != .background, health?.reachability.isDisrupted != true
     else { return nil }
     return FallbackRead(
@@ -40,7 +41,7 @@ struct SessionGoalPresenter: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    let snapshot = currentSummary?.goalObservation
+    let snapshot = currentSummary?.currentGoalObservation
     let offers = control != nil
     let read = fallback
     content
@@ -50,8 +51,9 @@ struct SessionGoalPresenter: ViewModifier {
         conversation.composer.offersGoal = offers
         isPresented = false
       }
-      .onChange(of: offers, initial: true) { _, offers in
-        conversation.composer.offersGoal = offers
+      .onChange(of: control, initial: true) { previous, next in
+        conversation.composer.offersGoal = next != nil
+        if previous != nil, previous != next { isPresented = false }
       }
       .task(id: read) {
         guard read != nil else { return }

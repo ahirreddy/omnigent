@@ -37,18 +37,22 @@ extension SessionListStore {
   struct OpenGoal: Equatable {
     let goal: SessionGoal?
     let reportedAt: Int64
+    let source: String?
   }
 
   /// The sidebar's goal, including reads and writes confirmed by the open session.
   public func sidebarGoal(for session: SessionSummary) -> SessionGoal? {
     access(keyPath: \.[openGoalOf: session.id])
-    return Self.sidebarGoal(openGoals[session.id], over: session.goalObservation)
+    return Self.sidebarGoal(openGoals[session.id], in: session)
   }
 
-  private static func sidebarGoal(_ open: OpenGoal?, over listed: SessionGoalObservation?)
+  private static func sidebarGoal(_ open: OpenGoal?, in session: SessionSummary?)
     -> SessionGoal?
   {
-    guard let open, open.reportedAt >= (listed?.reportedAt ?? .min) else { return listed?.goal }
+    let listed = session?.currentGoalObservation
+    guard let open, open.reportedAt >= (listed?.reportedAt ?? .min),
+      open.source.flatMap({ session?.goalScope.accepts($0) }) != false
+    else { return listed?.goal }
     return open.goal
   }
 
@@ -57,8 +61,8 @@ extension SessionListStore {
   func setOpenGoal(_ goal: OpenGoal?, for id: String) {
     let previous = openGoals[id]
     guard previous != goal else { return }
-    let listed = self[summaryOf: id]?.goalObservation
-    if Self.sidebarGoal(previous, over: listed) == Self.sidebarGoal(goal, over: listed) {
+    let session = self[summaryOf: id]
+    if Self.sidebarGoal(previous, in: session) == Self.sidebarGoal(goal, in: session) {
       openGoals[id] = goal
     } else {
       withMutation(keyPath: \.[openGoalOf: id]) { openGoals[id] = goal }

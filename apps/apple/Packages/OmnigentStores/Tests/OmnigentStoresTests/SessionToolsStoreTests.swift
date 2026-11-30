@@ -32,6 +32,22 @@ struct SessionToolsStoreTests {
     #expect(tools.goal == nil)
   }
 
+  @Test("A pending Codex read cannot install the previous goal on a new Claude terminal")
+  func restoreAfterHarnessSwitch() async throws {
+    let server = RouteServer()
+    server.route(goalPath, method: "GET", .json(goalJSON))
+    let tools = try await tools(server)
+    tools.scopeGoal(to: .terminal("codex-native"))
+    let gate = server.hold(goalPath)
+    let read = Task { await tools.refreshGoal(quietly: true) }
+    try await eventually("the old terminal's read") { gate.arrivals == 1 }
+    tools.scopeGoal(to: .terminal("claude-native"))
+    gate.release()
+    #expect(await read.value)
+    #expect(!tools.isGoalLoaded)
+    #expect(tools.goal == nil)
+  }
+
   @Test("A failed background refresh preserves the confirmed goal and its retry")
   func backgroundGoalReadFailure() async throws {
     let server = RouteServer()

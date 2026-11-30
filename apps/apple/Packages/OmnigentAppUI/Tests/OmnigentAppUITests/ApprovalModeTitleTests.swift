@@ -45,13 +45,13 @@ struct EffortTitleTests {
     return configuration
   }
 
-  @Test("with no choice made, both name the model's default effort")
+  @Test("with no choice made, both name the older server's configured default effort")
   func defaultEffortAgrees() async throws {
     let store = try await ConversationFixtures.store()
     #expect(ConversationAdapter.screenState(store, summary: nil).effortTitle == nil)
     store.composer.configuration = configuration(effort: nil)
     let chip = ComposerAdapter.configuration(store.composer).effortTitle
-    #expect(chip == "Low")
+    #expect(chip == "Low (configured)")
     #expect(ConversationAdapter.screenState(store, summary: nil).effortTitle == chip)
     #expect(ConversationAdapter.state(store, summary: nil).effortTitle == chip)
   }
@@ -60,7 +60,7 @@ struct EffortTitleTests {
   func chosenEffortAgrees() async throws {
     let store = try await ConversationFixtures.store()
     store.composer.configuration = configuration(effort: "high")
-    #expect(ConversationAdapter.screenState(store, summary: nil).effortTitle == "High")
-    #expect(ComposerAdapter.configuration(store.composer).effortTitle == "High")
+    #expect(ConversationAdapter.screenState(store, summary: nil).effortTitle == "High (configured)")
+    #expect(ComposerAdapter.configuration(store.composer).effortTitle == "High (configured)")
   }
 }

@@ -17,8 +17,12 @@ public final class ConversationStore {
   /// The session header, once known.
   public private(set) var header: SessionHeader? {
     didSet {
-      tools.observeGoal(header?.goalObservation)
-      relayModelReport(after: oldValue)
+      let settings = header?.settings
+      if settings.map(composer.acceptsTerminalSettings) != false {
+        tools.scopeGoal(to: .init(harness: settings?.harness, wrapper: settings?.wrapper))
+        tools.observeGoal(header?.goalObservation)
+      }
+      relayTerminalReports(after: oldValue)
       let online = header?.settings?.hostOnline
       if online == true, online != oldValue?.settings?.hostOnline { composer.hostCameOnline() }
       if runnerUnavailable != nil,

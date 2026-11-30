@@ -34,6 +34,13 @@ enum SessionToolsAdapter {
     -> GoalControl?
   {
     let settings = store.header?.settings
+    if let settings, !store.composer.acceptsTerminalSettings(settings),
+      let current = store.composer.configuration
+    {
+      return OmnigentCoreFFI.goalControl(
+        wrapper: current.wrapper, harness: current.harness, agentName: nil,
+        parentId: current.parentId)
+    }
     return OmnigentCoreFFI.goalControl(
       wrapper: settings?.wrapper, harness: settings?.harness, agentName: summary?.agentName,
       parentId: settings?.parentId)
