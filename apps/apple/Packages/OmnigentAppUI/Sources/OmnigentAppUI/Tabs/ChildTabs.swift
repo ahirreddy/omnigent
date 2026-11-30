@@ -22,7 +22,8 @@ extension ConversationStore {
     sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
       let isSideChat = section.details.contains { $0.id == "kind" && $0.text == "side_chat" }
-      return ListedChild(id: id, name: section.title, isSideChat: isSideChat)
+      let name = section.details.first { $0.id == "child-name" }?.text ?? section.title
+      return ListedChild(id: id, name: name, isSideChat: isSideChat)
     }
   }
 }
@@ -47,6 +48,27 @@ struct KnownChildren {
         names[node.sessionId] = node.name
         if node.isSideChat { sideChats.insert(node.sessionId) }
       }
+    }
+  }
+
+  /// Only use names that this connection can trace to the session carrying the request.
+  static func nameRequesters(
+    _ cards: inout [OmnigentUIComponents.DecisionCard], in ancestor: String,
+    connection: ConnectionStore
+  ) {
+    guard cards.contains(where: { $0.isMirrored && $0.carryingSessionId == ancestor }) else {
+      return
+    }
+    let known = Self(Array(connection.conversations.values))
+    let list = connection.sessionList
+    for index in cards.indices {
+      let card = cards[index]
+      guard card.isMirrored, card.carryingSessionId == ancestor,
+        known.runs(card.targetSessionId, under: ancestor, listedParent: list.parent(of:))
+      else { continue }
+      cards[index].requesterName =
+        known.names[card.targetSessionId]
+        ?? list.sessionWithoutActivity(card.targetSessionId)?.title
     }
   }
 

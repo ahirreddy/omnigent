@@ -40,6 +40,8 @@ struct ConversationContainer: View {
   var hostEnvironment: @MainActor (String) -> SessionEnvironment? = { _ in nil }
   /// A session's title, for the line over a message another session sent.
   var sessionTitle: @MainActor (String) -> String? = { _ in nil }
+  /// Names of linked sub-agents from this account's open conversations and sidebar.
+  var nameRequesters: ((inout [OmnigentUIComponents.DecisionCard]) -> Void)?
   var answerSessions: AnswerSessionDirectory?
   var tabRoutes: ConversationTabRoutes?
   /// The terminals the agent declares, for New Terminal.

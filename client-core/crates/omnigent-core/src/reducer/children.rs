@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 use super::presentation::{EventSection, SUMMARY_CHARS, bounded};
 use super::state::DetailSection;
-use crate::agent_tree::{AgentStatus, ChildSessionRow};
+use crate::agent_tree::{AgentStatus, ChildSessionRow, WRAPPER_LABEL, child_display_name};
 use crate::session_tools::is_side_chat;
 
 /// The `kind` detail of a child that is a side chat, not a sub-agent.
@@ -61,6 +61,15 @@ pub(super) fn child_section(id: &str, fields: &Map<String, Value>) -> EventSecti
             ));
         }
     };
+    let name = child_display_name(
+        id,
+        string(fields, "title"),
+        string(fields, "tool").or_else(|| string(fields, "agent_name")),
+        string(fields, "task_summary"),
+        string(fields, "session_name"),
+        label(fields, WRAPPER_LABEL),
+    );
+    add("child-name", "Name", Some(name));
     add("goal", "Goal", string(fields, "task_summary"));
     add("activity", "Latest", string(fields, "last_message_preview"));
     add(
@@ -237,6 +246,7 @@ mod tests {
         assert_eq!(section.session_id.as_deref(), Some("conv_c1"));
         assert_eq!(detail(&section, "state"), Some("needs_you"));
         assert_eq!(detail(&section, "goal"), Some("Write the auth tests"));
+        assert_eq!(detail(&section, "child-name"), Some("Write the auth tests"));
         assert_eq!(detail(&section, "activity"), Some("Running cargo test"));
         assert_eq!(detail(&section, "agent"), Some("researcher"));
         assert_eq!(detail(&section, "pending"), Some("1"));
@@ -246,6 +256,7 @@ mod tests {
 
         let created = child_section("conv_c2", &fields(json!({"agent_name": "Codex"})));
         assert_eq!(created.title, "Codex");
+        assert_eq!(detail(&created, "child-name"), Some("Codex"));
         assert_eq!(created.summary, "Idle");
         assert_eq!(detail(&created, "state"), Some("idle"));
         assert_eq!(detail(&created, "goal"), None);
@@ -261,6 +272,10 @@ mod tests {
                 "omnigent.codex_native.agent_nickname": "Side chat",
             },
         }));
+        assert_eq!(
+            detail(&child_section("conv_s", &side_chat), "child-name"),
+            Some("Side chat")
+        );
         assert_eq!(
             detail(&child_section("conv_s", &side_chat), "kind"),
             Some(SIDE_CHAT_KIND)

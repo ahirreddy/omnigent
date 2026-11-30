@@ -271,6 +271,7 @@ public struct ConnectedServerView: View {
       connectionHealth: connection.health,
       hostEnvironment: { connection.sessionList.hostEnvironments[$0] },
       sessionTitle: { connection.sessionList.sessionWithoutActivity($0)?.title },
+      nameRequesters: { KnownChildren.nameRequesters(&$0, in: id, connection: connection) },
       answerSessions: AnswerSessionDirectory(list: connection.sessionList, current: id),
       tabRoutes: windowTabs.routes(for: id, in: ownerID, subagentsApart: openSubagentsApart),
       terminalNames: session.declaredTerminalNames(in: id),

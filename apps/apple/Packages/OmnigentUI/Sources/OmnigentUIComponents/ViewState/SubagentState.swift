@@ -109,9 +109,18 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
   /// - Returns: The context, or `nil` when the card is not mirrored.
   public static func context(for card: DecisionCard, in state: ConversationViewState) -> String? {
     guard card.isMirrored else { return nil }
-    let title = state.sections.first {
-      $0.id.hasPrefix("child-") && $0.sessionId == card.targetSessionId
-    }?.title
+    let title =
+      card.requesterName
+      ?? state.sections.first {
+        $0.id.hasPrefix("child-") && $0.sessionId == card.targetSessionId
+      }?.title
     return ["Subagent", title].compactMap(\.self).joined(separator: " \u{00B7} ")
+  }
+}
+
+nonisolated extension DecisionCard {
+  /// The card was mirrored from another (child) session.
+  public var isMirrored: Bool {
+    !carryingSessionId.isEmpty && !targetSessionId.isEmpty && targetSessionId != carryingSessionId
   }
 }

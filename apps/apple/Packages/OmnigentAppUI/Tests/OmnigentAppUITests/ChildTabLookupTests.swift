@@ -17,8 +17,12 @@ extension ChildTabsTests {
     window.server.route(
       "/v1/sessions/conv_a/child_sessions",
       .json(#"{"object":"list","data":[\#(reviewer)],"has_more":false}"#))
+    let nested = #"{"id":"conv_nested","busy":false,"task_summary":"Check fixtures"}"#
     window.server.route(
       "/v1/sessions/conv_tree/child_sessions",
+      .json(#"{"object":"list","data":[\#(nested)],"has_more":false}"#))
+    window.server.route(
+      "/v1/sessions/conv_nested/child_sessions",
       .json(#"{"object":"list","data":[],"has_more":false}"#))
     let tools = window.conversation.tools
     await tools.loadAgentTree()
@@ -27,9 +31,25 @@ extension ChildTabsTests {
     #expect(window.conversation.listedChildren.isEmpty, "the stream reported no child")
 
     let known = KnownChildren([window.conversation])
-    #expect(known.parents == ["conv_tree": "conv_a"], "the tree's root has no parent")
+    #expect(known.parents == ["conv_tree": "conv_a", "conv_nested": "conv_tree"])
     #expect(known.names["conv_tree"] == node.name)
     #expect(known.runs("conv_tree", under: "conv_a") { _ in nil })
+
+    func card(_ source: String, _ target: String) -> OmnigentUIComponents.DecisionCard {
+      OmnigentUIComponents.DecisionCard(
+        id: "request-\(target)", carryingSessionId: source, targetSessionId: target,
+        title: "Approve?", detail: "", kind: .approval)
+    }
+    var cards = [
+      card("conv_a", "conv_tree"), card("conv_a", "unknown"), card("conv_a", "conv_a"),
+      card("other", "conv_tree"), card("conv_a", "conv_nested"),
+    ]
+    KnownChildren.nameRequesters(&cards, in: "conv_a", connection: window.session.connection)
+    #expect(cards.map(\.requesterName) == [node.name, nil, nil, nil, "Check fixtures"])
+    var sibling = [card("other", "conv_tree")]
+    KnownChildren.nameRequesters(&sibling, in: "other", connection: window.session.connection)
+    #expect(
+      sibling[0].requesterName == nil, "an indexed session outside this subtree stays unnamed")
 
     // A link to it from the parent's chat opens a tab beside the chat, not a session.
     window.tabs.routes(for: "conv_a", subagentsApart: false).openSession("conv_tree")

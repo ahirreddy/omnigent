@@ -196,7 +196,7 @@ public struct DecisionDock: View {
         ) {
           DecisionCardView(
             card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly,
-            context: model.context(for: card),
+            context: card.isMirrored ? nil : model.context(for: card),
             respond: actions.respond.map { respond in { respond(card, $0) } },
             validate: actions.validateForm.map { validate in { validate(card, $0) } },
             draft: drafts.binding(card.id)
@@ -231,7 +231,8 @@ public struct DecisionDock: View {
     _ card: DecisionCard, model: DecisionDockModel, showsActions: Bool
   ) -> some View {
     DecisionSummaryRow(
-      card: card, phase: state.phase(of: card), context: model.context(for: card),
+      card: card, phase: state.phase(of: card),
+      context: card.isMirrored ? nil : model.context(for: card),
       canRespond: model.canRespond(card, hasResponder: actions.respond != nil),
       showsActions: showsActions, isSelected: !showsActions && model.selected?.id == card.id,
       act: { response in respond(card, response) },
@@ -340,7 +341,7 @@ struct DecisionSheet: View {
       ScrollView {
         DecisionCardView(
           card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly,
-          context: model.context(for: card),
+          context: card.isMirrored ? nil : model.context(for: card),
           respond: actions.respond.map { respond in { respond(card, $0) } },
           validate: actions.validateForm.map { validate in { validate(card, $0) } },
           draft: drafts?.binding(card.id)

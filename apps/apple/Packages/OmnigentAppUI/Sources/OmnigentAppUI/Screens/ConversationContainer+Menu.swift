@@ -164,6 +164,7 @@ extension ConversationContainer {
   /// `state` with Share's reason, the agent's terminal and its tools and policies.
   func adorned(_ state: ConversationViewState) -> ConversationViewState {
     var state = state
+    nameRequesters?(&state.decisions)
     state.shareUnavailableReason = shareUnavailableReason
     let viewer = ConversationAdapter.viewer(server)
     state.viewerName = viewer

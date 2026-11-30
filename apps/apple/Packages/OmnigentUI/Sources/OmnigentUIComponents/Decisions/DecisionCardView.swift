@@ -104,7 +104,7 @@ public struct DecisionCardView: View {
         .padding(.vertical, Theme.Spacing.small)
         .cardSurface(cornerRadius: Theme.Radius.large)
       } else if isAnswered {
-        answeredLine
+        AnsweredApprovalLine(card: card, phase: phase)
       } else {
         fullCard
       }
@@ -136,34 +136,13 @@ public struct DecisionCardView: View {
   private var fullCard: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
       header
+      DecisionRequesterLine(card: card)
       DecisionPayloadView(card: card)
       controls
       DecisionFooter(card: card, phase: phase, isReadOnly: isReadOnly || respond == nil)
     }
     .padding(Theme.Spacing.card)
     .cardSurface(cornerRadius: Theme.Radius.large)
-  }
-
-  /// "✓ Approved · Run cargo test", waiting for the server to retire the card.
-  private var answeredLine: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      DecisionStateGlyph(card: card, phase: phase)
-      if case .answered(let summary, _) = phase {
-        Text("\(summary) \u{00B7} \(DecisionSummary(card).plain)")
-          .font(.callout)
-          .lineLimit(1)
-          .truncationMode(.middle)
-      }
-      Spacer(minLength: Theme.Spacing.small)
-      Text("Waiting for the server")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
-    .padding(.horizontal, Theme.Spacing.card)
-    .padding(.vertical, Theme.Spacing.medium)
-    .cardSurface(cornerRadius: Theme.Radius.large)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("\(idPrefix)decision-status-\(card.id)")
   }
 
   private var header: some View {
@@ -176,7 +155,6 @@ public struct DecisionCardView: View {
         }
       }
       Spacer(minLength: Theme.Spacing.small)
-      if card.isMirrored { Pill(text: "From a subagent", systemImage: "arrow.triangle.branch") }
       if offersFullScreenReview {
         Button("Review full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
           isReviewing = true

@@ -22,18 +22,21 @@ struct DecisionSummaryRow: View {
 
   var body: some View {
     let summary = summary
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: Theme.Spacing.medium) {
-        lead(summary)
-        trailing(summary)
-      }
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        lead(summary)
-        HStack(spacing: Theme.Spacing.small) {
-          Spacer(minLength: 0)
+    VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: Theme.Spacing.medium) {
+          lead(summary)
           trailing(summary)
         }
+        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+          lead(summary)
+          HStack(spacing: Theme.Spacing.small) {
+            Spacer(minLength: 0)
+            trailing(summary)
+          }
+        }
       }
+      DecisionRequesterLine(card: card)
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("\(idPrefix)decision-row-\(card.id)")

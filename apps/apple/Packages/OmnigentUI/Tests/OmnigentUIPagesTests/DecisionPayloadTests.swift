@@ -136,7 +136,7 @@
       defer { screen.close() }
       #expect(try screen.shows("Apply the design?"))
       #expect(try screen.shows("Team policy"))
-      #expect(try screen.shows("From a subagent"))
+      #expect(try screen.shows("Requested by a sub-agent"))
     }
 
     @Test("A plain approval's other paragraphs are its preview, in code")
@@ -278,6 +278,41 @@
       let bigDiff = (1...8).map { "+line \($0)" }.joined(separator: "\n")
       #expect(large(.sample(toolInput: "--- a/x\n+++ b/x\n@@ -1 +1 @@\n" + bigDiff)))
       #expect(!large(.sample(toolInput: "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b")))
+    }
+  }
+
+  extension DecisionPayloadTests {
+    @Test("A mirrored receipt opens the requesting child even before its name arrives")
+    func requesterLinks() throws {
+      var opened: [String] = []
+      var actions = ConversationActions(openSession: { opened.append("session:\($0)") })
+      actions.openChild = { opened.append($0) }
+      for name: String? in [nil, "Review changes"] {
+        var card = DecisionCard.sample(targetSessionId: "grandchild")
+        card.requesterName = name
+        let receipt = OffscreenWindow(
+          DecisionCardView(card: card, phase: .answered(summary: "Approved"), respond: nil)
+            .environment(\.conversationActions, actions))
+        defer { receipt.close() }
+        receipt.settle()
+        let label = name.map { "Requested by sub-agent \($0)" } ?? "Requested by a sub-agent"
+        #expect(try receipt.shows(label))
+        try receipt.tapButton(0)
+        #expect(opened.last == "grandchild")
+
+        let compact = OffscreenWindow(
+          DecisionCardView(card: card, style: .compact, respond: nil)
+            .environment(\.conversationActions, actions))
+        defer { compact.close() }
+        compact.settle()
+        #expect(try compact.shows(label))
+      }
+      #expect(opened == ["grandchild", "grandchild"])
+      for target in ["session", ""] {
+        let screen = open(.sample(targetSessionId: target))
+        defer { screen.close() }
+        #expect(try !screen.shows("Requested by"))
+      }
     }
   }
 #endif

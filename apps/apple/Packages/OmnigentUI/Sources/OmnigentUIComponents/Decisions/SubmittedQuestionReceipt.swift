@@ -30,6 +30,7 @@ struct SubmittedQuestionReceipt: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       DecisionFooter(card: card, phase: phase, isReadOnly: true)
+      DecisionRequesterLine(card: card)
       ForEach(fields) { field in
         if let value = values[field.key] {
           VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
@@ -90,5 +91,36 @@ struct SubmittedAnswerText: View {
     } else {
       Text(verbatim: values.joined(separator: ", ")).font(.callout).textSelection(.enabled)
     }
+  }
+}
+
+/// "✓ Approved · Run cargo test", waiting for the server to retire the card.
+struct AnsweredApprovalLine: View {
+  let card: DecisionCard
+  let phase: DecisionPhase
+  @Environment(\.decisionIDPrefix) private var idPrefix
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+      HStack(spacing: Theme.Spacing.small) {
+        DecisionStateGlyph(card: card, phase: phase)
+        if case .answered(let summary, _) = phase {
+          Text("\(summary) \u{00B7} \(DecisionSummary(card).plain)")
+            .font(.callout)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+        Spacer(minLength: Theme.Spacing.small)
+        Text("Waiting for the server")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityIdentifier("\(idPrefix)decision-status-\(card.id)")
+      DecisionRequesterLine(card: card)
+    }
+    .padding(.horizontal, Theme.Spacing.card)
+    .padding(.vertical, Theme.Spacing.medium)
+    .cardSurface(cornerRadius: Theme.Radius.large)
   }
 }

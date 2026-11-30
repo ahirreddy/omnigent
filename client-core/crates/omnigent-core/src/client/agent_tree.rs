@@ -30,7 +30,7 @@ const MAX_LISTS: usize = 64;
 const PREVIEW_ITEMS: u32 = 20;
 /// Characters of the root's latest message, like the server's child preview.
 const PREVIEW_CHARS: usize = 150;
-const WRAPPER_LABEL: &str = "omnigent.wrapper";
+pub(crate) const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const NATIVE_SUBAGENT_WRAPPERS: [&str; 4] = [
     "codex-native-ui-subagent",
     "opencode-native-ui-subagent",
@@ -250,31 +250,15 @@ impl ChildSessionRow {
     /// instance name or its title's name part.
     #[must_use]
     pub fn display_name(&self) -> String {
-        let present = |value: &Option<String>| value.clone().filter(|text| !text.is_empty());
-        let user_added = self
-            .title
-            .as_deref()
-            .is_some_and(|title| title.starts_with(USER_ADDED_PREFIX));
-        let native = self
-            .label(WRAPPER_LABEL)
-            .is_some_and(|wrapper| NATIVE_SUBAGENT_WRAPPERS.contains(&wrapper));
-        if native && !user_added {
-            return present(&self.tool)
-                .or_else(|| present(&self.title))
-                .unwrap_or_else(|| self.id.clone());
-        }
-        let title_name = self
-            .title
-            .as_deref()
-            .and_then(|title| title.split_once(':'))
-            .map(|(_, name)| name.to_owned())
-            .filter(|name| !name.is_empty());
-        present(&self.task_summary)
-            .or_else(|| present(&self.session_name))
-            .or(title_name)
-            .or_else(|| present(&self.title))
-            .or_else(|| present(&self.tool))
-            .unwrap_or_else(|| self.id.clone())
+        child_display_name(
+            &self.id,
+            self.title.as_deref(),
+            self.tool.as_deref(),
+            self.task_summary.as_deref(),
+            self.session_name.as_deref(),
+            self.label(WRAPPER_LABEL),
+        )
+        .to_owned()
     }
 
     /// The role behind its icon: a native child's role label, else its type.
@@ -293,6 +277,34 @@ impl ChildSessionRow {
     pub fn is_side_chat(&self) -> bool {
         is_side_chat(|key| self.label(key))
     }
+}
+
+/// Primary label shared by the Agents index and live child sections.
+pub(crate) fn child_display_name<'a>(
+    id: &'a str,
+    title: Option<&'a str>,
+    tool: Option<&'a str>,
+    task: Option<&'a str>,
+    name: Option<&'a str>,
+    wrapper: Option<&str>,
+) -> &'a str {
+    let present = |value: &&str| !value.is_empty();
+    let title = title.filter(present);
+    let tool = tool.filter(present);
+    if wrapper.is_some_and(|value| NATIVE_SUBAGENT_WRAPPERS.contains(&value))
+        && !title.is_some_and(|value| value.starts_with(USER_ADDED_PREFIX))
+    {
+        return tool.or(title).unwrap_or(id);
+    }
+    let title_name = title
+        .and_then(|value| value.split_once(':'))
+        .map(|(_, name)| name);
+    task.filter(present)
+        .or_else(|| name.filter(present))
+        .or_else(|| title_name.filter(present))
+        .or(title)
+        .or(tool)
+        .unwrap_or(id)
 }
 
 /// Native wrappers give the child an agent type in place of its harness.

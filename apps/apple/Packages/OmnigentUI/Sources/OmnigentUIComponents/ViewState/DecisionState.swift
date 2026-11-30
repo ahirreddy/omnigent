@@ -227,6 +227,8 @@ nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable {
   public var carryingSessionId: String
   /// The session to resolve on (a child's id for a mirrored card).
   public var targetSessionId: String
+  /// The requester's display name when this account can establish its ancestry.
+  public var requesterName: String?
   /// Headline.
   public var title: String
   /// Body text.
@@ -289,8 +291,6 @@ nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable {
     self.answered = answered
     self.agentKeepsWorking = agentKeepsWorking
   }
-  /// The card was mirrored from another (child) session.
-  public var isMirrored: Bool { targetSessionId != carryingSessionId }
 }
 
 /// One form answer.
