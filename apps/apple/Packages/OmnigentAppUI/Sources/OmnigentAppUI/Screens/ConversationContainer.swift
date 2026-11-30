@@ -48,6 +48,7 @@ struct ConversationContainer: View {
   var sessionActions = SessionListActions()
   /// Creates the fork sheet's store; `nil` hides Fork.
   var makeForkStore: (@MainActor () -> ForkStore?)?
+  var forkRequests: ForkRequests?
   /// Projects and sharing, for the session menu's Move and owner-only items.
   var menuContext = SessionMenuContext()
   /// Creates the Share sheet's store; `nil` hides Share.
@@ -299,10 +300,6 @@ struct ConversationContainer: View {
     return actions
   }
 
-  func beginFork(_ context: ForkContext) {
-    guard let makeForkStore else { return }
-    Task { await forkFlow.begin(context, makeStore: makeForkStore) }
-  }
 }
 
 extension ConversationContainer {

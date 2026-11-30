@@ -206,6 +206,8 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
 
 /// Fork actions.
 public struct ForkActions {
+  /// Releases this sheet's interest in a running request when its parent disappears.
+  public var disappeared: (@MainActor () -> Void)?
   /// Fork with the dialog's choices; `start` begins work immediately ("Clone & start").
   public var forkWith: @MainActor (ForkChoices) -> Void
   /// The agent or host changed: load that agent's models on that host.

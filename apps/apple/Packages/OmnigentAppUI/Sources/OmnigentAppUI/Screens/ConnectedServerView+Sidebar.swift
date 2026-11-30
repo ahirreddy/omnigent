@@ -359,21 +359,9 @@ extension ConnectedServerView {
     let flow = sidebarModel.fork
     let tabs = session.tabs
     let list = connection.sessionList
-    return flow.withSandboxActions(
-      ForkActions(
-        forkWith: { choices in
-          Task {
-            await flow.fork(
-              choices, open: { tabs.showChat($0) },
-              report: { message in
-                list.reportFailure(.InvalidState(message: message))
-              })
-          }
-        },
-        selectionChanged: { agentID, hostID in
-          Task { await flow.selectionChanged(agentID: agentID, hostID: hostID) }
-        },
-        cancel: { flow.cancel() }))
+    return flow.actions(
+      open: { tabs.showChat($0) },
+      report: { list.reportFailure(.InvalidState(message: $0)) })
   }
 
   /// Opens the fork sheet for a whole session, when this app can fork it.
@@ -390,6 +378,10 @@ extension ConnectedServerView {
     Task {
       await flow.begin(
         ForkContext(source: source, upToResponseID: nil, kind: .session),
+        requests: session.forkRequests,
+        route: ForkResultRoute(
+          open: { [tabs = session.tabs] in tabs.showChat($0) },
+          report: { connection.sessionList.reportFailure(.InvalidState(message: $0)) }),
         makeStore: { connection.makeForkStore() })
     }
   }

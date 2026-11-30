@@ -141,7 +141,10 @@ struct SessionSurface {
   private var forkSession: (@MainActor () -> Void)? {
     guard let source = chat.forkSource, let makeStore = chat.makeForkStore else { return nil }
     let context = ForkContext(source: source, upToResponseID: nil, kind: .session)
-    return { [flow = kept.forkFlow] in Task { await flow.begin(context, makeStore: makeStore) } }
+    let route = ForkResultRoute(open: open, report: report)
+    return { [flow = kept.forkFlow, requests = chat.forkRequests] in
+      Task { await flow.begin(context, requests: requests, route: route, makeStore: makeStore) }
+    }
   }
 
   /// What the right panel's "Open new" starts and where it reports.

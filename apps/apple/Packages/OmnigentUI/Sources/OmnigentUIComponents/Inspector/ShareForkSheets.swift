@@ -309,6 +309,7 @@ public struct ForkSheet: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("fork-sheet")
+    .onDisappear { actions.disappeared?() }
   }
 
   private func fork(start: Bool) {

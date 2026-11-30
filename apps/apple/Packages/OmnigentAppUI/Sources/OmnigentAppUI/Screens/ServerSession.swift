@@ -14,6 +14,7 @@ public import OmnigentWorkspaceUI
 public final class ServerSession {
   /// The connection and its stores.
   public let connection: ConnectionStore
+  let forkRequests: ForkRequests
   /// Sign-in for `connection`.
   public let signIn: SignInController
   /// Terminal surfaces of open sessions, kept while the session is open so the screen and
@@ -69,6 +70,9 @@ public final class ServerSession {
     designOutboxStorage: DesignOutboxStorage? = nil
   ) {
     self.connection = connection
+    forkRequests = ForkRequests { [weak connection] in
+      connection?.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
+    }
     designOutbox = DesignRequestOutbox(connection: connection, storage: designOutboxStorage)
     // Before the first connect, so the open folders load beside the list's first page.
     connection.sessionList.paging.setOpenFolders(SidebarNavigationOrder.expandedProjects())

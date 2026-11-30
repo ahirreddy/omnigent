@@ -438,7 +438,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   groups, looking through up to three pages automatically before waiting for Load more.
 - [ ] **Canvas:** Return and Space open a card only with keyboard
   navigation on (System Settings), as a Mac's buttons take the focus.
-- [ ] **Toasts:** fork's "Session created [Open]" should use `TransientBanner` (fork flow).
+- [x] **Fork notifications:** dismissing a running fork shows its progress in the window. A
+  completed fork offers Open, a failure stays until dismissed, and reopening the same form
+  rejoins its pending request.
 - [ ] **Host import review (Mac):** only "This Mac" onboarding asks for the review. The web
   also reviews a remote runner, which native onboarding doesn't offer (see Onboarding above).
 - [ ] **Session overview:** Files changed counts the Changes list as the host reports it. Confirm

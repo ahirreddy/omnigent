@@ -127,6 +127,29 @@ struct ConnectedWindowFlowTests {
     return mounted
   }
 
+  @Test("Closing a running clone keeps the current chat and offers Open in the window")
+  func backgroundForkBanner() async throws {
+    let server = threeSessionServer()
+    let path = "/v1/sessions/conv_a/fork"
+    server.route(
+      path, method: "POST",
+      .json(#"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, status: 201))
+    let gate = server.hold(path, method: "POST")
+    let mounted = try await forkSheet(server)
+    defer { mounted.screen.close() }
+    mounted.view.sidebarForkActions.forkWith(
+      ForkChoices(agentID: "ag_claude", directory: "/w", start: false, hostID: "mac"))
+    try await settle(mounted.screen, until: "the submission") { gate.arrivals == 1 }
+    mounted.view.sidebarForkPresented.wrappedValue = false
+    gate.release()
+    try await settle(mounted.screen, until: "the detached result") {
+      mounted.session.forkRequests.notice?.destination == "conv_f"
+    }
+    #expect(mounted.session.tabs.page == .session("conv_a"))
+    #expect(try mounted.screen.shows("Session created"))
+    #expect(try mounted.screen.shows("Open"))
+  }
+
   @Test("A fork refused by the server stays in its sheet")
   func aRefusedFork() async throws {
     let server = threeSessionServer()

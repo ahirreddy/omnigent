@@ -3,10 +3,20 @@ import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
 
+/// Where a visible form opens the fork and reports a separate start failure.
+struct ForkResultRoute {
+  let open: @MainActor (String) -> Void
+  let report: @MainActor (String) -> Void
+}
+
 /// One conversation's fork sheet: what it copies, the request through a ``ForkStore``, and
 /// opening the fork once it exists.
 @Observable
 final class ForkFlow {
+  private(set) var requests = ForkRequests()
+  private var owner: String?
+  private var reattachedRoute: ForkResultRoute?
+
   /// What the open sheet copies; `nil` when no sheet shows.
   private(set) var context: ForkContext?
   private(set) var store: ForkStore?
@@ -17,7 +27,7 @@ final class ForkFlow {
 
   /// The sheet's state, while one shows.
   var viewState: ForkViewState? {
-    guard let context, let store else { return nil }
+    guard let context, let store, owner == requests.owner() else { return nil }
     let catalogError: String? =
       if case .failed(let error) = store.catalog { error.message } else { nil }
     // An unacknowledged uncertain fork blocks another until the sheet is dismissed.
@@ -36,9 +46,24 @@ final class ForkFlow {
   /// Opens the sheet for `context` and loads the agents and hosts it offers.
   /// - Parameters:
   ///   - context: What to copy.
-  ///   - makeStore: Creates the store on first use.
-  func begin(_ context: ForkContext, makeStore: () -> ForkStore?) async {
-    guard let store = store ?? makeStore() else { return }
+  ///   - requests: The owning window’s submitted forks.
+  ///   - route: Where a reattached form opens its result or reports a failed start.
+  ///   - makeStore: Creates the store for a new form.
+  func begin(
+    _ context: ForkContext, requests: ForkRequests? = nil,
+    route: ForkResultRoute? = nil, makeStore: () -> ForkStore?
+  ) async {
+    cancel()
+    if let requests { self.requests = requests }
+    guard let owner = self.requests.owner() else { return }
+    self.owner = owner
+    if let pending = self.requests.attach(context, owner: owner, to: self) {
+      reattachedRoute = route
+      self.store = pending
+      self.context = context
+      return
+    }
+    guard let store = makeStore() else { return }
     self.store = store
     store.reset()
     sandbox = SandboxChoices()
@@ -56,8 +81,8 @@ final class ForkFlow {
   ///   - open: Opens a session.
   ///   - report: Shows a failure outside the sheet.
   func fork(
-    agentID: String, directory: String, start: Bool, open: @MainActor (String) -> Void,
-    report: @MainActor (String) -> Void
+    agentID: String, directory: String, start: Bool, open: @escaping @MainActor (String) -> Void,
+    report: @escaping @MainActor (String) -> Void
   ) async {
     await fork(
       ForkChoices(agentID: agentID, directory: directory, start: start), open: open,
@@ -73,31 +98,56 @@ final class ForkFlow {
 
   /// Forks with every choice in the sheet; otherwise as ``fork(agentID:directory:start:open:report:)``.
   func fork(
-    _ choices: ForkChoices, open: @MainActor (String) -> Void, report: @MainActor (String) -> Void
+    _ choices: ForkChoices, open: @escaping @MainActor (String) -> Void,
+    report: @escaping @MainActor (String) -> Void
   ) async {
-    guard let context, let store else { return }
+    guard let context, let store, store.canFork, let owner, owner == requests.owner() else {
+      return
+    }
+    let coordinator = requests
+    let route = ForkResultRoute(open: open, report: report)
+    if let running = coordinator.attach(context, owner: owner, to: self) {
+      self.store = running
+      reattachedRoute = route
+      return
+    }
+    let pending = coordinator.start(context, owner: owner, store: store, flow: self)
     let plan = store.plan(for: context.source)
     var request = ForkAdapter.request(context: context, plan: plan, choices: choices)
     if choices.isSandbox { request.sandbox = sandboxRequest(choices, store: store) }
-    guard let sessionID = await store.fork(request) else { return }
-    self.context = nil
-    open(sessionID)
-    if case .forked(_, let launchError?) = store.phase {
-      report("The fork was created but did not start: \(launchError.message)")
-    }
+    let sessionID = await store.fork(request)
+    coordinator.finish(pending, sessionID: sessionID, route: route)
+  }
+
+  func completed(_ sessionID: String, warning: String?, route: ForkResultRoute) {
+    let destination = reattachedRoute ?? route
+    reattachedRoute = nil
+    context = nil
+    destination.open(sessionID)
+    if let warning { destination.report(warning) }
   }
 
   /// The sheet's actions. The fork opens through `open`; a start that failed goes to `report`.
   func actions(
     open: @escaping @MainActor (String) -> Void, report: @escaping @MainActor (String) -> Void
   ) -> ForkActions {
-    withSandboxActions(
+    let sheetStore = store
+    var actions = withSandboxActions(
       ForkActions(
-        forkWith: { choices in Task { await self.fork(choices, open: open, report: report) } },
+        forkWith: { choices in
+          Task {
+            guard self.store === sheetStore else { return }
+            await self.fork(choices, open: open, report: report)
+          }
+        },
         selectionChanged: { agentID, hostID in
           Task { await self.selectionChanged(agentID: agentID, hostID: hostID) }
         },
-        cancel: { self.cancel() }))
+        cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } }))
+    actions.disappeared = {
+      if self.store === sheetStore, sheetStore?.phase == .forking { self.cancel() }
+    }
+    return actions
   }
 
   /// Closes the sheet. An uncertain fork's warning has been seen, so another may start.
@@ -108,11 +158,13 @@ final class ForkFlow {
     set { if newValue == nil { cancel() } }
   }
 
-  func cancel() {
+  func cancel(acknowledgeUncertain: Bool = true) {
     // A sheet binding can write `nil` while nothing shows; writing state then would loop.
     guard context != nil else { return }
+    if let store { requests.detach(store, from: self) }
     context = nil
-    store?.acknowledgeUncertain()
+    reattachedRoute = nil
+    if acknowledgeUncertain { store?.acknowledgeUncertain() }
     store?.reset()
   }
 }

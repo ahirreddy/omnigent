@@ -300,6 +300,17 @@ extension ConversationContainer {
 }
 
 extension ConversationContainer {
+  func beginFork(_ context: ForkContext) {
+    guard let makeForkStore else { return }
+    Task {
+      await forkFlow.begin(
+        context, requests: forkRequests,
+        route: ForkResultRoute(
+          open: tabRoutes?.openSession ?? openSession, report: { failures.append($0) }),
+        makeStore: makeForkStore)
+    }
+  }
+
   /// The session's forkable summary, when this app can fork it.
   var forkSource: OmnigentCoreFFI.SessionSummary? {
     guard makeForkStore != nil, let summary, forkUnavailableReason(source: summary) == nil else {

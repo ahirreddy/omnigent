@@ -21,12 +21,20 @@ extension View {
   /// Shows `banner` at the bottom for a few seconds, announced to VoiceOver.
   /// - Parameters:
   ///   - banner: The banner; cleared when it hides.
+  ///   - duration: How long to show a banner, or `nil` until dismissed.
+  ///   - symbol: The status symbol.
+  ///   - dismissible: Whether to show a Dismiss button.
   ///   - action: Runs the banner's action.
   /// - Returns: The view.
   public func transientBanner(
-    _ banner: Binding<TransientBanner?>, action: (@MainActor (TransientBanner) -> Void)? = nil
+    _ banner: Binding<TransientBanner?>, duration: Duration? = .seconds(4),
+    symbol: String = "checkmark.circle", dismissible: Bool = false,
+    action: (@MainActor (TransientBanner) -> Void)? = nil
   ) -> some View {
-    modifier(TransientBannerPresenter(banner: banner, action: action))
+    modifier(
+      TransientBannerPresenter(
+        banner: banner, action: action, duration: duration, symbol: symbol, dismissible: dismissible
+      ))
   }
 }
 
@@ -35,7 +43,9 @@ struct TransientBannerPresenter: ViewModifier {
   let action: (@MainActor (TransientBanner) -> Void)?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  var duration: Duration = .seconds(4)
+  var duration: Duration? = .seconds(4)
+  var symbol = "checkmark.circle"
+  var dismissible = false
 
   func body(content: Content) -> some View {
     content
@@ -45,6 +55,7 @@ struct TransientBannerPresenter: ViewModifier {
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: current.id) {
               AccessibilityNotification.Announcement(current.message).post()
+              guard let duration else { return }
               do {
                 try await Task.sleep(for: Theme.Timing.pause(duration))
               } catch {
@@ -59,7 +70,7 @@ struct TransientBannerPresenter: ViewModifier {
 
   private func bar(_ current: TransientBanner) -> some View {
     HStack(spacing: Theme.Spacing.medium) {
-      Label(current.message, systemImage: "checkmark.circle").font(.callout)
+      Label(current.message, systemImage: symbol).font(.callout)
       if let title = current.actionTitle, let action {
         Button(title) {
           action(current)
@@ -68,6 +79,10 @@ struct TransientBannerPresenter: ViewModifier {
         .buttonStyle(.borderless)
         .fontWeight(.semibold)
         .accessibilityIdentifier("transient-banner-action")
+      }
+      if dismissible {
+        Button("Dismiss", systemImage: "xmark") { hide(current) }
+          .labelStyle(.iconOnly).buttonStyle(.borderless)
       }
     }
     .padding(.horizontal, Theme.Spacing.large)

@@ -154,11 +154,7 @@ public struct ConnectedServerView: View {
       },
       message: { Text(connection.sessionList.editError?.message ?? "") }
     )
-    .sheet(isPresented: sidebarForkPresented) {
-      if let fork = sidebar.fork.viewState {
-        ForkSheet(state: fork, actions: sidebarForkActions)
-      }
-    }
+    .modifier(ForkPresentation(window: self))
     .sheet(isPresented: sidebarSharePresented) { sidebarShareSheet }
     .sheet(item: $sidebar.projectSettings) { flow in projectSettingsSheet(flow) }
     .sheet(item: $sidebar.nestPicker) { flow in nestPickerSheet(flow) }
@@ -277,7 +273,7 @@ public struct ConnectedServerView: View {
       tabRoutes: windowTabs.routes(for: id, in: ownerID, subagentsApart: openSubagentsApart),
       terminalNames: session.declaredTerminalNames(in: id),
       sessionActions: sidebarActions.sessions,
-      makeForkStore: { connection.makeForkStore() },
+      makeForkStore: { connection.makeForkStore() }, forkRequests: session.forkRequests,
       menuContext: ConversationContainer.menuContext(
         connection.sessionList, session: summary, sideChatOf: source),
       makeShareStore: { connection.share(sessionID: id) },
