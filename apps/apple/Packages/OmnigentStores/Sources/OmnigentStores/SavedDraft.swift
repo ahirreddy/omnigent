@@ -3,7 +3,7 @@ public import OmnigentCoreFFI
 
 /// A composer draft as ``ComposerDraftArchive`` keeps it: the text after the last quote, the
 /// quote blocks with the text typed before each, and the `@` paths.
-public struct SavedDraft: Codable, Equatable, Sendable {
+nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
   /// A quote block and the text typed before it.
   public struct Quote: Codable, Equatable, Sendable {
     /// The text typed before the quote.

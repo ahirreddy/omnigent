@@ -35,6 +35,42 @@ struct DraftArchiveFileTests {
   }
 
   @Test(
+    "Edits during an autosave survive the next save or an immediate flush",
+    arguments: [false, true])
+  func editDuringWrite(flush: Bool) async throws {
+    defer { #expect(throws: Never.self) { try cleanUp() } }
+    let (started, signal) = AsyncStream<Bool>.makeStream()
+    let resume = DispatchSemaphore(value: 0)
+    let write: ComposerDraftArchive.Write = { drafts, url in
+      if drafts["a"]?["s"]?.text == "first" {
+        signal.yield(Thread.isMainThread)
+        guard resume.wait(timeout: .now() + 5) == .success else { return "Writer timed out" }
+        if flush { return "Superseded write failed" }
+      }
+      return ComposerDraftArchive.writeFile(drafts, to: url)
+    }
+    let archive = ComposerDraftArchive(fileURL: fileURL, saveDelay: .milliseconds(1), write: write)
+    var errors: [String] = []
+    archive.record(SavedDraft(text: "first"), account: "a", session: "s") { errors.append($0) }
+    var starts = started.makeAsyncIterator()
+    let wroteOnMain = await starts.next()
+    #expect(wroteOnMain == false)
+    archive.record(SavedDraft(text: "second"), account: "a", session: "s")
+    let last = SavedDraft(
+      text: "last", quotes: [.init(before: "reply", text: "quoted")], mentions: ["docs/"])
+    archive.record(last, account: "a", session: "s")
+    resume.signal()
+    if flush {
+      archive.flush()
+      #expect(ComposerDraftArchive(fileURL: fileURL).draft(account: "a", session: "s") == last)
+    }
+    try await eventually("newest draft on disk") {
+      ComposerDraftArchive(fileURL: fileURL).draft(account: "a", session: "s") == last
+    }
+    #expect(archive.lastError == nil && errors.isEmpty)
+  }
+
+  @Test(
     "Drafts live in the app's own folder, with a fallback name",
     arguments: [("ai.omnigent.mac", "ai.omnigent.mac"), (nil, "Omnigent")] as [(String?, String)])
   func location(identifier: String?, folderName: String) throws {

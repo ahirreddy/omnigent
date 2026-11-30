@@ -34,7 +34,13 @@ public final class ComposerDraftArchive {
 
   private let fileURL: URL
   private let saveDelay: Duration
-  private var drafts: [String: [String: SavedDraft]]
+  typealias Drafts = [String: [String: SavedDraft]]
+  typealias Write = @Sendable (Drafts, URL) -> String?
+
+  private let writer = DispatchQueue(label: "ai.omnigent.drafts.writer", qos: .utility)
+  private let write: Write
+  private var drafts: Drafts
+  private var needsSave = false
   private var pendingSave: Task<Void, Never>?
   private var reportFailure: (@MainActor (String) -> Void)?
 
@@ -42,7 +48,14 @@ public final class ComposerDraftArchive {
   /// - Parameters:
   ///   - fileURL: The JSON file.
   ///   - saveDelay: How long changes collect before the file is written.
-  public init(fileURL: URL, saveDelay: Duration = .milliseconds(500)) {
+  public convenience init(fileURL: URL, saveDelay: Duration = .milliseconds(500)) {
+    self.init(fileURL: fileURL, saveDelay: saveDelay) { drafts, url in
+      Self.writeFile(drafts, to: url)
+    }
+  }
+
+  init(fileURL: URL, saveDelay: Duration, write: @escaping Write) {
+    self.write = write
     self.fileURL = fileURL
     self.saveDelay = saveDelay
     drafts = [:]
@@ -90,6 +103,7 @@ public final class ComposerDraftArchive {
       if drafts[account]?.isEmpty == true { drafts[account] = nil }
     }
     if let report { reportFailure = report }
+    needsSave = true
     scheduleSave()
   }
 
@@ -97,7 +111,9 @@ public final class ComposerDraftArchive {
   public func flush() {
     pendingSave?.cancel()
     pendingSave = nil
-    save()
+    needsSave = false
+    // A lifecycle flush must finish after any older snapshot already on the writer.
+    didWrite(writer.sync { [drafts, fileURL, write] in write(drafts, fileURL) })
   }
 
   private func scheduleSave() {
@@ -109,21 +125,33 @@ public final class ComposerDraftArchive {
         // Flushed meanwhile.
         return
       }
-      self?.pendingSave = nil
-      self?.save()
+      guard let self, !Task.isCancelled else { return }
+      self.needsSave = false
+      let error = await withCheckedContinuation { continuation in
+        self.writer.async { [drafts = self.drafts, fileURL = self.fileURL, write = self.write] in
+          continuation.resume(returning: write(drafts, fileURL))
+        }
+      }
+      guard !Task.isCancelled else { return }
+      self.pendingSave = nil
+      self.didWrite(error)
+      if self.needsSave { self.scheduleSave() }
     }
   }
 
-  private func save() {
+  private func didWrite(_ error: String?) {
+    lastError = error
+    if let error { reportFailure?(error) }
+  }
+
+  nonisolated static func writeFile(_ drafts: Drafts, to fileURL: URL) -> String? {
     do {
       try FileManager.default.createDirectory(
         at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
       try JSONEncoder().encode(drafts).write(to: fileURL, options: .atomic)
-      lastError = nil
+      return nil
     } catch {
-      let message = "Drafts could not be saved: \(error.localizedDescription)"
-      lastError = message
-      reportFailure?(message)
+      return "Drafts could not be saved: \(error.localizedDescription)"
     }
   }
 }
