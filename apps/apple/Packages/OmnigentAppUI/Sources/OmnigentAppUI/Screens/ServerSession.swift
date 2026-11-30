@@ -145,7 +145,10 @@ public final class ServerSession {
         panel.detachReviewComment = { [weak composer] in composer?.detachReviewComment($0) }
         panels[sessionID] = panel
       }
-      if sessionTasks[sessionID] == nil { sessionTasks[sessionID] = connection.tasks(sessionID) }
+      if sessionTasks[sessionID] == nil {
+        sessionTasks[sessionID] = connection.tasks(
+          sessionID, sharingFeaturesWith: panels[sessionID])
+      }
     }
     Task { await loadDeclaredTerminalNames([sessionID]) }
   }

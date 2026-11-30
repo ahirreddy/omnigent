@@ -12,7 +12,19 @@ public final class SessionPanelStore {
   public let sessionID: String
   /// The server's panel features, once read; `nil` until then, or after a failed read
   /// (``featuresError``).
-  public private(set) var features: PanelFeatures?
+  public var features: PanelFeatures? {
+    guard let scope = featureScope(), let loadedFeatureScope,
+      loadedFeatureScope.server == scope.server
+    else { return nil }
+    return advertisedFeatures
+  }
+  var advertisedFeatures: PanelFeatures?
+  @ObservationIgnored var featureScope: @MainActor () -> PanelFeatureScope? = {
+    PanelFeatureScope()
+  }
+  var loadedFeatureScope: PanelFeatureScope?
+  @ObservationIgnored var featuresReadAt: ContinuousClock.Instant?
+  @ObservationIgnored var inspectorReadFeatures = false
   /// Why the features could not be read.
   public internal(set) var featuresError: CoreError?
   /// The signed-in user’s granted methods on a host that serves the pull request page.
@@ -178,14 +190,19 @@ public final class SessionPanelStore {
 
   /// Reads the panel features once; a failure is kept and retried on the next call.
   public func loadFeatures() async {
+    let scope = featureScope()
     do {
-      if features == nil { features = try await core.panelFeatures() }
-      if features?.hostPullRequests == true, hostPullRequestMethods.value == nil {
-        hostPullRequestMethods = .loaded(
-          Set(try await core.pullRequestHostMethods(sessionId: sessionID)))
+      let offered = try await readFeatures()
+      if offered.hostPullRequests, hostPullRequestMethods.value == nil {
+        let methods = try await core.pullRequestHostMethods(sessionId: sessionID)
+        guard featureScope() == scope else { return }
+        hostPullRequestMethods = .loaded(Set(methods))
       }
       featuresError = nil
+    } catch is CancellationError {
+      return
     } catch {
+      guard featureScope() == scope else { return }
       featuresError = coreError(error)
     }
   }
@@ -237,6 +254,10 @@ extension ConnectionStore {
   public func makePanelStore(_ sessionID: String) -> SessionPanelStore? {
     guard let core else { return nil }
     let store = SessionPanelStore(sessionID: sessionID, core: core)
+    store.featureScope = { [weak self] in
+      guard let self, let server = connectedServer else { return nil }
+      return PanelFeatureScope(server: server, revision: panelFeatureRevision)
+    }
     store.hostAvailability = { [weak self] in
       guard let online = self?.openConversation(sessionID)?.header?.settings?.hostOnline else {
         return .unknown

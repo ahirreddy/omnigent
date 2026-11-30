@@ -12,6 +12,7 @@ extension ConnectionStore {
   /// credential and Retry call it. While signed in, a failed read is tried again after a
   /// backoff, and the pages last read keep showing.
   public func reloadOfferedPages() {
+    panelFeatureRevision &+= 1
     guard let pages, case .connected(let server) = phase else { return }
     pages.offeredBelong(to: "\(server.baseUrl)\n\(server.userId)")
     workflows?.belong(to: "\(server.baseUrl)\n\(server.userId)")

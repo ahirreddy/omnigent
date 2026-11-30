@@ -184,8 +184,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Reduce sequential `/v1/info` reads.** The core retains queue protocol support from
   connection discovery and shares overlapping feature reads, including remote New Tab, skills,
   creation and pull requests. A later read fetches current flags. Refreshing pages, settings
-  or harness setup starts a fresh request that subsequent feature readers can join. Further
-  reuse across separate reads needs an invalidation signal for mutable capabilities.
+  or harness setup starts a fresh request that subsequent feature readers can join. Opening
+  a session's journal and inspector reuses their successful panel read for up to 30 seconds
+  on the same connection. A journal retry or connection refresh invalidates that handoff.
+  Broader reuse across separate reads needs an invalidation signal for mutable capabilities.
 
 ## Apps
 

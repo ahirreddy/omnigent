@@ -20,6 +20,106 @@ struct SessionTasksStoreTests {
     return server
   }
 
+  @Test(
+    "The journal and inspector share one successful capabilities read in either order",
+    arguments: [false, true])
+  func sharedPanelRead(journalFirst: Bool) async throws {
+    let server = infoServer(journals: false)
+    let connection = try await connectedStore(server)
+    try await eventually("the initial page capabilities") { connection.pages?.offered != nil }
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    let tasks = try #require(connection.tasks("conv_a", sharingFeaturesWith: panel))
+    let before = server.requests(to: info).count
+    if journalFirst {
+      await tasks.load()
+      await panel.loadFeatures()
+    } else {
+      await panel.loadFeatures()
+      await tasks.load()
+    }
+    #expect(tasks.journal == .unsupported)
+    #expect(panel.features?.sessionJournal == false)
+    #expect(server.requests(to: info).count == before + 1)
+    server.route(info, .json(#"{"session_journal":true,"features":{"workflows":true}}"#))
+    server.route(path, page([], last: nil))
+    await tasks.retry()
+    #expect(tasks.entries.isEmpty && tasks.journal == .loaded([]))
+    #expect(panel.features?.sessionJournal == true)
+    #expect(server.requests(to: info).count == before + 2)
+    server.route(info, .json("{}", status: 503))
+    await tasks.retry()
+    #expect(panel.features?.sessionJournal == true)
+    server.route(info, .json(#"{"session_journal":false}"#))
+    await panel.loadFeatures()
+    #expect(panel.features?.sessionJournal == false)
+  }
+
+  @Test("An old journal read and a failed handoff cannot populate an inspector")
+  func failedAndExpiredRead() async throws {
+    let server = infoServer(journals: false)
+    let connection = try await connectedStore(server)
+    try await eventually("the initial page capabilities") { connection.pages?.offered != nil }
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    let tasks = try #require(connection.tasks("conv_a", sharingFeaturesWith: panel))
+    await tasks.load()
+    panel.featuresReadAt = .now - .seconds(31)
+    server.route(info, .json("{}", status: 503))
+    await panel.loadFeatures()
+    #expect(panel.featuresError != nil)
+    #expect(panel.features == nil)
+    server.route(info, .json(#"{"session_journal":true,"features":{"workflows":true}}"#))
+    await panel.loadFeatures()
+    #expect(panel.features?.sessionJournal == true)
+    #expect(panel.featuresError == nil)
+  }
+
+  @Test("A disconnected viewer drops a pending answer and reconnect reads again")
+  func scopedPanelRead() async throws {
+    let server = infoServer(journals: true)
+    let connection = try await connectedStore(server)
+    try await eventually("the initial page capabilities") { connection.pages?.offered != nil }
+    let panel = try #require(connection.makePanelStore("conv_a"))
+    let tasks = try #require(connection.tasks("conv_a", sharingFeaturesWith: panel))
+    let before = server.requests(to: info).count
+    let gate = server.hold(info)
+    let pending = Task { await tasks.load() }
+    try await eventually("the held capability request") {
+      server.requests(to: self.info).count > before
+    }
+    connection.disconnect()
+    try await eventually("disconnect") { connection.connectedServer == nil }
+    gate.release()
+    await pending.value
+    #expect(panel.features == nil)
+    #expect(tasks.journal == .idle)
+    server.route(info, .json(#"{"single_user":true,"accounts_enabled":false}"#))
+    await connection.connect(serverURL: "http://127.0.0.1:6767")
+    await panel.loadFeatures()
+    #expect(panel.features?.sessionJournal == false)
+  }
+
+  @Test("Panels cannot supply a different client's journal or an old offer after foreground")
+  func isolatedPanelRead() async throws {
+    let firstServer = infoServer(journals: false)
+    let first = try await connectedStore(firstServer)
+    try await eventually("the first server's page capabilities") { first.pages?.offered != nil }
+    let firstPanel = try #require(first.makePanelStore("conv_a"))
+    await firstPanel.loadFeatures()
+    let secondServer = infoServer(journals: true)
+    secondServer.route(path, page([], last: nil))
+    let second = try await connectedStore(secondServer)
+    let secondTasks = try #require(second.tasks("conv_a", sharingFeaturesWith: firstPanel))
+    await secondTasks.load()
+    #expect(secondTasks.journal == .loaded([]))
+    #expect(firstPanel.features?.sessionJournal == false)
+
+    firstServer.route(info, .json(#"{"session_journal":true,"features":{"workflows":true}}"#))
+    first.foreground()
+    #expect(firstPanel.features?.sessionJournal == false)
+    await firstPanel.loadFeatures()
+    #expect(firstPanel.features?.sessionJournal == true)
+  }
+
   private func entry(_ id: String, _ position: Int, kind: String, step: String?, content: String)
     -> String
   {

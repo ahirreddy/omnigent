@@ -30,6 +30,7 @@ public final class SessionTasksStore {
   public private(set) var planStop: PlanStop?
 
   private let core: ClientCore
+  @ObservationIgnored weak var panel: SessionPanelStore?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var catchingUp = false
   @ObservationIgnored private var stopCount = 0
@@ -49,22 +50,28 @@ public final class SessionTasksStore {
   /// Learns whether the server keeps journals, then reads this one; once, until a failure.
   public func load() async {
     guard journal == .idle else { return }
-    await start()
+    await start(refresh: false)
   }
 
   /// Reads the journal again, after a failure.
   public func retry() async {
-    await start()
+    await start(refresh: true)
   }
 
   /// Asks the server whether it keeps journals (`PanelFeatures.sessionJournal`) and reads this
   /// one when it does. The journal stays idle meanwhile, so a server without them shows no tab.
-  private func start() async {
+  private func start(refresh: Bool) async {
     generation += 1
     let current = generation
     let features: PanelFeatures
     do {
-      features = try await core.panelFeatures()
+      if let panel {
+        features = try await panel.readFeatures(forJournal: true, refresh: refresh)
+      } else {
+        features = try await core.panelFeatures()
+      }
+    } catch is CancellationError {
+      return
     } catch {
       if current == generation { journal = .failed(coreError(error)) }
       return
@@ -189,13 +196,17 @@ extension ConnectionStore {
   }
 
   /// The Tasks tab's journal of `sessionID`, created on first use.
-  /// - Parameter sessionID: The session.
+  /// - Parameters:
+  ///   - sessionID: The session.
+  ///   - panel: The same session’s inspector, when the window has one.
   /// - Returns: The store, or `nil` when the core did not start.
-  public func tasks(_ sessionID: String) -> SessionTasksStore? {
-    if let existing = tasksStores[sessionID] { return existing }
+  public func tasks(_ sessionID: String, sharingFeaturesWith panel: SessionPanelStore? = nil)
+    -> SessionTasksStore?
+  {
     guard let core else { return nil }
-    let store = SessionTasksStore(sessionID: sessionID, core: core)
-    tasksStores[sessionID] = store
+    let store = tasksStores[sessionID] ?? SessionTasksStore(sessionID: sessionID, core: core)
+    if let panel, panel.sessionID == sessionID, panel.core === core { store.panel = panel }
+    if tasksStores[sessionID] == nil { tasksStores[sessionID] = store }
     return store
   }
 }
