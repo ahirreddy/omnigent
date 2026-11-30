@@ -181,4 +181,46 @@ struct HarnessSetupStoreTests {
     setup.apply(snapshot, hostID: "nowhere")
     #expect(setup.catalog.value == before)
   }
+  @Test("Probes share an in-flight request and a later account change supersedes its reply")
+  func accountProbe() async throws {
+    let server = serverWithCatalog()
+    let path = "/v1/hosts/h1/harnesses/accounts/refresh"
+    server.route(
+      "/v1/hosts",
+      .json(
+        #"{"hosts":[{"host_id":"h1","status":"online","harness_accounts_supported":true},{"host_id":"old","status":"online"},{"host_id":"off","status":"offline","harness_accounts_supported":true}]}"#
+      ))
+    server.route(
+      path, method: "POST",
+      .json(#"{"harness_accounts":{"codex":{"kind":"chatgpt","email":"old@example.com"}}}"#))
+    let connection = try await connectedStore(server)
+    let setup = try #require(connection.harnessSetup())
+    await setup.load()
+    #expect(setup.accountProbeHost("h1") == "h1")
+    for host in ["off", "old", "missing"] {
+      #expect(setup.accountProbeHost(host) == nil)
+      await setup.refreshAccounts(hostID: host)
+    }
+    let gate = server.hold(path, method: "POST")
+    let read = Task { await setup.refreshAccounts(hostID: "h1") }
+    try await eventually("account probe issued") { gate.arrivals == 1 }
+    await setup.refreshAccounts(hostID: "h1")
+    #expect(server.requests(to: path).count == 1)
+    setup.apply(
+      HarnessHostSnapshot(harnesses: nil, accounts: [], gatewayInference: nil), hostID: "h1")
+    gate.release()
+    await read.value
+    #expect(setup.catalog.value?.hosts.first { $0.hostId == "h1" }?.accounts?.isEmpty == true)
+
+    await setup.refreshAccounts(hostID: "h1")
+    #expect(
+      setup.detail(harness: "codex-native", name: "Codex", hostID: "h1")?.account?.identity
+        == "old@example.com")
+    await connection.connect(serverURL: "http://127.0.0.1:6768")
+    #expect(connection.isSignedIn)
+    await setup.refreshAccounts(hostID: "h1")
+    #expect(server.requests(to: path).count == 2)
+    #expect(setup.accountProbeHost("h1") == nil)
+  }
+
 }

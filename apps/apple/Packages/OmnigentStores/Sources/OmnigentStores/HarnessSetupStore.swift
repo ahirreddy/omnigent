@@ -20,6 +20,10 @@ public final class HarnessSetupStore {
   /// What the last write did, for the sheet ("Codex is ready on Mac.").
   public private(set) var notice: String?
 
+  /// The last failed account probe on each host. The previously reported accounts stay visible.
+  public private(set) var accountErrors: [String: CoreError] = [:]
+  @ObservationIgnored private var accountProbes: [String: UUID] = [:]
+  private let accountIsCurrent: @MainActor () -> Bool
   let core: ClientCore
 
   /// Each harness's MCP servers, skills and plugins, by host and harness.
@@ -33,8 +37,9 @@ public final class HarnessSetupStore {
   /// MCP servers' tools as their hosts probed them, by host, harness and server row.
   public internal(set) var mcpTools: [String: CreationLoad<McpToolsRead>] = [:]
 
-  init(core: ClientCore) {
+  init(core: ClientCore, accountIsCurrent: @escaping @MainActor () -> Bool) {
     self.core = core
+    self.accountIsCurrent = accountIsCurrent
   }
 
   /// Reads `harness`'s MCP servers, skills and plugins on `hostID`; a reread keeps the lists
@@ -82,17 +87,30 @@ public final class HarnessSetupStore {
     }
   }
 
-  /// Asks `hostID` to probe its harness accounts, where the server sets up harnesses and the
-  /// online host probes on request, as the web's Settings does each time it shows the host; the
-  /// server throttles the probe. A failure keeps the accounts as they were.
-  /// - Parameter hostID: The host Settings shows.
+  /// The selected host when its current inventory supports an online account probe.
+  public func accountProbeHost(_ hostID: String?) -> String? {
+    guard accountIsCurrent(), let hostID, let loaded = catalog.value, loaded.harnessInstall,
+      let host = loaded.hosts.first(where: { $0.hostId == hostID }),
+      host.accountsSupported, host.status == "online"
+    else { return nil }
+    return hostID
+  }
+
+  /// Refreshes the host's non-secret account labels, coalescing overlapping requests.
   public func refreshAccounts(hostID: String) async {
-    guard let loaded = catalog.value, loaded.harnessInstall,
-      let host = loaded.hosts.first(where: { $0.hostId == hostID }), host.accountsSupported,
-      host.status == "online",
-      let snapshot = try? await core.refreshHarnessAccounts(hostId: hostID)
-    else { return }
-    apply(snapshot, hostID: hostID)
+    guard accountProbeHost(hostID) != nil, accountProbes[hostID] == nil else { return }
+    let token = UUID()
+    accountProbes[hostID] = token
+    defer { if accountProbes[hostID] == token { accountProbes[hostID] = nil } }
+    do {
+      let snapshot = try await core.refreshHarnessAccounts(hostId: hostID)
+      guard accountProbes[hostID] == token, accountProbeHost(hostID) != nil else { return }
+      accountErrors[hostID] = nil
+      if let snapshot { apply(snapshot, hostID: hostID) }
+    } catch {
+      guard accountProbes[hostID] == token, accountProbeHost(hostID) != nil else { return }
+      accountErrors[hostID] = coreError(error)
+    }
   }
 
   /// The setup sheet for `harness` on `hostID`, once the catalog loaded.
@@ -108,7 +126,16 @@ public final class HarnessSetupStore {
   /// - Parameter hostID: The host.
   /// - Returns: Every harness, or none before the catalog loads.
   public func inventory(hostID: String) -> [HarnessInventoryRow] {
-    catalog.value.map { harnessInventory(catalog: $0, hostId: hostID) } ?? []
+    guard let catalog = catalog.value else { return [] }
+    let rows = harnessInventory(catalog: catalog, hostId: hostID)
+    guard catalog.harnessInstall else { return rows }
+    return rows.map { row in
+      guard row.ready, let detail = detail(harness: row.harness, name: row.name, hostID: hostID)
+      else { return row }
+      var configured = row
+      configured.status = detail.status
+      return configured
+    }
   }
 
   /// Whether `harness` is installing on `hostID`.
@@ -196,6 +223,9 @@ public final class HarnessSetupStore {
   ///   - snapshot: The host's reported readiness and accounts.
   ///   - hostID: The host.
   public func apply(_ snapshot: HarnessHostSnapshot, hostID: String) {
+    // A completed sign-in or sign-out supersedes an account read that began before it.
+    accountProbes[hostID] = nil
+    accountErrors[hostID] = nil
     guard let current = catalog.value else { return }
     let updated = harnessSetupCatalogApplyingSnapshot(
       catalog: current, hostId: hostID, snapshot: snapshot)
@@ -237,6 +267,10 @@ extension ConnectionStore {
   /// Harness setup for this server: a new store each time a setup sheet or Settings opens.
   /// - Returns: The store, or `nil` without a core.
   public func harnessSetup() -> HarnessSetupStore? {
-    core.map { HarnessSetupStore(core: $0) }
+    guard let core else { return nil }
+    let accountID = connectedServer?.accountId
+    return HarnessSetupStore(core: core) {
+      accountID != nil && self.connectedServer?.accountId == accountID
+    }
   }
 }

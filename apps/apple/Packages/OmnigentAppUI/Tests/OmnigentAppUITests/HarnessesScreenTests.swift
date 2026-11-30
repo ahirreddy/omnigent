@@ -301,6 +301,58 @@ struct HarnessesScreenTests {
   }
 }
 
+extension HarnessesScreenTests {
+  @Test(
+    "Opening Settings probes the selected host; a refused probe keeps the inventory and can be retried"
+  )
+  func accountRefresh() async throws {
+    let server = harnessServer(extras: #","harness_accounts_supported":true"#)
+    let path = "/v1/hosts/h1/harnesses/accounts/refresh"
+    server.route(path, method: "POST", .json(#"{"detail":"Account probe refused"}"#, status: 403))
+    let screen = try await opened(server)
+    defer { screen.close() }
+    try await settle(screen, untilShowing: "Couldn’t refresh harness accounts.")
+    #expect(try screen.shows("Codex"))
+    #expect(server.requests("POST", path).count == 1)
+    server.route(path, method: "POST", .json(#"{"harness_accounts":{}}"#))
+    try screen.clickControl(at: 0)
+    try await settle(screen, until: "the account probe recovered") {
+      server.requests("POST", path).count == 2
+        && (try? screen.shows("Couldn’t refresh harness accounts.")) == false
+    }
+    try screen.clickControl(at: Self.refresh)
+    try await settle(screen, until: "Refresh re-probed the same host") {
+      server.requests("POST", path).count == 3
+    }
+  }
+  @Test("Refreshing a selected host that newly supports account probes updates its account")
+  func accountCapability() async throws {
+    let server = harnessServer()
+    let screen = try await opened(server)
+    defer { screen.close() }
+    let menu = try screen.openMenu(screen.controlFrames[0].center)
+    try screen.choose("Box", in: menu)
+    try await settle(screen, until: "Box's inventory") {
+      (try? screen.shows("Not installed")) == false
+    }
+    let path = "/v1/hosts/h2/harnesses/accounts/refresh"
+    #expect(server.requests("POST", path).isEmpty)
+    server.route(
+      "/v1/hosts",
+      .json(
+        #"{"hosts":[{"host_id":"h2","name":"Box","status":"online","harness_accounts_supported":true,"configured_harnesses":{"codex-native":true}}]}"#
+      ))
+    server.route(
+      path, method: "POST",
+      .json(#"{"harness_accounts":{"codex":{"kind":"chatgpt","email":"reader@example.com"}}}"#))
+    try screen.clickControl(at: Self.refresh)
+    try await settle(screen, untilShowing: "reader@example.com")
+    #expect(server.requests("POST", path).count == 1)
+    #expect(server.requests("POST", "/v1/hosts/h1/harnesses/accounts/refresh").isEmpty)
+  }
+
+}
+
 extension CGRect {
   fileprivate var center: CGPoint { CGPoint(x: midX, y: midY) }
 }

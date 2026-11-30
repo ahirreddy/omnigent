@@ -63,14 +63,6 @@ struct HarnessSetupContainer: View {
 public struct HarnessesSettingsView: View {
   private let connection: ConnectionStore
   private let navigator: SettingsNavigator?
-  @State private var store: HarnessSetupStore?
-  @State private var fix: HarnessFixStore?
-  @State private var hostID: String?
-  @State private var target: HarnessSetupTarget?
-  @State private var detail: HarnessesSettingsRow?
-  /// A harness a link asked for, opened once the catalog has it.
-  @State private var requestedHarness: String?
-
   /// Creates the section.
   /// - Parameters:
   ///   - connection: The server whose hosts show.
@@ -82,7 +74,49 @@ public struct HarnessesSettingsView: View {
 
   /// The section, as a grouped form.
   public var body: some View {
+    if let account = SettingsSearchAccount(connection) {
+      ConnectedHarnessesSettings(connection: connection, navigator: navigator).id(account)
+    } else {
+      Text("Connect to this server to manage its harnesses.").foregroundStyle(.secondary)
+    }
+  }
+}
+
+private struct ConnectedHarnessesSettings: View {
+  let connection: ConnectionStore
+  let navigator: SettingsNavigator?
+  @State private var store: HarnessSetupStore?
+  @State private var fix: HarnessFixStore?
+  @State private var hostID: String?
+  @State private var target: HarnessSetupTarget?
+  @State private var detail: HarnessesSettingsRow?
+  /// A harness a link asked for, opened once the catalog has it.
+  @State private var requestedHarness: String?
+  @State private var accountRefresh = 0
+
+  private struct AccountProbe: Equatable {
+    var host: String
+    var refresh: Int
+  }
+
+  private var accountProbe: AccountProbe? {
+    guard let store, let host = store.accountProbeHost(selectedHost(store)) else { return nil }
+    return AccountProbe(host: host, refresh: accountRefresh)
+  }
+
+  var body: some View {
     Form {
+      if let store, let host = selectedHost(store), let error = store.accountErrors[host] {
+        Section {
+          Label(
+            "Couldn’t refresh harness accounts. \(error.message)",
+            systemImage: "exclamationmark.triangle"
+          )
+          .accessibilityIdentifier("harness-account-refresh-error")
+          Button("Retry") { accountRefresh += 1 }
+        }
+      }
+
       if let store, let fix, let detail, let host = selectedHost(store) {
         HarnessDetailContainer(
           setup: store, fix: fix, harness: detail.id, name: detail.name, hostID: host,
@@ -94,7 +128,7 @@ public struct HarnessesSettingsView: View {
       }
     }
     .formStyle(.grouped)
-    .task(id: ObjectIdentifier(connection)) {
+    .task {
       guard let store = connection.harnessSetup() else { return }
       self.store = store
       fix = connection.harnessFix(setup: store)
@@ -103,9 +137,12 @@ public struct HarnessesSettingsView: View {
     }
     .onChange(of: navigator?.harnessFocus, initial: true) { takeFocus() }
     // The shown host probes its accounts once each time Settings shows it, never polled.
-    .task(id: store.flatMap(selectedHost)) {
-      guard let store, let host = selectedHost(store) else { return }
-      await store.refreshAccounts(hostID: host)
+    .task(id: accountProbe) {
+      guard let store, let probe = accountProbe else { return }
+      // Moving through the host picker shouldn't start probes for intermediate selections.
+      do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+      // The account read can serve another selection of the same host while it is in flight.
+      await Task { await store.refreshAccounts(hostID: probe.host) }.value
     }
     .sheet(item: $target) { target in
       if let store {
@@ -161,7 +198,12 @@ public struct HarnessesSettingsView: View {
         guard let host = selectedHost(store) else { return }
         target = HarnessSetupTarget(harness: row.id, hostID: host)
       },
-      refresh: { Task { await store.load() } },
+      refresh: {
+        Task {
+          await store.load()
+          accountRefresh += 1
+        }
+      },
       open: { detail = $0 })
   }
 }

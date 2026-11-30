@@ -254,9 +254,12 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Invite links:** `https://…/register?invite=` links open in the browser; only
   `omnigent://host/register?invite=` links and pasted links reach the app. Opening the https form
   needs associated domains on the server.
-- [ ] **Harnesses:** Settings does not probe harness accounts on open
-  (`POST /v1/hosts/{id}/harnesses/accounts/refresh`), lacks the gateway/personal credential cards
-  of the web's Authenticate step, and has no MCP servers / skills / plugins tabs on the details.
+- [x] **Harness account refresh.** Settings probes the selected, supported online host when
+  opened or refreshed. Configured rows show the reported account. A failed probe keeps the
+  last account and offers Retry. Harness details
+  include MCP servers, skills and plugins where the host supports them.
+- [ ] **Harness credential choices.** Bring the web Authenticate step's managed gateway and
+  personal subscription cards to native.
 - [ ] **Split view on the unfolded Duo:** the hinge layout applies only when both sides of the
   crease are at least 320 pt in the detail column; with the sidebar shown it probably falls back
   to the fraction layout. Verify on hardware.
