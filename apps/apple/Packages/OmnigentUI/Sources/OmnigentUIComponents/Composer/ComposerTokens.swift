@@ -62,14 +62,23 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
   /// one the trimmed draft starts with, followed by its end or whitespace. Commands run in any
   /// case, as the main chat's built-ins do; a skill matches as written.
   static func command(in draft: String, commands: [SlashCommand]) -> Range<Int>? {
-    let leading = draft.prefix { $0.isWhitespace }.count
-    let firstWord = draft.dropFirst(leading).prefix { !$0.isWhitespace }
-    guard !firstWord.isEmpty else { return nil }
-    let word = String(firstWord)
-    let known = commands.contains { command in
-      command.isSkill ? command.id == word : command.id.lowercased() == word.lowercased()
+    guard !commands.isEmpty else { return nil }
+    let content = draft.drop(while: \.isWhitespace)
+    guard let initial = content.unicodeScalars.first else { return nil }
+    // Ordinary prose cannot invoke a catalog made up entirely of slash commands and dollar skills.
+    if initial != "/", initial != "$", commands.allSatisfy({ $0.prefix == "/" || $0.prefix == "$" })
+    {
+      return nil
     }
-    return known ? leading..<leading + word.count : nil
+    let firstWord = content.prefix { !$0.isWhitespace }
+    let word = String(firstWord)
+    let lowercasedWord = word.lowercased()
+    let known = commands.contains { command in
+      command.isSkill ? command.id == word : command.id.lowercased() == lowercasedWord
+    }
+    guard known else { return nil }
+    let leading = draft.distance(from: draft.startIndex, to: content.startIndex)
+    return leading..<leading + word.count
   }
 
   /// Where tagged `@` paths sit (the web's `findMentionTokens`): a token starts a word and ends

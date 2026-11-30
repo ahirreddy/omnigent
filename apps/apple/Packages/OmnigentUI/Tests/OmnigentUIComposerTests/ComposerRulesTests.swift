@@ -272,6 +272,26 @@ struct ComposerRulesTests {
 }
 
 extension ComposerRulesTests {
+  @Test("Native slash commands and blank drafts keep their meaning after Unicode whitespace")
+  func nativeCommandDrafts() {
+    var state = ComposerSamples.running
+    state.queue = []
+    state.prefersSteer = true
+    state.canSteer = true
+    for harness in ["codex-native", "claude-native"] {
+      state.configuration = ComposerConfiguration(harness: harness)
+      for space in ["", " \t", "\u{00A0}", "\r\n"] {
+        let blank = ComposerSendRules(state: state, draft: space, canQueue: true)
+        #expect(blank.sendBlockedReason == "Type a message.")
+        let command = ComposerSendRules(
+          state: state, draft: space + "/goal ship it", canQueue: true)
+        #expect(command.intent == .send && command.sendBlockedReason == nil)
+        let prose = ComposerSendRules(state: state, draft: space + "see /goal", canQueue: true)
+        #expect(prose.intent == .steer && prose.sendBlockedReason == nil)
+      }
+    }
+  }
+
   @Test func busyNativeModesNeverOfferAnUnreportedQueue() {
     var state = ComposerViewState(isRunning: true)
     state.canQueueWhileRunning = false

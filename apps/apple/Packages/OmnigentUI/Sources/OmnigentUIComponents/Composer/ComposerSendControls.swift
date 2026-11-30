@@ -11,11 +11,20 @@ struct ComposerSendRules {
 
   private var offersQueue: Bool { canQueue && (!state.isRunning || state.canQueueWhileRunning) }
 
+  private var firstContentScalar: Unicode.Scalar? {
+    draft.unicodeScalars.first { !CharacterSet.whitespacesAndNewlines.contains($0) }
+  }
+
   /// What Send does now.
   var intent: ComposerSendIntent {
+    let regularIntent = ComposerSendIntent.resolve(
+      isRunning: state.isRunning, canSteer: state.canSteer, hasQueue: !state.queue.isEmpty,
+      canQueue: offersQueue, prefersSteer: state.prefersSteer)
+    guard regularIntent != .send else { return .send }
     if state.attachments.isEmpty, state.mentions.isEmpty, state.reviewComments.isEmpty {
       let nativeSlash =
         state.configuration?.harness?.hasSuffix("-native") == true
+        && firstContentScalar == "/"
         && draft.trimmingCharacters(in: .whitespacesAndNewlines)
           .range(of: #"^/[A-Za-z0-9][\w:-]*(\s|$)"#, options: .regularExpression) != nil
       if state.shellHint != nil || nativeSlash
@@ -24,9 +33,7 @@ struct ComposerSendRules {
         return .send
       }
     }
-    return ComposerSendIntent.resolve(
-      isRunning: state.isRunning, canSteer: state.canSteer, hasQueue: !state.queue.isEmpty,
-      canQueue: offersQueue, prefersSteer: state.prefersSteer)
+    return regularIntent
   }
 
   /// The other choice while the agent works (⌥⌘Return and the Send button's menu).
@@ -57,7 +64,7 @@ struct ComposerSendRules {
     {
       return "Waiting for attachments to upload."
     }
-    if !state.sendsWithoutText, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+    if !state.sendsWithoutText, firstContentScalar == nil,
       state.attachments.isEmpty, state.mentions.isEmpty, state.quotes.isEmpty,
       state.reviewComments.isEmpty
     {

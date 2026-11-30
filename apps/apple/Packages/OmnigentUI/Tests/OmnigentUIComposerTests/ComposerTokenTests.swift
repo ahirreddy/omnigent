@@ -48,6 +48,18 @@ struct ComposerTokenTests {
     #expect(tokens("!git status").isEmpty, "not a shell command here")
   }
 
+  @Test("Commands keep the host's prefix and return character offsets")
+  func customCommandPrefixes() {
+    let catalog = [
+      SlashCommand(name: "Résumé", prefix: ""), SlashCommand(name: "check", prefix: ":"),
+    ]
+    #expect(ComposerTokens.command(in: "\u{00A0}RÉSUMÉ now", commands: catalog) == 1..<7)
+    #expect(ComposerTokens.command(in: "  :CHECK", commands: catalog) == 2..<8)
+    #expect(ComposerTokens.command(in: "RésuméXYZ", commands: catalog) == nil)
+    let combined = [SlashCommand(name: "\u{0301}lint", prefix: "$", isSkill: true)]
+    #expect(ComposerTokens.command(in: "$\u{0301}lint next", commands: combined) == 0..<5)
+  }
+
   @Test("Tagged paths are tinted where they start a word and end at a boundary")
   func mentions() {
     let paths = ["src/app.swift", "src/app.swift:3-9", "README.md"]
