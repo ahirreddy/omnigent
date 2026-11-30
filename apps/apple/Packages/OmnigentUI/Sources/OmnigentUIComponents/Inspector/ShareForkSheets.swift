@@ -246,6 +246,10 @@ public struct ForkSheet: View {
         if startsInDirectory {
           directoryField
         }
+        if let reason = state.recoveryProblem(choices) {
+          Text(reason).font(.callout).foregroundStyle(.secondary)
+            .accessibilityIdentifier("fork-recovery-problem")
+        }
         if let error = state.errorMessage {
           Label(error, systemImage: "exclamationmark.triangle.fill")
             .foregroundStyle(Theme.failure)
@@ -276,7 +280,7 @@ public struct ForkSheet: View {
             if case .anotherDirectory = state.kind {
               Button("Continue") { fork(start: true) }
                 .primaryActionStyle()
-                .disabled(state.isForking)
+                .disabled(state.isForking || state.recoveryProblem(choices) != nil)
                 .accessibilityIdentifier("fork-continue")
             } else if !startsInDirectory {
               Button(state.verb) { fork(start: choices.isSandbox) }
@@ -302,7 +306,14 @@ public struct ForkSheet: View {
       .frame(minHeight: 240, idealHeight: startsInDirectory ? 460 : 340)
     #endif
     .onChange(of: choices.agentID, initial: true) { reportSelection() }
-    .onChange(of: choices.hostID) { reportSelection() }
+    .onChange(of: choices.hostID) { old, _ in
+      if state.kind == .anotherDirectory, old != nil {
+        choices.directory = ""
+        choices.branch = ""
+        isBrowsing = false
+      }
+      reportSelection()
+    }
     // The host list loads after the sheet opens: start on the source's host.
     .onChange(of: state.options.hosts) { _, hosts in
       if choices.hostID == nil, !choices.isSandbox { choices.hostID = hosts.first?.id }
@@ -382,18 +393,5 @@ public struct ForkSheet: View {
         }
       }
     }
-  }
-}
-
-/// The Fork sheet's presentation key: the dialog's id alone, so its state updates in place.
-/// Keying the sheet on the whole state made iOS re-render the conversation without end.
-struct ForkSheetID: Identifiable, Hashable {
-  let id: String
-
-  /// The key for `fork`; clearing it closes the dialog.
-  static func binding(_ fork: Binding<ForkViewState?>) -> Binding<Self?> {
-    Binding(
-      get: { fork.wrappedValue.map { Self(id: $0.id) } },
-      set: { if $0 == nil { fork.wrappedValue = nil } })
   }
 }

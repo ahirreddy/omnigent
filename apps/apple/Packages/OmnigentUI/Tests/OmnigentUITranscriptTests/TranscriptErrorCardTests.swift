@@ -93,6 +93,8 @@
           code: "workspace_missing", title: "Continue in Another Directory\u{2026}", elsewhere: true
         ),
         ForkCase(code: "session_agent_missing", title: "Fork Session\u{2026}", elsewhere: false),
+        ForkCase(
+          code: "codex_compaction_model_failed", title: "Fork Session\u{2026}", elsewhere: false),
       ]
       for forkCase in cases {
         let (code, title, elsewhere) = (forkCase.code, forkCase.title, forkCase.elsewhere)

@@ -185,6 +185,18 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
     self.startUnavailableReason = startUnavailableReason
   }
 
+  /// A directory recovery must start on an existing host the caller can use.
+  public func recoveryProblem(_ choices: ForkChoices) -> String? {
+    guard kind == .anotherDirectory else { return nil }
+    guard !choices.isSandbox, let host = options.hosts.first(where: { $0.id == choices.hostID })
+    else { return startUnavailableReason ?? "Choose a host to continue on." }
+    if let reason = host.unavailableReason { return reason }
+    let path = choices.directory.trimmingCharacters(in: .whitespacesAndNewlines)
+    if path.isEmpty { return "Choose a working directory." }
+    return HostMoveRules.resolvedWorkspace(path, home: "/") == nil || path.contains("\0")
+      ? "Enter an absolute directory or a path under ~/." : nil
+  }
+
   /// The web's dialog title.
   public var title: String {
     switch kind {

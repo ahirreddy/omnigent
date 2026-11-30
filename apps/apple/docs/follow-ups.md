@@ -453,9 +453,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   name on Mac, iPhone and iPad, using the signed-in account and the session's grants.
 - [x] **Files panel downloads:** Mac file rows offer a Download button. On iPhone or iPad,
   long-press a file and choose Download to save it to Files.
-- [ ] **Session view parity left:** the error card's Continue in another directory, Fork session
-  and sign-in link / Copy code; the approval card naming its sub-agent; per-session right-panel
-  state; hiding the Pull Requests tab without git.
+- [x] **Error card recovery:** Continue in another directory checks the chosen host and path before
+  creating a fork. Compaction failures offer Fork Session. A pending sign-in fetches the live link
+  and lets the reader copy its current code in both transcript styles.
+- [ ] **Session view parity left:** show the sub-agent's name on its approval card, remember the
+  right panel per session and hide the Pull Requests tab in workspaces without git.
 - [ ] **Automations editor, still short of the web:** the folder is a typed path (no host folder
   browser), a project can only be picked (the web also creates one from a typed name), there is no
   timezone picker (the saved or device zone is kept), and a run's unread dot ignores this device's

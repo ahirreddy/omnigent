@@ -101,6 +101,20 @@ struct ForkAdapterTests {
     #expect(started.start == ForkStart(hostId: "host_a", workspace: "/work"))
   }
 
+  @Test("Only ordinary clones offer a new sandbox")
+  func recoveryHostChoices() {
+    let source = source()
+    var plan = forkPlan(source: source, catalog: catalog(hostStatus: "online"))
+    plan.offersSandbox = true
+    for kind in [ForkViewState.Kind.session, .anotherDirectory] {
+      let context = ForkContext(source: source, upToResponseID: nil, kind: kind)
+      let state = ForkAdapter.state(
+        context: context, plan: plan, isForking: false, errorMessage: nil)
+      #expect(state.options.offersSandbox == (kind == .session))
+      #expect(state.options.hosts.map(\.id) == ["host_a"])
+    }
+  }
+
   @Test("Every choice reaches the request: host, branch, run configuration, title, sandbox")
   func fullChoices() {
     let context = ForkContext(source: source(), upToResponseID: nil, kind: .session)

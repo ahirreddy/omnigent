@@ -170,3 +170,16 @@ private struct ForkModeNotes: View {
     }
   }
 }
+
+/// The Fork sheet's presentation key: the dialog's id alone, so its state updates in place.
+/// Keying the sheet on the whole state made iOS re-render the conversation without end.
+struct ForkSheetID: Identifiable, Hashable {
+  let id: String
+
+  /// The key for `fork`; clearing it closes the dialog.
+  static func binding(_ fork: Binding<ForkViewState?>) -> Binding<Self?> {
+    Binding(
+      get: { fork.wrappedValue.map { Self(id: $0.id) } },
+      set: { if $0 == nil { fork.wrappedValue = nil } })
+  }
+}

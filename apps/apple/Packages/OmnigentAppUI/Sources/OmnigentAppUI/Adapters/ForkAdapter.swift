@@ -39,6 +39,7 @@ enum ForkAdapter {
       directory: context.kind == .anotherDirectory ? "" : plan.directory, isForking: isForking,
       errorMessage: errorMessage, startUnavailableReason: plan.startUnavailableReason)
     state.options = options(plan, models: models)
+    if context.kind == .anotherDirectory { state.options.offersSandbox = false }
     return state
   }
 

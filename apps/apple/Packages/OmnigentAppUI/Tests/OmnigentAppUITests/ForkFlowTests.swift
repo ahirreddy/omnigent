@@ -8,28 +8,6 @@ import Testing
 
 @testable import OmnigentAppUI
 
-/// A loopback server that answers the fork routes; `launch` answers starting the fork.
-nonisolated private func forkServer(
-  fork: HttpResponse, launch: HttpResponse, gate: RouteGate? = nil
-) -> FakeHttpTransport {
-  FakeHttpTransport { request throws(TransportError) in
-    switch URLComponents(string: request.url)?.path ?? "" {
-    case "/.well-known/omnigent.json": return .json(ManifestFixtures.localNoAuth)
-    case "/v1/info": return .json(#"{"single_user":true,"accounts_enabled":false}"#)
-    case "/v1/me": return .json(#"{"user_id":"local"}"#)
-    case "/v1/sessions": return .json(#"{"data":[],"has_more":false}"#)
-    case "/v1/hosts":
-      return .json(#"{"hosts":[{"host_id":"host_a","name":"Mac","status":"online"}]}"#)
-    case "/v1/agents": return .json(#"{"data":[],"has_more":false}"#)
-    case "/v1/sessions/conv_src/fork":
-      await gate?.pass()
-      return fork
-    case "/v1/hosts/host_a/runners": return launch
-    default: return .json(#"{"detail":"not found"}"#, status: 404)
-    }
-  }
-}
-
 private let forked = HttpResponse.json(
   #"{"id":"conv_fork","status":"idle","created_at":5,"permission_level":4}"#, status: 201)
 
@@ -329,5 +307,68 @@ struct ForkFlowTests {
 
     #expect(shown.opened.isEmpty)
     #expect(flow.viewState?.errorMessage == "No such response")
+  }
+}
+
+extension ForkFlowTests {
+  @Test("Directory recovery checks the host path before cloning and always starts a valid copy")
+  func recoveryChecksDirectory() async throws {
+    let http = forkServer(fork: forked, launch: .json(#"{"runner_id":"runner_a"}"#))
+    let store = try await connectedForkStore(http)
+    let flow = ForkFlow()
+    var original = source()
+    original.configuration?.hostId = nil
+    await flow.begin(ForkContext(source: original, upToResponseID: nil, kind: .anotherDirectory)) {
+      store
+    }
+    let shown = Shown()
+    func recover(_ path: String, host: String?, sandbox: Bool = false) async {
+      var choice = ForkChoices(agentID: "ag_clone", directory: path, start: false, hostID: host)
+      choice.isSandbox = sandbox
+      await flow.fork(
+        choice, open: { shown.opened.append($0) }, report: { shown.reports.append($0) })
+    }
+    await recover("/path", host: nil)
+    #expect(flow.viewState?.errorMessage?.contains("no host") == true)
+    await recover("/path", host: "host_a", sandbox: true)
+    await recover("", host: "host_a")
+    await recover("/path", host: "removed")
+    #expect(http.requests.allSatisfy { !$0.url.contains("/filesystem") })
+    await recover("/missing", host: "host_a")
+    #expect(flow.viewState?.errorMessage?.contains("/missing") == true)
+    #expect(http.requests.allSatisfy { $0.method != "POST" })
+    await recover("~/repo", host: "host_a")
+    #expect(shown.opened == ["conv_fork"])
+    let launch = try #require(http.requests.last { $0.url.hasSuffix("/runners") })
+    #expect(
+      String(data: launch.body ?? Data(), encoding: .utf8)?.contains("/home/user/repo") == true)
+  }
+
+  @Test("A cancelled directory check cannot submit, including after reopening the same recovery")
+  func cancelRecoveryCheck() async throws {
+    let gate = RouteGate()
+    defer { gate.release() }
+    let http = forkServer(fork: forked, launch: .json("{}"), directoryGate: gate)
+    let store = try await connectedForkStore(http)
+    let flow = ForkFlow()
+    let context = ForkContext(source: source(), upToResponseID: nil, kind: .anotherDirectory)
+    await flow.begin(context) { store }
+    let shown = Shown()
+    func recover() async {
+      await flow.fork(
+        agentID: "ag_clone", directory: "/home/user/repo", start: true,
+        open: { shown.opened.append($0) }, report: { shown.reports.append($0) })
+    }
+    let first = Task { await recover() }
+    try await eventually("the directory probe") { gate.arrivals == 1 }
+    await recover()
+    #expect(gate.arrivals == 1)
+    flow.cancel()
+    await flow.begin(context) { store }
+    gate.release()
+    await first.value
+    #expect(flow.context == context)
+    #expect(shown.opened.isEmpty)
+    #expect(http.requests.allSatisfy { $0.method != "POST" })
   }
 }

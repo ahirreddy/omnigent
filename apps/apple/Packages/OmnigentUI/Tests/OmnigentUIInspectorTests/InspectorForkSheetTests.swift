@@ -112,15 +112,30 @@
       #expect(try screen.shows("Fork & start"))
     }
 
-    @Test("Another directory explains itself, and Continue starts")
+    @Test("Directory recovery requires an available host and a directory on it")
     func anotherDirectory() throws {
       let log = SheetLog()
-      let screen = forkSheet(forkState(.anotherDirectory, unavailable: "No host"), forkActions(log))
+      let offline = forkSheet(
+        forkState(.anotherDirectory, unavailable: "No host"), forkActions(log))
+      defer { offline.close() }
+      #expect(try offline.shows("No host"))
+      try offline.clickBar()
+      #expect(log.choices == nil)
+
+      var state = forkState(.anotherDirectory)
+      state.options.hosts = [ForkHostOption(id: "host_a", name: "Online", unavailableReason: nil)]
+      state.directory = ""
+      let screen = forkSheet(state, forkActions(log))
       defer { screen.close() }
-      #expect(try screen.shows("Directory"))
-      #expect(try !screen.shows("No host"))
+      #expect(try screen.shows("Choose a working directory."))
+      try screen.clickBar()
+      #expect(log.choices == nil)
+      let directory = try #require(screen.firstTextField)
+      try screen.click(directory)
+      try screen.type("/new")
       try screen.clickBar()
       #expect(log.choices?.start == true)
+      #expect(log.choices?.directory == "/new")
     }
 
     @Test("Changing the agent reports it")
