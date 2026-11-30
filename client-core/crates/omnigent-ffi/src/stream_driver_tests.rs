@@ -13,6 +13,18 @@ use crate::engine::Link;
 use crate::test_support::{FakeHandle, Harness};
 
 #[test]
+fn superseded_history_reads_do_not_report_rejected_credentials() {
+    assert_eq!(
+        hydration_failure(&SessionError::NotConnected),
+        hydration_failure(&SessionError::Cancelled)
+    );
+    assert_eq!(
+        hydration_failure(&SessionError::Unauthorized { reason: None }),
+        HydrationFailure::HttpStatus { status: 401 }
+    );
+}
+
+#[test]
 fn handlers_for_a_session_that_has_closed_do_nothing() {
     let harness = Harness::new(UrlPolicy::Development);
     let (mut engine, _queue) = harness.idle_engine();

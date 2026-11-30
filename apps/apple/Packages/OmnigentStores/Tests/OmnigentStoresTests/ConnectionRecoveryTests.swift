@@ -173,6 +173,34 @@ struct ConnectionRecoveryTests {
     #expect(store.fileChanges(in: "conv_a") == 1, "changes pushed while away are read again")
   }
 
+  @Test("The first authenticated connection clears stale reads and ignores late ones")
+  func staleReadsAfterSignIn() async throws {
+    let store = try disconnectedStore(RouteServer())
+    let session = CoreError.Session(
+      kind: .notConnected, message: "not connected", detail: nil, requiresSignIn: true,
+      deliveryUncertain: false)
+    let auth = CoreError.Auth(
+      kind: .notConnected, failure: .signInRequired, message: "not connected", detail: nil)
+    for error in [session, auth] {
+      store.apply(.error(scope: .sessionList, error: error))
+    }
+    store.apply(.error(scope: .connection, error: expired))
+    #expect(store.sessionList.lastError == auth)
+
+    await store.connect(serverURL: server)
+    #expect(store.isSignedIn)
+    #expect(store.sessionList.lastError == nil)
+    for error in [auth, session] {
+      store.apply(.error(scope: .sessionList, error: error))
+      #expect(store.sessionList.lastError == nil)
+      #expect(!store.issues.contains { $0.error == error })
+    }
+    #expect(store.issues.contains { $0.error == expired })
+    store.apply(.error(scope: .sessionList, error: expired))
+    #expect(store.sessionList.lastError == expired)
+    #expect(store.health.reconnections == 0)
+  }
+
   @Test("Connection failures are the network's; sign-in, refusals and doubtful sends are not")
   func connectivityClassification() {
     #expect(unreachable.isConnectivityProblem)

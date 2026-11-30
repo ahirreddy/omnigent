@@ -47,16 +47,19 @@ extension ConnectionStore {
     connectionRecovered()
   }
 
-  /// The connection is back after a disruption: failures that only said the server could not be
-  /// reached go, and what may have changed while away is read again. Any other failure, such as
-  /// an expired sign-in or a refused action, stays until dismissed.
-  func connectionRecovered() {
+  /// Discards read failures resolved by an authenticated connection.
+  func clearConnectivityErrors() {
     issues.removeAll { $0.error.isConnectivityProblem }
     if let id = offeredPagesIssueID, !issues.contains(where: { $0.id == id }) {
       offeredPagesIssueID = nil
     }
     sessionList.connectionRecovered()
     for conversation in conversations.values { conversation.connectionRecovered() }
+  }
+
+  /// Reconcile changes missed during a disruption.
+  func connectionRecovered() {
+    clearConnectivityErrors()
     // File changes pushed while away are not replayed: each open workspace reads its files again.
     for open in workspaceStores.keys {
       withMutation(keyPath: \.[fileChangesIn: open]) { fileChangeCounts[open, default: 0] += 1 }
@@ -68,10 +71,19 @@ extension ConnectionStore {
 }
 
 extension CoreError {
+  /// A read started without a connection or outlived the one it used.
+  var isAwaitingConnection: Bool {
+    switch self {
+    case .Session(.notConnected, _, _, _, false), .Auth(.notConnected, _, _, _): true
+    default: false
+    }
+  }
+
   /// Whether this failure only says the server could not be reached, which reconnecting fixes:
   /// the core's unreachable failures, and live links lost for any reason but sign-in. A write
   /// whose delivery is uncertain is not one; the user must review it.
   public var isConnectivityProblem: Bool {
+    if isAwaitingConnection { return true }
     switch self {
     case .Transport(let kind, _):
       return kind != .cancelled
@@ -82,7 +94,7 @@ extension CoreError {
       return !requiresSignIn && kind != .notFound
     case .Session(let kind, _, _, let requiresSignIn, let deliveryUncertain):
       return !requiresSignIn && !deliveryUncertain
-        && [SessionErrorKind.transport, .offline, .notConnected].contains(kind)
+        && [SessionErrorKind.transport, .offline].contains(kind)
     case .Auth(_, let failure, _, _), .Oidc(_, let failure, _):
       return failure == .transport
     default:

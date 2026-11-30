@@ -2503,12 +2503,15 @@ fn losing_the_sign_in_matters_only_while_connected() {
         .unwrap();
     harness.events.take();
     let (mut engine, _queue) = harness.idle_engine();
-    let reason = CoreError::from(omnigent_core::SessionError::NotConnected);
+    let reason = CoreError::from(omnigent_core::SessionError::Unauthorized { reason: None });
     engine.sign_in_lost(reason.clone());
     assert_eq!(harness.events.take(), []);
 
     // With nothing recorded to sign in to, the reason is all there is to show.
     engine.phase = phase;
+    engine.sign_in_lost(CoreError::from(omnigent_core::SessionError::NotConnected));
+    assert!(engine.is_connected());
+    assert_eq!(harness.events.take(), []);
     engine.sign_in_lost(reason.clone());
     let phases = crate::test_support::phases(&harness.events.take());
     assert_eq!(

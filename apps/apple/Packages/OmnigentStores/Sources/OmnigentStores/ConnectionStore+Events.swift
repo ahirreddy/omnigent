@@ -82,6 +82,7 @@ extension ConnectionStore {
     // Open conversations stay: the core reopens them on the next connect.
     if phase == .disconnected { sessionList.clear() }
     if case .connected(let server) = phase {
+      clearConnectivityErrors()
       accountConnected(server.userId)
       sessionList.viewerID = server.userId
       markSavedDrafts()
@@ -201,15 +202,20 @@ extension ConnectionStore {
       unknownUpdates.append(frameType)
       if unknownUpdates.count > 20 { unknownUpdates.removeFirst() }
     case .error(let scope, let error):
-      if case .session(let id) = scope, let conversation = conversations[id] {
-        conversation.recordStreamFailure(error)
-      } else {
-        record(scope: scope, error)
-      }
-      if scope == .sessionList { sessionList.failed(error) }
+      applyReadFailure(scope: scope, error: error)
     default:
       applyTasksEvent(event)
     }
+  }
+
+  private func applyReadFailure(scope: ErrorScope, error: CoreError) {
+    if isSignedIn && error.isAwaitingConnection { return }
+    if case .session(let id) = scope, let conversation = conversations[id] {
+      conversation.recordStreamFailure(error)
+    } else {
+      record(scope: scope, error)
+    }
+    if scope == .sessionList { sessionList.failed(error) }
   }
 
   /// An entry pushed to an open session's journal goes to its Tasks tab; the muted sessions

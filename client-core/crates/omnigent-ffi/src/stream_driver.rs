@@ -60,9 +60,7 @@ pub(crate) struct SessionDriver {
 fn hydration_failure(error: &SessionError) -> HydrationFailure {
     use core::http::TransportError;
     match error {
-        SessionError::Unauthorized { .. } | SessionError::NotConnected => {
-            HydrationFailure::HttpStatus { status: 401 }
-        }
+        SessionError::Unauthorized { .. } => HydrationFailure::HttpStatus { status: 401 },
         SessionError::Forbidden => HydrationFailure::HttpStatus { status: 403 },
         SessionError::SessionNotFound { .. } => HydrationFailure::HttpStatus { status: 404 },
         SessionError::HttpStatus { status } | SessionError::RedirectNotAllowed { status } => {
@@ -71,7 +69,7 @@ fn hydration_failure(error: &SessionError) -> HydrationFailure {
         SessionError::Transport(error) => {
             HydrationFailure::Connection(ConnectionFailure::Transport(error.clone()))
         }
-        SessionError::Cancelled => {
+        SessionError::Cancelled | SessionError::NotConnected => {
             HydrationFailure::Connection(ConnectionFailure::Transport(TransportError::Cancelled))
         }
         other => HydrationFailure::Malformed {

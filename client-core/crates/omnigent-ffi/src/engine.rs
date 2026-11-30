@@ -29,7 +29,7 @@ use omnigent_core::sessions::MUTED_LABEL;
 use omnigent_core::{ClientEvent, SessionError};
 use omnigent_protocol::SessionListItem;
 
-use crate::errors::CoreError;
+use crate::errors::{CoreError, SessionErrorKind};
 use crate::events::{
     AuthenticationMode, ConnectedServer, ConnectionPhase, CoreEvent, CoreListener, ErrorScope,
     SignInMethod,
@@ -474,7 +474,16 @@ impl Engine {
 
     /// The credentials were rejected while connected: stop and ask for sign-in again.
     pub(crate) fn sign_in_lost(&mut self, reason: CoreError) {
-        if !self.is_connected() {
+        // A superseded read can finish after the new connection is already signed in.
+        if !self.is_connected()
+            || matches!(
+                reason,
+                CoreError::Session {
+                    kind: SessionErrorKind::NotConnected,
+                    ..
+                }
+            )
+        {
             return;
         }
         self.stop_realtime();
