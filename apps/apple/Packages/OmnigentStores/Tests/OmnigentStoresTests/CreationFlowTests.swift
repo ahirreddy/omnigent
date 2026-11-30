@@ -178,7 +178,11 @@ struct CreationFlowTests {
   func stagedTextPaste() async throws {
     let creation = try await loadedCreation(creationRoutes())
     let content = Data("pasted".utf8)
-    for index in 1...8 {
+    let first = try #require(
+      creation.stagePastedFile(
+        filename: "pasted-text.txt", mediaType: "text/plain", data: content, isTextPaste: true))
+    #expect(creation.attachments.first?.id == first)
+    for index in 2...8 {
       #expect(creation.stagePastedText(filename: "paste-\(index).txt", data: content))
     }
     #expect(!creation.stagePastedText(filename: "ninth.txt", data: content))

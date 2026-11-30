@@ -39,12 +39,85 @@
 
     @Test("Paste attaches a copied file")
     func composerPastesFile() async throws {
-      let screen = openComposer(ComposerScreenModel(state: ComposerViewState()), log.actions)
+      let model = ComposerScreenModel(state: ComposerViewState())
+      let screen = openComposer(model, log.actions)
       defer { screen.close() }
       clipboardFile()
       await paste(screen)
       #expect(try await screen.eventually { !log.attachments.isEmpty })
       #expect(log.attachments == [.file(url: Self.file)])
+      #expect(model.draft.isEmpty)
+    }
+
+    @Test("Pasting a file at the caret keeps the tray as its owner")
+    func pastedReferences() async throws {
+      let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+        UUID().uuidString, isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { #expect(throws: Never.self) { try FileManager.default.removeItem(at: folder) } }
+      let file = folder.appendingPathComponent("sample.txt")
+      let data = Data("attached bytes".utf8)
+      try data.write(to: file)
+      let model = ComposerScreenModel(draft: "see @sample.txt today", state: ComposerSamples.idle)
+      var actions = log.actions
+      actions.extras.pasteTarget = ComposerPasteTarget(owner: model) { name, _, bytes, _ in
+        #expect(bytes == data)
+        model.state.attachments.append(DraftAttachment(id: "first", title: name, kind: .file))
+        return "first"
+      }
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      let editor = try #require(screen.window.firstResponder as? NSTextView)
+      editor.setSelectedRange(NSRange(location: 3, length: 0))
+      let clipboard = SystemSideEffects.pasteboard
+      clipboard.clearContents()
+      clipboard.setString(file.absoluteString, forType: .fileURL)
+      await paste(screen)
+      let expected = "see @sample (2).txt @sample.txt today"
+      #expect(try await screen.eventually { model.draft == expected })
+      #expect(model.state.attachments.map(\.title) == ["sample (2).txt"])
+      let watcher = try #require(
+        screen.allViews.compactMap { $0 as? ImagePasteWatcher.WatcherView }.first)
+      screen.settle()
+      #expect(watcher.isActive)
+      func isReference() -> Bool {
+        let storage = NSAttributedString(attributedString: editor.attributedString())
+        return unsafe storage.attribute(.backgroundColor, at: 5, effectiveRange: nil) != nil
+      }
+      #expect(isReference())
+      #expect(
+        editor.selectedRange() == NSRange(location: "see @sample (2).txt".utf16.count, length: 0))
+      #expect(watcher.backspace?() == true)
+      #expect(try await screen.eventually { model.draft == "see  @sample.txt today" })
+      #expect(model.state.attachments.count == 1)
+      editor.undoManager?.undo()
+      #expect(try await screen.eventually { model.draft == expected })
+      #expect(try await screen.eventually { isReference() })
+      model.state.attachments = []
+      #expect(try await screen.eventually { !isReference() })
+      #expect(model.draft == expected)
+      #expect(watcher.backspace?() == false)
+    }
+
+    @Test("A large paste references its staged file and a refusal keeps the ordinary paste")
+    func pastedTextReference() async throws {
+      let model = ComposerScreenModel(state: ComposerSamples.idle)
+      var actions = log.actions
+      actions.extras.pasteTarget = ComposerPasteTarget(owner: model) { name, type, bytes, text in
+        guard model.state.attachments.isEmpty else { return nil }
+        #expect(type == "text/plain" && text && bytes.count == 4_000)
+        model.state.attachments.append(DraftAttachment(id: "text", title: name, kind: .file))
+        return "text"
+      }
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      let watcher = try #require(
+        screen.allViews.compactMap { $0 as? ImagePasteWatcher.WatcherView }.first)
+      let text = String(repeating: "a", count: 4_000)
+      #expect(watcher.pasteText?(text) == true)
+      #expect(try await screen.eventually { model.draft == "@pasted-text.txt " })
+      #expect(watcher.pasteText?(text) == false)
+      #expect(model.state.attachments.count == 1)
     }
 
     @Test("Paste attaches a copied file in the CLI composer")

@@ -2,7 +2,6 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
-import UniformTypeIdentifiers
 
 /// Builds the composer's view state from a ``ConversationStore`` and turns the composer's
 /// inputs into store calls.
@@ -275,21 +274,11 @@ extension ComposerAdapter {
     let before = Set(composer.attachments.items.map(\.id))
     var failures: [String] = []
     for input in inputs {
-      switch input {
-      case .file(let url):
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        do {
-          let data = try Data(contentsOf: url)
-          let type = UTType(filenameExtension: url.pathExtension)
-          composer.addAttachment(
-            filename: url.lastPathComponent, mediaType: type?.preferredMIMEType, data: data)
-        } catch {
-          failures.append("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
-          continue
-        }
-      case .data(let data, let name, let type):
-        composer.addAttachment(filename: name, mediaType: type.preferredMIMEType, data: data)
+      do {
+        let file = try input.contents()
+        composer.addAttachment(filename: file.name, mediaType: file.mediaType, data: file.data)
+      } catch {
+        failures.append("Could not read \(input.suggestedName): \(error.localizedDescription)")
       }
     }
     for item in composer.attachments.items where !before.contains(item.id) {

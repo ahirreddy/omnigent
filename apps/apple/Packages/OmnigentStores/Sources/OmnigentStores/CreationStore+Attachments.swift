@@ -9,12 +9,21 @@ extension CreationStore {
 
   /// Stages a text paste within the limits of the first-message upload draft.
   public func stagePastedText(filename: String, data: Data) -> Bool {
+    stagePastedFile(filename: filename, mediaType: "text/plain", data: data, isTextPaste: true)
+      != nil
+  }
+
+  /// Stages a clipboard file for the first message and returns its tray ID.
+  public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
+    -> UUID?
+  {
     let mebibyte = 1_024 * 1_024
-    guard attachments.count < 8, data.count <= 10 * mebibyte,
+    guard attachments.count < 8, !isTextPaste || data.count <= 10 * mebibyte,
       attachments.reduce(data.count, { $0 + $1.data.count }) <= 50 * mebibyte
-    else { return false }
-    stageAttachment(PendingAttachment(filename: filename, mediaType: "text/plain", data: data))
-    return true
+    else { return nil }
+    let attachment = PendingAttachment(filename: filename, mediaType: mediaType, data: data)
+    stageAttachment(attachment)
+    return attachment.id
   }
 
   /// Removes a staged file.

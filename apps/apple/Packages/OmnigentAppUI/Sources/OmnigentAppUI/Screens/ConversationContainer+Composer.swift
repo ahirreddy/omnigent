@@ -9,6 +9,16 @@ extension ConversationContainer {
     var extras = ComposerAdapter.extras(
       conversation.composer, isRunning: { conversation.isRunning }, reconnect: retry,
       prompts: { ComposerAdapter.prompts(conversation) })
+    if let settings = conversation.header?.settings, !settings.isSideChat,
+      settings.sideChatSourceId == nil
+    {
+      let composer = conversation.composer
+      extras.pasteTarget = ComposerPasteTarget(owner: composer) { name, type, data, isTextPaste in
+        composer.stagePastedFile(
+          filename: name, mediaType: type, data: data, isTextPaste: isTextPaste
+        ).map { String($0) }
+      }
+    }
     SessionToolsAdapter.add(to: &extras, store: conversation, summary: summary, routes: toolRoutes)
     if let panel {
       let composer = conversation.composer

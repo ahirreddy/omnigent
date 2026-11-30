@@ -252,6 +252,10 @@ struct NewSessionContainer: View {
       },
       togglePlan: form.planToggle(creation), isPlanOn: form.isPlanOn,
       createAgent: createAgent, importAgentBundle: importBundle)
+    extras.pasteTarget = ComposerPasteTarget(owner: creation) { name, type, data, isTextPaste in
+      creation.stagePastedFile(
+        filename: name, mediaType: type, data: data, isTextPaste: isTextPaste)?.uuidString
+    }
     extras.stagePastedText = { creation.stagePastedText(filename: $0, data: $1) }
     extras.setSmartRouting = { form.selection.smartRouting = $0 }
     if let launch {

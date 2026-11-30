@@ -18,6 +18,7 @@ public struct ComposerView: View {
   private let focusRequest: Int
   private let showsContextDetails: Bool
 
+  @State private var pasted = ComposerPasteReferences()
   @State private var isExpanded = false
   @State private var isImporting = false
   @State private var isPickingPhotos = false
@@ -69,7 +70,9 @@ public struct ComposerView: View {
   /// What the draft's tints follow.
   private var tokens: ComposerTokenSource {
     ComposerTokenSource(
-      commands: state.slashCommands, isShell: shellHint != nil, mentions: state.mentions)
+      commands: state.slashCommands, isShell: shellHint != nil,
+      mentions: state.mentions
+        + pasted.names(in: state.attachments, target: actions.extras.pasteTarget))
   }
 
   /// The touch bar at rest: one row until the user focuses it or there is something to send. A
@@ -230,9 +233,10 @@ public struct ComposerView: View {
     )
     .focused($isFocused)
     .locksEditor(unless: isEditable, focus: $isFocused)
-    .imagePaste(isActive: isFocused, state: state, actions: actions) { providers in
-      Task { await loadProviders(providers) }
-    }
+    .imagePaste(
+      isActive: isFocused, state: state, actions: actions, references: pasted,
+      paste: { providers in Task { await loadProviders(providers) } }
+    )
     .deletesLastMention(draft: draft, state: state, actions: actions)
     .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
     .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press) }
@@ -277,7 +281,7 @@ public struct ComposerView: View {
       attachmentError = AttachmentLoading.unavailable(state.availability.reason)
       return
     }
-    apply(await AttachmentLoading.providers(providers))
+    apply(await pasted.load(providers, target: actions.extras.pasteTarget, state: state))
   }
 }
 

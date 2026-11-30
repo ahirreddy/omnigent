@@ -193,8 +193,24 @@ nonisolated public struct ComposerConnectionNotice: Hashable, Sendable {
   }
 }
 
+/// The draft that owns files pasted into a live Mac editor.
+public struct ComposerPasteTarget {
+  let owner: ObjectIdentifier
+  let stage: @MainActor (String, String?, Data, Bool) -> String?
+
+  /// Stages the final filename and returns its tray item ID. A refused text paste falls back to typing.
+  public init(
+    owner: AnyObject, stage: @escaping @MainActor (String, String?, Data, Bool) -> String?
+  ) {
+    self.owner = ObjectIdentifier(owner)
+    self.stage = stage
+  }
+}
+
 /// Composer actions beyond send and stop. `nil` hides the control.
 public struct ComposerExtraActions {
+  /// When present, pasting in the focused editor also inserts references to its staged files.
+  public var pasteTarget: ComposerPasteTarget?
   /// Stages a large clipboard paste synchronously. A refusal leaves the normal text paste active.
   public var stagePastedText: (@MainActor (String, Data) -> Bool)?
   /// Whether the field's text runs as a shell command, and why its send is refused; asked as

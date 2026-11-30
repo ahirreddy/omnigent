@@ -298,23 +298,12 @@ final class NewSessionForm {
   /// Reads picked or dropped files and stages them; a file that cannot be read is reported.
   func stage(_ inputs: [ComposerAttachmentInput], in creation: CreationStore) {
     for input in inputs {
-      switch input {
-      case .file(let url):
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        do {
-          let data = try Data(contentsOf: url)
-          creation.stageAttachment(
-            PendingAttachment(
-              filename: url.lastPathComponent,
-              mediaType: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType,
-              data: data))
-        } catch {
-          attachmentError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
-        }
-      case .data(let data, let name, let type):
+      do {
+        let file = try input.contents()
         creation.stageAttachment(
-          PendingAttachment(filename: name, mediaType: type.preferredMIMEType, data: data))
+          PendingAttachment(filename: file.name, mediaType: file.mediaType, data: file.data))
+      } catch {
+        attachmentError = "Could not read \(input.suggestedName): \(error.localizedDescription)"
       }
     }
   }

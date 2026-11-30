@@ -237,16 +237,6 @@ public final class ComposerStore {
     }
   }
 
-  /// Stages a large paste and starts its upload. A refusal keeps the ordinary text paste active.
-  public func stagePastedText(filename: String, data: Data) -> Bool {
-    guard
-      let id = addAttachment(
-        filename: filename, mediaType: "text/plain", data: data, reportsFailure: false)
-    else { return false }
-    Task { await upload(id) }
-    return true
-  }
-
   /// Uploads a staged file.
   /// - Parameter id: The attachment id.
   public func upload(_ id: UInt64) async {
@@ -366,4 +356,24 @@ public enum ComposerSendOutcome: Sendable, Equatable {
   case rewind
   /// The work continues in another session, which the view opens (a claude-sdk `/clear`).
   case openSession(String)
+}
+
+extension ComposerStore {
+  /// Stages a large paste and starts its upload. A refusal keeps the ordinary text paste active.
+  public func stagePastedText(filename: String, data: Data) -> Bool {
+    stagePastedFile(filename: filename, mediaType: "text/plain", data: data, isTextPaste: true)
+      != nil
+  }
+
+  /// Returns the staged ID immediately so the editor can bind a reference before the upload finishes.
+  public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
+    -> UInt64?
+  {
+    guard
+      let id = addAttachment(
+        filename: filename, mediaType: mediaType, data: data, reportsFailure: !isTextPaste)
+    else { return nil }
+    Task { await upload(id) }
+    return id
+  }
 }

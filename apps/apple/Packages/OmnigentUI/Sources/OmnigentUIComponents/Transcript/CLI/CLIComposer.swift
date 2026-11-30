@@ -51,6 +51,7 @@ public struct CLIComposer: View {
   private let actions: ComposerActions
   private let focusRequest: Int
 
+  @State private var pasted = ComposerPasteReferences()
   @State private var isImporting = false
   @State private var isPickingPhotos = false
   @State private var isExpanded = false
@@ -215,7 +216,9 @@ public struct CLIComposer: View {
       TintedTextEditor(
         text: $draft,
         source: ComposerTokenSource(
-          commands: state.slashCommands, isShell: shellHint != nil, mentions: state.mentions),
+          commands: state.slashCommands, isShell: shellHint != nil,
+          mentions: state.mentions
+            + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
         textColor: palette.userText.color
       )
       .cliFont()
@@ -242,9 +245,10 @@ public struct CLIComposer: View {
     .padding(.leading, -inset.leading)
     .focused($isFocused)
     .locksEditor(unless: isEditable, focus: $isFocused)
-    .imagePaste(isActive: isFocused, state: state, actions: actions) { providers in
-      Task { await loadProviders(providers) }
-    }
+    .imagePaste(
+      isActive: isFocused, state: state, actions: actions, references: pasted,
+      paste: { providers in Task { await loadProviders(providers) } }
+    )
     .deletesLastMention(draft: draft, state: state, actions: actions)
     .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
     .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press) }
@@ -311,6 +315,9 @@ public struct CLIComposer: View {
     if actions.perform(intent, rules: rules) { dismissedCompletionsDraft = nil }
   }
 
+}
+
+extension CLIComposer {
   private func add(_ inputs: [ComposerAttachmentInput]) {
     guard !inputs.isEmpty, let addAttachments = actions.addAttachments else { return }
     addAttachments(inputs)
@@ -326,7 +333,7 @@ public struct CLIComposer: View {
       attachmentError = AttachmentLoading.unavailable(state.availability.reason)
       return
     }
-    apply(await AttachmentLoading.providers(providers))
+    apply(await pasted.load(providers, target: actions.extras.pasteTarget, state: state))
   }
 }
 

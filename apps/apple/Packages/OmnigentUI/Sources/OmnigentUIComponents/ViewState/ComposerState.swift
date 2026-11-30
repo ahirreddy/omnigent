@@ -1,5 +1,4 @@
-public import Foundation
-public import UniformTypeIdentifiers
+import Foundation
 
 // `HarnessChoice.builtin` mirrors the core's `Option<bool>` (not reported is not false).
 // swiftlint:disable discouraged_optional_boolean
@@ -107,16 +106,6 @@ nonisolated public struct DraftAttachment: Hashable, Sendable, Identifiable {
     self.byteCount = byteCount
     self.state = state
   }
-}
-
-/// Something the user added to the composer. The host reads, checks and stages it with the core's
-/// attachment policy; the composer only collects it.
-nonisolated public enum ComposerAttachmentInput: Hashable, Sendable {
-  /// A file URL from the importer, a drop or a paste. Importer URLs are security scoped: the host
-  /// must call `startAccessingSecurityScopedResource()` while it reads the file.
-  case file(url: URL)
-  /// Raw bytes from the photo picker or a pasted image.
-  case data(Data, suggestedName: String, contentType: UTType)
 }
 
 /// One harness the session could switch to (the core's `HarnessChoice`).
