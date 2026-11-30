@@ -18,6 +18,23 @@ def test_kiro_native_executor_scaffold_capabilities() -> None:
     assert executor.supports_live_message_queue() is True
 
 
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_explicit_submission_never_falls_back_to_terminal_enter(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same steering footer can coexist with a permission dialog."""
+
+    def unexpected_injection(*args: object, **kwargs: object) -> None:
+        pytest.fail("an explicit native submission typed into the terminal")
+
+    monkeypatch.setattr(
+        "omnigent.inner.kiro_native_executor.inject_user_message", unexpected_injection
+    )
+    executor = KiroNativeExecutor(bridge_dir=tmp_path)
+    assert not await executor.submit_native_message(mode, "change direction")
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.asyncio
 async def test_kiro_native_executor_injects_latest_user_message(
     monkeypatch: pytest.MonkeyPatch,

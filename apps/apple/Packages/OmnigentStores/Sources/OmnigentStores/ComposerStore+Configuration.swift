@@ -22,7 +22,6 @@ struct ConfigurationRules {
   var harnessOptions: [HarnessOption] = []
   var supportsModelChoice = false
   var supportsEffortChoice = false
-  var supportsSteering = false
   var approvalModeMenu: ApprovalModeMenu?
   var executionUnavailableReason: String?
   var slashCommands: [SlashCommand] = []
@@ -56,7 +55,6 @@ struct ConfigurationRules {
     }
     supportsModelChoice = configurationSupportsModels(configuration: configuration)
     supportsEffortChoice = configurationSupportsEffort(configuration: configuration)
-    supportsSteering = configurationSupportsSteering(configuration: configuration)
     approvalModeMenu = OmnigentCoreFFI.approvalModeMenu(configuration: configuration)
     executionUnavailableReason = OmnigentCoreFFI.executionUnavailableReason(
       configuration: configuration)
@@ -94,12 +92,12 @@ extension ComposerStore {
 
   /// Whether a message sent mid-turn steers the running turn.
   public var supportsSteering: Bool {
-    if configuration?.harness == "claude-native"
-      || configuration?.wrapper == "claude-code-native-ui"
-    {
-      return nativeSubmissionModes?.canSteer == true
-    }
-    return rules.supportsSteering
+    nativeSubmissionModes?.canSteer == true
+  }
+
+  /// Whether a busy session can take a queued follow-up.
+  public var supportsBusyQueue: Bool {
+    nativeSubmissionModes?.canQueue == true
   }
 
   /// Why nothing can run in this session now, or `nil` (the core's rule).
@@ -144,14 +142,25 @@ extension ComposerStore {
 
   private func loadNativeSubmissionModes() async throws {
     let configured = configuration
-    if configured?.harness == "claude-native" || configured?.harness == "codex-native"
-      || configured?.wrapper == "claude-code-native-ui"
-      || configured?.wrapper == "codex-native-ui"
+    submissionModeRead &+= 1
+    let read = submissionModeRead
+    let modes = try await core.nativeSubmissionModes(sessionId: sessionID)
+    if !Task.isCancelled, read == submissionModeRead, configuration == configured,
+      nativeSubmissionModes != modes
     {
-      let modes = try await core.nativeSubmissionModes(sessionId: sessionID)
-      if configuration == configured { nativeSubmissionModes = modes }
-    } else {
-      nativeSubmissionModes = nil
+      nativeSubmissionModes = modes
+    }
+  }
+
+  /// A visible, running conversation follows changes to its native queue and terminal readiness.
+  public func watchRunningSubmissionModes() async {
+    while !Task.isCancelled {
+      try? await loadNativeSubmissionModes()
+      do {
+        try await Task.sleep(for: .seconds(5))
+      } catch {
+        return
+      }
     }
   }
 

@@ -71,11 +71,11 @@ import {
   EMPTY_SIDE_CHAT_COMPOSER,
   ensureConversationStreamed,
   gridCellComposerKey,
-  holdsInitialDraft,
   isCompactControl,
   type QueuedMessage,
   rejectBusyCompact,
   restoredSendDraftUnchanged,
+  nativeRetryMode,
   takeFailedSendDraft,
   type SideChatComposerDraft,
   useChatStore,
@@ -85,7 +85,11 @@ import { RunnerStartingIndicator, SandboxActionBanner } from "@/pages/ChatIndica
 import { QueuedMessagesStrip } from "@/pages/QueuedMessagesStrip";
 import { DesignOutboxStrip } from "@/components/BrowserPane/designTools/LazyDesignOutboxStrip";
 import { readAlwaysSteer } from "@/lib/alwaysSteerPreferences";
-import { type ComposerSendOptions, shouldQueueSend } from "@/lib/messageQueue";
+import {
+  NativeSubmissionActions,
+  useNativeSubmissionModes,
+} from "@/components/composer/NativeSubmissionActions";
+import type { ComposerSendOptions } from "@/lib/messageQueue";
 import { attachmentAccept, clipboardFiles, validateAttachments } from "@/lib/attachments";
 import { insertPastedText } from "@/lib/composerText";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
@@ -108,15 +112,12 @@ import {
   nativeShellHarness,
   ownerOnlyShellHarness,
   useComposerHighlight,
+  isTimedFollowUp,
   usePublishComposerCommands,
 } from "@/components/composer/composerHighlight";
 import { isNativeTerminalSession } from "@/lib/nativeCodingAgents";
 import { isPermissionModeCycleKey } from "@/lib/permissionModeCycle";
-import {
-  isSideChatCommand,
-  sideChatSettingsMutationKey,
-  usesNativeSideChatFork,
-} from "@/lib/sideChat";
+import { sideChatSettingsMutationKey, usesNativeSideChatFork } from "@/lib/sideChat";
 import { parentIdFromLabels } from "@/lib/sessionHost";
 import { readOnlyReasonForSessionLabels } from "@/lib/sessionCapabilities";
 import {
@@ -925,7 +926,6 @@ function SideChatComposer({
   const sessionMentions = useSessionMentions(gridCell ? childId : null);
   const updateComposer = useChatStore((s) => s.updateSideChatComposer);
   const clearComposer = useChatStore((s) => s.clearSideChatComposer);
-  const enqueueMessage = useChatStore((s) => s.enqueueMessage);
   const maybeFlushQueuedHead = useChatStore((s) => s.maybeFlushQueuedHead);
   const dequeueMessage = useChatStore((s) => s.dequeueMessage);
   const steerMessage = useChatStore((s) => s.steerMessage);
@@ -953,10 +953,10 @@ function SideChatComposer({
     errors.forEach((message) => toast.error(message));
   }, [attachmentPolicy, composerKey, info, updateComposer]);
   const { failedSendDraft, restoredSendDraft } = useConversationEntryState(
-    fullSession ? childId : null,
+    pending ? null : childId,
   );
   useEffect(() => {
-    if (!fullSession || !failedSendDraft) return;
+    if (pending || !failedSendDraft || (!fullSession && !failedSendDraft.nativeMode)) return;
     const current =
       useChatStore.getState().sideChatComposers[composerKey] ?? EMPTY_SIDE_CHAT_COMPOSER;
     const failed = takeFailedSendDraft(
@@ -968,14 +968,21 @@ function SideChatComposer({
     errors.forEach((message) => toast.error(message));
     // A grid cell restores its tags as tokens, as its edit-and-resend does.
     const recalled = gridCell ? recallGridDraft(failed.text) : null;
-    updateComposer(composerKey, () => ({ text: recalled?.text ?? failed.text, files: accepted }));
+    const recovered = failed.nativeMode
+      ? restoreReplyDraft(recalled?.text ?? failed.text, failed.replyDraft)
+      : { text: recalled?.text ?? failed.text };
+    updateComposer(composerKey, () => ({ ...recovered, files: accepted }));
     if (recalled) setSessionMentions(childId, recalled.mentions);
     // Track the displayed draft for delivery; filtered files require a fresh send ID.
     const entry = conversationRegistry.peek(childId)!;
     const restored = entry.getState().restoredSendDraft;
     if (restored)
       entry.setState({
-        restoredSendDraft: { ...restored, files: accepted, replyDraft: undefined },
+        restoredSendDraft: {
+          ...restored,
+          files: accepted,
+          replyDraft: failed.nativeMode ? restored.replyDraft : undefined,
+        },
         pendingRetryStableId: errors.length > 0 ? null : entry.getState().pendingRetryStableId,
       });
   }, [
@@ -983,12 +990,14 @@ function SideChatComposer({
     childId,
     composerKey,
     failedSendDraft,
+    pending,
     updateComposer,
     attachmentPolicy,
     gridCell,
   ]);
   useEffect(() => {
-    if (!fullSession || !restoredSendDraft?.delivered) return;
+    if (pending || !restoredSendDraft?.delivered || (!fullSession && !restoredSendDraft.nativeMode))
+      return;
     const entry = conversationRegistry.peek(childId);
     const restored = entry?.getState().restoredSendDraft;
     if (!restored?.delivered || restored.conversationId !== childId) return;
@@ -1002,7 +1011,7 @@ function SideChatComposer({
       restoredSendDraftUnchanged(shown, restored.stableId, current.text, current.files, undefined)
     )
       clearComposer(composerKey);
-  }, [fullSession, childId, composerKey, restoredSendDraft, clearComposer, gridCell]);
+  }, [pending, fullSession, childId, composerKey, restoredSendDraft, clearComposer, gridCell]);
   const setText = useCallback(
     (next: string) => updateComposer(composerKey, (current) => ({ ...current, text: next })),
     [composerKey, updateComposer],
@@ -1319,6 +1328,19 @@ function SideChatComposer({
       ? nativeShellHarness(harness, session.permissionLevel ?? null)
       : null;
   const outgoingText = isSlashCommandText(text) ? text.trim() : text.trimEnd();
+  const composed = gridCell
+    ? buildOutgoingMessage({ quotes, text }, outgoingText, sendContext)
+    : {
+        text: serializeReplyDraft({ quotes, text: outgoingText }),
+        replyDraft: snapshotReplyDraft({ quotes, text: outgoingText }),
+      };
+  const retryMode = nativeRetryMode(
+    restoredSendDraft,
+    childId,
+    composed.text,
+    files,
+    composed.replyDraft,
+  );
   const highlight = useComposerHighlight({
     value: text,
     commandNames: menuCommandNames,
@@ -1329,18 +1351,26 @@ function SideChatComposer({
     refusedNativeShell:
       pending || !session ? null : ownerOnlyShellHarness(harness, session.permissionLevel ?? null),
     // Classify what is sent: trimmed, and in a grid cell with review comments appended.
-    classifyValue: gridCell
-      ? buildOutgoingMessage({ quotes, text }, outgoingText, sendContext).text
-      : serializeReplyDraft({ quotes, text: outgoingText }),
+    classifyValue: composed.text,
     // Tagged mentions aren't painted as pills here.
     mentionTokens: [],
     textareaRef: tailTextareaRef,
     textareaNode: tailTextareaNode,
     sendContext: { ...sendContext, quotes },
   });
+  const showNativeTiming =
+    !pending &&
+    (busy || !!retryMode) &&
+    isTimedFollowUp(
+      composed.text,
+      files,
+      harness,
+      highlight.input["data-slash-command"] === "true" || nativeSession,
+    );
+  const submission = useNativeSubmissionModes(showNativeTiming && canSend && busy ? childId : null);
   usePublishComposerCommands(childId, menuCommandNames, nativeShell);
   // Like the main composer, a draft turns Interrupt into Send; a grid cell queues its draft.
-  const showInterrupt = !pending && busy && ((fullSession && !gridCell) || !canSend);
+  const showInterrupt = !pending && busy && !canSend;
 
   const interruptSideChat = () => {
     if (interrupting || !interruptReady) return;
@@ -1350,7 +1380,7 @@ function SideChatComposer({
       .finally(() => setInterrupting(false));
   };
 
-  const submit = ({ queue = false }: ComposerSendOptions = {}) => {
+  const submit = ({ queue = false, nativeMode }: ComposerSendOptions = {}) => {
     if (settingsSavePending()) return;
     const trimmed = outgoingText;
     const refused = () => {
@@ -1364,8 +1394,7 @@ function SideChatComposer({
       void onStart(serializeReplyDraft({ quotes, text: trimmed }));
       return;
     }
-    // A grid cell queues or steers its send while the session works; other full sessions wait.
-    if ((busy && fullSession && !gridCell) || !canSend || agentId === null || refused()) return;
+    if (!canSend || agentId === null || refused()) return;
     // On in-process harnesses /help and skills resolve locally; native TUIs
     // (claude-native, codex-native) read the text themselves, and a quote, attachment,
     // tag or review comment is always an ordinary message.
@@ -1405,36 +1434,12 @@ function SideChatComposer({
     }
     const outgoing = files.length > 0 ? files : undefined;
     // A grid cell sends what the full-screen composer sends: tags expanded, review comments kept.
-    const composed = gridCell
-      ? buildOutgoingMessage({ quotes, text }, trimmed, sendContext)
-      : { text: serializeReplyDraft({ quotes, text: trimmed }), replyDraft: undefined };
+    const mode = showNativeTiming
+      ? (retryMode ?? nativeMode ?? (queue || !readAlwaysSteer() ? "queue" : "steer"))
+      : undefined;
+    setCommandNotice(null);
+    if (mode && !retryMode && !submission.modes?.includes(mode)) return;
     const message = composed.text;
-    const child = conversationRegistry.peek(childId)?.getState();
-    if (
-      queues &&
-      child !== undefined &&
-      shouldQueueSend(
-        childId,
-        child.status,
-        child.sessionStatus,
-        useChatStore.getState().queuedMessages,
-        readAlwaysSteer() && !queue,
-        // A codex /side command posts now even mid-turn, as the full-screen composer does.
-        gridCell && usesNativeSideChatFork(harness) && isSideChatCommand(message.trim()),
-        holdsInitialDraft(child),
-      )
-    ) {
-      clearComposer(composerKey);
-      if (gridCell) clearLocalReviewContexts(childId);
-      onSend();
-      enqueueMessage(
-        message,
-        outgoing,
-        gridCell ? composed.replyDraft : snapshotReplyDraft({ quotes, text: trimmed }),
-        childId,
-      );
-      return;
-    }
     // A running Codex chat refuses a steered /compact; keep the draft as the main composer does.
     if (isCompactControl(harness, message, outgoing) && rejectBusyCompact(childId)) return;
     clearComposer(composerKey);
@@ -1442,13 +1447,20 @@ function SideChatComposer({
     onSend();
     void send(message, agentId, outgoing, {
       pinnedConversationId: childId,
-      ...(composed.replyDraft ? { replyDraft: composed.replyDraft } : {}),
+      ...(mode ? { nativeMode: mode } : {}),
+      ...((mode || gridCell) && composed.replyDraft ? { replyDraft: composed.replyDraft } : {}),
     }).finally(refreshLabels);
   };
 
   const handleKeyDown = (event: ComposerKeyboardEvent, intent: ComposerKeyIntent) => {
-    // Mod+Enter inverts Always steer mid-turn: with it on, the draft waits in the queue
-    // for the turn to end; otherwise it submits any draft, then steers the whole queue.
+    // The alternate shortcut inverts the preferred timing for this draft.
+    if (showNativeTiming && canSend && intent.shouldSteerAllFromKeyboard) {
+      event.preventDefault();
+      if (!settingsSavePending() && !mentionMenuOpen) {
+        submit({ nativeMode: readAlwaysSteer() ? "queue" : "steer" });
+      }
+      return;
+    }
     if (queues && intent.shouldSteerAllFromKeyboard) {
       event.preventDefault();
       // An open "@" menu keeps its draft unsent, so the queue waits with it.
@@ -1717,23 +1729,32 @@ function SideChatComposer({
                 onTranscript={(spoken) => dictation.appendFinal(spoken)}
                 onInterim={(spoken) => dictation.replaceInterim(spoken)}
               />
-              <ComposerSendButton
-                type="button"
-                label={
-                  fullSession
-                    ? showInterrupt
-                      ? "Interrupt session"
-                      : "Send message"
-                    : showInterrupt
-                      ? "Interrupt side chat"
-                      : "Send side question"
-                }
-                interrupt={showInterrupt}
-                busy={showInterrupt && interrupting}
-                disabled={showInterrupt ? interrupting || !interruptReady : !canSend || !ready}
-                onClick={showInterrupt ? interruptSideChat : () => submit()}
-                data-testid={showInterrupt ? "side-chat-interrupt" : "side-chat-send"}
-              />
+              {showNativeTiming && !showInterrupt ? (
+                <NativeSubmissionActions
+                  submission={submission}
+                  retryMode={retryMode}
+                  disabled={!canSend || !ready}
+                  onSend={(mode) => submit({ nativeMode: mode })}
+                />
+              ) : (
+                <ComposerSendButton
+                  type="button"
+                  label={
+                    fullSession
+                      ? showInterrupt
+                        ? "Interrupt session"
+                        : "Send message"
+                      : showInterrupt
+                        ? "Interrupt side chat"
+                        : "Send side question"
+                  }
+                  interrupt={showInterrupt}
+                  busy={showInterrupt && interrupting}
+                  disabled={showInterrupt ? interrupting || !interruptReady : !canSend || !ready}
+                  onClick={showInterrupt ? interruptSideChat : () => submit()}
+                  data-testid={showInterrupt ? "side-chat-interrupt" : "side-chat-send"}
+                />
+              )}
             </>
           ),
         }}

@@ -42,6 +42,7 @@
 //     stream, fetches the items snapshot, and merges into blocks
 //     deduping by item id.
 
+import type { NativeSubmissionMode } from "@/lib/messageQueue";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import type {
@@ -87,6 +88,7 @@ import {
   OLDER_HISTORY_PAGE_ITEMS,
   openSessionStream,
   postEvent,
+  getNativeSubmissionCapabilities,
   rewindSession,
   type RewindAttachment,
   SIGN_IN_EXPIRED_CODE,
@@ -152,6 +154,9 @@ import {
 } from "@/lib/sessionDrafts";
 import {
   forgetUnsentSend,
+  forgetUnconfirmedNativeSend,
+  rememberUnconfirmedNativeSend,
+  unconfirmedNativeSend,
   peekQueuedSends,
   peekUnsentSends,
   rememberQueuedSends,
@@ -245,6 +250,10 @@ import {
 import { toast } from "sonner";
 
 export interface SendOptions {
+  /** Native input bypasses Omni’s idle and host recovery queues. */
+  nativeMode?: NativeSubmissionMode;
+  /** An explicit retry from a previously attempted queue row, with its original stable ID. */
+  retryNativeSubmission?: boolean;
   /** Compact is a control event, not a user-message turn. */
   command?: "compact";
   /** Client-only quote provenance, retained if the composer needs to retry. */
@@ -766,6 +775,7 @@ export interface QueuedMessage {
    * compatibility with serialized queue state that predates this field.
    */
   stableId?: string;
+  nativeMode?: NativeSubmissionMode;
   /** A failed send stays queued until the user explicitly retries or edits it. */
   requiresRetry?: boolean;
   /** The session's host was offline; held until it reconnects, then sent. */
@@ -1033,6 +1043,7 @@ export interface ConversationState {
     text: string;
     files: File[];
     stableId?: string;
+    nativeMode?: NativeSubmissionMode;
     replyDraft?: StoredReplyDraft;
     /**
      * The send is known refused (an error answer to the POST, a snapshot
@@ -1072,6 +1083,7 @@ export interface ConversationState {
     text: string;
     files: File[];
     replyDraft?: StoredReplyDraft;
+    nativeMode?: NativeSubmissionMode;
     /** Carried over from `failedSendDraft.serverRefused`; see there. */
     serverRefused?: boolean;
     delivered: boolean;
@@ -2668,7 +2680,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     if (targetState !== null && holdsInitialDraft(targetState)) return;
     // Remove BEFORE the POST so a concurrent flush can't also send it.
     setActive({ queuedMessages: s.queuedMessages.filter((m) => m.queueId !== queueId) });
-    void s.send(target.text, agentId, target.files, queuedSendOptions(target));
+    void s.send(target.text, agentId, target.files, queuedSendOptions(target, undefined, true));
   },
 
   steerAllQueuedMessages: (conversationId) => {
@@ -2703,7 +2715,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     for (const m of batch) {
       const agentId = m.agentId ?? s.boundAgentId;
       if (agentId === null) continue;
-      void s.send(m.text, agentId, m.files, queuedSendOptions(m, batchOrder));
+      void s.send(m.text, agentId, m.files, queuedSendOptions(m, batchOrder, true));
     }
   },
 
@@ -2995,7 +3007,20 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         restoredDraft !== null &&
         restoredDraft.stableId === reusableRetryId &&
         restoredDraft.serverRefused === true;
-    const stableId = opts?.stableId ?? reusableRetryId ?? randomUUID().replace(/-/g, "");
+    // A lost reply can race an idle transition. Retry the original harness operation.
+    const ownerId = getCurrentUserId();
+    const sessionIdForRetry = pinnedId ?? get().conversationId;
+    const savedRetry =
+      sessionIdForRetry && ownerId && !opts?.external && !opts?.stableId && !files?.length
+        ? unconfirmedNativeSend(sessionIdForRetry, ownerId, text, opts?.replyDraft)
+        : undefined;
+    const retryMode =
+      (opts?.retryNativeSubmission && opts.stableId ? opts.nativeMode : undefined) ??
+      savedRetry?.nativeMode ??
+      (reusableRetryId && !restoredDraft?.serverRefused ? restoredDraft?.nativeMode : undefined);
+    const nativeMode = retryMode ?? opts?.nativeMode;
+    const stableId =
+      opts?.stableId ?? reusableRetryId ?? savedRetry?.stableId ?? randomUUID().replace(/-/g, "");
     // Sending while a response is already streaming is allowed — the
     // session API queues item-typed events and the server delivers them
     // into the running task's inbox. Keep `activeResponse` untouched in
@@ -3014,9 +3039,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     // plaintext — the runner forks in-process. Generic harnesses intercept
     // `/side` in the composer and call the server side-chat endpoint instead, so
     // their `/side` text never reaches `send`.
-    const opensSideChat =
-      usesNativeSideChatFork(get().sessionHarness) && isSideChatCommand(text.trim());
     const targetState = pinnedId === null ? get() : setterForState(pinnedId);
+    const opensSideChat =
+      usesNativeSideChatFork(targetState?.sessionHarness) && isSideChatCommand(text.trim());
     const compacts =
       opts?.command === "compact" || isCompactControl(targetState?.sessionHarness, text, files);
     if (compacts && rejectBusyCompact(pinnedId ?? get().conversationId)) {
@@ -3027,6 +3052,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     if (
       !compacts &&
       !opts?.reusePendingTempId &&
+      nativeMode === undefined &&
       targetState !== null &&
       holdsInitialDraft(targetState)
     ) {
@@ -3064,7 +3090,10 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       opts?.reusePendingTempId != null
         ? targetState?.pendingUserMessages.find((p) => p.tempId === opts.reusePendingTempId)
             ?.initialDraft
-        : !skipPendingBubble && targetState && wouldHoldSend(targetState)
+        : nativeMode === undefined &&
+            !skipPendingBubble &&
+            targetState &&
+            wouldHoldSend(targetState)
           ? { text, files: files ?? [] }
           : undefined;
     // Non-native sends persist at POST time, so only a native session leaves
@@ -3072,11 +3101,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     const sentMidTurn =
       targetState?.isNativeTerminalSession === true && targetState.sessionStatus === "running";
     const alreadyStreaming =
-      opts?.reusePendingTempId != null
-        ? false
-        : pinnedId === null
-          ? get().status === "streaming"
-          : setterForState(pinnedId)?.status === "streaming";
+      opts?.reusePendingTempId == null &&
+      (targetState?.status === "streaming" ||
+        (nativeMode !== undefined && targetState?.sessionStatus === "running"));
     if (!alreadyStreaming && !opensSideChat) {
       // Latch on the SAME entry as `status`, in one patch, so they can't
       // diverge — a new chat buffers both on root and `adoptPreSessionState`
@@ -3237,10 +3264,23 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           stableId,
           text,
           authorId: senderId,
+          ...(nativeMode ? { nativeMode, ...(files?.length ? { hadFiles: true } : {}) } : {}),
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
         });
       }
       if (initialDraft && !(await waitForInitialDispatch(sessionId, tempId))) return;
+
+      if (nativeMode) {
+        const modes = await getNativeSubmissionCapabilities(sessionId, opts?.signal);
+        // A finished turn can drop its modes; a modern runner still looks up an earlier receipt.
+        if (modes === null || (!retryMode && !modes.includes(nativeMode))) {
+          throw new ApiError(
+            "The harness doesn’t currently support that submission option.",
+            409,
+            "unsupported_submission_mode",
+          );
+        }
+      }
 
       if (compacts) {
         // Compact controls emit turn status edges, but no user
@@ -3339,14 +3379,14 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         const post = postEvent(
           sessionId,
           {
-            type: "message",
+            type: nativeMode ? `${nativeMode}_message` : "message",
             data: {
               role: "user",
               content: serverContent,
               stable_id: stableId,
             },
           },
-          { holdWhenHostOffline: true },
+          { holdWhenHostOffline: nativeMode === undefined },
         );
         // Given up on while out, it may still be accepted: the caller hears of that.
         post.then(
@@ -3357,6 +3397,15 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         );
         return unlessAborted(post, opts?.signal);
       });
+      if (nativeMode) {
+        if (
+          postResult.denied !== true &&
+          (postResult.queued !== true || postResult.acknowledgedBy !== "harness")
+        ) {
+          throw new Error("Missing harness submission acknowledgement");
+        }
+        forgetUnconfirmedNativeSend(sessionId, stableId);
+      }
       // Policy denied the input — the server returned immediately
       // without starting a turn or persisting the user message, so
       // no session.input.consumed will reconcile this exact optimistic
@@ -3417,7 +3466,14 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       queryClient?.invalidateQueries({ queryKey: ["conversations"] });
     } catch (err) {
       if (initialDraft && !initialDispatched && !initialSendPending()) return;
-      const { message, code } = describeSendFailure(err);
+      const failure = describeSendFailure(err);
+      const refusedNative = err instanceof ApiError && err.status >= 400 && err.status < 500;
+      const unknownNativeDelivery =
+        nativeMode && ((posting && !refusedNative) || (!posting && retryMode));
+      const message = unknownNativeDelivery
+        ? "The harness hasn’t confirmed delivery. Retry the same message to check its submission."
+        : failure.message;
+      const code = failure.code;
       endProgress();
       // A stop counts only when the upload itself was aborted: a press during the cleanup of a
       // real failure must not replace that failure's reason.
@@ -3456,6 +3512,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       const holdTarget = postedSessionId ?? submitConversationId;
       // Not an external send: its outbox keeps it, and this queue is the composer's.
       const heldForHost =
+        nativeMode === undefined &&
         !opts?.external &&
         err instanceof ApiError &&
         err.code === HOST_OFFLINE_CODE &&
@@ -3487,8 +3544,10 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       }
       // A coded error confirms refusal; a transport failure leaves delivery
       // unknown unless this retries a previously refused send.
-      const answeredWithRefusal = err instanceof ApiError && err.code !== null;
-      let serverRefused = answeredWithRefusal || retriesRefusedSend;
+      const answeredWithRefusal = nativeMode
+        ? !unknownNativeDelivery
+        : err instanceof ApiError && err.code !== null;
+      let serverRefused = !unknownNativeDelivery && (answeredWithRefusal || retriesRefusedSend);
       // What this attempt itself shows, for an external send's caller: a coded answer after
       // forwarding (a lost runner) doesn't prove the runner never got it.
       let refusedByServer = provesNotDelivered(err);
@@ -3520,8 +3579,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // A live `session_input_consumed` for this very attempt proves the runner
       // took it, whatever became of the POST's answer.
       let deliveredDespiteFailure = inFlightSends.get(stableId) === true;
-      let unsettled = false;
+      let unsettled = Boolean(unknownNativeDelivery);
       if (
+        !unknownNativeDelivery &&
         !deliveredDespiteFailure &&
         !serverRefused &&
         draftSessionId !== null &&
@@ -3561,6 +3621,19 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         refusedThisAttempt = true;
       }
       if (inFlightSends.get(stableId) === true) deliveredDespiteFailure = true;
+      if (nativeMode && postedSessionId !== null && ownerId && !files?.length && !opts?.external) {
+        if (unknownNativeDelivery && !deliveredDespiteFailure) {
+          rememberUnconfirmedNativeSend(postedSessionId, {
+            stableId,
+            text,
+            authorId: ownerId,
+            nativeMode,
+            replyDraft: opts?.replyDraft,
+          });
+        } else {
+          forgetUnconfirmedNativeSend(postedSessionId, stableId);
+        }
+      }
       if (!heldForHost && opts?.external && !deliveredDespiteFailure) {
         opts.onError?.(message, refusedThisAttempt);
       }
@@ -3578,6 +3651,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
             files: files ?? [],
             stableId,
             serverRefused,
+            ...(nativeMode ? { nativeMode } : {}),
             ...(unsettled ? { unsettled: true } : {}),
             ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           },
@@ -3620,6 +3694,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
                 stableId,
                 replyDraft: opts?.replyDraft,
                 pinnedConversationId: parkedIn,
+                nativeMode,
                 retryOfParkedUpload: true,
                 inheritedUploads: ownedUploads,
               });
@@ -4667,9 +4742,15 @@ function holdSendForHost(
 function queuedSendOptions(
   message: QueuedMessage,
   batchOrder?: ReadonlyMap<string, number>,
+  steer = false,
 ): SendOptions {
   const stableId = message.stableId ?? randomUUID().replace(/-/g, "");
+  const state = setterForState(message.conversationId);
+  const activeTurn = state?.status === "streaming" || state?.sessionStatus === "running";
+  const nativeMode =
+    message.nativeMode ?? (steer && activeTurn && !message.command ? "steer" : undefined);
   return {
+    ...(nativeMode ? { nativeMode, retryNativeSubmission: message.requiresRetry === true } : {}),
     command: message.command,
     replyDraft: message.replyDraft,
     stableId,
@@ -4688,7 +4769,7 @@ function queuedSendOptions(
         return {
           queuedMessages: [
             ...s.queuedMessages.slice(0, at),
-            { ...message, stableId, requiresRetry: true },
+            { ...message, stableId, ...(nativeMode ? { nativeMode } : {}), requiresRetry: true },
             ...s.queuedMessages.slice(at),
           ],
         };
@@ -8812,6 +8893,25 @@ export function restoredSendDraftUnchanged(
   );
 }
 
+/** An unchanged, unconfirmed native send must retry its exact event, even after the turn ends. */
+export function nativeRetryMode(
+  restored: ConversationState["restoredSendDraft"],
+  conversationId: string | null,
+  text: string,
+  files: File[] | undefined,
+  replyDraft?: StoredReplyDraft,
+) {
+  return restored?.nativeMode &&
+    !restored.delivered &&
+    !restored.serverRefused &&
+    restoredSendDraftUnchanged(restored, restored.stableId, text, files, replyDraft)
+    ? restored.nativeMode
+    : conversationId && !files?.length && text
+      ? unconfirmedNativeSend(conversationId, getCurrentUserId() ?? "", text, replyDraft)
+          ?.nativeMode
+      : undefined;
+}
+
 /**
  * Consume a session's failed send once, retaining retry identity only when restored.
  * `appendsRecovered`: the composer adds a recovered send after its newer input.
@@ -8840,6 +8940,7 @@ export function takeFailedSendDraft(
       files: failed.files,
       replyDraft: failed.replyDraft,
       serverRefused: failed.serverRefused,
+      nativeMode: failed.nativeMode,
       delivered: false,
     };
   setterFor(conversationId)(patch);
@@ -8874,11 +8975,18 @@ function retractDeliveredSendDraft(
   proof: "consumed" | "persisted",
 ): Partial<ChatState> {
   const patch: Partial<ChatState> = {};
-  type Tracked = { stableId?: string; serverRefused?: boolean } | null;
+  if (proof === "consumed" && s.conversationId) {
+    for (const id of committedItemIds) forgetUnconfirmedNativeSend(s.conversationId, id);
+  }
+  type Tracked = {
+    stableId?: string;
+    serverRefused?: boolean;
+    nativeMode?: NativeSubmissionMode;
+  } | null;
   const delivered = (draft: Tracked): boolean => {
     const stableId = draft?.stableId;
     if (stableId === undefined || !committedItemIds.has(stableId)) return false;
-    return proof === "consumed" || draft?.serverRefused !== true;
+    return proof === "consumed" || (draft?.serverRefused !== true && !draft?.nativeMode);
   };
   if (delivered(s.failedSendDraft)) {
     patch.failedSendDraft = null;
@@ -9001,7 +9109,12 @@ function unsentSendToRestore(
     text: serializeReplyDraft(joined),
     files: [],
     // A resend of one message reuses its id, which the server dedupes; joined text is a new message.
-    ...(sends.length === 1 ? { stableId: first.stableId } : {}),
+    ...(sends.length === 1 && !first.hadFiles
+      ? {
+          stableId: first.stableId,
+          ...(first.nativeMode ? { nativeMode: first.nativeMode, unsettled: true } : {}),
+        }
+      : {}),
     ...(replyDraft ? { replyDraft } : {}),
     serverRefused: false,
     recovered: true,

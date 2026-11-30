@@ -181,13 +181,32 @@ struct ComposerGapTests {
     #expect(!claude.composer.forksSideChat("/side why?", extras: plain), "forked on the server")
   }
 
-  @Test("Claude steering follows the native submission capability")
-  func steering() async throws {
-    let live = try await LiveComposer(fields: claudeFields("default"))
+  @Test(
+    "Native busy submissions require each reported capability",
+    arguments: ["claude", "codex", "other", "unknown"])
+  func steering(harness: String) async throws {
+    let fields =
+      switch harness {
+      case "claude": claudeFields("default")
+      case "codex": codexFields
+      case "other": #""harness":"pi""#
+      default: ""
+      }
+    let live = try await LiveComposer(fields: fields)
     await live.composer.loadConfiguration()
+    live.composer.nativeSubmissionModes = nil
     #expect(!live.composer.supportsSteering)
+    #expect(!live.composer.supportsBusyQueue)
+    live.composer.text = "keep my message"
+    #expect(live.composer.submitDraftToHarness(queueAfterTurn: true))
+    #expect(live.composer.text == "keep my message")
+    #expect(live.composer.queue.items.isEmpty)
     live.composer.nativeSubmissionModes = .init(canQueue: false, canSteer: true)
     #expect(live.composer.supportsSteering)
+    #expect(!live.composer.supportsBusyQueue)
+    live.composer.nativeSubmissionModes = .init(canQueue: true, canSteer: false)
+    #expect(!live.composer.supportsSteering)
+    #expect(live.composer.supportsBusyQueue)
   }
 }
 

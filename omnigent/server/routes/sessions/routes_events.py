@@ -1183,7 +1183,7 @@ def register_events_routes(
         return user_id, conv
 
     @event_router.get("/sessions/{session_id}/native_submission_modes", include_in_schema=False)
-    async def native_submission_modes(request: Request, session_id: str) -> dict[str, list[str]]:
+    async def native_submission_modes(request: Request, session_id: str) -> dict[str, object]:
         """Report only the modes the connected runner can deliver for this session."""
         access = await _require_access_and_level(
             _get_user_id(request, auth_provider),
@@ -1210,11 +1210,14 @@ def register_events_routes(
             payload = json.loads(result.body)
         except ValueError:
             return {"modes": []}
-        modes = payload.get("modes") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict) or payload.get("acknowledged_by") != "harness":
+            return {"modes": []}
+        modes = payload.get("modes")
         return {
+            "acknowledged_by": "harness",
             "modes": [
                 mode for mode in ("queue", "steer") if isinstance(modes, list) and mode in modes
-            ]
+            ],
         }
 
     @event_router.post("/sessions/{session_id}/recovery/admit", include_in_schema=False)
@@ -1554,7 +1557,7 @@ def register_events_routes(
             ):
                 raise OmnigentError(
                     "This conversation does not support native submissions.",
-                    code=ErrorCode.INVALID_INPUT,
+                    code=ErrorCode.CONFLICT,
                 )
             body = body.model_copy(
                 update={
@@ -1922,6 +1925,7 @@ def register_events_routes(
         may_wait_for_startup = (
             not isinstance(request, (StartupInputContext, _RunnerEventContext))
             and startup is not None
+            and body.data.get("native_submission_mode") not in ("queue", "steer")
             and (
                 (body.type == "message" and body.data.get("role") == "user")
                 or (body.type == _SLASH_COMMAND_TYPE and body.data.get("kind") == "skill")
@@ -4292,6 +4296,8 @@ def register_events_routes(
         if pending_background_title is not None:
             pending_background_title.schedule(expected_seed_title=conv.title)
         response: dict[str, Any] = {"queued": True}
+        if dispatch.harness_acknowledged:
+            response["acknowledged_by"] = "harness"
         if dispatch.item_id is not None:
             response["item_id"] = dispatch.item_id
         # Native-terminal web message: hand back the pending-input id. It

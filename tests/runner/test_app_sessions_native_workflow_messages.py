@@ -117,6 +117,63 @@ async def test_native_shell_authorization_stays_with_each_buffered_message() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["devin", "pi", "kimi", "opencode"])
+async def test_registered_native_submission_uses_the_bound_bridge(tmp_path, monkeypatch, key):
+    from importlib import import_module
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from omnigent.harnesses.opencode_native.bridge import OPENCODE_NATIVE_BRIDGE_ID_LABEL_KEY
+
+    bridge = import_module(f"omnigent.harnesses.{key}_native.bridge")
+
+    session = f"{key}-submission"
+    path = f"/v1/sessions/{session}/events"
+    observations = []
+
+    def modes(directory):
+        observations.append(directory)
+        return ["queue"]
+
+    bound_id = "separate-bridge" if key == "opencode" else session
+    if key == "opencode":
+        monkeypatch.setattr(
+            "omnigent.runner.app._session_labels_for_runner_spawn",
+            AsyncMock(return_value={OPENCODE_NATIVE_BRIDGE_ID_LABEL_KEY: bound_id}),
+        )
+        monkeypatch.setattr(bridge, "bridge_dir_for_bridge_id", lambda sid: tmp_path / sid)
+        monkeypatch.setattr(
+            bridge, "read_bridge_state", lambda _: SimpleNamespace(session_id=session)
+        )
+    else:
+        monkeypatch.setattr(bridge, "bridge_dir_for_session_id", lambda sid: tmp_path / sid)
+    monkeypatch.setattr(bridge, f"{key}_submission_modes", modes)
+
+    def snapshot(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/v1/sessions/{session}"
+        return httpx.Response(200, json={"agent_id": "agent", "harness": f"{key}-native"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(snapshot), base_url="http://server.example"
+    ) as server:
+        app = create_runner_app(
+            server_client=server,
+            process_manager=_FakeProcessManager(_ScriptedHarnessClient([])),  # type: ignore[arg-type]
+        )
+        async with _runner_client(app) as client:
+            response = await client.post(path, json={"type": "native_submission_modes"})
+            assert response.json() == {"acknowledged_by": "harness", "modes": ["queue"]}
+            assert observations == [tmp_path / bound_id]
+            if key == "opencode":
+                monkeypatch.setattr(
+                    bridge, "read_bridge_state", lambda _: SimpleNamespace(session_id="other")
+                )
+                mismatch = await client.post(path, json={"type": "native_submission_modes"})
+                assert mismatch.json()["modes"] == []
+                assert len(observations) == 1
+
+
+@pytest.mark.asyncio
 async def test_native_submissions_are_probed_and_preserved_through_the_running_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -136,6 +193,18 @@ async def test_native_submissions_are_probed_and_preserved_through_the_running_t
         active_turn_id="turn",
     )
     monkeypatch.setattr(bridge, "read_bridge_state", lambda _dir: state)
+    monkeypatch.setattr(
+        "omnigent.runner.native.orchestration.codex_native_bridge_dir", lambda _sid: tmp_path
+    )
+    writes: list[dict[str, Any]] = []
+    accepted = [204, 204, 409, 204, 504]
+
+    async def submit(url: str, *, json: dict[str, Any], timeout: float) -> httpx.Response:
+        assert url == path and not gate.is_set()
+        writes.append(json)
+        return httpx.Response(accepted.pop(0))
+
+    monkeypatch.setattr(harness, "post", submit)
 
     async def supports_queue(_state: bridge.CodexNativeBridgeState) -> bool:
         return True
@@ -155,30 +224,46 @@ async def test_native_submissions_are_probed_and_preserved_through_the_running_t
             assert (await client.post(path, json=message("first"))).status_code == 202
             await poll_until_async(lambda: bool(harness.posted_bodies), timeout_s=budget(5))
             modes = await client.post(path, json={"type": "native_submission_modes"})
-            assert modes.json() == {"modes": ["queue", "steer"]}
-            for mode in ("queue", "steer"):
-                body = {
-                    **message(mode),
-                    "type": "native_submission",
-                    "native_submission_mode": mode,
+            assert modes.json() == {"acknowledged_by": "harness", "modes": ["queue", "steer"]}
+
+            async def submit_mode(mode: str, identity: str) -> httpx.Response:
+                return await client.post(
+                    path,
+                    json={
+                        **message(mode),
+                        "type": "native_submission",
+                        "native_submission_mode": mode,
+                        "input_stable_id": identity * 32,
+                    },
+                )
+
+            for mode, identity in [("queue", "a"), ("steer", "b")]:
+                first, second = await asyncio.gather(
+                    submit_mode(mode, identity), submit_mode(mode, identity)
+                )
+                assert first.status_code == second.status_code == 202
+                assert {first.json()["status"], second.json()["status"]} == {
+                    "accepted",
+                    "duplicate",
                 }
-                assert (await client.post(path, json=body)).status_code == 202
-            unsupported = {
-                **message("never"),
-                "type": "native_submission",
-                "native_submission_mode": "unknown",
-            }
-            assert (await client.post(path, json=unsupported)).status_code == 409
+            assert (await submit_mode("unknown", "d")).status_code == 409
+            assert (await submit_mode("queue", "c")).status_code == 409
+            assert (await submit_mode("queue", "c")).status_code == 202
+            assert (await submit_mode("steer", "e")).status_code == 504
+            assert (await submit_mode("steer", "e")).status_code == 504
+            assert not app.state.session_message_buffers.get(session_id)
+            assert len(harness.posted_bodies) == 1
         finally:
             gate.set()
         await poll_until_async(
-            lambda: len(harness.posted_bodies) == 3 and not app.state.active_turns,
+            lambda: not app.state.active_turns,
             timeout_s=budget(5),
         )
     assert [
         MessageEvent.model_validate(body).to_create_request().native_submission_mode
-        for body in harness.posted_bodies
-    ] == [None, "queue", "steer"]
+        for body in writes
+    ] == ["queue", "steer", "queue", "queue", "steer"]
+    assert len(harness.posted_bodies) == 1
 
 
 @pytest.mark.asyncio

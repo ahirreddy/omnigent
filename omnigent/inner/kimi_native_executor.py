@@ -20,6 +20,7 @@ import logging
 import os
 import threading
 from collections.abc import AsyncIterator
+from functools import partial
 from pathlib import Path
 
 from omnigent.harnesses.kimi_native.bridge import (
@@ -72,6 +73,17 @@ class KimiNativeExecutor(Executor):
         """:returns: ``True`` — messages can be injected mid-turn (steering)."""
         return True
 
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        text = _content_to_text(content, self._bridge_dir)
+        if mode not in ("queue", "steer") or not text or text.lstrip().startswith(("/", "!")):
+            return False
+        try:
+            await self._inject_message(text, turn_streaming=True, submission_mode=mode)
+        except (RuntimeError, OSError):
+            # The timed submit helper raises InjectionDeliveryAmbiguous after the native key.
+            return False
+        return True
+
     async def enqueue_session_message(self, session_key: str, content: EnqueuedContent) -> bool:
         """Inject a live steering message into the Kimi terminal."""
         del session_key
@@ -120,19 +132,21 @@ class KimiNativeExecutor(Executor):
         *,
         timeout_s: float | None = None,
         turn_streaming: bool = False,
+        submission_mode: str | None = None,
     ) -> None:
         cancel_event = threading.Event()
         async with self._inject_lock:
-            injection = asyncio.create_task(
-                asyncio.to_thread(
-                    inject_user_message,
-                    self._bridge_dir,
-                    content=text,
-                    cancel_event=cancel_event,
-                    turn_streaming=turn_streaming,
-                    **({"timeout_s": timeout_s} if timeout_s is not None else {}),
-                )
+            send = partial(
+                inject_user_message,
+                self._bridge_dir,
+                content=text,
+                cancel_event=cancel_event,
+                turn_streaming=turn_streaming,
+                submission_mode=submission_mode,
             )
+            if timeout_s is not None:
+                send = partial(send, timeout_s=timeout_s)
+            injection = asyncio.create_task(asyncio.to_thread(send))
             try:
                 await asyncio.shield(injection)
             except asyncio.CancelledError:

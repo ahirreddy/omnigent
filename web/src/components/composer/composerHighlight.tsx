@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { TerminalIcon } from "lucide-react";
 import { create } from "zustand";
-import { matchSlashCommandInvocation } from "@/components/SlashCommandMenu";
+import { isSlashCommandText, matchSlashCommandInvocation } from "@/components/SlashCommandMenu";
 import { COMMAND_TOKEN_CLASS } from "@/components/composer/commandToken";
 import type {
   ComposerInputEvent,
@@ -15,6 +15,7 @@ import {
   useComposerMirrorAlignment,
 } from "@/components/composer/MentionTokenOverlay";
 import { findMentionTokens } from "@/lib/composerMentions";
+import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
 import { supportsNativeShellInput } from "@/lib/harnessSetup";
 import { isOwnerLevel } from "@/lib/permissionsApi";
 
@@ -79,6 +80,22 @@ export function splitNativeShellCommand(
   if (!rest.startsWith("!") || rest.startsWith("!!")) return null;
   if (PYTHON_WHITESPACE_ONLY.test(rest.slice(1))) return null;
   return { before, token: "!", after: rest.slice(1) };
+}
+
+/** Only a standalone slash or supported shell command keeps its ordinary command route. */
+export function isTimedFollowUp(
+  value: string,
+  files: readonly File[] | undefined,
+  harness: string | null | undefined,
+  knownCommand = false,
+) {
+  if (files?.length) return true;
+  const slash =
+    isSlashCommandText(value) && (knownCommand || !!nativeCodingAgentForHarness(harness));
+  return (
+    !slash &&
+    !(harness && supportsNativeShellInput(harness) && splitNativeShellCommand(value, harness))
+  );
 }
 
 /**

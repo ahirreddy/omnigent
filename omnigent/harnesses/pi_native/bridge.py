@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import itertools
@@ -63,6 +64,8 @@ _EXTENSION_PACKAGE = "omnigent.resources.pi_native"
 _INBOX_DIR = "inbox"
 # Written by the extension once ``session_start`` has armed the inbox poller.
 _INPUT_READY_FILE = "input_ready"
+_SUBMISSION_TIMEOUT = 5.0
+_SUBMISSION_READY_TTL = 15.0
 _SESSIONS_DIR = "sessions"
 _ORPHAN_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
@@ -213,6 +216,89 @@ def native_input_ready(session_id: str, instance: TerminalInstance) -> bool:
     del session_id
     config = instance.env.get(PI_NATIVE_CONFIG_ENV_VAR)
     return bool(config) and (Path(config).parent / _INPUT_READY_FILE).is_file()
+
+
+def _submission_instance(bridge_dir: Path) -> str | None:
+    from omnigent.inner._proc import process_alive
+
+    try:
+        with (bridge_dir / _INPUT_READY_FILE).open(encoding="utf-8") as marker:
+            if not 0 <= time.time() - os.fstat(marker.fileno()).st_mtime <= _SUBMISSION_READY_TTL:
+                return None
+            ready = json.load(marker)
+        if not isinstance(ready, dict) or ready.get("protocol") != "pi-submission-v1":
+            return None
+        pid, instance = ready.get("pid"), ready.get("instance")
+        if type(pid) is int and isinstance(instance, str) and instance and process_alive(pid):
+            return instance
+    except (OSError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def pi_submission_modes(bridge_dir: Path) -> list[str]:
+    """Explicit submission is available only while the upgraded Pi poller is alive."""
+    return ["queue", "steer"] if _submission_instance(bridge_dir) else []
+
+
+async def submit_pi_message(bridge_dir: Path, mode: str, text: str) -> bool:
+    """Await one extension call. Only an unclaimed request can be safely retracted."""
+    from omnigent.inner.executor import InjectionDeliveryAmbiguous
+
+    instance = _submission_instance(bridge_dir)
+    if not instance or mode not in {"queue", "steer"} or not text:
+        return False
+    inbox = bridge_dir / _INBOX_DIR
+    try:
+        submission = tempfile.TemporaryDirectory(
+            prefix=f"{time.time_ns():020d}_native_",
+            suffix=".submission",
+            dir=inbox,
+            ignore_cleanup_errors=True,
+        )
+    except OSError:
+        return False
+    with submission as directory:
+        request = Path(directory)
+        pending = request / "pending"
+        response = request / "response"
+        deadline = time.monotonic() + _SUBMISSION_TIMEOUT
+        try:
+            _atomic_json(
+                pending,
+                {
+                    "instance": instance,
+                    "mode": mode,
+                    "content": text,
+                    "expires": int((time.time() + _SUBMISSION_TIMEOUT) * 1000),
+                },
+            )
+        except OSError:
+            return False
+        try:
+            while not response.exists() and time.monotonic() < deadline:
+                await asyncio.sleep(0.025)
+        except asyncio.CancelledError:
+            try:
+                pending.unlink()
+            except OSError as error:
+                raise InjectionDeliveryAmbiguous("Pi may have received this message.") from error
+            raise
+        if not response.exists():
+            try:
+                pending.unlink()
+                return False
+            except FileNotFoundError:
+                pass  # The extension claimed the request. Look for its final receipt.
+        try:
+            status = response.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            status = ""
+        if status == "accepted":
+            return True
+        if status == "refused":
+            return False
+        raise InjectionDeliveryAmbiguous("Pi did not confirm this submission.")
 
 
 def enqueue_user_message(bridge_dir: Path, content: str) -> str:

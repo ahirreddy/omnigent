@@ -221,6 +221,7 @@ def write_tmux_target(
     socket_path: Path,
     tmux_target: str,
     pid: int | None = None,
+    version: str | None = None,
 ) -> None:
     """Advertise the tmux socket + target for the running Kimi terminal."""
     _ensure_dir(bridge_dir)
@@ -229,6 +230,8 @@ def write_tmux_target(
         "tmux_target": tmux_target,
         "updated_at": time.time(),
     }
+    if version is not None:
+        payload["version"] = version
     if pid is not None:
         payload["pid"] = pid
     tmp = bridge_dir / (_TMUX_FILE + ".tmp")
@@ -256,8 +259,24 @@ def read_tmux_info(bridge_dir: Path) -> dict[str, str] | None:
         and isinstance(tmux_target, str)
         and tmux_target
     ):
-        return {"socket_path": socket_path, "tmux_target": tmux_target}
+        info = {"socket_path": socket_path, "tmux_target": tmux_target}
+        if isinstance(version := data.get("version"), str):
+            info["version"] = version
+        return info
     return None
+
+
+def kimi_submission_modes(bridge_dir: Path) -> list[str]:
+    """Read the selected Kimi version and the currently accepting terminal."""
+    from omnigent.harnesses.kimi_native.submission import available_modes
+
+    info = read_tmux_info(bridge_dir)
+    if info is None or not _session_alive(info["socket_path"], info["tmux_target"]):
+        return []
+    pane = _parse_pane(_capture_pane(info["socket_path"], info["tmux_target"]))
+    if pane.editor_content:
+        return []
+    return available_modes(bridge_dir, info, pane)
 
 
 def _wait_for_tmux_info(bridge_dir: Path, *, timeout_s: float) -> dict[str, str]:
@@ -842,6 +861,7 @@ def inject_user_message(
     cancel_event: threading.Event | None = None,
     # Caller-declared streaming can race completion and append to a leftover draft.
     turn_streaming: bool = False,
+    submission_mode: str | None = None,
 ) -> None:
     """Deliver a web-UI user message into the Kimi TUI via a tmux bracketed paste.
 
@@ -879,12 +899,16 @@ def inject_user_message(
             raise RuntimeError(
                 "kimi terminal is no longer running (the TUI exited); restart the session"
             )
-        _settle_pane(
-            socket_path,
-            tmux_target,
-            timeout_s=timeout_s,
-            cancel_event=cancellation,
-        )
+        if submission_mode:
+            if submission_mode not in kimi_submission_modes(bridge_dir):
+                raise KimiTuiNotReadyError("Kimi cannot accept this submission now")
+        else:
+            _settle_pane(
+                socket_path,
+                tmux_target,
+                timeout_s=timeout_s,
+                cancel_event=cancellation,
+            )
         state = _parse_pane(_capture_pane(socket_path, tmux_target), turn_streaming=turn_streaming)
         if _approval_pending(state):
             raise KimiApprovalPendingError(
@@ -987,6 +1011,8 @@ def inject_user_message(
                     "Kimi TUI input box disappeared before the message could be submitted; "
                     "the message was not delivered"
                 )
+            if submission_mode and state.editor_content:
+                raise KimiTuiNotReadyError("Kimi already has an unsent terminal draft")
             pre_paste_placeholders = frozenset(_paste_placeholder_counts(state.editor_content))
             pre_paste_content = state.editor_content
             _raise_if_injection_cancelled(cancellation)
@@ -1090,6 +1116,13 @@ def inject_user_message(
                     and not state.exit_armed
                 ):
                     _raise_if_injection_cancelled(cancellation)
+                    if submission_mode:
+                        from omnigent.harnesses.kimi_native.submission import submit_visible_draft
+
+                        submit_visible_draft(
+                            bridge_dir, socket_path, tmux_target, state, submission_mode, content
+                        )
+                        return
                     # A menu can mount after this capture; the remaining gap is one tmux call.
                     _run_tmux(socket_path, "send-keys", "-t", tmux_target, "Enter")
                     break

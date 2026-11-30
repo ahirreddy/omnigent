@@ -1046,7 +1046,7 @@ def harness_cli_installed(
     return _harness_cli_version_satisfies(spec, binary, timeout, raise_on_timeout=raise_on_timeout)
 
 
-def harness_cli_version(key: str) -> tuple[str | None, str | None]:
+def harness_cli_version(key: str, *, binary: str | None = None) -> tuple[str | None, str | None]:
     """Return the installed CLI's version string plus the declared range.
 
     Useful for human-readable status messages when the CLI is present but
@@ -1063,7 +1063,7 @@ def harness_cli_version(key: str) -> tuple[str | None, str | None]:
     spec = harness_install_spec(key)
     if spec is None:
         return None, None
-    binary = harness_cli_binary(key)
+    binary = binary or harness_cli_binary(key)
     if binary is None:
         return None, None
     version = _harness_cli_version_string(spec, binary)

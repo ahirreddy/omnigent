@@ -19,26 +19,19 @@ extension ComposerStore {
 
   /// Transfers a mid-turn draft using a confirmed native mode. Commands keep their normal routing.
   public func submitDraftToHarness(queueAfterTurn: Bool) -> Bool {
-    guard let modes = nativeSubmissionModes, queueAfterTurn ? modes.canQueue : modes.canSteer,
-      !draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"),
-      !draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
-    else { return false }
-    if queueAfterTurn, queue.items.contains(where: { nativeTransfers[$0.id] == nil }) {
+    if attachments.items.isEmpty
+      && (slashAction() != nil
+        || shellInput(text: text, permissionLevel: conversationFacts?()?.permissionLevel) != nil)
+    {
       return false
     }
-    guard let id = enqueueDraft() else { return true }
-    nativeTransfers[id] = queueAfterTurn ? .queue : .steer
-    Task { await transferNativeMessages() }
-    return true
-  }
-
-  func transferNativeMessages() async {
-    while !isSending, !isBlocked,
-      let next = queue.items.first(where: { nativeTransfers[$0.id] != nil }),
-      next.state == .queued, let timing = nativeTransfers[next.id]
-    {
-      guard await deliver(next.id, nativeTiming: timing) else { return }
+    guard let modes = nativeSubmissionModes, queueAfterTurn ? modes.canQueue : modes.canSteer else {
+      commandNotice = "This harness hasn't reported support for that submission mode."
+      return true
     }
+    guard !refusesDuringSend(), !isBlocked, !isStoppingSideChat else { return true }
+    _ = beginMessage(nativeTiming: queueAfterTurn ? .queue : .steer)
+    return true
   }
 
   /// Queues the draft and clears it.
@@ -88,7 +81,6 @@ extension ComposerStore {
       lastError = Self.queueError(error)
       return
     }
-    nativeTransfers.removeValue(forKey: id)
     discardHeldFiles(holdID)
   }
 
@@ -103,8 +95,7 @@ extension ComposerStore {
   /// Sends a queued message now: into the running turn, or again after a failure.
   /// - Parameter id: The message.
   public func sendQueuedNow(_ id: Int) async {
-    // Retrying a failed queue transfer must keep the originally chosen timing.
-    let mode = nativeTransfers[id] ?? (nativeSubmissionModes?.canSteer == true ? .steer : nil)
+    let mode: NativeTiming? = nativeSubmissionModes?.canSteer == true ? .steer : nil
     if await deliver(id, nativeTiming: mode) { await sendFollowUps() }
   }
 
@@ -116,7 +107,6 @@ extension ComposerStore {
       restoreHeldFiles(last.extras.holdID)
     else { return nil }
     queue.removeNewest()
-    nativeTransfers.removeValue(forKey: last.id)
     for path in last.extras.mentions { addMention(path) }
     return last.text
   }
@@ -133,7 +123,6 @@ extension ComposerStore {
   /// Sends the messages that were sent while another was in flight, oldest first, once it was
   /// accepted. Stops at the first that does not go out, so order is kept.
   func sendFollowUps() async {
-    await transferNativeMessages()
     while !isSending, !isBlocked,
       let next = queue.items.first(where: { followUps.contains($0.id) }), next.state == .queued
     {
@@ -160,7 +149,7 @@ extension ComposerStore {
   public func drainQueue(isRunning: Bool) async {
     guard let next = queue.next(isRunning: isRunning, isBlocked: isSending || isBlocked)
     else { return }
-    if await deliver(next.id, nativeTiming: nativeTransfers[next.id]) { await sendFollowUps() }
+    if await deliver(next.id) { await sendFollowUps() }
   }
 
   /// Takes the draft's uploaded files (into a core hold) and `@` paths for a queued message.
@@ -223,19 +212,19 @@ extension ComposerStore {
     let pendingRow = showSending(message.text, extras: message.extras)
     let withdrawFork = awaitsFork(message.text, extras: message.extras)
     do {
-      let sent = try await post(message, nativeTiming: nativeTiming)
+      let sent = try await postMessage(
+        message.text, extras: message.extras, harness: configuration?.harness, timing: nativeTiming)
       transcript?.messageAccepted(pendingRow, sent)
       setText(fromCore: sent.draft)
       queue.finish(id, failure: nil)
       followUps.remove(id)
-      nativeTransfers.removeValue(forKey: id)
       return true
     } catch {
       await eventsBeforeAnswer()
       withdrawFork?()
       transcript?.messageNotSent(pendingRow)
       let failure = coreError(error)
-      if failure.isHostOffline {
+      if nativeTiming == nil && failure.isHostOffline {
         queue.waitForHost(id)
         commandNotice = failure.message
         scheduleHostRecheck()
@@ -255,23 +244,22 @@ extension ComposerStore {
       }
       queue.finish(message.id, failure: nil)
       followUps.remove(message.id)
-      nativeTransfers.removeValue(forKey: message.id)
     }
     return settleConfirmedSend()
   }
 
-  private func post(_ item: MessageQueue.Item, nativeTiming: NativeTiming?) async throws
-    -> MessageSent
-  {
-    if let nativeTiming {
+  func postMessage(
+    _ text: String, extras: MessageQueue.Extras, harness: String?, timing: NativeTiming?
+  ) async throws -> MessageSent {
+    if let timing {
       return try await core.submitNativeMessage(
-        sessionId: sessionID, text: item.text, hold: item.extras.holdID,
-        harness: configuration?.harness, paths: item.extras.mentions,
-        queueAfterTurn: nativeTiming == .queue)
+        sessionId: sessionID, text: text, hold: extras.holdID,
+        harness: harness, paths: extras.mentions,
+        queueAfterTurn: timing == .queue)
     }
     return try await core.sendQueuedMessage(
-      sessionId: sessionID, text: item.text, hold: item.extras.holdID,
-      harness: configuration?.harness, paths: item.extras.mentions)
+      sessionId: sessionID, text: text, hold: extras.holdID,
+      harness: harness, paths: extras.mentions)
   }
 
   /// Why a message did not go out; an unclear send warns before a retry.

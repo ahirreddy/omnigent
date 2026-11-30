@@ -4652,8 +4652,49 @@ def create_runner_app(
             else _native_runtime.codex_native_bridge_dir(conv_id)
         )
 
+    async def _submission_harness_name(conv_id: str) -> str | None:
+        if harness := _session_harness_name(conv_id):
+            return harness
+        snapshot = await _session_snapshot(conv_id)
+        if not snapshot.ok:
+            return None
+        if harness := _session_harness_name(conv_id):
+            return harness
+        spec = await _resolve_session_agent_spec_or_none(conv_id)
+        return _session_harness_name(conv_id, spec=spec)
+
+    async def _submission_bridge_dir(conv_id: str, harness: str | None) -> Path | None:
+        from omnigent.native.native_dispatch import resolve_hook_for_key
+
+        if harness == "claude-native":
+            return await _claude_prompt_bridge_dir(conv_id)
+        if harness == "codex-native":
+            return await _codex_native_bridge_dir_for_session(conv_id)
+        if harness == "opencode-native":
+            from omnigent.harnesses.opencode_native.bridge import (
+                OPENCODE_NATIVE_BRIDGE_ID_LABEL_KEY,
+                bridge_dir_for_bridge_id,
+                read_bridge_state,
+            )
+
+            labels = await _session_labels_for_runner_spawn(
+                server_client=server_client, session_id=conv_id
+            )
+            directory = bridge_dir_for_bridge_id(
+                labels.get(OPENCODE_NATIVE_BRIDGE_ID_LABEL_KEY) or conv_id
+            )
+            state = read_bridge_state(directory)
+            return directory if state and state.session_id == conv_id else None
+        if harness and harness.endswith("-native"):
+            lookup = resolve_hook_for_key(harness.removesuffix("-native"), "submission_bridge_dir")
+            if lookup is not None:
+                return lookup(conv_id)
+        return None
+
     async def _native_submission_modes(conv_id: str) -> list[str]:
-        harness = _session_harness_name(conv_id)
+        from omnigent.native.native_dispatch import resolve_hook_for_key
+
+        harness = await _submission_harness_name(conv_id)
         if harness == "claude-native":
             from omnigent.harnesses.claude_native.bridge import read_active_session_id
             from omnigent.harnesses.claude_native.submission import submission_keys
@@ -4684,7 +4725,92 @@ def create_runner_app(
                     _logger.debug("Codex queue capability probe rejected", exc_info=True)
                 except (OSError, RuntimeError, WebSocketException, ValueError):
                     _logger.debug("Codex queue capability probe unavailable", exc_info=True)
+        elif harness and harness.endswith("-native"):
+            probe = resolve_hook_for_key(harness.removesuffix("-native"), "submission_modes")
+            bridge_dir = await _submission_bridge_dir(conv_id, harness) if probe else None
+            if probe is not None and bridge_dir is not None:
+                return await asyncio.to_thread(probe, bridge_dir)
         return []
+
+    async def _submit_native_input(conv_id: str, body: _JsonObject) -> Response:
+        from omnigent.runner.native import submission_receipts
+
+        def refused(detail: str) -> JSONResponse:
+            return JSONResponse(
+                {"error": "native_submission_refused", "detail": detail}, status_code=409
+            )
+
+        unconfirmed = JSONResponse(
+            {
+                "error": "native_submission_unconfirmed",
+                "detail": "The harness may have received this message.",
+            },
+            status_code=504,
+        )
+        identity = input_attributes(body)
+        message_id = identity.get("input_stable_id") or identity.get("pending_id")
+        harness = await _submission_harness_name(conv_id)
+        mode = body.get("native_submission_mode")
+        if not isinstance(mode, str) or mode not in ("queue", "steer"):
+            return refused("Choose an explicit native submission mode.")
+        if not isinstance(message_id, str) or harness is None:
+            return refused("This submission needs a live native session and a message ID.")
+        bridge_dir = await _submission_bridge_dir(conv_id, harness)
+        if bridge_dir is None or not bridge_dir.is_dir() or process_manager is None:
+            return refused("The native harness is unavailable.")
+        ownership = await asyncio.to_thread(
+            submission_receipts.claim, bridge_dir, conv_id, message_id, mode
+        )
+        if ownership == "accepted":
+            return JSONResponse(
+                {"acknowledged_by": "harness", "status": "duplicate"}, status_code=202
+            )
+        if ownership == "unconfirmed":
+            return unconfirmed
+        # Until the request leaves this runner, a rejection releases the claim for retry.
+        dispatched = False
+        try:
+            modes = await _native_submission_modes(conv_id)
+            if mode not in modes or _session_harness_name(conv_id) != harness:
+                return refused("The native harness does not support this submission mode.")
+            client = process_manager.registered_client(conv_id)
+            if client is None and conv_id not in _active_turns:
+                initialized = await _initialize_session(
+                    {"session_id": conv_id, "agent_id": body.get("agent_id")}
+                )
+                if initialized.status_code < 400:
+                    client = process_manager.registered_client(conv_id)
+            if client is None:
+                return refused("The native harness is starting. Retry once it is ready.")
+            content = body.get("content")
+            if isinstance(content, list):
+                body["content"] = await _resolve_forwarded_message_content(
+                    content, session_id=conv_id, server_client=server_client
+                )
+            body.setdefault("model", harness)
+            dispatched = True
+            try:
+                response = await client.post(
+                    f"/v1/sessions/{conv_id}/events", json=body, timeout=25
+                )
+            except (httpx.HTTPError, TimeoutError, ConnectionError):
+                return unconfirmed
+            if response.status_code == 204:
+                await asyncio.to_thread(
+                    submission_receipts.settle, bridge_dir, conv_id, message_id, accepted=True
+                )
+                return JSONResponse(
+                    {"acknowledged_by": "harness", "status": "accepted"}, status_code=202
+                )
+            if 400 <= response.status_code < 500:
+                dispatched = False
+                return refused("The native harness refused this submission.")
+            return unconfirmed
+        finally:
+            if not dispatched:
+                await asyncio.to_thread(
+                    submission_receipts.settle, bridge_dir, conv_id, message_id, accepted=False
+                )
 
     def _codex_goal_bridge_is_inactive(conv_id: str, state: CodexNativeBridgeState) -> bool:
         """Recognize an unloaded bridge without a recorded startup failure."""
@@ -8243,15 +8369,12 @@ def create_runner_app(
             extra={"session_id": conversation_id},
         )
         if body_type == "native_submission_modes":
-            return JSONResponse({"modes": await _native_submission_modes(conversation_id)})
-        if body_type == "native_submission":
-            if body.get("native_submission_mode") not in await _native_submission_modes(
-                conversation_id
-            ):
-                return JSONResponse(
-                    status_code=409, content={"error": "unsupported_submission_mode"}
-                )
-            body_type = body["type"] = "message"
+            return JSONResponse(
+                {
+                    "acknowledged_by": "harness",
+                    "modes": await _native_submission_modes(conversation_id),
+                }
+            )
         if body_type == "codex_side_chat_resume":
             from websockets.exceptions import WebSocketException
 
@@ -8440,7 +8563,7 @@ def create_runner_app(
                     extra={"session_id": conversation_id},
                 )
                 return Response(status_code=202)
-        if body_type == "message" or body_type is None:
+        if body_type in ("native_submission", "message", None):
             if not isinstance(body, dict):
                 return JSONResponse(
                     status_code=400,
@@ -8452,7 +8575,7 @@ def create_runner_app(
             message_body = _TurnMessage(body, current_scheduled_run())
             message_body["conversation_id"] = conversation_id
 
-            if _is_native_harness(conversation_id):
+            if body_type != "native_submission" and _is_native_harness(conversation_id):
                 resource_registry.note_session_turn_started(conversation_id)
 
             _seq = _ingest_next_seq.get(conversation_id, 0)
@@ -8465,6 +8588,8 @@ def create_runner_app(
                 while _ingest_now_serving.get(conversation_id, 0) != _seq:
                     await _cond.wait()
             try:
+                if body_type == "native_submission":
+                    return await _submit_native_input(conversation_id, message_body)
                 if _message_already_taken(conversation_id, message_body):
                     _logger.info(
                         "post_session_events: dropping repeated forward conv=%s pending_id=%s",

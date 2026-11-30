@@ -530,6 +530,37 @@ async def test_enqueue_session_message_rejects_stale_session_after_clear(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode,keys", [("queue", ("C-x", "Enter")), ("steer", ("C-x", "C-s"))])
+async def test_explicit_native_submission_uses_only_the_requested_binding(
+    tmp_path, monkeypatch, mode, keys
+):
+    from omnigent.harnesses.claude_native import submission
+    from omnigent.inner.executor import InjectionDeliveryAmbiguous
+
+    sent = []
+
+    def inject(_bridge, *, content, submit_keys):
+        sent.append((content, submit_keys))
+        if content == "uncertain":
+            raise RuntimeError("pane closed after submit")
+
+    monkeypatch.setattr(
+        submission,
+        "submission_keys",
+        lambda _bridge, requested: keys if requested == mode else None,
+    )
+    monkeypatch.setattr(claude_native_executor, "inject_user_message", inject)
+    executor = ClaudeNativeExecutor(tmp_path)
+    assert await executor.submit_native_message(
+        mode, [{"type": "input_text", "text": "follow up"}]
+    )
+    assert not await executor.submit_native_message("unsupported", "not delivered")
+    with pytest.raises(InjectionDeliveryAmbiguous):
+        await executor.submit_native_message(mode, "uncertain")
+    assert sent == [("follow up", keys), ("uncertain", keys)]
+
+
+@pytest.mark.asyncio
 async def test_enqueue_session_message_injects_steering_into_terminal(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

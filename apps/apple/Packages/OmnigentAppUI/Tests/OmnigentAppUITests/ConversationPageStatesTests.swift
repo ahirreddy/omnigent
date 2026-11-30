@@ -38,6 +38,40 @@ extension ConversationWiringTests {
       livenessSheets: SessionLivenessSheets())
   }
 
+  @Test("An open composer discovers native timing when a turn starts and follows later changes")
+  func runningSubmissionModes() async throws {
+    let server = threeSessionServer()
+    let path = "/v1/sessions/conv_a/native_submission_modes"
+    server.route(
+      "/v1/info",
+      .json(
+        #"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message","steer_message"]}"#
+      ))
+    server.route(path, .json(#"{"acknowledged_by":"harness","modes":[]}"#))
+    let wired = try await wired(server)
+    let screen = OffscreenWindow(wired.container, width: 900, height: 650)
+    defer { screen.close() }
+    let composer = wired.store.composer
+    try await settle(screen, until: "the idle capability read") {
+      !server.requests("GET", path).isEmpty
+    }
+    #expect(!composer.supportsBusyQueue)
+    let idleReads = server.requests("GET", path).count
+    server.route(path, .json(#"{"acknowledged_by":"harness","modes":["queue","steer"]}"#))
+    var header = try #require(wired.store.header)
+    header.status = .running
+    wired.store.apply(
+      revision: 2, change: TranscriptChange(rows: [], header: header, sections: nil))
+    try await settle(screen, until: "native queue and steer on the same mounted composer") {
+      composer.supportsBusyQueue && composer.supportsSteering
+    }
+    #expect(server.requests("GET", path).count > idleReads)
+    server.route(path, .json(#"{"acknowledged_by":"harness","modes":["queue"]}"#))
+    try await settle(screen, until: "the native queue changed", timeout: .seconds(10)) {
+      composer.supportsBusyQueue && !composer.supportsSteering
+    }
+  }
+
   @Test("The agent's name, tools and policies reach the page once read")
   func agentDetails() async throws {
     let server = threeSessionServer()

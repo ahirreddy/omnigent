@@ -48,6 +48,7 @@ import {
   nativeShellHarness,
   ownerOnlyShellHarness,
   useComposerHighlight,
+  isTimedFollowUp,
   usePublishComposerCommands,
 } from "@/components/composer/composerHighlight";
 import {
@@ -105,6 +106,7 @@ import { getProject } from "@/lib/projectsApi";
 import { PROJECT_LABEL_KEY } from "@/lib/sessionListCache";
 import {
   takeFailedSendDraft,
+  nativeRetryMode,
   consumePendingInitialPrompt,
   holdsInitialDraft,
   isStaleTempConvId,
@@ -129,13 +131,16 @@ import { isRetryableRequestError } from "@/lib/queryRetry";
 import { useTrueForAtMost } from "@/hooks/useTrueForAtMost";
 import { nativeCodingAgentForHarness, WRAPPER_LABEL_KEY } from "@/lib/nativeCodingAgents";
 import {
-  isSideChatCommand,
   newPendingSideChatId,
   SIDE_CHAT_COMMAND_PREFIX,
   supportsSideChat,
   usesNativeSideChatFork,
 } from "@/lib/sideChat";
-import { type ComposerSendOptions, shouldQueueSend } from "@/lib/messageQueue";
+import {
+  NativeSubmissionActions,
+  useNativeSubmissionModes,
+} from "@/components/composer/NativeSubmissionActions";
+import type { ComposerSendOptions } from "@/lib/messageQueue";
 import { readAlwaysSteer } from "@/lib/alwaysSteerPreferences";
 import { skillInvocationPrefix } from "@/lib/harnessSetup";
 import { readSubmitWithModEnter } from "@/lib/composerSendShortcutPreferences";
@@ -983,6 +988,13 @@ export function ChatPage() {
       if (!agentId) return;
       // No server session yet (still creating) — nothing to POST to.
       if (isTempConvId(effectiveConvId)) return;
+      const chat = useChatStore.getState();
+      const busy =
+        chat.status === "streaming" || chat.sessionStatus === "running" || holdsInitialDraft(chat);
+      if (busy && effectiveConvId && isUnreachable) {
+        void reconnect();
+        return;
+      }
       // An unbound coding clone (fork-source label) needs a directory before
       // it can run: open the picker and stash this message to replay after
       // the bind. Pin the prompt to THIS session so it replays here, never
@@ -1009,32 +1021,22 @@ export function ChatPage() {
         }
         return;
       }
-      // Queue instead of POSTing now (see shouldQueueSend). enqueueMessage flushes
-      // FIFO immediately when genuinely idle, so nothing stalls. With the
-      // always-steer preference on, a mid-turn follow-up skips the queue and is
-      // POSTed now instead.
-      const chat = useChatStore.getState();
-      // A codex /side command opens its own side chat off the parent thread, so
-      // it must POST now even mid-turn rather than park in the queue (see the
-      // matching gate in the store's send()). Only the native-fork harness
-      // routes /side through send; generic /side is intercepted in the composer.
-      const opensSideChat =
-        usesNativeSideChatFork(chat.sessionHarness) && isSideChatCommand(text.trim());
-      if (
-        shouldQueueSend(
-          chat.conversationId,
-          chat.status,
-          chat.sessionStatus,
-          chat.queuedMessages,
-          readAlwaysSteer() && options?.queue !== true,
-          opensSideChat,
-          holdsInitialDraft(chat),
+      const nativeMode =
+        options?.nativeMode ??
+        (busy &&
+        isTimedFollowUp(
+          text,
+          files,
+          chat.sessionHarness,
+          chat.isNativeTerminalSession ||
+            (chat.sessionHarness === "claude-sdk" && text.trim() === "/compact"),
         )
-      ) {
-        chat.enqueueMessage(text, files, replyDraft, effectiveConvId);
-        return;
-      }
-      void useChatStore.getState().send(text, agentId, files, {
+          ? readAlwaysSteer() && !options?.queue
+            ? "steer"
+            : "queue"
+          : undefined);
+      void chat.send(text, agentId, files, {
+        ...(nativeMode ? { nativeMode } : {}),
         pinnedConversationId: effectiveConvId,
         replyDraft,
         onConversationCreated: (newId) => {
@@ -3418,11 +3420,30 @@ function ComposerImpl(
     textareaNode: tailTextareaNode,
     sendContext: { ...sendContext, quotes: draft.quotes },
   });
+  const timedDraft = isTimedFollowUp(
+    outgoingClassifyText,
+    attachedFiles,
+    sessionHarness,
+    highlight.input["data-slash-command"] === "true" || isNativeWrapper,
+  );
+  const retryMode = nativeRetryMode(
+    restoredSendDraft,
+    composerSessionId,
+    outgoingClassifyText,
+    attachedFiles,
+    storedReplyDraft,
+  );
+  const busyForSend = isWorking || status === "streaming";
+  const showNativeTiming = timedDraft && (busyForSend || !!retryMode);
+
   const hasDraft =
     fullText.trim().length > 0 ||
     attachedFiles.length > 0 ||
     hasMentions ||
     localReviewComments.length > 0;
+  const submission = useNativeSubmissionModes(
+    hasDraft && timedDraft && busyForSend && !isReadOnly && !unreachable ? composerSessionId : null,
+  );
   const showInterruptButton =
     isWorking &&
     (!hasDraft ||
@@ -3618,14 +3639,7 @@ function ComposerImpl(
         const chat = useChatStore.getState();
         if (
           sessionHarness === "codex-native" &&
-          (chat.status === "streaming" || chat.sessionStatus === "running") &&
-          !shouldQueueSend(
-            chat.conversationId,
-            chat.status,
-            chat.sessionStatus,
-            chat.queuedMessages,
-            readAlwaysSteer(),
-          )
+          (chat.status === "streaming" || chat.sessionStatus === "running")
         ) {
           toast.error("Compact is disabled while a chat is in progress", { richColors: true });
           return true;
@@ -4148,6 +4162,7 @@ function ComposerImpl(
   const submit = ({
     resetNativeInputSession = false,
     queue = false,
+    nativeMode,
   }: { resetNativeInputSession?: boolean } & ComposerSendOptions = {}) => {
     // The /btw overlay locks the composer — never send while it's open.
     if (composerLockedByBtw) return;
@@ -4317,9 +4332,23 @@ function ComposerImpl(
     // server queues the message and delivers it to the running task
     // (or starts a fresh one once the current drains). Escape still
     // interrupts.
+    if (showNativeTiming && unreachable) {
+      setCommandError("Reconnect the host before sending this message.");
+      return;
+    }
+    if (hasPendingInitialMessage) {
+      setCommandError("Wait for the harness to start before sending a follow-up.");
+      return;
+    }
+    const mode = showNativeTiming
+      ? (retryMode ?? nativeMode ?? (queue || !readAlwaysSteer() ? "queue" : "steer"))
+      : undefined;
+    if (mode && !retryMode && !submission.modes?.includes(mode)) return;
     if (trimmed) appendEntry(fullText, storedReplyDraft);
     const sendFiles = attachedFiles.length > 0 ? attachedFiles : undefined;
-    if (queue) {
+    if (mode) {
+      onSend(outgoing.text, sendFiles, outgoing.replyDraft, { nativeMode: mode });
+    } else if (queue) {
       onSend(outgoing.text, sendFiles, outgoing.replyDraft, { queue });
     } else if (draft.quotes.length > 0) {
       onSend(outgoing.text, sendFiles, outgoing.replyDraft);
@@ -4454,11 +4483,13 @@ function ComposerImpl(
       shouldSteerAllFromKeyboard,
     }: ComposerKeyIntent,
   ) => {
-    // Mod+Enter inverts Always steer mid-turn: with it on, the draft waits in the
-    // queue; otherwise the draft joins the queue tail (or sends when idle) and the
-    // whole queue is steered into the running turn.
+    // The alternate shortcut inverts the preferred timing for this draft.
     if (conversationId !== null && !hasPendingElicitation && shouldSteerAllFromKeyboard) {
       e.preventDefault();
+      if (showNativeTiming && hasDraft) {
+        if (!mentionListingPending) submit({ nativeMode: readAlwaysSteer() ? "queue" : "steer" });
+        return;
+      }
       // An empty composer has nothing to queue, so it still steers the backlog.
       if (hasDraft && isWorking && readAlwaysSteer()) {
         if (!mentionListingPending) submit({ queue: true });
@@ -4752,7 +4783,7 @@ function ComposerImpl(
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
                       : isStreaming
-                        ? "Send a follow-up (queued) — Esc to stop"
+                        ? "Send a follow-up — Esc to stop"
                         : readyPlaceholder,
           rows: 1,
           heightMode: draft.quotes.length > 0 && replyDocument === null ? "unbounded" : "compact",
@@ -5102,41 +5133,57 @@ function ComposerImpl(
                   resetCursor();
                 }}
               />
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <ComposerSendButton
-                      interrupt={showInterruptButton}
-                      disabled={
-                        showInterruptButton
-                          ? isReadOnly
-                          : !hasDraft ||
-                            disabled ||
-                            isReadOnly ||
-                            sendDisabledReason !== null ||
-                            hasPendingElicitation
-                      }
-                      title={showInterruptButton ? undefined : (sendDisabledReason ?? undefined)}
-                      label={showInterruptButton ? "Interrupt" : "Send"}
-                    />
-                  </TooltipTrigger>
-                  {showInterruptButton ? (
-                    // The message box takes Esc to interrupt, so not while it's disabled
-                    // or while dictation listens (Esc then cancels the take).
-                    <KeyboardShortcutTooltipContent
-                      label="Interrupt"
-                      keys={inputDisabled || dictating ? [] : [ESC_KEY]}
-                    />
-                  ) : (
-                    !preventsKeyboardSubmit && (
-                      <KeyboardShortcutTooltipContent
-                        label="Send"
-                        keys={composerSendShortcutKeys(submitWithModEnter)}
+              {showNativeTiming && !showInterruptButton ? (
+                <NativeSubmissionActions
+                  submission={submission}
+                  retryMode={retryMode}
+                  disabled={
+                    !hasDraft ||
+                    disabled ||
+                    unreachable ||
+                    isReadOnly ||
+                    sendDisabledReason !== null ||
+                    hasPendingElicitation
+                  }
+                  onSend={(mode) => submit({ nativeMode: mode, resetNativeInputSession: true })}
+                />
+              ) : (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <ComposerSendButton
+                        interrupt={showInterruptButton}
+                        disabled={
+                          showInterruptButton
+                            ? isReadOnly
+                            : !hasDraft ||
+                              disabled ||
+                              isReadOnly ||
+                              sendDisabledReason !== null ||
+                              hasPendingElicitation
+                        }
+                        title={showInterruptButton ? undefined : (sendDisabledReason ?? undefined)}
+                        label={showInterruptButton ? "Interrupt" : "Send"}
                       />
-                    )
-                  )}
-                </Tooltip>
-              </TooltipProvider>
+                    </TooltipTrigger>
+                    {showInterruptButton ? (
+                      // The message box takes Esc to interrupt, so not while it's disabled
+                      // or while dictation listens (Esc then cancels the take).
+                      <KeyboardShortcutTooltipContent
+                        label="Interrupt"
+                        keys={inputDisabled || dictating ? [] : [ESC_KEY]}
+                      />
+                    ) : (
+                      !preventsKeyboardSubmit && (
+                        <KeyboardShortcutTooltipContent
+                          label="Send"
+                          keys={composerSendShortcutKeys(submitWithModEnter)}
+                        />
+                      )
+                    )}
+                  </Tooltip>
+                </TooltipProvider>
+              )}
             </>
           ),
           testId: "composer-action-row",

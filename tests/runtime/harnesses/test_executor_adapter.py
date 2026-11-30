@@ -4929,6 +4929,43 @@ async def _live_mcp_client(adapter: Any) -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_timed_submission_route_acknowledges_the_executor(mode):
+    from omnigent.inner.executor import InjectionDeliveryAmbiguous
+    from omnigent.native.input_diagnostics import current_input_attributes
+    from omnigent.runtime.harnesses._executor_adapter import ExecutorAdapter
+
+    content = [
+        {"type": "input_text", "text": "follow up"},
+        {"type": "input_file", "file_id": "file_a"},
+    ]
+    observations = []
+
+    class TimedExecutor:
+        async def submit_native_message(self, timing, blocks):
+            observations.append((timing, blocks, current_input_attributes()["input_stable_id"]))
+            if len(observations) >= 3:
+                raise InjectionDeliveryAmbiguous("lost")
+            return len(observations) == 1
+
+    adapter = ExecutorAdapter(executor_factory=TimedExecutor, session_key="conv_live_mcp")
+    async with _live_mcp_client(adapter) as client:
+        for status in (204, 409, 504):
+            response = await client.post(
+                "/v1/sessions/conv_live_mcp/events",
+                json={
+                    "type": "native_submission",
+                    "role": "user",
+                    "model": "agent",
+                    "content": content,
+                    "input_stable_id": "a" * 32,
+                    "native_submission_mode": mode,
+                },
+            )
+            assert response.status_code == status, response.text
+    assert observations == [(mode, content, "a" * 32)] * 3
+
+
 async def test_live_mcp_routes_reach_only_an_executor_that_reports_them() -> None:
     from omnigent.inner.executor import (
         LiveMcpHarnessNotRunning,

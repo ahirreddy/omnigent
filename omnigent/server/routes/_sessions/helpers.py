@@ -9233,6 +9233,7 @@ class _SessionEventDispatchResult:
     item_id: str | None
     pending_id: str | None
     accepted: bool = True
+    harness_acknowledged: bool = False
 
 
 def _extract_persistent_item_from_sse(

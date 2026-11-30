@@ -1,11 +1,14 @@
 // Sends this tab hasn't seen answered, and queued messages, per session in sessionStorage.
 // The server can hold a POST for minutes (a sandbox launch or wake) without persisting
 // it, and the queue lives in memory, so a reload would otherwise lose the text.
+import type { NativeSubmissionMode } from "./messageQueue";
 import { isPageHiding } from "./pageLifecycle";
 import { readComposerDraft, type StoredReplyDraft } from "./replyDraft";
 
 export interface UnsentSend {
   stableId: string;
+  nativeMode?: NativeSubmissionMode;
+  hadFiles?: boolean;
   text: string;
   replyDraft?: StoredReplyDraft;
   /** The sender (`getCurrentUserId`), so another account in this tab can't recover it. */
@@ -13,6 +16,7 @@ export interface UnsentSend {
 }
 
 const UNSENT_SENDS_KEY = "omnigent.unsentSends";
+const UNCONFIRMED_NATIVE_KEY = "omnigent.unconfirmedNativeSends";
 const QUEUED_SENDS_KEY = "omnigent.queuedSends";
 
 function parseSend(entry: unknown): UnsentSend | null {
@@ -21,7 +25,15 @@ function parseSend(entry: unknown): UnsentSend | null {
   const { stableId, authorId } = entry as { stableId?: unknown; authorId?: unknown };
   // A record with no sender can't be matched to the viewer.
   if (typeof stableId !== "string" || typeof authorId !== "string") return null;
-  return { ...draft, stableId, authorId };
+  const { nativeMode: mode, hadFiles } = entry as { nativeMode?: unknown; hadFiles?: unknown };
+  return {
+    ...draft,
+    stableId,
+    authorId,
+    ...(mode === "queue" || mode === "steer"
+      ? { nativeMode: mode, ...(hadFiles === true ? { hadFiles: true } : {}) }
+      : {}),
+  };
 }
 
 /**
@@ -68,22 +80,55 @@ function write(records: Record<string, unknown>, key: string): void {
 }
 
 /** Record a message about to be POSTed. Each message keeps its own record, keyed by its id. */
-export function rememberUnsentSend(conversationId: string, send: UnsentSend): void {
-  const records = read(UNSENT_SENDS_KEY, parseUnsentList);
+function remember(key: string, conversationId: string, send: UnsentSend): void {
+  const records = read(key, parseUnsentList);
   const others = (records[conversationId] ?? []).filter((r) => r.stableId !== send.stableId);
-  write({ ...records, [conversationId]: [...others, send] }, UNSENT_SENDS_KEY);
+  write({ ...records, [conversationId]: [...others, send] }, key);
 }
 
 /** Drop one message's record once this tab has seen that send settle. Other records stay. */
-export function forgetUnsentSend(conversationId: string, stableId: string): void {
+function forget(key: string, conversationId: string, stableId: string): void {
   // A page going away aborts its open sends; their records stay for the next page.
   if (isPageHiding()) return;
-  const records = read(UNSENT_SENDS_KEY, parseUnsentList);
+  const records = read(key, parseUnsentList);
   const left = (records[conversationId] ?? []).filter((r) => r.stableId !== stableId);
   if (left.length === (records[conversationId] ?? []).length) return;
   const next = Object.fromEntries(Object.entries(records).filter(([id]) => id !== conversationId));
   if (left.length > 0) next[conversationId] = left;
-  write(next, UNSENT_SENDS_KEY);
+  write(next, key);
+}
+
+export function rememberUnsentSend(conversationId: string, send: UnsentSend): void {
+  remember(UNSENT_SENDS_KEY, conversationId, send);
+}
+
+export function forgetUnsentSend(conversationId: string, stableId: string): void {
+  forget(UNSENT_SENDS_KEY, conversationId, stableId);
+}
+
+/** Retry identity survives a reload after the server's reply was lost. Never auto-dispatch it. */
+export function rememberUnconfirmedNativeSend(conversationId: string, send: UnsentSend): void {
+  remember(UNCONFIRMED_NATIVE_KEY, conversationId, send);
+}
+
+export function forgetUnconfirmedNativeSend(conversationId: string, stableId: string): void {
+  forget(UNCONFIRMED_NATIVE_KEY, conversationId, stableId);
+}
+
+export function unconfirmedNativeSend(
+  conversationId: string,
+  authorId: string,
+  text: string,
+  replyDraft?: StoredReplyDraft,
+) {
+  const sends = read(UNCONFIRMED_NATIVE_KEY, parseUnsentList)[conversationId];
+  return sends?.find(
+    (send) =>
+      send.nativeMode &&
+      send.authorId === authorId &&
+      send.text === text &&
+      JSON.stringify(send.replyDraft) === JSON.stringify(replyDraft),
+  );
 }
 
 /** Every unsent message a session's records hold, in the order they were sent. */
@@ -117,4 +162,5 @@ export function peekQueuedSends(conversationId: string): UnsentSend[] {
 export function clearUnsentSends(): void {
   write({}, UNSENT_SENDS_KEY);
   write({}, QUEUED_SENDS_KEY);
+  write({}, UNCONFIRMED_NATIVE_KEY);
 }

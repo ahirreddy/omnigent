@@ -35,6 +35,7 @@ enum ComposerAdapter {
       queue: composer.queue.items.map(queued),
       submitWithCommandReturn: submitWithCommandReturn,
       context: context(store, server: server), canSteer: composer.supportsSteering)
+    state.canQueueWhileRunning = composer.supportsBusyQueue
     state.isReadOnly = isReadOnly(store)
     state.configuration?.busyReason = configurationBusyReason(store)
     // With no model chosen and no default named, the model it has been running on is shown.

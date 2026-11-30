@@ -12,6 +12,7 @@ per-spawn MCP config), so the MCP-config tests have no analogue here.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from inspect import signature
@@ -33,7 +34,7 @@ from omnigent.harnesses.kimi_native.bridge import (
     write_tmux_target,
 )
 from omnigent.inner import kimi_native_executor
-from omnigent.inner.executor import ExecutorError
+from omnigent.inner.executor import ExecutorError, InjectionDeliveryAmbiguous
 from omnigent.inner.kimi_native_executor import (
     KimiNativeExecutor,
     _content_to_text,
@@ -669,6 +670,7 @@ class TestUserMessageInjection:
         tmp_path: Path,
         *,
         submit_after_enters: int | None,
+        accept_key: str = "Enter",
         content: str = "fix the flaky test",
         initial_content: str = "",
         empty_captures_after_submit: int = 0,
@@ -752,7 +754,7 @@ class TestUserMessageInjection:
                 tui["pane"] = _editor_pane("" if clear_verifies else "leftover draft")
                 if cancel_after_clear is not None:
                     cancel_after_clear.set()
-            elif args[-1] == "Enter":
+            elif args[-1] == accept_key:
                 if raise_on_enter:
                     raise AssertionError("stale Enter reached the test menu")
                 enters["count"] += 1
@@ -762,6 +764,71 @@ class TestUserMessageInjection:
 
         monkeypatch.setattr(kimi_native_bridge, "_run_tmux", _run_tmux)
         return sent
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("mode", "key", "receipt"),
+        [
+            ("queue", "C-q", True),
+            ("steer", "C-s", True),
+            ("queue", "C-q", False),
+            ("steer", "C-s", False),
+        ],
+    )
+    async def test_timed_submission_requires_native_receipt(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, key: str, receipt: bool
+    ) -> None:
+        text = "fix the flaky test"
+        directory = tmp_path / "bridge"
+        wire = tmp_path / "wire.jsonl"
+        steer = (
+            json.dumps({"type": "turn.steer", "input": [{"type": "text", "text": text}]}) + "\n"
+        )
+        wire.write_text(steer)
+        sent = self._stub_tui(monkeypatch, tmp_path, submit_after_enters=1, accept_key=key)
+        write_tmux_target(
+            directory, socket_path=Path("/tmp/x/tmux.sock"), tmux_target="main", version="2.7.0"
+        )
+        (directory / "kimi_forwarder.json").write_text(
+            json.dumps({"wire_path": str(wire), "last_line": 1, "offset": 0, "turn_open": True})
+        )
+        original_send = kimi_native_bridge._run_tmux
+        original_capture = kimi_native_bridge._capture_pane
+        queued = False
+
+        def send(socket: str, *args: str) -> None:
+            nonlocal queued
+            original_send(socket, *args)
+            if args[-1] == key and receipt:
+                if mode == "queue":
+                    queued = True
+                else:
+                    with wire.open("a") as output:
+                        output.write(steer)
+
+        def capture(socket: str, target: str) -> str:
+            # Another queue entry prevents Ctrl-S from steering just this draft.
+            rows = f"❯ {text}\n↑ to edit · ctrl-s to steer immediately\n" if queued else ""
+            return rows + original_capture(socket, target)
+
+        monkeypatch.setattr(kimi_native_bridge, "_run_tmux", send)
+        monkeypatch.setattr(kimi_native_bridge, "_capture_pane", capture)
+        assert kimi_native_bridge.kimi_submission_modes(directory) == ["queue", "steer"]
+        executor = KimiNativeExecutor(directory)
+        if receipt:
+            assert await executor.submit_native_message(mode, text)
+        else:
+            with pytest.raises(InjectionDeliveryAmbiguous):
+                await executor.submit_native_message(mode, text)
+        assert [args[-1] for args in sent if args[0] == "send-keys"] == [key]
+        if queued:
+            assert kimi_native_bridge.kimi_submission_modes(directory) == ["queue"]
+            assert not await executor.submit_native_message("steer", "later")
+            assert [args[-1] for args in sent if args[0] == "send-keys"] == [key]
+        write_tmux_target(
+            directory, socket_path=Path("/tmp/x/tmux.sock"), tmux_target="main", version="0.34.0"
+        )
+        assert not kimi_native_bridge.kimi_submission_modes(directory)
 
     def test_retries_enter_until_draft_leaves_input_box(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

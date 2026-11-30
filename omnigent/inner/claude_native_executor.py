@@ -51,6 +51,7 @@ from omnigent.inner.executor import (
     ExecutorError,
     ExecutorEvent,
     ExecutorWait,
+    InjectionDeliveryAmbiguous,
     Message,
     TextChunk,
     ToolSpec,
@@ -153,6 +154,31 @@ class ClaudeNativeExecutor(Executor):
     def supports_live_message_queue(self) -> bool:
         """:returns: ``True`` because messages can be injected mid-turn."""
         return True
+
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        from omnigent.harnesses.claude_native.submission import submission_keys
+
+        async with self._inject_lock:
+            if self._holding_message or not _session_is_active(
+                self._bridge_dir, self._request_session_id
+            ):
+                return False
+            keys = await asyncio.to_thread(submission_keys, self._bridge_dir, mode)
+            text = _content_to_text(content, self._bridge_dir)
+            if not keys or not text or is_auth_slash_command(text):
+                return False
+            try:
+                await self._inject_prompt(text, framework_notices(content), keys)
+            except (
+                ClaudeMessageNotAccepted,
+                ClaudeTerminalDialog,
+                ClaudeUserPromptPending,
+                TmuxSessionNotAdvertised,
+            ):
+                return False
+            except RuntimeError as exc:
+                raise InjectionDeliveryAmbiguous(str(exc)) from exc
+            return True
 
     async def enqueue_session_message(self, session_key: str, content: EnqueuedContent) -> bool:
         """

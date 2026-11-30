@@ -1962,6 +1962,19 @@ class TestForwardLoopEdges:
         monkeypatch.setattr(fwd, "_post_reasoning_item", _fake_item)
         monkeypatch.setattr(fwd, "_post_external_session_status", _fake_status)
 
+    async def test_steer_is_mirrored_inside_the_running_turn(self, tmp_path: Path) -> None:
+        rows = [
+            _prompt_row(),
+            _tool_call_row(),
+            {**_prompt_row("change direction"), "type": "turn.steer"},
+        ]
+        await _drive_loop_until(tmp_path, rows, lambda: len(self.items) == 2)
+        assert self.items == ["kimi:turn:0", "kimi:steer:2"]
+        assert self.statuses == []
+        state = _read_state(tmp_path / "bridge")
+        assert state is not None
+        assert (state.turn_seq, state.turn_open, state.tools_in_flight) == (1, True, 1)
+
     async def test_turn_ended_failed_posts_failed_edge(self, tmp_path: Path) -> None:
         rows = [_prompt_row(), _assistant_row("u1", "partial"), _turn_ended_row("failed")]
         await _drive_loop_until(tmp_path, rows, lambda: bool(self.statuses))

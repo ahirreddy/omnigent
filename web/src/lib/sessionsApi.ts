@@ -59,6 +59,8 @@ export interface ElicitResult {
 
 /** Response body of `POST /v1/sessions/{id}/events` (202 Accepted). */
 export interface PostEventResponse {
+  /** Receipt from the live harness for an explicit timing request. */
+  acknowledgedBy?: "harness";
   /** True for item-typed events (persisted); false for interrupt / approval. */
   queued: boolean;
   /**
@@ -535,6 +537,7 @@ export async function apiErrorFromResponse(res: Response): Promise<ApiError> {
 
 function postEventResponseFromWire(wire: {
   queued: boolean;
+  acknowledged_by?: unknown;
   item_id?: string;
   denied?: boolean;
   pending_id?: string;
@@ -544,6 +547,7 @@ function postEventResponseFromWire(wire: {
 }): PostEventResponse {
   return {
     queued: wire.queued,
+    ...(wire.acknowledged_by === "harness" ? { acknowledgedBy: "harness" as const } : {}),
     itemId: wire.item_id,
     denied: wire.denied,
     pendingId: wire.pending_id,
@@ -1871,6 +1875,7 @@ export async function postEvent(
     throw error;
   })) as {
     queued: boolean;
+    acknowledged_by?: unknown;
     item_id?: string;
     denied?: boolean;
     pending_id?: string;
@@ -1879,6 +1884,27 @@ export async function postEvent(
     session_id?: string;
   };
   return postEventResponseFromWire(body);
+}
+
+/** Timing choices the currently attached native harness can deliver. */
+export async function getNativeSubmissionCapabilities(sessionId: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(8000);
+  const response = await authenticatedFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/native_submission_modes`,
+    { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+  );
+  if (response.status === 404) return null;
+  const { modes, acknowledged_by } = await readJsonOrThrow<{
+    modes?: unknown;
+    acknowledged_by?: unknown;
+  }>(response);
+  if (acknowledged_by !== "harness") return null;
+  if (!Array.isArray(modes)) throw new Error("Invalid submission modes");
+  return modes.filter((mode): mode is "queue" | "steer" => mode === "queue" || mode === "steer");
+}
+
+export async function getNativeSubmissionModes(sessionId: string, signal?: AbortSignal) {
+  return (await getNativeSubmissionCapabilities(sessionId, signal)) ?? [];
 }
 
 /**

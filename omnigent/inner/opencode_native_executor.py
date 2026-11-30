@@ -18,12 +18,17 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+import httpx
+
 from omnigent.harnesses.opencode_native.bridge import (
     OPENCODE_NATIVE_BRIDGE_DIR_ENV_VAR,
     OPENCODE_NATIVE_REQUEST_SESSION_ID_ENV_VAR,
     read_bridge_state,
 )
+from omnigent.harnesses.opencode_native.client import OpenCodeClientError
 from omnigent.harnesses.opencode_native.http_transport import OpenCodeHttpTransport
+from omnigent.inner.executor import EnqueuedContent, InjectionDeliveryAmbiguous
+from omnigent.native.input_diagnostics import current_input_attributes
 from omnigent.native.native_server_harness import NativeServerHarness
 from omnigent.native.native_server_transport import NativePrompt
 
@@ -51,6 +56,44 @@ class OpenCodeNativeExecutor(NativeServerHarness):
             resolve_session_id=self._resolve_opencode_session_id,
             build_prompt=self._build_prompt_with_model_override,
         )
+
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        """Submit directly to the OpenCode inbox and match its native receipt."""
+        identity = current_input_attributes()
+        stable_id = identity.get("input_stable_id") or identity.get("pending_id")
+        if mode not in ("queue", "steer") or not isinstance(stable_id, str):
+            return False
+        async with self._inject_lock:
+            state = read_bridge_state(self._bridge_dir)
+            if (
+                state is None
+                or state.status != "busy"
+                or not _session_is_active(state.session_id, self._request_session_id)
+            ):
+                return False
+            prompt = self._build_prompt_with_model_override(content)
+            if prompt is None or prompt.is_empty():
+                return False
+            message_id = f"msg_{stable_id}"
+            prompt = dataclasses.replace(
+                prompt, metadata={"delivery": mode, "message_id": message_id}
+            )
+            try:
+                entry = await self.transport.send_prompt(state.opencode_session_id, prompt)
+            except OpenCodeClientError as error:
+                if error.status_code is not None and 400 <= error.status_code < 500:
+                    return False
+                raise InjectionDeliveryAmbiguous("OpenCode did not confirm the prompt.") from error
+            except httpx.TransportError as error:
+                raise InjectionDeliveryAmbiguous("OpenCode did not confirm the prompt.") from error
+            if not isinstance(entry, Mapping) or (
+                entry.get("id"),
+                entry.get("type"),
+                entry.get("sessionID"),
+                entry.get("delivery"),
+            ) != (message_id, "user", state.opencode_session_id, mode):
+                raise InjectionDeliveryAmbiguous("OpenCode returned an unconfirmed inbox entry.")
+            return True
 
     def _build_prompt_with_model_override(self, content: object) -> NativePrompt | None:
         """

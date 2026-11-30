@@ -986,12 +986,11 @@ async function runSwitchRace(seed: number) {
     });
   }
   const send = vi.fn().mockResolvedValue(undefined);
-  const enqueue = vi.fn();
+  vi.spyOn(sessionsApi, "getNativeSubmissionModes").mockResolvedValue(["queue"]);
   useChatStore.setState({
     blocks: [userBlock("conv_a", "conv_a transcript")],
     boundAgentId: "agent_example",
     send,
-    enqueueMessage: enqueue,
   });
   const rows = sessionRowsPage(raceIds.map((id) => conversation(id)));
   vi.stubGlobal(
@@ -1128,20 +1127,16 @@ async function runSwitchRace(seed: number) {
     if (!drafts[current]) typeDraft(`draft ${seed} ${step} for ${current}`);
     const text = drafts[current];
     const sendCount = send.mock.calls.length;
-    const queueCount = enqueue.mock.calls.length;
     act(() => useChatStore.setState({ sessionStatus: queue ? "running" : "idle" }));
+    if (queue)
+      await waitFor(() => expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled());
     fireEvent.keyDown(input(), { key: "Enter" });
-    if (queue) {
-      expect(enqueue).toHaveBeenCalledTimes(queueCount + 1);
-      expect(enqueue.mock.calls.at(-1)?.[0]).toBe(text);
-      expect(enqueue.mock.calls.at(-1)?.[3]).toBe(current);
-      expect(send).toHaveBeenCalledTimes(sendCount);
-    } else {
-      expect(send).toHaveBeenCalledTimes(sendCount + 1);
-      expect(send.mock.calls.at(-1)?.[0]).toBe(text);
-      expect(send.mock.calls.at(-1)?.[3]).toMatchObject({ pinnedConversationId: current });
-      expect(enqueue).toHaveBeenCalledTimes(queueCount);
-    }
+    expect(send).toHaveBeenCalledTimes(sendCount + 1);
+    expect(send.mock.calls.at(-1)?.[0]).toBe(text);
+    expect(send.mock.calls.at(-1)?.[3]).toMatchObject({
+      pinnedConversationId: current,
+      ...(queue ? { nativeMode: "queue" } : {}),
+    });
     drafts[current] = "";
     act(() => useChatStore.setState({ sessionStatus: "idle" }));
     await nextTask();
@@ -1261,12 +1256,11 @@ async function runPendingRace(seed: number) {
     });
   }
   const send = vi.fn().mockResolvedValue(undefined);
-  const enqueue = vi.fn();
+  vi.spyOn(sessionsApi, "getNativeSubmissionModes").mockResolvedValue(["queue"]);
   useChatStore.setState({
     blocks: [userBlock("conv_a", "conv_a transcript")],
     boundAgentId: "agent_example",
     send,
-    enqueueMessage: enqueue,
   });
   vi.stubGlobal(
     "fetch",
@@ -1324,18 +1318,17 @@ async function runPendingRace(seed: number) {
   async function submit(queue: boolean, step: number) {
     if (!drafts[visible]) typeDraft(step);
     const text = drafts[visible];
-    const count = queue ? enqueue.mock.calls.length : send.mock.calls.length;
+    const count = send.mock.calls.length;
     act(() => useChatStore.setState({ sessionStatus: queue ? "running" : "idle" }));
+    if (queue)
+      await waitFor(() => expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled());
     fireEvent.keyDown(input(), { key: "Enter" });
-    if (queue) {
-      expect(enqueue).toHaveBeenCalledTimes(count + 1);
-      expect(enqueue.mock.calls.at(-1)?.[0]).toBe(text);
-      expect(enqueue.mock.calls.at(-1)?.[3]).toBe(visible);
-    } else {
-      expect(send).toHaveBeenCalledTimes(count + 1);
-      expect(send.mock.calls.at(-1)?.[0]).toBe(text);
-      expect(send.mock.calls.at(-1)?.[3]).toMatchObject({ pinnedConversationId: visible });
-    }
+    expect(send).toHaveBeenCalledTimes(count + 1);
+    expect(send.mock.calls.at(-1)?.[0]).toBe(text);
+    expect(send.mock.calls.at(-1)?.[3]).toMatchObject({
+      pinnedConversationId: visible,
+      ...(queue ? { nativeMode: "queue" } : {}),
+    });
     drafts[visible] = "";
     act(() => useChatStore.setState({ sessionStatus: "idle" }));
   }

@@ -13,14 +13,116 @@ the same shape the peer native ``test_goose_native_executor.py`` uses.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import shutil
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from omnigent.harnesses.pi_native import bridge
 from omnigent.inner import pi_native_executor as pne
-from omnigent.inner.executor import ExecutorError, TurnComplete
+from omnigent.inner.executor import ExecutorError, InjectionDeliveryAmbiguous, TurnComplete
 from omnigent.telemetry.request_headers import client_identity_headers
+from tests._helpers.polling import poll_until_async
+
+
+async def test_explicit_modes_reach_live_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Python writer and real Node poller agree on both modes and point-in-time refusal."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Pi's extension requires Node")
+    (tmp_path / "inbox").mkdir()
+    extension, config = bridge.write_extension_files(
+        tmp_path, session_id="pi-test", server_url="", conversation_url=""
+    )
+    driver = """
+const fs = require('node:fs');
+const handlers = {};
+const pi = {
+  on(name, fn) { handlers[name] = fn; }, registerCommand() {},
+  async sendUserMessage(text, options) {
+    fs.appendFileSync("calls", JSON.stringify([text, options.deliverAs]) + "\\n");
+    if (text === "first") await new Promise(resolve => setTimeout(resolve, 600));
+    if (text === "uncertain") throw Error("disconnected after dispatch");
+  },
+};
+require(process.argv[1])(pi);
+handlers.session_start({}, {
+  isIdle: () => fs.existsSync("idle"),
+  compact({onComplete}) {
+    fs.writeFileSync("compacting", "");
+    const check = setInterval(() => {
+      if (!fs.existsSync("compacting")) { clearInterval(check); onComplete(); }
+    }, 5);
+  },
+});
+"""
+    process = await asyncio.create_subprocess_exec(
+        node,
+        "-e",
+        driver,
+        str(extension),
+        cwd=tmp_path,
+        env={**os.environ, bridge.PI_NATIVE_CONFIG_ENV_VAR: str(config)},
+    )
+    try:
+        await poll_until_async(lambda: bridge.pi_submission_modes(tmp_path))
+        executor = pne.PiNativeExecutor(tmp_path)
+        monkeypatch.setattr(executor, "_refresh_auth_headers", lambda: None)
+        first = asyncio.create_task(executor.submit_native_message("queue", "first"))
+        await poll_until_async((tmp_path / "calls").exists)
+        assert not first.done()
+        assert await first
+        assert await executor.submit_native_message(
+            "steer", [{"type": "input_text", "text": "second"}]
+        )
+        expired = tmp_path / "inbox" / f"{time.time_ns():020d}_native_expired.submission"
+        expired.mkdir()
+        owner = json.loads((tmp_path / "input_ready").read_text())["instance"]
+        (expired / "pending").write_text(
+            json.dumps({"instance": owner, "mode": "steer", "content": "late", "expires": 0})
+        )
+        await poll_until_async((expired / "response").exists)
+        assert (expired / "response").read_text() == "refused"
+        bridge.enqueue_compact(tmp_path)
+        await poll_until_async((tmp_path / "compacting").exists)
+        assert not await executor.submit_native_message("steer", "during compact")
+        (tmp_path / "compacting").unlink()
+        (tmp_path / "idle").touch()
+        assert not await executor.submit_native_message("queue", "while idle")
+        (tmp_path / "idle").unlink()
+        with pytest.raises(InjectionDeliveryAmbiguous):
+            await executor.submit_native_message("queue", "uncertain")
+        assert await executor.submit_native_message("queue", "after refusal")
+        calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+        assert calls == [
+            ["first", "followUp"],
+            ["second", "steer"],
+            ["uncertain", "followUp"],
+            ["after refusal", "followUp"],
+        ]
+    finally:
+        if process.returncode is None:
+            process.terminate()
+        await process.wait()
+    assert bridge.pi_submission_modes(tmp_path) == []
+
+
+async def test_explicit_submission_refuses_before_slow_enqueue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executor = pne.PiNativeExecutor(tmp_path)
+    monkeypatch.setattr(pne, "_SUBMISSION_DEADLINE_SECONDS", 0.02)
+    async with executor._enqueue_lock:
+        assert not await executor.submit_native_message("queue", "busy")
+    assert not await executor.submit_native_message("unknown", "invalid mode")
+    assert not await executor.submit_native_message("steer", "")
+    assert not (tmp_path / "inbox").exists()
 
 
 def test_supports_flags(tmp_path: Path) -> None:

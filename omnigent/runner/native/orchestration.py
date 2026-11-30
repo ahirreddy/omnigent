@@ -5105,10 +5105,14 @@ async def _auto_create_kimi_terminal(
     if terminal_registry is not None:
         instance = terminal_registry.get(session_id, "kimi", "main")
         if instance is not None and instance.running:
+            from omnigent.onboarding.harness_install import harness_cli_version
+
+            version, _ = await asyncio.to_thread(harness_cli_version, "kimi", binary=kimi_command)
             write_tmux_target(
                 bridge_dir,
                 socket_path=instance.socket_path,
                 tmux_target=instance.tmux_target,
+                version=version,
             )
     publish_event(
         session_id,

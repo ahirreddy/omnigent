@@ -270,3 +270,31 @@ struct ComposerRulesTests {
     #expect(ComposerSendRules(state: state, draft: "next", canQueue: true).intent == .steer)
   }
 }
+
+extension ComposerRulesTests {
+  @Test func busyNativeModesNeverOfferAnUnreportedQueue() {
+    var state = ComposerViewState(isRunning: true)
+    state.canQueueWhileRunning = false
+    state.prefersSteer = false
+    let awaiting = ComposerSendRules(state: state, draft: "draft", canQueue: true)
+    #expect(awaiting.blockedReason(for: awaiting.intent) != nil)
+    #expect(awaiting.alternative == nil)
+    state.slashCommands = [SlashCommand(name: "help", description: "Help")]
+    let help = ComposerSendRules(state: state, draft: "/help", canQueue: true)
+    #expect(help.intent == .send)
+    #expect(help.blockedReason(for: help.intent) == nil)
+    let shell = ComposerSendRules(
+      state: state.withShellHint(ComposerShellHint()), draft: "!pwd", canQueue: true)
+    #expect(shell.intent == .send)
+    for text in ["!hello", "/etc/hosts"] {
+      let plain = ComposerSendRules(state: state, draft: text, canQueue: true)
+      #expect(plain.blockedReason(for: plain.intent) != nil)
+    }
+    state.canSteer = true
+    let steerOnly = ComposerSendRules(state: state, draft: "draft", canQueue: true)
+    #expect(steerOnly.intent == .steer)
+    #expect(steerOnly.blockedReason(for: .steer) == nil)
+    #expect(steerOnly.alternative == nil)
+    #expect(steerOnly.blockedReason(for: .queue) != nil)
+  }
+}

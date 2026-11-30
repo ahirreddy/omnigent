@@ -873,6 +873,20 @@ class ExecutorAdapter(HarnessApp):
         finally:
             self._resyncing = False
 
+    async def submit_native_message(self, request: CreateResponseRequest) -> Response:
+        """Acknowledge the CLI action independently of the adapter's active turn."""
+        mode = request.native_submission_mode
+        if mode is None:
+            return Response(status_code=409)
+        executor = await self._ensure_executor_for_turn()
+        content = _extract_injection_content(request.input, preserve_content_blocks=True)
+        with input_delivery_scope(request.model_dump(include=set(INPUT_FIELDS))):
+            try:
+                accepted = await executor.submit_native_message(mode, content)
+            except InjectionDeliveryAmbiguous:
+                return Response(status_code=504)
+        return Response(status_code=204 if accepted else 409)
+
     async def _watch_injections(self, ctx: TurnContext, executor: Executor) -> None:
         """Forward mid-turn steering injections into the in-flight executor session.
 

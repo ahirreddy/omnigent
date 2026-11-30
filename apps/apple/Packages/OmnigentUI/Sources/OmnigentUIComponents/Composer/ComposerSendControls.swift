@@ -9,16 +9,29 @@ struct ComposerSendRules {
   /// Touch has no Escape key to mention.
   var layout: ComposerLayoutStyle = .platformDefault
 
+  private var offersQueue: Bool { canQueue && (!state.isRunning || state.canQueueWhileRunning) }
+
   /// What Send does now.
   var intent: ComposerSendIntent {
-    ComposerSendIntent.resolve(
+    if state.attachments.isEmpty, state.mentions.isEmpty, state.reviewComments.isEmpty {
+      let nativeSlash =
+        state.configuration?.harness?.hasSuffix("-native") == true
+        && draft.trimmingCharacters(in: .whitespacesAndNewlines)
+          .range(of: #"^/[A-Za-z0-9][\w:-]*(\s|$)"#, options: .regularExpression) != nil
+      if state.shellHint != nil || nativeSlash
+        || ComposerTokens.command(in: draft, commands: state.slashCommands) != nil
+      {
+        return .send
+      }
+    }
+    return ComposerSendIntent.resolve(
       isRunning: state.isRunning, canSteer: state.canSteer, hasQueue: !state.queue.isEmpty,
-      canQueue: canQueue, prefersSteer: state.prefersSteer)
+      canQueue: offersQueue, prefersSteer: state.prefersSteer)
   }
 
   /// The other choice while the agent works (⌥⌘Return and the Send button's menu).
   var alternative: ComposerSendIntent? {
-    intent.alternative(canSteer: state.canSteer, canQueue: canQueue)
+    intent.alternative(canSteer: state.canSteer, canQueue: offersQueue)
   }
 
   /// Why nothing can be sent now, or `nil`.
@@ -32,6 +45,7 @@ struct ComposerSendRules {
     case .sending:
       // A message sent while another is on its way waits in the queue behind it.
       if state.purpose == .start { return "Starting session" }
+      if state.isRunning { return "Sending" }
       if !canQueue || !hasContent { return "Sending" }
     case .uncertain: return "Check the conversation before sending again."
     case .idle, .failed: break
@@ -56,7 +70,11 @@ struct ComposerSendRules {
   /// - Parameter intent: The intent.
   /// - Returns: The reason.
   func blockedReason(for intent: ComposerSendIntent) -> String? {
-    sendBlockedReason
+    if let reason = sendBlockedReason { return reason }
+    if state.isRunning, intent == .queue, !state.canQueueWhileRunning {
+      return "This harness hasn't reported support for queued follow-ups."
+    }
+    return nil
   }
 
   /// The draft has text, files, `@` paths or quotes.
@@ -71,6 +89,9 @@ struct ComposerSendRules {
   var placeholder: String {
     if let status = state.statusPlaceholder { return status }
     if state.purpose == .session, let reason = state.availability.reason { return reason }
+    if state.isRunning, !state.canQueueWhileRunning, !state.canSteer {
+      return "Write a message for when this turn ends"
+    }
     guard state.placeholder == ComposerViewState().placeholder else { return state.placeholder }
     let lead =
       switch state.isRunning ? intent : .send {

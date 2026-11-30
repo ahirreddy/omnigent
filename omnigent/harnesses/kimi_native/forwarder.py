@@ -236,6 +236,8 @@ class KimiWireItem:
     # ``time`` in epoch ms, so the forwarder can skip history that predates
     # this Omnigent session (billing floor / historical-edge gate).
     time_ms: int | None = None
+    # Steering is another user message inside the same native turn.
+    is_steer: bool = False
 
 
 _MirrorItem = KimiWireItem
@@ -315,6 +317,12 @@ def _read_state(bridge_dir: Path) -> _ForwardState | None:
             ),
         )
     return None
+
+
+def active_turn_wire(bridge_dir: Path) -> Path | None:
+    """The bound wire log while the forwarder observes an open turn."""
+    state = _read_state(bridge_dir)
+    return Path(state.wire_path) if state and state.turn_open else None
 
 
 def _write_state(bridge_dir: Path, state: _ForwardState) -> None:
@@ -729,7 +737,7 @@ def _row_to_item(line_no: int, row: dict[str, object]) -> KimiWireItem | None:
             kind="model",
             model=model,
         )
-    if row_type == "turn.prompt":
+    if row_type in ("turn.prompt", "turn.steer"):
         origin = row.get("origin")
         if isinstance(origin, dict) and origin.get("kind") != "user":
             return None
@@ -740,7 +748,10 @@ def _row_to_item(line_no: int, row: dict[str, object]) -> KimiWireItem | None:
             line_no=line_no,
             role="user",
             text=text,
-            response_id=f"kimi:turn:{line_no}",
+            response_id=f"kimi:steer:{line_no}"
+            if row_type == "turn.steer"
+            else f"kimi:turn:{line_no}",
+            is_steer=row_type == "turn.steer",
             time_ms=_token_count(row.get("time")),
         )
     if row_type == "turn.ended":
@@ -1831,7 +1842,7 @@ async def forward_kimi_wire_to_session(
                         )
                         _advance_past(item)
                         continue
-                    if item.kind == "message" and item.role == "user":
+                    if item.kind == "message" and item.role == "user" and not item.is_steer:
                         historical_prompt = (
                             item.time_ms is not None and item.time_ms < launch_epoch_ms
                         )

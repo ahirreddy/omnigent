@@ -384,6 +384,20 @@ function composerProps(overrides: Partial<Parameters<typeof Composer>[0]> = {}) 
   };
 }
 
+function confirmHarnessSteering() {
+  const probe = vi.spyOn(sessionsApi, "getNativeSubmissionModes").mockResolvedValue(["steer"]);
+  const previous = readAlwaysSteer();
+  writeAlwaysSteer(true);
+  onTestFinished(() => {
+    probe.mockRestore();
+    writeAlwaysSteer(previous);
+  });
+}
+
+async function waitForSteering() {
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled());
+}
+
 async function openSessionModels() {
   if (!screen.queryByTestId("composer-agent-menu")) openSessionConfig();
   fireEvent.click(screen.getByTestId("composer-agent-edit"));
@@ -885,130 +899,90 @@ describe("Composer send shortcut", () => {
   });
 
   it.each([
-    [false, "metaKey"],
-    [false, "ctrlKey"],
-    [true, "metaKey"],
-    [true, "ctrlKey"],
+    [false, false, "queue"],
+    [false, true, "steer"],
+    [true, false, "queue"],
+    [true, true, "steer"],
   ] as const)(
-    "steers the draft and backlog with Always steer off (alternate send: %s, modifier: %s)",
-    (alternate, modifier) => {
+    "submits the requested timing (alternate %s, modified %s, mode %s)",
+    async (alternate, shiftKey, mode) => {
+      const modes = vi
+        .spyOn(sessionsApi, "getNativeSubmissionModes")
+        .mockResolvedValue(["queue", "steer"]);
+      onTestFinished(() => modes.mockRestore());
       localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, String(alternate));
       writeAlwaysSteer(false);
-      const onSend = vi.fn((text: string, files?: File[]) => {
-        useChatStore.getState().enqueueMessage(text, files);
+      const props = composerProps({ isWorking: true, status: "streaming" });
+      renderWithTooltips(<Composer {...props} />);
+      fireEvent.change(textarea(), { target: { value: mode } });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled());
+      fireEvent.keyDown(textarea(), {
+        key: "Enter",
+        ctrlKey: shiftKey || alternate,
+        shiftKey: shiftKey && alternate,
       });
-      const sendQueued = vi.fn().mockResolvedValue(undefined);
-      const originalState = useChatStore.getState();
-      setComposerState({
-        boundAgentId: "agent_shortcut",
-        queuedMessages: [
-          { queueId: "q_1", text: "queued first", conversationId: "conv_shortcut" },
-          { queueId: "q_2", text: "queued second", conversationId: "conv_shortcut" },
-        ],
-        sessionStatus: "running",
-        send: sendQueued,
-        status: "streaming",
+      expect(props.onSend).toHaveBeenLastCalledWith(mode, undefined, undefined, {
+        nativeMode: mode,
       });
-
-      try {
-        renderWithTooltips(
-          <Composer {...composerProps({ isWorking: true, onSend, status: "streaming" })} />,
-        );
-        if (alternate) {
-          fireEvent.change(textarea(), { target: { value: "normal draft" } });
-          fireEvent.keyDown(textarea(), { key: "Enter", [modifier]: true });
-          expect(sendQueued).not.toHaveBeenCalled();
-          expect(useChatStore.getState().queuedMessages.map((message) => message.text)).toEqual([
-            "queued first",
-            "queued second",
-            "normal draft",
-          ]);
-        }
-        fireEvent.change(textarea(), { target: { value: "draft last" } });
-        fireEvent.keyDown(textarea(), { key: "Enter", [modifier]: true, shiftKey: alternate });
-
-        expect(onSend).toHaveBeenCalledWith("draft last", undefined);
-        expect(sendQueued.mock.calls.map((call) => call.slice(0, 2))).toEqual([
-          ["queued first", "agent_shortcut"],
-          ["queued second", "agent_shortcut"],
-          ...(alternate ? [["normal draft", "agent_shortcut"]] : []),
-          ["draft last", "agent_shortcut"],
-        ]);
-        expect(onSend.mock.invocationCallOrder[0]).toBeLessThan(
-          sendQueued.mock.invocationCallOrder[0]!,
-        );
-        expect(useChatStore.getState().queuedMessages).toEqual([]);
-      } finally {
-        act(() =>
-          useChatStore.setState({
-            boundAgentId: originalState.boundAgentId,
-            queuedMessages: [],
-            send: originalState.send,
-            sessionStatus: originalState.sessionStatus,
-            status: originalState.status,
-          }),
-        );
-      }
+      expect(textarea()).toHaveValue("");
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
     },
   );
 
-  it.each([
-    [false, "metaKey"],
-    [false, "ctrlKey"],
-    [true, "metaKey"],
-    [true, "ctrlKey"],
-  ] as const)(
-    "queues the draft behind the turn with Always steer on (alternate send: %s, modifier: %s)",
-    (alternate, modifier) => {
-      localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, String(alternate));
-      writeAlwaysSteer(true);
-      const sendNow = vi.fn().mockResolvedValue(undefined);
-      const originalState = useChatStore.getState();
-      setComposerState({
-        boundAgentId: "agent_shortcut",
-        queuedMessages: [{ queueId: "q_1", text: "queued first", conversationId: "conv_shortcut" }],
-        sessionStatus: "running",
-        send: sendNow,
-        status: "streaming",
-      });
-      const onSend = vi.fn();
+  it("discovers a newly available mode in the same running turn with a retained draft", async () => {
+    vi.useFakeTimers();
+    const probe = vi
+      .spyOn(sessionsApi, "getNativeSubmissionModes")
+      .mockResolvedValueOnce([])
+      .mockResolvedValue(["steer"]);
+    onTestFinished(() => {
+      vi.useRealTimers();
+      probe.mockRestore();
+    });
+    const props = composerProps();
+    const view = renderWithTooltips(<Composer {...props} />);
+    fireEvent.change(textarea(), { target: { value: "keep working" } });
+    expect(probe).not.toHaveBeenCalled();
+    view.rerender(
+      <TooltipProvider>
+        <Composer {...props} isWorking status="streaming" />
+      </TooltipProvider>,
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Send now" })).toBeDisabled();
+    expect(textarea()).toHaveValue("keep working");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+    expect(props.onSend).toHaveBeenCalledExactlyOnceWith("keep working", undefined, undefined, {
+      nativeMode: "steer",
+    });
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+  });
 
-      try {
-        renderWithTooltips(
-          <Composer {...composerProps({ isWorking: true, onSend, status: "streaming" })} />,
-        );
-        fireEvent.change(textarea(), { target: { value: "after this turn" } });
-        fireEvent.keyDown(textarea(), { key: "Enter", [modifier]: true, shiftKey: alternate });
-
-        expect(onSend).toHaveBeenCalledExactlyOnceWith("after this turn", undefined, undefined, {
-          queue: true,
-        });
-        expect(textarea()).toHaveValue("");
-        // The existing backlog stays queued; nothing is steered into the turn.
-        expect(sendNow).not.toHaveBeenCalled();
-        expect(useChatStore.getState().queuedMessages.map((message) => message.text)).toEqual([
-          "queued first",
-        ]);
-
-        // With nothing to queue, the chord still steers the backlog.
-        fireEvent.keyDown(textarea(), { key: "Enter", [modifier]: true, shiftKey: alternate });
-        expect(onSend).toHaveBeenCalledOnce();
-        expect(sendNow.mock.calls.map((call) => call.slice(0, 2))).toEqual([
-          ["queued first", "agent_shortcut"],
-        ]);
-      } finally {
-        act(() =>
-          useChatStore.setState({
-            boundAgentId: originalState.boundAgentId,
-            queuedMessages: [],
-            send: originalState.send,
-            sessionStatus: originalState.sessionStatus,
-            status: originalState.status,
-          }),
-        );
-      }
-    },
-  );
+  it("keeps an unsupported busy draft editable and enables only the confirmed timing", async () => {
+    const modes = vi
+      .spyOn(sessionsApi, "getNativeSubmissionModes")
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValue(["steer"]);
+    onTestFinished(() => modes.mockRestore());
+    const props = composerProps({ isWorking: true });
+    renderWithTooltips(<Composer {...props} />);
+    fireEvent.change(textarea(), { target: { value: "check this" } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    const now = screen.getByRole("button", { name: "Send now" });
+    await waitFor(() => expect(now).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled();
+    expect(textarea()).toHaveValue("check this");
+    fireEvent.click(now);
+    expect(props.onSend).toHaveBeenCalledExactlyOnceWith("check this", undefined, undefined, {
+      nativeMode: "steer",
+    });
+  });
 
   it.each([
     [false, "{Shift>}{Enter}{/Shift}"],
@@ -1633,6 +1607,12 @@ describe("Composer slash-command menu", () => {
       ).toBeVisible();
       expect(props.onSend).not.toHaveBeenCalled();
       expect(compact).not.toHaveBeenCalled();
+      return;
+    }
+    if (harness === "codex-native" && turnStatus === "running") {
+      expect(textarea()).toHaveValue(command + " ");
+      expect(error).toHaveBeenCalledOnce();
+      expect(props.onSend).not.toHaveBeenCalled();
       return;
     }
     expect(textarea()).toHaveValue("");
@@ -6308,19 +6288,23 @@ describe("Composer placeholder", () => {
     },
   );
 
-  it("resets the native text input when the Send button moves focus first", () => {
+  it("resets the native text input when the Send button moves focus first", async () => {
+    confirmHarnessSteering();
     const props = composerProps({ status: "streaming", isWorking: true });
     render(<Composer {...props} />);
     const ta = textarea();
 
     ta.focus();
     fireEvent.change(ta, { target: { value: "disabled" } });
+    await waitForSteering();
     fireEvent.blur(ta);
     const focusSpy = vi.spyOn(ta, "focus");
     const blurSpy = vi.spyOn(ta, "blur");
     fireEvent.submit(ta.closest("form")!);
 
-    expect(props.onSend).toHaveBeenCalledWith("disabled", undefined);
+    expect(props.onSend).toHaveBeenCalledWith("disabled", undefined, undefined, {
+      nativeMode: "steer",
+    });
     expect(focusSpy).toHaveBeenCalledOnce();
     expect(blurSpy).toHaveBeenCalledOnce();
     expect(ta).toHaveValue("");
@@ -6328,16 +6312,20 @@ describe("Composer placeholder", () => {
     expect(ta.placeholder).toMatch(/send a follow-up/i);
   });
 
-  it("keeps the native input focused after a keyboard send", () => {
+  it("keeps the native input focused after a keyboard send", async () => {
+    confirmHarnessSteering();
     const props = composerProps({ status: "streaming", isWorking: true });
     render(<Composer {...props} />);
     const ta = textarea();
 
     ta.focus();
     fireEvent.change(ta, { target: { value: "disabled" } });
+    await waitForSteering();
     fireEvent.keyDown(ta, { key: "Enter" });
 
-    expect(props.onSend).toHaveBeenCalledWith("disabled", undefined);
+    expect(props.onSend).toHaveBeenCalledWith("disabled", undefined, undefined, {
+      nativeMode: "steer",
+    });
     expect(ta).toHaveValue("");
     expect(ta).toHaveFocus();
     expect(ta.placeholder).toMatch(/send a follow-up/i);
@@ -6648,7 +6636,8 @@ describe("Composer reply quotes", () => {
     expect(hasSessionDraft("conv_test")).toBe(true);
   });
 
-  it("removes a quote without stealing focus or reinserting it on rerender", () => {
+  it("removes a quote without stealing focus or reinserting it on rerender", async () => {
+    confirmHarnessSteering();
     const ref = createRef<ComponentRef<typeof Composer>>();
     const props = composerProps();
     const { rerender } = render(<Composer {...props} ref={ref} />);
@@ -6661,8 +6650,11 @@ describe("Composer reply quotes", () => {
     rerender(<Composer {...props} ref={ref} status="streaming" />);
     expect(ta).toHaveValue("Only my reply");
     expect(document.activeElement).not.toBe(ta);
+    await waitForSteering();
     fireEvent.keyDown(ta, { key: "Enter" });
-    expect(props.onSend).toHaveBeenCalledWith("Only my reply", undefined);
+    expect(props.onSend).toHaveBeenCalledWith("Only my reply", undefined, undefined, {
+      nativeMode: "steer",
+    });
   });
 
   it("appends repeated selections once per click in StrictMode", () => {
@@ -6695,23 +6687,33 @@ describe("Composer reply quotes", () => {
     );
   });
 
-  it("can send a quote-only draft and does not carry it into the next message", () => {
+  it("can send a quote-only draft and does not carry it into the next message", async () => {
+    confirmHarnessSteering();
     const ref = createRef<ComponentRef<typeof Composer>>();
     const props = composerProps({ isWorking: true, status: "streaming" });
     render(<Composer {...props} ref={ref} />);
     act(() => ref.current?.appendReplyQuote("Quoted text"));
-    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+
+    await waitForSteering();
     fireEvent.keyDown(textarea(), { key: "Enter" });
-    expect(props.onSend).toHaveBeenLastCalledWith("> Quoted text", undefined, {
-      version: 1,
-      quotes: [{ before: "", text: "Quoted text" }],
-      text: "",
-    });
+    expect(props.onSend).toHaveBeenLastCalledWith(
+      "> Quoted text",
+      undefined,
+      {
+        version: 1,
+        quotes: [{ before: "", text: "Quoted text" }],
+        text: "",
+      },
+      { nativeMode: "steer" },
+    );
     expect(textarea()).toHaveValue("");
 
     fireEvent.change(textarea(), { target: { value: "Next message" } });
+    await waitForSteering();
     fireEvent.keyDown(textarea(), { key: "Enter" });
-    expect(props.onSend).toHaveBeenLastCalledWith("Next message", undefined);
+    expect(props.onSend).toHaveBeenLastCalledWith("Next message", undefined, undefined, {
+      nativeMode: "steer",
+    });
   });
 
   it("restores interleaved quotes only in their original session", () => {
@@ -7284,7 +7286,8 @@ describe("Composer reply quotes", () => {
 
   it.each([false, true])(
     "edits and persists queued messages with explicit metadata only: %s",
-    (structured) => {
+    async (structured) => {
+      confirmHarnessSteering();
       const replyDraft: StoredReplyDraft = {
         version: 1,
         quotes: [{ before: "intro\n> authored\ncontinued", text: "Actual card" }],
@@ -7311,6 +7314,7 @@ describe("Composer reply quotes", () => {
       expect(useChatStore.getState().queuedMessages).toHaveLength(0);
       expect(getSessionDraft("conv_test")?.text).toBe(text);
       expect(getSessionDraft("conv_test")?.replyDraft).toEqual(structured ? replyDraft : undefined);
+      await waitForSteering();
       fireEvent.keyDown(textarea(), { key: "Enter" });
       expect(vi.mocked(props.onSend).mock.calls[0]?.[0]).toBe(text);
       if (structured) expect(vi.mocked(props.onSend).mock.calls[0]?.[2]).toEqual(replyDraft);
@@ -7984,7 +7988,11 @@ describe("Composer workflow entry point", () => {
       await waitFor(() =>
         expect(usePlanStops.getState().requests.conv_test).toMatchObject({ sent: true }),
       );
-      expect(JSON.parse(fetchMessage.mock.calls[0]![1]!.body as string)).toMatchObject({
+      expect(
+        JSON.parse(
+          fetchMessage.mock.calls.find(([, init]) => init?.method === "POST")![1]!.body as string,
+        ),
+      ).toMatchObject({
         type: "message",
         data: { role: "user", content: [{ type: "input_text", text: stopPlanMessage(null) }] },
       });
@@ -8002,7 +8010,7 @@ describe("Composer workflow entry point", () => {
       expect(error).toHaveBeenCalledWith(
         "The session is offline. Reconnect it to stop the workflow.",
       );
-      expect(fetchMessage).toHaveBeenCalledOnce();
+      expect(fetchMessage.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
       expect(onStop).not.toHaveBeenCalled();
       error.mockRestore();
     },
@@ -9098,7 +9106,8 @@ describe("Composer — editing a sent message", () => {
     cleanup();
   });
 
-  it("copies the text and @-tags into an empty composer and sends it as a new message", () => {
+  it("copies the text and @-tags into an empty composer and sends it as a new message", async () => {
+    confirmHarnessSteering();
     const ref = createRef<ComponentRef<typeof Composer>>();
     const props = composerProps({ isWorking: true });
     renderWithTooltips(<Composer {...props} ref={ref} />);
@@ -9111,6 +9120,7 @@ describe("Composer — editing a sent message", () => {
     expect(props.onStop).not.toHaveBeenCalled();
 
     fireEvent.change(textarea(), { target: { value: "Summarize these, briefly, @src/app.ts" } });
+    await waitForSteering();
     fireEvent.keyDown(textarea(), { key: "Enter" });
 
     expect(props.onSend).toHaveBeenCalledTimes(1);

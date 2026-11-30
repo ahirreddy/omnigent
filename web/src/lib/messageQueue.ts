@@ -5,7 +5,10 @@ import type { QueuedMessage } from "@/store/chatStore";
 export interface ComposerSendOptions {
   /** Queue behind the running turn even with Always steer on (Mod+Enter's override). */
   queue?: boolean;
+  nativeMode?: NativeSubmissionMode;
 }
+
+export type NativeSubmissionMode = "queue" | "steer";
 
 // Preserve FIFO even with always-steer enabled or a transient idle status.
 // Waiting on background work is idle for sending; native side chats bypass the queue.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from unittest.mock import Mock
 
 import click
 import pytest
@@ -884,6 +885,46 @@ class TestQueuedPane:
     def test_queue_strip_is_detected(self) -> None:
         assert devin_queue_pending(_QUEUED_PANE) is True
 
+    @pytest.mark.parametrize(("mode", "expected_enters"), [("queue", 1), ("steer", 2)])
+    def test_timed_submit_preserves_or_promotes_the_native_queue(
+        self, mode: str, expected_enters: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        text = "Tell me the best one"
+        send = Mock()
+        monkeypatch.setattr(bridge_module, "_run_tmux", send)
+        monkeypatch.setattr(bridge_module, "_POLL_INTERVAL_S", 0)
+        monkeypatch.setattr(
+            bridge_module, "_capture_pane", Mock(side_effect=[_QUEUED_PANE, _BUSY_PANE])
+        )
+        bridge_module._submit_timed_draft("socket", "pane", mode, text, _BUSY_PANE)
+        assert [args.args for args in send.call_args_list] == [
+            ("socket", "send-keys", "-t", "pane", "Enter")
+        ] * expected_enters
+
+    def test_capabilities_follow_the_composer_and_protect_preexisting_inputs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert bridge_module.devin_submission_modes(tmp_path) == []
+        bridge_module.write_tmux_target(
+            tmp_path, socket_path=tmp_path / "tmux", tmux_target="pane"
+        )
+        monkeypatch.setattr(
+            bridge_module, "_capture_pane", Mock(side_effect=[_BUSY_PANE, _QUEUED_PANE, ""])
+        )
+        assert bridge_module.devin_submission_modes(tmp_path) == ["queue", "steer"]
+        assert bridge_module.devin_submission_modes(tmp_path) == ["queue"]
+        assert bridge_module.devin_submission_modes(tmp_path) == []
+
+    def test_lost_confirmation_never_resubmits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        send = Mock()
+        monkeypatch.setattr(bridge_module, "_run_tmux", send)
+        monkeypatch.setattr(bridge_module, "_capture_pane", Mock(return_value=""))
+        monkeypatch.setattr(bridge_module, "_SUBMIT_VERIFY_TIMEOUT_S", 0.002)
+        monkeypatch.setattr(bridge_module, "_POLL_INTERVAL_S", 0)
+        with pytest.raises(bridge_module.DevinSubmissionUnconfirmed):
+            bridge_module._submit_timed_draft("socket", "pane", "queue", "hello", _BUSY_PANE)
+        send.assert_called_once_with("socket", "send-keys", "-t", "pane", "Enter")
+
     def test_idle_pane_has_nothing_queued(self) -> None:
         assert devin_queue_pending(_IDLE_PANE) is False
 
@@ -897,7 +938,7 @@ class TestQueuedPane:
 
     def test_the_word_queued_alone_is_not_a_queue(self) -> None:
         # A turn that merely talks about queues must not trip the flush.
-        assert devin_queue_pending("I queued the job for you.\n") is False
+        assert devin_queue_pending("I queued the job. Should I send now?\n") is False
 
 
 class TestMcpConfig:

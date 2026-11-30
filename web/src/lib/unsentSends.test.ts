@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   clearUnsentSends,
+  forgetUnconfirmedNativeSend,
+  rememberUnconfirmedNativeSend,
+  unconfirmedNativeSend,
   forgetUnsentSend,
   peekUnsentSends,
   rememberUnsentSend,
@@ -39,5 +42,21 @@ describe("unsent-send records", () => {
     rememberUnsentSend("conv_1", { stableId: "s1", text: "one, edited", authorId: "user_a" });
 
     expect(peekUnsentSends("conv_1").map((r) => r.text)).toEqual(["one, edited"]);
+  });
+  it("matches an unconfirmed timing only for an unchanged message from the same viewer and session", () => {
+    const send = {
+      stableId: "one",
+      text: "follow up",
+      nativeMode: "steer" as const,
+      authorId: "viewer",
+    };
+    rememberUnconfirmedNativeSend("session", send);
+    expect(unconfirmedNativeSend("session", "viewer", send.text)).toEqual(send);
+    expect(unconfirmedNativeSend("other", "viewer", send.text)).toBeUndefined();
+    expect(unconfirmedNativeSend("session", "another viewer", send.text)).toBeUndefined();
+    expect(unconfirmedNativeSend("session", "viewer", "edited")).toBeUndefined();
+    expect(peekUnsentSends("session")).toEqual([]);
+    forgetUnconfirmedNativeSend("session", send.stableId);
+    expect(unconfirmedNativeSend("session", "viewer", send.text)).toBeUndefined();
   });
 });

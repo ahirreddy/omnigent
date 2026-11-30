@@ -111,6 +111,8 @@ class NativeHarnessProvider:
     stop_handler: str | None = None
     materialize_agent_spec: str | None = None  # built-in agent seeding
     bridge_dir: str | None = None  # cost-popup bridge-dir lookup
+    submission_modes: str | None = None
+    submission_bridge_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -290,6 +292,7 @@ def _builtin_native_provider(key: str) -> NativeHarnessProvider:
     """
     pkg = f"omnigent.harnesses.{key}_native"
     module = f"{pkg}.main"
+    direct_submission = key in {"devin", "kimi", "pi"}
     return NativeHarnessProvider(
         key=key,
         run_native=f"{module}:run_{key}_native",
@@ -301,6 +304,12 @@ def _builtin_native_provider(key: str) -> NativeHarnessProvider:
         ),
         materialize_agent_spec=f"{module}:_materialize_{key}_agent_spec",
         input_ready_probe=f"{pkg}.bridge:native_input_ready",
+        submission_modes=f"{pkg}.bridge:{key}_submission_modes"
+        if direct_submission or key == "opencode"
+        else None,
+        submission_bridge_dir=f"{pkg}.bridge:bridge_dir_for_session_id"
+        if direct_submission
+        else None,
     )
 
 

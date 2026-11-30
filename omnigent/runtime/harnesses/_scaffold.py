@@ -279,7 +279,7 @@ class MessageEvent(BaseModel):
         sending it, this field can be dropped.
     """
 
-    type: Literal["message"]
+    type: Literal["message", "native_submission"]
     role: Literal["user"]
     content: str | list[dict[str, Any]]
     model: str
@@ -1406,6 +1406,8 @@ class HarnessApp:
             return denied
         self._check_conversation_id(request, conversation_id)
         if isinstance(body, MessageEvent):
+            if body.type == "native_submission":
+                return await self.submit_native_message(body.to_create_request())
             return await self._start_or_inject_turn(
                 body.to_create_request(), session_id=conversation_id
             )
@@ -1502,6 +1504,10 @@ class HarnessApp:
                 len(self._in_flight),
             )
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    async def submit_native_message(self, request: CreateResponseRequest) -> Response:
+        """Only native executor adapters can perform a timed submission."""
+        return Response(status_code=409)
 
     async def _start_or_inject_turn(
         self, request: CreateResponseRequest, *, session_id: str | None = None

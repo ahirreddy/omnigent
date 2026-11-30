@@ -2,13 +2,55 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
 
 from omnigent.harnesses.pi_native import bridge as pi_native_bridge
+from omnigent.inner.executor import InjectionDeliveryAmbiguous
+from tests._helpers.polling import poll_until_async
+
+
+def test_submission_modes_require_live_current_extension(tmp_path: Path) -> None:
+    marker = tmp_path / "input_ready"
+    assert pi_native_bridge.pi_submission_modes(tmp_path) == []
+    marker.write_text("")
+    assert pi_native_bridge.pi_submission_modes(tmp_path) == []
+    ready = {"protocol": "pi-submission-v1", "pid": os.getpid(), "instance": "live"}
+    marker.write_text(json.dumps({**ready, "pid": -1}))
+    assert pi_native_bridge.pi_submission_modes(tmp_path) == []
+    marker.write_text(json.dumps({**ready, "protocol": "old"}))
+    assert pi_native_bridge.pi_submission_modes(tmp_path) == []
+    marker.write_text(json.dumps(ready))
+    assert pi_native_bridge.pi_submission_modes(tmp_path) == ["queue", "steer"]
+    stale = time.time() - 60
+    os.utime(marker, (stale, stale))
+    assert pi_native_bridge.pi_submission_modes(tmp_path) == []
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_explicit_submission_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claimed: bool
+) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    monkeypatch.setattr(pi_native_bridge, "_submission_instance", lambda _: "live")
+    monkeypatch.setattr(pi_native_bridge, "_SUBMISSION_TIMEOUT", 0.15)
+    request = asyncio.create_task(pi_native_bridge.submit_pi_message(tmp_path, "steer", "once"))
+    if claimed:
+        await poll_until_async(lambda: list(inbox.glob("*.submission/pending")), interval_s=0.005)
+        pending = next(inbox.glob("*.submission/pending"))
+        pending.rename(pending.with_name("claimed"))
+        with pytest.raises(InjectionDeliveryAmbiguous):
+            await request
+    else:
+        assert await request is False
+    assert list(inbox.iterdir()) == []
 
 
 def _inbox_files(bridge_dir: Path) -> list[str]:

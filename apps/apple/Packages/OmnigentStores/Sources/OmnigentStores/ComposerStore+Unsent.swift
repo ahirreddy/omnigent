@@ -13,48 +13,56 @@ extension ComposerStore {
       if let queued = enqueueDraft() { followUps.insert(queued) }
       return
     }
-    defer { sendFinished?() }
+    await beginMessage(nativeTiming: nil)?.value
+  }
+
+  /// Takes the current draft before another keystroke and starts its delivery to the host.
+  func beginMessage(nativeTiming: NativeTiming?) -> Task<Void, Never>? {
     let message = withReviewComments(draftMessage)
     let attached = Set(reviewComments.map(\.id))
     let draft = fieldDraft
-    guard let extras = extrasToSend() else { return }
+    guard let extras = extrasToSend() else { return nil }
     let unsent = UnsentSend(draft: draft, extras: extras)
     let pendingRow = showSending(message, extras: extras)
     let withdrawFork = awaitsFork(message, extras: extras)
-    let failure = await deliver(unsent) { core, session in
-      let sent = try await core.sendQueuedMessage(
-        sessionId: session, text: message, hold: extras.holdID,
-        harness: configuration?.harness, paths: extras.mentions)
-      transcript?.messageAccepted(pendingRow, sent)
-    }
-    guard let failure else {
-      reviewComments.removeAll { attached.contains($0.id) }
-      await sendFollowUps()
-      return
-    }
-    // A message held for the host waits for it again when it goes out from the queue.
-    withdrawFork?()
-    transcript?.messageNotSent(pendingRow)
-    guard failure.isHostOffline else {
-      let restored = giveBack(unsent, failure: failure)
-      if failure.isDeliveryUncertain {
-        let revision = draftRevision
-        onSendConfirmed = { [weak self] in
-          guard let self else { return }
-          if restored && draftRevision == revision { clearDraft() }
-          unsentOffers.removeAll { $0.id == unsent.id }
-          reviewComments.removeAll { attached.contains($0.id) }
-        }
-        settleConfirmedSend()
+    let harness = configuration?.harness
+    beginDelivery(unsent)
+    return Task { [self] in
+      defer { sendFinished?() }
+      let failure = await finishDelivery { _, _ in
+        let sent = try await postMessage(
+          message, extras: extras, harness: harness, timing: nativeTiming)
+        transcript?.messageAccepted(pendingRow, sent)
       }
-      return
+      guard let failure else {
+        reviewComments.removeAll { attached.contains($0.id) }
+        await sendFollowUps()
+        return
+      }
+      // A message held for the host waits for it again when it goes out from the queue.
+      withdrawFork?()
+      transcript?.messageNotSent(pendingRow)
+      guard nativeTiming == nil && failure.isHostOffline else {
+        let restored = giveBack(unsent, failure: failure)
+        if failure.isDeliveryUncertain {
+          let revision = draftRevision
+          onSendConfirmed = { [weak self] in
+            guard let self else { return }
+            if restored && draftRevision == revision { clearDraft() }
+            unsentOffers.removeAll { $0.id == unsent.id }
+            reviewComments.removeAll { attached.contains($0.id) }
+          }
+          settleConfirmedSend()
+        }
+        return
+      }
+      queue.hold(message, extras: extras)
+      reviewComments.removeAll { attached.contains($0.id) }
+      lastError = nil
+      commandNotice = failure.message
+      draftStored?(savedDraft)
+      scheduleHostRecheck()
     }
-    queue.hold(message, extras: extras)
-    reviewComments.removeAll { attached.contains($0.id) }
-    lastError = nil
-    commandNotice = failure.message
-    draftStored?(savedDraft)
-    scheduleHostRecheck()
   }
 
   private func extrasToSend() -> MessageQueue.Extras? {
@@ -146,11 +154,20 @@ extension ComposerStore {
   private func deliver(
     _ unsent: UnsentSend, _ post: (ClientCore, String) async throws -> Void
   ) async -> CoreError? {
+    beginDelivery(unsent)
+    return await finishDelivery(post)
+  }
+
+  private func beginDelivery(_ unsent: UnsentSend) {
     lastError = nil
     commandNotice = nil
     inFlight = unsent
     clearDraft()
     isSending = true
+  }
+
+  private func finishDelivery(_ post: (ClientCore, String) async throws -> Void) async -> CoreError?
+  {
     defer {
       isSending = false
       refreshBlocked()

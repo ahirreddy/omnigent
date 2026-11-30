@@ -9,17 +9,21 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.harnesses.opencode_native import app_server
 from omnigent.harnesses.opencode_native import http_transport as transport_mod
 from omnigent.harnesses.opencode_native.bridge import (
     OPENCODE_NATIVE_REQUEST_SESSION_ID_ENV_VAR,
     OpenCodeNativeBridgeState,
+    opencode_submission_modes,
     read_bridge_state,
+    update_active_message_id,
     update_model_override,
     write_bridge_state,
 )
 from omnigent.harnesses.opencode_native.client import OpenCodeClient
-from omnigent.inner.executor import ExecutorError, TurnComplete
+from omnigent.inner.executor import ExecutorError, InjectionDeliveryAmbiguous, TurnComplete
 from omnigent.inner.opencode_native_executor import OpenCodeNativeExecutor
+from omnigent.native.input_diagnostics import input_delivery_scope
 
 _PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="  # noqa: E501
 _PNG_DATA_URI = f"data:image/png;base64,{_PNG_B64}"
@@ -39,6 +43,20 @@ class _FakeServer:
             except json.JSONDecodeError:
                 body = {}
         self.requests.append((request.method, request.url.path, body))
+        if request.method == "GET" and request.url.path == "/api/session/ses_1":
+            return httpx.Response(200, json={"data": {"id": "ses_1"}})
+        if "id" in body and request.url.path.endswith("/prompt"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": body["id"],
+                        "type": "user",
+                        "sessionID": "ses_1",
+                        "delivery": body["delivery"],
+                    }
+                },
+            )
         if request.url.path.endswith("/interrupt"):
             return httpx.Response(200, json={"interrupted": True})
         if request.url.path.endswith("/model"):
@@ -65,6 +83,7 @@ def fake_server(monkeypatch: pytest.MonkeyPatch) -> _FakeServer:
         return OpenCodeClient("http://opencode.test", client=mock)
 
     monkeypatch.setattr(transport_mod, "client_for_state", fake_client_for_state)
+    monkeypatch.setattr(app_server, "client_for_state", fake_client_for_state)
     return server
 
 
@@ -306,6 +325,58 @@ async def test_enqueue_message_injects_queued_prompt(
     executor = _executor(tmp_path, monkeypatch)
     assert await executor.enqueue_session_message("k", "steer me") is True
     assert _prompts(fake_server) == [{"text": "steer me", "delivery": "queue"}]
+
+
+def test_submission_modes_require_the_live_busy_session(
+    fake_server: _FakeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_state(tmp_path)
+    assert opencode_submission_modes(tmp_path) == []
+    update_active_message_id(tmp_path, "msg_active", status="busy")
+    assert opencode_submission_modes(tmp_path) == ["queue", "steer"]
+    monkeypatch.setattr(
+        fake_server, "handler", lambda _: httpx.Response(200, json={"data": {"id": "ses_other"}})
+    )
+    assert opencode_submission_modes(tmp_path) == []
+
+
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_direct_submission_requires_matching_inbox_receipt(
+    fake_server: _FakeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    _seed_state(tmp_path)
+    executor = _executor(tmp_path, monkeypatch)
+    identity = "a" * 32
+    with input_delivery_scope({"input_stable_id": identity}):
+        assert not await executor.submit_native_message(mode, "next")
+        update_active_message_id(tmp_path, "msg_active", status="busy")
+        assert await executor.submit_native_message(mode, "next")
+        assert _prompts(fake_server) == [
+            {"text": "next", "delivery": mode, "id": "msg_" + identity}
+        ]
+
+        monkeypatch.setattr(fake_server, "handler", lambda _: httpx.Response(409))
+        assert not await executor.submit_native_message(mode, "refused")
+        monkeypatch.setattr(
+            fake_server,
+            "handler",
+            lambda _: httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "msg_" + identity,
+                        "type": "user",
+                        "delivery": mode,
+                        "sessionID": "ses_other",
+                    }
+                },
+            ),
+        )
+        with pytest.raises(InjectionDeliveryAmbiguous):
+            await executor.submit_native_message(mode, "wrong session")
+        monkeypatch.setattr(fake_server, "handler", lambda _: httpx.Response(503))
+        with pytest.raises(InjectionDeliveryAmbiguous):
+            await executor.submit_native_message(mode, "no acknowledgement")
 
 
 async def _run_with_system_prompt(

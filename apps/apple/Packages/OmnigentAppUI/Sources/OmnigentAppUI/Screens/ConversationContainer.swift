@@ -167,6 +167,9 @@ struct ConversationContainer: View {
     .task { if !windowLoadsPanel { await panel?.loadBrowserTarget() } }
     // The composer's chip keeps its PRs' checks and merge state current.
     .whileVisible(composerWatch)
+    .task(id: conversation.isRunning) {
+      if conversation.isRunning { await composer.watchRunningSubmissionModes() }
+    }
     .modifier(
       SessionGoalPresenter(
         conversation: conversation, summary: summary, isPresented: $showsGoal,

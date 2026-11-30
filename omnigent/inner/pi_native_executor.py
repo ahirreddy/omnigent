@@ -13,6 +13,7 @@ from omnigent.harnesses.pi_native.bridge import (
     enqueue_model_change,
     enqueue_user_message,
     refresh_config_auth_headers,
+    submit_pi_message,
 )
 from omnigent.inner.executor import (
     EnqueuedContent,
@@ -25,6 +26,8 @@ from omnigent.inner.executor import (
     TurnComplete,
 )
 from omnigent.inner.native_attachments import attachment_reference_line
+
+_SUBMISSION_DEADLINE_SECONDS = 10.0
 
 
 class PiNativeExecutor(Executor):
@@ -60,6 +63,21 @@ class PiNativeExecutor(Executor):
     def supports_live_message_queue(self) -> bool:
         """:returns: ``True`` because messages can be queued for the extension."""
         return True
+
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        """Use the explicit Pi queue or steering API and wait for the live extension's receipt."""
+        if mode not in {"queue", "steer"}:
+            return False
+        text = _content_to_text(content, self._bridge_dir)
+        if not text:
+            return False
+        try:
+            async with asyncio.timeout(_SUBMISSION_DEADLINE_SECONDS), self._enqueue_lock:
+                await asyncio.to_thread(self._refresh_auth_headers)
+                return await submit_pi_message(self._bridge_dir, mode, text)
+        except TimeoutError:
+            # An expired lock wait or credential refresh cannot post a later request.
+            return False
 
     async def enqueue_session_message(self, session_key: str, content: EnqueuedContent) -> bool:
         """

@@ -34,14 +34,26 @@ struct ComposerQueueTests {
   @Test("The live harness owns queued messages and receives each chosen timing once")
   func nativeTiming() async throws {
     let live = try await LiveComposer()
-    live.acceptMessages()
+    live.server.route(
+      "/v1/sessions/conv_a/events", method: "POST",
+      .json(#"{"queued":true,"acknowledged_by":"harness"}"#))
     let composer = live.composer
+    await composer.loadConfiguration()
     composer.nativeSubmissionModes = .init(canQueue: true, canSteer: true)
+    let gate = live.server.hold("/v1/sessions/conv_a/events", method: "POST")
     composer.text = "wait"
     #expect(composer.submitDraftToHarness(queueAfterTurn: true))
+    #expect(composer.text.isEmpty)
+    try await eventually("the harness request") { gate.arrivals == 1 }
     composer.text = "now"
     #expect(composer.submitDraftToHarness(queueAfterTurn: false))
-    try await eventually("both native submissions") { composer.queue.items.isEmpty }
+    #expect(composer.text == "now")
+    #expect(composer.queue.items.isEmpty)
+    gate.release()
+    try await eventually("the first acknowledgement") { !composer.isSending }
+    #expect(composer.text == "now")
+    #expect(composer.submitDraftToHarness(queueAfterTurn: false))
+    try await eventually("both native submissions") { !composer.isSending }
     let posts = live.server.requests(to: "/v1/sessions/conv_a/events", method: "POST")
     let kinds = try posts.map { try live.server.body(of: $0)["type"] as? String }
     #expect(kinds == ["queue_message", "steer_message"])
@@ -52,8 +64,25 @@ struct ComposerQueueTests {
     #expect(composer.text == "/help")
     composer.nativeSubmissionModes = nil
     composer.text = "local"
-    #expect(!composer.submitDraftToHarness(queueAfterTurn: true))
+    #expect(composer.submitDraftToHarness(queueAfterTurn: true))
+    #expect(composer.queue.items.isEmpty)
     #expect(composer.text == "local")
+  }
+
+  @Test("An offline native host returns the message to the draft and never drains it on reconnect")
+  func refusedNativeTiming() async throws {
+    let live = try await LiveComposer()
+    live.hostIsOffline()
+    let composer = live.composer
+    composer.nativeSubmissionModes = .init(canQueue: true, canSteer: false)
+    composer.text = "follow up"
+    #expect(composer.submitDraftToHarness(queueAfterTurn: true))
+    try await eventually("the host refusal") { !composer.isSending }
+    #expect(composer.queue.items.isEmpty)
+    #expect(composer.text == "follow up")
+    live.acceptMessages()
+    await composer.drainQueue(isRunning: false)
+    #expect(live.postedTexts == ["follow up"])
   }
 
   @Test("A queued message can be edited, moved and removed; stale ids say so")

@@ -119,6 +119,7 @@ _DEVIN_BOOT_MARKERS = ("Starting", "Loading", "Connecting")
 #: Devin parks a message submitted mid-turn in its own queue and offers this
 #: hint; pressing Enter again is its "send now".
 _DEVIN_SEND_NOW_HINT = "send now"
+_QUEUE_HEADER = re.compile(r"^\s*─+\s+(\d+) queued\b", re.MULTILINE | re.IGNORECASE)
 #: Devin marks a non-default permission mode on the composer's top rule, e.g.
 #: ``── (accept edits on) ──``; the default (``normal``) shows no marker. Captured
 #: from devin 3000.10.21 while cycling with Shift+Tab.
@@ -1064,6 +1065,7 @@ def _devin_input_region(pane: str) -> str:
     context status line below the lower rule, so the region is the text between
     the last two ``────`` runs.
     """
+    pane, _, _ = _queue_region(pane)
     lines = pane.splitlines()
     rules = [index for index, line in enumerate(lines) if _DEVIN_SEPARATOR in line]
     if len(rules) >= 2:
@@ -1101,8 +1103,65 @@ def devin_queue_pending(pane: str) -> bool:
     now") instead of steering it in, so a message Omnigent meant to send now
     would sit there until the turn ended.
     """
-    normalized = " ".join(pane.split())
-    return "queued" in normalized and _DEVIN_SEND_NOW_HINT in normalized
+    return _queue_region(pane)[1] > 0
+
+
+def _queue_region(pane: str) -> tuple[str, int, str]:
+    """Separate the native queue footer from the transcript and input."""
+    matches = list(_QUEUE_HEADER.finditer(pane))
+    if matches:
+        header = matches[-1]
+        footer = pane[header.start() :]
+        if _DEVIN_SEND_NOW_HINT in " ".join(footer.split()):
+            return pane[: header.start()], int(header[1]), footer
+    return pane, 0, ""
+
+
+def _submission_modes(pane: str) -> list[str]:
+    if not devin_input_ready(_devin_input_region(pane)):
+        return []
+    # Devin's Send Now releases its queue, including anything the user parked there.
+    return ["queue"] if devin_queue_pending(pane) else ["queue", "steer"]
+
+
+def devin_submission_modes(bridge_dir: Path) -> list[str]:
+    """Report the actions available in this session's live, empty composer."""
+    info = read_tmux_info(bridge_dir)
+    if info is None:
+        return []
+    return _submission_modes(_capture_pane(info["socket_path"], info["tmux_target"]))
+
+
+class DevinSubmissionUnconfirmed(RuntimeError):
+    """The request reached Enter, but the terminal did not confirm the requested timing."""
+
+
+def _submit_timed_draft(socket: str, target: str, mode: str, needle: str, baseline: str) -> None:
+    """Press Enter once for queueing; promote only this message when asked to steer."""
+    before, queued_before, _ = _queue_region(baseline)
+    deadline = time.monotonic() + _SUBMIT_VERIFY_TIMEOUT_S
+    promoted = False
+    try:
+        _run_tmux(socket, "send-keys", "-t", target, "Enter")
+        while time.monotonic() < deadline:
+            time.sleep(_POLL_INTERVAL_S)
+            pane = _capture_pane(socket, target)
+            if not devin_input_ready(_devin_input_region(pane)):
+                continue
+            body, count, footer = _queue_region(pane)
+            if promoted and count == 0:
+                return
+            if count > queued_before and needle in footer:
+                if mode == "queue":
+                    return
+                if not promoted and count == 1:
+                    _run_tmux(socket, "send-keys", "-t", target, "Enter")
+                    promoted = True
+            elif body.count(needle) > before.count(needle):
+                return
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise DevinSubmissionUnconfirmed("Devin may have received the message.") from exc
+    raise DevinSubmissionUnconfirmed("Devin did not confirm the requested submission.")
 
 
 def _scaled_tokens(value: str, suffix: str) -> int | None:
@@ -1370,12 +1429,14 @@ def inject_user_message(
     *,
     content: str,
     timeout_s: float = _TMUX_READY_TIMEOUT_S,
+    submission_mode: str | None = None,
 ) -> None:
     """Deliver a web-UI user message into the Devin TUI composer.
 
     :param bridge_dir: Per-session bridge directory.
     :param content: Message text (may be multi-line).
     :param timeout_s: Budget for tmux/composer readiness.
+    :param submission_mode: Explicit queue or steer request requiring terminal confirmation.
     :raises RuntimeError: If the pane is gone or Devin never accepts the draft.
     """
     if not content:
@@ -1393,10 +1454,13 @@ def inject_user_message(
             "the Devin terminal is no longer running (the TUI exited); restart the session"
         )
     _wait_for_devin_input_ready(socket_path, tmux_target, timeout_s=timeout_s)
-    # Clear any stale draft the user left in the composer.
-    _run_tmux(socket_path, "send-keys", "-t", tmux_target, "C-a")
-    _run_tmux(socket_path, "send-keys", "-t", tmux_target, "C-k")
-    baseline_region = _devin_input_region(_capture_pane(socket_path, tmux_target))
+    if submission_mode is None:
+        _run_tmux(socket_path, "send-keys", "-t", tmux_target, "C-a")
+        _run_tmux(socket_path, "send-keys", "-t", tmux_target, "C-k")
+    baseline = _capture_pane(socket_path, tmux_target)
+    if submission_mode is not None and submission_mode not in _submission_modes(baseline):
+        raise RuntimeError("Devin cannot accept that submission in its current composer.")
+    baseline_region = _devin_input_region(baseline)
     _paste_literal_text(socket_path, tmux_target, bridge_dir, content)
     needle = _submit_needle(content)
     draft_seen = False
@@ -1410,6 +1474,11 @@ def inject_user_message(
                 break
             time.sleep(_POLL_INTERVAL_S)
     time.sleep(_TYPE_SETTLE_S)
+    if submission_mode is not None:
+        if not draft_seen:
+            raise RuntimeError("Devin did not display the draft for submission.")
+        _submit_timed_draft(socket_path, tmux_target, submission_mode, needle, baseline)
+        return
     _run_tmux(socket_path, "send-keys", "-t", tmux_target, "Enter")
     if not draft_seen:
         # Never observed the draft, so there is nothing to verify against —

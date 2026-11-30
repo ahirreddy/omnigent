@@ -782,18 +782,21 @@ async def test_native_transcript_preserves_browser_title_preference(
 
 
 @pytest.mark.parametrize(
-    "harness,message_text,rejected_auth,active_turn,event_type",
+    "harness,message_text,rejected_auth,active_turn,event_type,first_result",
     [
-        ("claude-native", "set up the worktree", False, False, "message"),
-        ("claude-native", "/login", True, False, "message"),
-        ("claude-native", "/logout", True, False, "message"),
-        ("claude-native", " \n/login workspace", True, False, "message"),
-        ("claude-native", "/login-help", False, False, "message"),
-        ("claude-native", "Explain /login", False, False, "message"),
-        ("codex-native", "/login", False, False, "message"),
-        ("claude-native", "/login", True, True, "message"),
-        ("claude-native", "next turn", False, True, "queue_message"),
-        ("codex-native", "right away", False, True, "steer_message"),
+        ("claude-native", "set up the worktree", False, False, "message", "accepted"),
+        ("claude-native", "/login", True, False, "message", "accepted"),
+        ("claude-native", "/logout", True, False, "message", "accepted"),
+        ("claude-native", " \n/login workspace", True, False, "message", "accepted"),
+        ("claude-native", "/login-help", False, False, "message", "accepted"),
+        ("claude-native", "Explain /login", False, False, "message", "accepted"),
+        ("codex-native", "/login", False, False, "message", "accepted"),
+        ("claude-native", "/login", True, True, "message", "accepted"),
+        ("claude-native", "next turn", False, True, "queue_message", "accepted"),
+        ("codex-native", "right away", False, True, "steer_message", "accepted"),
+        ("codex-native", "try once", False, True, "queue_message", "refused"),
+        ("claude-native", "try once", False, True, "steer_message", "unconfirmed"),
+        ("codex-native", "try once", False, True, "queue_message", "old_runner"),
     ],
 )
 async def test_native_message_repeat_with_same_stable_id_forwards_once(
@@ -805,6 +808,7 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
     rejected_auth: bool,
     active_turn: bool,
     event_type: str,
+    first_result: str,
 ) -> None:
     """
     A resend that reuses the web client's stable message id is answered with
@@ -819,7 +823,18 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
 
     def _runner(request: httpx.Request) -> httpx.Response:
         forwarded.append(request)
-        return httpx.Response(202, json={})
+        if (
+            request.url.path.endswith("/events")
+            and sum(r.url.path == request.url.path for r in forwarded) == 1
+        ):
+            if first_result == "unconfirmed":
+                raise httpx.ReadError("runner disconnected after submit")
+            if first_result == "refused":
+                return httpx.Response(409, json={"error": "native_submission_refused"})
+            if first_result == "old_runner":
+                return httpx.Response(202, json={"status": "buffered"})
+        status = "duplicate" if first_result in ("unconfirmed", "old_runner") else "accepted"
+        return httpx.Response(202, json={"acknowledged_by": "harness", "status": status})
 
     monkeypatch.setattr(
         sessions_module,
@@ -877,6 +892,19 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
                 return sum(1 for r in forwarded if r.url.path.endswith("/events"))
 
             first = await client.post(f"/v1/sessions/{session_id}/events", json=message)
+            if first_result != "accepted":
+                assert first.status_code == (409 if first_result == "refused" else 504), first.text
+                assert bool(pending_inputs.snapshot_for(session_id)) == (first_result != "refused")
+                retry = await client.post(f"/v1/sessions/{session_id}/events", json=message)
+                assert retry.status_code == 202, retry.text
+                assert retry.json().get("acknowledged_by") == "harness"
+                assert message_forwards() == 2
+                assert len(pending_inputs.snapshot_for(session_id)) == 1
+                assert (
+                    await client.post(f"/v1/sessions/{session_id}/events", json=message)
+                ).status_code == 202
+                assert message_forwards() == 2
+                return
             if rejected_auth:
                 assert first.status_code == 400, first.text
                 assert first.json()["error"]["code"] == "invalid_input"
@@ -898,6 +926,9 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
                 )
                 return
             assert first.status_code == 202, first.text
+            assert first.json().get("acknowledged_by") == (
+                "harness" if event_type != "message" else None
+            )
             assert message_forwards() == 1
             # The runner learns the message's id so a failed turn can name it.
             forwarded_body = json.loads(
@@ -912,6 +943,13 @@ async def test_native_message_repeat_with_same_stable_id_forwards_once(
 
             second = await client.post(f"/v1/sessions/{session_id}/events", json=message)
             assert second.status_code == 202, second.text
+            assert second.json().get("acknowledged_by") == first.json().get("acknowledged_by")
+            if event_type != "message":
+                other = "steer_message" if event_type == "queue_message" else "queue_message"
+                mismatch = await client.post(
+                    f"/v1/sessions/{session_id}/events", json={**message, "type": other}
+                )
+                assert mismatch.status_code == 504
             # Same queued entry, no second message forward (the idempotent
             # terminal ensure may still probe), still exactly one queued message.
             assert second.json()["pending_id"] == first.json()["pending_id"]

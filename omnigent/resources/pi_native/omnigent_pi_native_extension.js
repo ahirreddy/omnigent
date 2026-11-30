@@ -1484,12 +1484,83 @@ async function postModelOptions(config, ctx) {
  * clears the marker before each launch and logs ``native_input_ready`` when
  * it appears. Best-effort — readiness logging must never break the session.
  */
-function markInputReady(config) {
+function markInputReady(config, instance) {
   if (!config || !config.bridgeDir) return;
+  const marker = path.join(config.bridgeDir, "input_ready");
+  const temporary = marker + "." + crypto.randomUUID();
   try {
-    fs.writeFileSync(path.join(config.bridgeDir, "input_ready"), "");
+    const ready = instance
+      ? JSON.stringify({ protocol: "pi-submission-v1", pid: process.pid, instance })
+      : "";
+    fs.writeFileSync(temporary, ready, { mode: 0o600 });
+    fs.renameSync(temporary, marker);
   } catch (_err) {
-    // Diagnostics only.
+    fs.rm(temporary, { force: true }, () => {});
+  }
+}
+
+function maintainSubmissionMarker(config, instance, stopped = false) {
+  if (!instance || !config?.bridgeDir) return;
+  const marker = path.join(config.bridgeDir, "input_ready");
+  let fd;
+  try {
+    fd = fs.openSync(marker, "r+");
+    if (JSON.parse(fs.readFileSync(fd, "utf8")).instance !== instance) return;
+    if (stopped) {
+      // Invalidate only our inode, even if another Pi replaces the marker during shutdown.
+      fs.ftruncateSync(fd, 0);
+    } else {
+      const now = new Date();
+      fs.futimesSync(fd, now, now);
+    }
+  } catch (_err) {
+    // The runner clears the marker before starting another Pi.
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+async function handleSubmission(pi, directory, instance, isTurnActive, isCompacting) {
+  const pending = path.join(directory, "pending");
+  let payload;
+  try {
+    // A writer that exited may leave a request or receipt behind.
+    const entry = fs.lstatSync(directory);
+    if (!entry.isDirectory()) return;
+    if (Date.now() - entry.mtimeMs > 60_000) {
+      fs.rmSync(directory, { recursive: true, force: true });
+      return;
+    }
+    payload = JSON.parse(fs.readFileSync(pending, "utf8"));
+    if (!instance || payload.instance !== instance) return;
+    fs.renameSync(pending, path.join(directory, "claimed"));
+  } catch (_err) {
+    return; // Another poller claimed it, or the caller retracted it.
+  }
+  let status = "refused";
+  try {
+    if (
+      Number.isSafeInteger(payload.expires) &&
+      payload.expires > Date.now() &&
+      (payload.mode === "queue" || payload.mode === "steer") &&
+      typeof payload.content === "string" && payload.content &&
+      !isCompacting() && isTurnActive()
+    ) {
+      status = "unconfirmed";
+      await pi.sendUserMessage(payload.content, {
+        deliverAs: payload.mode === "queue" ? "followUp" : "steer",
+      });
+      status = "accepted";
+    }
+  } catch (_err) {
+    // A dispatch that threw or rejected may already have handed the input to Pi.
+  }
+  try {
+    const temporary = path.join(directory, "response.tmp");
+    fs.writeFileSync(temporary, status, { mode: 0o600 });
+    fs.renameSync(temporary, path.join(directory, "response"));
+  } catch (_err) {
+    // The caller timed out after claim. A claimed input is never redispatched.
   }
 }
 
@@ -1504,6 +1575,8 @@ function startInboxPoller(
   isCompacting,
 ) {
   if (!config || !config.inboxDir || pi.__omnigentInboxPoller) return;
+  const instance = typeof pi.sendUserMessage === "function" ? crypto.randomUUID() : null;
+  let lastHeartbeat = Date.now();
   // Bound the dedup set (FIFO eviction) — delivered files are unlinked, so a
   // long-lived TUI mustn't grow it unboundedly.
   const seen = new Set();
@@ -1517,17 +1590,25 @@ function startInboxPoller(
   const deliverAttempts = new Map();
   const MAX_DELIVER_ATTEMPTS = 5;
   pi.__omnigentInboxPoller = setInterval(() => {
+    if (Date.now() - lastHeartbeat >= 5000) {
+      maintainSubmissionMarker(config, instance);
+      lastHeartbeat = Date.now();
+    }
     let files = [];
     try {
       files = fs
         .readdirSync(config.inboxDir)
-        .filter((name) => name.endsWith(".json"))
+        .filter((name) => name.endsWith(".json") || /^\d{20}_native_[\w-]+\.submission$/.test(name))
         .sort();
     } catch (_err) {
       return;
     }
     for (const file of files) {
       const fullPath = path.join(config.inboxDir, file);
+      if (file.endsWith(".submission")) {
+        void handleSubmission(pi, fullPath, instance, isTurnActive, isCompacting);
+        continue;
+      }
       let payload;
       try {
         payload = JSON.parse(fs.readFileSync(fullPath, "utf8"));
@@ -1669,13 +1750,22 @@ function startInboxPoller(
       } catch (_err) {}
     }
   }, 250);
+  markInputReady(config, instance);
+  pi.__omnigentStopInbox = () => {
+    clearInterval(pi.__omnigentInboxPoller);
+    pi.__omnigentInboxPoller = null;
+    maintainSubmissionMarker(config, instance, true);
+  };
 }
 
 module.exports = function (pi) {
   process.env.OMNIGENT_PI_NATIVE_PID = String(process.pid);
   const config = readConfig();
   const history = createHistoryQueue(config);
-  pi.on("session_shutdown", () => history.close());
+  pi.on("session_shutdown", () => {
+    pi.__omnigentStopInbox?.();
+    return history.close();
+  });
   pi.on("session_compact", async (_event, ctx) => {
     const manager = ctx?.sessionManager;
     if (typeof manager?.buildSessionProjection !== "function") return;
@@ -2436,7 +2526,6 @@ module.exports = function (pi) {
       },
       () => compacting,
     );
-    markInputReady(config);
     const nativeSessionId =
       ctx && ctx.sessionManager && ctx.sessionManager.getSessionId
         ? ctx.sessionManager.getSessionId()

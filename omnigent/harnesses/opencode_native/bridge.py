@@ -24,6 +24,7 @@ OpenCode's persisted session history.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -332,6 +333,36 @@ def bridge_dir_for_bridge_id(bridge_id: str) -> Path:
     """
     digest = hashlib.sha256(bridge_id.encode("utf-8")).hexdigest()[:_ID_HASH_CHARS]
     return bridge_root() / digest
+
+
+def opencode_submission_modes(bridge_dir: Path) -> list[str]:
+    """Verify the v2 session that owns this active bridge before offering its inbox."""
+    import httpx
+
+    from omnigent.harnesses.opencode_native.app_server import client_for_state
+    from omnigent.harnesses.opencode_native.client import OpenCodeClientError
+
+    state = read_bridge_state(bridge_dir)
+    if state is None or state.status != "busy":
+        return []
+
+    async def matches_live_session() -> bool:
+        async with (
+            asyncio.timeout(2),
+            client_for_state(
+                base_url=state.server_base_url,
+                auth_secret=state.auth_secret,
+                directory=state.workspace,
+            ) as client,
+        ):
+            session = await client.get_session(state.opencode_session_id)
+            return session is not None and session.id == state.opencode_session_id
+
+    try:
+        return ["queue", "steer"] if asyncio.run(matches_live_session()) else []
+    except (httpx.HTTPError, OpenCodeClientError, TimeoutError, ValueError):
+        _logger.debug("Unable to confirm the active OpenCode inbox", exc_info=True)
+        return []
 
 
 def build_opencode_native_spawn_env(

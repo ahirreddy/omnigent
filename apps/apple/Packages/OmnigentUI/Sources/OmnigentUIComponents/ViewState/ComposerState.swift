@@ -196,6 +196,8 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   public var context: ExecutionContext?
   /// A message sent mid-turn steers the running turn; otherwise it waits for the turn to end.
   public var canSteer: Bool
+  /// The busy harness accepts follow-ups for its next turn.
+  public var canQueueWhileRunning = true
   /// The "Always steer" setting: a mid-turn send steers where it can rather than queueing.
   public var prefersSteer = true
   /// Sending will not become possible here (read-only, archived or closed); the touch composer

@@ -7775,7 +7775,7 @@ async def _forward_native_terminal_message(
     input_delivery: Mapping[str, object] | None = None,
     agent_revision: str | None = None,
     native_shell_authorized: bool = False,
-) -> None:
+) -> bool:
     """
     Forward one Omnigent web-chat message to the native terminal harness.
 
@@ -7801,7 +7801,7 @@ async def _forward_native_terminal_message(
     :param input_delivery: Queued input identifiers and original enqueue time.
     :param agent_revision: Effective spec revision used to invalidate runner caches.
     :param native_shell_authorized: Owner authorization for this shell delivery.
-    :returns: None.
+    :returns: Whether the native harness previously accepted this exact submission.
     :raises HTTPException: 502 when the runner or harness rejects
         the injection request.
     """
@@ -7887,9 +7887,26 @@ async def _forward_native_terminal_message(
             extra={"session_id": session_id},
         )
         raise HTTPException(
-            status_code=502,
+            status_code=504 if event["type"] == "native_submission" else 502,
             detail=f"{display_name} terminal message delivery failed",
         ) from exc
+    if event["type"] == "native_submission":
+        if 400 <= resp.status_code < 500:
+            raise HTTPException(
+                status_code=409, detail="The native harness refused this submission."
+            )
+        try:
+            result = resp.json()
+        except ValueError:
+            result = None
+        if (
+            resp.status_code != 202
+            or not isinstance(result, dict)
+            or result.get("acknowledged_by") != "harness"
+            or result.get("status") not in ("accepted", "duplicate")
+        ):
+            raise HTTPException(status_code=504, detail="The harness did not confirm delivery.")
+        return result["status"] == "duplicate"
     if resp.status_code >= 400:
         _logger.warning(
             "%s terminal message forward rejected for session=%s status=%s body=%s",
@@ -7933,6 +7950,7 @@ async def _forward_native_terminal_message(
             input_delivery,
         ),
     )
+    return False
 
 
 async def _persist_session_event(
@@ -9570,11 +9588,32 @@ async def _dispatch_session_event_to_runner_impl(
         queues_message = (
             isinstance(content, list) and bool(content) and not opens_side_chat and not is_btw
         )
+        mode = body.data.get("native_submission_mode")
+        explicit_timing = mode in ("queue", "steer")
+        repeated_pending_id = None
         if queues_message and web_stable_id is not None:
             repeated_pending_id = pending_inputs.pending_id_for_stable_id(
                 session_id, web_stable_id
             )
-            if repeated_pending_id is not None:
+            receipt = (
+                pending_inputs.delivery_attributes_for(session_id, repeated_pending_id)
+                if repeated_pending_id is not None
+                else {}
+            )
+            stage = receipt.get("last_delivery_stage")
+            confirmed = explicit_timing and receipt.get("harness_receipt_mode") == mode
+            if (
+                repeated_pending_id is not None
+                and explicit_timing
+                and not confirmed
+                and stage != "forward_unconfirmed"
+            ):
+                raise HTTPException(
+                    status_code=504, detail="The harness has not yet confirmed delivery."
+                )
+            if repeated_pending_id is not None and (
+                not explicit_timing or stage != "forward_unconfirmed"
+            ):
                 # A client retry of a send the runner already received (its
                 # response was lost in flight). Forwarding it again would run
                 # the prompt twice; answer with the queued entry it already has.
@@ -9592,12 +9631,14 @@ async def _dispatch_session_event_to_runner_impl(
                         session_id, repeated_pending_id
                     ),
                 )
-                return _SessionEventDispatchResult(item_id=None, pending_id=repeated_pending_id)
+                return _SessionEventDispatchResult(
+                    item_id=None, pending_id=repeated_pending_id, harness_acknowledged=confirmed
+                )
         if startup_input is not None and not await startup_input.claim(
             conversation_store, session_id
         ):
             return _SessionEventDispatchResult(item_id=None, pending_id=None, accepted=False)
-        pending_id: str | None = (
+        pending_id: str | None = repeated_pending_id or (
             pending_inputs.record(
                 session_id,
                 content,
@@ -9744,7 +9785,7 @@ async def _dispatch_session_event_to_runner_impl(
             )
             if pending_id is not None:
                 pending_inputs.mark_delivery_stage(session_id, pending_id, "forward_requested")
-            await _forward_native_terminal_message(
+            duplicate = await _forward_native_terminal_message(
                 runner_client,
                 session_id,
                 conv,
@@ -9761,8 +9802,22 @@ async def _dispatch_session_event_to_runner_impl(
                 native_shell_authorized=native_shell_authorized,
             )
             forwarded = True
+            if (
+                explicit_timing
+                and duplicate is True
+                and repeated_pending_id is None
+                and pending_id is not None
+            ):
+                # The original pending entry already settled; a replay must not create a ghost.
+                pending_inputs.resolve(session_id, pending_id)
+                pending_id = None
             if pending_id is not None:
-                pending_inputs.mark_delivery_stage(session_id, pending_id, "forward_accepted")
+                pending_inputs.mark_delivery_stage(
+                    session_id,
+                    pending_id,
+                    "forward_accepted",
+                    harness_receipt_mode=mode if explicit_timing else None,
+                )
             log_input_event(
                 _logger,
                 "native_input_forward_finished",
@@ -9771,6 +9826,16 @@ async def _dispatch_session_event_to_runner_impl(
                 outcome="forward_accepted",
             )
         except BaseException as exc:
+            if (
+                explicit_timing
+                and pending_id is not None
+                and (
+                    isinstance(exc, asyncio.CancelledError)
+                    or (isinstance(exc, HTTPException) and exc.status_code == 504)
+                )
+            ):
+                pending_inputs.mark_delivery_stage(session_id, pending_id, "forward_unconfirmed")
+                forwarded = True
             log_input_event(
                 _logger,
                 "native_input_forward_finished",
@@ -9815,7 +9880,9 @@ async def _dispatch_session_event_to_runner_impl(
                     harness=_resolve_harness(conv),
                     decision_id=_native_decision_id,
                 )
-        return _SessionEventDispatchResult(item_id=None, pending_id=pending_id)
+        return _SessionEventDispatchResult(
+            item_id=None, pending_id=pending_id, harness_acknowledged=explicit_timing
+        )
     if startup_input is not None and not await startup_input.claim(conversation_store, session_id):
         return _SessionEventDispatchResult(item_id=None, pending_id=None, accepted=False)
     forward = _forward_event_to_runner(

@@ -1,13 +1,5 @@
-// Persisted, per-device preference for how a message sent while the agent is
-// busy is dispatched.
-//
-// Normally a follow-up typed mid-turn is parked in the client-side queue strip
-// (editable / reorderable) and auto-flushed when the agent goes idle. When this
-// preference is on (the default), a follow-up skips the queue and is POSTed
-// immediately — steered into the running turn where the harness supports live
-// injection, folded in at the next turn boundary otherwise. It's a device-local
-// dispatch preference — no account or session state changes — so it lives in
-// localStorage like the other `*Preferences` helpers.
+// Device-local default for a busy composer. Enter requests native steering
+// when enabled and native queueing otherwise. Each requires a live capability.
 
 import { createStoredChoicePreference } from "./storedChoicePreference";
 

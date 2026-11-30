@@ -5,6 +5,7 @@ import { supportsNativeShellInput } from "@/lib/harnessSetup";
 import {
   SHELL_MENTION_REFUSAL,
   composerHighlightSplit,
+  isTimedFollowUp,
   splitKnownSlashCommand,
   splitNativeShellCommand,
   useComposerHighlight,
@@ -361,5 +362,25 @@ describe("supportsNativeShellInput", () => {
     [null, false],
   ])("%s -> %s", (harness, expected) => {
     expect(supportsNativeShellInput(harness)).toBe(expected);
+  });
+});
+
+describe("live follow-up timing", () => {
+  it.each([
+    ["/etc/hosts is slow", "codex-native", true],
+    ["! run", "codex-native", false],
+    ["!! emphasis", "codex-native", true],
+    ["/model", "claude-native", false],
+    ["/unknown", null, true],
+    ["! important", "openai-agents", true],
+  ] as const)("classifies %s on %s", (text, harness, timed) => {
+    expect(isTimedFollowUp(text, [], harness)).toBe(timed);
+  });
+
+  it("preserves local commands while attached files go through the message path", () => {
+    expect(isTimedFollowUp("/help", [], "claude-sdk", true)).toBe(false);
+    expect(isTimedFollowUp("/help", [new File(["a"], "notes.txt")], "claude-native", true)).toBe(
+      true,
+    );
   });
 });

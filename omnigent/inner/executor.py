@@ -829,6 +829,11 @@ class Executor:
         """
         return False
 
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        """Return the native action's acknowledgement, or raise if delivery is uncertain."""
+        del mode, content
+        return False
+
     def supports_live_message_queue(self) -> bool:
         """Whether ``enqueue_session_message()`` is expected to work during a running turn."""
         return False

@@ -176,6 +176,14 @@ pub enum SendPayload {
 }
 
 impl SendPayload {
+    pub(super) fn message_preamble(&self) -> Option<&str> {
+        match self {
+            Self::Message => Some(""),
+            Self::Mentioning { preamble } | Self::NativeMessage { preamble, .. } => Some(preamble),
+            Self::Skill { .. } | Self::Compact => None,
+        }
+    }
+
     /// A user message (with or without tagged paths), rather than a command.
     const fn is_message(&self) -> bool {
         matches!(
@@ -292,7 +300,11 @@ pub(super) fn upload_failure(session_id: &str, error: UploadError) -> SessionErr
 /// What a send captured before its request went out.
 struct SendGate {
     operation: SubmissionOperation,
+    epoch: u64,
+    payload: SendPayload,
     stable_id: Option<String>,
+    reviewed_retry: bool,
+    confirmed: Option<MessageSubmission>,
     batch: Option<AttachmentSubmission>,
     key: DraftKey,
 }
@@ -725,6 +737,9 @@ impl<T: HttpTransport> ClientCore<T> {
             Err(SessionError::HttpStatus { status: 404 | 405 }) => return Ok((false, false)),
             read => read?,
         };
+        if value.get("acknowledged_by").and_then(Value::as_str) != Some("harness") {
+            return Ok((false, false));
+        }
         let modes = value
             .get("modes")
             .and_then(Value::as_array)
@@ -899,34 +914,32 @@ impl<T: HttpTransport> ClientCore<T> {
         attachments: AttachmentSource,
     ) -> Result<MessageSent, SessionError> {
         let gate = self.begin_send(session_id, text, payload, attachments)?;
-        let expectation = self.expect_turn(session_id, payload);
-        let mut result = self
-            .deliver(session_id, text, payload, &gate, require_live_stream)
-            .await;
+        let expectation = gate
+            .confirmed
+            .is_none()
+            .then(|| self.expect_turn(session_id, &gate.payload))
+            .flatten();
+        let mut result = match &gate.confirmed {
+            Some(confirmed) => Ok(confirmed.clone()),
+            None => {
+                self.deliver(session_id, text, &gate, require_live_stream)
+                    .await
+            }
+        };
         let uncertain = result
             .as_ref()
             .is_err_and(|error| error.submission_outcome() == SubmissionOutcome::Uncertain);
-        if uncertain && gate.stable_id.is_some() {
-            let needs_read = {
-                let mut state = lock(&self.state);
-                let same_scope = state.scope_id().as_ref() == Some(&gate.key.scope);
-                state
-                    .send_receipts
-                    .get_mut(&gate.key)
-                    .is_some_and(|receipt| {
-                        receipt.check_history = true;
-                        same_scope && receipt.confirmed.is_none()
-                    })
-            };
-            if needs_read {
-                // A failed receipt read leaves the original POST error and its review flow intact.
-                let _verification = self
-                    .conversation(session_id, super::sessions::DEFAULT_PAGE_LIMIT)
-                    .await;
-            }
+        if uncertain
+            && gate.stable_id.is_some()
+            && lock(&self.state).request_send_history(&gate.key)
+        {
+            // A failed receipt read leaves the original POST error and its review flow intact.
+            let _verification = self
+                .conversation(session_id, super::sessions::DEFAULT_PAGE_LIMIT)
+                .await;
         }
         let mut state = lock(&self.state);
-        if uncertain
+        if (uncertain || gate.reviewed_retry)
             && let Some(confirmed) = state
                 .send_receipts
                 .get(&gate.key)
@@ -939,7 +952,15 @@ impl<T: HttpTransport> ClientCore<T> {
             Ok(_) => SubmissionOutcome::Accepted,
             Err(error) => error.submission_outcome(),
         };
-        if outcome != SubmissionOutcome::Uncertain {
+        // A retry blocked locally cannot resolve the original unknown delivery.
+        let keep_reviewed = gate.reviewed_retry
+            && result.as_ref().is_err_and(|error| {
+                !matches!(
+                    error,
+                    SessionError::Rejected { .. } | SessionError::MessageDenied { .. }
+                )
+            });
+        if outcome != SubmissionOutcome::Uncertain && !keep_reviewed {
             state.send_receipts.remove(&gate.key);
         }
         if let Some(expectation) = expectation.filter(|_| outcome != SubmissionOutcome::Accepted) {
@@ -976,8 +997,8 @@ impl<T: HttpTransport> ClientCore<T> {
         attachments: AttachmentSource,
     ) -> Result<SendGate, SessionError> {
         validate_identifier(session_id)?;
-        let key = self.draft_key(session_id)?;
         let mut state = lock(&self.state);
+        let key = DraftKey::new(state.scope()?, session_id);
         let has_attachments = match attachments {
             AttachmentSource::Nothing => false,
             AttachmentSource::Staged => state.drafts.draft(&key).has_attachments(),
@@ -1012,19 +1033,37 @@ impl<T: HttpTransport> ClientCore<T> {
                 return Err(error.into());
             }
         };
-        let stable_id = self
-            .submission_seed
-            .filter(|_| payload.is_message())
-            .map(|seed| format!("{seed:016x}{:016x}", operation.id().get()));
-        if let Some(id) = &stable_id {
-            state.send_receipts.insert(
-                key.clone(),
-                SendReceipt::new(session_id, id.clone(), batch.clone()),
-            );
-        }
+        let mut reviewed_retry = false;
+        let mut confirmed = None;
+        let mut effective_payload = payload.clone();
+        let stable_id = if let Some(receipt) = state.send_receipts.get_mut(&key)
+            && let Some(original) = receipt.matching_native_payload(text, payload, batch.as_ref())
+        {
+            reviewed_retry = true;
+            effective_payload.clone_from(original);
+            confirmed.clone_from(&receipt.confirmed);
+            receipt.batch.clone_from(&batch);
+            Some(receipt.stable_id.clone())
+        } else {
+            state.send_receipts.remove(&key);
+            self.submission_seed
+                .filter(|_| payload.is_message())
+                .map(|seed| {
+                    let id = format!("{seed:016x}{:016x}", operation.id().get());
+                    state.send_receipts.insert(
+                        key.clone(),
+                        SendReceipt::new(session_id, id.clone(), text, payload, batch.clone()),
+                    );
+                    id
+                })
+        };
         Ok(SendGate {
             operation,
+            epoch: state.epoch,
+            payload: effective_payload,
             stable_id,
+            reviewed_retry,
+            confirmed,
             batch,
             key,
         })
@@ -1066,7 +1105,6 @@ impl<T: HttpTransport> ClientCore<T> {
         &self,
         session_id: &str,
         text: &str,
-        payload: &SendPayload,
         gate: &SendGate,
         require_live_stream: bool,
     ) -> Result<MessageSubmission, SessionError> {
@@ -1080,10 +1118,10 @@ impl<T: HttpTransport> ClientCore<T> {
         self.post_message(
             session_id,
             text,
-            payload,
+            &gate.payload,
             &attachments,
             require_live_stream,
-            gate.stable_id.as_deref(),
+            gate.stable_id.as_deref().map(|id| (id, gate.epoch)),
         )
         .await
     }
@@ -1102,17 +1140,20 @@ impl<T: HttpTransport> ClientCore<T> {
         payload: &SendPayload,
         attachments: &[UploadedAttachment],
         require_live_stream: bool,
-        stable_id: Option<&str>,
+        identity: Option<(&str, u64)>,
     ) -> Result<MessageSubmission, SessionError> {
         self.require_sendable(session_id, require_live_stream)?;
         let path = format!("/v1/sessions/{session_id}/events");
         let mut body = payload.body(text, attachments);
-        if let Some(stable_id) = stable_id
+        if let Some((stable_id, _)) = identity
             && let Some(data) = body.get_mut("data").and_then(Value::as_object_mut)
         {
             data.insert("stable_id".to_owned(), Value::from(stable_id));
         }
         let mut prepared = self.prepare("POST", &path, &[], Some(&body))?;
+        if identity.is_some_and(|(_, epoch)| epoch != prepared.epoch) {
+            return Err(SessionError::NotConnected);
+        }
         if payload.is_message() {
             // The caller keeps a message refused for an offline host, so none is recorded.
             prepared
@@ -1133,6 +1174,14 @@ impl<T: HttpTransport> ClientCore<T> {
             detail: format!("unreadable {path} acknowledgement: {detail}"),
         })? {
             Acknowledgement::Accepted(submission) => {
+                if matches!(payload, SendPayload::NativeMessage { .. })
+                    && (!submission.queued
+                        || value.get("acknowledged_by").and_then(Value::as_str) != Some("harness"))
+                {
+                    return Err(SessionError::DeliveryUncertain {
+                        detail: "The harness has not confirmed this submission.".to_owned(),
+                    });
+                }
                 if payload.is_message() {
                     lock(&self.state).awaiting_first_message.remove(session_id);
                 }
@@ -1153,7 +1202,13 @@ impl<T: HttpTransport> ClientCore<T> {
         let mut state = lock(&self.state);
         let attachments = state.drafts.acknowledge_uncertainty(&key);
         let message = state.ledger.acknowledge_uncertainty(&key.scope, session_id);
-        if message {
+        // The ledger unlocks manual retries. A native retry keeps its original mode and id.
+        if message
+            && state
+                .send_receipts
+                .get(&key)
+                .is_none_or(|receipt| !receipt.is_native())
+        {
             state.send_receipts.remove(&key);
         }
         Ok(attachments || message)

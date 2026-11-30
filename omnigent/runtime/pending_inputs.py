@@ -156,6 +156,7 @@ NativeInputDeliveryStage = Literal[
     "server_queued",
     "forward_requested",
     "forward_accepted",
+    "forward_unconfirmed",
     "native_turn_started",
     "native_turn_accepted",
     "native_turn_completed",
@@ -181,6 +182,7 @@ _DELIVERY_STAGES = frozenset(
         "server_queued",
         "forward_requested",
         "forward_accepted",
+        "forward_unconfirmed",
         "native_turn_started",
         "native_turn_accepted",
         "native_turn_completed",
@@ -326,6 +328,7 @@ class _Entry:
     interrupted: bool = False
     input_enqueued_at_ms: int | None = field(default_factory=lambda: int(time.time() * 1000))
     delivery_attempt_id: str | None = field(default_factory=lambda: uuid.uuid4().hex)
+    harness_receipt_mode: str | None = None
     last_delivery_stage: str = "server_queued"
     cause_class: NativeInputCauseClass | None = None
     reason_code: str | None = None
@@ -534,16 +537,23 @@ def delivery_attributes_for(conversation_id: str, pending_id: str) -> dict[str, 
     with _lock:
         entry = _pending.get(conversation_id, {}).get(pending_id)
         snapshot = copy.copy(entry) if entry is not None else None
-    return delivery_attributes(snapshot) if snapshot is not None else {}
+    if snapshot is None:
+        return {}
+    attrs = delivery_attributes(snapshot)
+    if snapshot.harness_receipt_mode is not None:
+        attrs["harness_receipt_mode"] = snapshot.harness_receipt_mode
+    return attrs
 
 
 def mark_delivery_stage(
     conversation_id: str,
     pending_id: str,
-    stage: Literal["forward_requested", "forward_accepted"],
+    stage: Literal["forward_requested", "forward_accepted", "forward_unconfirmed"],
+    *,
+    harness_receipt_mode: str | None = None,
 ) -> None:
     """Remember the latest server-observed stage while an input is still pending."""
-    if stage not in {"forward_requested", "forward_accepted"}:
+    if stage not in {"forward_requested", "forward_accepted", "forward_unconfirmed"}:
         log_input_event(
             logging.getLogger(__name__),
             "native_input_invalid_delivery_stage",
@@ -553,10 +563,13 @@ def mark_delivery_stage(
         return
     with _lock:
         entry = _pending.get(conversation_id, {}).get(pending_id)
+        if entry is not None and stage == "forward_accepted" and harness_receipt_mode:
+            entry.harness_receipt_mode = harness_receipt_mode
         if entry is not None and entry.last_delivery_stage in {
             "server_queued",
             "forward_requested",
             "forward_accepted",
+            "forward_unconfirmed",
         }:
             entry.last_delivery_stage = stage
 
@@ -654,7 +667,11 @@ def classify_missing_native_record(entry: DrainedInput) -> DrainedInput:
         reason_code = "native_turn_started_without_outcome"
     elif entry.last_delivery_stage == "native_turn_failed":
         reason_code = "native_turn_failed_without_record"
-    elif entry.last_delivery_stage in {"forward_requested", "forward_accepted"}:
+    elif entry.last_delivery_stage in {
+        "forward_requested",
+        "forward_accepted",
+        "forward_unconfirmed",
+    }:
         reason_code = "no_identity_linked_lifecycle"
     else:
         reason_code = "missing_delivery_evidence"

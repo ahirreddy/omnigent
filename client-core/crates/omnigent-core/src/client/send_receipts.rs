@@ -5,7 +5,7 @@ use omnigent_protocol::field::Field;
 use omnigent_protocol::items::{ConversationItem, ItemData, MessageRole, TerminalCommandKind};
 use omnigent_protocol::sessions::SessionSnapshot;
 
-use super::events::MessageSubmission;
+use super::events::{MessageSubmission, SendPayload};
 use super::{ClientCore, State, lock};
 use crate::attachments::{AttachmentSubmission, DraftKey};
 use crate::http::HttpTransport;
@@ -14,6 +14,7 @@ use crate::http::HttpTransport;
 pub(super) struct SendReceipt {
     pub(super) stable_id: String,
     pending_id: String,
+    native_draft: Option<(String, SendPayload)>,
     pub(super) batch: Option<AttachmentSubmission>,
     pub(super) confirmed: Option<MessageSubmission>,
     pub(super) check_history: bool,
@@ -23,6 +24,8 @@ impl SendReceipt {
     pub(super) fn new(
         session_id: &str,
         stable_id: String,
+        text: &str,
+        payload: &SendPayload,
         batch: Option<AttachmentSubmission>,
     ) -> Self {
         let name = format!("omnigent:pending-input:{session_id}:{stable_id}");
@@ -30,10 +33,30 @@ impl SendReceipt {
         Self {
             stable_id,
             pending_id: format!("pending_{}", uuid.simple()),
+            native_draft: matches!(payload, SendPayload::NativeMessage { .. })
+                .then(|| (text.to_owned(), payload.clone())),
             batch,
             confirmed: None,
             check_history: false,
         }
+    }
+
+    pub(super) const fn is_native(&self) -> bool {
+        self.native_draft.is_some()
+    }
+
+    pub(super) fn matching_native_payload(
+        &self,
+        text: &str,
+        payload: &SendPayload,
+        batch: Option<&AttachmentSubmission>,
+    ) -> Option<&SendPayload> {
+        let (sent_text, sent_payload) = self.native_draft.as_ref()?;
+        (sent_text == text
+            && payload.message_preamble() == sent_payload.message_preamble()
+            && batch.map(AttachmentSubmission::attachments)
+                == self.batch.as_ref().map(AttachmentSubmission::attachments))
+        .then_some(sent_payload)
     }
 
     fn matches_item(&self, item: &ConversationItem, cleared_pending_id: Option<&str>) -> bool {
@@ -93,7 +116,9 @@ impl SendReceipt {
         }
         if let Some(item) = items.iter().find(|item| self.matches_item(item, None)) {
             self.confirm(&item.id);
-        } else if self.confirmed.is_none()
+        } else if !self.is_native()
+            // The server may stage a timed input before its harness receives it.
+            && self.confirmed.is_none()
             && snapshot
                 .pending_inputs
                 .iter()
@@ -109,6 +134,15 @@ impl SendReceipt {
 }
 
 impl State {
+    /// Enables later history reconciliation and reports whether a read can settle it now.
+    pub(super) fn request_send_history(&mut self, key: &DraftKey) -> bool {
+        let same_scope = self.scope_id().as_ref() == Some(&key.scope);
+        self.send_receipts.get_mut(key).is_some_and(|receipt| {
+            receipt.check_history = true;
+            same_scope && receipt.confirmed.is_none()
+        })
+    }
+
     pub(super) fn observe_send_history(
         &mut self,
         snapshot: &SessionSnapshot,

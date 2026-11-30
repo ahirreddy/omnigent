@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from omnigent.harnesses.devin_native.bridge import DevinSubmissionUnconfirmed
 from omnigent.inner.devin_native_executor import DevinNativeExecutor
-from omnigent.inner.executor import ExecutorConfig, ExecutorError, TurnComplete
+from omnigent.inner.executor import (
+    ExecutorConfig,
+    ExecutorError,
+    InjectionDeliveryAmbiguous,
+    TurnComplete,
+)
 
 
 @pytest.fixture()
@@ -169,6 +176,28 @@ class TestRunTurn:
 
 
 class TestLiveQueue:
+    @pytest.mark.asyncio
+    async def test_native_submission_acknowledgements(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        submit = Mock(
+            side_effect=[
+                None,
+                RuntimeError("busy composer"),
+                DevinSubmissionUnconfirmed("no receipt"),
+            ]
+        )
+        monkeypatch.setattr("omnigent.inner.devin_native_executor.inject_user_message", submit)
+        executor = _executor(tmp_path)
+        assert not await executor.submit_native_message("unsupported", "hello")
+        assert await executor.submit_native_message(
+            "queue", [{"type": "input_text", "text": "hello"}]
+        )
+        submit.assert_called_once_with(tmp_path, content="hello", submission_mode="queue")
+        assert not await executor.submit_native_message("steer", "hello")
+        with pytest.raises(InjectionDeliveryAmbiguous, match="no receipt"):
+            await executor.submit_native_message("queue", "hello")
+
     @pytest.mark.asyncio
     async def test_steering_message_is_injected(
         self, tmp_path: Path, injections: list[tuple[str, str]]

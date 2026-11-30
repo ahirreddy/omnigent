@@ -375,6 +375,8 @@ function defaultFetchHandler(input: RequestInfo | URL, init?: RequestInit): Resp
   // ?include_items=false&include_liveness=false, which must not leak into
   // the matched session id below.
   const path = url.split("?")[0]!;
+  if (path.endsWith("/native_submission_modes"))
+    return mockResponse({ modes: ["queue", "steer"], acknowledged_by: "harness" });
   if (url.match(/\/v1\/sessions\/[^/]+\/stream$/)) return streamResponse();
   const itemsMatch = url.match(/^\/v1\/sessions\/([^/]+)\/items(?:\?.*)?$/);
   if (itemsMatch) {
@@ -409,7 +411,12 @@ function defaultFetchHandler(input: RequestInfo | URL, init?: RequestInit): Resp
     });
   }
   if (url.match(/\/v1\/sessions\/[^/]+\/events$/)) {
-    return mockResponse({ queued: true, item_id: "ci_mock" });
+    const { type } = JSON.parse(String(init?.body));
+    return mockResponse({
+      queued: true,
+      item_id: "ci_mock",
+      ...(["queue_message", "steer_message"].includes(type) ? { acknowledged_by: "harness" } : {}),
+    });
   }
   // URL-based elicitation resolve endpoint (the approve button's
   // target). Returns the {queued: false} ack the server sends.
@@ -3885,6 +3892,97 @@ describe("chatStore — send (first-send ordering)", () => {
     expect(target.pendingUserMessages.at(-1)?.sentMidTurn).toBe(true);
     expect(useChatStore.getState().pendingUserMessages).toEqual([]);
     await sendPromise;
+  });
+
+  it.each([
+    ["queue", "timeout"],
+    ["steer", "timeout"],
+    ["steer", "missing receipt"],
+  ] as const)(
+    "submits %s to the live harness and retries a lost reply with the original event (%s)",
+    async (mode, failure) => {
+      const viewer = vi.mocked(getCurrentUserId);
+      const previous = viewer();
+      viewer.mockReturnValue("viewer");
+      onTestFinished(() => {
+        viewer.mockReturnValue(previous);
+        clearUnsentSends();
+      });
+      const id = "conv_timing";
+      seedSession(id);
+      await useChatStore.getState().switchTo(id);
+      useChatStore.setState({ sessionStatus: "running", status: "streaming" });
+      const posts: { type: string; data: { stable_id: string } }[] = [];
+      fetchMock.mockImplementation((url, init) => {
+        if (String(url).endsWith("/native_submission_modes"))
+          return mockResponse({
+            modes: posts.length ? [] : ["queue", "steer"],
+            acknowledged_by: "harness",
+          });
+        if (String(url).endsWith("/events")) {
+          posts.push(JSON.parse(String(init?.body)));
+          if (posts.length === 1 && failure === "missing receipt")
+            return mockResponse({ queued: true, pending_id: "unconfirmed" });
+          return posts.length === 1
+            ? mockResponse(
+                { error: { code: "delivery_unknown", message: "No acknowledgement" } },
+                { ok: false, status: 504 },
+              )
+            : mockResponse({ queued: true, acknowledged_by: "harness" });
+        }
+        return defaultFetchHandler(url, init);
+      });
+      await useChatStore.getState().send("follow-up", "agent", undefined, { nativeMode: mode });
+      expect(posts).toEqual([
+        {
+          type: `${mode}_message`,
+          data: {
+            role: "user",
+            content: [{ type: "input_text", text: "follow-up" }],
+            stable_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+          },
+        },
+      ]);
+      expect(useChatStore.getState().failedSendDraft).toMatchObject({
+        unsettled: true,
+        serverRefused: false,
+        nativeMode: mode,
+      });
+      takeFailedSendDraft(id, false);
+      useChatStore.setState({ status: "idle", sessionStatus: "idle" });
+      if (mode === "queue") {
+        // A fresh page has lost the in-memory restore, but retains this tab's retry identity.
+        useChatStore.setState({ restoredSendDraft: null, pendingRetryStableId: null });
+      }
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
+      await useChatStore.getState().send("follow-up", "agent");
+      expect(posts[1]).toEqual(posts[0]);
+    },
+  );
+
+  it.each([
+    { modes: [] },
+    { modes: ["queue", "steer"] },
+    { modes: ["steer"], acknowledged_by: "harness" },
+  ])("keeps an unsupported queue request unposted on a busy harness ($modes)", async (response) => {
+    const id = "conv_unsupported";
+    seedSession(id);
+    await useChatStore.getState().switchTo(id);
+    useChatStore.setState({ sessionStatus: "running", status: "idle" });
+    fetchMock.mockClear();
+    fetchMock.mockImplementation((url, init) =>
+      String(url).endsWith("/native_submission_modes")
+        ? mockResponse(response)
+        : defaultFetchHandler(url, init),
+    );
+    await useChatStore.getState().send("keep this", "agent", undefined, { nativeMode: "queue" });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/events"))).toEqual([]);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+    expect(useChatStore.getState().sessionStatus).toBe("running");
+    expect(useChatStore.getState().failedSendDraft).toMatchObject({
+      text: "keep this",
+      serverRefused: true,
+    });
   });
 
   it("rolls back the optimistic message bubble when postEvent throws", async () => {
@@ -23135,7 +23233,7 @@ describe("chatStore — client-side message queue", () => {
       .filter(([url, init]) => url === `/v1/sessions/${id}/events` && init?.method === "POST")
       .map(([, init]) => JSON.parse(init!.body as string));
     expect(posts.map((p) => p.type)).toEqual(
-      prefix ? ["message", "compact", "message"] : ["compact", "message"],
+      prefix ? ["steer_message", "compact", "steer_message"] : ["compact", "steer_message"],
     );
     expect(posts.at(-1).data.content).toEqual([{ type: "input_text", text: "after compact" }]);
     expect(useChatStore.getState().queuedMessages).toEqual([]);
@@ -23530,7 +23628,7 @@ describe("chatStore — client-side message queue", () => {
         ).toHaveLength(2);
       });
       expect(useChatStore.getState().queuedMessages).toEqual([
-        ...original.map((message) => ({ ...message, requiresRetry: true })),
+        ...original.map((message) => ({ ...message, nativeMode: "steer", requiresRetry: true })),
         expect.objectContaining({ text: "newer draft" }),
       ]);
       expect(useChatStore.getState().queuedMessages[0]!.files![0]).toBe(file);
@@ -23597,7 +23695,7 @@ describe("chatStore — client-side message queue", () => {
         useChatStore.getState().steerAllQueuedMessages("conv_abc");
         await vi.waitFor(() => expect(posted).toContain("third"));
         expect(useChatStore.getState().queuedMessages).toEqual([
-          { ...failed, requiresRetry: true },
+          { ...failed, nativeMode: "steer", requiresRetry: true },
         ]);
         expect(useChatStore.getState().failedSendDraft).toBeNull();
       },
@@ -23626,7 +23724,7 @@ describe("chatStore — client-side message queue", () => {
       failPost!();
       await vi.waitFor(() => expect(useChatStore.getState().queuedMessages).toHaveLength(2));
       expect(useChatStore.getState().queuedMessages).toEqual(
-        original.map((message) => ({ ...message, requiresRetry: true })),
+        original.map((message) => ({ ...message, nativeMode: "steer", requiresRetry: true })),
       );
       expect(useChatStore.getState().conversationId).toBe("conv_other");
       expect(useChatStore.getState().blocks.filter((block) => block.type === "error")).toEqual([]);

@@ -229,11 +229,13 @@ class OpenCodeHttpTransport:
         try:
             if prompt.model:
                 await self._apply_model(client, session_id, prompt.model)
+            message_id = prompt.metadata.get("message_id")
             return await client.prompt(
                 session_id,
                 text=payload["text"],
                 files=payload["files"],
                 delivery=payload["delivery"],
+                **({"message_id": message_id} if isinstance(message_id, str) else {}),
             )
         finally:
             await client.aclose()

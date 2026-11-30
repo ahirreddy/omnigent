@@ -191,6 +191,56 @@ def _collect_turn_events(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_explicit_native_submission_reaches_the_running_codex_turn(
+    tmp_path, monkeypatch, mode
+):
+    from omnigent.inner.executor import InjectionDeliveryAmbiguous
+
+    class Client(_FakeCodexNativeClient):
+        requests = []
+        malformed = False
+
+        async def request(self, method, params):
+            self.requests.append((method, params))
+            if self.malformed:
+                return {"result": {}}
+            if method == "thread/queue/add":
+                return {
+                    "result": {
+                        "queuedSubmission": {
+                            "id": "q",
+                            "clientUserMessageId": params["clientUserMessageId"],
+                        }
+                    }
+                }
+            return {"result": {"turnId": params["expectedTurnId"]}}
+
+    monkeypatch.setattr("omnigent.harnesses.codex_native.app_server.CodexAppServerClient", Client)
+    _start_state(tmp_path)
+    state = read_bridge_state(tmp_path)
+    assert state is not None
+    executor = CodexNativeExecutor(bridge_dir=tmp_path)
+    with input_delivery_scope({"input_stable_id": "a" * 32, "delivery_attempt_id": "b" * 32}):
+        assert not await executor.submit_native_message("steer", "before there is a turn")
+        write_bridge_state(tmp_path, replace(state, active_turn_id="active"))
+        assert await executor.submit_native_message(
+            mode, [{"type": "input_text", "text": "follow up"}]
+        )
+        Client.malformed = True
+        with pytest.raises(InjectionDeliveryAmbiguous):
+            await executor.submit_native_message(mode, "unconfirmed")
+    assert [method for method, _ in Client.requests] == [
+        "thread/queue/add" if mode == "queue" else "turn/steer"
+    ] * 2
+    params = Client.requests[0][1]
+    assert params["input"] == [{"type": "text", "text": "follow up"}]
+    assert params["threadId"] == state.thread_id
+    assert params.get("expectedTurnId") == ("active" if mode == "steer" else None)
+    assert params["clientUserMessageId"] == ("a" if mode == "queue" else "b") * 32
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("confirm", [True, False])
 async def test_native_queue_transfers_once_without_steering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm: bool

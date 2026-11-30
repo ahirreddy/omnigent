@@ -737,6 +737,7 @@ async def _steer_codex_turn(
     bridge_dir: Path,
     state: CodexNativeBridgeState,
     input_items: list[dict[str, object]],
+    require_matching_ack: bool = False,
 ) -> NativeTurnAcceptance | None:
     """Steer one bridge-recorded active Codex turn."""
     assert state.active_turn_id is not None
@@ -753,6 +754,8 @@ async def _steer_codex_turn(
     )
     result = _json_object(response.get("result")) if response is not None else None
     turn_id = result.get("turnId") if result is not None else None
+    if require_matching_ack and response is not None and turn_id != state.active_turn_id:
+        raise InjectionDeliveryAmbiguous("Codex did not confirm steering the requested turn.")
     if isinstance(turn_id, str) and turn_id:
         if record_acknowledged_turn_id(bridge_dir, state, turn_id):
             _logger.info("Codex native steered active turn: turn_id=%s", turn_id)
@@ -1093,6 +1096,41 @@ class CodexNativeExecutor(Executor):
     def preserves_message_content_blocks(self) -> bool:
         """:returns: ``True`` to preserve attachments and text provenance when steering."""
         return True
+
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        from omnigent.harnesses.codex_native.submission import queue_input
+
+        identity = current_input_attributes()
+        message_id = identity.get("input_stable_id") or identity.get("pending_id")
+        items = _content_to_input_items(content, self._bridge_dir)
+        if not items or not isinstance(message_id, str) or mode not in ("queue", "steer"):
+            return False
+        async with self._inject_lock:
+            state = read_bridge_state(self._bridge_dir)
+            if state is None or not _session_is_active(state.session_id, self._request_session_id):
+                return False
+            if mode == "steer" and not state.active_turn_id:
+                return False
+            client = await _connect_to_app_server(state)
+            if client is None:
+                return False
+            try:
+                _require_codex_binding(self._bridge_dir, state)
+                if mode == "queue":
+                    await queue_input(client, state.thread_id, message_id, items)
+                else:
+                    await _steer_codex_turn(
+                        client,
+                        bridge_dir=self._bridge_dir,
+                        state=state,
+                        input_items=items,
+                        require_matching_ack=True,
+                    )
+            except (CodexAppServerResponseError, _CodexNativeInputUndelivered):
+                return False
+            finally:
+                await client.close()
+            return True
 
     async def enqueue_session_message(self, session_key: str, content: EnqueuedContent) -> bool:
         """

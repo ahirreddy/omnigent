@@ -49,8 +49,7 @@ public final class ComposerStore {
   }
   /// Timing modes reported by the live native terminal.
   public internal(set) var nativeSubmissionModes: NativeSubmissionModes?
-  /// Transfers waiting behind the current send; each id is owned by exactly one queue.
-  @ObservationIgnored var nativeTransfers: [Int: NativeTiming] = [:]
+  @ObservationIgnored var submissionModeRead: UInt64 = 0
   /// Their display labels.
   public internal(set) var configurationLabels: ConfigurationLabels?
   /// What the session may switch to, and the host's model preview.

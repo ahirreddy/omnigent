@@ -9,6 +9,7 @@ from pathlib import Path
 
 from omnigent.harnesses.devin_native.bridge import (
     DEVIN_NATIVE_BRIDGE_DIR_ENV_VAR,
+    DevinSubmissionUnconfirmed,
     clear_agent_instructions_preamble,
     clear_fork_preamble,
     inject_model_command,
@@ -24,6 +25,7 @@ from omnigent.inner.executor import (
     ExecutorConfig,
     ExecutorError,
     ExecutorEvent,
+    InjectionDeliveryAmbiguous,
     Message,
     ToolSpec,
     TurnComplete,
@@ -59,6 +61,22 @@ class DevinNativeExecutor(Executor):
         submission in its own queue, which the bridge then flushes with Devin's
         "send now" — Omnigent only delivers mid-turn when the user asked for now.
         """
+        return True
+
+    async def submit_native_message(self, mode: str, content: EnqueuedContent) -> bool:
+        """Submit directly to Devin and acknowledge only its observed queue or turn."""
+        text = _content_to_text(content, self._bridge_dir)
+        if not text or mode not in {"queue", "steer"}:
+            return False
+        async with self._inject_lock:
+            try:
+                await asyncio.to_thread(
+                    inject_user_message, self._bridge_dir, content=text, submission_mode=mode
+                )
+            except DevinSubmissionUnconfirmed as exc:
+                raise InjectionDeliveryAmbiguous(str(exc)) from exc
+            except RuntimeError:
+                return False
         return True
 
     async def enqueue_session_message(self, session_key: str, content: EnqueuedContent) -> bool:

@@ -245,8 +245,8 @@ fn concurrent_composers_reuse_the_protocol_but_read_each_sessions_live_modes() {
     const B: &str = "/v1/sessions/conv_b/native_submission_modes";
     let transport = transport();
     transport.ok("/v1/info", INFO);
-    transport.ok(A, r#"{"modes":["steer"]}"#);
-    transport.ok(B, r#"{"modes":["queue"]}"#);
+    transport.ok(A, r#"{"acknowledged_by":"harness","modes":["steer"]}"#);
+    transport.ok(B, r#"{"acknowledged_by":"harness","modes":["queue"]}"#);
     let core = live(transport);
     let gate = core.transport().gate("GET", A);
     let mut first = Box::pin(core.native_submission_modes("conv_a"));
@@ -265,7 +265,8 @@ fn concurrent_composers_reuse_the_protocol_but_read_each_sessions_live_modes() {
     core.transport()
         .enqueue("GET", A, vec![Reply::json(503, "{}")]);
     assert!(block_on(core.native_submission_modes("conv_a")).is_err());
-    core.transport().ok(A, r#"{"modes":[]}"#);
+    core.transport()
+        .ok(A, r#"{"acknowledged_by":"harness","modes":[]}"#);
     assert_eq!(
         block_on(core.native_submission_modes("conv_a")),
         Ok((false, false))
@@ -279,7 +280,8 @@ fn queue_protocol_refresh_and_reconnect_drop_old_advertisements() {
         r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message"]}"#;
     let core = live(transport());
     let mode = "/v1/sessions/conv_a/native_submission_modes";
-    core.transport().ok(mode, r#"{"modes":["queue"]}"#);
+    core.transport()
+        .ok(mode, r#"{"acknowledged_by":"harness","modes":["queue"]}"#);
     let gate = core.transport().gate("GET", "/v1/info");
     let mut stale = Box::pin(core.server_pages());
     assert!(super::test_support::still_pending(stale.as_mut()));
@@ -327,11 +329,23 @@ fn native_modes_and_explicit_message_preserve_ordering_intent() {
     );
     let current = transport();
     current.ok("/v1/info", r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["queue_message","steer_message"]}"#);
-    current.ok(MODES, r#"{"modes":["queue","steer"]}"#);
+    current.ok(
+        MODES,
+        r#"{"acknowledged_by":"harness","modes":["queue","steer"]}"#,
+    );
     let core = live(current);
     assert_eq!(
         block_on(core.native_submission_modes("conv_a")).unwrap(),
         (true, true)
+    );
+    core.transport().ok(MODES, r#"{"modes":["queue","steer"]}"#);
+    assert_eq!(
+        block_on(core.native_submission_modes("conv_a")).unwrap(),
+        (false, false)
+    );
+    core.transport().ok(
+        "/v1/sessions/conv_a/events",
+        r#"{"queued":true,"acknowledged_by":"harness"}"#,
     );
     for (queue_after_turn, kind) in [(true, "queue_message"), (false, "steer_message")] {
         let item = core.add_attachment("conv_a", file("plan.txt")).unwrap();
@@ -353,5 +367,235 @@ fn native_modes_and_explicit_message_preserve_ordering_intent() {
             body["data"]["content"][1]["text"],
             "[Attached: README.md]\n\nfollow up"
         );
+    }
+}
+
+#[test]
+fn native_submission_stays_uncertain_when_a_server_loses_its_harness_receipt() {
+    for receipt in [
+        r#"{"queued":true}"#,
+        r#"{"queued":true,"acknowledged_by":"runner"}"#,
+        r#"{"queued":false,"acknowledged_by":"harness"}"#,
+    ] {
+        let transport = transport();
+        transport.ok("/v1/sessions/conv_a/events", receipt);
+        let core = live(transport);
+        let result = block_on(core.submit_native_message("conv_a", "draft", None, None, &[], true));
+        assert!(matches!(
+            result,
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+        assert!(core.is_send_blocked("conv_a").unwrap());
+        assert_eq!(core.transport().writes().len(), 1);
+    }
+}
+
+const EVENT_ROUTE: &str = "/v1/sessions/conv_a/events";
+const HARNESS_RECEIPT: &str = r#"{"queued":true,"acknowledged_by":"harness"}"#;
+
+#[test]
+fn reviewed_native_retry_posts_the_same_id_and_original_mode_even_after_the_turn_ends() {
+    for (queued, kind) in [(true, "queue_message"), (false, "steer_message")] {
+        let transport = transport();
+        transport
+            .writable_session("[]")
+            .ok(EVENT_ROUTE, HARNESS_RECEIPT);
+        transport.enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
+        let core = live(transport).with_submission_seed(0xab);
+        let send = || core.submit_native_message("conv_a", "follow up", None, None, &[], queued);
+        assert!(matches!(
+            block_on(send()),
+            Err(SessionError::DeliveryUncertain { .. })
+        ));
+        assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
+
+        // A temporary offline gate on the retry leaves its original identity intact.
+        core.set_live_session("conv_a", false);
+        assert_eq!(
+            block_on(core.send_message("conv_a", "follow up")),
+            Err(SessionError::StreamNotReady)
+        );
+        core.set_live_session("conv_a", true);
+        assert!(
+            block_on(core.send_message("conv_a", "follow up"))
+                .unwrap()
+                .submission
+                .queued
+        );
+        block_on(send()).unwrap();
+
+        let bodies = core.transport().write_bodies();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[0]["type"], kind);
+        assert_eq!(bodies[0]["data"]["stable_id"], FIRST_SEND_ID);
+        assert_eq!(bodies[0], bodies[1]);
+        assert_eq!(bodies[2]["type"], kind);
+        assert_ne!(
+            bodies[1]["data"]["stable_id"],
+            bodies[2]["data"]["stable_id"]
+        );
+    }
+}
+
+#[test]
+fn reviewed_native_retry_compares_text_paths_and_uploaded_file_refs_across_holds() {
+    for edit in ["unchanged", "text", "path", "file"] {
+        let transport = transport();
+        transport
+            .writable_session("[]")
+            .ok(EVENT_ROUTE, HARNESS_RECEIPT);
+        transport.enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
+        let core = live(transport).with_submission_seed(0xab);
+        let staged = core.add_attachment("conv_a", file("notes.txt")).unwrap();
+        block_on(core.upload_attachment("conv_a", staged, "boundary")).unwrap();
+        let (hold, _) = core.hold_attachments("conv_a").unwrap().unwrap();
+        let paths = ["README.md".to_string()];
+        let first =
+            block_on(core.submit_native_message("conv_a", "draft", Some(hold), None, &paths, true));
+        assert!(matches!(first, Err(SessionError::DeliveryUncertain { .. })));
+        assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
+        core.restore_held_attachments("conv_a", hold).unwrap();
+        if edit == "file" {
+            core.remove_attachment("conv_a", staged).unwrap();
+            core.transport().respond(
+                Some("POST"),
+                UPLOAD,
+                None,
+                Reply::json(201, r#"{"id":"file_2","session_id":"conv_a"}"#),
+            );
+            let replaced = core.add_attachment("conv_a", file("notes.txt")).unwrap();
+            block_on(core.upload_attachment("conv_a", replaced, "boundary")).unwrap();
+        }
+        let text = if edit == "text" { "edited" } else { "draft" };
+        let paths = if edit == "path" {
+            ["LICENSE".to_string()]
+        } else {
+            paths
+        };
+        block_on(core.send_message_mentioning("conv_a", text, None, &paths)).unwrap();
+        let bodies: Vec<_> = core
+            .transport()
+            .writes()
+            .iter()
+            .filter(|post| post.url.ends_with(EVENT_ROUTE))
+            .map(body_json)
+            .collect();
+        assert_eq!(bodies.len(), 2);
+        if edit == "unchanged" {
+            assert_eq!(bodies[0], bodies[1]);
+        } else {
+            assert_eq!(bodies[1]["type"], "message");
+            assert_ne!(
+                bodies[0]["data"]["stable_id"],
+                bodies[1]["data"]["stable_id"]
+            );
+        }
+        assert!(!core.attachment_draft("conv_a").unwrap().has_attachments());
+    }
+}
+
+#[test]
+fn reviewed_native_retry_accepts_a_late_consumed_receipt_but_a_pending_row_is_inconclusive() {
+    let transport = transport();
+    transport
+        .writable_session("[]")
+        .ok(EVENT_ROUTE, HARNESS_RECEIPT);
+    transport.ok("/v1/sessions/conv_a", json!({
+        "id":"conv_a","status":"idle","created_at":1,"permission_level":4,
+        "pending_inputs":[{"pending_id":"pending_d5e557684f805598a99f791edaa2d87f","content":"hello"}]
+    }).to_string());
+    transport.enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
+    let core = live(transport).with_submission_seed(0xab);
+    let result = block_on(core.submit_native_message("conv_a", "hello", None, None, &[], true));
+    assert!(matches!(
+        result,
+        Err(SessionError::DeliveryUncertain { .. })
+    ));
+    assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
+    let event = omnigent_protocol::events::ServerStreamEvent::from_value(json!({
+        "type":"session.input.consumed","data":{"type":"message","item_id":"observed",
+            "data":{"role":"user","content":"hello","input_stable_id":FIRST_SEND_ID}}
+    }))
+    .unwrap();
+    core.record_stream_event("conv_a", &event);
+    assert_eq!(
+        block_on(core.send_message("conv_a", "hello"))
+            .unwrap()
+            .submission
+            .item_id
+            .as_deref(),
+        Some("observed")
+    );
+    assert_eq!(core.transport().writes().len(), 1);
+    block_on(core.send_message("conv_a", "hello")).unwrap();
+    let bodies = core.transport().write_bodies();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["type"], "message");
+    assert_ne!(bodies[1]["data"]["stable_id"], FIRST_SEND_ID);
+}
+
+#[test]
+fn reviewed_native_retry_is_scoped_to_the_original_account_server_and_session() {
+    use super::test_support::{TOKEN, core};
+    use crate::auth::SecretString;
+    use crate::auth::endpoint::ServerEndpoint;
+
+    let transport = RouteTransport::with_prefix("", false);
+    transport
+        .writable_session("[]")
+        .ok(EVENT_ROUTE, HARNESS_RECEIPT);
+    transport.ok("/v1/sessions/conv_b/events", HARNESS_RECEIPT);
+    transport.enqueue("POST", EVENT_ROUTE, vec![Reply::json(504, "{}")]);
+    let core = core(transport).with_submission_seed(0xab);
+    let connect = |url, user| {
+        core.disconnect();
+        core.transport().ok(
+            "/v1/me",
+            json!({"user_id":user,"is_admin":true}).to_string(),
+        );
+        block_on(core.connect(
+            ServerEndpoint::new(url).unwrap(),
+            Some(SecretString::new(TOKEN)),
+            None,
+        ))
+        .unwrap();
+        core.set_live_session("conv_a", true);
+        core.set_live_session("conv_b", true);
+    };
+    connect("https://one.example", "first");
+    assert!(
+        block_on(core.submit_native_message("conv_a", "same", None, None, &[], false)).is_err()
+    );
+    assert_eq!(core.acknowledge_uncertain_send("conv_a"), Ok(true));
+    block_on(core.send_message("conv_b", "same")).unwrap();
+    let previous_epoch = lock(&core.state).epoch;
+    connect("https://one.example", "second");
+    // A captured request can cross an account switch before it reaches the HTTP transport.
+    assert_eq!(
+        block_on(core.post_message(
+            "conv_a",
+            "same",
+            &super::events::SendPayload::NativeMessage {
+                queue_after_turn: false,
+                preamble: String::new(),
+            },
+            &[],
+            true,
+            Some((FIRST_SEND_ID, previous_epoch)),
+        )),
+        Err(SessionError::NotConnected)
+    );
+    block_on(core.send_message("conv_a", "same")).unwrap();
+    connect("https://two.example", "first");
+    block_on(core.send_message("conv_a", "same")).unwrap();
+    connect("https://one.example", "first");
+    block_on(core.send_message("conv_a", "same")).unwrap();
+
+    let bodies = core.transport().write_bodies();
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies[0], bodies[4]);
+    for separate in &bodies[1..4] {
+        assert_eq!(separate["type"], "message");
+        assert_ne!(separate["data"]["stable_id"], FIRST_SEND_ID);
     }
 }
