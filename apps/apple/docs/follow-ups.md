@@ -121,8 +121,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   runners passed on linux-x86_64 (Ubuntu 22.04 and 24.04, Debian 12), linux-arm64 and
   darwin-arm64. Bundles for all three platforms are published and pinned by size and SHA-256
   in `host_release.json`. Remaining work:
-  - The darwin bundle links Homebrew's `libjpeg.a`, built for macOS 26; build libjpeg-turbo
-    for the deployment target.
+  - Publish a replacement darwin bundle from the corrected build recipe. It compiles pinned
+    libjpeg-turbo for macOS 13 and checks the deployment targets before packing.
   - CI that builds the bundles.
 - [ ] **Chromium sandbox on Ubuntu 24.04.** Its AppArmor policy withholds capabilities inside
   user namespaces, so the host runs with `--no-sandbox` there. Ship an AppArmor profile for the

@@ -58,7 +58,11 @@ image (glibc 2.31, `PIP_INDEX_URL` may name a PyPI mirror for its CMake), so the
 Debian 11+, Ubuntu 20.04+ and RHEL 9 runners. Packing fails when a Linux file needs a newer glibc
 than 2.31 (`package_bundle.py --max-glibc`): a host built on Ubuntu 24.04 needs 2.38.
 
-It links libjpeg-turbo statically (`-DRB_STATIC_JPEG=ON`; it fails if the host still loads
+For the macOS bundle, CMake downloads the pinned libjpeg-turbo source archive, verifies its
+SHA-256 and builds it for the minimum version in the app’s Info.plist (macOS 13.0). The packer
+checks the minimum OS in every arm64 JPEG object and in the app, helpers and framework binaries.
+
+The bundle links libjpeg-turbo statically (`-DRB_STATIC_JPEG=ON`; it fails if the host still loads
 libjpeg), strips CEF's debug info on Linux (libcef.so is 2.4 GB with it), and packs a
 deterministic archive: sorted entries, uid 0, fixed mtime. Each bundle carries `licenses/`:
 Omnigent's LICENSE and NOTICE, CEF's `LICENSE.txt`, Chromium's third-party `CREDITS.html` (from

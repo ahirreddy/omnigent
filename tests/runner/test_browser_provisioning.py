@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import plistlib
 import subprocess
 import tarfile
 import threading
@@ -344,6 +345,57 @@ def test_a_linux_bundle_needing_a_newer_glibc_than_the_floor_is_refused(
         packer.main(args)
     assert not list(tmp_path.glob("*.tar.zst*"))
     assert packer.main([*args, "--max-glibc", "2.38"]) == 0
+
+
+def test_mac_bundle_checks_the_jpeg_objects_and_helpers_against_its_plist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packer = load_bundle_packer()
+    host = "omnigent-browser-host"
+    contents = tmp_path / f"{host}.app/Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({"LSMinimumSystemVersion": "13.0"}))
+    (tmp_path / host).write_text("#!/bin/sh\n")
+    executable = contents / "MacOS" / host
+    helper = contents / "MacOS" / "helper"
+    archive = tmp_path / "libjpeg.a"
+    for path in (executable, helper):
+        path.write_bytes(bytes.fromhex("cffaedfe"))
+    targets = {archive: ["13.0", "26.0"], executable: ["13.0"], helper: ["13.0"]}
+
+    def objdump(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert args[:-1] == [
+            "xcrun",
+            "llvm-objdump",
+            "--macho",
+            "--arch=arm64",
+            "--private-headers",
+        ]
+        output = ""
+        for index, target in enumerate(targets[Path(args[-1])]):
+            member = f"({index}.o)" if Path(args[-1]) == archive else ""
+            output += f"{args[-1]}{member}:\nLoad command 1\n"
+            if target:
+                output += "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform macos\n"
+                output += f"      sdk 27.0\n    minos {target}\n"
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", objdump)
+    with pytest.raises(SystemExit, match="--macos-jpeg is required"):
+        packer.check_macos_floor(tmp_path, None)
+    with pytest.raises(SystemExit, match=r"libjpeg\.a\(1\.o\) needs macOS 26\.0, above 13\.0"):
+        packer.check_macos_floor(tmp_path, archive)
+    targets[archive][1] = ""
+    with pytest.raises(
+        SystemExit, match=r"missing arm64 macOS deployment target.*libjpeg\.a\(1\.o\)"
+    ):
+        packer.check_macos_floor(tmp_path, archive)
+    targets[archive][1] = "13.0.0"
+    targets[helper][0] = "14.0"
+    with pytest.raises(SystemExit, match=r"helper needs macOS 14\.0"):
+        packer.check_macos_floor(tmp_path, archive)
+    targets[helper][0] = "12.0"
+    packer.check_macos_floor(tmp_path, archive)
 
 
 def test_a_tampered_bundle_is_never_installed(

@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 import re
 import stat
 import subprocess
@@ -112,6 +113,60 @@ def check_glibc_floor(host_dir: Path, platform: str, max_glibc: str) -> None:
             f"package_bundle: above the glibc floor {max_glibc}: {', '.join(too_new)}. Build on "
             "an older base: build-bundle.sh --container"
         )
+
+
+def _check_macos_binary(path: Path, minimum: str) -> None:
+    """Check every arm64 object in an archive, or the arm64 slice of a linked image."""
+    try:
+        output = subprocess.run(
+            ["xcrun", "llvm-objdump", "--macho", "--arch=arm64", "--private-headers", str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"package_bundle: cannot inspect {path}: {exc}") from exc
+
+    # llvm-objdump prints a separate file(member): heading for every object in a static archive.
+    objects = re.split(r"^(\S[^\n]*):\n", output, flags=re.MULTILINE)
+    if len(objects) == 1:
+        raise SystemExit(f"package_bundle: no arm64 Mach-O objects in {path}")
+    for name, commands in zip(objects[1::2], objects[2::2], strict=True):
+        version = re.search(
+            r"\bcmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (?:1|MACOS)"
+            r"(?:\s+sdk \S+)?\s+minos ([\d.]+)",
+            commands,
+            re.IGNORECASE,
+        )
+        if version is None:
+            raise SystemExit(f"package_bundle: missing arm64 macOS deployment target in {name}")
+        if (*_version(version[1]), 0, 0)[:3] > (*_version(minimum), 0, 0)[:3]:
+            raise SystemExit(f"package_bundle: {name} needs macOS {version[1]}, above {minimum}")
+
+
+def _is_arm64_or_universal_image(path: Path) -> bool:
+    with path.open("rb") as handle:
+        return handle.read(4) in {b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"}
+
+
+def check_macos_floor(host_dir: Path, jpeg: Path | None) -> None:
+    """Check the JPEG archive and the loadable images against the app's advertised minimum."""
+    contents = host_dir / f"{_HOST}.app" / "Contents"
+    executable = contents / "MacOS" / _HOST
+    if jpeg is None:
+        if _is_arm64_or_universal_image(executable):
+            raise SystemExit("package_bundle: --macos-jpeg is required for a Mach-O browser host")
+        return
+    with (contents / "Info.plist").open("rb") as handle:
+        minimum = plistlib.load(handle)["LSMinimumSystemVersion"]
+    _check_macos_binary(jpeg, minimum)
+    _check_macos_binary(executable, minimum)
+    for relative in _members(host_dir, "darwin-arm64"):
+        path = host_dir / relative
+        if path == executable or path.is_symlink() or not path.is_file():
+            continue
+        if _is_arm64_or_universal_image(path):
+            _check_macos_binary(path, minimum)
 
 
 def _members(host_dir: Path, platform: str) -> Iterator[Path]:
@@ -232,9 +287,16 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_MAX_GLIBC,
         help="the newest glibc a Linux bundle may need (default %(default)s)",
     )
+    parser.add_argument(
+        "--macos-jpeg",
+        type=Path,
+        help="check this linked JPEG archive and the Mac app's deployment targets",
+    )
     args = parser.parse_args(argv)
     notices = notices_from_args(args.notice)
     check_glibc_floor(args.host_dir, args.platform, args.max_glibc)
+    if args.platform == "darwin-arm64":
+        check_macos_floor(args.host_dir, args.macos_jpeg)
 
     file_name = f"{_HOST}-{args.version}-{args.platform}.tar.zst"
     archive = args.out / file_name

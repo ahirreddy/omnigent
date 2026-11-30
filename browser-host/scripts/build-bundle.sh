@@ -17,9 +17,8 @@
 # omnigent/runner/browser_provisioning/host_release.json; runners take it through
 # OMNIGENT_BROWSER_HOST_MANIFEST. Prints the manifest path.
 #
-# Build dependencies: CMake 3.21+, a C++20 compiler, static libjpeg-turbo (libjpeg-turbo8-dev,
-# or Homebrew jpeg-turbo), and a Python with the zstandard module (the repository's .venv, or
-# OMNIGENT_BUNDLE_PYTHON). On Linux the linker also needs the libraries libcef.so loads
+# Build dependencies: CMake 3.21+, a C++20 compiler, static libjpeg-turbo on Linux, and a Python with the
+# zstandard module (the repository's .venv, or OMNIGENT_BUNDLE_PYTHON). On Linux the linker also needs the libraries libcef.so loads
 # (`omnigent browser install --system-packages` names and installs them).
 set -euo pipefail
 
@@ -99,8 +98,21 @@ VERSION="$(sed -n 's/^project(omnigent_browser_host VERSION \([0-9.]*\).*/\1/p' 
 # The image's compiler gets its own build tree.
 BUILD="$HOST_DIR/build/bundle-$PLATFORM${OMNIGENT_BUNDLE_CONTAINER:+-container}"
 echo "build-bundle: building $PLATFORM $VERSION with CEF $CEF_VERSION in $BUILD" >&2
-cmake -S "$HOST_DIR" -B "$BUILD" -DCEF_ROOT="$CEF_ROOT" -DCMAKE_BUILD_TYPE=Release \
-  -DPROJECT_ARCH="$CEF_ARCH" -DRB_STATIC_JPEG=ON >&2
+configure=(-DCEF_ROOT="$CEF_ROOT" -DCMAKE_BUILD_TYPE=Release -DPROJECT_ARCH="$CEF_ARCH" -DRB_STATIC_JPEG=ON)
+pack_options=(--platform "$PLATFORM" --version "$VERSION")
+if [[ "$PLATFORM" == darwin-* ]]; then
+  # The final executable's load command does not record a newer target in an input archive.
+  minimum=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$HOST_DIR/mac/Info.plist.in")
+  mac_target=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" -DCMAKE_OSX_ARCHITECTURES="$CEF_ARCH")
+  jpeg_build="$BUILD/bundle-jpeg"
+  cmake -S "$HOST_DIR/cmake/bundle-jpeg" -B "$jpeg_build" "${mac_target[@]}" >&2
+  CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" cmake --build "$jpeg_build" >&2
+  jpeg_archive="$jpeg_build/stage/lib/libjpeg.a"
+  configure+=("${mac_target[@]}" -DJPEG_INCLUDE_DIR:PATH="$jpeg_build/stage/include"
+              -DJPEG_LIBRARY:FILEPATH="$jpeg_archive" -DJPEG_LIBRARY_RELEASE:FILEPATH="$jpeg_archive")
+  pack_options+=(--macos-jpeg "$jpeg_archive")
+fi
+cmake -S "$HOST_DIR" -B "$BUILD" "${configure[@]}" >&2
 cmake --build "$BUILD" -j "$JOBS" --target omnigent-browser-host >&2
 
 if [[ "$PLATFORM" == linux-* ]]; then
@@ -137,7 +149,7 @@ fi
 
 mkdir -p "$OUT"
 "$PYTHON" "$SCRIPT_DIR/package_bundle.py" \
-  --host-dir "$BUILD/host" --platform "$PLATFORM" --version "$VERSION" \
+  --host-dir "$BUILD/host" "${pack_options[@]}" \
   --cef-version "$CEF_VERSION" --commit "$COMMIT" --out "$OUT" \
   --notice "omnigent-LICENSE.txt=$REPO_DIR/LICENSE" \
   --notice "omnigent-NOTICE.txt=$REPO_DIR/NOTICE" \
