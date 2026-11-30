@@ -52,6 +52,8 @@ pub(crate) struct SessionDriver {
     stream_keyed: bool,
     /// The history paging state last reported.
     pub(crate) paging: Option<omnigent_core::reconcile::HistoryPaging>,
+    /// A single decoded page above the published history.
+    pub(crate) history_ahead: Option<crate::history_driver::PageAhead>,
     /// This device's saved copy of the session.
     pub(crate) saved: crate::cache_driver::DriverSaved,
 }
@@ -103,6 +105,7 @@ impl Engine {
                     terminal_tick: None,
                     stream_keyed: false,
                     paging: None,
+                    history_ahead: None,
                     saved: crate::cache_driver::DriverSaved::default(),
                 },
             );
@@ -613,7 +616,7 @@ impl Engine {
                     }
                     // Before reporting paging, so a page with nothing to read never shows as
                     // done with more above it.
-                    self.read_older_if_empty(session_id);
+                    self.prepare_older_history(session_id);
                     self.emit_paging(session_id);
                     self.terminals_after_hydration(session_id);
                     return;

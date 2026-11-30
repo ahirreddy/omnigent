@@ -306,6 +306,10 @@ impl ConversationSync {
             .map_or(0, |snapshot| snapshot.transcript_rows().count())
     }
 
+    pub(crate) fn next_older_history_raw(&self) -> Option<core::OlderHistoryRequest> {
+        lock(&self.inner).next_older_history()
+    }
+
     pub(crate) fn begin_older_history_raw(&self) -> Option<core::OlderHistoryRequest> {
         lock(&self.inner).begin_older_history()
     }

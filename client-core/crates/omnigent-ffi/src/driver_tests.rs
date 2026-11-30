@@ -720,6 +720,12 @@ fn older_history_loads_above_the_rows_on_request() {
     harness
         .http
         .route(&items, json(200, &message_page(&["msg_3", "msg_2"], true)));
+    harness.http.route_query(
+        &items,
+        "after",
+        "msg_2",
+        json(200, &message_page(&["msg_1"], false)),
+    );
     harness.core.open_session(SESSION.into());
     harness.pump();
     let (sink, _, _) = harness.streams.last();
@@ -732,9 +738,14 @@ fn older_history_loads_above_the_rows_on_request() {
         [(false, false), (true, false)]
     );
 
+    assert_eq!(
+        harness.http.count(&items),
+        2,
+        "older page decoded before scrolling"
+    );
     harness
         .http
-        .route(&items, json(200, &message_page(&["msg_1"], false)));
+        .route_query(&items, "after", "msg_2", json(503, "{}"));
     harness.core.load_older_history(SESSION.into());
     harness.pump();
     assert_eq!(row_ids(&harness), ["msg_1", "msg_2", "msg_3"]);
@@ -742,17 +753,62 @@ fn older_history_loads_above_the_rows_on_request() {
         paging_events(&harness.events.all()),
         [(false, false), (true, false), (true, true), (false, false)]
     );
-    let older = lock(&harness.http.requests).last().cloned().unwrap();
+    assert_eq!(harness.http.count(&items), 2);
+    let older = lock(&harness.http.requests)
+        .iter()
+        .find(|r| r.url.contains("after=msg_2"))
+        .cloned()
+        .unwrap();
     assert!(older.url.contains("after=msg_2"), "{}", older.url);
     // Nothing older is left to ask for.
     harness.core.load_older_history(SESSION.into());
     harness.pump();
-    assert_eq!(
-        lock(&harness.http.requests)
-            .last()
-            .map(|request| request.url.clone()),
-        Some(older.url)
+    assert_eq!(harness.http.count(&items), 2);
+}
+
+#[test]
+fn scrolling_shares_the_read_ahead_and_warms_the_next_cursor() {
+    let mut harness = connected();
+    route_session(&harness);
+    let items = format!("/v1/sessions/{SESSION}/items");
+    harness
+        .http
+        .route(&items, json(200, &message_page(&["msg_3"], true)));
+    harness.http.route_query(
+        &items,
+        "after",
+        "msg_3",
+        json(200, &message_page(&["msg_2"], true)),
     );
+    harness.http.route_query(
+        &items,
+        "after",
+        "msg_2",
+        json(200, &message_page(&["msg_1"], false)),
+    );
+    let initial = harness.http.hold(&items);
+    let lookahead = harness.http.hold(&items);
+    harness.core.open_session(SESSION.into());
+    harness.pump();
+    let (sink, _, _) = harness.streams.last();
+    sink.response(200, event_stream_head());
+    sink.chunk(HEARTBEAT.to_vec());
+    initial.send(()).unwrap();
+    harness.pump();
+    assert_eq!(row_ids(&harness), ["msg_3"]);
+    assert_eq!(harness.http.count(&items), 2);
+    harness.core.load_older_history(SESSION.into());
+    harness.core.load_older_history(SESSION.into());
+    harness.pump();
+    assert_eq!(harness.http.count(&items), 2);
+    lookahead.send(()).unwrap();
+    harness.pump();
+    assert_eq!(harness.http.count(&items), 3);
+    assert_eq!(row_ids(&harness), ["msg_2", "msg_3"]);
+    harness.core.load_older_history(SESSION.into());
+    harness.pump();
+    assert_eq!(row_ids(&harness), ["msg_1", "msg_2", "msg_3"]);
+    assert_eq!(harness.http.count(&items), 3);
 }
 
 #[test]

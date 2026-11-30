@@ -10,15 +10,16 @@
 //! A server-forked side chat shows only its own turns (web `SideChatPane`): the history it copied
 //! from its parent, created before the side chat was, is left out and never paged in.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
-use omnigent_protocol::ConversationItem;
+use omnigent_protocol::{ConversationItem, ItemData, MessageRole};
 
 use super::{
-    ConversationSync, Link, SyncError, SyncUpdate, header_from_snapshot, history_rows_with_newer,
-    history_snapshot,
+    ConversationSync, Link, SyncError, SyncUpdate, answered_cards, header_from_snapshot,
+    history_snapshot, project_history_rows,
 };
 use crate::message_cache::{MAX_SAVED_ITEMS, SavedConversation};
+use crate::reducer::{ProjectionError, Row};
 
 /// Whether older history exists and whether a page of it is loading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,6 +89,43 @@ pub(super) fn own_items<'a>(
 }
 
 impl OlderHistory {
+    /// Projects the prefix with the retained history needed to resolve cross-page rows.
+    fn prepend_rows(
+        &self,
+        page: &[ConversationItem],
+        shown: &HashSet<&str>,
+        retained_has_revisions: bool,
+    ) -> Result<Vec<Row>, ProjectionError> {
+        let outputs =
+            answered_cards::tool_outputs(page.iter().chain(&self.items).chain(&self.newest));
+        let mut revisit = HashSet::new();
+        let mut before_interrupt = false;
+        for item in self.items.iter().rev() {
+            if item.is_interrupt_marker() {
+                // A revised row keeps its first position, so the nearest reply may be nonlocal.
+                if retained_has_revisions {
+                    return project_history_rows(page.iter().chain(&self.items), &outputs);
+                }
+                before_interrupt = true;
+            }
+            // Calls can add an answered card or hide a handback receipt. Revisit every revision
+            // of their IDs, and the rows between an interrupt and a known visible reply.
+            if before_interrupt || matches!(item.data, ItemData::FunctionCall(_)) {
+                revisit.insert(item.id.as_str());
+            }
+            if matches!(&item.data, ItemData::Message(message)
+                if message.role == MessageRole::Assistant && !message.is_meta)
+            {
+                before_interrupt = false;
+            }
+        }
+        let needed = self
+            .items
+            .iter()
+            .filter(|item| !shown.contains(item.id.as_str()) || revisit.contains(item.id.as_str()));
+        project_history_rows(page.iter().chain(needed), &outputs)
+    }
+
     /// The newest page landed with `page` (oldest first) and its cursor for older items.
     /// Returns the whole known history, oldest first.
     pub(super) fn compose(
@@ -228,22 +266,26 @@ impl ConversationSync {
         Ok(self.adopt(snapshot))
     }
 
-    /// Starts reading the page of history above the loaded items. `None` while watching
-    /// stopped, before the first hydration, once history is complete, or while a read is in
-    /// flight.
-    pub fn begin_older_history(&mut self) -> Option<OlderHistoryRequest> {
+    /// The next older page and its current generation, without marking it as loading.
+    #[must_use]
+    pub fn next_older_history(&self) -> Option<OlderHistoryRequest> {
         if self.link == Link::Stopped || self.older.loading.is_some() {
             return None;
         }
-        let cursor = self.older.cursor.clone()?;
-        self.older.next_ticket += 1;
-        self.older.loading = Some(self.older.next_ticket);
         Some(OlderHistoryRequest {
             session_id: self.session_id.clone(),
-            cursor,
+            cursor: self.older.cursor.clone()?,
             generation: self.generation,
-            ticket: self.older.next_ticket,
+            ticket: self.older.next_ticket + 1,
         })
+    }
+
+    /// Claims the next older page. Other readers share this request until it settles.
+    pub fn begin_older_history(&mut self) -> Option<OlderHistoryRequest> {
+        let request = self.next_older_history()?;
+        self.older.next_ticket = request.ticket;
+        self.older.loading = Some(request.ticket);
+        Some(request)
     }
 
     fn is_current_older(&self, request: &OlderHistoryRequest) -> bool {
@@ -280,21 +322,23 @@ impl ConversationSync {
             return Ok(SyncUpdate::default());
         }
         self.older.loading = None;
-        let (items, next_cursor) = own_items(items, next_cursor, self.older.inherited_before);
-        let known: BTreeSet<&str> = self
+        let (mut page, next_cursor) = own_items(items, next_cursor, self.older.inherited_before);
+        let known: HashSet<&str> = self
             .older
             .items
             .iter()
             .map(|item| item.id.as_str())
             .collect();
-        let mut merged: Vec<ConversationItem> = items
-            .iter()
-            .filter(|item| !known.contains(item.id.as_str()))
-            .cloned()
+        page.retain(|item| !known.contains(item.id.as_str()));
+        let shown: HashSet<&str> = self
+            .published()
+            .into_iter()
+            .flat_map(|snapshot| snapshot.rows.iter().map(|row| row.id.as_str()))
             .collect();
-        merged.extend(self.older.items.iter().cloned());
-        let rows = history_rows_with_newer(&merged, &self.older.newest)?;
-        self.older.items = merged;
+        let rows = self
+            .older
+            .prepend_rows(&page, &shown, known.len() != self.older.items.len())?;
+        self.older.items.splice(0..0, page);
         self.older.cursor = next_cursor.map(str::to_owned);
         let changes = self
             .reducer

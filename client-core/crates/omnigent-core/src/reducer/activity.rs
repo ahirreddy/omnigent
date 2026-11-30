@@ -87,11 +87,7 @@ fn handback_report(call: &FunctionCallData) -> Option<String> {
 /// Drops the results of sub-agent handbacks shown as answers: such a result only confirms that the
 /// report was delivered. Returns whether any row went.
 pub fn drop_handback_results(rows: &mut Vec<Row>) -> bool {
-    let handbacks: BTreeSet<String> = rows
-        .iter()
-        .filter(|row| row.is_handback_report())
-        .filter_map(|row| row.call_id.clone())
-        .collect();
+    let handbacks = handback_calls(rows.iter());
     if handbacks.is_empty() {
         return false;
     }
@@ -100,8 +96,14 @@ pub fn drop_handback_results(rows: &mut Vec<Row>) -> bool {
     rows.len() != before
 }
 
+pub(super) fn handback_calls<'a>(rows: impl Iterator<Item = &'a Row>) -> BTreeSet<String> {
+    rows.filter(|row| row.is_handback_report())
+        .filter_map(|row| row.call_id.clone())
+        .collect()
+}
+
 /// Whether `row` is a tool result (or its live output) for one of `calls`.
-fn is_result_of(row: &Row, calls: &BTreeSet<String>) -> bool {
+pub(super) fn is_result_of(row: &Row, calls: &BTreeSet<String>) -> bool {
     row.activity_kind() == Some(ActivityKind::ToolResult)
         && row
             .call_id

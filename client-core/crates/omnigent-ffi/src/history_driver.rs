@@ -14,6 +14,18 @@ use crate::events::{CoreEvent, ErrorScope};
 use crate::runtime::post;
 use crate::stream_driver::DriverInstance;
 
+/// One request or decoded page per open session, scoped to the current cursor and generation.
+pub(crate) enum PageAhead {
+    Fetching {
+        request: OlderHistoryRequest,
+        publish: bool,
+    },
+    Ready {
+        request: OlderHistoryRequest,
+        page: HistoryPage,
+    },
+}
+
 /// Older-history messages for the engine.
 pub(crate) enum HistoryMsg {
     /// Load the page above an open session's rows.
@@ -38,7 +50,7 @@ impl Engine {
                 result,
             } => {
                 if self.is_current_driver(&session_id, driver) {
-                    self.older_loaded(&session_id, &request, *result);
+                    self.history_read_finished(&session_id, &request, *result);
                 }
             }
         }
@@ -51,30 +63,73 @@ impl Engine {
         }
     }
 
-    /// Starts the read of the page above `session_id`'s rows when none of them belong in the
-    /// transcript, as with a newest page of terminal openings and closings.
-    pub(crate) fn read_older_if_empty(&self, session_id: &str) {
+    /// Pages containing only activity are consumed immediately. Otherwise, keep the next
+    /// page decoded and offscreen until the viewport approaches it.
+    pub(crate) fn prepare_older_history(&mut self, session_id: &str) {
         let empty = self
             .drivers
             .get(session_id)
             .is_some_and(|driver| driver.sync.transcript_row_count_raw() == 0);
-        if empty {
-            self.read_older(session_id);
-        }
+        self.request_older(session_id, empty);
     }
 
-    /// Starts the read of the page above `session_id`'s rows; `false` when none started. Offline
-    /// there is none to read: the saved copy shows every page saved.
-    fn read_older(&self, session_id: &str) -> bool {
+    fn read_older(&mut self, session_id: &str) -> bool {
+        self.request_older(session_id, true)
+    }
+
+    fn request_older(&mut self, session_id: &str, publish: bool) -> bool {
         if self.saved.offline.is_some() {
             return false;
         }
-        let Some((driver, request)) = self.drivers.get(session_id).and_then(|driver| {
-            let request = driver.sync.begin_older_history_raw()?;
-            Some((driver.instance, request))
-        }) else {
+        let Some(driver) = self.drivers.get_mut(session_id) else {
             return false;
         };
+        let request = if publish {
+            driver.sync.begin_older_history_raw()
+        } else {
+            driver.sync.next_older_history_raw()
+        };
+        let Some(request) = request else {
+            return false;
+        };
+        let instance = driver.instance;
+        match driver.history_ahead.take() {
+            Some(PageAhead::Fetching {
+                request: active, ..
+            }) if active == request => {
+                driver.history_ahead = Some(PageAhead::Fetching { request, publish });
+                return publish;
+            }
+            Some(PageAhead::Ready {
+                request: cached,
+                page,
+            }) if cached == request => {
+                if publish {
+                    // Keep the same loading/completion order even on a cache hit.
+                    driver.history_ahead = Some(PageAhead::Fetching {
+                        request: request.clone(),
+                        publish,
+                    });
+                    post(
+                        &self.sender(),
+                        Msg::History(HistoryMsg::Loaded {
+                            session_id: session_id.to_owned(),
+                            driver: instance,
+                            request,
+                            result: Box::new(Ok(page)),
+                        }),
+                    );
+                } else {
+                    driver.history_ahead = Some(PageAhead::Ready { request, page });
+                }
+                return publish;
+            }
+            _ => {}
+        }
+        driver.history_ahead = Some(PageAhead::Fetching {
+            request: request.clone(),
+            publish,
+        });
         let sessions = Arc::clone(&self.sessions);
         let tx = self.sender();
         let id = session_id.to_owned();
@@ -86,13 +141,46 @@ impl Engine {
                 &tx,
                 Msg::History(HistoryMsg::Loaded {
                     session_id: id,
-                    driver,
+                    driver: instance,
                     request,
                     result: Box::new(result),
                 }),
             );
         });
         true
+    }
+
+    fn history_read_finished(
+        &mut self,
+        session_id: &str,
+        request: &OlderHistoryRequest,
+        result: Result<HistoryPage, SessionError>,
+    ) {
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return;
+        };
+        let Some(PageAhead::Fetching {
+            request: active,
+            publish,
+        }) = &driver.history_ahead
+        else {
+            return;
+        };
+        if active != request {
+            return;
+        }
+        let publish = *publish;
+        driver.history_ahead = None;
+        if publish {
+            self.older_loaded(session_id, request, result);
+        } else if driver.sync.next_older_history_raw().as_ref() == Some(request)
+            && let Ok(page) = result
+        {
+            driver.history_ahead = Some(PageAhead::Ready {
+                request: request.clone(),
+                page,
+            });
+        }
     }
 
     fn older_loaded(
@@ -124,6 +212,7 @@ impl Engine {
                 if awaited && shows_nothing && self.read_older(session_id) {
                     return;
                 }
+                self.request_older(session_id, false);
             }
             Err(error) => {
                 if sync.older_history_failed_raw(request) {

@@ -463,16 +463,15 @@ pub fn event_state_from_snapshot(session: &SessionSnapshot) -> SessionEventState
 ///
 /// An item cannot be shown (see [`project_item`]).
 pub fn history_rows(items: &[ConversationItem]) -> Result<Vec<Row>, ProjectionError> {
-    history_rows_with_newer(items, &[])
+    project_history_rows(items.iter(), &answered_cards::tool_outputs(items.iter()))
 }
 
-fn history_rows_with_newer(
-    items: &[ConversationItem],
-    newer: &[ConversationItem],
+fn project_history_rows<'a>(
+    items: impl Iterator<Item = &'a ConversationItem>,
+    outputs: &BTreeMap<&str, &omnigent_protocol::items::ToolOutput>,
 ) -> Result<Vec<Row>, ProjectionError> {
-    let outputs = answered_cards::tool_outputs(items.iter().chain(newer));
     let mut cards = BTreeMap::new();
-    let mut rows: Vec<Row> = Vec::with_capacity(items.len());
+    let mut rows: Vec<Row> = Vec::with_capacity(items.size_hint().0);
     let mut positions: BTreeMap<String, usize> = BTreeMap::new();
     for item in items {
         let Some(row) = project_item(item)? else {
@@ -483,7 +482,7 @@ fn history_rows_with_newer(
             }
             continue;
         };
-        if let Some(card) = answered_cards::answered_card(item, &outputs) {
+        if let Some(card) = answered_cards::answered_card(item, outputs) {
             cards.insert(item.id.as_str(), card);
         } else {
             cards.remove(item.id.as_str());

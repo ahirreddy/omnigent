@@ -448,6 +448,89 @@ fn tool_result(id: &str, output: &str) -> ConversationItem {
 }
 
 #[test]
+fn prepending_overlapping_pages_keeps_visible_edits_and_recovers_missing_rows() {
+    let mut sync = ConversationSync::new("conv_a");
+    sync.restore_saved(&saved(&["retained", "missing"], &["newest"], Some("next")))
+        .unwrap();
+    let mut snapshot = sync.published().unwrap().clone();
+    snapshot.rows[0].text = "live edit".into();
+    snapshot.rows.remove(1);
+    sync.adopt(snapshot);
+    let mut shown = sync.published().unwrap().rows.clone();
+    let page = [
+        message("old", "first revision"),
+        message("old", "revised"),
+        message("retained", "stale overlap"),
+    ];
+    let request = sync.begin_older_history().unwrap();
+    let update = sync.finish_older_history(&request, &page, None).unwrap();
+    crate::reducer::apply_row_ops(&mut shown, &update.changes.rows).unwrap();
+    assert_eq!(shown, sync.published().unwrap().rows);
+    assert_eq!(row_ids(&sync), ["old", "missing", "retained", "newest"]);
+    assert_eq!(shown[0].text, "revised");
+    assert_eq!(shown[2].text, "live edit");
+    assert_eq!(update.changes.rows.len(), 2);
+}
+
+#[test]
+fn retained_interrupt_marks_the_prepended_reply_across_hidden_context() {
+    let mut sync = ConversationSync::new("conv_a");
+    let request = sync.open_stream();
+    let newest = messages(&["newest"]);
+    sync.finish_hydration_page(&request, &idle_session(), &newest, Some("next"))
+        .unwrap();
+    let middle = [
+        ConversationItem::from_value(serde_json::json!({
+            "id":"hidden","type":"message","role":"assistant","content":"private","is_meta":true
+        })).unwrap(),
+        ConversationItem::from_value(serde_json::json!({
+            "id":"interrupt","type":"message","role":"user","content":"[Request interrupted by user]"
+        })).unwrap(),
+    ];
+    let request = sync.begin_older_history().unwrap();
+    sync.finish_older_history(&request, &middle, Some("earlier"))
+        .unwrap();
+    let oldest = messages(&["reply"]);
+    let request = sync.begin_older_history().unwrap();
+    sync.finish_older_history(&request, &oldest, None).unwrap();
+    let expected = history_rows(&[oldest, middle.to_vec(), newest.clone()].concat()).unwrap();
+    assert_eq!(row_ids(&sync), ["reply", "newest"]);
+    assert!(expected[0].interrupted);
+    assert_eq!(sync.published().unwrap().rows, expected);
+    let reconnect = sync.open_stream();
+    sync.finish_hydration_page(&reconnect, &idle_session(), &newest, Some("next"))
+        .unwrap();
+    assert_eq!(sync.published().unwrap().rows, expected);
+}
+
+#[test]
+fn an_older_output_can_complete_a_decision_in_a_retained_page() {
+    let mut sync = ConversationSync::new("conv_a");
+    sync.restore_saved(&saved(&[], &["newest"], Some("next")))
+        .unwrap();
+    let call = tool_call(
+        "plan",
+        "ExitPlanMode",
+        &serde_json::json!({"plan":"Apply the change"}),
+    );
+    let request = sync.begin_older_history().unwrap();
+    sync.finish_older_history(&request, &[call], Some("earlier"))
+        .unwrap();
+    let mut shown = sync.published().unwrap().rows.clone();
+    let request = sync.begin_older_history().unwrap();
+    let output = tool_result("plan", "User has approved your plan");
+    let update = sync
+        .finish_older_history(&request, &[output], None)
+        .unwrap();
+    crate::reducer::apply_row_ops(&mut shown, &update.changes.rows).unwrap();
+    assert_eq!(shown, sync.published().unwrap().rows);
+    assert_eq!(
+        row_ids(&sync),
+        ["plan-result", "plan:answer", "plan", "newest"]
+    );
+}
+
+#[test]
 fn answered_cards_survive_paging_saved_history_and_rehydration() {
     use serde_json::json;
     let calls = [tool_call(

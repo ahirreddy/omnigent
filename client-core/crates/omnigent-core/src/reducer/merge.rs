@@ -11,9 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::activity::drop_handback_results;
+use super::activity::{drop_handback_results, handback_calls, is_result_of};
 use super::live::{LiveReducer, matches_text, same_tool_call};
-use super::ops::{ChangeSet, diff_rows};
+use super::ops::{ChangeSet, RowOp, diff_rows, index_of};
 use super::state::{ConversationSnapshot, LIVE_PREFIX, Row, TurnStatus};
 
 impl LiveReducer {
@@ -21,18 +21,36 @@ impl LiveReducer {
     /// their content and place.
     pub fn prepend_history(&mut self, rows: Vec<Row>) -> ChangeSet {
         let checkpoint = self.checkpoint();
-        let shown: HashSet<String> = self.snap.rows.iter().map(|row| row.id.clone()).collect();
-        let older: Vec<Row> = rows
+        let shown: HashSet<&str> = self.snap.rows.iter().map(|row| row.id.as_str()).collect();
+        let mut older: Vec<Row> = rows
             .into_iter()
-            .filter(|row| !shown.contains(&row.id))
+            .filter(|row| !shown.contains(row.id.as_str()))
             .collect();
-        if !older.is_empty() {
-            self.journal.structural(&self.snap.rows);
-            self.snap.rows.splice(0..0, older);
-            // A page boundary can split a handback from its result.
-            drop_handback_results(&mut self.snap.rows);
+        if older.is_empty() {
+            return self.finish(&checkpoint);
         }
-        self.finish(&checkpoint)
+        let mut changes = self.finish(&checkpoint);
+        // A handback on either side can hide a result across the boundary. Only an already
+        // published result needs a remove operation.
+        let handbacks = handback_calls(older.iter().chain(&self.snap.rows));
+        if !handbacks.is_empty() {
+            older.retain(|row| !is_result_of(row, &handbacks));
+            self.snap.rows.retain(|row| {
+                let hidden = is_result_of(row, &handbacks);
+                if hidden {
+                    changes.rows.push(RowOp::Remove { id: row.id.clone() });
+                }
+                !hidden
+            });
+        }
+        changes
+            .rows
+            .extend(older.iter().enumerate().map(|(at, row)| RowOp::Insert {
+                index: index_of(at),
+                row: row.clone(),
+            }));
+        self.snap.rows.splice(0..0, older);
+        changes
     }
 
     /// Replaces committed state with `authoritative` (a hydration or reconnect read) while keeping

@@ -148,4 +148,10 @@ fn an_older_page_with_the_handback_hides_a_result_already_shown() {
             (RowRole::Assistant, None, "Starting."),
         ]
     );
+    let mut earlier = vec![assistant("before", "Before.")];
+    earlier.extend(history_rows(&items(&[result("retry", "c2")])).expect("projects"));
+    let changes = harness.reducer.prepend_history(earlier);
+    harness.check(&changes);
+    assert_eq!(changes.rows.len(), 1);
+    assert_eq!(harness.ids(), ["before", "fc_c2", "a0"]);
 }
