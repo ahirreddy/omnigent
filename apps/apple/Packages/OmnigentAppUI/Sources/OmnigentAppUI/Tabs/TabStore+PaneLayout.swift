@@ -55,6 +55,12 @@ extension TabStore {
     setLayout(remaining, focus: focus)
   }
 
+  /// Close the visible tab, or just its pane when the session owns the tab.
+  func requestClosePane(_ id: String) {
+    guard let tree = currentLayout, tree.keys.count > 1, tree.keys.contains(id) else { return }
+    if canClose(id) { requestClose(id) } else { hidePane(id) }
+  }
+
   /// Save the divider ratio at a path in the split tree.
   public func resizePane(at path: [Int], to ratio: Double) {
     guard let layout else { return }

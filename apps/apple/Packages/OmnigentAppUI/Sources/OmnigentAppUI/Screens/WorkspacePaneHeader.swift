@@ -31,6 +31,8 @@ private struct WorkspacePaneHeader: View {
 
   var body: some View {
     let item = TabAdapter.item(tab, session: session, browser: browser)
+    let closesTab = store.canClose(tab.id)
+    let closeLabel = closesTab ? "Close \(item.displayTitle)" : "Close pane \(number)"
     HStack(spacing: 6) {
       PaneNumberBadge(number)
       Menu {
@@ -59,15 +61,14 @@ private struct WorkspacePaneHeader: View {
       Button("Split Down", systemImage: "rectangle.split.1x2") {
         store.splitPane(tab.id, axis: .rows)
       }
-      Button("Hide Pane", systemImage: "minus.square") { store.hidePane(tab.id) }
-        .help("Hide pane \(number) and keep its tab open")
-        .accessibilityIdentifier("workspace-pane-hide-\(tab.id)")
-      if store.canClose(tab.id) {
-        Button("Close Tab", systemImage: "xmark") { store.requestClose(tab.id) }
-          .help("Close \(item.displayTitle)")
-          .accessibilityLabel("Close \(item.displayTitle)")
-          .accessibilityIdentifier("workspace-pane-close-\(tab.id)")
+      if closesTab {
+        Button("Hide Pane", systemImage: "minus.square") { store.hidePane(tab.id) }
+          .help("Hide pane \(number) and keep its tab open")
+          .accessibilityIdentifier("workspace-pane-hide-\(tab.id)")
       }
+      Button(closeLabel, systemImage: "xmark") { store.requestClosePane(tab.id) }
+        .help(closesTab ? closeLabel : "Close this pane and keep the session tab open")
+        .accessibilityIdentifier("workspace-pane-close-\(tab.id)")
     }
     .buttonStyle(.borderless)
     .labelStyle(.iconOnly)

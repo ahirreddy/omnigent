@@ -99,8 +99,8 @@ struct TabItemView: View {
     #if os(macOS)
       .background { if isInTitlebar { TitlebarTabMenu { menuItems } } }
     #endif
-    .help(help)
     .accessibilityElement(children: .contain)
+    .help(help)
     .accessibilityLabel(Self.accessibilityLabel(tab))
     .accessibilityValue(accessibilityValue)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -179,8 +179,10 @@ struct TabItemView: View {
   /// - Parameter tab: The tab.
   /// - Returns: The text.
   static func accessibilityLabel(_ tab: TabItemState) -> String {
-    guard let agent = tab.agentControl else { return tab.displayTitle }
-    return "\(tab.displayTitle), \(agent.label)"
+    var parts = [tab.displayTitle]
+    if let number = tab.paneNumber { parts.insert("Pane \(number)", at: 0) }
+    if let agent = tab.agentControl { parts.append(agent.label) }
+    return parts.joined(separator: ", ")
   }
 
   /// What VoiceOver reads after the title.
@@ -190,9 +192,7 @@ struct TabItemView: View {
   /// - Returns: The text.
   static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
     var parts = [tab.kind.label]
-    if let number = tab.paneNumber {
-      parts.append("Pane \(number)")
-    } else if let pane = tab.pane {
+    if tab.paneNumber == nil, let pane = tab.pane {
       parts.append("\(pane.label) pane")
     }
     if isVisibleInOtherPane { parts.append("Shown") }
