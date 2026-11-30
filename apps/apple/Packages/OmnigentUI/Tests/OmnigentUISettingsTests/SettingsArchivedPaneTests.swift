@@ -78,6 +78,15 @@
       #expect(screen.buttonFrames.isEmpty)
     }
 
+    @Test("an empty archive page with a cursor offers the next page")
+    func emptyPage() throws {
+      let screen = screen(showing: .none, hasMore: true)
+      defer { screen.close() }
+      #expect(try screen.shows("No archived sessions on this page."))
+      try click(0, screen)
+      #expect(log.entries == ["more"])
+    }
+
     @Test("a row shows what ran where; Unarchive restores and opens that session")
     func rowUnarchive() throws {
       let screen = screen()

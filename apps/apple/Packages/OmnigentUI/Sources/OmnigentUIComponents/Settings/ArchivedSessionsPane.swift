@@ -19,7 +19,10 @@ struct ArchivedSessionsPane: View {
     Section { filters }
     if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
     if shown.isEmpty {
-      Section { Text("No archived sessions.").foregroundStyle(.secondary) }
+      Section {
+        Text(hasMore ? "No archived sessions on this page." : "No archived sessions.")
+          .foregroundStyle(.secondary)
+      }
     } else {
       Section { bulkBar }
       ForEach(ArchivedGroup.groups(shown, now: .now), id: \.label) { group in

@@ -149,6 +149,7 @@ public final class ServerSettingsStore {
   public func loadArchived() async {
     archived = .loading
     archivedCursor = nil
+    hasMoreArchived = false
     await readArchivedPage(appending: [])
   }
 
@@ -160,16 +161,17 @@ public final class ServerSettingsStore {
   }
 
   private func readArchivedPage(appending loaded: [SessionSummary]) async {
+    let cursor = archivedCursor
     do {
       let page = try await core.archivedSessions(
-        after: archivedCursor, limit: Self.archivedPageSize)
+        after: cursor, limit: Self.archivedPageSize)
       let known = Set(loaded.map(\.id))
       archived = .loaded(loaded + page.sessions.filter { !known.contains($0.id) })
       archivedCursor = page.nextCursor
       hasMoreArchived = page.nextCursor != nil
     } catch {
       // A later page failing leaves the sessions already shown, and the cursor to retry from.
-      if loaded.isEmpty {
+      if cursor == nil {
         archived = .failed(coreError(error))
       } else {
         self.error = coreError(error)

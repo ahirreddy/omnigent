@@ -265,12 +265,12 @@ struct ArchivedSessionsPaneTests {
     try #require(try await connectedStore(server).serverSettings())
   }
 
-  private func archivedRow(_ id: String) -> String {
-    #"{"id":"\#(id)","title":"\#(id)","status":"idle","created_at":1,"updated_at":2,"archived":true,"permission_level":4}"#
+  private func archivedRow(_ id: String, archived: Bool) -> String {
+    #"{"id":"\#(id)","title":"\#(id)","status":"idle","created_at":1,"updated_at":2,"archived":\#(archived),"permission_level":4}"#
   }
 
-  private func archivedPage(_ ids: [String], hasMore: Bool) -> HttpResponse {
-    let rows = ids.map(archivedRow).joined(separator: ",")
+  private func archivedPage(_ ids: [String], hasMore: Bool, archived: Bool = true) -> HttpResponse {
+    let rows = ids.map { archivedRow($0, archived: archived) }.joined(separator: ",")
     let more = hasMore ? "true" : "false"
     return .json(
       #"{"object":"list","data":[\#(rows)],"has_more":\#(more),"last_id":"\#(ids.last ?? "")"}"#)
@@ -295,22 +295,24 @@ struct ArchivedSessionsPaneTests {
     #expect(server.requests(to: "/v1/sessions").count == reads, "nothing more to ask for")
   }
 
-  @Test("A failed next page keeps the sessions already shown and can be retried")
-  func archivedLoadMoreFails() async throws {
+  @Test("A failed next page keeps the previous page and can be retried", arguments: [true, false])
+  func archivedLoadMoreFails(firstPageHasArchives: Bool) async throws {
     let server = RouteServer()
-    server.route("/v1/sessions", archivedPage(["a1", "a2"], hasMore: true))
+    let firstPage = archivedPage(["a1", "a2"], hasMore: true, archived: firstPageHasArchives)
+    let firstIDs = firstPageHasArchives ? ["a1", "a2"] : []
+    server.route("/v1/sessions", firstPage)
     let settings = try await settings(server)
     await settings.loadArchived()
 
     server.fail("/v1/sessions")
     await settings.loadMoreArchived()
-    #expect(settings.archived.value?.map(\.id) == ["a1", "a2"])
+    #expect(settings.archived.value?.map(\.id) == firstIDs)
     #expect(settings.error != nil)
     #expect(settings.hasMoreArchived)
 
     server.route("/v1/sessions", archivedPage(["a3"], hasMore: false))
     await settings.loadMoreArchived()
-    #expect(settings.archived.value?.map(\.id) == ["a1", "a2", "a3"])
+    #expect(settings.archived.value?.map(\.id) == firstIDs + ["a3"])
     #expect(settings.error == nil)
   }
 
