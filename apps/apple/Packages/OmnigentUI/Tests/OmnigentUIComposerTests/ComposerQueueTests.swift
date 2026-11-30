@@ -39,6 +39,29 @@
       #expect(log.events == ["sendNow:two", "remove:two", "sendNow:one"])
     }
 
+    @Test(
+      "A failed queued message keeps its text and actions usable in a split",
+      arguments: [220, 320, 520])
+    func splitQueue(width: Int) throws {
+      let message = QueuedMessage(
+        id: "bad", text: "Check the release notes before sending the update.",
+        state: .failed(message: "Host unavailable"))
+      let screen = OffscreenWindow(
+        QueueStrip(queue: [message], isRunning: true, canSteer: true, actions: log.actions.extras),
+        width: CGFloat(width), height: 320)
+      defer { screen.close() }
+      try screen.withAccessibilityTree {
+        let text = try screen.accessibilityFrame("queued-text-bad")
+        #expect(text.width >= 120)
+        for name in ["edit", "send-now", "remove"] {
+          let frame = try screen.accessibilityFrame("queued-\(name)-bad")
+          #expect(frame.minX >= -1 && frame.maxX <= CGFloat(width + 1))
+        }
+      }
+      try screen.clickElement("queued-send-now-bad")
+      #expect(log.events == ["sendNow:bad"])
+    }
+
     @Test("one message is counted in the singular")
     func oneMessage() throws {
       let screen = open([QueuedMessage(id: "one", text: "first")])

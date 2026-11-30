@@ -50,31 +50,23 @@ struct QueueStrip: View {
   }
 
   private func row(_ message: QueuedMessage) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-      if canReorder(message) {
-        Image(systemName: "line.3.horizontal")
-          .foregroundStyle(.tertiary)
-          .help("Drag to reorder")
-          .draggable(message.id) {
-            Text(message.text).lineLimit(1).padding(Theme.Spacing.small)
-          }
-          .accessibilityLabel("Reorder")
-          .accessibilityIdentifier("queued-handle-\(message.id)")
+    ViewThatFits(in: .horizontal) {
+      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+        // Keep enough of the message visible before sharing its line with controls.
+        messageSummary(message)
+          .frame(idealWidth: 144, maxWidth: .infinity, alignment: .leading)
+        stateLabel(message.state)
+        HStack(spacing: Theme.Spacing.small) { buttons(message) }
       }
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        if !message.text.isEmpty {
-          Text(message.text).font(.callout).lineLimit(2)
+      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+        messageSummary(message)
+        FlowLayout(spacing: Theme.Spacing.small) {
+          stateLabel(message.state)
+          buttons(message)
         }
-        QueuedExtras(message: message)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      stateLabel(message.state)
-      ViewThatFits(in: .horizontal) {
-        buttons(message).labelStyle(.titleAndIcon)
-        buttons(message).labelStyle(.iconOnly)
-      }
-      .fixedSize()
     }
+    .labelStyle(.titleAndIcon)
     .buttonStyle(.borderless)
     .controlSize(.small)
     .tint(.secondary)
@@ -90,6 +82,29 @@ struct QueueStrip: View {
         }
         .disabled(index == queue.count - 1)
       }
+    }
+  }
+
+  private func messageSummary(_ message: QueuedMessage) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+      if canReorder(message) {
+        Image(systemName: "line.3.horizontal")
+          .foregroundStyle(.tertiary)
+          .help("Drag to reorder")
+          .draggable(message.id) {
+            Text(message.text).lineLimit(1).padding(Theme.Spacing.small)
+          }
+          .accessibilityLabel("Reorder")
+          .accessibilityIdentifier("queued-handle-\(message.id)")
+      }
+      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
+        if !message.text.isEmpty {
+          Text(message.text).font(.callout).lineLimit(2)
+            .accessibilityIdentifier("queued-text-\(message.id)")
+        }
+        QueuedExtras(message: message)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 
@@ -118,22 +133,20 @@ struct QueueStrip: View {
 
   @ViewBuilder
   private func buttons(_ message: QueuedMessage) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if actions.editQueued != nil, canEdit(message) {
-        Button("Edit", systemImage: "pencil") { beginEditing(message) }
-          .help("Edit this queued message")
-          .accessibilityIdentifier("queued-edit-\(message.id)")
-      }
-      if let sendNow = actions.sendQueuedNow, let title = sendTitle(message) {
-        Button(title, systemImage: "arrow.up") { sendNow(message) }
-          .help(sendHelp(message))
-          .accessibilityIdentifier("queued-send-now-\(message.id)")
-      }
-      if let remove = actions.removeQueued, message.state != .sending {
-        Button("Remove", systemImage: "xmark") { remove(message) }
-          .help("Remove from the queue")
-          .accessibilityIdentifier("queued-remove-\(message.id)")
-      }
+    if actions.editQueued != nil, canEdit(message) {
+      Button("Edit", systemImage: "pencil") { beginEditing(message) }
+        .help("Edit this queued message")
+        .accessibilityIdentifier("queued-edit-\(message.id)")
+    }
+    if let sendNow = actions.sendQueuedNow, let title = sendTitle(message) {
+      Button(title, systemImage: "arrow.up") { sendNow(message) }
+        .help(sendHelp(message))
+        .accessibilityIdentifier("queued-send-now-\(message.id)")
+    }
+    if let remove = actions.removeQueued, message.state != .sending {
+      Button("Remove", systemImage: "xmark") { remove(message) }
+        .help("Remove from the queue")
+        .accessibilityIdentifier("queued-remove-\(message.id)")
     }
   }
 
