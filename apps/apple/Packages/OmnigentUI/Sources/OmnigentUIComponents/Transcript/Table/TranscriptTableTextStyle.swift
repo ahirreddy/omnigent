@@ -189,6 +189,7 @@
     {
       switch self {
       case .raster(let view):
+        guard !style.liveDocuments.contains(view.document.serial) else { return false }
         if let raster {
           if raster !== view.raster { view.show(raster) }
           return true

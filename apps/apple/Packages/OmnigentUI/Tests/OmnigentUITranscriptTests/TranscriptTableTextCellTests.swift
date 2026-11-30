@@ -268,4 +268,51 @@
       #expect(pool.take(id: "a3", kind: .text(.userMessage)) == nil)
     }
   }
+
+  extension TranscriptTableTextCellTests {
+    @Test("A recycled code row keeps its horizontal scrolling mode")
+    func recycledCodeRemainsLive() throws {
+      let style = textStyle()
+      style.surface = .raster
+      style.setScale(2)
+      let cell = TranscriptTableTextCell(style: style)
+      let answer = row(TranscriptFixture.answer("code-scroll", "```swift\nlet value = 25\n```"))
+      cell.show(answer, version: 0, width: Self.width)
+      guard case .raster(let drawn)? = cell.runs.first else {
+        Issue.record("Expected a drawn code block before enabling horizontal scrolling")
+        return
+      }
+      let block = try #require(drawn.document.run.chrome.keys.first)
+      cell.showLive(drawn.document, block: block, wraps: false)
+      let live = try #require(cell.texts.first)
+      cell.releaseContent()
+      cell.show(answer, version: 0, width: Self.width)
+      #expect(cell.texts.first === live)
+      #expect((live.chromeViews[block] as? MessageCodeHeaderView)?.wrapsLines == false)
+    }
+
+    @Test("Reusing a wide table keeps the cached overflow measurement")
+    func reuseOverflowingTable() throws {
+      let style = textStyle()
+      style.surface = .raster
+      style.setScale(2)
+      let document = MessageTextFixture.document(
+        "| Name | Date | Total |\n|---|---|---|\n| A | B | C |")
+      let width: CGFloat = 80
+      let key = MessageTextRasterKey(document: document.serial, width: width, scale: 2)
+      let drawn = MessageTextRaster.make(
+        document.run, width: width, scale: 2, style: try #require(style.rasterStyle))
+      try #require(drawn.overflows)
+      MessageTextRasters.shared.store(drawn, for: key)
+      let cell = TranscriptTableTextCell(style: style)
+      let run = cell.makeRun(
+        document, raster: style.raster(for: document, width: width), width: width)
+      defer { run.release() }
+      guard case .live = run else {
+        Issue.record("Expected a live, horizontally scrollable table")
+        return
+      }
+      #expect(MessageTextRasters.shared.raster(for: key) === drawn)
+    }
+  }
 #endif

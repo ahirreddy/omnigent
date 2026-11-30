@@ -12,14 +12,14 @@
       _ document: MessageTextDocument, raster: MessageTextRaster?, width: CGFloat
     ) -> TranscriptTableTextRun {
       var raster = raster
-      if raster == nil, style.drawsAhead, let rasterStyle = style.rasterStyle,
-        document.text.length < Self.drawsNowBelow
+      let canDraw = style.drawsAhead && !style.liveDocuments.contains(document.serial)
+      let key = MessageTextRasterKey(document: document.serial, width: width, scale: style.scale)
+      if raster == nil, canDraw, let rasterStyle = style.rasterStyle,
+        document.text.length < Self.drawsNowBelow, !MessageTextRasters.shared.contains(key)
       {
         let drawn = MessageTextRaster.make(
           document.run, width: width, scale: style.scale, style: rasterStyle)
-        MessageTextRasters.shared.store(
-          drawn,
-          for: MessageTextRasterKey(document: document.serial, width: width, scale: style.scale))
+        MessageTextRasters.shared.store(drawn, for: key)
         MessageTextSizes.shared.store(drawn.size, document: document.serial, width: width)
         if !drawn.overflows { raster = drawn }
       }
@@ -32,7 +32,7 @@
         addSubview(view)
         return .raster(view)
       }
-      if style.drawsAhead, let rasterStyle = style.rasterStyle {
+      if canDraw, let rasterStyle = style.rasterStyle {
         MessageTextPrewarm.shared.draw(
           document, width: width, scale: style.scale, style: rasterStyle)
       }
