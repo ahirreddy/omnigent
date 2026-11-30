@@ -98,6 +98,37 @@
       #expect(tab.commands.last == "reload")
     }
 
+    @Test("Only the active browser in a split takes the window’s local shortcut")
+    func shortcutsInSplit() async throws {
+      let first = try TabFixture()
+      let second = try TabFixture()
+      func panes(active: Int?) -> some View {
+        HStack {
+          BrowserTabContentView(model: first.model, environment: first.environment)
+            .environment(\.browserTabCommandsActive, active == 0)
+          BrowserTabContentView(model: second.model, environment: second.environment)
+            .environment(\.browserTabCommandsActive, active == 1)
+        }
+      }
+      let screen = OffscreenWindow(panes(active: 1), width: 900, height: 600)
+      defer { screen.close() }
+      await screen.catchUp()
+      let firstFocus = first.model.omniboxFocusRequest
+      let secondFocus = second.model.omniboxFocusRequest
+      #expect(try screen.shortcut("l", keyCode: 37))
+      #expect(first.model.omniboxFocusRequest == firstFocus)
+      #expect(second.model.omniboxFocusRequest == secondFocus + 1)
+
+      screen.host.rootView = panes(active: 0)
+      await screen.catchUp()
+      #expect(try screen.shortcut("l", keyCode: 37))
+      #expect(first.model.omniboxFocusRequest == firstFocus + 1)
+      #expect(second.model.omniboxFocusRequest == secondFocus + 1)
+      screen.host.rootView = panes(active: nil)
+      await screen.catchUp()
+      #expect(try !screen.shortcut("l", keyCode: 37))
+    }
+
     @Test("with the app's menu providing them, the view leaves the shortcuts alone")
     func shortcutsCanBeOff() async throws {
       let fixture = try TabFixture()
