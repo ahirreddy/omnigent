@@ -43,6 +43,8 @@ struct TabOverviewPresentation: ViewModifier {
   #if os(iOS)
     @State private var showsGrid = false
     @State private var window = WindowReference()
+    @State private var fallback = TabPreviewCapture()
+    @Environment(\.tabPreviewCapture) private var previews
 
     func body(content: Content) -> some View {
       content
@@ -50,6 +52,7 @@ struct TabOverviewPresentation: ViewModifier {
         .onChange(of: isPresented, initial: true) { _, shows in present(shows) }
         .fullScreenCover(isPresented: Binding(get: { showsGrid }, set: { if !$0 { close() } })) {
           TabGridOverview(state: state, actions: actions, dismiss: close)
+            .environment(\.tabPreviewCapture, previews ?? fallback)
             // The theme's control tint, set here: a full-screen cover does not inherit it.
             .tint(ThemeColor.controlTint)
         }
@@ -59,10 +62,12 @@ struct TabOverviewPresentation: ViewModifier {
     /// so the zoom starts from what was on screen.
     private func present(_ shows: Bool) {
       guard shows != showsGrid else { return }
-      if shows, let selected = state.selectedID, let window = window.window,
-        let image = Self.picture(of: window)
-      {
-        TabThumbnails.shared.store(image, for: selected)
+      if shows, let tab = state.selected {
+        if let previews {
+          previews.capture(tab.id)
+        } else {
+          fallback.captureOverview(tab, in: window.window)
+        }
       }
       withoutAnimation { showsGrid = shows }
     }
@@ -80,17 +85,6 @@ struct TabOverviewPresentation: ViewModifier {
       withTransaction(transaction, change)
     }
 
-    /// The window as it shows now, small enough to keep (``TabThumbnails/scale(for:screenScale:)``).
-    private static func picture(of window: UIWindow) -> CGImage? {
-      let format = UIGraphicsImageRendererFormat()
-      format.scale = TabThumbnails.shared.scale(
-        for: window.bounds.size, screenScale: window.traitCollection.displayScale)
-      format.opaque = true
-      let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
-        _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-      }
-      return image.cgImage
-    }
   #else
     func body(content: Content) -> some View {
       content.sheet(isPresented: $isPresented) {

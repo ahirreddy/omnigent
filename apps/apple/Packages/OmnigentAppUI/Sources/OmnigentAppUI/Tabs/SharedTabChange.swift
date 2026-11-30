@@ -1,5 +1,9 @@
 import Foundation
 
+#if os(iOS)
+  import OmnigentUIComponents
+#endif
+
 /// The strip edits made by a window. A peer retains its selection, pane assignments and
 /// local browser pages, even when the editing window has a different split.
 struct SharedTabChange {
@@ -56,6 +60,9 @@ extension TabStore {
     for index in tabs.indices {
       let id = tabs[index].id
       if let replacement = change.content[id] {
+        #if os(iOS)
+          previews?.forget(id)
+        #endif
         release(tabs[index])
         finishRemoteBrowserLaunch(id)
         clearRemoteBrowserLaunchError(id)
@@ -153,5 +160,29 @@ extension TabPersistence {
       for (peer, receive) in receivers where peer != window { receive(sessionID, change) }
     }
     tabs.onChange = { [weak self] _ in self?.scheduleSave(server: server, viewerID: viewerID) }
+  }
+}
+
+extension SessionTabGroups {
+  /// Gives browser tabs whose page another window shows a new page id, restored from the saved
+  /// state, so one page is never in two windows.
+  nonisolated static func reassigningPages(
+    _ snapshot: TabWindowSnapshot, inUse: (UUID) -> Bool
+  ) -> TabWindowSnapshot {
+    var snapshot = snapshot
+    for index in snapshot.tabs.indices {
+      if case .browser(let pageID) = snapshot.tabs[index].content, inUse(pageID) {
+        snapshot.tabs[index].content = .browser(browserID: UUID())
+      }
+    }
+    return snapshot
+  }
+
+  /// Whether the group holds just its primary chat, selected, with nothing to reopen: what a
+  /// session shows by default, so there is nothing worth saving.
+  nonisolated static func isDefault(_ snapshot: TabWindowSnapshot) -> Bool {
+    snapshot.tabs.count == 1 && snapshot.tabs[0].content.isPrimaryChat
+      && !snapshot.tabs[0].isPinned && snapshot.closed.isEmpty && snapshot.split == nil
+      && snapshot.dismissedSideChats.isEmpty
   }
 }

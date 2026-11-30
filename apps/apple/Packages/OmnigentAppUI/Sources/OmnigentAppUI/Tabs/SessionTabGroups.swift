@@ -25,6 +25,10 @@ public final class SessionTabGroups {
     #endif
   }()
 
+  #if os(iOS)
+    var previews = TabPreviewCapture(enabled: false)
+  #endif
+
   /// How many recently shown sessions this window keeps open.
   @ObservationIgnored public var liveLimit = SessionTabGroups.liveLimit
 
@@ -66,7 +70,17 @@ public final class SessionTabGroups {
   /// Called after the page or a group changes, with the group's session.
   @ObservationIgnored public var onChange: (@MainActor (String?) -> Void)?
   @ObservationIgnored var shareTabs: (@MainActor (String, SharedTabChange) -> Void)?
-  @ObservationIgnored var savedTabAccount: (server: String, viewer: String)?
+  @ObservationIgnored var savedTabAccount: (server: String, viewer: String)? {
+    didSet {
+      #if os(iOS)
+        if oldValue?.server != savedTabAccount?.server
+          || oldValue?.viewer != savedTabAccount?.viewer
+        {
+          replacePreviewScope()
+        }
+      #endif
+    }
+  }
   @ObservationIgnored var receivingSharedTabs = false
   @ObservationIgnored var releaseOnReset: (@MainActor (AppTab) -> Void)?
   /// Called with sessions whose groups left (archived or deleted), so their saved tabs go too.
@@ -144,6 +158,9 @@ public final class SessionTabGroups {
   private func present(_ destination: SidebarDestination?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
     // A quick view belongs to the board it opened on.
+    #if os(iOS)
+      if destination != page, let id = current?.selectedID { previews.capture(id) }
+    #endif
     quickViewSessionID = nil
     page = destination
     gridFocus = currentGrid?.lastActive
@@ -230,6 +247,9 @@ public final class SessionTabGroups {
     var saved = Self.normalized(loaded ?? TabWindowSnapshot(), for: sessionID)
     if let pageInUse { saved = Self.reassigningPages(saved, inUse: pageInUse) }
     let group = TabStore(saved)
+    #if os(iOS)
+      group.previews = previews
+    #endif
     group.willClose = willClose
     group.stopSideChat = stopSideChat
     observe(group, sessionID: sessionID)
@@ -266,6 +286,9 @@ public final class SessionTabGroups {
   /// Drops every group and the page, closing their pages, when the window moves to another
   /// server. Sessions keep their saved tabs.
   public func reset() {
+    #if os(iOS)
+      previews.clear()
+    #endif
     let previous = groups
     groups = [:]
     for group in previous.values { releaseGroup(group) }
@@ -365,27 +388,5 @@ extension SessionTabGroups {
       closed: snapshot.closed.filter { fits($0.content) && !$0.content.isPrimaryChat },
       split: snapshot.split, layout: snapshot.layout,
       dismissedSideChats: snapshot.dismissedSideChats)
-  }
-
-  /// Gives browser tabs whose page another window shows a new page id, restored from the saved
-  /// state, so one page is never in two windows.
-  nonisolated static func reassigningPages(
-    _ snapshot: TabWindowSnapshot, inUse: (UUID) -> Bool
-  ) -> TabWindowSnapshot {
-    var snapshot = snapshot
-    for index in snapshot.tabs.indices {
-      if case .browser(let pageID) = snapshot.tabs[index].content, inUse(pageID) {
-        snapshot.tabs[index].content = .browser(browserID: UUID())
-      }
-    }
-    return snapshot
-  }
-
-  /// Whether the group holds just its primary chat, selected, with nothing to reopen: what a
-  /// session shows by default, so there is nothing worth saving.
-  nonisolated static func isDefault(_ snapshot: TabWindowSnapshot) -> Bool {
-    snapshot.tabs.count == 1 && snapshot.tabs[0].content.isPrimaryChat
-      && !snapshot.tabs[0].isPinned && snapshot.closed.isEmpty && snapshot.split == nil
-      && snapshot.dismissedSideChats.isEmpty
   }
 }

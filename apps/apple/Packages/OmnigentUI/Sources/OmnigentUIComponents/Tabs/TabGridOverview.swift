@@ -10,6 +10,7 @@
     /// Removes the overview without an animation of its own; the zoom has already run.
     private let dismiss: @MainActor () -> Void
 
+    @Environment(\.tabPreviewCapture) private var previews
     @Namespace private var zoom
     /// The tab drawn over the whole screen: the shown tab as the overview opens, the chosen one
     /// as it closes, and none while the grid shows.
@@ -163,7 +164,7 @@
 
     private func closeButton(_ tab: TabItemState) -> some View {
       Button {
-        TabThumbnails.shared.remove(tab.id)
+        previews?.forget(tab.id)
         withAnimation(Theme.Motion.animation(.snappy)) { actions.close(tab.id) }
       } label: {
         Image(systemName: "xmark")
@@ -248,10 +249,13 @@
   private struct TabThumbnail: View {
     let tab: TabItemState
     let cornerRadius: CGFloat
+    @Environment(\.tabPreviewCapture) private var previews
 
     var body: some View {
       ZStack {
-        if let image = TabThumbnails.shared.image(for: tab.id) {
+        if tab.kind.allowsOverviewPicture, tab.viewMode != .terminal,
+          let image = previews?.image(for: tab.id)
+        {
           // Filled from the top within the card's own size, which a flexible frame would outgrow.
           Color.clear.overlay(alignment: .top) {
             Image(decorative: image, scale: 1).resizable().scaledToFill()

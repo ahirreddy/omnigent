@@ -377,6 +377,7 @@ extension ConnectedServerView {
       }
     }
     .id(tab.id)
+    .tabOverviewSource(for: tab, in: tabs)
   }
 
   /// A side chat's tab: its session once its first message created it, else the unsent one.

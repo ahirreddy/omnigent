@@ -10,6 +10,12 @@ extension TabStore {
     closed = Array(snapshot.closed.filter { !$0.content.isPrimaryChat }.suffix(Self.closedLimit))
     split = nil
     layout = nil
+    #if os(iOS)
+      if let previews {
+        let restored = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0.content) })
+        for old in tabs where restored[old.id] != old.content { previews.forget(old.id) }
+      }
+    #endif
     tabs = unique
     if let saved = snapshot.split {
       let trailing = Set(saved.trailingIDs).intersection(seen)

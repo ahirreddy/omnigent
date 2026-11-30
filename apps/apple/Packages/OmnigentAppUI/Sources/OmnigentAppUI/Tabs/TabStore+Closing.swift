@@ -211,3 +211,44 @@ extension TabStore {
     return copy
   }
 }
+
+extension TabStore {
+  func remove(
+    at index: Int, remember: Bool, retiring: Bool = true, notify: Bool = true
+  ) {
+    var tab = tabs.remove(at: index)
+    finishRemoteBrowserLaunch(tab.id)
+    if retiring {
+      tab = retire(tab)
+    } else {
+      clearRemoteBrowserLaunchError(tab.id)
+      #if os(iOS)
+        previews?.forget(tab.id)
+      #endif
+    }
+    materialized.remove(tab.id)
+    if let layout {
+      let remaining = layout.removing(tab.id)
+      if case .split = remaining { self.layout = remaining } else { self.layout = nil }
+      if selectedID == tab.id { selectedID = remaining?.keys.first ?? tabs.first?.id }
+    } else if let split {
+      leaveSplit(tab.id, at: index, split: split)
+    } else if selectedID == tab.id {
+      selectedID = tabs.indices.contains(index) ? tabs[index].id : tabs.last?.id
+      if let selectedID { materialized.insert(selectedID) }
+    }
+    if remember {
+      closed.append(tab)
+      if closed.count > Self.closedLimit { closed.removeFirst() }
+    }
+    if notify { changed() }
+  }
+
+  func retire(_ tab: AppTab) -> AppTab {
+    #if os(iOS)
+      previews?.forget(tab.id)
+    #endif
+    clearRemoteBrowserLaunchError(tab.id)
+    return willClose?(tab) ?? tab
+  }
+}

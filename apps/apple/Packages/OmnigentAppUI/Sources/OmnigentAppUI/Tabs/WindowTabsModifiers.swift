@@ -1,6 +1,10 @@
 import OmnigentUIComponents
 import SwiftUI
 
+#if os(iOS)
+  import UIKit
+#endif
+
 // What a connected window does with its tabs besides showing them. Each reads the tabs in its
 // own body, so a tab's title or status that changes renders that modifier and not the window.
 
@@ -37,7 +41,17 @@ struct WindowTabOverview: ViewModifier {
     let strip = tabs.strip
     return content.tabOverview(
       isPresented: $isPresented, state: strip?.state ?? TabsState(),
-      actions: strip.map { renaming($0.actions) } ?? TabActions())
+      actions: strip.map { renaming($0.actions) } ?? TabActions()
+    )
+    #if os(iOS)
+      .environment(\.tabPreviewCapture, tabs.groups.previews)
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+      ) { _ in
+        tabs.groups.previews.removePictures()
+      }
+      .onDisappear { if !isPresented { tabs.groups.previews.clear() } }
+    #endif
   }
 
   /// Rename Session closes the overview first: the title prompt is the window's, under it.

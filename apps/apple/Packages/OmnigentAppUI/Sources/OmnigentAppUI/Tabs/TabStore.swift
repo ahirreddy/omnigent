@@ -32,10 +32,19 @@ public final class TabStore {
   /// How many closed tabs Reopen Closed Tab remembers.
   public static let closedLimit = 25
 
+  #if os(iOS)
+    @ObservationIgnored weak var previews: TabPreviewCapture?
+  #endif
+
   /// Tabs in strip order: per pane (left first), pinned first.
   public internal(set) var tabs: [AppTab]
   /// The selected tab: the focused pane's, when split.
   public internal(set) var selectedID: String? {
+    willSet {
+      #if os(iOS)
+        if newValue != selectedID, let selectedID { previews?.capture(selectedID) }
+      #endif
+    }
     didSet { if let selectedID, selectedID != oldValue { noteShown(selectedID) } }
   }
   /// Tabs in the order they were last selected, the most recent first.
@@ -355,39 +364,6 @@ public final class TabStore {
     }
     tabs.insert(tab, at: min(max(index, bounds.lowerBound), bounds.upperBound))
     tabs = arranged(tabs)
-  }
-
-  func remove(
-    at index: Int, remember: Bool, retiring: Bool = true, notify: Bool = true
-  ) {
-    var tab = tabs.remove(at: index)
-    finishRemoteBrowserLaunch(tab.id)
-    if retiring {
-      tab = retire(tab)
-    } else {
-      clearRemoteBrowserLaunchError(tab.id)
-    }
-    materialized.remove(tab.id)
-    if let layout {
-      let remaining = layout.removing(tab.id)
-      if case .split = remaining { self.layout = remaining } else { self.layout = nil }
-      if selectedID == tab.id { selectedID = remaining?.keys.first ?? tabs.first?.id }
-    } else if let split {
-      leaveSplit(tab.id, at: index, split: split)
-    } else if selectedID == tab.id {
-      selectedID = tabs.indices.contains(index) ? tabs[index].id : tabs.last?.id
-      if let selectedID { materialized.insert(selectedID) }
-    }
-    if remember {
-      closed.append(tab)
-      if closed.count > Self.closedLimit { closed.removeFirst() }
-    }
-    if notify { changed() }
-  }
-
-  func retire(_ tab: AppTab) -> AppTab {
-    clearRemoteBrowserLaunchError(tab.id)
-    return willClose?(tab) ?? tab
   }
 
   func changed(locally: Bool = true) {

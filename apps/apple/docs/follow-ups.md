@@ -323,8 +323,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Browser commands in split view.** The visible, focused page owns the Browser menu,
   Find, and keyboard shortcuts. A mounted Mac test switched between two browser panes and chat,
   verified which page received each command, and kept both pages mounted.
-- [ ] **Tab grid:** cards picture a tab only after the overview has opened over it (others show
-  the icon and title).
+- [x] **Tab grid pictures:** switching tabs or sessions retains the visible pane for the
+  iPhone and iPad overview. Each window and viewer has a separate scope in the ten-picture
+  memory cache. Browser, terminal, extension and combined-grid tabs use their icon and title.
 - [x] **Tab grid search and reorder:** the iPhone and iPad overview filters title, subtitle and
   address and can move cards by dragging or by choosing Move Earlier or Move Later. Filtered
   moves keep the original tab-strip order as their reference.

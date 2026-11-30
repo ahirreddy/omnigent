@@ -1,11 +1,9 @@
 public import CoreGraphics
 
-/// The tab overview's card pictures: what each tab looked like the last time the overview
-/// opened over it. Only the shown tab is captured, when the overview opens, so no hidden tab is
-/// ever drawn for a picture; a tab never captured shows its icon and title instead.
+/// A bounded, memory-only cache for pictures of visible tabs in the iOS overview.
 @MainActor
 public final class TabThumbnails {
-  /// The app's pictures, shared by its windows (tab ids are unique across sessions).
+  /// The shared capacity limit across windows. Each capture scope namespaces its own keys.
   public static let shared = TabThumbnails()
 
   /// The most pictures kept; the least recently captured go first.
@@ -48,6 +46,11 @@ public final class TabThumbnails {
   public func remove(_ tabID: String) {
     images[tabID] = nil
     order.removeAll { $0 == tabID }
+  }
+
+  /// Removes the pictures belonging to one window and viewer.
+  func remove(namespace: String) {
+    for id in order where id.hasPrefix(namespace) { remove(id) }
   }
 
   /// The drawing scale for a view of `size` points, so its longest side stays within

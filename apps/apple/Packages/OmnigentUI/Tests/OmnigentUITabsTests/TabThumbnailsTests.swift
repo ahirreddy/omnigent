@@ -48,6 +48,34 @@ struct TabThumbnailsTests {
     #expect(thumbnails.scale(for: .zero, screenScale: 2) == 1)
   }
 
+  #if os(iOS)
+    @Test func windowsDoNotShareTabPictures() throws {
+      let first = TabPreviewCapture()
+      let second = TabPreviewCapture()
+      let signedOut = TabPreviewCapture(enabled: false)
+      first.store(try picture(width: 3), for: "shared")
+      second.store(try picture(width: 4), for: "shared")
+      signedOut.store(try picture(width: 5), for: "shared")
+      #expect(first.image(for: "shared")?.width == 3)
+      #expect(second.image(for: "shared")?.width == 4)
+      #expect(signedOut.image(for: "shared") == nil)
+      first.clear()
+      #expect(first.image(for: "shared") == nil)
+      #expect(second.image(for: "shared")?.width == 4)
+      second.forget("shared")
+      #expect(second.image(for: "shared") == nil)
+    }
+
+    @Test func externalSurfacesUsePlaceholders() {
+      let external: Set<TabKind> = [
+        .browser, .agentBrowser, .remoteBrowser, .terminal, .agentTerminal, .extensionPage, .grid,
+      ]
+      #expect(TabKind.allCases.filter { !$0.allowsOverviewPicture }.count == external.count)
+      #expect(external.allSatisfy { !$0.allowsOverviewPicture })
+      #expect(TabKind.chat.allowsOverviewPicture)
+    }
+  #endif
+
   private func picture(width: Int) throws -> CGImage {
     let renderer = ImageRenderer(content: Color.gray.frame(width: CGFloat(width), height: 1))
     renderer.scale = 1
