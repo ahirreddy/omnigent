@@ -265,13 +265,11 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   to the fraction layout. Verify on hardware.
 - [ ] **Test data:** remove the two "Tabs fixture" sessions from the integration server's
   database.
-- [ ] **Right panel, Pull Requests:** the PR detail (checks, reviewers, labels, stacked diff,
-  merge, comments, link/unlink) is ported. Not yet: inline review threads in the diff (read,
-  reply, start), editing the title and description (with attachment uploads), the provider
-  account and base-remote pickers, a resizable file tree beside the diff (a jump-to-file menu
-  stands in), split layout for the stacked diff, the offline fallback to the server's stored PR
-  with its "Host offline" hint, and periodic polling while checks run (it refreshes on open,
-  Refresh and turn end).
+- [x] **Right panel, Pull Requests:** supports review threads and replies, title and description
+  edits with attachments, provider account selection, a resizable file tree, split diffs,
+  stored pull requests while the host is offline, and polling while checks run.
+- [ ] **Pull request base remote:** the native client decodes the provider capability. The
+  inspector still needs a picker on hosts that support choosing the base remote.
 - [ ] **Right panel, Agents:** no Add agent (the web renders its button hidden, so it is not
   offered); the agent rows show role icons, not each native harness's logo.
 - [ ] **Transcript selection popup:** SwiftUI selects within one text block, so Reply and Ask in
