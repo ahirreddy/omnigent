@@ -49,7 +49,9 @@ extension TabStore {
       if selectedID.flatMap(pane(of:)) != split.focused {
         selectedID = firstID(in: split.focused)
       }
-      if let other = split.otherSelectedID, pane(of: other) == split.focused.other {
+      if let other = split.otherSelectedID, seen.contains(other),
+        pane(of: other) == split.focused.other
+      {
         self.split?.otherSelectedID = other
       } else {
         // Read first: finding the tab reads `split`, which this assignment holds for writing.
@@ -69,7 +71,10 @@ extension TabStore {
       guard let remaining = tree.removing(key) else { return }
       tree = remaining
     }
-    guard case .split = tree else { return }
+    if case .pane(let survivor) = tree {
+      selectedID = survivor
+      return
+    }
     layout = tree
     split = nil
     if !tree.keys.contains(selectedID ?? "") { selectedID = tree.keys.first }

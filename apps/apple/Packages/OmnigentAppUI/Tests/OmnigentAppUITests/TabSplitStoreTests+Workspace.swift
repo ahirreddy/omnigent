@@ -157,6 +157,49 @@ extension TabSplitStoreTests {
     #expect(relaunched.splitState == nil && relaunched.selectedID == right)
   }
 
+  @Test("Restoring two groups picks a live tab when the other layout closed the left pane’s tab")
+  func switchAfterClosingOtherPanesTab() {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "session")).id
+    let left = store.open(.newTab).id
+    let right = store.open(.newTab, select: false).id
+    store.show(right, in: .trailing)
+    #expect(store.splitState?.leadingID == left)
+    store.setTilingEnabled(true)
+    store.splitPane(right, axis: .rows)
+    store.close(left)
+    #expect(store.tab(left) == nil)
+
+    let relaunched = TabStore(store.snapshot)
+    store.setTilingEnabled(false)
+    for classic in [store, relaunched] {
+      #expect(classic.splitState?.leadingID == chat)
+      #expect(classic.splitState?.trailingID == right)
+      #expect(classic.selectedID == right)
+      classic.focus(.leading)
+      #expect(classic.selected?.id == chat)
+    }
+  }
+
+  @Test("A saved tile that outlives its sibling still shows when tiling is restored")
+  func switchAfterClosingSelectedTile() throws {
+    let store = TabStore(tilingEnabled: true)
+    let chat = store.open(.chat(sessionID: "session")).id
+    let surviving = store.open(.newTab).id
+    store.splitPane(surviving, axis: .columns)
+    let removed = try #require(store.selectedID)
+    store.setTilingEnabled(false)
+    store.close(removed)
+
+    let relaunched = TabStore(store.snapshot, tilingEnabled: true)
+    store.setTilingEnabled(true)
+    for tiled in [store, relaunched] {
+      #expect(tiled.visibleIDs == [surviving])
+      #expect(tiled.selectedID == surviving)
+      #expect(tiled.tab(chat) != nil)
+    }
+  }
+
   @Test("Mixed splits, moves and resizes survive a session restore")
   func workspacePanes() throws {
     let store = TabStore(tilingEnabled: true)
