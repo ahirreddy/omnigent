@@ -285,6 +285,7 @@
       #expect(!FindMenu.seedsFind(from: view))
       view.setSelectedRange(NSRange(location: 0, length: 16))
       #expect(FindMenu.seedsFind(from: view))
+      #expect(FindMenu.selection(from: view) == "first needle")
       view.setSelectedRange(NSRange(location: 0, length: 20))
       #expect(!FindMenu.seedsFind(from: view))
       view.string = String(repeating: "x", count: FindMenu.maxSeedLength + 1)

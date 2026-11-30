@@ -138,6 +138,45 @@ struct MessageActionRowTests {
     #expect(TranscriptFocus.entryID(forMessage: "missing", in: segments) == nil)
   }
 
+  @Test(
+    "Find reads older messages, attachments and tool details while preserving the current result")
+  func findInTranscript() {
+    let rows = [
+      Row(id: "a", role: .user, text: "CAFÉ"),
+      Row(
+        id: "b", role: .assistant, attachments: [.init(id: "file", kind: .file, title: "cafe.txt")]),
+      Row(
+        id: "c", role: .tool,
+        activity: .init(
+          kind: .toolCall, title: "Read",
+          details: [.init(id: "result", title: "Output", text: "café")])),
+      Row(id: "d", role: .tool, text: "Cafe", isActivityOnly: true),
+    ]
+    let found = TranscriptFind.matchingRows(rows, query: "cafe")
+    #expect(found == ["a", "b", "c"])
+    #expect(TranscriptFind.matchingRows(rows, query: "   ").isEmpty)
+    let find = TranscriptFind()
+    find.show()
+    find.query = "cafe"
+    find.accept(found, for: find.query)
+    #expect(find.selected == "a")
+    find.step(forward: false)
+    #expect(find.selected == "c")
+    find.accept(["older"] + found, for: find.query)
+    #expect(find.selected == "c")
+    find.step(forward: true)
+    #expect(find.selected == "older")
+    find.accept([], for: "stale")
+    #expect(find.matches.count == 4)
+    find.close()
+    find.accept(found, for: "cafe")
+    #expect(find.matches.isEmpty && find.selected == nil)
+    let group = TurnSegment.worked(
+      id: "group", responseID: nil,
+      items: [.tools(id: "c", entries: [.init(call: rows[2])])], isLive: false)
+    #expect(TranscriptFocus.entryID(forMessage: "c", in: [group]) == group.id)
+  }
+
   @Test("A focused message waits per session until the transcript shows it")
   func focusQueue() {
     let focus = TranscriptFocus()

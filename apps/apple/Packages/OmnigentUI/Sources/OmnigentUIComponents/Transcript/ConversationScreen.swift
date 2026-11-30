@@ -135,6 +135,12 @@ public struct ConversationScreen<Terminal: View>: View {
       // Clicks and taps in the bar's gaps stop here instead of reaching the rows beneath.
       .background { BarHitShield() }
     }
+    #if os(macOS)
+      .modifier(
+        TranscriptFindPresentation(
+          state: state, liveRows: liveRows, loadOlder: actions.loadOlder,
+          showsTerminal: showsTerminal))
+    #endif
     .scrollEdgeEffectStyle(.soft, for: .bottom)
     .onChange(of: gridFocusRequest) { _, request in if request > 0 { focusRequest += 1 } }
     .safeAreaInset(edge: .top, spacing: 0) {

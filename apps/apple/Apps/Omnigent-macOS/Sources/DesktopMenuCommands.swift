@@ -12,11 +12,23 @@ struct DesktopMenuCommands: Commands {
   @FocusedValue(\.showHostManager) private var showHostManager
   @FocusedValue(\.serverWindow) private var serverWindow
   @FocusedValue(\.transcriptWindow) private var transcript
+  @FocusedValue(\.transcriptFind) private var chatFind
   let actions: DesktopCommandActions
   @FocusedValue(\.dataTableFind) private var tableFind
 
   var body: some Commands {
-    OmnigentDesktopCommands(actions: actions, find: tableFind.map(ServerWindowRoot.find))
+    OmnigentDesktopCommands(
+      actions: actions,
+      find: tableFind.map(ServerWindowRoot.find)
+        ?? chatFind.map { search in
+          ServerWindowActions.Find(
+            show: { search.show(selection: ServerWindowActions.Find.selectedText) },
+            next: { search.step(forward: true) },
+            previous: { search.step(forward: false) },
+            useSelection: {
+              if let text = ServerWindowActions.Find.selectedText { search.show(selection: text) }
+            })
+        })
     TranscriptCommands(textSizeShortcuts: serverWindow?.actions.zoom == nil)
     CommandGroup(before: .toolbar) {
       Button("Reset Text Size") {

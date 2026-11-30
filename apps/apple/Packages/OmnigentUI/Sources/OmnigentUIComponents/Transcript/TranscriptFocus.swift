@@ -61,9 +61,14 @@ public final class TranscriptFocus {
       return row.role == .assistant && row.responseId == messageID
     }
     if let answer { return answer.id }
-    return segments.last { segment in
+    if let work = segments.last(where: { segment in
       guard case .worked(_, let responseID, _, _) = segment else { return false }
       return responseID == messageID
+    }) {
+      return work.id
+    }
+    return segments.first { segment in
+      segment.items.contains { $0.rowIDs.contains(messageID) }
     }?.id
   }
 }

@@ -9,6 +9,30 @@
 
   // Message links over live rows: the app's screen state has no rows, and the list reads them.
   extension TranscriptHistoryTests {
+    @Test("Find searches paged messages, keeps the current hit and jumps to an older result")
+    func findOlderMessage() async throws {
+      let focus = TranscriptFocus()
+      let find = TranscriptFind()
+      let live = LiveRowsSource([Row(id: "recent", role: .user, text: "a match")])
+      let conversation = LiveConversation.rowless(hasMore: true)
+      find.show()
+      find.query = "match"
+      let window = transcriptScreen(
+        TranscriptFindBar(
+          find: find, state: conversation.state, liveRows: live.reader,
+          loadOlder: pagingActions.loadOlder
+        ).environment(\.transcriptFocus, focus),
+        width: Self.width, height: 80)
+      defer { window.close() }
+      #expect(await window.waitUntil { find.selected == "recent" && log.entries == ["older"] })
+      live.prepend([Row(id: "older", role: .assistant, text: "another match")])
+      #expect(await window.waitUntil { find.matches == ["older", "recent"] })
+      #expect(find.selected == "recent")
+      find.step(forward: false)
+      #expect(
+        await window.waitUntil { focus.messageID(in: TranscriptFixture.header.id) == "older" })
+    }
+
     @Test("Over live rows, a link finds its message in the rows the list shows")
     func liveMessageLink() async throws {
       let focus = TranscriptFocus.linking(to: "u11")

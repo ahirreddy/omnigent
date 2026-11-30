@@ -263,14 +263,21 @@ struct FindMenu: View {
   /// Whether Find should take `responder`'s selection as its query: a text view's (not a find
   /// field's own editor) single trimmed line of at most ``maxSeedLength`` characters.
   static func seedsFind(from responder: NSResponder?) -> Bool {
-    guard let textView = responder as? NSTextView, !textView.isFieldEditor else { return false }
+    selection(from: responder) != nil
+  }
+
+  static func selection(from responder: NSResponder?) -> String? {
+    guard let textView = responder as? NSTextView, !textView.isFieldEditor else { return nil }
     let range = textView.selectedRange()
     let text = textView.string
     guard range.length > 0, range.length <= maxSeedLength * 4,
       let selected = Range(range, in: text)
-    else { return false }
+    else { return nil }
     let line = text[selected].trimmingCharacters(in: .whitespacesAndNewlines)
-    return !line.isEmpty && !line.contains(where: \.isNewline) && line.count <= maxSeedLength
+    guard !line.isEmpty, !line.contains(where: \.isNewline), line.count <= maxSeedLength else {
+      return nil
+    }
+    return line
   }
 
   /// `performTextFinderAction(_:)` reads the action from the sender's `tag`.
@@ -280,5 +287,12 @@ struct FindMenu: View {
     let handled = NSApplication.shared.sendAction(
       #selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender)
     if !handled { NSSound.beep() }
+  }
+}
+
+extension ServerWindowActions.Find {
+  /// A selected line in the key window that can seed an in-app find bar.
+  @MainActor public static var selectedText: String? {
+    FindMenu.selection(from: NSApp.keyWindow?.firstResponder)
   }
 }
