@@ -1,0 +1,153 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  /// A settled transcript table keeps one selectable text field per cell in a single scroll view.
+  struct MacMarkdownTable: NSViewRepresentable {
+    let table: MarkdownTable
+
+    /// Links and workspace citations use the Markdown grid's link and contextual-menu handlers.
+    static func supports(_ table: MarkdownTable) -> Bool {
+      ([table.header] + table.rows).allSatisfy { row in
+        row.allSatisfy { text in
+          text.runs.allSatisfy {
+            $0.link == nil && $0[WorkspacePathAttribute.self] == nil
+              && $0[MathSpanAttribute.self] == nil
+          }
+        }
+      }
+    }
+
+    func makeNSView(context: Context) -> Scroll { Scroll() }
+
+    func updateNSView(_ scroll: Scroll, context: Context) {
+      scroll.cells.show(
+        table, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: Scroll, context: Context)
+      -> CGSize?
+    {
+      scroll.size(fitting: proposal.width)
+    }
+
+    final class Scroll: InnerScrollView {
+      let cells = Cells()
+
+      override init(frame: NSRect) {
+        super.init(frame: frame)
+        drawsBackground = false
+        hasHorizontalScroller = true
+        autohidesScrollers = true
+        documentView = cells
+      }
+
+      @available(*, unavailable)
+      required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+      func size(fitting proposedWidth: CGFloat?) -> CGSize {
+        let ideal = cells.frame.size
+        let width = proposedWidth.flatMap { $0.isFinite ? $0 : nil } ?? ideal.width
+        let showsScroller = scrollerStyle == .legacy && ideal.width > width + 0.5
+        let bar =
+          showsScroller ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return CGSize(width: width, height: ideal.height + bar)
+      }
+    }
+
+    final class Cells: NSView {
+      private var table: MarkdownTable?
+      private var style: MessageTextStyle?
+      private var fields: [NSTextField] = []
+      private var rules: [NSRect] = []
+      private var headerRule = NSColor.separatorColor
+      private var bodyRule = NSColor.separatorColor
+
+      override var isFlipped: Bool { true }
+
+      func show(_ table: MarkdownTable, style: MessageTextStyle) {
+        guard self.table != table || self.style != style else { return }
+        self.table = table
+        self.style = style
+        let palette = MessageTextPalette(style)
+        let builder = MessageTextBuilder(palette: palette)
+        headerRule = palette.border
+        bodyRule = palette.hover
+        let rows = [table.header] + table.rows
+        var widths = Array(
+          repeating: MessageTableColumns.minimum, count: rows.map(\.count).max() ?? 0)
+        var index = 0
+        for (rowIndex, row) in rows.enumerated() {
+          for (column, value) in row.enumerated() {
+            let field = field(at: index)
+            let text = builder.inline(
+              value, size: style.ramp.body, weight: rowIndex == 0 ? .semibold : .regular,
+              codeSize: style.ramp.body, color: palette.text)
+            if field.attributedStringValue != text { field.attributedStringValue = text }
+            let alignment = column < table.alignments.count ? table.alignments[column] : .leading
+            field.alignment =
+              alignment == .center ? .center : (alignment == .trailing ? .right : .left)
+            let natural = min(MessageTableColumns.maximum, field.fittingSize.width.rounded(.up))
+            widths[column] = max(widths[column], natural)
+            index += 1
+          }
+        }
+        place(rows: rows, widths: widths)
+      }
+
+      private func place(rows: [[AttributedString]], widths: [CGFloat]) {
+        let gap = Theme.Spacing.extraLarge
+        let width = widths.reduce(0) { $0 + $1 + gap }
+        let padding = MarkdownTableView.rowPadding
+        var next = 0
+        var rowTop: CGFloat = 0
+        rules.removeAll(keepingCapacity: true)
+        for (rowIndex, row) in rows.enumerated() {
+          var columnLeft: CGFloat = 0
+          var rowHeight: CGFloat = 0
+          let start = next
+          for column in row.indices {
+            let field = fields[next]
+            let cellWidth = widths[column]
+            let height =
+              field.cell?.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: cellWidth, height: .greatestFiniteMagnitude)
+              ).height.rounded(.up) ?? 0
+            field.frame = NSRect(
+              x: columnLeft, y: rowTop + padding, width: cellWidth, height: height)
+            rowHeight = max(rowHeight, height)
+            columnLeft += cellWidth + gap
+            next += 1
+          }
+          for field in fields[start..<next] {
+            field.frame.origin.y += ((rowHeight - field.frame.height) / 2).rounded(.down)
+          }
+          rowTop += rowHeight + 2 * padding
+          if rowIndex < rows.count - 1 {
+            rules.append(NSRect(x: 0, y: rowTop, width: width, height: 1))
+            rowTop += 1
+          }
+        }
+        while fields.count > next { fields.removeLast().removeFromSuperview() }
+        setFrameSize(NSSize(width: width, height: rowTop))
+        needsDisplay = true
+      }
+
+      private func field(at index: Int) -> NSTextField {
+        if index < fields.count { return fields[index] }
+        let field = NSTextField(wrappingLabelWithString: "")
+        field.isSelectable = true
+        addSubview(field)
+        fields.append(field)
+        return field
+      }
+
+      override func draw(_ dirtyRect: NSRect) {
+        for (index, rule) in rules.enumerated() where dirtyRect.intersects(rule) {
+          (index == 0 ? headerRule : bodyRule).setFill()
+          rule.fill()
+        }
+      }
+    }
+  }
+#endif

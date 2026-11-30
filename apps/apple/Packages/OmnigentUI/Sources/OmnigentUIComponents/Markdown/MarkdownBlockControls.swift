@@ -7,10 +7,24 @@ import UniformTypeIdentifiers
 /// own, scrolling both ways.
 struct MarkdownTableBlock: View {
   let table: MarkdownTable
+  var usesMacTextFields = false
+  @Environment(\.layoutDirection) private var direction
+
+  @ViewBuilder private var grid: some View {
+    #if os(macOS)
+      if usesMacTextFields, direction == .leftToRight, MacMarkdownTable.supports(table) {
+        MacMarkdownTable(table: table)
+      } else {
+        MarkdownTableView(table: table)
+      }
+    #else
+      MarkdownTableView(table: table)
+    #endif
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      MarkdownTableView(table: table)
+      grid
         .frame(maxWidth: .infinity, alignment: .leading)
       MarkdownTableControlsRow(table: table)
     }

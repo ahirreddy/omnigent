@@ -13,7 +13,11 @@
     var body: some View {
       let values = environment.values
       Group {
-        if let block { MarkdownBlockView(block: block) }
+        if case .table(let table) = block {
+          MarkdownTableBlock(table: table, usesMacTextFields: true)
+        } else if let block {
+          MarkdownBlockView(block: block)
+        }
       }
       .readingProseStyle()
       .agentOutputRendering()
