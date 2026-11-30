@@ -6,10 +6,9 @@
 //!
 //! The rules:
 //!
-//! - Only an explicit `true` readiness for the agent's harness allows creation, with one
-//!   exception: `"needs-auth"` on an in-process SDK harness only warns, as on the web, since the
-//!   agent may bring its own credentials. `false`, an unknown value, a missing entry and
-//!   `"needs-auth"` on any other harness block it, the last with a sign-in hint.
+//! - An online host without a readiness report can launch a supported harness. Once it
+//!   reports a nonempty inventory, a missing or broken harness is unavailable.
+//! - A timed-out CLI probe and an SDK harness that may supply its own credentials are advisory.
 //! - Offline hosts and managed-sandbox hosts are unavailable here.
 //! - The workspace must be an absolute path, without NUL, and is never guessed.
 //! - A model must be one the host advertises for the agent's harness, by its wire value, and not
@@ -913,16 +912,24 @@ impl CreationCatalog {
         self.host_unavailable_reason(agent_id, host_id, None)
     }
 
-    /// The warning for `agent_id` on `host_id` when it can be chosen yet may fail to launch: an
-    /// in-process SDK harness the host reports as `"needs-auth"`. `None` otherwise.
+    /// A warning for a selectable harness whose version probe timed out or which may need credentials.
     #[must_use]
     pub fn readiness_warning(&self, agent_id: &str, host_id: &str) -> Option<String> {
         let agent = self.agent(agent_id)?;
         let host = self.hosts.iter().find(|host| host.host_id == host_id)?;
-        let warns = is_sdk_harness(agent.harness.as_deref())
-            && host.agent_readiness(agent) == Some(HarnessReadiness::NeedsAuthentication)
-            && self.unavailable_reason(agent_id, host_id).is_none();
-        warns.then(|| AUTHENTICATION_MAY_BE_REQUIRED.to_owned())
+        if !host.is_available() || !agent.supports_creation() {
+            return None;
+        }
+        match host.agent_readiness(agent)? {
+            HarnessReadiness::CliUnresponsive => Some(
+                "The harness CLI did not respond to its version check. You can still start a session."
+                    .to_owned(),
+            ),
+            HarnessReadiness::NeedsAuthentication if is_sdk_harness(agent.harness.as_deref()) => {
+                Some(AUTHENTICATION_MAY_BE_REQUIRED.to_owned())
+            }
+            _ => None,
+        }
     }
 
     /// As [`Self::unavailable_reason`], also allowing the sandbox host `reusable_sandbox` (a
@@ -949,12 +956,17 @@ impl CreationCatalog {
         if !agent.supports_creation() {
             return reason("This agent's harness is not supported for creation in this app.");
         }
+        let report_is_empty = host
+            .configured_harnesses
+            .as_ref()
+            .is_none_or(BTreeMap::is_empty);
         match host.agent_readiness(agent) {
-            Some(HarnessReadiness::Ready) => None,
+            Some(HarnessReadiness::Ready | HarnessReadiness::CliUnresponsive) => None,
             Some(HarnessReadiness::NeedsAuthentication) => {
                 needs_authentication_reason(agent.harness.as_deref())
             }
-            None => reason("The host has not reported readiness for this harness."),
+            None if report_is_empty => None,
+            None => reason("This host does not list this harness. Choose another agent or host."),
             Some(_) => reason("Configure this harness on the host before starting a session."),
         }
     }
@@ -1544,7 +1556,7 @@ mod tests {
     }
 
     #[test]
-    fn only_explicit_readiness_allows_creation() {
+    fn explicitly_unready_harnesses_block_creation() {
         for readiness in [
             HarnessReadiness::NotReady,
             HarnessReadiness::Unknown,
@@ -1638,11 +1650,11 @@ mod tests {
     }
 
     #[test]
-    fn offline_managed_unknown_harness_and_missing_readiness_are_unavailable() {
+    fn offline_managed_and_unknown_harnesses_are_unavailable() {
         let ready = [("codex-native", HarnessReadiness::Ready)];
         let mut managed = host("online", Some(&ready));
         managed.sandbox_provider = Some("modal".into());
-        for host in [host("offline", Some(&ready)), managed, host("online", None)] {
+        for host in [host("offline", Some(&ready)), managed] {
             let catalog = CreationCatalog {
                 hosts: vec![host],
                 agents: catalog().agents,
@@ -1660,6 +1672,21 @@ mod tests {
         };
         assert!(unknown.validate(&selection(), &[]).is_err());
         assert!(!agent("ag_future", Some("future-native")).supports_creation());
+    }
+
+    #[test]
+    fn missing_readiness_only_blocks_when_the_host_reports_other_harnesses() {
+        let mut catalog = catalog();
+        for report in [None, Some(BTreeMap::new())] {
+            catalog.hosts[0].configured_harnesses = report;
+            assert_eq!(catalog.validate(&selection(), &[]), Ok(()));
+            assert_eq!(catalog.readiness_warning("ag_codex", "host_a"), None);
+        }
+        catalog.hosts[0].configured_harnesses = Some(BTreeMap::from([(
+            "claude-native".to_owned(),
+            HarnessReadiness::Ready,
+        )]));
+        assert!(catalog.validate(&selection(), &[]).is_err());
     }
 
     #[test]

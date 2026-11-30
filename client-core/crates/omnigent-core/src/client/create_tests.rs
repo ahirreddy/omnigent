@@ -216,6 +216,33 @@ fn defaults_omit_model_and_blank_title() {
 }
 
 #[test]
+fn timed_out_version_probe_warns_but_still_posts_on_the_selected_host() {
+    let transport = stub();
+    transport.respond(
+        Some("GET"),
+        "/v1/hosts",
+        None,
+        Reply::json(
+            200,
+            json!({"hosts": [{
+                "host_id": "host_a", "name": "Mac", "status": "online",
+                "configured_harnesses": {"codex-native": "cli-unresponsive"}
+            }]})
+            .to_string(),
+        ),
+    );
+    let core = connected(transport);
+    let catalog = block_on(core.creation_catalog()).unwrap();
+    assert_eq!(catalog.unavailable_reason("ag_codex", "host_a"), None);
+    assert!(catalog.readiness_warning("ag_codex", "host_a").is_some());
+    let receipt = block_on(core.create_session(&selection(), "")).unwrap();
+    assert_eq!(receipt.session_id, "conv_created");
+    let writes = core.transport().writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(body_json(&writes[0])["host_id"], "host_a");
+}
+
+#[test]
 fn readiness_and_model_are_revalidated_immediately_before_post() {
     let core = connected(stub());
     block_on(core.creation_catalog()).unwrap();

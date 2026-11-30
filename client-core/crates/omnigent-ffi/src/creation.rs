@@ -541,8 +541,7 @@ pub fn creation_unavailable_reason(
     core::CreationCatalog::from(catalog).unavailable_reason(&agent_id, &host_id)
 }
 
-/// The warning for `agent_id` on `host_id` in `catalog` when it can be chosen yet may fail to
-/// launch (an SDK harness the host reports as needing sign-in), or `None`.
+/// The host's advisory warning about a selectable agent's CLI probe or credentials.
 #[must_use]
 #[uniffi::export]
 pub fn creation_readiness_warning(
