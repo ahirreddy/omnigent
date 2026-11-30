@@ -88,7 +88,10 @@
               alignment == .center ? .center : (alignment == .trailing ? .right : .left)
             let displayed = aligned(text, to: field.alignment)
             if field.attributedStringValue != displayed { field.attributedStringValue = displayed }
-            let natural = min(MessageTableColumns.maximum, field.fittingSize.width.rounded(.up))
+            // The field has no width constraints. Its cell includes the label insets and
+            // supplies the same natural width without an Auto Layout pass per grid cell.
+            let measured = field.cell?.cellSize.width ?? field.fittingSize.width
+            let natural = min(MessageTableColumns.maximum, measured.rounded(.up))
             widths[column] = max(widths[column], natural)
             index += 1
           }

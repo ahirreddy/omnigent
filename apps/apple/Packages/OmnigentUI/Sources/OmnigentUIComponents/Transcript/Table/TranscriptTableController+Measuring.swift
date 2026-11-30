@@ -122,11 +122,16 @@
       noteHeights(noted)
     }
 
-    /// Measures row `index` just ahead of a scroll: a settled message from its runs' sizes, so
-    /// its cell is made only as it shows, by when its drawing has likely arrived; another row
-    /// in a cell kept for it.
+    /// Measures the next row from its runs when possible. A table keeps the cell used to
+    /// measure its grid so mounting the row can reuse it.
     func measureAhead(_ index: Int) -> Bool {
       switch cellKind(at: index) {
+      case .text
+      where textMessage(at: index)?.split.pieces.contains(where: {
+        if case .block(.table) = $0.content { return true }
+        return false
+      }) == true:
+        return measureKeeping(index)
       case .text, .cliText: return measureAway(index)
       default: return measureKeeping(index)
       }

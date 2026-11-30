@@ -10,6 +10,29 @@
   @Suite("Selectable transcript tables", .serialized)
   @MainActor
   struct MacMarkdownTableTests {
+    @Test(
+      "Natural column widths match the fitted selectable fields for styled, wrapping and Unicode text"
+    )
+    func columnWidths() throws {
+      var code = AttributedString("inline code")
+      code.inlinePresentationIntent = .code
+      let table = MarkdownTable(
+        header: ["Empty", "Code", "Mixed"].map { AttributedString($0) },
+        rows: [[AttributedString(""), code, AttributedString("東京 👩🏽‍💻\nsecond line")]],
+        alignments: [.leading, .center, .trailing])
+      let window = OffscreenWindow(MacMarkdownTable(table: table), width: 400, height: 160)
+      defer { window.close() }
+      let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
+      let fields = scroll.cells.subviews.compactMap { $0 as? NSTextField }
+      #expect(fields.count == 6)
+      for column in 0..<3 {
+        let cells = [fields[column], fields[column + 3]]
+        let fitted = cells.map { $0.fittingSize.width.rounded(.up) }.max() ?? 0
+        let width = min(MessageTableColumns.maximum, max(MessageTableColumns.minimum, fitted))
+        #expect(cells.allSatisfy { $0.frame.width == width })
+      }
+    }
+
     @Test("A four-column timetable fits a narrow chat without hiding its last column")
     func narrowTable() throws {
       let table = MarkdownTable(
@@ -147,6 +170,40 @@
           header: [AttributedString("Value")], rows: [[cell]], alignments: [.leading])
         #expect(!MacMarkdownTable.supports(table))
       }
+    }
+  }
+
+  extension TranscriptTableScrollingTests {
+    @Test("The first display of a table measured ahead reuses its cell and shows selectable text")
+    func retainedMarkdownGrid() async throws {
+      let conversation = session(turns: 40)
+      let text = "| Name | Value |\n| --- | --- |\n| Cold grid | 120 |"
+      conversation.state.rows.insert(
+        TranscriptFixture.answer("grid", text, responseID: "grid-turn"), at: 20)
+      let (driver, controller) = try await screen(conversation, renderer: .textKit)
+      defer { driver.screen.close() }
+      let index = try #require(controller.model.index(of: "grid"))
+      #expect(controller.realizedCell(at: index) == nil)
+      _ = controller.measureAhead(index)
+      let cell = try #require(controller.keptCell(at: index) as? TranscriptTableTextCell)
+      #expect(cell.shown?.id == "grid")
+      #expect(cell.idealHeight == controller.model.height(at: index))
+      controller.pool.park(cell)
+      let scroller = try #require(driver.scrollView)
+      driver.screen.liveScroll(scroller, began: true)
+      defer { driver.screen.liveScroll(scroller, began: false) }
+      let origin = NSPoint(x: 0, y: controller.tableView.rect(ofRow: index).minY)
+      scroller.contentView.scroll(to: origin)
+      scroller.reflectScrolledClipView(scroller.contentView)
+      driver.screen.window.layoutIfNeeded()
+      driver.screen.window.displayIfNeeded()
+      let mounted = try #require(controller.realizedCell(at: index) as? TranscriptTableTextCell)
+      #expect(mounted === cell)
+      let field = try #require(
+        driver.screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == "Cold grid" && $0.isDescendant(of: mounted)
+        })
+      #expect(field.isSelectable && !field.visibleRect.isEmpty)
     }
   }
 #endif
