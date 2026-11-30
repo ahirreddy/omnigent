@@ -6429,6 +6429,7 @@ async def _auto_create_codex_terminal(
                 subagent_router=_codex_router,
                 turn_router=_codex_turn_router,
                 relaunch_terminal=relaunch_terminal,
+                read_terminal_pane=functools.partial(_registered_codex_screen, resource_registry),
             )
             if launch_config.external_session_id is None
             else _codex_forward_known_thread(
@@ -6441,6 +6442,7 @@ async def _auto_create_codex_terminal(
                 subagent_router=_codex_router,
                 turn_router=_codex_turn_router,
                 relaunch_terminal=relaunch_terminal,
+                read_terminal_pane=functools.partial(_registered_codex_screen, resource_registry),
             )
         ),
         name=f"codex-forwarder-{session_id}",
@@ -6512,6 +6514,12 @@ class _CodexSignInPromptSeen(RuntimeError):
     def __init__(self, instance: TerminalInstance) -> None:
         self.instance = instance
         super().__init__("Codex pane is parked on a sign-in prompt")
+
+
+async def _registered_codex_screen(resources: SessionResourceRegistry, session_id: str) -> str:
+    registry = resources.terminal_registry
+    pane = registry.get(session_id, "codex", "main") if registry is not None else None
+    return await _codex_pane_screen(pane) if pane is not None and pane.running else ""
 
 
 async def _codex_pane_screen(instance: TerminalInstance) -> str:
@@ -6712,6 +6720,7 @@ async def _codex_discover_thread_and_forward(
     apply_plan_mode: Callable[[str], Awaitable[None]] | None = None,
     subagent_router: SubagentRouter | None = None,
     turn_router: TurnRouter | None = None,
+    read_terminal_pane: Callable[[str], Awaitable[str]] | None = None,
     relaunch_terminal: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> None:
     """
@@ -7085,6 +7094,7 @@ async def _codex_discover_thread_and_forward(
             thread_id=thread_id,
             client=event_client,
             auth=_RunnerDatabricksAuth(auth_factory),
+            read_terminal_pane=read_terminal_pane,
             relaunch_terminal=relaunch_terminal,
         )
     except asyncio.CancelledError:
@@ -7134,6 +7144,7 @@ async def _codex_forward_known_thread(
     app_server: CodexNativeAppServer | None = None,
     subagent_router: SubagentRouter | None = None,
     turn_router: TurnRouter | None = None,
+    read_terminal_pane: Callable[[str], Awaitable[str]] | None = None,
     relaunch_terminal: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> None:
     """
@@ -7181,6 +7192,7 @@ async def _codex_forward_known_thread(
             thread_id=thread_id,
             client=client,
             auth=_RunnerDatabricksAuth(auth_factory),
+            read_terminal_pane=read_terminal_pane,
             relaunch_terminal=relaunch_terminal,
         )
     except asyncio.CancelledError:

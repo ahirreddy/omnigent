@@ -73,6 +73,7 @@ from omnigent.harnesses.codex_native.elicitation import (
 )
 from omnigent.harnesses.codex_native.file_change_approvals import FileChangeApprovals
 from omnigent.harnesses.codex_native.goals import codex_goal_to_api
+from omnigent.harnesses.codex_native.terminal_settings import terminal_modes
 from omnigent.inner.databricks_executor import DatabricksAuthError
 from omnigent.native._native_forwarder_health import (
     note_post_success as note_native_post_success,
@@ -2921,6 +2922,7 @@ async def supervise_forwarder(
     auth: httpx.Auth | None = None,
     ap_transport: httpx.AsyncBaseTransport | None = None,
     runner_id: str | None = None,
+    read_terminal_pane: Callable[[str], Awaitable[str]] | None = None,
     relaunch_terminal: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> None:
     """
@@ -3016,7 +3018,9 @@ async def supervise_forwarder(
             name="codex-native-forwarder-subscribe",
         )
         model_watch = asyncio.create_task(
-            _watch_terminal_model(ap_client, bridge_dir, target, forwarder_state),
+            _watch_terminal_model(
+                ap_client, bridge_dir, target, forwarder_state, read_terminal_pane
+            ),
             name="codex-native-forwarder-model",
         )
         side_chat_task = asyncio.create_task(
@@ -4721,14 +4725,46 @@ async def _watch_terminal_model(
     bridge_dir: Path,
     target: _ForwarderTarget,
     state: _CodexForwarderState,
+    read_terminal_pane: Callable[[str], Awaitable[str]] | None = None,
 ) -> None:
     """Mirror an idle TUI model change without waiting for its next turn."""
     revision = codex_config_revision(bridge_dir)
+    was_permissions_menu = False
+    last_modes: tuple[str | None, str | None] = (None, None)
+    pane_thread = target.thread_id
     previous = state.last_config_model
     # An initial read also recovers a fresh idle thread when its first RPC failed.
     pending_read = True
     while True:
         await asyncio.sleep(_MODEL_CONFIG_POLL_SECONDS)
+        if read_terminal_pane is not None:
+            if pane_thread != target.thread_id:
+                pane_thread = target.thread_id
+                last_modes = (None, None)
+                was_permissions_menu = False
+            session_id = target.session_id
+            before = state.collaboration_mode, state.approval_preset
+            screen = await read_terminal_pane(session_id)
+            if (
+                target.session_id == session_id
+                and target.thread_id == pane_thread
+                and not state.subagents_by_thread
+                and not state.pending_child_threads
+                and before == (state.collaboration_mode, state.approval_preset)
+            ):
+                mode, preset = terminal_modes(screen, was_permissions_menu=was_permissions_menu)
+                was_permissions_menu = mode is None and preset is not None
+                if mode is not None and mode != last_modes[0]:
+                    state.collaboration_mode = mode
+                if preset is not None and preset != last_modes[1]:
+                    state.approval_preset = preset
+                last_modes = mode or last_modes[0], preset or last_modes[1]
+                await _sync_codex_collaboration_mode_change(
+                    client, session_id=session_id, forwarder_state=state
+                )
+                await _sync_codex_approval_mode_change(
+                    client, session_id=session_id, forwarder_state=state
+                )
         stamp = codex_config_revision(bridge_dir)
         if stamp is not None and stamp != revision:
             revision = stamp

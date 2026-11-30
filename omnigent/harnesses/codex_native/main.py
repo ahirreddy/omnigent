@@ -1461,6 +1461,20 @@ def _start_codex_forwarder(
     if prepared.thread_id is None:
         raise click.ClickException("Codex thread id was not initialized.")
     app_server_url = _require_codex_app_server_url(prepared)
+
+    async def read_pane(session_id: str) -> str:
+        if (
+            session_id != prepared.session_id
+            or prepared.tmux_socket is None
+            or not prepared.tmux_target
+        ):
+            return ""
+        from omnigent.harnesses.claude_native.bridge import _capture_pane
+
+        return await asyncio.to_thread(
+            _capture_pane, str(prepared.tmux_socket), prepared.tmux_target, join_wrapped=True
+        )
+
     return asyncio.create_task(
         supervise_forwarder(
             base_url=base_url,
@@ -1471,6 +1485,7 @@ def _start_codex_forwarder(
             app_server_url=app_server_url,
             thread_id=prepared.thread_id,
             client=prepared.event_client,
+            read_terminal_pane=read_pane,
             auth=auth,
         ),
         name="codex-native-forwarder",

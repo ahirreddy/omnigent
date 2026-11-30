@@ -852,3 +852,46 @@ async def test_same_effort_file_rewrite_retries_thread_read_while_idle(
         watcher.cancel()
         with pytest.raises(asyncio.CancelledError):
             await watcher
+
+
+@pytest.mark.parametrize(
+    ("screen", "last_menu", "expected"),
+    [
+        (
+            "› Ask a question\nmodel low · /workspace · ← for agents Plan mode (⇧tab to cycle)",
+            False,
+            ("plan", None),
+        ),
+        ("› Ask a question\nmodel low · /workspace · ← for agents", False, ("default", None)),
+        ("Plan mode (⇧tab to cycle)\n› Ask a question", False, (None, None)),
+        ("› Explain this\nPlan mode (⇧tab to cycle)\n▌ working", False, (None, None)),
+        (
+            "Update Model Permissions\n› 1. Ask for approval\n4. Read Only (current)  Read files\n"
+            "enter select · esc back",
+            False,
+            (None, "read-only"),
+        ),
+        (
+            "• Permission selection requested: Read Only\n"
+            "› Ask a question\nmodel low · /workspace · ← for agents",
+            True,
+            ("default", "read-only"),
+        ),
+        (
+            "• Permission selection requested: Read Only\n"
+            "› Ask a question\nmodel low · /workspace · ← for agents",
+            False,
+            ("default", None),
+        ),
+        (
+            "• Permission selection requested: Read Only\nexplanation\n"
+            "› Ask a question\nmodel low · /workspace · ← for agents",
+            True,
+            ("default", None),
+        ),
+    ],
+)
+def test_terminal_mode_observations_require_mounted_controls(screen, last_menu, expected) -> None:
+    from omnigent.harnesses.codex_native.terminal_settings import terminal_modes
+
+    assert terminal_modes(screen, was_permissions_menu=last_menu) == expected
