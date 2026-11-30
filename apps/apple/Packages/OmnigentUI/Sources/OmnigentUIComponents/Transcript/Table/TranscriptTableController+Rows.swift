@@ -14,6 +14,9 @@
           isAdjusting = true
         }
         defer { isAdjusting = wasAdjusting }
+        let deferredViewport = tableView.defersPrependViewport
+        if canDeferPrependViewport(change) { tableView.defersPrependViewport = true }
+        defer { tableView.defersPrependViewport = deferredViewport }
         withoutAnimation {
           tableView.beginUpdates()
           if !change.removed.isEmpty {
@@ -28,6 +31,17 @@
         prefetchCursor = nil
       }
       showChanged(change.changed)
+    }
+
+    /// Keep the ordinary AppKit update when a row is focused, queried by accessibility, or edited.
+    func canDeferPrependViewport(_ change: TranscriptTableChange) -> Bool {
+      guard change.removed.isEmpty, change.inserted.lowerBound == 1, !change.inserted.isEmpty,
+        change.changed.allSatisfy({ $0 == 0 || $0 == model.rows.count - 1 }),
+        isShown, !isReadByAssistiveClient, !tableView.isHiddenOrHasHiddenAncestor,
+        let window = unsafe tableView.window, window.isVisible, !window.isMiniaturized
+      else { return false }
+      guard let focused = window.firstResponder as? NSView else { return true }
+      return focused !== tableView && !focused.isDescendant(of: tableView)
     }
 
     // MARK: Older history

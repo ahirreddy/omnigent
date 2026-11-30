@@ -111,6 +111,13 @@
   /// The table: one column, no selection, and cells whose text takes the first click.
   final class TranscriptTableNSView: NSTableView, MessageTextKeyScrolling {
     weak var owner: TranscriptTableController?
+    /// AppKit asks for cells at the old scroll offset while committing a page above the reader.
+    var defersPrependViewport = false
+
+    override var visibleRect: NSRect {
+      defersPrependViewport ? .zero : super.visibleRect
+    }
+
     /// The table takes the keyboard only to keep it when the row view that has it leaves, so
     /// the keys go on scrolling; a click goes to the rows' text and controls.
     private var holdsKeyboard = false

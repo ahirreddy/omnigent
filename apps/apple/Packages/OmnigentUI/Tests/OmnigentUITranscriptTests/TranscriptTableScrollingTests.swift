@@ -37,7 +37,7 @@
       }
     }
 
-    private var pagingActions: ConversationActions {
+    var pagingActions: ConversationActions {
       var actions = ConversationActions()
       let log = self.log
       actions.loadOlder = { log.add("older") }
@@ -45,7 +45,7 @@
     }
 
     /// `turns` turns, then a short one that fits the window.
-    private func session(turns: Int = 10, hasMore: Bool = false) -> LiveConversation {
+    func session(turns: Int = 10, hasMore: Bool = false) -> LiveConversation {
       var rows = TranscriptFixture.turns(turns, startingAt: 10)
       rows += [
         TranscriptFixture.user("u-last", "Short?"),
@@ -57,7 +57,7 @@
     }
 
     /// Mounts the transcript with its scroll driver and controller.
-    private func screen(
+    func screen(
       _ conversation: LiveConversation, rows: LiveRowsSource? = nil,
       actions: ConversationActions = ConversationActions(), focus: TranscriptFocus? = nil,
       renderer: MessageTextRenderer = .swiftUI
@@ -78,7 +78,7 @@
     }
 
     /// Moves the viewport to `offset` as a reader's trackpad scroll does.
-    private func scroll(
+    func scroll(
       _ window: OffscreenWindow<AnyView>, _ driver: TranscriptScrollDriver, to offset: CGFloat
     ) throws {
       let scrollView = try #require(driver.scrollView)
@@ -98,7 +98,7 @@
     }
 
     /// Whether the same point of the same row is under the viewport's top.
-    private func isReading(
+    func isReading(
       _ anchor: TranscriptTableController.ReadingAnchor, _ controller: TranscriptTableController
     ) -> Bool {
       guard let now = controller.readingAnchor() else { return false }
@@ -257,9 +257,7 @@
         isReading(anchor, controller),
         "expected \(anchor), got \(String(describing: controller.readingAnchor()))")
       #expect(driver.offset > 400)
-      controller.tableView.enumerateAvailableRowViews { _, row in
-        #expect(controller.realizedCell(at: row) != nil)
-      }
+      expectVisibleRowContent(controller)
       // The new rows are measured as the reader scrolls up into them, and the row read stays.
       rest(window)
       #expect(
