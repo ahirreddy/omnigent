@@ -31,16 +31,7 @@ struct ConfigurationMenu: View {
 
   private var combinedMenu: some View {
     Menu {
-      // A busy session refuses every change here, so the choices say why and take no click.
-      if let reason = configuration.busyReason {
-        Section { Text(reason) }
-      }
-      choices.disabled(configuration.busyReason != nil)
-      if let error = configuration.errorMessage {
-        Section {
-          Text(error)
-        }
-      }
+      menuContent
     } label: {
       if layout == .card { footerLabel } else { label }
     }
@@ -57,10 +48,21 @@ struct ConfigurationMenu: View {
     .accessibilityIdentifier("composer-configuration")
   }
 
-  @ViewBuilder private var choices: some View {
-    agentChoices
-    modelChoices
-    effortChoices
+  /// The choices and their availability are shared by the toolbar and CLI status line.
+  @ViewBuilder var menuContent: some View {
+    // The choices stay visible while a busy session explains why it cannot change.
+    if let reason = configuration.busyReason {
+      Section { Text(reason) }
+    }
+    Group {
+      agentChoices
+      modelChoices
+      effortChoices
+    }
+    .disabled(configuration.busyReason != nil)
+    if let error = configuration.errorMessage {
+      Section { Text(error) }
+    }
   }
 
   /// The agents, grouped as on the web when the host says how.

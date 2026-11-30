@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The line under the CLI composer: `model effort · ~/dir · branch · mode`, then on the right
+/// The line under the CLI composer: `model effort · host · ~/dir · branch · mode`, then on the right
 /// what the chat composer's row shows beside its controls (plan mode, background tasks,
 /// sub-agents, goal, pull request, context use) and the warning count. Menus draw as text.
 struct CLIStatusLine: View {
@@ -61,7 +61,20 @@ struct CLIStatusLine: View {
   private var leading: some View {
     HStack(alignment: .firstTextBaseline, spacing: 0) {
       if let configuration = state.configuration {
-        CLIModelMenu(configuration: configuration, actions: actions).layoutPriority(3)
+        CLIModelMenu(configuration: configuration, actions: actions)
+          .disabled(state.isReadOnly || state.availability.reason != nil)
+          .layoutPriority(3)
+      }
+      if let hosts = state.hosts, !hosts.isLocked {
+        if state.configuration != nil { separator }
+        HostChip(hosts: hosts, actions: actions.extras, showsName: layoutWidth != .compact)
+          .disabled(state.isReadOnly)
+      } else if let context = state.context, context.host != nil {
+        if state.configuration != nil { separator }
+        ExecutionContextRow(
+          context: context,
+          liveness: state.isReadOnly ? SessionLivenessActions() : actions.extras.liveness,
+          labelStyle: .host(showsName: layoutWidth != .compact))
       }
       if layoutWidth == .regular, let directory = state.tray?.directory ?? state.context?.directory
       {
@@ -170,7 +183,7 @@ private struct CLIStatusIndicators: View {
   }
 }
 
-/// The model and effort as status-line text that opens the native picker.
+/// The model and effort as status-line text that opens the shared agent configuration menu.
 private struct CLIModelMenu: View {
   let configuration: ComposerConfiguration
   let actions: ComposerActions
@@ -178,10 +191,7 @@ private struct CLIModelMenu: View {
 
   var body: some View {
     Menu {
-      // A busy session refuses every change here, so the choices say why and take no click.
-      if let reason = configuration.busyReason { Section { Text(reason) } }
-      choices.disabled(configuration.busyReason != nil)
-      if let error = configuration.errorMessage { Section { Text(error) } }
+      ConfigurationMenu(configuration: configuration, actions: actions).menuContent
     } label: {
       Text(
         verbatim: [configuration.modelTitle, configuration.effortTitle?.lowercased()]
@@ -194,37 +204,11 @@ private struct CLIModelMenu: View {
     .menuIndicator(.hidden)
     .fixedSize()
     .disabled(configuration.isApplying)
-    .help("Model and effort: \(configuration.title)")
-    .accessibilityLabel("Model and effort, \(configuration.title)")
+    .help("Agent, model and effort: \(configuration.title)")
+    .accessibilityLabel("Agent, model and effort, \(configuration.title)")
     .accessibilityIdentifier("composer-configuration")
   }
 
-  @ViewBuilder private var choices: some View {
-    SmartRoutingToggle(configuration: configuration, set: actions.extras.setSmartRouting)
-    if let selectModel = actions.selectModel, !configuration.visibleModels.isEmpty {
-      Picker(
-        "Model",
-        selection: Binding(get: { configuration.pickedModelId }, set: { selectModel($0) })
-      ) {
-        Text(configuration.defaultModelTitle).tag(String?.none)
-        ForEach(configuration.visibleModels) { Text($0.label).tag(Optional($0.id)) }
-      }
-      .pickerStyle(.inline)
-    }
-    if let selectEffort = actions.selectEffort, !configuration.efforts.isEmpty {
-      Picker(
-        "Effort",
-        selection: Binding<String?>(
-          get: { configuration.pickedEffort }, set: { selectEffort($0) })
-      ) {
-        Text(configuration.defaultEffortTitle).tag(String?.none)
-        ForEach(configuration.efforts, id: \.self) { (effort: String) in
-          Text(ComposerConfiguration.effortLabel(effort)).tag(String?.some(effort))
-        }
-      }
-      .pickerStyle(.inline)
-    }
-  }
 }
 
 /// The approval mode as status-line text that opens the mode picker (touch has no ⇧Tab).

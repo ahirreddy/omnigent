@@ -4,6 +4,12 @@ import SwiftUI
 /// with the host's status, and a warning when nothing can run there. Click for the server, host,
 /// sandbox and directory, and, as the web's host badge, Reconnect Host and Switch Host.
 struct ExecutionContextRow: View {
+  enum LabelStyle {
+    case summary
+    case host(showsName: Bool)
+  }
+
+  let labelStyle: LabelStyle
   let context: ExecutionContext
   /// The session's reconnect and host moves; the offline host's sheets show from its notice.
   var liveness = SessionLivenessActions()
@@ -15,11 +21,13 @@ struct ExecutionContextRow: View {
   /// - Parameters:
   ///   - context: What to show.
   ///   - liveness: The session's reconnect and host moves.
+  ///   - labelStyle: The context summary or just the host in a CLI status line.
   ///   - isPresented: Start with the details open (playground captures).
   init(
     context: ExecutionContext, liveness: SessionLivenessActions = SessionLivenessActions(),
-    isPresented: Bool = false
+    labelStyle: LabelStyle = .summary, isPresented: Bool = false
   ) {
+    self.labelStyle = labelStyle
     self.context = context
     self.liveness = liveness
     _isPresented = State(initialValue: isPresented)
@@ -51,6 +59,13 @@ struct ExecutionContextRow: View {
 
   private var summary: String { context.summary() }
 
+  private var labelText: String? {
+    switch labelStyle {
+    case .summary: summary
+    case .host(let showsName): showsName ? context.host : nil
+    }
+  }
+
   var body: some View {
     Button {
       isPresented.toggle()
@@ -65,9 +80,11 @@ struct ExecutionContextRow: View {
             .foregroundStyle(.secondary)
             .accessibilityHidden(true)
         }
-        Text(summary)
-          .lineLimit(1)
-          .truncationMode(.middle)
+        if let labelText {
+          Text(labelText)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
         if context.unavailableReason == nil, let online = context.isHostOnline {
           StatusDot(isOnline: online)
         }

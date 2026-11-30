@@ -127,6 +127,16 @@ struct ComposerAdapterTests {
     #expect(ComposerAdapter.connection(notes) == nil, "link \(notes.link)")
   }
 
+  @Test("A session-bound host is identifiable before its configuration catalog arrives")
+  @MainActor
+  func unresolvedHost() async throws {
+    typealias Fixtures = ConversationFixtures
+    var settings = Fixtures.settings(harness: "codex-native")
+    settings.hostId = "assigned-worker"
+    let session = try await Fixtures.store(header: Fixtures.header(settings: settings))
+    #expect(ComposerAdapter.context(session, server: nil).host == "assigned-worker")
+  }
+
   @Test("A side chat that has ended, or a closed sub-agent, takes no more messages and says why")
   @MainActor
   func endedSession() async throws {

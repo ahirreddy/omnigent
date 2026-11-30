@@ -137,7 +137,8 @@ enum ComposerAdapter {
     return ExecutionContext(
       agent: composer.configurationLabels?.harness ?? HarnessAppearance(harness: harness).label,
       harness: harness,
-      host: ExecutionContext.hostDisplayName(composer.configurationCatalog?.host?.name),
+      host: ExecutionContext.hostDisplayName(
+        composer.configurationCatalog?.host?.name ?? store.header?.settings?.hostId),
       hostKind: sandbox == nil ? .machine : .cloud,
       isHostOnline: configuration?.hostOnline ?? store.header?.settings?.hostOnline,
       server: ExecutionContext.serverDisplayName(

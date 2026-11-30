@@ -76,6 +76,54 @@
       #expect(try !screen.shows("plan mode"))
     }
 
+    @Test("The host picker changes a new session's host")
+    func chooseHost() throws {
+      let workstation = ComposerHost(
+        id: "machine", name: "Workstation", kind: .machine, isOnline: true)
+      let sandbox = ComposerHost(id: "cloud", name: "Cloud sandbox", kind: .cloud, isOnline: true)
+      var actions = ComposerActions(send: {})
+      actions.extras.selectHost = { [log] in log.add($0.id) }
+      let screen = try composer(
+        ComposerViewState(
+          hosts: ComposerHosts(hosts: [workstation, sandbox], selectedID: workstation.id),
+          purpose: .start), actions: actions)
+      defer { screen.close() }
+      #expect(try screen.shows(workstation.name))
+      try screen.choose(sandbox.name, in: menu(holding: sandbox.name, on: screen))
+      #expect(log.entries == [sandbox.id])
+    }
+
+    @Test("An existing host opens its details while the branch and directory keep their own labels")
+    func boundHost() throws {
+      let screen = try composer(
+        ComposerViewState(
+          context: ExecutionContext(
+            host: "Worker", isHostOnline: true, directory: "/work/repo", branch: "trunk")))
+      defer { screen.close() }
+      #expect(try screen.shows("Worker"))
+      #expect(try screen.shows("/work/repo"))
+      let windows = NSApp.windows.count
+      try screen.clickControl(at: 0)
+      #expect(NSApp.windows.count == windows + 1)
+    }
+
+    @Test("A confirmed offline host presents the same reconnect sheet as the status control")
+    func offlineHostSheet() throws {
+      let sheets = SessionLivenessSheets()
+      var state = ComposerViewState(context: ExecutionContext(host: "Worker", isHostOnline: false))
+      state.liveness = SessionLivenessNotice(
+        liveness: .hostOffline(isOwner: true), sessionID: "session",
+        serverURL: "https://server.example.com",
+        wrapper: nil, harness: nil)
+      var actions = ComposerActions(send: {})
+      actions.extras.liveness.sheets = sheets
+      let screen = try composer(state, actions: actions)
+      defer { screen.close() }
+      sheets.shown = .reconnect
+      screen.settle(0.5)
+      #expect(screen.window.attachedSheet != nil)
+    }
+
     @Test("A narrow window drops the folder but keeps the indicators")
     func compactStatusLine() throws {
       var tray = ComposerTray(directory: "~/src/project", branch: "main")
@@ -181,6 +229,35 @@
       #expect(efforts == ["high", nil])
     }
 
+    @Test("Choosing an agent in the status line uses the same session configuration action")
+    func agentMenu() throws {
+      let configuration = ComposerConfiguration(
+        harnessChoices: [
+          .init(id: "one", name: "First agent"), .init(id: "two", name: "Second agent"),
+        ],
+        selectedAgentId: "one", modelOptions: Self.models)
+      let screen = try composer(
+        ComposerViewState(configuration: configuration),
+        actions: ComposerActions(send: {}, selectAgent: { [log] in log.add($0) }))
+      defer { screen.close() }
+      try screen.choose("Second agent", in: menu(holding: "Second agent", on: screen))
+      #expect(log.entries == ["two"])
+    }
+
+    @Test("A read-only CLI composer cannot change the agent")
+    func viewerConfiguration() throws {
+      var state = ComposerViewState(
+        configuration: ComposerConfiguration(
+          harnessChoices: [.init(id: "agent", name: "Agent")]))
+      state.isReadOnly = true
+      let screen = try composer(
+        state,
+        actions: ComposerActions(
+          send: {}, selectAgent: { _ in Issue.record("Viewer changed an agent") }))
+      defer { screen.close() }
+      #expect(screen.controlFrames.isEmpty)
+    }
+
     @Test("The model menu says why the last change failed; it can't be opened mid-change")
     func modelMenuStates() throws {
       let failing = try composer(
@@ -234,10 +311,12 @@
       extras.setSmartRouting = { turnedOn.append($0) }
       let screen = try composer(
         ComposerViewState(configuration: configuration),
-        actions: ComposerActions(send: {}, selectModel: { _ in }, extras: extras))
+        actions: ComposerActions(
+          send: {}, selectModel: { _ in }, selectEffort: { _ in }, extras: extras))
       defer { screen.close() }
       #expect(try screen.shows(title))
       let opened = try menu(holding: ComposerConfiguration.smartRoutingTitle, on: screen)
+      #expect(opened.item(named: "High")?.isEnabled == false)
       try screen.choose(ComposerConfiguration.smartRoutingTitle, in: opened)
       #expect(turnedOn == [false])
     }

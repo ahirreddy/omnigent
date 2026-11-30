@@ -299,8 +299,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Mac sidebar:** "This Mac" in the Environment detail is a guess (the only online machine of a
   loopback server) until the app knows the host it runs; pass that id to `host_environments`.
 
-- [ ] **CLI style:** the CLI composer has no host chip, and its status-line model menu duplicates
-  `ConfigurationMenu`'s pickers (no agent switch).
+- [x] **CLI composer:** the status line shares the agent, model and effort choices with the chat
+  composer. The host control opens the bound host’s details and permitted connection actions, or
+  the host picker when starting a session.
 - [ ] **CLI style:** fold the non-message hover host (`cliActions`) into the shared
   `messageActionsHost` once it takes arbitrary actions.
 - [ ] **Markdown: message attachments** whose bytes were inline (`data:` image blocks) stay

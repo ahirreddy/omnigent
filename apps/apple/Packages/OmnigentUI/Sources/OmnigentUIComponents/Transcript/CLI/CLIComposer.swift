@@ -158,11 +158,7 @@ public struct CLIComposer: View {
       )
       .transcriptColumn()
       .padding(.vertical, layout == .touch ? Theme.Spacing.extraSmall : Theme.Spacing.small)
-      if let connection = state.connection {
-        ConnectionNoticeRow(notice: connection, reconnect: actions.extras.reconnect)
-          .transcriptColumn()
-          .padding(.bottom, Theme.Spacing.small)
-      }
+      connectionRow
     }
     .dropDestination(for: URL.self, isEnabled: canAttach) { urls, _ in
       add(urls.map { ComposerAttachmentInput.file(url: $0) })
@@ -331,5 +327,19 @@ public struct CLIComposer: View {
       return
     }
     apply(await AttachmentLoading.providers(providers))
+  }
+}
+
+extension CLIComposer {
+  @ViewBuilder private var connectionRow: some View {
+    if let connection = state.connection {
+      ConnectionNoticeRow(notice: connection, reconnect: actions.extras.reconnect)
+        .transcriptColumn()
+        .padding(.bottom, Theme.Spacing.small)
+    } else if let notice = state.liveness, notice.liveness.isUnreachable {
+      SessionLivenessRow(notice: notice, actions: actions.extras.liveness)
+        .transcriptColumn()
+        .padding(.bottom, Theme.Spacing.small)
+    }
   }
 }
