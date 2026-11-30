@@ -147,7 +147,9 @@ The core's `DecisionKind` (Approval, Choice, Form, ExternalPage, Unsupported) an
 On Mac, choose **Layout** in the tab strip and select a pane to split it right or down.
 Drop a tile on an edge to move it, or in the center to swap. The tab, pane header and layout
 map share a number. A pane’s × closes its tab. For the primary chat, × closes its pane and
-keeps the session tab available. Signed guest tests exercised both drops and both close paths.
+keeps the session tab available. Use Option-Command-Left or Right to cycle through numbered
+panes, and **Tab → Swap with Next Pane** to exchange their contents. Browser commands follow
+the focused pane. Signed guest tests exercised both drops and both close paths.
 
 **Goals, model, effort and permissions.** In a Claude Code or Codex native session, enter
 `/goal` in chat to open its controls, or `/goal <objective>` to set one. The
