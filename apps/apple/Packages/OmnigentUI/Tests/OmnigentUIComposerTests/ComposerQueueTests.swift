@@ -30,13 +30,15 @@
 
     @Test(
       "Admitted messages show their native state and advance at split widths",
-      arguments: [220, 520])
+      arguments: [143, 220, 520, 900])
     func nativeQueueStatus(width: Int) throws {
       var state = ComposerViewState()
       state.activePrompt = "original request"
       state.harnessQueueScope = "all"
       state.harnessQueue = [
-        .init(id: "one", text: "next request", action: "receipt"),
+        .init(
+          id: "one", text: "Check the failing tests before updating the release notes.",
+          action: "receipt"),
         .init(id: "two", text: "last request", action: nil),
       ]
       var invoked: [String] = []
@@ -48,6 +50,18 @@
       #expect(try screen.shows("Active"))
       #expect(try screen.shows("Queued"))
       #expect(try screen.shows("Submit all now"))
+      try screen.withAccessibilityTree {
+        let button = try screen.accessibilityFrame("harness-queue-start")
+        let preview = try screen.accessibilityFrame("harness-queue-prompt-one")
+        #expect(button.minX >= 0 && button.maxX <= CGFloat(width))
+        if width >= 520 {
+          #expect(abs(button.midY - preview.midY) <= 4)
+          #expect(button.minX >= preview.maxX)
+        } else {
+          #expect(preview.width >= CGFloat(width - 45))
+          #expect(preview.height > button.height)
+        }
+      }
       try screen.clickElement("harness-queue-start")
       #expect(invoked == ["receipt"])
     }
