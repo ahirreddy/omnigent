@@ -194,8 +194,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Phone supervision on a physical iPhone:** approve from the Lock Screen end to end (Face
   ID, background launch, the saved sign-in), and check that `BGAppRefreshTask` runs. The
   Simulator can't verify either; see [phone-supervision.md](phone-supervision.md).
-- [ ] **Sub-agents:** a child session can appear both in the parent's mirrored count and in its own
-  list row, which may double-count "needs you".
 - [ ] **Sub-agents:** a running child's elapsed time uses the wall clock.
 - [ ] **iPhone reading posture:** the focus guard ignores a deliberate tap on the composer within
   1 s of opening a session.
@@ -273,9 +271,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   stands in), split layout for the stacked diff, the offline fallback to the server's stored PR
   with its "Host offline" hint, and periodic polling while checks run (it refreshes on open,
   Refresh and turn end).
-- [ ] **Right panel, Agents:** a sub-agent's chat shows only its own children, not the root's
-  tree (the web reads `GET /v1/sessions/{id}/child_sessions` from the root); no graph view or
-  Add agent.
 - [ ] **Right panel, Agents:** no Add agent (the web renders its button hidden, so it is not
   offered); the agent rows show role icons, not each native harness's logo.
 - [ ] **Transcript selection popup:** SwiftUI selects within one text block, so Reply and Ask in
@@ -290,8 +285,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **iOS sidebar:** the swipe actions still use system orange (Pin) and indigo (Archive).
 - [ ] **Mac sidebar:** composer drafts live only in the core's memory, so the draft marker covers
   sessions opened since launch (the web keeps drafts in local storage).
-- [ ] **Mac sidebar:** the row tooltip has no PR line; the core's `SessionSummary` doesn't carry
-  the session's `pull_request` yet (web `SessionTooltipDetails`).
 - [ ] **Mac sidebar:** the Inbox badge counts sessions that need you (matching the Dock and menu
   bar); the web counts pending requests plus unseen comments.
 - [ ] **Mac sidebar:** "This Mac" in the Environment detail is a guess (the only online machine of a
@@ -361,9 +354,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   remembering the last sandbox repositories, and re-checking a chosen profile's revision before
   launch (the server rejects a stale one). Verified against fake servers only: the local
   server has `sandbox_profiles` off.
-- [ ] **New-session composer:** no `/` commands, `@` mentions or skill pills before the session
-  exists (the web reads the agent's bundled skills and the host's catalog; the core reads skills
-  only per session).
 - [ ] **Share sheet:** people search (the web's comes from an embedder-provided directory, not a
   server API), the public access level picker and a QR code are not native yet.
 - [ ] **Archive Undo and worktrees:** after the server's grace the worktree is gone and Undo
@@ -611,6 +601,12 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] The Agents panel shows the root session’s family as a list or graph when opened from a
+  nested chat. Mirrored requests count once across parents and children.
+- [x] A Mac sidebar row’s tooltip includes its linked pull request and last known status.
+- [x] Before the first message, the new-session composer offers host skills and mention
+  candidates when the selected host and harness support discovery.
 
 - [x] **Project settings** (2026-11-30). The agent picker shows the selected host's harness
   readiness and keeps saved agent defaults when a host is offline or its catalog changes.
