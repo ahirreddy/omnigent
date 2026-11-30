@@ -30,7 +30,6 @@ public struct ComposerView: View {
   @State private var highlightedCompletion = 0
   @State private var recall = PromptRecall()
   @FocusState private var isFocused: Bool
-  @Environment(\.layoutWidth) private var layoutWidth
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(\.composerLayoutStyle) private var layout
@@ -319,7 +318,7 @@ extension ComposerView {
       state: state, actions: actions, rules: rules,
       hasDraft: rules.hasContent,
       isEditable: isEditable,
-      canAttach: canAttach, layoutWidth: layoutWidth, layout: layout,
+      canAttach: canAttach, layout: layout,
       isImporting: $isImporting, isPickingPhotos: $isPickingPhotos, isExpanded: $isExpanded,
       loadProviders: { providers in Task { await loadProviders(providers) } }, perform: perform,
       pillDictate: startSystemDictation, showsSendChord: fillsWindow)
@@ -348,7 +347,7 @@ extension ComposerView {
     #endif
   }
 
-  private var toolbar: some View { parts.toolbar }
+  private var toolbar: some View { parts }
   private var collapsedLeading: some View { parts.collapsedLeading }
   private var collapsedTrailing: some View { parts.collapsedTrailing }
 }

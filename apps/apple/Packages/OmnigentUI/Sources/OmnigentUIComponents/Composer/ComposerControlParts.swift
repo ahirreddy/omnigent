@@ -4,14 +4,14 @@ import SwiftUI
 /// are in ``ComposerFooter``). The touch bar's open row: Add, Host and the approval mode on the
 /// leading side; the agent, model and effort, and Mic on the trailing side; then Stop and Send.
 /// Its collapsed row keeps only Add, a Full access warning, Mic and Send or Stop.
-struct ComposerControlParts {
+struct ComposerControlParts: View {
   let state: ComposerViewState
   let actions: ComposerActions
   let rules: ComposerSendRules
   let hasDraft: Bool
   let isEditable: Bool
   let canAttach: Bool
-  let layoutWidth: LayoutWidth
+  @Environment(\.layoutWidth) private var layoutWidth
   let layout: ComposerLayoutStyle
   @Binding var isImporting: Bool
   @Binding var isPickingPhotos: Bool
@@ -26,7 +26,7 @@ struct ComposerControlParts {
   /// The touch bar's open row; the model name takes the free width and truncates first. The
   /// host's name (also in the context row) gives way first where the row can't fit it, as on an
   /// iPad mini beside the sidebar, so the row never runs past the composer's edge.
-  var toolbar: some View {
+  var body: some View {
     ViewThatFits(in: .horizontal) {
       if layoutWidth == .regular { row(showsHostName: true) }
       row(showsHostName: false)

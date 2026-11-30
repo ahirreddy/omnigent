@@ -66,7 +66,6 @@ public struct CLIComposer: View {
   @Environment(\.cliPalette) private var palette
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(\.composerLayoutStyle) private var layout
-  @Environment(\.layoutWidth) private var layoutWidth
   private let size = CLIFontSize()
 
   /// Creates the composer.
@@ -275,7 +274,7 @@ public struct CLIComposer: View {
       state: state, actions: actions, rules: rules,
       hasDraft: rules.hasContent,
       isEditable: isEditable,
-      canAttach: canAttach, layoutWidth: layoutWidth, layout: layout,
+      canAttach: canAttach, layout: layout,
       isImporting: $isImporting, isPickingPhotos: $isPickingPhotos, isExpanded: $isExpanded,
       loadProviders: { providers in Task { await loadProviders(providers) } }, perform: perform)
     return HStack(spacing: Theme.Spacing.tiny) {
