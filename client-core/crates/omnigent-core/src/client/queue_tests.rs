@@ -612,7 +612,8 @@ fn legacy_pending_receipts_are_visible_without_an_unconfirmed_start_action() {
     assert_eq!(queue.items[0].id, "p1");
     assert_eq!(queue.items[0].text, "follow up");
     assert_eq!(queue.items[0].action, None);
-    core.transport().ok("/v1/sessions/conv_a/native_queue/stale", "{}");
+    core.transport()
+        .ok("/v1/sessions/conv_a/native_queue/stale", "{}");
     assert!(matches!(
         block_on(core.start_harness_queue("conv_a", "stale")),
         Err(SessionError::MalformedResponse { .. })
