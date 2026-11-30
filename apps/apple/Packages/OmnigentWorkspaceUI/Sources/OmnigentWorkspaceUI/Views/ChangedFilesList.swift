@@ -6,6 +6,7 @@ public struct ChangedFilesList: View {
   @Bindable private var model: ChangesModel
   private let source: any WorkspaceDataSource
   private let actions: WorkspaceActions
+  private let sandbox: WorkspaceListSandbox
   private let onOpen: (ChangedFile) -> Void
 
   /// A list.
@@ -13,14 +14,16 @@ public struct ChangedFilesList: View {
   ///   - model: The changes state.
   ///   - source: Used for absolute paths.
   ///   - actions: Host hooks.
+  ///   - sandbox: Whether the session sandbox can serve reads.
   ///   - onOpen: Opens a file's diff.
   public init(
     model: ChangesModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
-    onOpen: @escaping (ChangedFile) -> Void
+    sandbox: WorkspaceListSandbox = .available, onOpen: @escaping (ChangedFile) -> Void
   ) {
     self.model = model
     self.source = source
     self.actions = actions
+    self.sandbox = sandbox
     self.onOpen = onOpen
   }
 
@@ -34,11 +37,21 @@ public struct ChangedFilesList: View {
         }
         Divider()
       }
-      content
+      if sandbox.showsHint(loaded: model.state.value != nil, failure: model.state.failure) {
+        sandbox.hint
+      } else {
+        content
+      }
     }
-    .task {
-      if case .idle = model.state { await model.reload() }
-    }
+    .modifier(
+      WorkspaceListLoad(sandbox: sandbox) { resumed in
+        if resumed || model.state.failure?.kind == .runnerOffline {
+          await model.reload()
+        } else if case .idle = model.state {
+          await model.reload()
+        }
+      }
+    )
     .accessibilityIdentifier("workspace.changes")
   }
 

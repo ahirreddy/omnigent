@@ -20,6 +20,8 @@ struct WorkspacePanelSlots {
   var canEdit = true
   /// The session's managed sandbox, for the Pull Requests tab's offline wording.
   var pullRequestSandbox = PullRequestSandbox.awake
+  /// Availability of the runner that serves the session’s file lists.
+  var fileSandbox = WorkspaceListSandbox.available
   /// Starts a side chat; `nil` hides it.
   var newSideChat: (@MainActor () -> Void)?
   /// The Agents tab; `nil` lists the conversation's own sub-agents.
@@ -63,13 +65,15 @@ struct WorkspacePanelSlots {
       actions.ask = { span in WorkspaceReviewAdapter.ask(span, composer) }
     }
     slots.files = AnyView(
-      FileTreeView(model: workspace.tree, source: workspace.source, actions: actions))
+      FileTreeView(
+        model: workspace.tree, source: workspace.source, actions: actions, sandbox: fileSandbox))
     let openDiff: (ChangedFile) -> Void = { file in
       Task { await workspace.open(.diff(path: file.path)) }
     }
     slots.changes = AnyView(
       ChangedFilesList(
-        model: workspace.changes, source: workspace.source, actions: actions, onOpen: openDiff))
+        model: workspace.changes, source: workspace.source, actions: actions, sandbox: fileSandbox,
+        onOpen: openDiff))
     if panel?.offersContentSearch == true {
       let openMatch: (OmnigentWorkspaceUI.ContentMatch) -> Void = { match in
         Task { await workspace.open(.file(path: match.path, line: match.line)) }

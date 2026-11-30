@@ -21,6 +21,35 @@
         width: 360, height: 400)
     }
 
+    @Test("workspace lists wait for launch, load on ready and keep cached files during a wake")
+    func sandboxLifecycle() async throws {
+      let source = ListedSource(["": FileTreeViewTests.files])
+      let model = ChangesModel(source: source)
+      let tree = FileTreeModel(source: source)
+      func panel(_ phase: WorkspaceListSandbox) -> some View {
+        VStack {
+          FileTreeView(model: tree, source: source, actions: .none, sandbox: phase)
+          ChangedFilesList(model: model, source: source, actions: .none, sandbox: phase) { _ in }
+        }
+      }
+      let screen = OffscreenWindow(panel(.starting), width: 460, height: 580)
+      defer { screen.close() }
+      await flush(screen)
+      #expect(try shownString(screen).contains("Starting sandbox"))
+      #expect(source.requests.isEmpty)
+      #expect(model.state.value == nil)
+
+      screen.host.rootView = panel(.available)
+      #expect(await settle(screen) { tree.hasLoadedRoot && model.state.value != nil })
+      screen.host.rootView = panel(.asleep)
+      await flush(screen)
+      #expect(try shownString(screen).contains("a.txt"))
+      #expect(try !shownString(screen).contains("Sandbox Is Asleep"))
+
+      let denied = WorkspaceFailure(.forbidden, message: "Access denied")
+      #expect(!WorkspaceListSandbox.starting.showsHint(loaded: false, failure: denied))
+    }
+
     @Test("the list loads itself, and shows each file's name and folder")
     func loads() async throws {
       let source = SampleWorkspaceDataSource()

@@ -212,11 +212,23 @@ extension ConversationContainer {
       terminalNames: terminalNames, permissionLevel: conversation.header?.permissionLevel,
       canEdit: !(conversation.header?.readOnly ?? false),
       pullRequestSandbox: .of(conversation.header),
+      fileSandbox: fileSandbox,
       newSideChat: SessionToolsAdapter.sideChat(conversation, routes: routes),
       agents: AgentTreeAdapter.panel(conversation, open: routes.openSession),
       tasks: tasksSlot(report: routes.report),
       composer: conversation.composer, report: routes.report
     ).slots
+  }
+
+  private var fileSandbox: WorkspaceListSandbox {
+    if let launch = SandboxAdapter.launchNote(conversation.header?.sandboxLaunch) {
+      return launch.standing == .progress ? .starting : .available
+    }
+    switch PullRequestSandbox.of(conversation.header) {
+    case .awake: return .available
+    case .asleep: return .asleep
+    case .starting: return .starting
+    }
   }
 
   /// The Tasks tab, read when the panel draws, so the tasks do not redraw the chat.

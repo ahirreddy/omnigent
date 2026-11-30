@@ -58,6 +58,7 @@ public final class FileTreeModel {
   let source: any WorkspaceDataSource
   private var children: [String: [WorkspaceEntry]] = [:]
   private var cursors: [String: String] = [:]
+  private var listingRequests: [String: UUID] = [:]
   private var listings: [String: Listing] = [:]
   private var loadingMore: Set<String> = []
   var searchGeneration = 0
@@ -111,6 +112,9 @@ public final class FileTreeModel {
     self.source = source
     rebuild()
   }
+
+  /// A successful listing, including an empty directory.
+  public var hasLoadedRoot: Bool { children[root] != nil }
 
   /// The root failure, when the root could not be read.
   public var rootFailure: WorkspaceFailure? {
@@ -252,13 +256,17 @@ public final class FileTreeModel {
   // MARK: Loading
 
   private func load(_ directory: String, after cursor: String?) async {
+    let request = UUID()
+    listingRequests[directory] = request
+    defer { if listingRequests[directory] == request { listingRequests[directory] = nil } }
     if cursor == nil {
       listings[directory] = .loading
       rebuild()
     }
     do {
       let page = try await source.listDirectory(directory, after: cursor)
-      guard !directory.hasPrefix("/") || source.canBrowseHost else { return }
+      guard listingRequests[directory] == request, !directory.hasPrefix("/") || source.canBrowseHost
+      else { return }
       if cursor == nil {
         children[directory] = page.entries
       } else {
@@ -267,6 +275,7 @@ public final class FileTreeModel {
       cursors[directory] = page.nextCursor
       listings[directory] = .loaded
     } catch {
+      guard listingRequests[directory] == request else { return }
       if cursor == nil {
         children[directory] = nil
         cursors[directory] = nil

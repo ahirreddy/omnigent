@@ -23,6 +23,7 @@
     var pathSearches: [[String]] = []
     var failure: WorkspaceFailure?
     var commentsFailure: WorkspaceFailure?
+    var beforeDirectoryRead: (() async -> Void)?
     /// Runs before a content search answers, to hold one in flight.
     var beforeContentSearch: (() async -> Void)?
     var searchedFolders: [String] = []
@@ -38,6 +39,8 @@
       -> DirectoryPage
     {
       requests.append("list \(path)")
+      let failure = failure
+      await beforeDirectoryRead?()
       if let failure { throw failure }
       return DirectoryPage(
         directory: path, entries: entries[path] ?? [],
@@ -130,6 +133,25 @@
       #expect(CGFloat(spread) <= 2 * scale, "right edges \(edges) should line up")
       let margin = (CGFloat(image.pixelsWide) - CGFloat(edges.max() ?? 0)) / scale
       #expect(margin < 20, "the sizes sit at the right edge, not \(margin) points in")
+    }
+
+    @Test("a late unbound-runner error cannot replace the new runner’s root listing")
+    func rootAfterWake() async throws {
+      let source = ListedSource(["": Self.files])
+      let model = FileTreeModel(source: source)
+      source.failure = WorkspaceFailure(.runnerOffline, message: "Runner is connecting")
+      var release: CheckedContinuation<Void, Never>?
+      source.beforeDirectoryRead = { await withCheckedContinuation { release = $0 } }
+      let previous = Task { await model.loadRoot() }
+      while release == nil { await Task.yield() }
+      source.beforeDirectoryRead = nil
+      source.failure = nil
+      await model.retry(model.root)
+      release?.resume()
+      await previous.value
+      #expect(model.hasLoadedRoot)
+      #expect(model.rootFailure == nil)
+      #expect(Set(model.rows.compactMap(\.entry).map(\.path)) == Set(Self.files.map(\.path)))
     }
 
     @Test("a long name truncates before its size does")

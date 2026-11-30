@@ -13,6 +13,7 @@
 //! | 403 | No access; with `reachable_roots` when the path is outside the environment's reach |
 //! | 404 | Per operation: a missing path, a file with no session changes (diff), content search turned off, or no filesystem for the session |
 //! | 500 `git_status_failed` | The change list could not be computed |
+//! | 409 `conflict` for a session not bound to a runner | Its runner cannot serve the read yet |
 //! | 503 `runner_unavailable` | The session's runner is offline and its host cannot serve the read |
 //!
 //! Error bodies come in three shapes: `{"error": {"code", "message"}}`, `{"error": "<text>"}`
@@ -108,7 +109,7 @@ pub enum WorkspaceError {
         /// The server's explanation.
         message: String,
     },
-    /// HTTP 503 `runner_unavailable`: reconnect the session's runner.
+    /// The session has no connected runner to serve this read.
     #[error("{message}")]
     RunnerOffline {
         /// The server's explanation.
@@ -282,6 +283,16 @@ pub(super) fn check(
             code: failure.code,
         },
         404 => not_found(meaning, path, &failure),
+        409 if failure.code.as_deref() == Some("conflict")
+            && failure
+                .message
+                .as_deref()
+                .is_some_and(|text| text.contains("not bound to a runner")) =>
+        {
+            WorkspaceError::RunnerOffline {
+                message: failure.message_or(generic),
+            }
+        }
         500 if failure.code.as_deref() == Some("git_status_failed") => {
             WorkspaceError::ChangesUnavailable {
                 message: failure.message_or(generic),
@@ -355,6 +366,31 @@ mod tests {
                 message: "The session's runner is offline. Reconnect it and try again.".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn only_an_unbound_runner_conflict_is_offline() {
+        for (code, message, offline) in [
+            (
+                "conflict",
+                "This session is not bound to a runner yet.",
+                true,
+            ),
+            ("conflict", "The agent bundle could not be loaded.", false),
+            (
+                "already_exists",
+                "This session is not bound to a runner yet.",
+                false,
+            ),
+        ] {
+            let body = serde_json::json!({"error": {"code": code, "message": message}}).to_string();
+            let error = fail(409, &body, NotFoundMeaning::Session);
+            assert_eq!(
+                matches!(error, WorkspaceError::RunnerOffline { .. }),
+                offline
+            );
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]

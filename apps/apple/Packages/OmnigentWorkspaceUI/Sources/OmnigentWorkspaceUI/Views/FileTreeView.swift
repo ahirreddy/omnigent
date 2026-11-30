@@ -7,6 +7,7 @@ public struct FileTreeView: View {
   @Bindable private var model: FileTreeModel
   private let source: any WorkspaceDataSource
   private let actions: WorkspaceActions
+  private let sandbox: WorkspaceListSandbox
   private let openFile: ((WorkspaceEntry) -> Void)?
   @FocusState private var focused: Bool
 
@@ -15,14 +16,16 @@ public struct FileTreeView: View {
   ///   - model: The tree state.
   ///   - source: Used for absolute paths in the context menu.
   ///   - actions: Host hooks for reveal, open and mention.
+  ///   - sandbox: Whether the session sandbox can serve reads.
   ///   - openFile: Chooses a file in the current tab, when browsing beside a document.
   public init(
     model: FileTreeModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
-    openFile: ((WorkspaceEntry) -> Void)? = nil
+    sandbox: WorkspaceListSandbox = .available, openFile: ((WorkspaceEntry) -> Void)? = nil
   ) {
     self.model = model
     self.source = source
     self.actions = actions
+    self.sandbox = sandbox
     self.openFile = openFile
   }
 
@@ -31,13 +34,23 @@ public struct FileTreeView: View {
     VStack(spacing: 0) {
       FileTreeToolbar(model: model, source: source, actions: actions)
       Divider()
-      if let failure = model.rootFailure {
+      if sandbox.showsHint(loaded: model.hasLoadedRoot, failure: model.rootFailure) {
+        sandbox.hint
+      } else if let failure = model.rootFailure {
         FailureView(failure: failure) { Task { await model.retry(model.root) } }
       } else {
         rows
       }
     }
-    .task { await model.loadRoot() }
+    .modifier(
+      WorkspaceListLoad(sandbox: sandbox) { resumed in
+        if resumed || model.rootFailure?.kind == .runnerOffline {
+          await model.retry(model.root)
+        } else {
+          await model.loadRoot()
+        }
+      }
+    )
     .task { await source.prepareFolderNavigation() }
     .onChange(of: source.canBrowseHost) { _, owner in
       if !owner { Task { await model.dismissHostFolders() } }
