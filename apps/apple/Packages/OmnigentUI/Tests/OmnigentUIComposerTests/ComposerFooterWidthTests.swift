@@ -50,12 +50,20 @@
         backgroundTasks: 3, goal: ComposerGoal(objective: "Finish the review", status: "active"))
       var actions = log.actions
       actions.extras.isPlanOn = true
+      let model = ComposerScreenModel(state: state)
       let screen = OffscreenWindow(
-        ComposerView(draft: .constant("Keep working on the review"), state: state, actions: actions)
-          .environment(\.composerLayoutStyle, .card),
+        ComposerView(
+          draft: Binding(get: { model.draft }, set: { model.draft = $0 }),
+          state: state, actions: actions
+        )
+        .environment(\.composerLayoutStyle, .card),
         width: CGFloat(width), height: 340)
       defer { screen.close() }
       let editor = try #require(screen.textView)
+      let emptyWidth = editor.visibleRect.width
+      model.draft = "Keep working on the review"
+      screen.settle()
+      #expect(abs(editor.visibleRect.width - emptyWidth) < 1)
       #expect(editor.visibleRect.width >= 64, "The draft has room for a word")
       try screen.withAccessibilityTree {
         for id in [
@@ -69,6 +77,10 @@
             "\(id) at \(width) pt: \(frame)")
         }
       }
+      model.draft = ""
+      screen.settle()
+      #expect(screen.textView === editor)
+      #expect(abs(editor.visibleRect.width - emptyWidth) < 1)
     }
 
     @Test("New session agent, model and effort menus fit in a narrow split")

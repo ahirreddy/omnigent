@@ -48,8 +48,7 @@ struct ComposerControlParts: View {
     addMenu.imageScale(.large)
   }
 
-  /// The Mac pill's trailing side: Stop while the agent works, Send once there is something to
-  /// send, then Mic. Expand keeps its shortcut without a button.
+  /// The Mac pill's trailing side: Stop while the agent works, Send, then Mic. Expand keeps its shortcut without a button.
   var pillTrailing: some View {
     HStack(spacing: Theme.Spacing.extraSmall) {
       if showsSendChord { sendChord }

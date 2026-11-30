@@ -147,7 +147,7 @@ extension DeliveryState {
 
 /// Stop and Send. While the agent works Stop is always there, and Send says what it will do
 /// ("Send now · steer" or "Queued · after this turn"); its menu offers the other choice. The
-/// Mac's pill draws them as rounded squares and shows Send only when there is something to send.
+/// Mac's pill keeps Send in place as the draft crosses the empty boundary.
 struct ComposerSendControls: View {
   let state: ComposerViewState
   let rules: ComposerSendRules
@@ -166,7 +166,7 @@ struct ComposerSendControls: View {
       if state.isRunning {
         stop
       }
-      if layout == .card ? hasDraft || state.delivery == .sending : !state.isRunning || hasDraft {
+      if layout == .card || !state.isRunning || hasDraft {
         // The touch bar has no room for the words; Send's label and hint say it.
         if state.isRunning, layout == .card, let label = rules.intent.label {
           ViewThatFits(in: .horizontal) {
