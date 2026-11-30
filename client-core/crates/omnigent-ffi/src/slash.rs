@@ -292,6 +292,9 @@ pub struct Rewound {
     pub attachments: Vec<RewindAttachment>,
     /// Some attachments could not be restored.
     pub attachments_incomplete: bool,
+    /// Opaque connection scope of the rewind, passed back when restoring the draft.
+    #[uniffi(default = "")]
+    pub connection_scope: String,
 }
 
 impl From<core_rewind::RewindPrompts> for RewindPrompts {
@@ -328,6 +331,7 @@ impl From<core_rewind::Rewound> for Rewound {
                 })
                 .collect(),
             attachments_incomplete: rewound.attachments_incomplete,
+            connection_scope: rewound.connection_scope,
         }
     }
 }
@@ -349,6 +353,7 @@ impl From<Rewound> for core_rewind::Rewound {
                 })
                 .collect(),
             attachments_incomplete: rewound.attachments_incomplete,
+            connection_scope: rewound.connection_scope,
         }
     }
 }

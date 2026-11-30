@@ -5,9 +5,11 @@ use serde_json::json;
 
 use super::super::SessionError;
 use super::super::test_support::{
-    Reply, RouteTransport, cache_row, connected, lines_after_connect, query_value,
+    LOCAL, MOUNT, Reply, RouteTransport, body_json, cache_row, connected, connected_hosted,
+    lines_after_connect, live, query_value, still_pending,
 };
 use super::*;
+use crate::attachments::UploadState;
 
 const SCRIPT: &str = "sessions/ComposerParity--RewindPromptsAndRewind.jsonl";
 
@@ -108,6 +110,7 @@ fn rewind_posts_the_prompt_and_returns_the_new_session() {
     assert_eq!(
         rewound,
         Rewound {
+            connection_scope: rewind_scope(&lock(&core.state), "conv_rewound").unwrap(),
             session_id: "conv_rewound".into(),
             prompt: "Add a test for the parser".into(),
             attachments: vec![RewindAttachment {
@@ -153,8 +156,9 @@ fn an_older_answer_without_attachments_and_an_inline_one_decode() {
     );
 }
 
-fn rewound(attachments: Vec<RewindAttachment>) -> Rewound {
+fn rewound(core: &ClientCore<RouteTransport>, attachments: Vec<RewindAttachment>) -> Rewound {
     Rewound {
+        connection_scope: rewind_scope(&lock(&core.state), "conv_rewound").unwrap(),
         session_id: "conv_rewound".into(),
         prompt: "Add a test for the parser".into(),
         attachments,
@@ -190,12 +194,15 @@ fn the_prompt_and_its_readable_files_return_to_the_new_composer() {
         is_image: true,
         ..file(Some("file_new"), None, "diagram.png")
     };
-    let restored = block_on(core.restore_rewound_prompt(&rewound(vec![
-        image,
-        file(None, Some("data:text/plain;base64,aGVsbG8="), "notes.txt"),
-        file(Some("file_gone"), None, "gone.pdf"),
-        file(None, Some("data:text/plain,hello"), "plain.txt"),
-    ])))
+    let restored = block_on(core.restore_rewound_prompt(&rewound(
+        &core,
+        vec![
+            image,
+            file(None, Some("data:text/plain;base64,aGVsbG8="), "notes.txt"),
+            file(Some("file_gone"), None, "gone.pdf"),
+            file(None, Some("data:text/plain,hello"), "plain.txt"),
+        ],
+    )))
     .unwrap();
     assert!(restored.text_restored);
     let names: Vec<&str> = restored
@@ -228,11 +235,14 @@ fn a_draft_already_in_the_new_composer_wins_over_the_prompt() {
     let core = connected(RouteTransport::local());
     core.update_composer("conv_rewound", "my own words")
         .unwrap();
-    let restored = block_on(core.restore_rewound_prompt(&rewound(vec![file(
-        None,
-        Some("data:text/plain;base64,aGVsbG8="),
-        "notes.txt",
-    )])))
+    let restored = block_on(core.restore_rewound_prompt(&rewound(
+        &core,
+        vec![file(
+            None,
+            Some("data:text/plain;base64,aGVsbG8="),
+            "notes.txt",
+        )],
+    )))
     .unwrap();
     assert_eq!(restored, RestoredPrompt::default());
     assert_eq!(core.composer_text("conv_rewound").unwrap(), "my own words");
@@ -243,6 +253,194 @@ fn a_draft_already_in_the_new_composer_wins_over_the_prompt() {
             .has_attachments()
     );
     assert_eq!(lines_after_connect(&core), Vec::<String>::new());
+}
+
+#[test]
+fn copied_opaque_files_keep_their_session_ids_on_send_and_retry() {
+    const DOWNLOAD: &str = "/v1/sessions/conv_a/resources/files/file_copy/content";
+    const UPLOAD: &str = "/v1/sessions/conv_a/resources/files";
+    const EVENTS: &str = "/v1/sessions/conv_a/events";
+    let transport = RouteTransport::local();
+    transport.writable_session("[]").respond(
+        Some("GET"),
+        DOWNLOAD,
+        None,
+        Reply::Typed {
+            status: 200,
+            content_type: "application/octet-stream".into(),
+            body: vec![0xff, 0x00],
+        },
+    );
+    transport.respond(
+        Some("POST"),
+        UPLOAD,
+        None,
+        Reply::json(201, r#"{"id":"file_inline","session_id":"conv_a"}"#),
+    );
+    transport.enqueue(
+        "POST",
+        EVENTS,
+        vec![
+            Reply::json(400, "{}"),
+            Reply::json(200, r#"{"queued":true}"#),
+        ],
+    );
+    let core = live(transport);
+    let mut fork = rewound(
+        &core,
+        vec![
+            file(Some("file_copy"), None, "archive.zip"),
+            file(
+                Some("unused"),
+                Some("data:text/plain;base64,YQ=="),
+                "inline.txt",
+            ),
+        ],
+    );
+    fork.session_id = "conv_a".into();
+    fork.connection_scope = rewind_scope(&lock(&core.state), &fork.session_id).unwrap();
+    assert_eq!(
+        block_on(core.restore_rewound_prompt(&fork))
+            .unwrap()
+            .unrestored,
+        Vec::<UnrestoredAttachment>::new()
+    );
+    let draft = core.attachment_draft("conv_a").unwrap();
+    assert_eq!(draft.items()[0].file().data(), [255, 0]);
+    assert!(
+        matches!(draft.items()[0].state(), UploadState::Uploaded(reference) if reference.id == "file_copy")
+    );
+    assert_eq!(draft.items()[1].state(), &UploadState::Staged);
+    block_on(core.upload_attachment("conv_a", draft.items()[1].id(), "boundary")).unwrap();
+    assert!(matches!(
+        block_on(core.send_message("conv_a", &fork.prompt)),
+        Err(SessionError::Rejected { status: 400, .. })
+    ));
+    block_on(core.send_message("conv_a", &fork.prompt)).unwrap();
+    let writes = core.transport().writes();
+    assert_eq!(writes.len(), 3);
+    let expected = json!([
+        {"type":"input_file","file_id":"file_copy","filename":"archive.zip"},
+        {"type":"input_file","file_id":"file_inline","filename":"inline.txt"},
+        {"type":"input_text","text":fork.prompt}
+    ]);
+    assert_eq!(body_json(&writes[1])["data"]["content"], expected);
+    assert_eq!(body_json(&writes[2])["data"]["content"], expected);
+    assert_eq!(
+        lines_after_connect(&core),
+        [
+            format!("GET {DOWNLOAD}"),
+            format!("POST {UPLOAD}"),
+            format!("POST {EVENTS}"),
+            format!("POST {EVENTS}")
+        ]
+    );
+}
+
+#[test]
+fn copied_content_obeys_the_current_attachment_policy_and_each_size_bound() {
+    use crate::attachments::policy::MAX_UNCOMPRESSED_IMAGE_BYTES;
+    use crate::http::HttpHeader;
+    let policy = FilesystemAttachments {
+        extensions: vec![".sample".into()],
+        all_types: false,
+    };
+    let response = |size: usize, length: &str| HttpResponse {
+        status: 200,
+        headers: vec![
+            HttpHeader::new("Content-Type", "application/octet-stream"),
+            HttpHeader::new("Content-Length", length),
+        ],
+        body: vec![0; size],
+    };
+    assert!(copied_file(response(1, "1"), "model.sample", &policy).is_ok());
+    assert!(copied_file(response(1, "1"), "excluded.zip", &policy).is_err());
+    assert!(
+        copied_file(response(1, "bad"), "model.sample", &policy)
+            .unwrap_err()
+            .contains("Content-Length")
+    );
+    let oversized = MAX_UNCOMPRESSED_IMAGE_BYTES + 1;
+    for file in [
+        response(1, &oversized.to_string()),
+        response(oversized, "1"),
+    ] {
+        assert!(
+            copied_file(file, "image.tiff", &policy)
+                .unwrap_err()
+                .contains("5 MB")
+        );
+    }
+    for status in [302, 401, 403, 404] {
+        let refused = HttpResponse {
+            status,
+            ..response(0, "0")
+        };
+        assert_eq!(
+            copied_file(refused, "model.sample", &policy).unwrap_err(),
+            check_content_status(status).unwrap_err().to_string()
+        );
+    }
+}
+
+#[test]
+fn a_connection_switch_discards_a_pending_file_and_rejects_a_stale_fork() {
+    let transport = RouteTransport::local();
+    transport.load(SCRIPT);
+    let path = "/v1/sessions/conv_rewound/resources/files/file_new/content";
+    transport.ok(path, "data");
+    let gate = transport.gate("GET", path);
+    let core = connected(transport);
+    let fork = block_on(core.rewind_session("conv_a", "msg_3")).unwrap();
+    let mut other_session = fork.clone();
+    other_session.session_id = "conv_other".into();
+    assert_eq!(
+        block_on(core.restore_rewound_prompt(&other_session)),
+        Err(SessionError::NotConnected)
+    );
+    let mut pending = Box::pin(core.restore_rewound_prompt(&fork));
+    assert!(still_pending(pending.as_mut()));
+    core.disconnect();
+    block_on(core.connect(
+        crate::auth::endpoint::ServerEndpoint::new(LOCAL).unwrap(),
+        None,
+        None,
+    ))
+    .unwrap();
+    gate.open();
+    assert_eq!(block_on(pending), Err(SessionError::NotConnected));
+    assert_eq!(
+        block_on(core.restore_rewound_prompt(&fork)),
+        Err(SessionError::NotConnected)
+    );
+    assert!(
+        !core
+            .attachment_draft("conv_rewound")
+            .unwrap()
+            .has_attachments()
+    );
+}
+
+#[test]
+fn another_account_on_the_same_server_cannot_restore_the_fork() {
+    let owner = connected_hosted(RouteTransport::with_prefix(MOUNT, false));
+    let fork = rewound(&owner, vec![file(Some("file_copy"), None, "archive.zip")]);
+    let transport = RouteTransport::with_prefix(MOUNT, false);
+    transport.enqueue(
+        "GET",
+        &format!("{MOUNT}/v1/me"),
+        vec![Reply::json(200, r#"{"user_id":"other","is_admin":false}"#)],
+    );
+    let other_account = connected_hosted(transport);
+    assert_eq!(
+        block_on(other_account.restore_rewound_prompt(&fork)),
+        Err(SessionError::NotConnected)
+    );
+    assert_eq!(
+        other_account.composer_text("conv_rewound"),
+        Ok(String::new())
+    );
+    assert_eq!(lines_after_connect(&other_account), Vec::<String>::new());
 }
 
 #[test]

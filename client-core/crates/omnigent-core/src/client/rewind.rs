@@ -8,11 +8,16 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::json::{as_object, opt_array, opt_bool, opt_str, req_str};
-use super::requests::{missing_session, page_query, refused_write, validate_identifier};
-use super::{ClientCore, SessionError, lock};
-use crate::attachments::UploadFile;
-use crate::attachments::preview::PREVIEW_EXTENSIONS;
-use crate::http::HttpTransport;
+use super::requests::{
+    acknowledgement, missing_session, page_query, refused_write, validate_identifier,
+};
+use super::{ClientCore, SessionError, State, lock};
+use crate::attachments::preview::{check_content_status, declared_size_exceeds};
+use crate::attachments::{
+    AttachmentError, DraftKey, FilesystemAttachments, UploadFile, UploadTarget, UploadedAttachment,
+    byte_limit, resolve_media_type_under,
+};
+use crate::http::{HttpResponse, HttpTransport};
 
 /// Message pages one read of the picker's prompts covers.
 pub const REWIND_PROMPT_PAGES: usize = 5;
@@ -65,6 +70,8 @@ pub struct Rewound {
     pub attachments: Vec<RewindAttachment>,
     /// Some attachments could not be restored; the user attaches them again.
     pub attachments_incomplete: bool,
+    /// The originating connection generation and account scope, for restoring this result.
+    pub connection_scope: String,
 }
 
 impl Rewound {
@@ -85,6 +92,7 @@ impl Rewound {
             prompt: opt_str(object, "prompt")?.unwrap_or_default(),
             attachments,
             attachments_incomplete: opt_bool(object, "attachments_incomplete")?.unwrap_or(false),
+            connection_scope: String::new(),
         })
     }
 }
@@ -244,20 +252,30 @@ impl<T: HttpTransport> ClientCore<T> {
         self.cached_editable(session_id)?;
         validate_identifier(item_id)?;
         let path = format!("/v1/sessions/{session_id}/rewind");
-        let answer = self
-            .write_json("POST", &path, &json!({"item_id": item_id}))
+        let prepared = self.prepare("POST", &path, &[], Some(&json!({"item_id": item_id})))?;
+        let epoch = prepared.epoch;
+        let response = self
+            .write(prepared)
             .await
             .map_err(refused_write(session_id))?;
+        let answer = acknowledgement(&path, &response)?;
+        let mut state = lock(&self.state);
+        if epoch != state.epoch {
+            return Err(SessionError::NotConnected);
+        }
         // The source gains a notice that links to the fork.
-        lock(&self.state).request_rehydration(session_id);
-        Rewound::from_value(&answer).map_err(|detail| SessionError::DeliveryUncertain {
-            detail: format!("{path}: {detail}"),
-        })
+        state.request_rehydration(session_id);
+        let mut rewound =
+            Rewound::from_value(&answer).map_err(|detail| SessionError::DeliveryUncertain {
+                detail: format!("{path}: {detail}"),
+            })?;
+        rewound.connection_scope = rewind_scope(&state, &rewound.session_id)?;
+        Ok(rewound)
     }
 
     /// Puts a rewound prompt back in its new session's composer: the text, then each attachment
-    /// it can read back from the new session's copy (or its inline `data:` URI), staged to upload
-    /// on send. A composer that already holds a draft keeps it, as on the web.
+    /// it can read from the session or its inline `data:` URI. Session copies keep their file ID.
+    /// A composer that already holds a draft keeps it.
     ///
     /// # Errors
     ///
@@ -271,22 +289,50 @@ impl<T: HttpTransport> ClientCore<T> {
         &self,
         rewound: &Rewound,
     ) -> Result<RestoredPrompt, SessionError> {
+        let result = self.restore_rewound(rewound).await;
+        self.dispatch();
+        result
+    }
+
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    async fn restore_rewound(&self, rewound: &Rewound) -> Result<RestoredPrompt, SessionError> {
         let session_id = rewound.session_id.as_str();
-        let untouched = self.composer_text(session_id)?.trim().is_empty()
-            && !self.attachment_draft(session_id)?.has_attachments();
-        if !untouched {
-            return Ok(RestoredPrompt::default());
-        }
-        self.update_composer(session_id, &rewound.prompt)?;
+        validate_identifier(session_id)?;
+        let (key, target, policy, epoch) = {
+            let mut state = lock(&self.state);
+            if rewind_scope(&state, session_id)? != rewound.connection_scope {
+                return Err(SessionError::NotConnected);
+            }
+            let key = DraftKey::new(state.scope()?, session_id);
+            let composer_key = (key.scope.clone(), key.session_id.clone());
+            if state
+                .composer
+                .get(&composer_key)
+                .is_some_and(|text| !text.trim().is_empty())
+                || state.drafts.draft(&key).has_attachments()
+            {
+                return Ok(RestoredPrompt::default());
+            }
+            let (target, _) = Self::upload_target(&state, session_id)?;
+            state.composer.insert(composer_key, rewound.prompt.clone());
+            (key, target, state.attachment_policy.clone(), state.epoch)
+        };
         let mut unrestored = Vec::new();
         for attachment in &rewound.attachments {
-            let staged = match self.rewound_file(session_id, attachment).await {
-                Ok(file) => self
-                    .add_attachment(session_id, file)
-                    .map(drop)
-                    .map_err(|error| error.to_string()),
-                Err(reason) => Err(reason),
-            };
+            let file = self.rewound_file(&target, attachment, &policy, epoch).await;
+            let mut state = lock(&self.state);
+            if state.epoch != epoch || !state.is_connected() {
+                return Err(SessionError::NotConnected);
+            }
+            let staged = file.and_then(|(file, reference)| {
+                state
+                    .drafts
+                    .add_with_reference(file, &key, reference)
+                    .map_err(|error| error.to_string())
+            });
             if let Err(reason) = staged {
                 unrestored.push(UnrestoredAttachment {
                     filename: attachment.filename.clone(),
@@ -307,39 +353,35 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     async fn rewound_file(
         &self,
-        session_id: &str,
+        target: &UploadTarget,
         attachment: &RewindAttachment,
-    ) -> Result<UploadFile, String> {
-        let inline = attachment
+        policy: &FilesystemAttachments,
+        epoch: u64,
+    ) -> Result<(UploadFile, Option<UploadedAttachment>), String> {
+        let filename = &attachment.filename;
+        if let Some(uri) = attachment
             .image_url
             .as_deref()
-            .or(attachment.file_data.as_deref());
-        let (media_type, data) = match (&attachment.file_id, inline) {
-            (Some(file_id), _) => {
-                let preview = self
-                    .attachment_preview(session_id, file_id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let media_type = PREVIEW_EXTENSIONS
-                    .iter()
-                    .find(|(_, extension)| *extension == preview.file_extension)
-                    .map(|(media_type, _)| (*media_type).to_owned());
-                (media_type, preview.data)
-            }
-            (None, Some(uri)) => {
-                let (media_type, data) =
-                    decode_data_uri(uri).ok_or("its inline data is not a base64 data URI")?;
-                (Some(media_type), data)
-            }
-            (None, None) => return Err("the server returned neither a file nor its data".into()),
-        };
-        UploadFile::under(
-            &attachment.filename,
-            media_type.as_deref(),
-            data,
-            &self.attachment_policy(),
-        )
-        .map_err(|error| error.to_string())
+            .or(attachment.file_data.as_deref())
+        {
+            return Ok((inline_file(uri, filename, policy)?, None));
+        }
+        let id = attachment
+            .file_id
+            .as_deref()
+            .ok_or("the server returned neither a file nor its data")?;
+        validate_identifier(id).map_err(|error| error.to_string())?;
+        let path = format!(
+            "/v1/sessions/{}/resources/files/{id}/content",
+            target.session_id
+        );
+        let response = self
+            .attachment_content(&path, Some(epoch))
+            .await
+            .map_err(|error| error.to_string())?;
+        let file = copied_file(response, filename, policy)?;
+        let copied = target.file_reference(id, filename, attachment.is_image);
+        Ok((file, Some(copied)))
     }
 }
 
@@ -361,19 +403,56 @@ pub struct UnrestoredAttachment {
     pub reason: String,
 }
 
-/// The media type and bytes of a `data:<type>[;…];base64,<data>` URI.
-fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
-    let rest = uri.strip_prefix("data:")?;
-    let (header, payload) = rest.split_once(',')?;
+fn rewind_scope(state: &State, session: &str) -> Result<String, SessionError> {
+    Ok(format!("{}:{}:{session}", state.epoch, state.scope()?))
+}
+
+fn copied_file(
+    response: HttpResponse,
+    filename: &str,
+    policy: &FilesystemAttachments,
+) -> Result<UploadFile, String> {
+    check_content_status(response.status).map_err(|error| error.to_string())?;
+    let media_type = response.header("Content-Type");
+    let resolved = resolve_media_type_under(filename, media_type, policy)
+        .map_err(|error| error.to_string())?;
+    let limit = byte_limit(&resolved);
+    if declared_size_exceeds(&response, limit).map_err(|error| error.to_string())? {
+        return Err(AttachmentError::TooLarge { limit }.to_string());
+    }
+    UploadFile::under(filename, Some(&resolved), response.body, policy)
+        .map_err(|error| error.to_string())
+}
+
+fn inline_file(
+    uri: &str,
+    filename: &str,
+    policy: &FilesystemAttachments,
+) -> Result<UploadFile, String> {
+    let malformed = "its inline data is not a base64 data URI";
+    let (header, payload) = uri
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(','))
+        .ok_or(malformed)?;
     let mut parts = header.split(';');
-    let media_type = parts.next().filter(|value| value.contains('/'))?.to_owned();
+    let media_type = parts
+        .next()
+        .filter(|value| value.contains('/'))
+        .ok_or(malformed)?;
     if !parts.any(|part| part.eq_ignore_ascii_case("base64")) {
-        return None;
+        return Err(malformed.to_owned());
+    }
+    let resolved = resolve_media_type_under(filename, Some(media_type), policy)
+        .map_err(|error| error.to_string())?;
+    let limit = byte_limit(&resolved);
+    let payload = payload.trim();
+    if payload.len() > limit.div_ceil(3) * 4 {
+        return Err(AttachmentError::TooLarge { limit }.to_string());
     }
     let data = base64::engine::general_purpose::STANDARD
-        .decode(payload.trim())
-        .ok()?;
-    Some((media_type, data))
+        .decode(payload)
+        .map_err(|_| malformed)?;
+    UploadFile::under(filename, Some(media_type), data, policy).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

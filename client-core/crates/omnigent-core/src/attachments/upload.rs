@@ -292,14 +292,24 @@ impl UploadTarget {
         if filename.is_empty() {
             return Err(UploadUncertainty::EmptyFilename);
         }
-        Ok(UploadedAttachment {
+        Ok(self.file_reference(id, filename, file.is_image()))
+    }
+
+    /// Binds a file already held by the server to this session and account.
+    pub(crate) fn file_reference(
+        &self,
+        id: &str,
+        filename: &str,
+        is_image: bool,
+    ) -> UploadedAttachment {
+        UploadedAttachment {
             server_url: self.server_url.clone(),
             user_id: self.user_id.clone(),
             session_id: self.session_id.clone(),
             id: id.to_owned(),
             filename: filename.to_owned(),
-            is_image: file.is_image(),
-        })
+            is_image,
+        }
     }
 
     /// Checks that `attachments` may be referenced by a message to this target's session: at most

@@ -7,7 +7,7 @@ use super::{ClientCore, SessionError, lock};
 use crate::attachments::{
     AttachmentPreview, PreviewError, attachment_file_id, preview_from_response,
 };
-use crate::http::{HttpHeader, HttpTransport, TransportError};
+use crate::http::{HttpHeader, HttpResponse, HttpTransport, TransportError};
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads a scoped message-image reference or a file of `session_id` on this server.
@@ -50,7 +50,23 @@ impl<T: HttpTransport> ClientCore<T> {
             let file_id = self.attachment_file(session_id, reference)?;
             format!("/v1/sessions/{session_id}/resources/files/{file_id}/content")
         };
-        let mut prepared = self.prepare("GET", &path, &[], None)?;
+        preview_from_response(self.attachment_content(&path, None).await?)
+            .map_err(SessionError::Preview)
+    }
+
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+    )]
+    pub(super) async fn attachment_content(
+        &self,
+        path: &str,
+        epoch: Option<u64>,
+    ) -> Result<HttpResponse, SessionError> {
+        let mut prepared = self.prepare("GET", path, &[], None)?;
+        if epoch.is_some_and(|epoch| prepared.epoch != epoch) {
+            return Err(SessionError::NotConnected);
+        }
         prepared
             .request
             .headers
@@ -70,12 +86,10 @@ impl<T: HttpTransport> ClientCore<T> {
             TransportError::Cancelled => SessionError::Cancelled,
             other => SessionError::Transport(other),
         })?;
-        preview_from_response(response).map_err(|error| {
-            if error == PreviewError::Unauthorized {
-                state.authentication_failed();
-            }
-            SessionError::Preview(error)
-        })
+        if response.status == 401 {
+            state.authentication_failed();
+        }
+        Ok(response)
     }
 
     /// The file id `reference` names on the connected server.

@@ -234,17 +234,7 @@ pub fn preview_extension(content_type: &str) -> Option<&'static str> {
 ///
 /// See [`PreviewError`].
 pub fn preview_from_response(response: HttpResponse) -> Result<AttachmentPreview, PreviewError> {
-    match response.status {
-        200 => {}
-        300..=399 => {
-            return Err(PreviewError::RedirectNotAllowed {
-                status: response.status,
-            });
-        }
-        401 => return Err(PreviewError::Unauthorized),
-        403 => return Err(PreviewError::Forbidden),
-        status => return Err(PreviewError::HttpStatus { status }),
-    }
+    check_content_status(response.status)?;
     let content_type = response.header("Content-Type");
     let file_extension =
         content_type
@@ -252,25 +242,41 @@ pub fn preview_from_response(response: HttpResponse) -> Result<AttachmentPreview
             .ok_or_else(|| PreviewError::UnsupportedMedia {
                 content_type: content_type.map(str::to_owned),
             })?;
-    if let Some(value) = response.header("Content-Length") {
-        let length: u64 =
-            value
-                .trim()
-                .parse()
-                .map_err(|_| PreviewError::MalformedContentLength {
-                    value: value.to_owned(),
-                })?;
-        if !usize::try_from(length).is_ok_and(|length| length <= MAX_PREVIEW_BYTES) {
-            return Err(PreviewError::TooLarge);
-        }
-    }
-    if response.body.len() > MAX_PREVIEW_BYTES {
+    if declared_size_exceeds(&response, MAX_PREVIEW_BYTES)?
+        || response.body.len() > MAX_PREVIEW_BYTES
+    {
         return Err(PreviewError::TooLarge);
     }
     Ok(AttachmentPreview {
         data: response.body,
         file_extension,
     })
+}
+
+pub(crate) const fn check_content_status(status: u16) -> Result<(), PreviewError> {
+    match status {
+        200 => Ok(()),
+        300..=399 => Err(PreviewError::RedirectNotAllowed { status }),
+        401 => Err(PreviewError::Unauthorized),
+        403 => Err(PreviewError::Forbidden),
+        status => Err(PreviewError::HttpStatus { status }),
+    }
+}
+
+pub(crate) fn declared_size_exceeds(
+    response: &HttpResponse,
+    limit: usize,
+) -> Result<bool, PreviewError> {
+    let Some(value) = response.header("Content-Length") else {
+        return Ok(false);
+    };
+    let length: u64 = value
+        .trim()
+        .parse()
+        .map_err(|_| PreviewError::MalformedContentLength {
+            value: value.to_owned(),
+        })?;
+    Ok(!usize::try_from(length).is_ok_and(|length| length <= limit))
 }
 
 #[cfg(test)]

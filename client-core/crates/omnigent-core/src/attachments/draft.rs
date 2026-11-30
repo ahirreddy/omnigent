@@ -295,6 +295,16 @@ impl AttachmentDraftStore {
     /// [`DraftError::DraftLimit`] past [`MAX_FILES_PER_DRAFT`] files or [`MAX_DRAFT_BYTES`] in
     /// the draft, or [`MAX_STORED_BYTES`] across all drafts.
     pub fn add(&mut self, file: UploadFile, key: &DraftKey) -> Result<DraftItemId, DraftError> {
+        self.add_with_reference(file, key, None)
+    }
+
+    /// Stages a validated file, optionally with its existing session-scoped upload reference.
+    pub(crate) fn add_with_reference(
+        &mut self,
+        file: UploadFile,
+        key: &DraftKey,
+        reference: Option<UploadedAttachment>,
+    ) -> Result<DraftItemId, DraftError> {
         let draft = self.draft(key);
         let size = file.data().len();
         let stored = self
@@ -319,7 +329,7 @@ impl AttachmentDraftStore {
             .push(DraftItem {
                 id,
                 file,
-                state: UploadState::Staged,
+                state: reference.map_or(UploadState::Staged, UploadState::Uploaded),
             });
         Ok(id)
     }

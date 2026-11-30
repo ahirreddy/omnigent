@@ -112,6 +112,7 @@ extension ComposerStore {
           incomplete: rewound.attachmentsIncomplete,
           missing: restored.unrestored.map(\.filename)))
     } catch {
+      if case .Session(.notConnected, _, _, _, _) = coreError(error) { return nil }
       // The new session exists; only its draft is missing.
       return RewindOutcome(
         sessionID: rewound.sessionId,
