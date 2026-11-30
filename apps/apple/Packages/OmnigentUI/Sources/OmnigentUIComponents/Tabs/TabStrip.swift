@@ -91,7 +91,8 @@ public struct TabStrip: View {
     let active = pane.flatMap { split?.activeID($0) } ?? state.selectedID
     let isFocused = pane == nil || split?.focused == pane
     return TabStripSection(
-      tabs: tabs, activeID: active, isFocused: isFocused, isSplit: split != nil,
+      tabs: tabs, numberedPanes: state.numberedPanes, activeID: active, isFocused: isFocused,
+      isSplit: split != nil,
       isInTitlebar: isInTitlebar, actions: actions, drag: drag,
       moveDroppedTab: { state.reorder($0, onto: $1, using: actions) },
       reorder: { reorderGesture($0, group: $1, widthOf: $2) }

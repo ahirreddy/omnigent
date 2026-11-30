@@ -197,7 +197,7 @@ public struct TabOverviewSheet: View {
     .contextMenu {
       TabContextMenu(
         tab: tab, actions: actions, canCloseToRight: state.unpinned.last?.id != tab.id,
-        isSplit: state.split != nil)
+        isSplit: state.split != nil, numberedPanes: state.numberedPanes)
     }
     .accessibilityIdentifier("tab-overview-row-\(tab.id)")
   }
@@ -205,7 +205,8 @@ public struct TabOverviewSheet: View {
   /// The row's second line: the pane in a split window, the live state ("Needs you",
   /// "Running"), then the subtitle (the agent and project) or the kind.
   static func detail(_ tab: TabItemState) -> String {
-    [tab.pane.map { "\($0.label) pane" }, tab.status.label, tab.subtitle ?? tab.kind.label]
+    let pane = tab.paneNumber.map { "Pane \($0)" } ?? tab.pane.map { "\($0.label) pane" }
+    return [pane, tab.status.label, tab.subtitle ?? tab.kind.label]
       .compactMap(\.self)
       .joined(separator: " \u{00B7} ")
   }

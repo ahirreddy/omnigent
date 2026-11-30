@@ -119,6 +119,7 @@
                   isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 3)
             }
           HStack(spacing: Theme.Spacing.extraSmall) {
+            if let number = tab.paneNumber { PaneNumberBadge(number) }
             TabIcon(tab: tab, isSelected: isSelected)
             Text(tab.displayTitle).font(.caption).lineLimit(1)
           }
@@ -135,7 +136,7 @@
         moveButtons(tab, index: index, matches: matches)
         TabContextMenu(
           tab: tab, actions: actions, canCloseToRight: state.unpinned.last?.id != tab.id,
-          isSplit: state.split != nil)
+          isSplit: state.split != nil, numberedPanes: state.numberedPanes)
       }
       .overlay(alignment: .topTrailing) {
         if tab.isClosable { closeButton(tab) }

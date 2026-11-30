@@ -220,6 +220,22 @@ struct TabSplitTests {
     #expect(TabPane.leading.other == .trailing)
   }
 
+  @Test("Numbered panes follow the layout even when the strip order differs")
+  func numberedPanes() {
+    var chat = TabItemState(id: "a", kind: .chat, title: "Chat")
+    chat.paneNumber = 1
+    var browser = TabItemState(id: "b", kind: .browser, title: "Page", subtitle: "Docs")
+    browser.paneNumber = 2
+    let hidden = TabItemState(id: "c", kind: .terminal, title: "Shell")
+    var state = TabsState(
+      tabs: [browser, hidden, chat],
+      paneLayout: .split(axis: .rows, ratio: 0.5, first: .pane("a"), second: .pane("b")))
+    #expect(state.numberedPanes.map(\.id) == ["a", "b"])
+    #expect(TabOverviewSheet.detail(browser) == "Pane 2 · Docs")
+    state.split = TabSplitState(leadingID: "a", trailingID: "b")
+    #expect(state.numberedPanes.isEmpty)
+  }
+
   @Test("The overview's second line carries the tab's live state before its context")
   func overviewState() {
     let waiting = TabItemState(

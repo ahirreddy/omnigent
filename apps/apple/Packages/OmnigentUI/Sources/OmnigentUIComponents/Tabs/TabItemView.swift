@@ -48,6 +48,7 @@ struct TabItemView: View {
   var isSplit = false
   /// The tab sits in the titlebar, where the toolbar would answer a secondary click itself.
   var isInTitlebar = false
+  var numberedPanes: [TabItemState] = []
 
   @State private var isHovered = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -109,7 +110,9 @@ struct TabItemView: View {
   }
 
   private var menuItems: TabContextMenu {
-    TabContextMenu(tab: tab, actions: actions, canCloseToRight: canCloseToRight, isSplit: isSplit)
+    TabContextMenu(
+      tab: tab, actions: actions, canCloseToRight: canCloseToRight, isSplit: isSplit,
+      numberedPanes: numberedPanes)
   }
 
   private var audioMark: some View {
@@ -296,6 +299,7 @@ struct TabContextMenu: View {
   let actions: TabActions
   let canCloseToRight: Bool
   var isSplit = false
+  var numberedPanes: [TabItemState] = []
 
   var body: some View {
     Button(tab.isPinned ? "Unpin Tab" : "Pin Tab", systemImage: tab.isPinned ? "pin.slash" : "pin")
@@ -323,8 +327,8 @@ struct TabContextMenu: View {
       }
       .disabled(!tab.isClosable)
     }
-    TabPaneMenu(tab: tab, actions: actions)
-    if let showInPane = actions.showInPane {
+    TabPaneMenu(tab: tab, actions: actions, numberedPanes: numberedPanes)
+    if numberedPanes.isEmpty, let showInPane = actions.showInPane {
       if isSplit {
         let target = (tab.pane ?? .leading).other
         Button("Move to \(target.label) Pane", systemImage: "rectangle.split.2x1") {

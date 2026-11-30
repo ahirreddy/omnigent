@@ -13,11 +13,11 @@
   struct TabsContextMenuTests {
     private func menu(
       _ tab: TabItemState, spy: TabSpy, actions: TabActions? = nil, canCloseToRight: Bool = true,
-      isSplit: Bool = false
+      isSplit: Bool = false, numberedPanes: [TabItemState] = []
     ) throws -> (screen: OffscreenWindow<AnyView>, menu: NSMenu?) {
       let view = TabItemView(
         tab: tab, isSelected: true, width: 224, actions: actions ?? spy.actions,
-        canCloseToRight: canCloseToRight, isSplit: isSplit
+        canCloseToRight: canCloseToRight, isSplit: isSplit, numberedPanes: numberedPanes
       )
       .frame(width: 300, height: 40)
       let screen = OffscreenWindow(AnyView(view), width: 300, height: 40)
@@ -46,6 +46,34 @@
         let items = try #require(menu)
         try screen.choose(title, in: items)
         #expect(spy.calls == [call], "\(title)")
+      }
+    }
+
+    @Test("A tiled tab menu names the pane, shows its tab, and acts on that destination")
+    func numberedPaneMenu() throws {
+      var chat = TabFixture.tab("chat")
+      chat.paneNumber = 1
+      var shell = TabFixture.tab("shell")
+      shell.paneNumber = 2
+      var docs = TabFixture.tab("docs")
+      docs.paneNumber = 3
+      for (source, action) in [
+        (shell, "Swap with Pane"), (TabFixture.tab("background"), "Show in Pane"),
+      ] {
+        let spy = TabSpy()
+        var actions = spy.actions
+        var destination: [String] = []
+        actions.showTabInPane = { destination = [$0, $1] }
+        let (screen, items) = try menu(
+          source, spy: spy, actions: actions, numberedPanes: [chat, shell, docs])
+        defer { screen.close() }
+        let root = try #require(items)
+        #expect(root.item(named: "Open in Split View") == nil)
+        let targets = try #require(root.item(named: action)?.submenu)
+        #expect(targets.item(named: "Pane 1 · Chat") != nil)
+        #expect((targets.item(named: "Pane 2 · Shell") == nil) == (source.id == shell.id))
+        try screen.choose("Pane 3 · Docs", in: targets)
+        #expect(destination == [source.id, docs.id])
       }
     }
 
