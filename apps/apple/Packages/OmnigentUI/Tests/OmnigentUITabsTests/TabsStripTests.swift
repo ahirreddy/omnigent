@@ -11,14 +11,19 @@
   @Suite("Tabs: the strip's buttons", .serialized)
   @MainActor
   struct TabsStripTests {
-    @Test("The tab strip opens an arranger showing the visible panes")
-    func arrangePanes() async throws {
+    @Test(
+      "The arranger swaps panes and closes a closable tab after dismissal",
+      arguments: [false, true])
+    func arrangePanes(closable: Bool) async throws {
       var state = TabFixture.pair
+      state.tabs[0].isClosable = closable
       state.paneLayout = .split(
         axis: .columns, ratio: 0.5, first: .pane("one"), second: .pane("two"))
       var actions = TabSpy().basicActions
       state.selectedID = "one"
       var applied: [String] = []
+      var closed: String?
+      actions.close = { closed = $0 }
       actions.arrangePanes = { layout, _ in applied = layout.keys }
       let screen = OffscreenWindow(
         TabStripControls(state: state, actions: actions).frame(width: 680, height: 520),
@@ -30,13 +35,18 @@
       let text = try screen.shownText(under: editor)
       #expect(text.contains("Arrange Panes"))
       #expect(text.contains("Move or Swap…"))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      #expect(text.contains("Close Tab") == closable)
+      try screen.clickControl(at: screen.controlFrames.count - (closable ? 2 : 1))
       #expect(try screen.shows("Choose a destination pane"))
       let tiles = screen.controlFrames.filter { $0.height > 64 }
       let right = try #require(tiles.max { $0.midX < $1.midX })
       try screen.click(CGPoint(x: right.midX, y: right.midY))
       #expect(applied == ["two", "one"])
       #expect(try screen.shows("Move or Swap…"))
+      if closable {
+        try screen.clickControl(at: screen.controlFrames.count - 1)
+        #expect(await screen.waitUntil { closed == "one" && screen.window.attachedSheet == nil })
+      }
     }
 
     private func strip(_ state: TabsState, _ actions: TabActions, width: CGFloat = 700) -> some View

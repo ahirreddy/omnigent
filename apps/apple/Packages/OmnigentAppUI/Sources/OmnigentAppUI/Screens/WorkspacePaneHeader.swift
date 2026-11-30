@@ -30,19 +30,25 @@ private struct WorkspacePaneHeader: View {
   let browser: (any BrowserTabHosting)?
 
   var body: some View {
-    let item = TabAdapter.item(tab, session: session, browser: browser)
+    let sideChats = SideChatNumbers(store.tabs)
+    let item = TabAdapter.item(tab, session: session, browser: browser, sideChats: sideChats)
     let closesTab = store.canClose(tab.id)
     let closeLabel = closesTab ? "Close \(item.displayTitle)" : "Close pane \(number)"
     HStack(spacing: 6) {
       PaneNumberBadge(number)
       Menu {
+        let numbers = store.currentLayout?.paneNumbers ?? [:]
         ForEach(store.tabs) { candidate in
-          let other = TabAdapter.item(candidate, session: session, browser: browser)
+          let other = TabAdapter.item(
+            candidate, session: session, browser: browser, sideChats: sideChats)
+          let label =
+            numbers[candidate.id].map { "Pane \($0) · \(other.displayTitle)" }
+            ?? other.displayTitle
           Button {
             store.showTab(candidate.id, inPane: tab.id)
           } label: {
             Label(
-              other.displayTitle,
+              label,
               systemImage: candidate.id == tab.id ? "checkmark" : other.kind.systemImage)
           }
         }

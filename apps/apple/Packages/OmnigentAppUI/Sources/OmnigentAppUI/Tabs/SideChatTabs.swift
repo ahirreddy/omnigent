@@ -51,13 +51,19 @@ final class SideChatDrafts {
 
 /// Numbers a session's side chats in strip order, as the web's "Side chat 1", "Side chat 2".
 struct SideChatNumbers {
-  private var counts: [String: Int] = [:]
+  private var titles: [String: String] = [:]
 
-  mutating func next(_ parentID: String) -> String {
-    let number = counts[parentID, default: 0] + 1
-    counts[parentID] = number
-    return "\(TabKind.sideChat.label) \(number)"
+  init(_ tabs: [AppTab]) {
+    var counts: [String: Int] = [:]
+    for tab in tabs {
+      guard case .sideChatSession(let parentID, _) = tab.content else { continue }
+      let number = counts[parentID, default: 0] + 1
+      counts[parentID] = number
+      titles[tab.id] = "\(TabKind.sideChat.label) \(number)"
+    }
   }
+
+  subscript(_ tabID: String) -> String? { titles[tabID] }
 }
 
 /// A new side chat's tab: its draft, until the first send creates the side chat and the tab

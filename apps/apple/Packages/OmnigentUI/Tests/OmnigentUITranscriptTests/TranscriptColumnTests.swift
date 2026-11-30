@@ -29,6 +29,33 @@
       return recorder.minX
     }
 
+    @Test("Resizing a chat inside a regular layout adapts its rail and keeps its editor")
+    func splitChatWidths() async throws {
+      let draft = "Keep this draft"
+      let chat = ConversationScreen(
+        state: ConversationViewState(
+          header: TranscriptFixture.header, rows: TranscriptFixture.turns(4)),
+        composer: ComposerViewState(), draft: ComposerDraft(.constant(draft)),
+        showsInspector: .constant(false), mode: .constant(.chat),
+        actions: ConversationActions(), composerActions: ComposerActions(send: {})
+      ) { EmptyView() }
+      let window = OffscreenWindow(AnyView(chat.layoutWidth(.regular)), width: 880, height: 600)
+      defer { window.close() }
+      try await letOpeningEnd(window)
+      let editor = try #require(
+        window.allViews.compactMap { $0 as? NSTextView }.first { $0.isEditable })
+      for (width, regular) in [(880, true), (320, false), (520, false), (568, false), (700, true)] {
+        window.window.setContentSize(CGSize(width: width, height: 600))
+        try await letTasksRun(window, milliseconds: 250)
+        #expect(
+          window.allViews.contains { $0 is TurnRailMacTicks.Document } == regular,
+          "Turn rail at \(width) pt")
+        #expect(window.allViews.contains { $0 === editor })
+        #expect(editor.string == draft)
+        #expect(editor.bounds.width > CGFloat(width) * 0.6 && editor.bounds.width < CGFloat(width))
+      }
+    }
+
     @Test("CLI markers hang clear of the turn rail's ticks; where no rail shows, nothing moves")
     func railRoom() {
       let markers = TranscriptAppearance.defaultFontSize * 0.602 * Double(CLIMetrics.markerColumns)

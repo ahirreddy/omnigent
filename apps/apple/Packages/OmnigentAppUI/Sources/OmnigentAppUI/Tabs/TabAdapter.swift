@@ -20,18 +20,15 @@ enum TabAdapter {
   static func state(
     _ tabs: TabStore, session: ServerSession, browser: (any BrowserTabHosting)?, issue: String?
   ) -> TabsState {
-    var sideChats = SideChatNumbers()
+    let sideChats = SideChatNumbers(tabs.tabs)
     let layout = tabs.currentLayout
     let paneNumbers = layout?.paneNumbers ?? [:]
     return TabsState(
       tabs: tabs.tabs.map {
-        var entry = item($0, session: session, browser: browser)
+        var entry = item($0, session: session, browser: browser, sideChats: sideChats)
         entry.pane = tabs.pane(of: $0.id)
         entry.paneNumber = paneNumbers[$0.id]
         entry.status = status(entry.status, isUnread: tabs.unread.contains($0.id))
-        if case .sideChatSession(let parentID, _) = $0.content {
-          entry.title = sideChats.next(parentID)
-        }
         return entry
       },
       selectedID: tabs.selectedID,
@@ -44,9 +41,11 @@ enum TabAdapter {
   ///   - tab: The tab.
   ///   - session: The connection and its stores.
   ///   - browser: The browser host.
+  ///   - sideChats: Side chat numbers in the open tab strip.
   /// - Returns: The strip's tab.
   static func item(
-    _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?
+    _ tab: AppTab, session: ServerSession, browser: (any BrowserTabHosting)?,
+    sideChats: SideChatNumbers? = nil
   ) -> TabItemState {
     var item = TabItemState(
       id: tab.id, kind: tab.content.kind, title: tab.title ?? "", isPinned: tab.isPinned)
@@ -61,6 +60,7 @@ enum TabAdapter {
       item.canDuplicate = false
     case .chat, .harness, .agentBrowser, .sideChat, .sideChatSession, .subagent:
       sessionItem(&item, tab: tab, session: session)
+      if let title = sideChats?[tab.id] { item.title = title }
     case .terminal(let sessionID, let terminalID):
       let store = session.terminals(of: sessionID)
       let row = store?.terminals.rows.first { $0.terminal.id == terminalID }

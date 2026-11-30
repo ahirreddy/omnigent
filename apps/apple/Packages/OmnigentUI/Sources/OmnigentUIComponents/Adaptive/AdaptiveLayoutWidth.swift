@@ -6,7 +6,11 @@ extension View {
   /// - Parameter compactBelow: On macOS, widths under this are compact.
   /// - Returns: The view with ``LayoutWidth`` set.
   public func adaptiveLayoutWidth(compactBelow: CGFloat = 560) -> some View {
-    modifier(AdaptiveLayoutWidth(compactBelow: compactBelow))
+    #if os(iOS)
+      modifier(SizeClassLayoutWidth())
+    #else
+      modifier(MeasuredLayoutWidth(compactBelow: compactBelow))
+    #endif
   }
 
   /// Forces a ``LayoutWidth``, for previews, tests and hosts that decide it themselves.
@@ -31,28 +35,37 @@ extension LayoutWidth {
   }
 }
 
-private struct AdaptiveLayoutWidth: ViewModifier {
-  let compactBelow: CGFloat
-  @Environment(\.horizontalSizeClass) private var sizeClass
+/// A split or inspector can give the chat much less room than the window's detail column.
+struct MeasuredLayoutWidth: ViewModifier {
+  var compactBelow: CGFloat = 560
+  @Environment(\.layoutWidth) private var inherited
+  @Environment(\.isTabContentHidden) private var hidden
   @State private var measured: LayoutWidth = .regular
 
   func body(content: Content) -> some View {
-    #if os(iOS)
-      content.environment(\.layoutWidth, sizeClass == .compact ? .compact : .regular)
-    #else
-      content
-        .environment(\.layoutWidth, measured)
-        .onGeometryChange(for: LayoutWidth.self) { [measured, compactBelow] proxy in
-          LayoutWidth.measuring(proxy.size.width, compactBelow: compactBelow, previous: measured)
-        } action: { width in
-          LoopProbe.record("layout width", "\(measured) -> \(width)")
-          measured = width
-        }
-    #endif
+    content
+      .environment(\.layoutWidth, inherited == .compact ? .compact : measured)
+      .onGeometryChange(for: LayoutWidth?.self) { [hidden, measured, compactBelow] proxy in
+        guard !hidden, proxy.size.width > 0 else { return nil }
+        return LayoutWidth.measuring(
+          proxy.size.width, compactBelow: compactBelow, previous: measured)
+      } action: { width in
+        guard let width, measured != width else { return }
+        LoopProbe.record("layout width", "\(measured) -> \(width)")
+        measured = width
+      }
   }
 }
 
 #if os(iOS)
+  private struct SizeClassLayoutWidth: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    func body(content: Content) -> some View {
+      content.environment(\.layoutWidth, sizeClass == .compact ? .compact : .regular)
+    }
+  }
+
   extension View {
     /// Keeps a short window (a phone in landscape: compact vertical size class) at compact
     /// width, as every iPhone but the largest already is. Rotating a large iPhone then keeps the

@@ -169,6 +169,7 @@ public struct ConversationScreen<Terminal: View>: View {
         }
       }
     }
+    .modifier(MeasuredLayoutWidth())
     .themeCanvas()
     .cliPalette()
     .environment(drafts).environment(decisionSurfaces)

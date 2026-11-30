@@ -75,6 +75,11 @@ struct SideChatTabsTests {
     let group = try #require(session.tabs.current)
     let strip = TabAdapter.state(group, session: session, browser: nil, issue: nil).tabs
     #expect(strip.map(\.title).suffix(2) == ["Side chat 1", "Side chat 2"])
+    let numbers = SideChatNumbers(group.tabs)
+    for tab in [first, second] {
+      let pane = TabAdapter.item(tab, session: session, browser: nil, sideChats: numbers)
+      #expect(pane.displayTitle == strip.first { $0.id == tab.id }?.displayTitle)
+    }
     #expect(strip.suffix(2).allSatisfy { $0.isClosable && $0.groupID == "s1" })
     #expect(strip.suffix(2).allSatisfy { $0.kind == .sideChat })
   }

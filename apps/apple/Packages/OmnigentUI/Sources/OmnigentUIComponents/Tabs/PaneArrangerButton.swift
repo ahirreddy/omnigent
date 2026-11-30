@@ -11,14 +11,17 @@ public struct PaneArrangerButton: View {
   let available: [TabItemState]
   let insert: ((String, String, TabPaneEdge) -> Void)?
   let hide: ((String) -> Void)?
+  let closeTab: ((String) -> Void)?
   @State private var presented = false
+  @State private var afterDismiss: (() -> Void)?
 
   /// Create the layout control for the panes currently visible.
   public init(
     layout: PaneLayout<String>, focused: String, title: @escaping (String) -> String,
     select: @escaping (String) -> Void, apply: @escaping (PaneLayout<String>, String) -> Void,
     split: ((String, TerminalSplitAxis) -> Void)? = nil, available: [TabItemState] = [],
-    insert: ((String, String, TabPaneEdge) -> Void)? = nil, hide: ((String) -> Void)? = nil
+    insert: ((String, String, TabPaneEdge) -> Void)? = nil, hide: ((String) -> Void)? = nil,
+    closeTab: ((String) -> Void)? = nil
   ) {
     self.layout = layout
     self.focused = focused
@@ -29,6 +32,7 @@ public struct PaneArrangerButton: View {
     self.available = available
     self.insert = insert
     self.hide = hide
+    self.closeTab = closeTab
   }
 
   /// The toolbar entry to the live layout editor.
@@ -37,13 +41,26 @@ public struct PaneArrangerButton: View {
       .buttonStyle(.borderless)
       .help("Arrange Panes")
       .accessibilityIdentifier("arrange-panes")
-      .sheet(isPresented: $presented) { editor }
+      .sheet(
+        isPresented: $presented,
+        onDismiss: {
+          let action = afterDismiss
+          afterDismiss = nil
+          action?()
+        }, content: { editor })
   }
 
   private var editor: some View {
     PaneLayoutEditor(
       layout: layout, focused: focused, title: title, select: select, apply: apply,
-      split: split, available: available, insert: insert, hide: hide
+      split: split, available: available, insert: insert, hide: hide,
+      closeTab: closeTab.map { close in
+        { id in
+          // The tab can need a confirmation sheet of its own.
+          afterDismiss = { close(id) }
+          presented = false
+        }
+      }
     )
     #if os(macOS)
       .frame(width: 530, height: 445)
@@ -61,6 +78,7 @@ private struct PaneLayoutEditor: View {
   let available: [TabItemState]
   let insert: ((String, String, TabPaneEdge) -> Void)?
   let hide: ((String) -> Void)?
+  let closeTab: ((String) -> Void)?
   @Environment(\.dismiss) private var dismiss
   @State private var partner: String?
   @State private var moveSource: String?
@@ -105,14 +123,21 @@ private struct PaneLayoutEditor: View {
         }
       } else {
         HStack {
-          Text(title(focused)).font(.headline).lineLimit(1)
+          Text(title(focused)).font(.headline).lineLimit(1).help(title(focused))
           Spacer()
           if layout.keys.count > 1 {
             Button("Move or Swap…") {
               placement = nil
               moveSource = focused
             }
-            if let hide { Button("Hide Pane") { hide(focused) } }
+            if let hide {
+              Button("Hide Pane") { hide(focused) }
+                .help("Keep this tab open in the tab strip")
+            }
+            if let closeTab {
+              Button("Close Tab") { closeTab(focused) }
+                .help("Close \(title(focused))")
+            }
           }
         }
         if let split {

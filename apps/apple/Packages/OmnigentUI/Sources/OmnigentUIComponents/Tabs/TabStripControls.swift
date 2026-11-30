@@ -28,7 +28,8 @@ public struct TabStripControls: View {
           title: { id in state.tabs.first { $0.id == id }?.displayTitle ?? id },
           select: actions.select, apply: apply, split: actions.splitPane,
           available: state.tabs.filter { !layout.keys.contains($0.id) },
-          insert: actions.movePane, hide: actions.hidePane)
+          insert: actions.movePane, hide: actions.hidePane,
+          closeTab: closeFocusedTab)
       }
       TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
       if let issue = state.issue {
@@ -40,5 +41,12 @@ public struct TabStripControls: View {
       }
     }
     .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
+  }
+
+  private var closeFocusedTab: ((String) -> Void)? {
+    guard state.tabs.first(where: { $0.id == state.selectedID })?.isClosable == true else {
+      return nil
+    }
+    return { id in actions.close(id) }
   }
 }
