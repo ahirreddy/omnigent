@@ -138,6 +138,7 @@ struct TurnRail: View {
   @State private var hoveredID: String?
   @State private var previewY: CGFloat = 0
   @State private var tracker = TurnRailScroll()
+  @State private var position = ScrollPosition()
 
   /// Each tick's band, the whole of it clickable.
   static let pitch: CGFloat = 8
@@ -170,41 +171,57 @@ struct TurnRail: View {
   }
 
   private var rail: some View {
-    ScrollViewReader { proxy in
-      ScrollView(.vertical) {
+    ScrollView(.vertical) {
+      let turns = model.turns
+      let groupSize = 16
+      let remainder = turns.count % groupSize
+      VStack(alignment: .leading, spacing: 0) {
+        if remainder > 0 { tickGroup(turns.prefix(remainder)) }
+        // The lazy stack has uniform heights. Existing groups stay put when history is prepended.
         LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(model.turns) { turn in
-            TurnTick(
-              turn: turn, isHovered: hoveredID == turn.id,
-              isActive: hoveredID == nil && model.activeID == turn.id
-            ) { [tracker] in tracker.jump(turn.id) }
-            .id(turn.id)
+          ForEach((0..<(turns.count / groupSize)).reversed(), id: \.self) { group in
+            let end = turns.count - group * groupSize
+            tickGroup(turns[(end - groupSize)..<end])
           }
         }
-        .padding(.vertical, Self.fade)
-        .padding(.leading, Theme.Spacing.small)
       }
-      // Never, not hidden: hidden still shows a bar where bars take room (a mouse). That bar
-      // leaves the ticks 7 of the gutter's 24 pt and lays the rail out again on every pass.
-      .scrollIndicators(.never)
-      .frame(width: Self.width)
-      .frame(height: railHeight)
-      .mask(TurnRailFadeMask())
-      .onScrollGeometryChange(for: CGFloat.self) {
-        $0.contentOffset.y
-      } action: { _, offset in
-        tracker.offset = offset
-        // Scrolling the rail up to its top pages in older history, as the web's rail.
-        if offset < 40, tracker.isInteracting { loadOlder() }
-      }
-      .onScrollPhaseChange { _, phase in tracker.isInteracting = phase.isScrolling }
-      .onContinuousHover { phase in hover(phase) }
-      .onChange(of: model.activeID) { _, id in
-        LoopProbe.record("turn rail active", id ?? "none")
-        guard let id, hoveredID == nil else { return }
-        proxy.scrollTo(id, anchor: .center)
-      }
+      .padding(.vertical, Self.fade)
+      .padding(.leading, Theme.Spacing.small)
     }
+    // Never, not hidden: hidden still shows a bar where bars take room (a mouse). That bar
+    // leaves the ticks 7 of the gutter's 24 pt and lays the rail out again on every pass.
+    .scrollPosition($position)
+    .scrollIndicators(.never)
+    .frame(width: Self.width)
+    .frame(height: railHeight)
+    .mask(TurnRailFadeMask())
+    .onScrollGeometryChange(for: CGFloat.self) {
+      $0.contentOffset.y
+    } action: { _, offset in
+      tracker.offset = offset
+      // Scrolling the rail up to its top pages in older history, as the web's rail.
+      if offset < 40, tracker.isInteracting { loadOlder() }
+    }
+    .onScrollPhaseChange { _, phase in tracker.isInteracting = phase.isScrolling }
+    .onContinuousHover { phase in hover(phase) }
+    .onChange(of: activeIndex) { _, index in
+      LoopProbe.record("turn rail active", model.activeID ?? "none")
+      guard let index, hoveredID == nil, !tracker.isInteracting else { return }
+      let center = Self.fade + (CGFloat(index) + 0.5) * Self.pitch
+      position.scrollTo(y: max(0, center - railHeight / 2))
+    }
+  }
+
+  private func tickGroup(_ turns: ArraySlice<TranscriptTurn>) -> some View {
+    TurnTickGroup(
+      turns: turns, activeID: hoveredID == nil ? model.activeID : nil,
+      hoveredID: hoveredID, tracker: tracker
+    )
+    .equatable()
+  }
+
+  private var activeIndex: Int? {
+    model.activeID.flatMap { id in model.turns.firstIndex { $0.id == id } }
   }
 
   /// The ticks' height, up to ``maxHeight``; past it the rail scrolls.
@@ -256,6 +273,30 @@ private final class TurnRailScroll {
 
 extension ScrollPhase {
   fileprivate var isScrolling: Bool { self == .tracking || self == .interacting }
+}
+
+/// A group retains its visible buttons when older turns are inserted above it.
+private struct TurnTickGroup: View, Equatable {
+  let turns: ArraySlice<TranscriptTurn>
+  let activeID: String?
+  let hoveredID: String?
+  let tracker: TurnRailScroll
+
+  nonisolated static func == (left: Self, right: Self) -> Bool {
+    left.tracker === right.tracker && left.turns == right.turns
+      && left.activeID == right.activeID && left.hoveredID == right.hoveredID
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(turns) { turn in
+        TurnTick(turn: turn, isHovered: hoveredID == turn.id, isActive: activeID == turn.id) {
+          tracker.jump(turn.id)
+        }
+        .equatable()
+      }
+    }
+  }
 }
 
 /// One tick: a short dash, darker for the active or hovered turn and wider on hover.

@@ -71,6 +71,10 @@
       jumpTimer?.invalidate()
       jumpTimer = nil
       activeJump = nil
+      if position.seeksTop {
+        position.endSeekingTop()
+        releaseRows()
+      }
     }
 
     // MARK: Previous and next message
@@ -97,6 +101,8 @@
     /// Jump to top pages in the rest of the history first, as the web does, and shows it once
     /// it is all read, not page by page above the reader.
     func jumpToTop() {
+      guard !position.seeksTop else { return }
+      cancelJump()
       follow.readEarlier()
       needsFraming = false
       pendingShow = nil

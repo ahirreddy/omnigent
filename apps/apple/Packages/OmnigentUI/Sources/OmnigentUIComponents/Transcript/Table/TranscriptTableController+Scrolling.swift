@@ -12,6 +12,7 @@
       guard !isAdjusting, !model.rows.isEmpty, model.width > 0 else { return proposed }
       isAdjusting = true
       defer { isAdjusting = false }
+      let deadline = CACurrentMediaTime() + Self.lookaheadBudget
       let height = clipView.bounds.height
       let upward = proposed.y < clipView.bounds.minY
       var origin = proposed
@@ -37,13 +38,13 @@
           ? NSRect(x: 0, y: origin.y - reach, width: model.width, height: reach)
           : NSRect(x: 0, y: origin.y + height, width: model.width, height: reach)
         let shown = rowsNeedingMeasure(in: visible)
-        let next = rowsNeedingMeasure(in: ahead, upward: upward)
+        let next =
+          CACurrentMediaTime() < deadline ? rowsNeedingMeasure(in: ahead, upward: upward) : []
         guard !shown.isEmpty || !next.isEmpty else { break }
         let anchorRow = tableView.row(at: NSPoint(x: 1, y: max(0, origin.y + insets.top)))
         let anchorOffset = anchorRow >= 0 ? origin.y - tableView.rect(ofRow: anchorRow).minY : 0
         var noted = IndexSet()
         for index in shown where measureKeeping(index) { noted.insert(index) }
-        let deadline = CACurrentMediaTime() + Self.lookaheadBudget
         for index in next {
           guard CACurrentMediaTime() < deadline else { break }
           if measureAhead(index) { noted.insert(index) }
@@ -171,10 +172,10 @@
     }
 
     /// Moves the viewport's origin to `offset`, as the transcript's own move.
-    func move(to offset: CGFloat) {
+    func move(to offset: CGFloat, keeping anchor: ReadingAnchor? = nil) {
       // A jump measures the rows it lands on first: the table moves the viewport again for
       // heights it is told of while it is moving.
-      if abs(offset - clipView.bounds.minY) > clipView.bounds.height {
+      if !isAdjusting, abs(offset - clipView.bounds.minY) > clipView.bounds.height {
         let landing = NSRect(
           x: 0, y: offset, width: model.width, height: clipView.bounds.height * 1.5)
         var noted = IndexSet()
@@ -183,7 +184,13 @@
         }
         noteHeightsInPlace(noted)
       }
-      let target = min(max(offset, minimumOffset), maximumOffset)
+      let landed =
+        anchor.flatMap { anchor in
+          model.index(of: anchor.id).map {
+            tableView.rect(ofRow: $0).minY + anchor.offset - insets.top
+          }
+        } ?? offset
+      let target = min(max(landed, minimumOffset), maximumOffset)
       clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: target))
       scrollView.reflectScrolledClipView(clipView)
       follow.geometryChanged(isNearBottom: isNearBottom)
@@ -208,7 +215,13 @@
       guard abs(offset - clipView.bounds.minY) >= 0.5 else { return }
       probe(
         "transcript top row kept", "\(anchor.id) \(Int(clipView.bounds.minY)) -> \(Int(offset))")
-      move(to: offset)
+      // A retained row already has its viewport. Measuring a jump here would lay out unrelated
+      // rows at AppKit's intermediate origin while the table is shifting beneath the reader.
+      let wasAdjusting = isAdjusting
+      if follow.isUserScrolling { isAdjusting = true }
+      move(to: offset, keeping: anchor)
+      isAdjusting = wasAdjusting
+      if follow.isUserScrolling { clipDidMove() }
     }
 
     /// Measures the rows from the end up through a viewport and a half, then goes to the end.

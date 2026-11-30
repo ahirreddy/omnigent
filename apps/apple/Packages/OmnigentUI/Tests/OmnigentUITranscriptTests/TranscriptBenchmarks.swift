@@ -41,8 +41,8 @@ struct TranscriptBenchmarks {
   }
 
   /// `turns` turns of a user message, two tool calls with results and an answer.
-  static func rows(turns: Int) -> [Row] {
-    (1...turns).flatMap { turn -> [Row] in
+  static func rows(turns: Int, startingAt first: Int = 1) -> [Row] {
+    (first..<(first + turns)).flatMap { turn -> [Row] in
       let response = "r\(turn)"
       return [
         Row(id: "u\(turn)", role: .user, text: "Look at step \(turn)", responseId: "t\(turn)"),

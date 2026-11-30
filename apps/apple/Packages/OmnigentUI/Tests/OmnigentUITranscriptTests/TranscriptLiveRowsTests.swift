@@ -291,4 +291,51 @@
       #expect(copiedText() == "ABCD-1234")
     }
   }
+
+  extension TranscriptLiveRowsTests {
+    @Test("Taking over a paging jump shows older pages at the reader's anchor during the gesture")
+    func scrollingTakesOverPagingJump() async throws {
+      let rows = LiveRowsSource(TranscriptFixture.turns(30, startingAt: 10))
+      let conversation = LiveConversation.rowless(hasMore: true)
+      var actions = ConversationActions()
+      actions.loadOlder = { [log] in log.add("older") }
+      let window = transcriptScreen(
+        TableTranscriptHost(conversation: conversation, actions: actions, rows: rows.reader),
+        width: 900, height: 500)
+      defer { window.close() }
+      try await letOpeningEnd(window)
+      let driver = TranscriptScrollDriver(screen: window)
+      let scrollView = try #require(driver.scrollView)
+      let controller = try #require(driver.tableController)
+      controller.jumpToTop()
+      #expect(log.entries == ["older"])
+      conversation.state.isLoadingHistory = true
+      try await letTasksRun(window)
+
+      window.liveScroll(scrollView, began: true)
+      defer { window.liveScroll(scrollView, began: false) }
+      driver.move(to: driver.offset - 60)
+      let anchor = try #require(controller.readingAnchor())
+      rows.prepend(TranscriptFixture.turns(2, startingAt: 4))
+      conversation.state.isLoadingHistory = false
+      conversation.state.historyReads += 1
+      #expect(await window.waitUntil { controller.model.index(of: "u4") != nil })
+      #expect(!controller.position.seeksTop)
+      #expect(log.entries == ["older"])
+      #expect(controller.readingAnchor()?.id == anchor.id)
+      #expect(abs((controller.readingAnchor()?.offset ?? .infinity) - anchor.offset) < 1)
+
+      // Continue the same gesture into the new page and receive another above it.
+      let row = try #require(controller.model.index(of: "u4"))
+      driver.move(to: controller.tableView.rect(ofRow: row).minY + 10)
+      #expect(log.entries == ["older", "older"])
+      let continued = try #require(controller.readingAnchor())
+      try await rows.readPage(
+        TranscriptFixture.turns(2), of: conversation, hasMore: false, on: window)
+      #expect(await window.waitUntil { controller.model.index(of: "u0") != nil })
+      #expect(controller.follow.isUserScrolling)
+      #expect(controller.readingAnchor()?.id == continued.id)
+      #expect(abs((controller.readingAnchor()?.offset ?? .infinity) - continued.offset) < 1)
+    }
+  }
 #endif

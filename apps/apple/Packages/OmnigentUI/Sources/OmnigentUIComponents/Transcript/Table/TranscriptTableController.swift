@@ -209,7 +209,7 @@
     /// Takes a SwiftUI update: the rows and the conversation, and the environment the cells
     /// render in until the environment's own feed hands it over.
     func update(
-      rows: [TranscriptTableRow], state: ConversationViewState, actions: ConversationActions,
+      rows: TranscriptTableRows, state: ConversationViewState, actions: ConversationActions,
       isCLI: Bool, environment values: EnvironmentValues
     ) {
       if environment.values == nil { environment.values = values }
@@ -279,25 +279,6 @@
       frameLatestTurn()
       checkOlderHistory()
       return true
-    }
-
-    /// Puts a change into the table without animation; kept rows on screen show their new
-    /// content and are measured now, in this pass.
-    func apply(_ change: TranscriptTableChange) {
-      withoutAnimation {
-        tableView.beginUpdates()
-        if !change.removed.isEmpty {
-          tableView.removeRows(at: IndexSet(integersIn: change.removed), withAnimation: [])
-        }
-        if !change.inserted.isEmpty {
-          tableView.insertRows(at: IndexSet(integersIn: change.inserted), withAnimation: [])
-        }
-        tableView.endUpdates()
-      }
-      if !change.removed.isEmpty { pool.keep(only: Set(model.ids)) }
-      // Rows above moved the indices the idle measuring had reached.
-      if !change.removed.isEmpty || !change.inserted.isEmpty { prefetchCursor = nil }
-      showChanged(change.changed)
     }
 
     // MARK: Data source and delegate

@@ -160,7 +160,7 @@
     /// Takes a SwiftUI update: the rows and the conversation, and the environment the cells
     /// render in until the environment's own feed hands it over.
     func update(
-      rows: [TranscriptTableRow], state: ConversationViewState, actions: ConversationActions,
+      rows: TranscriptTableRows, state: ConversationViewState, actions: ConversationActions,
       isCLI: Bool, environment values: EnvironmentValues
     ) {
       _ = collectionView

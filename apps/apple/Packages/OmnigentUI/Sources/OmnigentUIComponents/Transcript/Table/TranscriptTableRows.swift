@@ -1,0 +1,89 @@
+/// A validated sequence of settled table rows. Retained spans let a page prepend skip older comparisons.
+nonisolated final class TranscriptTableHistory: Sendable {
+  final class Identity: Sendable {}
+  struct Retained: Sendable {
+    let identity: Identity
+    let oldStart: Int
+    let newStart: Int
+  }
+  let identity = Identity()
+  let rows: [TranscriptTableRow]
+  let retained: Retained?
+
+  init(_ rows: [TranscriptTableRow], retained: Retained? = nil) {
+    self.rows = rows
+    self.retained = retained
+  }
+}
+
+/// The table can share already folded and decorated turns between output updates.
+nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
+  var header: TranscriptTableRow?
+  var history: TranscriptTableHistory?
+  var tail: [TranscriptTableRow] = []
+  let startIndex = 0
+  var endIndex: Int { (header == nil ? 0 : 1) + (history?.rows.count ?? 0) + tail.count }
+
+  subscript(index: Int) -> TranscriptTableRow {
+    if index == 0, let header { return header }
+    let offset = index - (header == nil ? 0 : 1)
+    if let history, offset < history.rows.count { return history.rows[offset] }
+    return tail[offset - (history?.rows.count ?? 0)]
+  }
+}
+
+/// How the table's rows changed between two updates: one run of rows replaced (rows added at
+/// either end, a page of history above, a sent row's echo), and the rows kept whose content
+/// changed (a streamed answer, a decoration that moved).
+nonisolated struct TranscriptTableChange: Equatable, Sendable {
+  /// Old indices of the rows taken out.
+  var removed: Range<Int>
+  /// New indices of the rows put in their place.
+  var inserted: Range<Int>
+  /// New indices of kept rows whose content changed.
+  var changed: [Int]
+
+  var orderChanged: Bool { !removed.isEmpty || !inserted.isEmpty }
+  var isEmpty: Bool { !orderChanged && changed.isEmpty }
+
+  /// The change from `old` to `new`, matched by id from both ends.
+  static func between(_ old: TranscriptTableRows, _ new: TranscriptTableRows) -> Self {
+    if let retained = new.history?.retained, retained.identity === old.history?.identity,
+      old.tail.count == new.tail.count,
+      zip(old.tail, new.tail).allSatisfy({ $0.id == $1.id })
+    {
+      var changed = old.header == new.header ? [] : [0]
+      let tailStart = new.endIndex - new.tail.count
+      for index in new.tail.indices where old.tail[index] != new.tail[index] {
+        changed.append(tailStart + index)
+      }
+      return Self(
+        removed: 1..<(1 + retained.oldStart), inserted: 1..<(1 + retained.newStart),
+        changed: changed)
+    }
+    let shorter = min(old.count, new.count)
+    // The header can change independently of a reused history and always keeps its id.
+    let settledEnd = old.history.flatMap { $0 === new.history ? 1 + $0.rows.count : nil } ?? 0
+    var prefix = settledEnd
+    while prefix < shorter, old[prefix].id == new[prefix].id { prefix += 1 }
+    var suffix = 0
+    while suffix < shorter - prefix,
+      old[old.count - 1 - suffix].id == new[new.count - 1 - suffix].id
+    {
+      suffix += 1
+    }
+    var changed: [Int] = []
+    if settledEnd > 0, old.header != new.header { changed.append(0) }
+    for index in settledEnd..<prefix where old[index].content != new[index].content {
+      changed.append(index)
+    }
+    for offset in 0..<suffix {
+      let oldIndex = old.count - suffix + offset
+      let newIndex = new.count - suffix + offset
+      if old[oldIndex].content != new[newIndex].content { changed.append(newIndex) }
+    }
+    return Self(
+      removed: prefix..<(old.count - suffix), inserted: prefix..<(new.count - suffix),
+      changed: changed)
+  }
+}

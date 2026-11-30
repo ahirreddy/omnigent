@@ -220,10 +220,7 @@
       let state = rowsState
       pacer.warmup.warm(state.rows)
       let isCLI = appearance.isCLI
-      let rows = TranscriptTableRow.rows(
-        for: state,
-        layout: isCLI ? .cli(layout.blocks(for: state)) : .chat(layout.entries(for: state)),
-        offersOlder: actions.loadOlder != nil)
+      let rows = layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
       return TranscriptTableList(
         rows: rows, state: state, actions: actions, isCLI: isCLI, controller: controller
       )
@@ -237,7 +234,8 @@
         }
       #endif
       // Previous and next need a second message to move between.
-      .onChange(of: state.rows.count { $0.role == .user } > 1, initial: true) { _, several in
+      .onChange(of: state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2, initial: true)
+      { _, several in
         if keys.hasUserMessages != several { keys.hasUserMessages = several }
       }
       .modifier(PacedWhileShown(pacer: pacer))
@@ -293,7 +291,7 @@
 
   /// The controller's scroll view in the SwiftUI tree; each update hands it the rows.
   private struct TranscriptTableList {
-    let rows: [TranscriptTableRow]
+    let rows: TranscriptTableRows
     let state: ConversationViewState
     let actions: ConversationActions
     let isCLI: Bool

@@ -163,10 +163,11 @@
   struct TableTranscriptHost: View {
     let conversation: LiveConversation
     let actions: ConversationActions
+    var rows: LiveTranscriptRows?
 
     var body: some View {
       TableTranscriptView(
-        state: conversation.state, liveRows: nil, actions: actions,
+        state: conversation.state, liveRows: rows, actions: actions,
         scrollToLatestRequest: conversation.scrollRequest)
     }
   }

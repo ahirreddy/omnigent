@@ -66,6 +66,28 @@
       #expect(target.jumps == ["first u2", "second u2", "second u3"])
     }
 
+    @Test(
+      "following a distant turn centers its real button and keeps the neighboring turns clickable")
+    func followDistantTurn() throws {
+      let target = RailJumpTarget()
+      let model = TurnRailModel()
+      model.setTurns((0..<164).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
+      let screen = OffscreenWindow(RailHost(target: target, model: model), width: 400, height: 400)
+      defer { screen.close() }
+      model.setActive("u99")
+      screen.settle()
+      let point = CGPoint(x: tick(0).x, y: TurnRail.maxHeight / 2)
+      try screen.click(point)
+      try screen.click(CGPoint(x: point.x, y: point.y + TurnRail.pitch))
+      #expect(target.jumps == ["first u99", "first u100"])
+      let older = (-50..<0).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") }
+      model.setTurns(older + model.turns)
+      model.setActive("u119")
+      screen.settle()
+      try screen.click(point)
+      #expect(target.jumps.last == "first u119")
+    }
+
     @Test("the rail is as wide as the rows' gutter, so a click on a row's start is not a tick's")
     func railStaysInTheGutter() throws {
       let target = RailJumpTarget()

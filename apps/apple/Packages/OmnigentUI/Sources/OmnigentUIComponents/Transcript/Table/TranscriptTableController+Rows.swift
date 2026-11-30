@@ -3,6 +3,33 @@
   import SwiftUI
 
   extension TranscriptTableController {
+    /// Puts a change into the table without animation; kept rows on screen show their new
+    /// content and are measured now, in this pass.
+    func apply(_ change: TranscriptTableChange) {
+      if change.orderChanged {
+        // AppKit constrains a provisional viewport during insertion. Measure only where the
+        // reader actually lands after their anchor is restored.
+        let wasAdjusting = isAdjusting
+        if change.inserted.lowerBound == 1, change.inserted.count > change.removed.count {
+          isAdjusting = true
+        }
+        defer { isAdjusting = wasAdjusting }
+        withoutAnimation {
+          tableView.beginUpdates()
+          if !change.removed.isEmpty {
+            tableView.removeRows(at: IndexSet(integersIn: change.removed), withAnimation: [])
+          }
+          if !change.inserted.isEmpty {
+            tableView.insertRows(at: IndexSet(integersIn: change.inserted), withAnimation: [])
+          }
+          tableView.endUpdates()
+        }
+        if !change.removed.isEmpty { pool.keep(only: Set(model.ids)) }
+        prefetchCursor = nil
+      }
+      showChanged(change.changed)
+    }
+
     // MARK: Older history
 
     func checkOlderHistory() {

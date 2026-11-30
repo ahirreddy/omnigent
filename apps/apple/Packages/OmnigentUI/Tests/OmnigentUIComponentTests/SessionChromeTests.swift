@@ -16,7 +16,7 @@
   /// A window's session and tabs, changed from the test.
   @MainActor
   @Observable
-  private final class ChromeModel {
+  final class ChromeModel {
     var shownID = "chat"
     var split: TabSplitState?
     var hasSession = true
@@ -147,10 +147,13 @@
       SystemSideEffects.reset()
     }
 
-    private func window(_ model: ChromeModel, width: CGFloat = 1_200) async throws
+    func window(_ model: ChromeModel, width: CGFloat = 1_200, reduceMotion: Bool = false)
+      async throws
       -> OffscreenWindow<AnyView>
     {
-      let screen = OffscreenWindow(AnyView(ChromeHost(model: model)), width: width, height: 600)
+      let screen = OffscreenWindow(
+        AnyView(ChromeHost(model: model).environment(\._accessibilityReduceMotion, reduceMotion)),
+        width: width, height: 600)
       let frame = screen.window.frame
       screen.window.contentView = nil
       screen.window.styleMask = [.titled, .resizable, .fullSizeContentView]
@@ -215,7 +218,7 @@
     }
 
     /// The right panel's column while it shows.
-    private func panel(_ screen: OffscreenWindow<AnyView>) -> CGRect? {
+    func panel(_ screen: OffscreenWindow<AnyView>) -> CGRect? {
       let splits = screen.allViews.compactMap { $0 as? NSSplitView }
       let shown = splits.first {
         $0.arrangedSubviews.count == 2 && !$0.isSubviewCollapsed($0.arrangedSubviews[1])

@@ -99,35 +99,6 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
 }
 
 extension TranscriptTableRow {
-  /// The transcript's rows in one style's layout.
-  enum Layout {
-    case chat([SegmentEntry])
-    case cli([CLIBlockEntry])
-  }
-
-  /// The table's rows for `state`: the header, the rows in order, then the footer.
-  /// - Parameters:
-  ///   - state: The conversation, with the rows the list shows.
-  ///   - layout: Its segments in the chat style, or its blocks in the CLI style.
-  ///   - offersOlder: The host can load older history.
-  /// - Returns: One row per segment or block, between the header and the footer.
-  static func rows(
-    for state: ConversationViewState, layout: Layout, offersOlder: Bool
-  ) -> [Self] {
-    let body: [Self]
-    let isCLI: Bool
-    switch layout {
-    case .chat(let entries):
-      body = entries.map { Self(.segment($0)) }
-      isCLI = false
-    case .cli(let blocks):
-      body = blocks.map { Self(.block($0)) }
-      isCLI = true
-    }
-    let header = header(for: state, isCLI: isCLI, isEmpty: body.isEmpty, offersOlder)
-    return [Self(.header(header))] + body + [Self(.footer(footer(for: state, isCLI: isCLI)))]
-  }
-
   static func header(
     for state: ConversationViewState, isCLI: Bool, isEmpty: Bool, _ offersOlder: Bool
   ) -> TranscriptTableHeader {
@@ -163,45 +134,6 @@ extension TranscriptTableRow {
     footer.turnFailure = failures.turnFailure
     footer.sessionError = failures.sessionError
     return footer
-  }
-}
-
-/// How the table's rows changed between two updates: one run of rows replaced (rows added at
-/// either end, a page of history above, a sent row's echo), and the rows kept whose content
-/// changed (a streamed answer, a decoration that moved).
-nonisolated struct TranscriptTableChange: Equatable, Sendable {
-  /// Old indices of the rows taken out.
-  var removed: Range<Int>
-  /// New indices of the rows put in their place.
-  var inserted: Range<Int>
-  /// New indices of kept rows whose content changed.
-  var changed: [Int]
-
-  var isEmpty: Bool { removed.isEmpty && inserted.isEmpty && changed.isEmpty }
-
-  /// The change from `old` to `new`, matched by id from both ends.
-  static func between(_ old: [TranscriptTableRow], _ new: [TranscriptTableRow]) -> Self {
-    let shorter = min(old.count, new.count)
-    var prefix = 0
-    while prefix < shorter, old[prefix].id == new[prefix].id { prefix += 1 }
-    var suffix = 0
-    while suffix < shorter - prefix,
-      old[old.count - 1 - suffix].id == new[new.count - 1 - suffix].id
-    {
-      suffix += 1
-    }
-    var changed: [Int] = []
-    for index in 0..<prefix where old[index].content != new[index].content {
-      changed.append(index)
-    }
-    for offset in 0..<suffix {
-      let oldIndex = old.count - suffix + offset
-      let newIndex = new.count - suffix + offset
-      if old[oldIndex].content != new[newIndex].content { changed.append(newIndex) }
-    }
-    return Self(
-      removed: prefix..<(old.count - suffix), inserted: prefix..<(new.count - suffix),
-      changed: changed)
   }
 }
 
@@ -303,23 +235,35 @@ nonisolated struct TranscriptRowHeights: Sendable {
 /// The table's rows with their content versions and heights: what the table asks for each row,
 /// kept apart from AppKit so tests can drive it.
 nonisolated struct TranscriptTableModel: Sendable {
-  private(set) var rows: [TranscriptTableRow] = []
+  private(set) var rows = TranscriptTableRows()
   private(set) var ids: [String] = []
   private var indexByID: [String: Int] = [:]
   /// Each row's content version, raised when the content under its id changes.
   private var versions: [String: Int] = [:]
   private(set) var heights = TranscriptRowHeights()
   /// The heights the table was last given, by row id.
-  private var provided: [String: CGFloat] = [:]
+  private struct GivenHeight: Sendable {
+    let height: CGFloat
+    let width: CGFloat
+    let version: Int
+  }
+  private var provided: [String: GivenHeight] = [:]
   /// The width rows are laid out at.
   private(set) var width: CGFloat = 0
 
   /// Takes the rows of an update.
   /// - Returns: How they changed.
-  mutating func replaceRows(_ new: [TranscriptTableRow]) -> TranscriptTableChange {
+  mutating func replaceRows(_ new: TranscriptTableRows) -> TranscriptTableChange {
     let change = TranscriptTableChange.between(rows, new)
-    guard !change.isEmpty else { return change }
+    guard !change.isEmpty else {
+      if rows.history !== new.history { rows = new }
+      return change
+    }
     for index in change.changed { versions[new[index].id, default: 0] += 1 }
+    guard change.orderChanged else {
+      rows = new
+      return change
+    }
     // A row taken out and put back in the same change keeps its version unless it changed.
     let replaced = Dictionary(
       rows[change.removed].map { ($0.id, $0.content) }, uniquingKeysWith: { first, _ in first })
@@ -332,8 +276,11 @@ nonisolated struct TranscriptTableModel: Sendable {
       }
     }
     rows = new
-    ids = new.map(\.id)
-    indexByID = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+    for id in replaced.keys { indexByID[id] = nil }
+    ids.replaceSubrange(change.removed, with: new[change.inserted].map(\.id))
+    let shiftedEnd =
+      change.removed.count == change.inserted.count ? change.inserted.upperBound : ids.count
+    for index in change.inserted.lowerBound..<shiftedEnd { indexByID[ids[index]] = index }
     if !change.removed.isEmpty {
       let kept = Set(ids)
       heights.keep(only: kept)
@@ -359,22 +306,31 @@ nonisolated struct TranscriptTableModel: Sendable {
 
   func index(of id: String) -> Int? { indexByID[id] }
 
-  func version(at index: Int) -> Int { versions[rows[index].id] ?? 0 }
+  func version(at index: Int) -> Int { versions[ids[index]] ?? 0 }
 
   /// The height row `index` is laid out at.
   func height(at index: Int) -> CGFloat { heights.height(of: rows[index], width: width) }
 
   /// The height for the table to lay row `index` out at, remembered as what it was given.
   mutating func provideHeight(at index: Int) -> CGFloat {
-    let height = height(at: index)
-    provided[rows[index].id] = height
+    let id = ids[index]
+    let version = versions[id] ?? 0
+    let height: CGFloat
+    if let measured = heights.measurement(of: id) {
+      height = measured.height
+    } else if let given = provided[id], given.version == version, given.width == width {
+      return given.height
+    } else {
+      height = heights.estimate(rows[index], width: width)
+    }
+    provided[id] = GivenHeight(height: height, width: width, version: version)
     return height
   }
 
   /// The height the list was last given for row `index`, so laying rows out again after others
   /// arrive keeps theirs while estimates move; a row never given one gets its height now.
   mutating func givenHeight(at index: Int) -> CGFloat {
-    if let given = provided[rows[index].id] { return given }
+    if let given = provided[ids[index]] { return given.height }
     return provideHeight(at: index)
   }
 
@@ -385,7 +341,7 @@ nonisolated struct TranscriptTableModel: Sendable {
 
   /// Whether row `index` needs measuring: never measured, or for other content or width.
   func needsMeasure(at index: Int) -> Bool {
-    !heights.isCurrent(rows[index].id, version: version(at: index), width: width)
+    !heights.isCurrent(ids[index], version: version(at: index), width: width)
   }
 
   /// Records row `index`'s measured height.
@@ -395,6 +351,6 @@ nonisolated struct TranscriptTableModel: Sendable {
     let row = rows[index]
     heights.record(height, for: row, version: version(at: index), width: width)
     guard let given = provided[row.id] else { return false }
-    return abs(given - height) >= 0.5
+    return abs(given.height - height) >= 0.5
   }
 }

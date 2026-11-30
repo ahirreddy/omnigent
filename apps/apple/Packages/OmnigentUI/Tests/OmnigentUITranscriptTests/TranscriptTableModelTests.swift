@@ -8,9 +8,8 @@ import Testing
 @Suite("Transcript table model")
 @MainActor
 struct TranscriptTableModelTests {
-  private func rows(_ state: ConversationViewState) -> [TranscriptTableRow] {
-    TranscriptTableRow.rows(
-      for: state, layout: .chat(TranscriptLayoutMemo().entries(for: state)), offersOlder: true)
+  private func rows(_ state: ConversationViewState) -> TranscriptTableRows {
+    TranscriptLayoutMemo().tableRows(for: state, isCLI: false, offersOlder: true)
   }
 
   private func state(turns: Int, startingAt first: Int = 0) -> ConversationViewState {
@@ -40,7 +39,14 @@ struct TranscriptTableModelTests {
 
     // New content under the same id: measured again, the old height standing in until then.
     conversation.rows[3].text += "\n\nOne more paragraph"
+    let previousOrder = model.ids
     let change = model.replaceRows(rows(conversation))
+    let keptOrder = previousOrder.withUnsafeBufferPointer { previous in
+      model.ids.withUnsafeBufferPointer {
+        Int(bitPattern: $0.baseAddress) == Int(bitPattern: previous.baseAddress)
+      }
+    }
+    #expect(keptOrder, "A content update keeps the row order used by the turn rail")
     #expect(change.changed == [answer])
     #expect(change.inserted.isEmpty && change.removed.isEmpty)
     #expect(model.needsMeasure(at: answer))
@@ -55,6 +61,84 @@ struct TranscriptTableModelTests {
     #expect(narrowed)
     #expect(model.needsMeasure(at: question))
     #expect(model.height(at: question) == 40)
+  }
+
+  @Test(
+    "The open turn reuses settled rows until a historical row changes", arguments: [false, true])
+  func settledHistory(isCLI: Bool) throws {
+    let memo = TranscriptLayoutMemo()
+    var conversation = state(turns: 4)
+    var model = TranscriptTableModel()
+    func snapshot() -> TranscriptTableRows {
+      memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: true)
+    }
+    let initial = snapshot()
+    let history = try #require(initial.history)
+    _ = model.replaceRows(initial)
+    conversation.rows[7].text += " More output."
+    conversation.hasMoreHistory = true
+    let streamed = snapshot()
+    #expect(streamed.history === history)
+    let change = model.replaceRows(streamed)
+    #expect(change.changed.contains(0))
+    #expect(change.changed.contains(try #require(model.index(of: "a3"))))
+    #expect(!change.orderChanged)
+    conversation.rows[1].text += " Corrected."
+    let corrected = snapshot()
+    #expect(corrected.history !== history)
+    let changed = model.replaceRows(corrected)
+    #expect(changed.changed.contains(try #require(model.index(of: "a0"))))
+    #expect(
+      Array(model.rows)
+        == Array(
+          TranscriptLayoutMemo().tableRows(for: conversation, isCLI: isCLI, offersOlder: true)))
+  }
+
+  @Test(
+    "An older page folds the partial first turn and retains only matching complete turns",
+    arguments: [false, true])
+  func pageIntoPartialTurn(correctsOlderAnswer: Bool) throws {
+    let full = TranscriptBenchmarks.rows(turns: 8)
+    var conversation = TranscriptBenchmarks.conversation(Array(full.dropFirst(6)), running: false)
+    let memo = TranscriptLayoutMemo()
+    let first = memo.tableRows(for: conversation, isCLI: false, offersOlder: true)
+    let prior = try #require(first.history)
+    var model = TranscriptTableModel()
+    _ = model.replaceRows(first)
+    conversation.rows = full
+    if correctsOlderAnswer { conversation.rows[15].text += " Corrected." }
+    let page = memo.tableRows(for: conversation, isCLI: false, offersOlder: true)
+    #expect((page.history?.retained?.identity === prior.identity) == !correctsOlderAnswer)
+    #expect(
+      Array(page)
+        == Array(
+          TranscriptLayoutMemo().tableRows(for: conversation, isCLI: false, offersOlder: true)))
+    let change = model.replaceRows(page)
+    #expect(change.orderChanged)
+    let answer = try #require(model.index(of: "a4"))
+    #expect(model.version(at: answer) == (correctsOlderAnswer ? 1 : 0))
+  }
+
+  @Test("A newly loaded tool call can still pair with a result in the retained turns")
+  func pageCrossingToolCall() {
+    let result = Row(
+      id: "result", role: .tool, activity: Activity(kind: .toolResult, title: "read"),
+      callId: "call")
+    let call = Row(
+      id: "request", role: .tool, activity: Activity(kind: .toolCall, title: "read"), callId: "call"
+    )
+    var conversation = state(turns: 3)
+    conversation.rows.insert(result, at: 1)
+    let memo = TranscriptLayoutMemo()
+    _ = memo.tableRows(for: conversation, isCLI: false, offersOlder: true)
+    conversation.rows.insert(
+      contentsOf: [TranscriptFixture.user("earlier", "Read the file"), call], at: 0)
+    let page = memo.tableRows(for: conversation, isCLI: false, offersOlder: true)
+    #expect(page.history?.retained == nil)
+    #expect(
+      Array(page)
+        == Array(
+          TranscriptLayoutMemo().tableRows(for: conversation, isCLI: false, offersOlder: true)))
   }
 
   @Test("Rows are matched by id from both ends")
@@ -97,6 +181,11 @@ struct TranscriptTableModelTests {
     model.record(model.height(at: near) * 3, at: near)
     #expect(model.height(at: far) > given * 2)
     #expect(model.givenHeight(at: far) == given)
+    #expect(model.provideHeight(at: far) == given)
+    _ = model.setWidth(340)
+    #expect(model.provideHeight(at: far) == model.height(at: far))
+    model.record(given + 50, at: far)
+    #expect(model.provideHeight(at: far) == given + 50)
     let fresh = try #require(model.index(of: "u0"))
     #expect(model.givenHeight(at: fresh) == model.height(at: fresh))
   }

@@ -102,7 +102,11 @@
       var noted = IndexSet()
       var reloaded = IndexSet()
       for index in indexes {
-        guard let cell = realizedCell(at: index) else { continue }
+        guard let cell = realizedCell(at: index) else {
+          // The history button and spinner can change height above every visible row.
+          if index == 0, measureKeeping(index) { noted.insert(index) }
+          continue
+        }
         if case .native? = cell.kind, cell.kind != cellKind(at: index) {
           if measureKeeping(index) { noted.insert(index) }
           reloaded.insert(index)

@@ -10,29 +10,56 @@
 
   /// Main-thread time of scroll steps over a long, seeded-like conversation, offscreen. Run with
   /// `OMNIGENT_BENCH=1 swift test --package-path apps/apple/Packages/OmnigentUI --filter
-  /// TranscriptScrollBenchmarks`; each prints its numbers.
+  /// TranscriptScrollBenchmarks`. Set `OMNIGENT_BENCH_HZ=120` for an 8.33 ms frame budget.
   @Suite("Transcript scroll benchmarks", .serialized)
   @MainActor
   struct TranscriptScrollBenchmarks {
-    private static let turns = 150
+    private static let list =
+      TranscriptListKind(rawValue: ProcessInfo.processInfo.environment["OMNIGENT_BENCH_LIST"] ?? "")
+      ?? .table
     private static let width: CGFloat = 1200
     private static let height: CGFloat = 800
     private static let step: CGFloat = 60
+    private static let interval =
+      1.0 / (ProcessInfo.processInfo.environment["OMNIGENT_BENCH_HZ"] == "120" ? 120.0 : 60.0)
 
-    private func open() async throws -> (OffscreenWindow<AnyView>, NSScrollView) {
+    private struct Mounted {
+      let window: OffscreenWindow<AnyView>
+      let scroll: NSScrollView
+      let conversation: LiveConversation
+    }
+
+    private func open(
+      turns: Int = 150, startingAt first: Int = 1, list: TranscriptListKind = .table,
+      streaming: Bool = false
+    )
+      async throws -> Mounted
+    {
       Theme.Timing.scale = 0.1
       defer { Theme.Timing.scale = 1 }
+      var rows = TranscriptBenchmarks.rows(turns: turns, startingAt: first)
+      if streaming { rows[rows.count - 1].isStreaming = true }
       let conversation = LiveConversation(
-        ConversationViewState(
-          header: TranscriptFixture.header, rows: TranscriptBenchmarks.rows(turns: Self.turns)))
+        TranscriptBenchmarks.conversation(rows, running: streaming))
       let window = transcriptScreen(
-        DockedTranscriptHost(
-          conversation: conversation, pane: TranscriptPane(width: Self.width, dock: 68)),
+        Group {
+          if list == .table {
+            TableTranscriptHost(conversation: conversation, actions: ConversationActions())
+          } else {
+            LiveTranscriptHost(conversation: conversation, actions: ConversationActions())
+          }
+        }
+        .messageRenderer(for: list)
+        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: 68) },
         width: Self.width, height: Self.height)
       window.settle(0.5)
       try await letOpeningEnd(window)
       let scrollView = try #require(TranscriptScrollDriver(screen: window).scrollView)
-      return (window, scrollView)
+      if list == .table {
+        _ = try #require(
+          (scrollView.documentView as? NSTableView)?.delegate as? TranscriptTableController)
+      }
+      return Mounted(window: window, scroll: scrollView, conversation: conversation)
     }
 
     /// Moves the clip view by `step`, then runs a frame of the main run loop, as a scroll event
@@ -41,7 +68,11 @@
       let clip = scrollView.contentView
       clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + step))
       scrollView.reflectScrolledClipView(clip)
-      RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.0 / 60))
+      runFrame()
+    }
+
+    private func runFrame() {
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: Self.interval))
     }
 
     /// The main thread's CPU milliseconds for each of `steps` moves, with the main actor's
@@ -64,10 +95,11 @@
       let median = sorted[sorted.count / 2]
       let slowTenth = sorted[sorted.count * 9 / 10]
       let format = { (value: Double) in value.formatted(.number.precision(.fractionLength(2))) }
+      let overBudget = times.count { $0 > Self.interval * 1000 }
       print(
         "BENCH \(name): \(times.count) steps, median \(format(median)) ms, slowest tenth "
           + "\(format(slowTenth)) ms, max \(format(sorted.last ?? 0)) ms, total "
-          + "\(format(times.reduce(0, +))) ms; first three "
+          + "\(format(times.reduce(0, +))) ms; \(overBudget) over budget; first three "
           + times.prefix(3).map(format).joined(separator: ", "))
     }
 
@@ -75,8 +107,81 @@
       "benchmark: scroll steps over built rows, and off the bottom",
       .enabled(if: TranscriptBenchmarks.isEnabled))
     func scrollSteps() async throws {
+      try await overTranscriptList(Self.list) { try await measureSteps() }
+    }
+
+    @Test(
+      "benchmark: streaming while reading a long native table",
+      .enabled(if: TranscriptBenchmarks.isEnabled))
+    func streamWhileReading() async throws {
+      let mounted = try await open(turns: 500, streaming: true)
+      let (window, scroll) = (mounted.window, mounted.scroll)
+      let conversation = mounted.conversation
+      defer { window.close() }
+      let table = try #require(scroll.documentView as? NSTableView)
+      let controller = try #require(table.delegate as? TranscriptTableController)
+      let anchor = try readMiddle(window, scroll: scroll, controller: controller)
+      let last = conversation.state.rows.count - 1
+      let tail = try #require(controller.model.index(of: conversation.state.rows[last].id))
+      var times: [Double] = []
+      for step in 1...24 {
+        let version = controller.model.version(at: tail)
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        conversation.state.rows[last].text += " word\(step)"
+        conversation.state.revision += 1
+        runFrame()
+        await Task.yield()
+        times.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+        #expect(controller.model.version(at: tail) == version + 1)
+      }
+      #expect(controller.readingAnchor() == anchor)
+      summary("delta while reading, 500 turns", times)
+    }
+
+    private func readMiddle(
+      _ window: OffscreenWindow<AnyView>, scroll: NSScrollView,
+      controller: TranscriptTableController
+    ) throws -> TranscriptTableController.ReadingAnchor {
+      let driver = TranscriptScrollDriver(screen: window)
+      window.liveScroll(scroll, began: true)
+      driver.move(to: driver.maximumOffset * 0.5)
+      window.liveScroll(scroll, began: false)
+      window.settle(0.1)
+      return try #require(controller.readingAnchor())
+    }
+
+    @Test(
+      "benchmark: paging 200 older items ahead of the reader",
+      .enabled(if: TranscriptBenchmarks.isEnabled))
+    func prependWhileReading() async throws {
+      let mounted = try await open(turns: 500, startingAt: 301)
+      let (window, scroll) = (mounted.window, mounted.scroll)
+      let conversation = mounted.conversation
+      defer { window.close() }
+      let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
+      let anchor = try readMiddle(window, scroll: scroll, controller: controller)
+      var times: [Double] = []
+      for first in stride(from: 251, through: 1, by: -50) {
+        let older = TranscriptBenchmarks.rows(turns: 50, startingAt: first)
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        conversation.state.rows.insert(contentsOf: older, at: 0)
+        conversation.state.revision += 1
+        conversation.state.historyReads += 1
+        runFrame()
+        await Task.yield()
+        times.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+        #expect(controller.model.index(of: older[0].id) == 1)
+        let current = controller.readingAnchor()
+        #expect(current?.id == anchor.id)
+        #expect(abs((current?.offset ?? .infinity) - anchor.offset) < 0.5)
+      }
+      summary("200-item page ahead of 500+ turns", times)
+    }
+
+    private func measureSteps() async throws {
       for round in 1...3 {
-        let (window, scrollView) = try await open()
+        let mounted = try await open(list: Self.list)
+        let (window, scrollView) = (mounted.window, mounted.scroll)
         defer { window.close() }
         // A gesture that ends at the bottom follows the newest row again.
         window.liveScroll(scrollView, began: true)

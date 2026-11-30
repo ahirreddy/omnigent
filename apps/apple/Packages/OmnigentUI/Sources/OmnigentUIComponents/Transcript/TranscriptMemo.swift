@@ -19,20 +19,13 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
   }
 }
 
-/// One CLI block with its message decorations.
-nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
-  let block: CLIBlock
-  let decorations: [String: MessageDecoration]
-
-  var id: String { block.id }
-}
-
 /// The transcript's folded layout, computed once per change of the rows and the values the
 /// decorations read, not on every body pass. Between changes the same arrays are returned, so
 /// SwiftUI's comparison of the row lists is an identity check instead of a deep one.
 @MainActor
 final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
+    var revision: UInt64
     var sessionID: String
     var rows: [Row]
     var isRunning: Bool
@@ -43,6 +36,7 @@ final class TranscriptLayoutMemo {
     var pullRequests: ChatPullRequestReferences
 
     init(_ state: ConversationViewState) {
+      revision = state.revision
       sessionID = state.header.id
       rows = state.rows
       isRunning = state.header.status == .running
@@ -55,7 +49,7 @@ final class TranscriptLayoutMemo {
   }
 
   /// What message decorations read besides the rows.
-  private struct DecorationInputs: Equatable {
+  struct DecorationInputs: Equatable {
     var lastAnswerID: String?
     var timestamps: [String: Date]
     var turnDurations: [String: TimeInterval]
@@ -67,25 +61,27 @@ final class TranscriptLayoutMemo {
   /// The rows before the last user message, folded and decorated. While they and their
   /// decorations are unchanged, a streamed delta folds only the open turn instead of the whole
   /// transcript.
-  private struct Prefix {
-    var rows: [Row]
+  struct Prefix {
+    var rows: ArraySlice<Row>
     var decorations: DecorationInputs
     var responseIDs: Set<String>
+    var callIDs: Set<String>
     var entries: [SegmentEntry]
     var turns: [TranscriptTurn]
     /// The CLI blocks of ``entries``, made the first time the CLI style asks (never empty
     /// once made: the prefix holds at least one turn).
     var blocks: [CLIBlockEntry] = []
+    var tableHistory: (isCLI: Bool, history: TranscriptTableHistory)?
   }
 
-  private var toolRuns = ToolRunPresentation()
+  var toolRuns = ToolRunPresentation()
   private var inputs: Inputs?
-  private var prefix: Prefix?
-  /// ``cachedEntries`` start with the prefix's entries.
-  private var entriesUsePrefix = false
+  var prefix: Prefix?
+  /// The table reads the prefix and open turn separately. The fallback stack asks for a flat list.
+  var tailEntries: [SegmentEntry] = []
+  private var tailBlocks: [CLIBlockEntry] = []
   private var cachedEntries: [SegmentEntry] = []
   private var cachedBlocks: [CLIBlockEntry] = []
-  private var hasBlocks = false
   /// The user turns; kept (the same array) while a delta changes only the open answer.
   private var cachedTurns: [TranscriptTurn] = []
   /// The turns after the prefix's, and whether ``cachedTurns`` start with the prefix's.
@@ -103,7 +99,10 @@ final class TranscriptLayoutMemo {
   /// - Returns: The segments, the same array while the inputs are unchanged.
   func entries(for state: ConversationViewState) -> [SegmentEntry] {
     refresh(state)
-    return cachedEntries
+    if !cachedEntries.isEmpty { return cachedEntries }
+    let entries = prefix.map { $0.entries + tailEntries } ?? tailEntries
+    cachedEntries = entries
+    return entries
   }
 
   /// The CLI transcript's blocks for `state`.
@@ -111,25 +110,24 @@ final class TranscriptLayoutMemo {
   /// - Returns: The blocks, the same array while the inputs are unchanged.
   func blocks(for state: ConversationViewState) -> [CLIBlockEntry] {
     refresh(state)
-    if hasBlocks { return cachedBlocks }
-    // A streamed delta changes only the open turn: the settled turns' blocks (each with a
-    // formatted footer) are kept with the prefix, which resets when the last answer moves.
+    if !cachedBlocks.isEmpty { return cachedBlocks }
+    let tail = openBlocks(for: state)
+    let blocks = prefix.map { $0.blocks + tail } ?? tail
+    cachedBlocks = blocks
+    return blocks
+  }
+
+  func openBlocks(for state: ConversationViewState) -> [CLIBlockEntry] {
+    if !tailBlocks.isEmpty { return tailBlocks }
     let lastAnswerID =
       state.header.status == .running ? nil : TranscriptView.lastAnswerID(state.rows)
-    if entriesUsePrefix, var prefix {
-      if prefix.blocks.isEmpty {
-        prefix.blocks = Self.cliBlocks(
-          prefix.entries[...], state: state, lastAnswerID: lastAnswerID, closesLastTurn: true)
-        self.prefix = prefix
-      }
-      let tail = cachedEntries[prefix.entries.count...]
-      cachedBlocks =
-        prefix.blocks + Self.cliBlocks(tail, state: state, lastAnswerID: lastAnswerID)
-    } else {
-      cachedBlocks = Self.cliBlocks(cachedEntries[...], state: state, lastAnswerID: lastAnswerID)
+    if let entries = prefix?.entries, prefix?.blocks.isEmpty == true {
+      prefix?.blocks = Self.cliBlocks(
+        entries[...], state: state, lastAnswerID: lastAnswerID, closesLastTurn: true)
     }
-    hasBlocks = true
-    return cachedBlocks
+    let tail = Self.cliBlocks(tailEntries[...], state: state, lastAnswerID: lastAnswerID)
+    tailBlocks = tail
+    return tail
   }
 
   /// The rows' ids, top to bottom (the CLI blocks' in the CLI style): the same array while the
@@ -137,7 +135,7 @@ final class TranscriptLayoutMemo {
   func rowIDs(for state: ConversationViewState, isCLI: Bool) -> [String] {
     refresh(state)
     if let cachedIDs, cachedIDs.isCLI == isCLI { return cachedIDs.ids }
-    let ids = isCLI ? blocks(for: state).map(\.id) : cachedEntries.map(\.id)
+    let ids = isCLI ? blocks(for: state).map(\.id) : entries(for: state).map(\.id)
     cachedIDs = (isCLI, ids)
     return ids
   }
@@ -157,7 +155,7 @@ final class TranscriptLayoutMemo {
     }
   }
 
-  private func refresh(_ state: ConversationViewState) {
+  func refresh(_ state: ConversationViewState) {
     let current = Inputs(state)
     guard current != inputs else { return }
     let signpost = PerformanceSignposts.transcript.beginInterval("layout")
@@ -168,15 +166,15 @@ final class TranscriptLayoutMemo {
     }
     inputs = current
     computations += 1
+    cachedEntries = []
     cachedBlocks = []
-    hasBlocks = false
+    tailBlocks = []
     cachedIDs = nil
-    entriesUsePrefix = false
     let reusedPrefix = layOut(state, isRunning: current.isRunning)
     updateTurns(reusedPrefix: reusedPrefix)
   }
 
-  /// Folds and decorates the rows into ``cachedEntries``.
+  /// Folds and decorates the settled turns and the open turn.
   /// - Returns: Whether the folded prefix was reused.
   private func layOut(_ state: ConversationViewState, isRunning: Bool) -> Bool {
     let decorations = DecorationInputs(
@@ -190,7 +188,7 @@ final class TranscriptLayoutMemo {
       prefix = nil
       let segments = toolRuns.segments(
         for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
-      cachedEntries = Self.entries(segments, state, decorations)
+      tailEntries = Self.entries(segments, state, decorations)
       return false
     }
     let tailRows = state.rows[split...]
@@ -199,12 +197,15 @@ final class TranscriptLayoutMemo {
     let tailResponses = Set(tailRows.compactMap(\.responseId))
     if let prefix, prefix.decorations == decorations, prefix.rows.count == split,
       prefix.responseIDs.isDisjoint(with: tailResponses),
-      state.rows[..<split].elementsEqual(prefix.rows)
+      state.rows[..<split] == prefix.rows
     {
       prefixReuses += 1
-      entriesUsePrefix = true
-      cachedEntries = prefix.entries + Self.entries(tail, state, decorations)
+      tailEntries = Self.entries(tail, state, decorations)
       return true
+    }
+    if prependHistory(state, split: split, decorations: decorations, tailResponses: tailResponses) {
+      tailEntries = Self.entries(tail, state, decorations)
+      return false
     }
     let prefixRows = Array(state.rows[..<split])
     let head = toolRuns.segments(
@@ -216,15 +217,15 @@ final class TranscriptLayoutMemo {
       self.prefix = nil
       let all = toolRuns.segments(
         for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
-      cachedEntries = Self.entries(all, state, decorations)
+      tailEntries = Self.entries(all, state, decorations)
       return false
     }
     let headEntries = Self.entries(head, state, decorations)
     self.prefix = Prefix(
-      rows: prefixRows, decorations: decorations, responseIDs: responses, entries: headEntries,
+      rows: state.rows[..<split], decorations: decorations, responseIDs: responses,
+      callIDs: Set(prefixRows.compactMap(\.callId)), entries: headEntries,
       turns: Self.turns(headEntries[...]))
-    entriesUsePrefix = true
-    cachedEntries = headEntries + Self.entries(tail, state, decorations)
+    tailEntries = Self.entries(tail, state, decorations)
     return false
   }
 
@@ -239,12 +240,12 @@ final class TranscriptLayoutMemo {
   /// Keeps ``cachedTurns`` when the reused prefix is the one they were built from and the tail's
   /// turns are unchanged, so a streamed delta allocates nothing.
   private func updateTurns(reusedPrefix: Bool) {
-    guard entriesUsePrefix, let prefix else {
-      cachedTurns = Self.turns(cachedEntries[...])
+    guard let prefix else {
+      cachedTurns = Self.turns(tailEntries[...])
       turnsUsePrefix = false
       return
     }
-    let tail = Self.turns(cachedEntries[prefix.entries.count...])
+    let tail = Self.turns(tailEntries[...])
     if reusedPrefix, turnsUsePrefix, tail == tailTurns { return }
     cachedTurns = prefix.turns + tail
     tailTurns = tail
@@ -252,7 +253,7 @@ final class TranscriptLayoutMemo {
   }
 
   /// The user messages among `entries`, in order.
-  private static func turns(_ entries: ArraySlice<SegmentEntry>) -> [TranscriptTurn] {
+  static func turns(_ entries: ArraySlice<SegmentEntry>) -> [TranscriptTurn] {
     entries.compactMap { entry in
       guard case .item(.message(let row)) = entry.segment, row.role == .user else { return nil }
       return TranscriptTurn(id: entry.id, text: row.text)
@@ -260,7 +261,7 @@ final class TranscriptLayoutMemo {
   }
 
   /// `segments` with their message decorations and turn durations.
-  private static func entries(
+  static func entries(
     _ segments: [TurnSegment], _ state: ConversationViewState, _ inputs: DecorationInputs
   ) -> [SegmentEntry] {
     let turnAnswers = lastAnswerIDs(segments)

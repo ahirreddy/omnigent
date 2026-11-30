@@ -63,12 +63,17 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
       content.inspector(isPresented: relay.hand($isPresented)) {
         panel()
           .onGeometryChange(
-            for: CGFloat.self, of: { $0.size.width },
+            for: CGFloat.self, of: { [widenWindow] in widenWindow ? $0.size.width : 0 },
             action: { width in
               if width >= 260 { measuredWidth = width }
             }
           )
           .inspectorColumnWidth(min: 260, ideal: 360, max: 600)
+      }
+      .transaction(value: isPresented) { transaction in
+        // Lay out the chat and toolbar once at the inspector's final width.
+        transaction.animation = nil
+        transaction.disablesAnimations = true
       }
       .background {
         InspectorWindowSize(isPresented: isPresented, width: measuredWidth, enabled: widenWindow)

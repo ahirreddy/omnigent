@@ -56,8 +56,7 @@
       return LiveConversation(state)
     }
 
-    /// The transcript in a window, its scroll driver (whose `screen` is the window) and the
-    /// table's controller.
+    /// Mounts the transcript with its scroll driver and controller.
     private func screen(
       _ conversation: LiveConversation, rows: LiveRowsSource? = nil,
       actions: ConversationActions = ConversationActions(), focus: TranscriptFocus? = nil,
@@ -74,7 +73,6 @@
       return (driver, controller)
     }
 
-    /// Lets idle measuring run: it starts once the reader has been still a while.
     private func rest(_ window: OffscreenWindow<AnyView>) {
       window.run(for: TranscriptTableController.prefetchDelay + 0.3)
     }
@@ -147,6 +145,29 @@
       window.settle()
       #expect(isAtEnd(driver))
       #expect(controller.follow.follows)
+    }
+
+    @Test("A corrected answer stays under the reader while the newest answer changes")
+    func simultaneousSameIDEditsKeepReader() async throws {
+      let conversation = session(turns: 20)
+      let (driver, controller) = try await screen(conversation, renderer: .textKit)
+      let window = driver.screen
+      defer { window.close() }
+      let row = try #require(controller.model.index(of: "a18"))
+      try scroll(window, driver, to: controller.tableView.rect(ofRow: row).minY + 8)
+      let anchor = try #require(controller.readingAnchor())
+      #expect(anchor.id == "a18")
+      let cell = try #require(controller.realizedCell(at: row) as? TranscriptTableTextCell)
+      let raw = try #require(conversation.state.rows.firstIndex { $0.id == "a18" })
+      let tail = try #require(controller.model.index(of: "a-last"))
+      let version = controller.model.version(at: tail)
+      conversation.state.rows[raw].text += "\n\nA correction"
+      conversation.state.rows[conversation.state.rows.count - 1].text += " More output."
+      conversation.state.revision += 1
+      window.settle(0.1)
+      #expect(isReading(anchor, controller))
+      #expect(cell.message?.markdown.contains("A correction") == true)
+      #expect(controller.model.version(at: tail) == version + 1)
     }
 
     @Test("Leaving the end shows Jump to latest and coming back hides it, rendering no rows")
@@ -224,17 +245,26 @@
       let anchor = try #require(controller.readingAnchor())
       conversation.state.isLoadingHistory = true
       window.settle()
-      #expect(isReading(anchor, controller))
+      #expect(
+        isReading(anchor, controller),
+        "expected \(anchor), got \(String(describing: controller.readingAnchor()))")
       conversation.state.rows.insert(contentsOf: TranscriptFixture.turns(4), at: 0)
       conversation.state.revision += 1
       conversation.state.isLoadingHistory = false
       conversation.state.historyReads += 1
       window.settle()
-      #expect(isReading(anchor, controller))
+      #expect(
+        isReading(anchor, controller),
+        "expected \(anchor), got \(String(describing: controller.readingAnchor()))")
       #expect(driver.offset > 400)
+      controller.tableView.enumerateAvailableRowViews { _, row in
+        #expect(controller.realizedCell(at: row) != nil)
+      }
       // The new rows are measured as the reader scrolls up into them, and the row read stays.
       rest(window)
-      #expect(isReading(anchor, controller))
+      #expect(
+        isReading(anchor, controller),
+        "expected \(anchor), got \(String(describing: controller.readingAnchor()))")
     }
 
     @Test("Scrolling refills several screens ahead and continues only when an older page advances")
