@@ -3,58 +3,164 @@
   import QuartzCore
   import SwiftUI
 
-  /// A fixed-height rail group with a native, keyboard- and accessibility-operable button per turn.
+  /// The rail document keeps the visible turns in real buttons at their fixed positions.
   struct TurnRailMacTicks: NSViewRepresentable {
-    let turns: ArraySlice<TranscriptTurn>
+    let turns: [TranscriptTurn]
     let activeID: String?
     let hoveredID: String?
     let jump: (String) -> Void
 
-    func makeNSView(context: Context) -> Group { Group() }
+    func makeNSView(context: Context) -> Document { Document() }
 
-    func updateNSView(_ group: Group, context: Context) {
-      group.show(
+    func updateNSView(_ document: Document, context: Context) {
+      document.show(
         turns, activeID: activeID, hoveredID: hoveredID, enabled: context.environment.isEnabled,
         jump: jump)
     }
 
-    final class Group: NSView {
+    final class Document: NSView {
+      private var turns: [TranscriptTurn] = []
+      private var activeID: String?
+      private var hoveredID: String?
+      private var buttonsEnabled = true
+      private var jump: (String) -> Void = { _ in }
       private var buttons: [String: Tick] = [:]
-      var jump: (String) -> Void = { _ in }
+      private var spare: [Tick] = []
+      private static let overscan = 8
+      private weak var clip: NSClipView?
+      private var drawnRange: Range<Int>?
+      private var accessibleTurns: [String: AccessibleTurn] = [:]
       override var isFlipped: Bool { true }
 
       func show(
-        _ turns: ArraySlice<TranscriptTurn>, activeID: String?, hoveredID: String?, enabled: Bool,
+        _ turns: [TranscriptTurn], activeID: String?, hoveredID: String?, enabled: Bool,
         jump: @escaping (String) -> Void
       ) {
         self.jump = jump
-        let retained = Set(turns.map(\.id))
-        for id in buttons.keys where !retained.contains(id) {
-          buttons.removeValue(forKey: id)?.removeFromSuperview()
+        guard
+          self.turns != turns || self.activeID != activeID || self.hoveredID != hoveredID
+            || buttonsEnabled != enabled
+        else { return }
+        self.turns = turns
+        self.activeID = activeID
+        self.hoveredID = hoveredID
+        buttonsEnabled = enabled
+        drawnRange = nil
+        needsLayout = true
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        bindClip()
+        drawnRange = nil
+        needsLayout = true
+      }
+
+      override func layout() {
+        super.layout()
+        bindClip()
+        tile()
+      }
+
+      private func bindClip() {
+        let next = unsafe window == nil ? nil : enclosingScrollView?.contentView
+        guard next !== clip else { return }
+        let center = NotificationCenter.default
+        if let clip {
+          center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
         }
-        for (index, turn) in turns.enumerated() {
-          let frame = NSRect(
-            x: 0, y: CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
-            height: TurnRail.pitch)
+        clip = next
+        if let next {
+          next.postsBoundsChangedNotifications = true
+          center.addObserver(
+            self, selector: #selector(clipChanged(_:)), name: NSView.boundsDidChangeNotification,
+            object: next)
+        }
+      }
+
+      @objc private func clipChanged(_ notification: Notification) { tile() }
+
+      private func tile() {
+        guard let clip else { return }
+        let viewport = convert(clip.bounds, from: clip)
+        let pitch = TurnRail.pitch
+        let lower = max(0, min(turns.count, Int(floor(viewport.minY / pitch)) - Self.overscan))
+        let upper = max(lower, min(turns.count, Int(ceil(viewport.maxY / pitch)) + Self.overscan))
+        let range = lower..<upper
+        guard drawnRange != range else { return }
+        drawnRange = range
+        let rows = turns[range]
+        var reusable = inactiveButtons(excluding: Set(rows.map(\.id)))
+        for (offset, turn) in rows.enumerated() {
+          let rect = frame(at: lower + offset)
           let button: Tick
-          if let reused = buttons[turn.id] {
-            button = reused
-            if button.frame != frame { button.frame = frame }
+          if let existing = buttons[turn.id] {
+            button = existing
           } else {
-            button = Tick(frame: frame)
+            button = reusable.popLast() ?? spare.popLast() ?? Tick(frame: rect)
             button.target = self
             button.action = #selector(press(_:))
-            addSubview(button)
+            if unsafe button.superview !== self { addSubview(button) }
             buttons[turn.id] = button
           }
-          if button.isEnabled != enabled { button.isEnabled = enabled }
+          if button.frame != rect { button.frame = rect }
+          if button.isEnabled != buttonsEnabled { button.isEnabled = buttonsEnabled }
           button.show(turn, active: turn.id == activeID, hovered: turn.id == hoveredID)
         }
+        for button in reusable {
+          button.removeFromSuperview()
+          if spare.count < 2 * Self.overscan { spare.append(button) }
+        }
+      }
+
+      /// Keep the keyboard target attached while the viewport moves past it.
+      private func inactiveButtons(excluding wanted: Set<String>) -> [Tick] {
+        var reusable: [Tick] = []
+        let focused = unsafe window?.firstResponder as? Tick
+        for (id, button) in buttons where !wanted.contains(id) {
+          if focused === button, let index = turns.firstIndex(where: { $0.id == id }) {
+            button.frame = frame(at: index)
+            continue
+          }
+          buttons[id] = nil
+          reusable.append(button)
+        }
+        return reusable
+      }
+
+      private func frame(at index: Int) -> NSRect {
+        NSRect(
+          x: 0, y: CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
+          height: TurnRail.pitch)
       }
 
       @objc private func press(_ sender: Tick) {
         if let id = sender.turn?.id { jump(id) }
       }
+
+      override func isAccessibilityElement() -> Bool { true }
+      override func accessibilityRole() -> NSAccessibility.Role? { .group }
+      override func accessibilityChildren() -> [Any] {
+        var updated: [String: AccessibleTurn] = [:]
+        let children = turns.map { turn in
+          let element = accessibleTurns[turn.id] ?? AccessibleTurn(id: turn.id, owner: self)
+          element.show(turn.text)
+          updated[turn.id] = element
+          return element
+        }
+        accessibleTurns = updated
+        return children
+      }
+
+      private func focus(_ id: String) {
+        guard buttonsEnabled, let index = turns.firstIndex(where: { $0.id == id }),
+          let window = unsafe window
+        else { return }
+        scrollToVisible(frame(at: index))
+        tile()
+        if let button = buttons[id] { window.makeFirstResponder(button) }
+      }
+
     }
 
     private final class Tick: NSButton {
@@ -109,6 +215,12 @@
         }
       }
 
+      override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        scrollToVisible(bounds)
+        return true
+      }
+
       override func draw(_ dirtyRect: NSRect) {
         let tint =
           active || hovered
@@ -129,6 +241,64 @@
 
       override func drawFocusRingMask() {
         NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 2, yRadius: 2).fill()
+      }
+    }
+  }
+  extension TurnRailMacTicks.Document {
+    // An assistive client can retain a turn while its visual button is reused for another.
+    fileprivate nonisolated final class AccessibleTurn: NSAccessibilityElement {
+      let id: String
+      private weak var owner: TurnRailMacTicks.Document?
+      private var text: String?
+
+      init(id: String, owner: TurnRailMacTicks.Document) {
+        self.id = id
+        self.owner = owner
+        super.init()
+        setAccessibilityRole(.button)
+        setAccessibilityIdentifier("turn-rail-tick-\(id)")
+      }
+
+      func show(_ text: String) {
+        guard self.text != text else { return }
+        self.text = text
+        setAccessibilityLabel(String(localized: "Jump to: \(text.prefix(80))"))
+      }
+
+      override func accessibilityParent() -> Any? { owner }
+      override func isAccessibilityElement() -> Bool { true }
+      override func isAccessibilitySelected() -> Bool {
+        MainActor.assumeIsolated { [owner, id] in owner?.activeID == id }
+      }
+      override func isAccessibilityEnabled() -> Bool {
+        MainActor.assumeIsolated { [owner] in owner?.buttonsEnabled == true }
+      }
+      override func isAccessibilityFocused() -> Bool {
+        MainActor.assumeIsolated { [owner, id] in
+          guard let button = owner?.buttons[id] else { return false }
+          return unsafe owner?.window?.firstResponder === button
+        }
+      }
+      override func setAccessibilityFocused(_ focused: Bool) {
+        if focused { MainActor.assumeIsolated { [owner, id] in owner?.focus(id) } }
+      }
+      override func accessibilityPerformPress() -> Bool {
+        MainActor.assumeIsolated { [owner, id] in
+          guard let owner, owner.buttonsEnabled, owner.turns.contains(where: { $0.id == id })
+          else { return false }
+          owner.jump(id)
+          return true
+        }
+      }
+
+      override func accessibilityFrame() -> NSRect {
+        MainActor.assumeIsolated { [owner, id] in
+          guard let owner, let window = unsafe owner.window,
+            let index = owner.turns.firstIndex(where: { $0.id == id })
+          else { return .zero }
+          let rect = owner.frame(at: index)
+          return window.convertToScreen(owner.convert(rect, to: nil))
+        }
       }
     }
   }

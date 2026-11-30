@@ -131,6 +131,78 @@
       #expect(target.jumps == ["first u-23", "updated newest"])
     }
 
+    @Test("Paging retains a focused turn and creates buttons near the viewport")
+    func pagingKeepsKeyboardTarget() throws {
+      let target = RailJumpTarget()
+      let model = TurnRailModel()
+      model.setTurns((0..<512).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
+      let screen = OffscreenWindow(RailHost(target: target, model: model), width: 400, height: 400)
+      defer { screen.close() }
+      model.setActive("u256")
+      screen.settle()
+      func buttons() -> [NSButton] {
+        screen.allViews.compactMap { $0 as? NSButton }.filter {
+          $0.accessibilityIdentifier().hasPrefix("turn-rail-tick-")
+        }
+      }
+      let old = try #require(
+        buttons().first { $0.accessibilityIdentifier() == "turn-rail-tick-u256" })
+      #expect(screen.window.makeFirstResponder(old))
+      model.setTurns(
+        (-50..<0).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") } + model.turns)
+      screen.settle()
+      #expect(buttons().count < 150)
+      try screen.press(keyCode: 49, characters: " ")
+      #expect(target.jumps == ["first u256"])
+      model.setActive("u411")
+      screen.settle()
+      #expect(screen.window.firstResponder === old)
+      try screen.press(keyCode: 49, characters: " ")
+      #expect(target.jumps.last == "first u256")
+      let visible = try #require(
+        buttons().first { $0.accessibilityIdentifier() == "turn-rail-tick-u411" })
+      #expect(screen.window.makeFirstResponder(visible))
+      for _ in 0..<30 {
+        try screen.press(keyCode: 48, characters: "\t")
+        screen.settle()
+      }
+      #expect(
+        (screen.window.firstResponder as? NSButton)?.accessibilityIdentifier()
+          == "turn-rail-tick-u441")
+      try screen.press(keyCode: 48, characters: "\u{19}", modifiers: .shift)
+      #expect(
+        (screen.window.firstResponder as? NSButton)?.accessibilityIdentifier()
+          == "turn-rail-tick-u440")
+    }
+
+    @Test("Accessibility keeps a turn's identity through reuse and releases removed turns")
+    func accessibilityRetainsTurnTarget() throws {
+      let target = RailJumpTarget()
+      let model = TurnRailModel()
+      model.setTurns((0..<128).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
+      let screen = OffscreenWindow(RailHost(target: target, model: model), width: 400, height: 400)
+      defer { screen.close() }
+      model.setActive("u100")
+      screen.settle()
+      try screen.withAccessibilityTree {
+        let earlier = try #require(
+          screen.accessibilityElement("turn-rail-tick-u10") as? any NSAccessibilityProtocol)
+        #expect(earlier.accessibilityRole() == .button)
+        #expect(earlier.accessibilityLabel() == "Jump to: Turn 10")
+        model.setActive("u10")
+        screen.settle()
+        let visible = try screen.accessibilityElement("turn-rail-tick-u10")
+        #expect(earlier as AnyObject === visible as AnyObject)
+        earlier.setAccessibilityFocused(true)
+        #expect(earlier.isAccessibilityFocused())
+        #expect(earlier.accessibilityPerformPress())
+        model.setTurns(model.turns.filter { $0.id != "u10" })
+        screen.settle()
+        #expect(!earlier.accessibilityPerformPress())
+      }
+      #expect(target.jumps == ["first u10"])
+    }
+
     @Test("the rail is as wide as the rows' gutter, so a click on a row's start is not a tick's")
     func railStaysInTheGutter() throws {
       let target = RailJumpTarget()

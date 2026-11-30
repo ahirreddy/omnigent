@@ -172,25 +172,9 @@ struct TurnRail: View {
 
   private var rail: some View {
     ScrollView(.vertical) {
-      let turns = model.turns
-      #if os(macOS)
-        let groupSize = 24
-      #else
-        let groupSize = 16
-      #endif
-      let remainder = turns.count % groupSize
-      VStack(alignment: .leading, spacing: 0) {
-        if remainder > 0 { tickGroup(turns.prefix(remainder)) }
-        // The lazy stack has uniform heights. Existing groups stay put when history is prepended.
-        LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach((0..<(turns.count / groupSize)).reversed(), id: \.self) { group in
-            let end = turns.count - group * groupSize
-            tickGroup(turns[(end - groupSize)..<end])
-          }
-        }
-      }
-      .padding(.vertical, Self.fade)
-      .padding(.leading, Theme.Spacing.small)
+      ticks
+        .padding(.vertical, Self.fade)
+        .padding(.leading, Theme.Spacing.small)
     }
     // Never, not hidden: hidden still shows a bar where bars take room (a mouse). That bar
     // leaves the ticks 7 of the gutter's 24 pt and lays the rail out again on every pass.
@@ -214,6 +198,29 @@ struct TurnRail: View {
       let center = Self.fade + (CGFloat(index) + 0.5) * Self.pitch
       position.scrollTo(y: max(0, center - railHeight / 2))
     }
+  }
+
+  @ViewBuilder private var ticks: some View {
+    let turns = model.turns
+    #if os(macOS)
+      TurnRailMacTicks(
+        turns: turns, activeID: hoveredID == nil ? model.activeID : nil, hoveredID: hoveredID
+      ) { tracker.jump($0) }
+      .frame(width: Self.tickWidth, height: CGFloat(turns.count) * Self.pitch)
+    #else
+      let groupSize = 16
+      let remainder = turns.count % groupSize
+      VStack(alignment: .leading, spacing: 0) {
+        if remainder > 0 { tickGroup(turns.prefix(remainder)) }
+        // The lazy stack has uniform heights. Existing groups stay put when history is prepended.
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach((0..<(turns.count / groupSize)).reversed(), id: \.self) { group in
+            let end = turns.count - group * groupSize
+            tickGroup(turns[(end - groupSize)..<end])
+          }
+        }
+      }
+    #endif
   }
 
   private func tickGroup(_ turns: ArraySlice<TranscriptTurn>) -> some View {
@@ -294,19 +301,14 @@ private struct TurnTickGroup: View, Equatable {
   }
 
   var body: some View {
-    #if os(macOS)
-      TurnRailMacTicks(turns: turns, activeID: activeID, hoveredID: hoveredID) { tracker.jump($0) }
-        .frame(width: TurnRail.tickWidth, height: CGFloat(turns.count) * TurnRail.pitch)
-    #else
-      VStack(alignment: .leading, spacing: 0) {
-        ForEach(turns) { turn in
-          TurnTick(turn: turn, isHovered: hoveredID == turn.id, isActive: activeID == turn.id) {
-            tracker.jump(turn.id)
-          }
-          .equatable()
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(turns) { turn in
+        TurnTick(turn: turn, isHovered: hoveredID == turn.id, isActive: activeID == turn.id) {
+          tracker.jump(turn.id)
         }
+        .equatable()
       }
-    #endif
+    }
   }
 }
 
