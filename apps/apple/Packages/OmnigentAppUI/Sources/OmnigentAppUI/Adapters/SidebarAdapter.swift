@@ -66,6 +66,7 @@ enum SidebarAdapter {
       display: display, quickFilter: filter == .all || filter == .archived ? nil : filter,
       servers: choices, currentServerID: current?.id)
     state.paging = paging(list.paging)
+    state.paging.loadedCount = contents.attention.count
     state.groupSorts = sorts
     if display.details.contains(.project) {
       for project in list.projects {
@@ -182,16 +183,6 @@ extension SidebarAdapter {
       result.isMutedByProject = true
     }
     return result
-  }
-
-  /// Load more and each folder's pages.
-  static func paging(_ paging: SessionListPaging) -> SidebarPaging {
-    let projects = paging.projects
-    return SidebarPaging(
-      hasMore: paging.hasMore, isLoading: paging.isLoading,
-      loadedProjects: Set(projects.filter { $0.value.isLoaded }.keys),
-      projectsWithMore: Set(projects.filter { $0.value.isLoaded && $0.value.hasMore }.keys),
-      loadingProjects: Set(projects.filter { $0.value.isLoading }.keys))
   }
 
   /// The sessions and folders the sidebar shows, as the web builds them: pins always show,
@@ -318,13 +309,6 @@ extension SidebarAdapter {
   static func repoName(_ workspace: String) -> String? {
     guard workspace.hasPrefix("/") || workspace.hasPrefix("~") else { return nil }
     return workspace.split(separator: "/").last.map(String.init)
-  }
-
-  static func phase(_ list: SessionListStore) -> SessionListPhase {
-    if let error = list.lastError, !list.isLoaded || !error.isConnectivityProblem {
-      return .failed(message: error.message)
-    }
-    return list.isLoaded ? .loaded : .loading
   }
 
   /// The line under the sidebar while the list is this device's saved copy, offline.

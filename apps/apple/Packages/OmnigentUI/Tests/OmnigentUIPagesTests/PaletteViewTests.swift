@@ -43,7 +43,8 @@
     }
 
     private func palette(
-      _ spy: PaletteSpy, findsSessions: Bool = false, searches: Bool = false
+      _ spy: PaletteSpy, findsSessions: Bool = false, searches: Bool = false,
+      initialQuery: String = ""
     ) -> OffscreenWindow<CommandPalette> {
       let search: (@MainActor @Sendable (String, Int) async -> PaletteSearchResults)? =
         searches
@@ -52,7 +53,8 @@
           return spy.answer
         } : nil
       let view = CommandPalette(
-        state: state, commands: commands, findsSessions: findsSessions, search: search
+        state: state, commands: commands, findsSessions: findsSessions, initialQuery: initialQuery,
+        search: search
       ) { spy.performed.append($0) }
       return OffscreenWindow(view, width: 640, height: 520)
     }
@@ -296,6 +298,19 @@
       #expect(try await comesToShow("zzq found", screen))
       for _ in 0..<3 { try screen.press(keyCode: 51, characters: "\u{7F}") }
       #expect(try await comesTrue(screen) { try !screen.shows("zzq found") })
+    }
+  }
+  extension PaletteViewTests {
+    @Test("A session query from the sidebar searches the server without typing it again")
+    func sidebarQuery() async throws {
+      let spy = PaletteSpy()
+      spy.answer = PaletteSearchResults(
+        titles: [], messages: [entry("older", "Archived conversation")])
+      let screen = palette(spy, searches: true, initialQuery: "quiet launch")
+      defer { screen.close() }
+      #expect(try field(screen).stringValue == "quiet launch")
+      #expect(try await comesToShow("Archived conversation", screen))
+      #expect(spy.searches == ["quiet launch 10"])
     }
   }
 #endif

@@ -60,14 +60,10 @@ public struct SidebarView: View {
       ForEach(sections) { section in
         sessionSection(section)
       }
-      // A new page can land in any list section, so Load more hides only when all are collapsed.
-      if state.paging.hasMore, let load = actions.loadMoreSessions,
-        sections.contains(where: { !$0.isProjects && !collapsedTitles.contains($0.title) })
-      {
-        SidebarLoadMoreRow(
-          isLoading: state.paging.isLoading, loaded: state.list.sessions.count,
-          autoLoads: autoLoads, scope: loadMoreScope, load: load)
-      }
+      SidebarPagingControls(
+        state: state, searchText: searchText, autoLoads: autoLoads,
+        hasOpenSection: sections.contains { !$0.isProjects && !collapsedTitles.contains($0.title) },
+        load: actions.loadMoreSessions)
       SidebarEmptyState(
         state: state, searchText: searchText, setQuickFilter: actions.setQuickFilter)
     }
@@ -259,11 +255,6 @@ public struct SidebarView: View {
 }
 
 extension SidebarView {
-  /// What the list shows; each choice gets its own automatic Load more budget, as the web's tabs.
-  private var loadMoreScope: String {
-    "\(state.display.show)-\(state.quickFilter.map { "\($0)" } ?? "")-\(searchText)"
-  }
-
   private var expandedProjects: Set<String> {
     Set(expandedProjectIDs.split(separator: "\n").map(String.init))
   }

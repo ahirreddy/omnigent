@@ -31,12 +31,14 @@ public struct CommandPalette: View {
   ///   - state: Loaded sessions and servers.
   ///   - commands: Commands.
   ///   - findsSessions: Opens scoped to sessions, searching by name (Option-Command-S).
+  ///   - initialQuery: Text to search for when the palette opens.
   ///   - search: Server-side session search, debounced as the query changes.
   ///   - recent: Server-side archive-inclusive recent sessions.
   ///   - sessionActions: Actions for the highlighted session.
   ///   - perform: Executes a destination.
   public init(
     state: PaletteViewState, commands: [PaletteEntry], findsSessions: Bool = false,
+    initialQuery: String = "",
     search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil,
     recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil,
     sessionActions: (@MainActor (String) -> [PaletteEntry])? = nil,
@@ -48,6 +50,7 @@ public struct CommandPalette: View {
     self.recent = recent
     self.sessionActions = sessionActions
     self.perform = perform
+    _query = State(initialValue: initialQuery)
     _scope = State(initialValue: findsSessions ? .sessions : .all)
   }
 

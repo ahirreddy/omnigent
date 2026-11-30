@@ -44,7 +44,7 @@
       let spy = spyWithServers()
       var opened: [String] = []
       let presenter = PalettePresenter()
-      presenter.open = { opened.append("palette") }
+      presenter.open = { query in opened.append("palette" + query) }
       let settings = SettingsScreenPresenter()
       settings.open = { opened.append("settings") }
       let screen = OffscreenWindow(

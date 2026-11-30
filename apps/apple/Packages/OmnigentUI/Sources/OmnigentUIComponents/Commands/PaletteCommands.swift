@@ -32,7 +32,12 @@ public struct OpenCommandPaletteAction: Equatable {
   let presenter: PalettePresenter
 
   /// Opens the palette.
-  @MainActor public func callAsFunction() { presenter.open?() }
+  @MainActor public func callAsFunction() { presenter.open?("") }
+
+  /// Opens session search with a query from the sidebar.
+  @MainActor public func searchSessions(_ query: String) {
+    presenter.open?(query)
+  }
 
   /// Equal for the same window's presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
@@ -41,7 +46,7 @@ public struct OpenCommandPaletteAction: Equatable {
 /// Presents a window's palette; the modifier refreshes ``open`` on each update.
 @MainActor
 final class PalettePresenter {
-  var open: (@MainActor () -> Void)?
+  var open: (@MainActor (String) -> Void)?
 }
 
 extension EnvironmentValues {
@@ -83,6 +88,7 @@ extension View {
 /// item, so the sheet is built from these rather than from state written just before it.
 private struct PaletteOpening: Identifiable {
   let scope: PaletteScope
+  let query: String
   let commands: SessionCommandActions
 
   var id: PaletteScope { scope }
@@ -103,7 +109,7 @@ private struct PalettePresentation: ViewModifier {
   @State private var presenter = PalettePresenter()
 
   func body(content: Content) -> some View {
-    presenter.open = { open(.all) }
+    presenter.open = { open(.all, query: $0) }
     return
       content
       .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter))
@@ -130,7 +136,8 @@ private struct PalettePresentation: ViewModifier {
           state: state,
           commands: PaletteCatalog.entries(state: state, commands: opening.commands)
             + pageCommands.entries(for: state) + recentEntry(state),
-          findsSessions: opening.scope == .sessions, search: actions.search, recent: actions.recent,
+          findsSessions: opening.scope == .sessions, initialQuery: opening.query,
+          search: actions.search, recent: actions.recent,
           sessionActions: state.quickPickAvailable && state.usesFuzzySearch
             && pageCommands.visible.contains(where: { $0.sessionActions != nil })
             ? { @MainActor id in pageCommands.sessionEntries(id, state: state) } : nil
@@ -162,7 +169,7 @@ private struct PalettePresentation: ViewModifier {
     ]
   }
 
-  private func open(_ scope: PaletteScope) {
+  private func open(_ scope: PaletteScope, query: String = "") {
     capturedCommands = focusedCommands.commands ?? SessionCommandActions()
     if recentSwitch?.canStepSidebar() == true,
       let step = recentSwitch?.stepSidebar
@@ -170,7 +177,7 @@ private struct PalettePresentation: ViewModifier {
       if capturedCommands.previousSession == nil { capturedCommands.previousSession = { step(-1) } }
       if capturedCommands.nextSession == nil { capturedCommands.nextSession = { step(1) } }
     }
-    palette = PaletteOpening(scope: scope, commands: capturedCommands)
+    palette = PaletteOpening(scope: scope, query: query, commands: capturedCommands)
   }
 
   private func executePending() {

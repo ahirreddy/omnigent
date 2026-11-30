@@ -4,6 +4,8 @@ import Foundation
 nonisolated public struct SidebarPaging: Hashable, Sendable {
   /// More sessions exist on the server after the loaded ones.
   public var hasMore: Bool
+  /// Sessions read so far, including those hidden by the current filter.
+  public var loadedCount = 0
   /// A page of them is loading.
   public var isLoading: Bool
   /// Folders whose first page was read, by folder id.

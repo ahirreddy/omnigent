@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  import OmnigentViewTextReading
   import SwiftUI
   import Testing
 
@@ -44,6 +45,58 @@
         SidebarEmptyState.content(state: state(filter: .running), searchText: "q")
           == .noMatches("q"))
       #expect(SidebarEmptyState.content(state: state(filter: .all), searchText: "") != .nothing)
+    }
+
+    @Test("An empty Running filter keeps older pages reachable even with an empty harness group")
+    func olderFilterPages() throws {
+      let spy = SidebarSpy(state(filter: .running))
+      spy.state.display.groupBy = .harness
+      spy.state.paging.hasMore = true
+      spy.state.paging.loadedCount = 50
+      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 360, height: 800)
+      defer { screen.close() }
+      screen.settle()
+      #expect(try screen.shows("No loaded sessions are running"))
+      #expect(try screen.shows("Find older running sessions"))
+      #expect(spy.calls == ["load more"])
+      spy.state.paging.isLoading = true
+      screen.settle()
+      spy.state.paging.isLoading = false
+      spy.state.paging.loadedCount = 100
+      screen.settle()
+      #expect(spy.calls == ["load more", "load more"])
+      spy.state.list.sessions = [SidebarFixture.beta]
+      spy.state.paging.isLoading = true
+      screen.settle()
+      spy.state.paging.isLoading = false
+      spy.state.paging.loadedCount = 150
+      screen.settle()
+      #expect(spy.calls.count == 2)
+      spy.state.quickFilter = nil
+      screen.settle()
+      #expect(try !screen.shows("Find older running sessions"))
+    }
+
+    @Test("Inline search hands its current text to window session search")
+    func searchAll() throws {
+      let spy = SidebarSpy(state())
+      spy.search = "old message"
+      let presenter = PalettePresenter()
+      var searched: [String] = []
+      presenter.open = { searched.append($0) }
+      let screen = OffscreenWindow(
+        SidebarPagingControls(
+          state: spy.state, searchText: spy.search, autoLoads: SidebarAutoLoads(),
+          hasOpenSection: false, load: nil
+        )
+        .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)),
+        width: 360, height: 80)
+      defer { screen.close() }
+      #expect(try screen.shows("Search all sessions"))
+      try screen.clickControl(at: 0)
+      #expect(searched == ["old message"])
+      #expect(spy.search == "old message")
+      #expect(spy.selection == nil)
     }
 
     @Test("project folders alone need no explanation")

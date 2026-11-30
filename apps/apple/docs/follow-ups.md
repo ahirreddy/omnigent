@@ -432,8 +432,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   on tab close and when the scene goes to the background (iOS).
 - [x] **Sidebar reload:** refresh preserves a loaded window beyond 1,000 ordinary sessions by
   following the server cursor. A failed page leaves the previous window visible for a retry.
-- [ ] **Sidebar search and quick filters:** inline results cover loaded sessions. Command-K
-  searches session titles and messages on the server.
+- [x] **Sidebar search and quick filters:** Search all sessions carries the inline query into
+  the server-backed title and message search. Running and Needs you can page past empty
+  groups, looking through up to three pages automatically before waiting for Load more.
 - [ ] **Canvas:** Return and Space open a card only with keyboard
   navigation on (System Settings), as a Mac's buttons take the focus.
 - [ ] **Toasts:** fork's "Session created [Open]" should use `TransientBanner` (fork flow).
