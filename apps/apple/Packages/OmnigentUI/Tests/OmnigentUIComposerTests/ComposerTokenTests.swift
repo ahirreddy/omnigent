@@ -57,6 +57,12 @@ struct ComposerTokenTests {
       ])
     #expect(tokens("x@README.md", mentions: paths).isEmpty)
     #expect(tokens("@README.mdx", mentions: paths).isEmpty)
+    let draft = "👩🏽‍💻 @notes @notes-long, x@notes @notes"
+    #expect(
+      ComposerTokens.mentions(in: draft, paths: ["notes", "notes-long"]) == [
+        2..<8, 9..<20, 30..<36,
+      ])
+    #expect(ComposerTokens.mentions(in: "@\u{301}a", paths: ["\u{301}a"]) == [0..<2])
     #expect(
       tokens("/review @README.md", mentions: paths) == [
         .init(kind: .command, range: 0..<7), .init(kind: .mention, range: 8..<18),

@@ -77,15 +77,18 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
   static func mentions(in draft: String, paths: [String]) -> [Range<Int>] {
     guard !paths.isEmpty else { return [] }
     let characters = Array(draft)
+    let starts = characters.indices.filter { index in
+      characters[index].unicodeScalars.first == "@"
+        && (index == 0 || characters[index - 1].isWhitespace)
+    }
+    guard !starts.isEmpty else { return [] }
     let tokens = Set(paths.map { "@\($0)" }).sorted { $0.count > $1.count }
     var ranges: [Range<Int>] = []
     for token in tokens {
       let needle = Array(token)
-      guard needle.count <= characters.count else { continue }
-      for start in 0...(characters.count - needle.count)
-      where characters[start..<start + needle.count].elementsEqual(needle) {
+      for start in starts where needle.count <= characters.count - start {
+        guard characters[start..<start + needle.count].elementsEqual(needle) else { continue }
         let end = start + needle.count
-        guard start == 0 || characters[start - 1].isWhitespace else { continue }
         guard end == characters.count || endsToken(characters[end]) else { continue }
         guard !ranges.contains(where: { $0.overlaps(start..<end) }) else { continue }
         ranges.append(start..<end)
