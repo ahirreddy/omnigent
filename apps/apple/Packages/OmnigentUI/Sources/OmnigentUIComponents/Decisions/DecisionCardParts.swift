@@ -268,8 +268,8 @@ struct ApprovalControls: View {
           Spacer(minLength: 0)
           moreMenu
         }
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          HStack(spacing: Theme.Spacing.small) { buttons }
+        FlowLayout(spacing: Theme.Spacing.small) {
+          buttons
           moreMenu
         }
       }

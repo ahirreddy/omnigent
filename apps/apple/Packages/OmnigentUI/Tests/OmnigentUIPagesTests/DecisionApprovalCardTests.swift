@@ -102,6 +102,27 @@
       #expect(try !screen.shows("Tell the agent instead"))
     }
 
+    @Test("Approval actions stay readable and clickable in a split", arguments: [220, 320, 520])
+    func splitActions(width: Int) throws {
+      let card = DecisionCard.sample(
+        permissions: PermissionOptions(allowAutoMode: true), acceptsFeedback: true)
+      let screen = OffscreenWindow(
+        DecisionCardView(card: card, respond: log.respond), width: CGFloat(width), height: 500)
+      defer { screen.close() }
+      try screen.withAccessibilityTree {
+        for name in ["approve", "decline", "tell-agent", "more"] {
+          let frame = try screen.accessibilityFrame("approval-\(name)-card")
+          #expect(
+            frame.minX >= -1 && frame.maxX <= CGFloat(width) + 1 && frame.width >= 44,
+            "\(name) at \(width) pt: \(frame)")
+        }
+      }
+      try screen.clickElement("approval-tell-agent-card")
+      try screen.type("keep the current files", intoField: 0)
+      try screen.clickElement("approval-feedback-send-card")
+      #expect(log.responses == [.declineWithFeedback(feedback: "keep the current files")])
+    }
+
     // MARK: Widening
 
     private func widening(_ permissions: PermissionOptions) -> DecisionCard {
