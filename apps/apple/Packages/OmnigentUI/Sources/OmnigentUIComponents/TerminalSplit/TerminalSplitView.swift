@@ -83,15 +83,12 @@ public struct TerminalSplitView<Pane: View>: View {
 }
 
 /// The boundary between two panes: a hairline with a wider grip, dragged or adjusted with
-/// VoiceOver to resize its split within 25-75%.
+/// VoiceOver or a focused arrow key to resize its split within 25-75%.
 struct TerminalSplitDivider: View {
   let divider: PaneDivider
   var space = "terminal-split"
   let drag: @MainActor (Double) -> Void
   let commit: @MainActor (Double) -> Void
-
-  /// One step of an accessibility adjustment.
-  private static let step = 0.05
 
   private var isColumns: Bool { divider.axis == .columns }
 
@@ -120,9 +117,13 @@ struct TerminalSplitDivider: View {
             space == "terminal-split" ? "Resize terminal panes" : "Resize tab panes"
           )
           .accessibilityValue("\(Int((divider.ratio * 100).rounded())) percent")
-          .accessibilityAdjustableAction { direction in
-            commit(divider.ratio + (direction == .increment ? Self.step : -Self.step))
-          }
+          .modifier(
+            SplitDividerAdjustment(axis: divider.axis) { direction in
+              commit(
+                TerminalSplitLayout.clamped(
+                  TabSplitLayout.adjusted(divider.ratio, direction: direction)))
+            }
+          )
           .accessibilityIdentifier("\(space)-divider")
       }
       .position(

@@ -51,6 +51,77 @@
         ])
     }
 
+    @Test("Arrow keys resize the focused classic divider on its axis only")
+    func keyboardDivider() throws {
+      let spy = TabSpy()
+      let screen = view(spy.actions)
+      defer { screen.close() }
+      try screen.click(CGPoint(x: 450, y: 200))
+      let arrows: NSEvent.ModifierFlags = [.numericPad, .function]
+      try screen.press(keyCode: 125, characters: "\u{F701}", modifiers: arrows)
+      try screen.press(keyCode: 124, characters: "\u{F703}", modifiers: arrows.union(.shift))
+      #expect(spy.calls.isEmpty)
+      try screen.press(keyCode: 124, characters: "\u{F703}", modifiers: arrows)
+      try screen.press(keyCode: 123, characters: "\u{F702}", modifiers: arrows)
+      #expect(spy.calls == ["fraction 0.55", "fraction 0.45"])
+    }
+
+    @Test("A stacked terminal divider clamps at its limit and leaves a focused pane's arrows alone")
+    func stackedDivider() throws {
+      var commits: [Double] = []
+      let layout = TerminalSplitLayout.split(
+        axis: .rows, ratio: 0.75, first: .pane(.agent), second: .pane(.shell("two")))
+      let state = try #require(TerminalSplitState(layout: layout, focused: .agent))
+      let content = TerminalSplitView(
+        state: state,
+        resize: { path, ratio in
+          #expect(path.isEmpty)
+          commits.append(ratio)
+        },
+        pane: { _ in TextField("Terminal input", text: .constant("text")).frame(maxWidth: .infinity)
+        })
+      let screen = OffscreenWindow(content, width: 600, height: 400)
+      defer { screen.close() }
+      try screen.click(CGPoint(x: 300, y: 150))
+      let editor = try #require(screen.activeWindow.firstResponder as? NSTextView)
+      editor.setSelectedRange(NSRange(location: 2, length: 0))
+      try screen.press(keyCode: 123, characters: "\u{F702}")
+      #expect(editor.selectedRange().location == 1)
+      #expect(commits.isEmpty)
+      try screen.click(CGPoint(x: 300, y: 300))
+      try screen.press(keyCode: 124, characters: "\u{F703}")
+      try screen.press(keyCode: 126, characters: "\u{F700}")
+      try screen.press(keyCode: 125, characters: "\u{F701}")
+      #expect(commits == [0.70, 0.75])
+      try screen.click(CGPoint(x: 300, y: 150))
+      try screen.press(keyCode: 126, characters: "\u{F700}")
+      #expect(commits == [0.70, 0.75])
+    }
+
+    @Test("Tab reaches the next divider in a mixed-axis tab layout")
+    func nestedTabDivider() throws {
+      var paths: [[Int]] = []
+      var fractions: [Double] = []
+      var actions = TabActions()
+      actions.resizePane = { path, fraction in
+        paths.append(path)
+        fractions.append(fraction)
+      }
+      let tabs = ["left", "top", "bottom"].map { TabFixture.tab($0) }
+      let layout = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
+        .splitting("top", with: "bottom", axis: .rows)
+      let content = TabSplitView(tabs, shownID: "top", split: nil, layout: layout, actions: actions)
+      { _ in Color.clear }
+      let screen = OffscreenWindow(content, width: 900, height: 400)
+      defer { screen.close() }
+      try screen.click(CGPoint(x: 450, y: 100))
+      try screen.press(keyCode: 124, characters: "\u{F703}")
+      try screen.press(keyCode: 48, characters: "\t")
+      try screen.press(keyCode: 126, characters: "\u{F700}")
+      #expect(paths == [[], [1]])
+      #expect(fractions == [0.55, 0.45])
+    }
+
     @Test("A row dragged in the overview list moves the tab in the strip")
     func overviewMove() {
       let spy = TabSpy()

@@ -260,10 +260,12 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
             .accessibilityElement()
             .accessibilityLabel("Split divider")
             .accessibilityValue("\(Int(fraction * 100)) percent")
-            .accessibilityAdjustableAction { direction in
-              actions.setSplitFraction?(
-                TabSplitLayout.adjusted(split?.fraction ?? 0.5, direction: direction))
-            }
+            .modifier(
+              SplitDividerAdjustment(axis: .columns) { direction in
+                actions.setSplitFraction?(
+                  TabSplitLayout.adjusted(fraction, direction: direction, width: total))
+              }
+            )
             .accessibilityIdentifier("tab-split-divider")
         }
       }

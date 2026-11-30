@@ -5,16 +5,22 @@ import SwiftUI
 nonisolated struct TabSplitLayout: Equatable {
   /// The coordinate space the divider is dragged in.
   static let space = "tab-split"
-  /// How far VoiceOver's adjust moves the divider.
+  /// How far a keyboard or accessibility adjustment moves the divider.
   static let adjustStep = 0.05
 
-  /// The divider's fraction after VoiceOver adjusts it.
+  /// The divider's fraction after one adjustment.
   /// - Parameters:
   ///   - fraction: The current fraction.
   ///   - direction: Increment or decrement.
+  ///   - width: A legacy two-column layout also preserves its minimum pane width.
   /// - Returns: The new fraction.
-  static func adjusted(_ fraction: Double, direction: AccessibilityAdjustmentDirection) -> Double {
-    fraction + (direction == .increment ? adjustStep : -adjustStep)
+  static func adjusted(
+    _ fraction: Double, direction: AccessibilityAdjustmentDirection, width: CGFloat? = nil
+  ) -> Double {
+    let step = direction == .increment ? adjustStep : -adjustStep
+    guard let width else { return fraction + step }
+    let start = Self.fraction(at: fraction * width, width: width)
+    return Self.fraction(at: (start + step) * width, width: width)
   }
 
   var leading: CGFloat
