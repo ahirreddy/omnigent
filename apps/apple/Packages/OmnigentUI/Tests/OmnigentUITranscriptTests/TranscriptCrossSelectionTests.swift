@@ -88,12 +88,18 @@
       try await letTasksRun(screen)
       let first = try editor(containing: "Header", in: screen)
       let last = try editor(containing: "Last phrase", in: screen)
+      let grid = try #require(screen.allViews.compactMap { $0 as? TranscriptTableGridView }.first)
+      let originalSubviews = grid.subviews
       try drag(from: point(at: 7, in: first), to: point(at: 4, in: last), in: screen.window)
       try await letTasksRun(screen)
       let copied = try #require(first.dragSelection?.text)
       #expect(
         copied == "first\nShown preview\nLabel\tDescription\nItem\t"
           + String(repeating: "wide", count: 35) + "\nLast")
+      let highlight = try #require(grid.subviews.first { !originalSubviews.contains($0) })
+      #expect(highlight.frame == grid.bounds && highlight.hitTest(.zero) == nil)
+      first.dragSelection?.clear()
+      #expect(unsafe highlight.superview == nil)
     }
 
     @Test("Dragging out of one transcript into another never quotes its text")

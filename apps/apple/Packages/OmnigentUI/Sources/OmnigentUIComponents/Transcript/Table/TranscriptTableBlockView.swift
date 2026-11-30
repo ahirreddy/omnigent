@@ -98,10 +98,26 @@
     }
   }
 
+  /// A message block measured at the text column’s width.
+  protocol TranscriptTableBlockSurface: NSView {
+    var piece: Int { get }
+    var markdownTable: MarkdownTable? { get }
+    var idealHeight: CGFloat { get }
+    var sizeChanged: (() -> Void)? { get set }
+    func show(_ block: MarkdownBlock, piece: Int, width: CGFloat)
+  }
+
   /// The hosting view for one such block.
-  final class TranscriptTableBlockView: TranscriptTablePieceView<TranscriptTableBlockRoot> {
+  final class TranscriptTableBlockView: TranscriptTablePieceView<TranscriptTableBlockRoot>,
+    TranscriptTableBlockSurface
+  {
     /// The piece of the message it shows.
     private(set) var piece = -1
+
+    var markdownTable: MarkdownTable? {
+      if case .table(let table) = rootView.block { return table }
+      return nil
+    }
 
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableBlockView {
       let view = TranscriptTableBlockView(

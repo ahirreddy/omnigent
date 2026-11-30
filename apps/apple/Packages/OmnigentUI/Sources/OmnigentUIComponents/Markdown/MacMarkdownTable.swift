@@ -46,6 +46,12 @@
       let cells: Cells
       fileprivate weak var measurement: Measurement?
       private var wasInWindow = false
+      var scrollerStyleChanged: (() -> Void)?
+      override var scrollerStyle: NSScroller.Style {
+        didSet {
+          if oldValue != scrollerStyle { scrollerStyleChanged?() }
+        }
+      }
 
       init(measurement: Measurement?) {
         self.measurement = measurement

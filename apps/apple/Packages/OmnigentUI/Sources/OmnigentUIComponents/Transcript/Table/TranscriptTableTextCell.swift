@@ -158,7 +158,7 @@
       _ pieces: [MessageTextPiece], documents: [Int: MessageTextDocument], width: CGFloat
     ) {
       var kept: [UInt64: TranscriptTableTextRun] = [:]
-      var keptBlocks: [Int: TranscriptTableBlockView] = [:]
+      var keptBlocks: [Int: any TranscriptTableBlockSurface] = [:]
       for run in runs {
         if let document = run.document { kept[document.serial] = run }
         if case .block(let view) = run { keptBlocks[view.piece] = view }
@@ -167,7 +167,7 @@
       for piece in pieces {
         guard let document = documents[piece.id] else {
           guard case .block(let block) = piece.content else { continue }
-          let view = keptBlocks.removeValue(forKey: piece.id) ?? makeBlockView()
+          let view = blockView(showing: block, reusing: keptBlocks.removeValue(forKey: piece.id))
           view.show(block, piece: piece.id, width: width)
           adopted.append(.block(view))
           continue

@@ -176,9 +176,7 @@
         {
           return preview
         }
-        if let block = view as? TranscriptTableBlockView,
-          case .table(let table) = block.rootView.block
-        {
+        if let table = (view as? any TranscriptTableBlockSurface)?.markdownTable {
           return String(MarkdownTableText.tsv(table).dropLast())
         }
         return nil
@@ -189,7 +187,7 @@
       guard !view.isHidden else { return }
       let piece = Piece(view: view)
       if view is MessageTextRasterView || view is MessageTextContentView
-        || view is TranscriptTableAccessoryView || view is TranscriptTableBlockView
+        || view is TranscriptTableAccessoryView || view is any TranscriptTableBlockSurface
       {
         result.append(piece)
       } else {

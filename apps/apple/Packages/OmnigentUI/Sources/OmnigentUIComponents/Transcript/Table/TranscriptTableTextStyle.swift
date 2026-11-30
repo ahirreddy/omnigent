@@ -12,6 +12,7 @@
     private(set) var style: MessageTextStyle?
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.regular
+    private(set) var usesNativeTableGrid = false
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var bubble = NSColor.clear
     /// The transcript's own text size, outside the reading ramp: a Worked fold's title.
@@ -48,12 +49,16 @@
       let isEnabled =
         values.messageTextRenderer == .textKit && !appearance.isCLI
         && appearance.outputRendering == .rich
+      // The hosted grid resolves custom Dynamic Type and right-to-left column layout in SwiftUI.
+      let usesNativeTableGrid =
+        values.layoutDirection == .leftToRight && values.dynamicTypeSize == .large
       let maxWidth = appearance.contentWidth.maxWidth
       let bubble = NSColor(Color(ThemeColor.userBubble.resolve(in: values).resolve(in: values)))
       let labelSize = values.typeRamp.body
       guard
         style != self.style || isEnabled != self.isEnabled
-          || values.layoutWidth != layoutWidth || maxWidth != self.maxWidth
+          || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
+          || maxWidth != self.maxWidth
           || bubble != self.bubble || labelSize != self.labelSize
           || values.promptCommands != promptCommands
       else { return false }
@@ -64,6 +69,7 @@
       self.style = style
       self.ramp = style.ramp
       self.isEnabled = isEnabled
+      self.usesNativeTableGrid = usesNativeTableGrid
       layoutWidth = values.layoutWidth
       self.maxWidth = maxWidth
       self.bubble = bubble
@@ -147,7 +153,7 @@
   enum TranscriptTableTextRun {
     case live(MessageTextContentView)
     case raster(MessageTextRasterView)
-    case block(TranscriptTableBlockView)
+    case block(any TranscriptTableBlockSurface)
 
     var view: NSView {
       switch self {

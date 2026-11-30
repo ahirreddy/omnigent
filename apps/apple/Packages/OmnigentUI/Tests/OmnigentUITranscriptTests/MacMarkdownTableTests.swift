@@ -185,6 +185,39 @@
       #expect(atRest > field.bounds.width / 2)
     }
 
+    @Test("A reused grid changes renderer for links, right-to-left text and custom Dynamic Type")
+    func blockReuse() throws {
+      let environment = textCellEnvironment()
+      let style = textCellStyle(environment)
+      let cell = TranscriptTableTextCell(style: style)
+      let plain = MarkdownBlock.table(
+        MarkdownTable(header: ["Title"], rows: [["Text"]], alignments: [.leading]))
+      let grid = try #require(
+        cell.blockView(showing: plain, reusing: nil) as? TranscriptTableGridView)
+      #expect(cell.blockView(showing: plain, reusing: grid) === grid)
+      grid.show(plain, piece: 0, width: 20)
+      grid.grid.scrollerStyle = .overlay
+      let overlayHeight = grid.idealHeight
+      grid.grid.scrollerStyle = .legacy
+      #expect(
+        grid.idealHeight == overlayHeight
+          + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+      var link = AttributedString("docs")
+      link.link = URL(string: "https://example.com/guide")
+      let linked = MarkdownBlock.table(
+        MarkdownTable(header: ["Title"], rows: [[link]], alignments: [.leading]))
+      let hosted = cell.blockView(showing: linked, reusing: grid)
+      #expect(hosted is TranscriptTableBlockView)
+      #expect(unsafe grid.superview == nil)
+      environment.values?.layoutDirection = .rightToLeft
+      #expect(style.refresh())
+      #expect(cell.blockView(showing: plain, reusing: hosted) === hosted)
+      environment.values?.layoutDirection = .leftToRight
+      environment.values?.dynamicTypeSize = .accessibility2
+      style.refresh()
+      #expect(cell.blockView(showing: plain, reusing: hosted) === hosted)
+    }
+
     @Test("Interactive links, workspace citations and inline math retain their Markdown controls")
     func interactiveCells() {
       var link = AttributedString("docs")
@@ -225,6 +258,11 @@
       let cell = try #require(controller.keptCell(at: index) as? TranscriptTableTextCell)
       #expect(cell.shown?.id == "grid")
       #expect(cell.idealHeight == controller.model.height(at: index))
+      let block = try #require(cell.runs.compactMap { $0.view as? TranscriptTableGridView }.first)
+      let original = try #require(
+        block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == "Cold grid"
+        })
       controller.pool.park(cell)
       let scroller = try #require(driver.scrollView)
       driver.screen.liveScroll(scroller, began: true)
@@ -240,7 +278,29 @@
         driver.screen.allViews.compactMap { $0 as? NSTextField }.first {
           $0.stringValue == "Cold grid" && $0.isDescendant(of: mounted)
         })
-      #expect(field.isSelectable && !field.visibleRect.isEmpty)
+      #expect(field === original && field.isSelectable && !field.visibleRect.isEmpty)
+      try driver.screen.click(field)
+      #expect(field.currentEditor() != nil)
+      try exerciseControls(in: block, on: driver.screen)
+    }
+
+    private func exerciseControls(
+      in block: TranscriptTableGridView, on screen: OffscreenWindow<AnyView>
+    ) throws {
+      let root = try #require(screen.window.contentView)
+      let controls = screen.controlFrames.filter {
+        let point = block.convert(CGPoint(x: $0.midX, y: $0.midY), from: root)
+        return block.bounds.contains(point) && point.y >= block.grid.frame.maxY
+      }
+      try #require(controls.count == 3)
+      let copyMenu = try screen.openMenu(CGPoint(x: controls[0].midX, y: controls[0].midY))
+      #expect(copyMenu.items.contains { $0.title == "Copy as TSV" })
+      let download = try screen.openMenu(CGPoint(x: controls[1].midX, y: controls[1].midY))
+      #expect(download.items.contains { $0.title == "Download CSV" })
+      try screen.click(CGPoint(x: controls[2].midX, y: controls[2].midY))
+      #expect(screen.activeWindow !== screen.window)
+      try screen.clickControl(at: screen.controlFrames.count - 1)
+      #expect(screen.activeWindow === screen.window)
     }
   }
 #endif

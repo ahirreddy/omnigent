@@ -44,8 +44,21 @@
     // A hosted piece reports a change before SwiftUI has its new size: the cell lays out
     // again on the next pass, as for a live text view (``invalidateIntrinsicContentSize()``).
 
-    func makeBlockView() -> TranscriptTableBlockView {
-      let view = TranscriptTableBlockView.make(environment: style.environment)
+    func blockView(showing block: MarkdownBlock, reusing kept: (any TranscriptTableBlockSurface)?)
+      -> any TranscriptTableBlockSurface
+    {
+      let nativeGrid: Bool
+      if case .table(let table) = block, style.usesNativeTableGrid {
+        nativeGrid = MacMarkdownTable.supports(table)
+      } else {
+        nativeGrid = false
+      }
+      if let kept, nativeGrid == (kept is TranscriptTableGridView) { return kept }
+      if let kept { TranscriptTableTextRun.block(kept).release() }
+      let view: any TranscriptTableBlockSurface =
+        nativeGrid
+        ? TranscriptTableGridView(style: style)
+        : TranscriptTableBlockView.make(environment: style.environment)
       view.sizeChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
       addSubview(view)
       return view
