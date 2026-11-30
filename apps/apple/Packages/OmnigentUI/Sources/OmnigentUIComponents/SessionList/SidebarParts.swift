@@ -184,7 +184,7 @@ struct QuickFilterRow: View {
     Button(action: action) {
       HStack {
         Label(filter.title, systemImage: filter.systemImage)
-          .foregroundStyle(ThemeColor.primary)
+          .neutralSidebarIcon()
           .fontWeight(isActive ? .semibold : .regular)
         Spacer()
         if let count, count > 0 {

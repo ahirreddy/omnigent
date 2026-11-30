@@ -278,8 +278,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Lint:** `SupportingScreens`, `AdapterTests` and `NativeAppE2EUITests` have pre-existing
   swift-format/lint findings.
 
-- [ ] **Mac sidebar:** with the window inactive, the Running and Needs you rows don't dim like the
-  other rows (`QuickFilterRow` forces the primary color).
+- [x] **Mac sidebar:** Running and Needs you use the same native label style as the other
+  navigation rows when focus moves between windows.
 - [ ] **iOS sidebar:** the swipe actions still use system orange (Pin) and indigo (Archive).
 - [ ] **Mac sidebar:** the Inbox badge counts sessions that need you (matching the Dock and menu
   bar); the web counts pending requests plus unseen comments.
