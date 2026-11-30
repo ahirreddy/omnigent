@@ -7,6 +7,8 @@
 //! in it. The root is the snapshot's `root_conversation_id`, or the parent chain's top on a
 //! server that predates it.
 
+use std::collections::HashSet;
+
 use omnigent_protocol::items::ItemData;
 use omnigent_protocol::sessions::{SessionSnapshot, SessionStatus};
 use serde_json::{Map, Value};
@@ -451,7 +453,8 @@ impl<T: HttpTransport> ClientCore<T> {
     )]
     async fn read_agent_tree(&self, session_id: &str) -> Result<AgentTree, SessionError> {
         let root = self.root_snapshot(session_id).await?;
-        let mut top = self.child_sessions(&root.id).await?;
+        let mut seen = HashSet::from([root.id.clone()]);
+        let mut top = self.child_sessions(&root.id, &mut seen).await?;
         let mut nodes = vec![AgentNode {
             session_id: root.id.clone(),
             parent_id: None,
@@ -476,10 +479,9 @@ impl<T: HttpTransport> ClientCore<T> {
                 continue;
             };
             let depth = u32::try_from(levels.len()).unwrap_or(u32::MAX);
-            let visited = nodes.iter().any(|node| node.session_id == child.id);
             let mut grandchildren = Vec::new();
-            if depth < AGENT_TREE_DEPTH && lists < MAX_LISTS && !visited {
-                grandchildren = self.child_sessions(&child.id).await?;
+            if depth < AGENT_TREE_DEPTH && lists < MAX_LISTS {
+                grandchildren = self.child_sessions(&child.id, &mut seen).await?;
                 lists += 1;
             }
             nodes.push(AgentNode {
@@ -542,15 +544,21 @@ impl<T: HttpTransport> ClientCore<T> {
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
     )]
-    async fn child_sessions(&self, session_id: &str) -> Result<Vec<ChildSessionRow>, SessionError> {
+    async fn child_sessions(
+        &self,
+        session_id: &str,
+        seen: &mut HashSet<String>,
+    ) -> Result<Vec<ChildSessionRow>, SessionError> {
         validate_identifier(session_id)?;
         let path = format!("/v1/sessions/{session_id}/child_sessions");
         let value = self.get_json(&path, &[]).await?;
-        let rows =
+        let mut rows =
             decode_child_sessions(&value).map_err(|detail| SessionError::MalformedResponse {
                 detail: format!("{path}: {detail}"),
             })?;
         // Children run on this session's runner: their requests are keyed by its host.
+        // Only the first edge to a session belongs in the tree and its routing table.
+        rows.retain(|row| seen.insert(row.id.clone()));
         let mut state = lock(&self.state);
         for row in &rows {
             state.routing.record_parent(&row.id, session_id);

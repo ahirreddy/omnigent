@@ -380,17 +380,57 @@ fn a_root_snapshot_with_its_own_id_is_read_once_and_blank_messages_give_no_previ
 }
 
 #[test]
-fn a_child_listing_itself_is_not_walked_forever() {
-    let transport = lone_root(children(&json!([{"id": "conv_c", "busy": false}])));
+fn repeated_child_rows_and_back_edges_are_counted_and_displayed_once() {
+    let transport = lone_root(children(&json!([
+        {"id": "conv_a"}, {"id": "conv_a"}, {"id": "conv_b"}
+    ])));
     respond(
         &transport,
-        "/v1/sessions/conv_c/child_sessions",
-        children(&json!([{"id": "conv_c", "busy": false}])),
+        "/v1/sessions/conv_a/child_sessions",
+        children(&json!([
+            {"id": "conv_r"}, {"id": "conv_a"}, {"id": "conv_b"},
+            {"id": "conv_leaf"}, {"id": "conv_leaf"}
+        ])),
+    );
+    respond(
+        &transport,
+        "/v1/sessions/conv_leaf/child_sessions",
+        children(&json!([{"id": "conv_a"}])),
+    );
+    respond(
+        &transport,
+        "/v1/sessions/conv_b/child_sessions",
+        children(&json!([{"id": "conv_leaf"}])),
     );
     let core = connected(transport);
     let tree = block_on(core.agent_tree("conv_r")).unwrap();
-    assert_eq!(tree.nodes.len(), 3, "{:?}", tree.nodes);
-    assert_eq!(tree.nodes[2].child_count, 0);
+    let rows: Vec<_> = tree
+        .nodes
+        .iter()
+        .map(|node| {
+            (
+                node.session_id.as_str(),
+                node.parent_id.as_deref(),
+                node.child_count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("conv_r", None, 2),
+            ("conv_a", Some("conv_r"), 1),
+            ("conv_leaf", Some("conv_a"), 0),
+            ("conv_b", Some("conv_r"), 0),
+        ]
+    );
+    let state = lock(&core.state);
+    for node in tree.nodes {
+        assert_eq!(
+            state.routing.parent(&node.session_id),
+            node.parent_id.as_deref()
+        );
+    }
 }
 
 #[test]
