@@ -24,9 +24,45 @@
     }
   }
 
+  private final class ScreenCountingWindow: NSWindow {
+    var screenReads = 0
+
+    override var screen: NSScreen? {
+      screenReads += 1
+      return super.screen
+    }
+  }
+
   @Suite("Inspector: the Mac column's reports")
   @MainActor
   struct InspectorColumnRelayTests {
+    @Test("Inactive inspector resizing leaves the window server alone")
+    func idleWindowGeometry() async {
+      let window = ScreenCountingWindow(
+        contentRect: CGRect(x: 40, y: 40, width: 460, height: 300),
+        styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      defer { window.close() }
+      let probe = InspectorWindowSize.Probe()
+      window.contentView?.addSubview(probe)
+      await MainLoop.settleTasks()
+      window.screenReads = 0
+      for presentation in [
+        InspectorWindowSize(isPresented: false, width: 260, enabled: true),
+        InspectorWindowSize(isPresented: true, width: 260, enabled: false),
+        InspectorWindowSize(isPresented: true, width: 0, enabled: true),
+      ] {
+        probe.update(presentation)
+        await MainLoop.settleTasks()
+        #expect(window.screenReads == 0)
+      }
+      // A close may overtake the queued resize before the next main-loop turn.
+      probe.update(InspectorWindowSize(isPresented: true, width: 260, enabled: true))
+      probe.update(InspectorWindowSize(isPresented: false, width: 260, enabled: true))
+      await MainLoop.settleTasks()
+      #expect(window.screenReads == 0)
+    }
+
     @Test("The workspace can grow its window within the screen and undo only its own resize")
     func windowGrowth() async throws {
       let probe = InspectorWindowSize.Probe()

@@ -47,8 +47,14 @@
         if growth != nil, presentation?.isPresented == false { schedule() }
       }
 
+      private var needsResize: Bool {
+        guard let presentation else { return false }
+        if !presentation.isPresented { return growth != nil }
+        return presentation.enabled && presentation.width > 0 && growth == nil
+      }
+
       private func schedule() {
-        guard pending == nil else { return }
+        guard pending == nil, needsResize else { return }
         pending = Task { @MainActor [weak self] in
           guard let self else { return }
           self.pending = nil
@@ -57,15 +63,12 @@
       }
 
       private func apply() {
-        guard let window = unsafe self.window, let presentation,
-          let area = window.screen?.visibleFrame,
-          canResize(window)
-        else { return }
+        guard needsResize, let window = unsafe self.window, let presentation else { return }
         guard presentation.isPresented else {
           restore(window)
           return
         }
-        guard presentation.enabled, growth == nil, presentation.width > 0 else { return }
+        guard let area = window.screen?.visibleFrame, canResize(window) else { return }
         var frame = window.frame
         let extra = min(presentation.width.rounded(), area.width - frame.width)
         guard extra > 0 else { return }
