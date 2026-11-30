@@ -179,13 +179,20 @@ extension SessionTabGroups {
       forgetGrid(grid.id, from: account)
       return
     }
-    let active = remaining.keys.contains(grid.lastActive) ? grid.lastActive : remaining.keys[0]
+    let closingFocus = shown ? currentSessionID.flatMap { ids.contains($0) ? $0 : nil } : nil
+    let active = remaining.focus(retaining: closingFocus ?? grid.lastActive, from: grid.layout)
+    var showsWorkspace = grid.showsWorkspace
+    if let closingFocus {
+      showsWorkspace = chrome(closingFocus).panel.isShown
+      gridFocus = active
+      chrome(active).panel.isShown = showsWorkspace
+    }
     gridLibrary.update(grid.id, in: account) {
       $0.layout = remaining
       $0.lastActive = active
+      $0.showsWorkspace = showsWorkspace
       $0.terminalSessions.subtract(ids)
     }
-    if shown, let gridFocus, ids.contains(gridFocus) { focusGridCell(active) }
   }
 
   func deleteGrid(_ id: String) {

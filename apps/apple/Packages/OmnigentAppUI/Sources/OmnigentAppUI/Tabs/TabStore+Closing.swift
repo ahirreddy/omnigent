@@ -232,7 +232,7 @@ extension TabStore {
       if case .split = remaining { self.layout = remaining } else { self.layout = nil }
       if selectedID == tab.id {
         selectedID =
-          remaining.flatMap { focusAfterRemoving(tab.id, from: layout, remaining: $0) }
+          remaining.map { $0.focus(retaining: tab.id, from: layout) }
           ?? tabs.first?.id
       }
     } else if let split {

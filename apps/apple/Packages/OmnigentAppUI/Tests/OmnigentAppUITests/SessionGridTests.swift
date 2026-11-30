@@ -57,9 +57,17 @@ struct SessionGridTests {
     #expect(tabs.currentGrid?.sessions == ["b", "c", "d", "a"])
     tabs.moveGridCell("a", beside: "b", edge: nil)
     #expect(tabs.currentGrid?.sessions == ["a", "c", "d", "b"])
+    tabs.focusGridCell("d")
+    tabs.shownPanel.wrappedValue = true
     tabs.removeSessions(["d"])
+    #expect(tabs.currentSessionID == "c")
+    #expect(tabs.shownPanel.wrappedValue)
+    #expect(tabs.currentGrid?.lastActive == "c")
     #expect(tabs.currentGrid?.sessions == ["a", "c", "b"])
     tabs.removeGridCell("c")
+    #expect(tabs.currentSessionID == "b")
+    #expect(tabs.shownPanel.wrappedValue)
+    #expect(tabs.currentGrid?.lastActive == "b")
     tabs.moveGridCell("a", beside: "b", edge: .below)
     #expect(
       tabs.currentGrid?.layout
