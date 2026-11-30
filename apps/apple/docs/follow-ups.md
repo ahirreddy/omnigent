@@ -195,8 +195,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   ID, background launch, the saved sign-in), and check that `BGAppRefreshTask` runs. The
   Simulator can't verify either; see [phone-supervision.md](phone-supervision.md).
 - [ ] **Sub-agents:** a running child's elapsed time uses the wall clock.
-- [ ] **iPhone reading posture:** the focus guard ignores a deliberate tap on the composer within
-  1 s of opening a session.
 - [ ] **iPhone:** transcript content shows briefly under the dock and composer while the layout
   settles.
 - [ ] **iPhone and iPad collection transcript** (the default list; `stack` falls back):
@@ -281,12 +279,8 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] **Mac sidebar:** with the window inactive, the Running and Needs you rows don't dim like the
   other rows (`QuickFilterRow` forces the primary color).
 - [ ] **iOS sidebar:** the swipe actions still use system orange (Pin) and indigo (Archive).
-- [ ] **Mac sidebar:** composer drafts live only in the core's memory, so the draft marker covers
-  sessions opened since launch (the web keeps drafts in local storage).
 - [ ] **Mac sidebar:** the Inbox badge counts sessions that need you (matching the Dock and menu
   bar); the web counts pending requests plus unseen comments.
-- [ ] **Mac sidebar:** "This Mac" in the Environment detail is a guess (the only online machine of a
-  loopback server) until the app knows the host it runs; pass that id to `host_environments`.
 
 - [x] **CLI composer:** the status line shares the agent, model and effort choices with the chat
   composer. The host control opens the bound host’s details and permitted connection actions, or
@@ -429,8 +423,6 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   also reviews a remote runner, which native onboarding doesn't offer (see Onboarding above).
 - [ ] **Session overview:** Files changed counts the Changes list as the host reports it. Confirm
   how untracked files contribute to the line counts.
-- [ ] **Terminal split, left:** a divider takes VoiceOver's adjust actions but not the arrow
-  keys (a Mac divider isn't a key view).
 - [ ] **Settings › Archived (Mac):** retention uses a session's last change, not the server's
   `omnigent.archived_at` label (the core's session summary does not carry it), and the project
   filter covers loaded pages only (the web pages through every archived session).
@@ -598,6 +590,13 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [ ] Reusing the iOS bundle ID requires a version above 0.3.2.
 
 ## Done
+
+- [x] **Split divider keys on Mac.** Focus a divider and press an arrow on its axis to resize it.
+  Tab moves between dividers, and returning focus to a terminal restores its own arrow keys.
+  Covered by `TabsGapsSplitTests`. 2026-11-29.
+- [x] **First tap in the iPhone composer.** Opening a session keeps the keyboard down. A tap
+  on the composer cancels the focus guard in both chat and CLI styles. Covered by
+  `PhoneConversationUITests.testFirstComposerTapFocuses`. 2026-11-02.
 
 - [x] The iPad tab strip and overview accept long-press drags to reorder tabs. Dropping a
   strip tab onto the content places it in a pane. In portrait, either strip section reserves
