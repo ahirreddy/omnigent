@@ -61,6 +61,36 @@
       #expect(log.events == ["removeAttachment:up", "retryAttachment:bad"])
     }
 
+    @Test("Resizing a split keeps Retry and Remove on the visible attachment")
+    func attachmentActionsInSplit() throws {
+      var state = ComposerViewState()
+      state.attachments = [
+        DraftAttachment(
+          id: "failed", title: "conversation-notes-and-attachments-for-the-project-review.txt",
+          kind: .file, state: .failed(message: "The upload could not finish before the timeout.")),
+        DraftAttachment(id: "next", title: "notes.txt", kind: .file),
+      ]
+      let screen = OffscreenWindow(
+        ComposerView(draft: .constant(""), state: state, actions: log.actions)
+          .environment(\.composerLayoutStyle, .card),
+        width: 520, height: 340)
+      defer { screen.close() }
+      for width: CGFloat in [143, 220, 520] {
+        screen.window.setContentSize(NSSize(width: width, height: 340))
+        screen.settle()
+        for action in ["retry", "remove"] {
+          let identifier = "draft-attachment-\(action)-failed"
+          let frame = try screen.withAccessibilityTree { try screen.accessibilityFrame(identifier) }
+          try #require(
+            frame.width > 0 && frame.minX >= 0 && frame.maxX <= width,
+            "\(identifier) at \(width) pt: \(frame)")
+          try screen.click(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        #expect(log.events == ["retryAttachment:failed", "removeAttachment:failed"])
+        log.events.removeAll()
+      }
+    }
+
     @Test("an attachment alone is enough to send")
     func attachmentSends() throws {
       let screen = open {
