@@ -5,8 +5,14 @@ import SwiftUI
 struct ComposerIndicatorsView: View {
   let indicators: ComposerTaskIndicators
   let actions: ComposerIndicatorActions
+  var wraps = false
+
   var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
+    let layout =
+      wraps
+      ? AnyLayout(FlowLayout(spacing: Theme.Spacing.small))
+      : AnyLayout(HStackLayout(spacing: Theme.Spacing.small))
+    layout {
       if indicators.backgroundTasks > 0 {
         BackgroundTasksButton(indicators: indicators)
       }
@@ -36,7 +42,6 @@ struct ComposerGoalButton: View {
         Text(verbatim: goal.objective)
           .lineLimit(1).truncationMode(.tail)
           .frame(maxWidth: Theme.Control.serverNameWidth, alignment: .leading)
-          .fixedSize(horizontal: true, vertical: false)
       }
       .foregroundStyle(.secondary)
       .contentShape(Rectangle())

@@ -10,7 +10,11 @@ struct StartConfigurationMenus: View {
   private var configuration: ComposerConfiguration { menu.configuration }
 
   var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
+    let layout =
+      menu.isCompact
+      ? AnyLayout(FlowLayout(spacing: Theme.Spacing.small))
+      : AnyLayout(HStackLayout(spacing: Theme.Spacing.small))
+    layout {
       chip(identifier: "composer-configuration", name: "Agent", value: configuration.agentTitle) {
         menu.agentChoices
       } label: {
@@ -29,7 +33,8 @@ struct StartConfigurationMenus: View {
           Text(configuration.modelTitle)
             .lineLimit(1)
             .truncationMode(.middle)
-            .frame(maxWidth: Theme.Control.modelWidth)
+            .frame(
+              maxWidth: menu.isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth)
         }
       }
       if menu.actions.selectEffort != nil, !configuration.efforts.isEmpty {
@@ -85,7 +90,7 @@ struct StartConfigurationMenus: View {
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .modifier(ComposerControlChrome())
-    .fixedSize()
+    .fixedSize(horizontal: !menu.isCompact, vertical: true)
     .disabled(configuration.isApplying)
     .help("\(name): \(value)")
     .accessibilityLabel("\(name), \(value)")

@@ -36,13 +36,15 @@ struct ComposerFooter: View {
     // A narrow pane first shortens where it runs; only a very narrow one gives it its own line.
     ViewThatFits(in: .horizontal) {
       row(leading)
-      row(
-        leading.frame(
-          minWidth: Self.shortestLeadingWidth, idealWidth: Self.shortestLeadingWidth,
-          maxWidth: .infinity, alignment: .leading))
+      if indicators.isEmpty {
+        row(
+          leading.frame(
+            minWidth: Self.shortestLeadingWidth, idealWidth: Self.shortestLeadingWidth,
+            maxWidth: .infinity, alignment: .leading))
+      }
       VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        leading
-        trailing
+        leadingControls(wrapping: true)
+        FlowLayout(spacing: Theme.Spacing.small) { trailingControls(compact: true) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -62,9 +64,15 @@ struct ComposerFooter: View {
     }
   }
 
-  @ViewBuilder private var leading: some View {
+  private var leading: some View { leadingControls(wrapping: false) }
+
+  @ViewBuilder private func leadingControls(wrapping: Bool) -> some View {
     if hasLeading {
-      HStack(spacing: Theme.Spacing.medium) {
+      let layout =
+        wrapping
+        ? AnyLayout(FlowLayout(spacing: Theme.Spacing.small))
+        : AnyLayout(HStackLayout(spacing: Theme.Spacing.medium))
+      layout {
         // The context line names the host; the chip keeps its symbol, status and menu.
         if let hosts = choosableHosts {
           HostChip(hosts: hosts, actions: actions.extras, showsName: false).tint(.secondary)
@@ -74,8 +82,8 @@ struct ComposerFooter: View {
           tray.leadingItems.menuIndicator(.visible)
         }
         if !indicators.isEmpty {
-          ComposerIndicatorsView(indicators: indicators, actions: actions.extras.indicators)
-            .fixedSize()
+          ComposerIndicatorsView(
+            indicators: indicators, actions: actions.extras.indicators, wraps: wrapping)
         }
       }
       .font(.caption)
@@ -88,28 +96,31 @@ struct ComposerFooter: View {
   }
 
   private var trailing: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if actions.extras.isPlanOn, state.purpose == .session {
-        PlanModeBadge(exit: actions.extras.togglePlan)
-      }
-      if let configuration = state.configuration {
-        ConfigurationMenu(
-          configuration: configuration, actions: actions, showsAgent: state.purpose == .start
-        )
+    HStack(spacing: Theme.Spacing.small) { trailingControls(compact: false) }
+      .fixedSize()
+  }
+
+  @ViewBuilder private func trailingControls(compact: Bool) -> some View {
+    if actions.extras.isPlanOn, state.purpose == .session {
+      PlanModeBadge(exit: actions.extras.togglePlan)
+    }
+    if let configuration = state.configuration {
+      ConfigurationMenu(
+        configuration: configuration, actions: actions, isCompact: compact,
+        showsAgent: state.purpose == .start
+      )
+      .disabled(!isEditable)
+      .tint(.primary)
+    }
+    if let modes = state.approvalModes {
+      ApprovalModeChip(modes: modes, select: actions.extras.selectApprovalMode)
         .disabled(!isEditable)
         .tint(.primary)
-      }
-      if let modes = state.approvalModes {
-        ApprovalModeChip(modes: modes, select: actions.extras.selectApprovalMode)
-          .disabled(!isEditable)
-          .tint(.primary)
-      }
-      if let fraction = state.tray?.contextFraction {
-        tray.contextUsage(fraction, showsPercent: false)
-          .padding(.horizontal, Theme.Spacing.extraSmall)
-      }
     }
-    .fixedSize()
+    if let fraction = state.tray?.contextFraction {
+      tray.contextUsage(fraction, showsPercent: false)
+        .padding(.horizontal, Theme.Spacing.extraSmall)
+    }
   }
 }
 

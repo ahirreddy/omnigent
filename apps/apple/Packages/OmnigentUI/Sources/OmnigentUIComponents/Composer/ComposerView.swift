@@ -139,9 +139,8 @@ public struct ComposerView: View {
         }
         ComposerDraftAccessories(state: state, actions: actions)
         if layout == .card {
-          // One row; the controls stay at the bottom as the text grows.
-          HStack(alignment: .bottom, spacing: Theme.Spacing.extraSmall) {
-            parts.pillLeading.frame(height: ComposerPillMetrics.row)
+          ComposerPillLayout(spacing: Theme.Spacing.extraSmall) {
+            ZStack { parts.pillLeading }.frame(height: ComposerPillMetrics.row)
             editor
               .padding(.vertical, Theme.Spacing.small - Theme.Spacing.tiny)
               .frame(minHeight: ComposerPillMetrics.row)

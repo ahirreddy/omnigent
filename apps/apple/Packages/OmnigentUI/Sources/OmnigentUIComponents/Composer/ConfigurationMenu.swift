@@ -40,7 +40,7 @@ struct ConfigurationMenu: View {
     .menuIndicator(.hidden)
     .modifier(ComposerControlChrome())
     // On touch the model name gives way to the row's other controls.
-    .fixedSize(horizontal: layout != .touch, vertical: true)
+    .fixedSize(horizontal: layout != .touch && !isCompact, vertical: true)
     .disabled(configuration.isApplying)
     .help("Agent, model and effort: \(configuration.title) (Control-Shift-M)")
     .accessibilityLabel("Agent, model and effort, \(configuration.title)")
@@ -141,7 +141,7 @@ struct ConfigurationMenu: View {
       Text(configuration.modelTitle)
         .lineLimit(1)
         .truncationMode(.middle)
-        .frame(maxWidth: Theme.Control.modelWidth)
+        .frame(maxWidth: modelWidth)
       if let effort = configuration.effortTitle {
         Text(effort).foregroundStyle(.secondary).lineLimit(1)
       }

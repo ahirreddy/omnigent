@@ -169,13 +169,13 @@ struct ComposerSendControls: View {
       if layout == .card ? hasDraft || state.delivery == .sending : !state.isRunning || hasDraft {
         // The touch bar has no room for the words; Send's label and hint say it.
         if state.isRunning, layout == .card, let label = rules.intent.label {
-          Text(label)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize()
-            .accessibilityHidden(true)
-            .accessibilityIdentifier("composer-send-intent")
+          ViewThatFits(in: .horizontal) {
+            Text(label).font(.caption).foregroundStyle(.secondary).fixedSize()
+              .accessibilityIdentifier("composer-send-intent")
+            Color.clear.frame(width: 0, height: 0)
+          }
+          .accessibilityHidden(true)
+          .layoutPriority(-1)
         }
         send
       }

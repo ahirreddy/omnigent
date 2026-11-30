@@ -74,3 +74,52 @@ extension ComposerLayoutStyle {
       : RoundedRectangle(cornerRadius: ComposerPillMetrics.buttonRadius, style: .continuous)
   }
 }
+
+/// Keeps the editor mounted as the controls move below it in a narrow pane.
+struct ComposerPillLayout: Layout {
+  let spacing: CGFloat
+  private let minimumEditorWidth: CGFloat = 96
+
+  private func frames(width: CGFloat?, subviews: Subviews) -> [CGRect] {
+    guard subviews.count == 3 else { return [] }
+    let add = subviews[0].sizeThatFits(.unspecified)
+    let actions = subviews[2].sizeThatFits(.unspecified)
+    let controlWidth = add.width + actions.width + 2 * spacing
+    let width = width ?? controlWidth + 320
+    let stacked = width - controlWidth < minimumEditorWidth
+    let editorWidth = max(0, stacked ? width : width - controlWidth)
+    let editor = subviews[1].sizeThatFits(ProposedViewSize(width: editorWidth, height: nil))
+    let available = max(0, width - add.width - spacing)
+    let trailing =
+      stacked
+      ? subviews[2].sizeThatFits(ProposedViewSize(width: available, height: nil)) : actions
+    let height =
+      stacked
+      ? editor.height + spacing + max(add.height, trailing.height)
+      : max(editor.height, add.height, trailing.height)
+    return [
+      CGRect(origin: CGPoint(x: 0, y: height - add.height), size: add),
+      CGRect(
+        x: stacked ? 0 : add.width + spacing, y: stacked ? 0 : height - editor.height,
+        width: editorWidth, height: editor.height),
+      CGRect(
+        origin: CGPoint(x: width - trailing.width, y: height - trailing.height), size: trailing),
+    ]
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let items = frames(width: proposal.width, subviews: subviews)
+    return CGSize(
+      width: proposal.width ?? items.last?.maxX ?? 0, height: items.map(\.maxY).max() ?? 0)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    for (view, frame) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
+      view.place(
+        at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+        proposal: ProposedViewSize(frame.size))
+    }
+  }
+}
