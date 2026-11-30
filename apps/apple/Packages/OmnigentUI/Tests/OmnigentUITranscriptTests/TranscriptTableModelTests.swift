@@ -291,6 +291,15 @@ extension TranscriptTableModelTests {
     _ = model.setWidth(760)
     #expect(model.provideHeight(at: index) == 116)
 
+    for ending in ["\r\n", "\r"] {
+      conversation.rows[0].text = String(repeating: "👩🏽‍💻", count: 45) + ending + ending
+      _ = model.replaceRows(memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: false))
+      #expect(model.provideHeight(at: index) == 116)
+      _ = model.setWidth(214)
+      #expect(model.provideHeight(at: index) == 156)
+      _ = model.setWidth(760)
+    }
+
     conversation.rows[0].text = String(repeating: "界", count: 110)
     _ = model.replaceRows(memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: false))
     #expect(model.provideHeight(at: index) == 96)

@@ -216,22 +216,30 @@ nonisolated enum TranscriptRowEstimate: Sendable {
     switch segment {
     case .worked: self = .fixed(44)
     case .item(.message(let row)):
-      var lengths: [Int] = []
-      var length = 0
-      for character in row.text {
-        if character == "\n" {
-          lengths.append(length)
-          length = 0
-        } else {
-          length += 1
-        }
-      }
-      lengths.append(length)
-      self = .message(lengths: lengths, padding: row.role == .user ? 48 : 56)
+      self = .message(
+        lengths: Self.paragraphLengths(row.text), padding: row.role == .user ? 48 : 56)
     case .item(.tools(_, let entries)): self = .fixed(36 * CGFloat(max(1, entries.count)) + 24)
     case .item(.toolFragment): self = .fixed(36)
     case .item(.activity): self = .fixed(48)
     }
+  }
+
+  private static func paragraphLengths(_ text: String) -> [Int] {
+    let bytes = text.utf8
+    let lf = UInt8(ascii: "\n")
+    let cr = UInt8(ascii: "\r")
+    var start = bytes.startIndex
+    var lengths: [Int] = []
+    while let end = bytes[start...].firstIndex(where: { $0 == lf || $0 == cr }) {
+      lengths.append(start == end ? 0 : text[start..<end].count)
+      start = bytes.index(after: end)
+      // CRLF is one break. Both ends of each slice are grapheme boundaries.
+      if bytes[end] == cr, start < bytes.endIndex, bytes[start] == lf {
+        start = bytes.index(after: start)
+      }
+    }
+    lengths.append(text[start...].count)
+    return lengths
   }
 
   func height(at width: CGFloat) -> CGFloat {
