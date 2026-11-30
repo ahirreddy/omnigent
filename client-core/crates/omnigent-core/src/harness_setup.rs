@@ -389,7 +389,7 @@ pub fn installable(features: &SetupFeatures, harness: &str, host: Option<&SetupH
 pub fn authable(features: &SetupFeatures, harness: &str, host: Option<&SetupHost>) -> bool {
     features.harness_install
         && credential_family(harness).is_some()
-        && host.is_some_and(SetupHost::is_online)
+        && host.is_some_and(|host| host.is_online() && host.sandbox_provider.is_none())
 }
 
 fn step_status(

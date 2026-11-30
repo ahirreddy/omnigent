@@ -142,7 +142,7 @@ struct HarnessSetupStoreTests {
     #expect(server.requests(to: credential).count == 1)
   }
 
-  @Test("Detected credentials read once per host until one is saved")
+  @Test("Detected credentials retry after failure, share fresh results and expire after 30 seconds")
   func detected() async throws {
     let server = serverWithCatalog()
     let path = "/v1/hosts/h1/credentials/detected"
@@ -153,21 +153,23 @@ struct HarnessSetupStoreTests {
       return
     }
 
-    let other = try await loaded(server)
+    let now = ContinuousClock.now
     server.route(
       path,
       .json(#"{"credentials":[{"family":"openai","source":"env","env_var":"OPENAI_API_KEY"}]}"#))
-    await other.loadDetected(hostID: "h1")
-    #expect(other.detected["h1"]?.value?.first?.envVar == "OPENAI_API_KEY")
+    await setup.loadDetected(hostID: "h1", now: now)
+    #expect(setup.detected["h1"]?.value?.first?.envVar == "OPENAI_API_KEY")
     let reads = server.requests(to: path).count
-    await other.loadDetected(hostID: "h1")
+    await setup.loadDetected(hostID: "h1", now: now)
     #expect(server.requests(to: path).count == reads)
+    await setup.loadDetected(hostID: "h1", now: now.advanced(by: .seconds(30)))
+    #expect(server.requests(to: path).count == reads + 1)
 
     server.route(
       "/v1/hosts/h1/harnesses/codex-native/credential",
       .json(#"{"configured_harnesses":{"codex-native":true}}"#))
-    await other.storeCredential(key, harness: "codex-native", label: "Codex", hostID: "h1")
-    #expect(other.detected["h1"] == nil, "a saved credential changes what's detected")
+    await setup.storeCredential(key, harness: "codex-native", label: "Codex", hostID: "h1")
+    #expect(setup.detected["h1"] == nil, "a saved credential changes what's detected")
   }
 
   @Test("A host's reported readiness replaces its row only once the catalog loaded")

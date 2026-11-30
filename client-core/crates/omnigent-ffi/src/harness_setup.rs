@@ -449,6 +449,38 @@ impl From<core::DetectedCredential> for DetectedCredential {
     }
 }
 
+/// The interactive sign-in choices for a credential-capable harness. The manual credential
+/// form remains available when neither choice applies.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct HarnessAuthenticationChoices {
+    /// Offer instructions to select the managed gateway on the host.
+    pub managed_gateway: bool,
+    /// Offer the harness's personal login.
+    pub personal: bool,
+}
+
+/// Returns no choices for an inaccessible host or unsupported harness. When detection failed,
+/// the manual host-side setup instructions remain available, as on older hosts.
+#[must_use]
+#[uniffi::export]
+pub fn harness_authentication_choices(
+    catalog: HarnessSetupCatalog,
+    harness: String,
+    host_id: String,
+    detected: Option<Vec<DetectedCredential>>,
+) -> Option<HarnessAuthenticationChoices> {
+    let catalog = core::HarnessSetupCatalog::from(catalog);
+    let host = catalog.host(&host_id)?;
+    core::authable(&catalog.features, &harness, Some(host)).then(|| HarnessAuthenticationChoices {
+        managed_gateway: !host.accounts_supported
+            || detected.is_none_or(|items| items.iter().any(|item| item.family == "databricks")),
+        personal: matches!(
+            omnigent_core::harness_accounts::account_key(&harness).as_str(),
+            "claude" | "codex"
+        ),
+    })
+}
+
 /// The detected credential `harness` can adopt, never one of another family.
 #[must_use]
 #[uniffi::export]

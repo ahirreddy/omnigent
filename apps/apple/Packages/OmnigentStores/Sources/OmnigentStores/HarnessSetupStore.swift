@@ -15,6 +15,8 @@ public final class HarnessSetupStore {
   public private(set) var isSavingCredential = false
   /// Credentials found on each host, by host id.
   public private(set) var detected: [String: CreationLoad<[DetectedCredential]>] = [:]
+  @ObservationIgnored private var detectionReads: [String: UUID] = [:]
+  @ObservationIgnored private var detectionTimes: [String: ContinuousClock.Instant] = [:]
   /// The last write's failure.
   public private(set) var error: CoreError?
   /// What the last write did, for the sheet ("Codex is ready on Mac.").
@@ -122,6 +124,21 @@ public final class HarnessSetupStore {
     catalog.value.map { harnessSetupPlan(catalog: $0, harness: harness, hostId: hostID) }
   }
 
+  /// The selected host’s credential choices; nil when this host cannot authenticate the harness.
+  public func authenticationChoices(harness: String, hostID: String)
+    -> HarnessAuthenticationChoices?
+  {
+    guard accountIsCurrent(), let catalog = catalog.value else { return nil }
+    return harnessAuthenticationChoices(
+      catalog: catalog, harness: harness, hostId: hostID,
+      detected: detected[hostID]?.value)
+  }
+
+  /// Drives sign-in and readiness checks for a setup sheet on this connection.
+  public func authenticationFlow() -> HarnessFixStore {
+    HarnessFixStore(core: core, setup: self)
+  }
+
   /// The Settings harness list for `hostID`.
   /// - Parameter hostID: The host.
   /// - Returns: Every harness, or none before the catalog loads.
@@ -187,6 +204,7 @@ public final class HarnessSetupStore {
       let readiness = try await core.storeHarnessCredential(
         hostId: hostID, harness: harness, input: input)
       apply(readiness, hostID: hostID)
+      detectionReads[hostID] = nil
       detected[hostID] = nil
       let ready = isReady(harness, in: readiness)
       notice =
@@ -200,14 +218,34 @@ public final class HarnessSetupStore {
     }
   }
 
-  /// Reads the credentials already on `hostID`, once per host until a credential is saved.
-  /// - Parameter hostID: The host.
+  /// Reads non-secret credential descriptors. A fresh result can serve another setup sheet.
   public func loadDetected(hostID: String) async {
-    if detected[hostID] != nil { return }
+    await loadDetected(hostID: hostID, now: .now)
+  }
+
+  func loadDetected(hostID: String, now: ContinuousClock.Instant) async {
+    guard accountIsCurrent(), detected[hostID] != .loading else { return }
+    if case .loaded = detected[hostID], let last = detectionTimes[hostID],
+      last.duration(to: now) < .seconds(30)
+    {
+      return
+    }
+    let read = UUID()
+    detectionReads[hostID] = read
+    defer {
+      if detectionReads[hostID] == read {
+        detectionReads[hostID] = nil
+        if detected[hostID] == .loading { detected[hostID] = nil }
+      }
+    }
     detected[hostID] = .loading
     do {
-      detected[hostID] = .loaded(try await core.detectedCredentials(hostId: hostID))
+      let result = try await core.detectedCredentials(hostId: hostID)
+      guard accountIsCurrent(), detectionReads[hostID] == read else { return }
+      detectionTimes[hostID] = now
+      detected[hostID] = .loaded(result)
     } catch {
+      guard accountIsCurrent(), detectionReads[hostID] == read else { return }
       detected[hostID] = .failed(coreError(error))
     }
   }

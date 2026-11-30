@@ -294,7 +294,7 @@ pub fn harness_detail(
     let ready = availability == Some(&HarnessAvailability::Ready);
     let needs_auth = availability == Some(&HarnessAvailability::NeedsAuth);
     let mode = fix_mode(availability);
-    let can_fix = features.harness_install && host.sandbox_provider.is_none();
+    let can_fix = features.harness_install && host.is_online() && host.sandbox_provider.is_none();
     let installable = crate::harness_setup::installable(features, harness, Some(host));
     let account = host.account(harness);
     let expired = needs_auth && account.is_some_and(|account| account.expired);

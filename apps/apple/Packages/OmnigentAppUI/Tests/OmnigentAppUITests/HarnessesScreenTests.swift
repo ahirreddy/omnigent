@@ -12,7 +12,7 @@ import Testing
 @testable import OmnigentAppUI
 
 /// A server with one online host where Codex needs installing and Claude needs a sign-in.
-private func harnessServer(
+func harnessServer(
   codex: String = #""binary-missing""#, claude: String = #""needs-auth""#, extras: String = ""
 ) -> AppServer {
   let server = AppServer()
@@ -33,7 +33,7 @@ private func harnessServer(
 @MainActor
 @Suite("Harnesses settings", .serialized, .timeLimit(.minutes(1)))
 struct HarnessesScreenTests {
-  private func opened(
+  func opened(
     _ server: AppServer = harnessServer()
   ) async throws -> OffscreenWindow<HarnessesSettingsView> {
     let connection = try await signedInStore(server)
@@ -50,9 +50,9 @@ struct HarnessesScreenTests {
 
   // Controls top to bottom: host, filter, Refresh, then Set Up and Details on each row.
   private static let refresh = 2
-  private static let claudeSetUp = 3
-  private static let claudeDetails = 4
-  private static let codexSetUp = 5
+  static let claudeSetUp = 3
+  static let claudeDetails = 4
+  static let codexSetUp = 5
   private static let codexDetails = 6
 
   private final class Backs {
@@ -101,36 +101,6 @@ struct HarnessesScreenTests {
     #expect(try !screen.shows("Set Up Codex on Mac"))
   }
 
-  @Test("Set Up Sign-In looks for credentials on the host and saves the one typed")
-  func credentials() async throws {
-    let server = harnessServer()
-    server.route(
-      "/v1/hosts/h1/credentials/detected",
-      .json(
-        #"{"credentials":[{"family":"anthropic","source":"$ANTHROPIC_API_KEY","env_var":"ANTHROPIC_API_KEY"}]}"#
-      ))
-    server.route(
-      "/v1/hosts/h1/harnesses/claude-native/credential", method: "POST",
-      .json(#"{"configured_harnesses":{"claude-native":true}}"#))
-    let screen = try await opened(server)
-    defer { screen.close() }
-    try screen.clickControl(at: Self.claudeSetUp)
-    try await settle(screen, untilShowing: "Set Up Claude Code on Mac")
-    try screen.clickControl(at: 1)
-    try await settle(screen, until: "the credential check") {
-      !server.requests("GET", "/v1/hosts/h1/credentials/detected").isEmpty
-    }
-    try await settle(screen, untilShowing: "Found $ANTHROPIC_API_KEY on Mac.")
-    try screen.clickControl(at: 2)
-    try await settle(screen, until: "the credential") {
-      !server.requests("POST", "/v1/hosts/h1/harnesses/claude-native/credential").isEmpty
-    }
-    let body = try #require(
-      try server.posted("/v1/hosts/h1/harnesses/claude-native/credential").first)
-    #expect(body["env_var"] as? String == "ANTHROPIC_API_KEY" || body["source"] != nil)
-    try await settle(screen, untilShowing: "Claude Code is ready on Mac.")
-  }
-
   @Test("Details names a harness and reads its startup; Back returns to the list")
   func details() async throws {
     let server = harnessServer()
@@ -154,40 +124,6 @@ struct HarnessesScreenTests {
     try await settle(screen, untilShowing: "Not installed")
     try screen.clickControl(at: 1)
     try await settle(screen, untilShowing: "Set Up Codex on Mac")
-  }
-
-  @Test("Reconfigure shows the command to run; Check Again says if it's still not ready, then done")
-  func reconfigureWithACommand() async throws {
-    let server = harnessServer()
-    server.route(
-      "/v1/hosts/h1/harnesses/refresh", method: "POST",
-      .json(#"{"host_id":"h1","configured_harnesses":{"claude-native":"needs-auth"}}"#))
-    let screen = try await opened(server)
-    defer { screen.close() }
-    try screen.clickControl(at: Self.claudeDetails)
-    try await settle(screen, untilShowing: "Not signed in")
-    // Back, the tabs (open on Settings while it needs a sign-in), then the credential's button.
-    try screen.clickControl(at: 2)
-    try await settle(screen, untilShowing: "Sign In to Claude Code on Mac")
-    let controls = screen.controlFrames.count
-    // Check Again is the last control but Close, and the sheet says what happened.
-    try screen.clickControl(at: controls - 1)
-    try await settle(screen, until: "the check") {
-      !server.requests("POST", "/v1/hosts/h1/harnesses/refresh").isEmpty
-    }
-    try await settle(screen, untilShowing: "Still not signed in on Mac.")
-    server.route(
-      "/v1/hosts/h1/harnesses/refresh", method: "POST",
-      .json(#"{"host_id":"h1","configured_harnesses":{"claude-native":true}}"#))
-    try screen.clickControl(at: screen.controlFrames.count - 1)
-    try await settle(screen, untilShowing: "Claude Code is ready on Mac.")
-    try screen.clickControl(at: screen.controlFrames.count - 1)
-    try await settle(screen, until: "the sheet to close") {
-      (try? screen.shows("Sign In to Claude Code on Mac")) == false
-    }
-    #expect(
-      try screen.shows("Claude Code is ready on Mac."), "the notice stays on the details page")
-    #expect(try !screen.shows("Sign In to Claude Code on Mac"))
   }
 
   @Test("An update that leaves a sign-in hands over to setup")

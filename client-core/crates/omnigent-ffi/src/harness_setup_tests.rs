@@ -20,8 +20,8 @@ use crate::harness_accounts::{
 use crate::harness_setup::{
     DetectedCredential, HarnessAvailability, HarnessAvailabilityEntry, HarnessCredentialInput,
     HarnessDefinition, HarnessSetupCatalog, SetupHost, SetupStep, SetupStepControl,
-    SetupStepStatus, adoptable_harness_credential, harness_inventory,
-    harness_setup_catalog_applying, harness_setup_plan,
+    SetupStepStatus, adoptable_harness_credential, harness_authentication_choices,
+    harness_inventory, harness_setup_catalog_applying, harness_setup_plan,
 };
 use crate::test_support::{connected, json as reply};
 
@@ -92,6 +92,63 @@ fn catalog(harnesses: Vec<HarnessAvailabilityEntry>) -> HarnessSetupCatalog {
             accounts_supported: true,
         }],
     }
+}
+
+#[test]
+fn authentication_choices_respect_account_detection_and_host_capabilities() {
+    let mut loaded = catalog(vec![]);
+    let options = |catalog: &HarnessSetupCatalog, harness: &str, family: Option<&str>| {
+        harness_authentication_choices(
+            catalog.clone(),
+            harness.into(),
+            "h1".into(),
+            family.map(|family| {
+                vec![DetectedCredential {
+                    family: family.into(),
+                    source: String::new(),
+                    env_var: None,
+                }]
+            }),
+        )
+        .map(|choices| (choices.managed_gateway, choices.personal))
+    };
+    assert_eq!(
+        options(&loaded, "native-claude", Some("databricks")),
+        Some((true, true))
+    );
+    assert_eq!(
+        options(&loaded, "codex-native", Some("openai")),
+        Some((false, true))
+    );
+    assert_eq!(
+        options(&loaded, "pi", Some("anthropic")),
+        Some((false, false))
+    );
+    assert_eq!(options(&loaded, "native-pi", None), Some((true, false)));
+    assert_eq!(options(&loaded, "cursor-native", None), None);
+    loaded.hosts[0].accounts_supported = false;
+    assert_eq!(
+        options(&loaded, "codex", Some("openai")),
+        Some((true, true))
+    );
+    loaded.hosts[0].sandbox_provider = Some("sandbox".into());
+    assert_eq!(options(&loaded, "claude-native", None), None);
+    loaded.hosts[0].sandbox_provider = None;
+    loaded.hosts[0].status = "offline".into();
+    assert!(
+        !harness_detail(
+            loaded.clone(),
+            "codex-native".into(),
+            "Codex".into(),
+            "h1".into()
+        )
+        .unwrap()
+        .can_fix
+    );
+    assert_eq!(options(&loaded, "claude-native", None), None);
+    loaded.hosts[0].status = "online".into();
+    loaded.harness_install = false;
+    assert_eq!(options(&loaded, "codex-native", None), None);
 }
 
 #[test]

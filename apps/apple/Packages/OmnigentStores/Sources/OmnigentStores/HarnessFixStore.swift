@@ -17,6 +17,8 @@ public enum HarnessFixPhase: Equatable, Sendable {
   case waitingForOtherSignIn
   /// Run `command` on the host, then Check Again. `stillNotReady` after a check that failed.
   case runCommand(String, stillNotReady: Bool)
+  /// Run the managed gateway setup on the host, then refresh its reported state.
+  case managedGateway(stillNotReady: Bool)
   /// Updated, but the harness still needs sign-in: continue with the setup sheet.
   case needsSetup(String)
   /// Failed; nothing changed on the host.
@@ -73,6 +75,12 @@ public final class HarnessFixStore {
         phase = .needsSetup("Set up \(detail.name) on \(detail.hostName).")
       }
     }
+  }
+
+  /// Shows the instructions for configuring a managed gateway on the host.
+  public func beginManagedGateway() {
+    cancel()
+    phase = .managedGateway(stillNotReady: false)
   }
 
   /// Signs the host out, then signs in again: Codex with a device code, others with a command
@@ -141,6 +149,8 @@ public final class HarnessFixStore {
         phase = .done("\(detail.name) is ready on \(detail.hostName).")
       } else if case .runCommand(let command, _) = phase {
         phase = .runCommand(command, stillNotReady: true)
+      } else if case .managedGateway = phase {
+        phase = .managedGateway(stillNotReady: true)
       }
     } catch {
       fail(error, run: id)

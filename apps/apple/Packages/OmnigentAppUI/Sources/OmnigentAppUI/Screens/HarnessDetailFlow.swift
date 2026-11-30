@@ -113,6 +113,11 @@ struct HarnessDetailContainer: View {
   /// install or a credential with no account sign-in, as the web's setup dialog does.
   private func open(_ mode: HarnessFixMode, detail: HarnessDetail) {
     notice = nil
+    if mode == .reconfigure, setup.authenticationChoices(harness: harness, hostID: hostID) != nil {
+      fix.cancel()
+      fixTarget = HarnessFixTarget(harness: harness, name: name, hostID: hostID, mode: mode)
+      return
+    }
     let signsIn = detail.supportsDeviceLogin || detail.personalLoginCommand != nil
     if mode == .install || (mode == .reconfigure && !signsIn) {
       setupTarget = HarnessSetupTarget(harness: harness, hostID: hostID)
@@ -124,7 +129,13 @@ struct HarnessDetailContainer: View {
 
   @ViewBuilder private func fixSheet(_ target: HarnessFixTarget) -> some View {
     let current = setup.detail(harness: target.harness, name: target.name, hostID: target.hostID)
-    if let current,
+    if let current, target.mode == .reconfigure,
+      setup.authenticationChoices(harness: target.harness, hostID: target.hostID) != nil
+    {
+      HarnessAuthenticationFlow(
+        setup: setup, fix: fix, detail: current, hostID: target.hostID,
+        close: fixActions(target, detail: current).close)
+    } else if let current,
       let state = HarnessFixAdapter.sheet(
         fix.phase, mode: target.mode, detail: current, isChecking: fix.isChecking)
     {

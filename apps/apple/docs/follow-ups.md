@@ -258,8 +258,9 @@ Details: [remote-browser-design.md](remote-browser-design.md).
   opened or refreshed. Configured rows show the reported account. A failed probe keeps the
   last account and offers Retry. Harness details
   include MCP servers, skills and plugins where the host supports them.
-- [ ] **Harness credential choices.** Bring the web Authenticate step's managed gateway and
-  personal subscription cards to native.
+- [x] **Harness credential choices.** Authenticate offers managed gateway setup for Claude,
+  Codex and Pi where available, and personal sign-in for Claude and Codex. The host reports
+  readiness after setup. API keys and custom gateway URLs remain available.
 - [ ] **Split view on the unfolded Duo:** the hinge layout applies only when both sides of the
   crease are at least 320 pt in the detail column; with the sidebar shown it probably falls back
   to the fraction layout. Verify on hardware.

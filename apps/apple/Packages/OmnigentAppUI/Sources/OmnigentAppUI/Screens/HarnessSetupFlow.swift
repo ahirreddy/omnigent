@@ -16,11 +16,21 @@ struct HarnessSetupContainer: View {
   let store: HarnessSetupStore
   let target: HarnessSetupTarget
   let close: @MainActor () -> Void
+  @State private var signIn: HarnessFixStore?
 
   var body: some View {
-    HarnessSetupSheet(state: state, actions: actions)
-      .task { if store.catalog.value == nil { await store.load() } }
-      .onDisappear { store.dismissMessages() }
+    Group {
+      if let signIn,
+        let detail = store.detail(harness: target.harness, name: state.name, hostID: target.hostID)
+      {
+        HarnessAuthenticationFlow(
+          setup: store, fix: signIn, detail: detail, hostID: target.hostID, close: close)
+      } else {
+        HarnessSetupSheet(state: state, actions: actions)
+      }
+    }
+    .task { if store.catalog.value == nil { await store.load() } }
+    .onDisappear { store.dismissMessages() }
   }
 
   private var plan: HarnessSetupPlan? {
@@ -38,7 +48,7 @@ struct HarnessSetupContainer: View {
 
   private var actions: HarnessSetupActions {
     let label = plan?.label ?? target.harness
-    return HarnessSetupActions(
+    var actions = HarnessSetupActions(
       install: {
         Task { await store.install(harness: target.harness, label: label, hostID: target.hostID) }
       },
@@ -55,6 +65,10 @@ struct HarnessSetupContainer: View {
       },
       credentialFormOpened: { Task { await store.loadDetected(hostID: target.hostID) } },
       close: close)
+    if store.authenticationChoices(harness: target.harness, hostID: target.hostID) != nil {
+      actions.authenticate = { signIn = store.authenticationFlow() }
+    }
+    return actions
   }
 }
 

@@ -103,6 +103,11 @@ enum HarnessFixAdapter {
         ? "Open the link it prints, then paste the code from your browser back into the terminal."
         : "Open the link it prints and enter the one-time code."
       sheetPhase = .runCommand(command: command, hint: hint, stillNotReady: stillNotReady)
+    case .managedGateway(let stillNotReady):
+      sheetPhase = .runCommand(
+        command: "omni setup",
+        hint: "Choose \(name), then select the Databricks Unity Gateway credential.",
+        stillNotReady: stillNotReady)
     case .needsSetup(let message): sheetPhase = .needsSetup(message)
     case .failed(let message): sheetPhase = .failed(message)
     case .done(let message): sheetPhase = .done(message)
@@ -119,6 +124,7 @@ enum HarnessFixAdapter {
     switch phase {
     case .confirmSwitch: "Switch \(name) Account?"
     case .deviceCode, .waitingForOtherSignIn, .runCommand: "Sign In to \(name) on \(host)"
+    case .managedGateway: "Set Up Managed Gateway on \(host)"
     case .failed: failureTitle(mode, name: name)
     case .working: workingTitle(mode, name: name)
     case .idle, .needsSetup, .done: "Set Up \(name) on \(host)"
