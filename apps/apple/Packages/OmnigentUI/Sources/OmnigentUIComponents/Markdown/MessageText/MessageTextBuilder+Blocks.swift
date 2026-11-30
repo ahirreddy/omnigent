@@ -190,11 +190,11 @@ nonisolated extension MessageTextBuilder {
   }
 }
 
-/// A table's columns as tab stops, sized as ``MarkdownTableView``'s grid sizes them: each
-/// column as wide as its widest cell, between 60 and 360 points, then a gap.
+/// Column widths and spacing shared by the selectable grid and the text renderer.
 nonisolated struct MessageTableColumns {
-  static let minimum: CGFloat = 60
+  static let minimum: CGFloat = 40
   static let maximum: CGFloat = 360
+  static let spacing = MessageTextMetrics.large
   /// The widest table drawn as text; a wider one stays a grid that scrolls sideways.
   static let widest: CGFloat = 600
 
@@ -215,12 +215,16 @@ nonisolated struct MessageTableColumns {
       case .center: tabs.append(NSTextTab(textAlignment: .center, location: start + width / 2))
       case .trailing: tabs.append(NSTextTab(textAlignment: .right, location: start + width))
       }
-      start += width + MessageTextMetrics.extraLarge
+      start += width + Self.spacing
     }
     leadsWithTab = alignments.first.map { $0 != .leading } ?? false
     if !leadsWithTab, !tabs.isEmpty { tabs.removeFirst() }
     self.tabs = tabs
-    width = start - indent
+    width = Self.totalWidth(for: widths)
+  }
+
+  static func totalWidth(for widths: [CGFloat]) -> CGFloat {
+    widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * spacing
   }
 
   static func widths(of rows: [[NSAttributedString]]) -> [CGFloat] {
@@ -251,7 +255,6 @@ nonisolated struct MessageTableColumns {
       + table.rows.map { $0.map { plain($0, regular) } }
     let natural = rows.flatMap { $0.map { $0.size().width } }
     guard natural.allSatisfy({ $0 <= maximum }) else { return false }
-    let total = widths(of: rows).reduce(0) { $0 + $1 + MessageTextMetrics.extraLarge }
-    return total <= widest
+    return totalWidth(for: widths(of: rows)) <= widest
   }
 }

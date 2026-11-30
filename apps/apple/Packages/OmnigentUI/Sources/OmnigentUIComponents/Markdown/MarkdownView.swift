@@ -219,7 +219,8 @@ struct MarkdownTableView: View {
     SidewaysScrollView {
       // Open rows set apart by rules: no frame, fill or stripes. The header's rule is the
       // stronger one.
-      Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+      Grid(alignment: .leading, horizontalSpacing: MessageTableColumns.spacing, verticalSpacing: 0)
+      {
         GridRow {
           ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
             cellView(cell, column: column)
@@ -253,9 +254,10 @@ struct MarkdownTableView: View {
       .fileCitationMenu(LinkGeometry.fileCitations(in: linked))
       .textSelection(.enabled)
       .multilineTextAlignment(textAlignment(alignment))
-      .frame(minWidth: 60, maxWidth: 360, alignment: frameAlignment(alignment))
-      // The first column starts at the prose's edge; the gap is between columns.
-      .padding(.trailing, Theme.Spacing.extraLarge)
+      .frame(
+        minWidth: MessageTableColumns.minimum, maxWidth: MessageTableColumns.maximum,
+        alignment: frameAlignment(alignment)
+      )
       .padding(.vertical, Self.rowPadding)
       .gridColumnAlignment(horizontalAlignment(alignment))
   }

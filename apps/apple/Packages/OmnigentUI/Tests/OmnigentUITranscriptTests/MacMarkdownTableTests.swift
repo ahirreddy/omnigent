@@ -10,6 +10,23 @@
   @Suite("Selectable transcript tables", .serialized)
   @MainActor
   struct MacMarkdownTableTests {
+    @Test("A four-column timetable fits a narrow chat without hiding its last column")
+    func narrowTable() throws {
+      let table = MarkdownTable(
+        header: ["Route", "Departure", "Arrival", "Changes"].map { AttributedString($0) },
+        rows: [["Coastal", "08:15", "10:40", "One"].map { AttributedString($0) }],
+        alignments: [.leading, .leading, .leading, .leading])
+      let window = OffscreenWindow(MacMarkdownTable(table: table), width: 296, height: 120)
+      defer { window.close() }
+      let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
+      let last = try #require(
+        scroll.cells.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == "Changes"
+        })
+      #expect(last.frame.maxX == scroll.cells.frame.width)
+      #expect(scroll.contentView.bounds.contains(last.frame))
+    }
+
     @Test(
       "Wide Unicode cells keep their text, selection, and horizontal position after a click and resize"
     )

@@ -111,8 +111,7 @@
       }
 
       private func place(rows: [[AttributedString]], widths: [CGFloat]) {
-        let gap = Theme.Spacing.extraLarge
-        let width = widths.reduce(0) { $0 + $1 + gap }
+        let width = MessageTableColumns.totalWidth(for: widths)
         let padding = MarkdownTableView.rowPadding
         var next = 0
         var rowTop: CGFloat = 0
@@ -131,7 +130,7 @@
             field.frame = NSRect(
               x: columnLeft, y: rowTop + padding, width: cellWidth, height: height)
             rowHeight = max(rowHeight, height)
-            columnLeft += cellWidth + gap
+            columnLeft += cellWidth + MessageTableColumns.spacing
             next += 1
           }
           for field in fields[start..<next] {
