@@ -34,58 +34,77 @@ private struct WorkspacePaneHeader: View {
     let item = TabAdapter.item(tab, session: session, browser: browser, sideChats: sideChats)
     let closesTab = store.canClose(tab.id)
     let closeLabel = closesTab ? "Close \(item.displayTitle)" : "Close pane \(number)"
-    HStack(spacing: 6) {
-      PaneNumberBadge(number)
-      Menu {
-        let numbers = store.currentLayout?.paneNumbers ?? [:]
-        ForEach(store.tabs) { candidate in
-          let other = TabAdapter.item(
-            candidate, session: session, browser: browser, sideChats: sideChats)
-          let label =
-            numbers[candidate.id].map { "Pane \($0) · \(other.displayTitle)" }
-            ?? other.displayTitle
-          Button {
-            store.showTab(candidate.id, inPane: tab.id)
-          } label: {
-            Label(
-              label,
-              systemImage: candidate.id == tab.id ? "checkmark" : other.kind.systemImage)
+    GeometryReader { geometry in
+      HStack(spacing: 6) {
+        PaneNumberBadge(number)
+        tabPicker(item, sideChats: sideChats)
+        Spacer(minLength: 0)
+        if geometry.size.width < 280 {
+          Menu("Pane Actions", systemImage: "ellipsis.circle") {
+            paneActions(closesTab: closesTab)
           }
+          .menuIndicator(.hidden)
+          .help("Actions for pane \(number)")
+          .accessibilityIdentifier("workspace-pane-actions-\(tab.id)")
+        } else {
+          paneActions(closesTab: closesTab)
         }
-      } label: {
-        Label(item.displayTitle, systemImage: item.kind.systemImage).lineLimit(1)
+        Button(closeLabel, systemImage: "xmark") { store.requestClosePane(tab.id) }
+          .help(closesTab ? closeLabel : "Close this pane and keep the session tab open")
+          .accessibilityIdentifier("workspace-pane-close-\(tab.id)")
       }
-      .fixedSize(horizontal: false, vertical: true)
-      .labelStyle(.titleAndIcon)
-      .accessibilityLabel("Pane \(number), \(item.displayTitle)")
-      .accessibilityIdentifier("workspace-pane-tab-\(tab.id)")
-      .help("Choose a tab for pane \(number)")
-      Spacer(minLength: 0)
-      Button("Split Right", systemImage: "rectangle.split.2x1") {
-        store.splitPane(tab.id, axis: .columns)
-      }
-      Button("Split Down", systemImage: "rectangle.split.1x2") {
-        store.splitPane(tab.id, axis: .rows)
-      }
-      if closesTab {
-        Button("Hide Pane", systemImage: "minus.square") { store.hidePane(tab.id) }
-          .help("Hide pane \(number) and keep its tab open")
-          .accessibilityIdentifier("workspace-pane-hide-\(tab.id)")
-      }
-      Button(closeLabel, systemImage: "xmark") { store.requestClosePane(tab.id) }
-        .help(closesTab ? closeLabel : "Close this pane and keep the session tab open")
-        .accessibilityIdentifier("workspace-pane-close-\(tab.id)")
+      .buttonStyle(.borderless)
+      .labelStyle(.iconOnly)
+      .controlSize(.small)
+      .padding(.horizontal, 8)
+      .frame(height: geometry.size.height)
     }
-    .buttonStyle(.borderless)
-    .labelStyle(.iconOnly)
-    .controlSize(.small)
-    .padding(.horizontal, 8).frame(height: 27)
+    .frame(height: 27)
     .background(.bar)
     .overlay(alignment: .bottom) {
       Rectangle().fill(
         store.selectedID == tab.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator)
       )
       .frame(height: 1)
+    }
+  }
+
+  private func tabPicker(_ item: TabItemState, sideChats: SideChatNumbers) -> some View {
+    Menu {
+      let numbers = store.currentLayout?.paneNumbers ?? [:]
+      ForEach(store.tabs) { candidate in
+        let other = TabAdapter.item(
+          candidate, session: session, browser: browser, sideChats: sideChats)
+        let label =
+          numbers[candidate.id].map { "Pane \($0) · \(other.displayTitle)" }
+          ?? other.displayTitle
+        Button {
+          store.showTab(candidate.id, inPane: tab.id)
+        } label: {
+          Label(label, systemImage: candidate.id == tab.id ? "checkmark" : other.kind.systemImage)
+        }
+      }
+    } label: {
+      Label(item.displayTitle, systemImage: item.kind.systemImage).lineLimit(1)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .labelStyle(.titleAndIcon)
+    .accessibilityLabel("Pane \(number), \(item.displayTitle)")
+    .accessibilityIdentifier("workspace-pane-tab-\(tab.id)")
+    .help("Choose a tab for pane \(number)")
+  }
+
+  @ViewBuilder private func paneActions(closesTab: Bool) -> some View {
+    Button("Split Right", systemImage: "rectangle.split.2x1") {
+      store.splitPane(tab.id, axis: .columns)
+    }
+    Button("Split Down", systemImage: "rectangle.split.1x2") {
+      store.splitPane(tab.id, axis: .rows)
+    }
+    if closesTab {
+      Button("Hide Pane", systemImage: "minus.square") { store.hidePane(tab.id) }
+        .help("Hide pane \(number) and keep its tab open")
+        .accessibilityIdentifier("workspace-pane-hide-\(tab.id)")
     }
   }
 }

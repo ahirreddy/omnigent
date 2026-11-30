@@ -4,6 +4,11 @@ import Testing
 
 @testable import OmnigentAppUI
 
+#if os(macOS)
+  import OmnigentViewTesting
+  import SwiftUI
+#endif
+
 extension TabSplitStoreTests {
   @Test("Arranging a legacy split preserves hidden tabs and ignores a stale preview")
   func arrangeLegacySplit() throws {
@@ -112,3 +117,39 @@ extension TabSplitStoreTests {
   }
 
 }
+
+#if os(macOS)
+  extension TabSplitStoreTests {
+    @Test("A narrow pane keeps its tab selector and close button beside the layout menu")
+    func compactPaneHeader() throws {
+      let session = try ServerSession.demo()
+      let store = TabStore()
+      let chat = store.open(.chat(sessionID: "session")).id
+      store.splitPane(chat, axis: .columns)
+      let tab = try #require(store.selected)
+      for width: CGFloat in [440, 210] {
+        let pane = WorkspacePane(tab: tab, store: store, session: session, browser: nil) {
+          Color.clear
+        }
+        let screen = OffscreenWindow(pane, width: width, height: 100)
+        defer { screen.close() }
+        let select = try center(of: "workspace-pane-tab-\(tab.id)", in: screen)
+        let close = try center(of: "workspace-pane-close-\(tab.id)", in: screen)
+        #expect(select.x > 0 && select.x < close.x && close.x < width)
+        let more = "workspace-pane-actions-\(tab.id)"
+        if width == 210 {
+          let actions = try center(of: more, in: screen)
+          #expect(select.x < actions.x && actions.x < close.x)
+          let menu = try screen.openMenu(actions)
+          #expect(menu.item(withTitle: "Split Right") != nil)
+          #expect(menu.item(withTitle: "Split Down") != nil)
+          try screen.choose("Hide Pane", in: menu)
+          #expect(store.tab(tab.id) != nil && store.visibleIDs == [chat])
+        } else {
+          #expect(!accessibleElements(screen).contains { $0.identifier == more })
+          #expect(try center(of: "workspace-pane-hide-\(tab.id)", in: screen).x < close.x)
+        }
+      }
+    }
+  }
+#endif
