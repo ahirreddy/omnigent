@@ -167,6 +167,7 @@ async def test_info_returns_expected_fields(client: httpx.AsyncClient) -> None:
     assert data["agent_detail"] is True
     assert data["agent_config_edit"] is True
     # Gates the web's /clear for native sessions; older servers reject it.
+    assert data["sidebar_snapshot"] is True
     assert data["session_event_types"] == sorted(CLIENT_SESSION_EVENT_TYPES)
     assert "clear" in data["session_event_types"]
     # Browser-posted despite its prefix; runner-only events stay unadvertised.

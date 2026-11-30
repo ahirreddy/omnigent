@@ -127,6 +127,10 @@ fn the_projects_and_open_folders_load_beside_the_first_page() {
     projects.send(()).unwrap();
     harness.pump();
     assert!(sent(&harness).contains(&"/v1/sessions?project=Alpha".to_owned()));
+    assert_eq!(harness.http.count("/v1/sidebar"), 0);
+    assert_eq!(harness.http.count("/v1/sessions"), 3);
+    assert_eq!(harness.http.count(PROJECTS_PATH), 1);
+    assert_eq!(harness.http.count("/v1/projects/order"), 1);
     let events = harness.events.take();
     assert!(events.contains(&CoreEvent::ProjectsLoaded {
         projects: vec![alpha()],
@@ -577,4 +581,141 @@ fn an_old_accounts_in_flight_project_poll_cannot_change_the_new_sidebar() {
         event,
         CoreEvent::ProjectsFailed { .. } | CoreEvent::ProjectsLoaded { .. }
     )));
+}
+
+fn snapshot_server() -> Harness {
+    let harness = server();
+    harness.http.route(
+        "/v1/info",
+        respond(
+            200,
+            r#"{"single_user":true,"accounts_enabled":false,"sidebar_snapshot":true}"#,
+        ),
+    );
+    harness
+}
+
+fn sidebar_snapshot(id: &str) -> String {
+    let mut pin = row("pin");
+    pin["labels"] = json!({"omnigent.pinned": "1"});
+    json!({
+        "sessions": {"data":[row(id)],"has_more":false},
+        "pinned": {"data":[pin],"has_more":false},
+        "projects":[{"id":"p1","name":"Renamed"}],
+        "sort_mode":"manual",
+        "folders":{"p1":{"data":[row("f1")],"last_id":"f1","has_more":true}}
+    })
+    .to_string()
+}
+
+#[test]
+fn advertised_snapshot_replaces_five_sidebar_reads_including_a_cold_open_folder() {
+    let mut harness = snapshot_server();
+    harness.core.set_open_project_folders(vec!["p1".into()]);
+    harness.http.route_query(
+        "/v1/sidebar",
+        "folder",
+        "p1",
+        respond(200, &sidebar_snapshot("a")),
+    );
+    connect(&mut harness);
+    harness.pump();
+    let requests = &harness.http;
+    assert_eq!(requests.count("/v1/sidebar"), 1);
+    assert_eq!(requests.count("/v1/sessions"), 0);
+    assert_eq!(requests.count(PROJECTS_PATH), 0);
+    assert_eq!(requests.count("/v1/projects/order"), 0);
+    let events = harness.events.take();
+    assert_eq!(
+        last_reset(&events),
+        Some(vec!["a".into(), "pin".into(), "f1".into()])
+    );
+    assert_eq!(folders(&events), Some(vec![loaded("p1", true)]));
+    assert_eq!(
+        project_events(&events),
+        vec![(vec!["Renamed".to_owned()], ProjectSortMode::Manual)]
+    );
+}
+
+#[test]
+fn missing_snapshot_on_a_mixed_version_server_falls_back_once() {
+    let mut harness = snapshot_server();
+    harness.core.set_open_project_folders(vec!["p1".into()]);
+    connect(&mut harness);
+    harness.pump();
+    assert_eq!(harness.http.count("/v1/sidebar"), 1);
+    assert_eq!(harness.http.count("/v1/sessions"), 3);
+    assert_eq!(harness.http.count(PROJECTS_PATH), 1);
+    assert_eq!(harness.http.count("/v1/projects/order"), 1);
+    assert_eq!(
+        folders(&harness.events.take()),
+        Some(vec![loaded("p1", false)])
+    );
+}
+
+#[test]
+fn switching_servers_while_a_snapshot_is_pending_ignores_its_rows_and_folder_names() {
+    let mut harness = snapshot_server();
+    harness
+        .core
+        .set_open_project_folders(vec!["p1".into(), "label:Private".into()]);
+    let stale = harness.http.hold("/v1/sidebar");
+    harness.http.route_query(
+        "/v1/sidebar",
+        "folder",
+        "p1",
+        respond(200, &sidebar_snapshot("stale")),
+    );
+    connect(&mut harness);
+    harness.pump();
+    harness.http.route(
+        "/v1/sidebar",
+        respond(
+            200,
+            &json!({
+                "sessions": {"data": [row("new")], "has_more": false},
+                "pinned": {"data": [], "has_more": false},
+                "projects": [], "sort_mode": "alphabetical", "folders": {}
+            })
+            .to_string(),
+        ),
+    );
+    let core = Arc::clone(&harness.core);
+    harness
+        .run(async move { core.connect("http://127.0.0.1:6768".into(), None).await })
+        .unwrap();
+    harness.pump();
+    assert_eq!(last_reset(&harness.events.take()), Some(vec!["new".into()]));
+    let requests = lock(&harness.http.requests);
+    let second = requests
+        .iter()
+        .find(|r| r.url.contains(":6768/v1/sidebar"))
+        .unwrap();
+    assert!(!second.url.contains("folder="));
+    assert!(requests.iter().all(|r| !r.url.contains("Private")));
+    drop(requests);
+    stale.send(()).unwrap();
+    harness.pump();
+    assert!(last_reset(&harness.events.take()).is_none());
+}
+
+#[test]
+fn closing_a_folder_during_first_paint_leaves_its_rows_out_of_the_sidebar() {
+    let mut harness = snapshot_server();
+    harness.core.set_open_project_folders(vec!["p1".into()]);
+    harness
+        .http
+        .route("/v1/sidebar", respond(200, &sidebar_snapshot("a")));
+    let gate = harness.http.hold("/v1/sidebar");
+    connect(&mut harness);
+    harness.pump();
+    harness.core.set_open_project_folders(vec![]);
+    harness.pump();
+    gate.send(()).unwrap();
+    harness.pump();
+    assert_eq!(
+        last_reset(&harness.events.take()),
+        Some(vec!["a".into(), "pin".into()])
+    );
+    assert_eq!(harness.http.count("/v1/sessions"), 0);
 }

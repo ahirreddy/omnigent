@@ -68,8 +68,8 @@ pub use client::{
     pin_order, policy_registry, proactive_agent, project_repository, project_settings, projects,
     pull_request_detail, pull_request_discovery, pull_request_edits, pull_request_lifecycle,
     pull_request_publication, pull_request_queue, pull_requests, rewind, server_admin, session_mcp,
-    session_search, session_tools, sessions, share, stream_log, usage, user_settings,
-    workspace_comparison, workspace_file_link,
+    session_search, session_tools, sessions, share, sidebar_snapshot, stream_log, usage,
+    user_settings, workspace_comparison, workspace_file_link,
 };
 pub use discovery::{ServerDiscovery, discovery_from_response, manifest_request};
 pub use error::CoreError;

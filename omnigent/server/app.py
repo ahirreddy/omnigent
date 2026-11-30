@@ -418,6 +418,7 @@ class ServerInfoResponse(BaseModel):
     # Owner configuration reads and conditional PATCH updates.
     agent_config_edit: bool = False
     # Client event types POST /v1/sessions/{id}/events accepts; empty on older servers.
+    sidebar_snapshot: bool = False
     session_event_types: list[str] = []
     # A claude-sdk ``clear`` continues in a new session; older servers only clear native
     # sessions, so clients treat absent as unsupported.
@@ -4268,6 +4269,7 @@ def create_app(
                 "agent_detail": True,
                 "agent_config_edit": agent_store.supports_config_edit
                 and artifact_store is not None,
+                "sidebar_snapshot": True,
                 "session_event_types": sorted(CLIENT_SESSION_EVENT_TYPES),
                 "session_claude_sdk_clear": True,
                 "codex_nonblocking_decline": True,

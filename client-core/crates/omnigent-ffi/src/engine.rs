@@ -448,10 +448,7 @@ impl Engine {
         // After the phase, so the app keeps the saved list until the server's replaces it.
         self.saved_connected(&server);
         self.start_realtime();
-        self.refresh_list();
-        self.read_projects();
-        // The open folders read beside the projects when their names are known already.
-        self.read_open_folders();
+        self.first_sidebar_read();
     }
 
     /// Stops every connection, then reports `phase`.

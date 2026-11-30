@@ -92,6 +92,7 @@ pub mod session_search;
 pub mod session_tools;
 pub mod sessions;
 pub mod share;
+pub mod sidebar_snapshot;
 mod skills;
 pub mod stream_log;
 mod terminals;

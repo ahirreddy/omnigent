@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::SecretString;
 use super::endpoint::{ServerEndpoint, ServerIdentityScope, validate_bearer};
 use super::errors::HostedAuthError;
-use super::mode::{ServerInfo, error_text};
+use super::mode::{ServerInfo, SidebarRead, error_text};
 use crate::http::{HttpRequest, HttpResponse, HttpTransport};
 
 /// The user id a loopback single-user server reports.
@@ -39,6 +39,8 @@ pub struct ConnectedServer {
     pub scope: ServerIdentityScope,
     /// The connection is to the explicit single-user runtime, without credentials.
     pub single_user: bool,
+    /// The server can return the initial sidebar in one read.
+    pub sidebar_read: SidebarRead,
     /// The server protocol accepts queue events; each session still advertises its own modes.
     pub queue_message_event: bool,
 }
@@ -214,6 +216,7 @@ impl HostedConnection {
             scope: self.endpoint.identity_scope(&user_id),
             user_id,
             single_user,
+            sidebar_read: info.sidebar_read,
             queue_message_event: info
                 .session_event_types
                 .iter()

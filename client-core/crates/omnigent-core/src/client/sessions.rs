@@ -1112,10 +1112,44 @@ const METADATA_EVENT_TYPES: [&str; 15] = [
 ];
 
 impl State {
+    pub(super) fn record_list_page(
+        &mut self,
+        page: SessionList,
+        after: Option<&str>,
+        epochs: &BTreeMap<String, u64>,
+    ) -> Result<SessionPage, SessionError> {
+        let next = page
+            .next_cursor(after)
+            .map_err(|_| SessionError::InvalidPagination)?
+            .map(str::to_owned);
+        let selected_rows = page.selected_rows(|row| &row.id);
+        let mut seen = BTreeSet::new();
+        let mut sessions = Vec::new();
+        for row in &page.data {
+            if !seen.insert(row.id.clone()) {
+                continue;
+            }
+            let projection = SessionProjection::from_list_item(row);
+            let epoch = epochs.get(&row.id).copied().unwrap_or(0);
+            let summary = self.accept_projection(&projection, epoch)?;
+            self.settle_intents(&summary);
+            sessions.push(summary);
+        }
+        // The server lists them now, so from here a page without one means it is gone.
+        self.unlisted_creations.retain(|id| !seen.contains(id));
+        self.routing.resolve_modal();
+        Ok(SessionPage {
+            sessions: self.shown_rows(sessions),
+            next_cursor: next,
+            selected_rows,
+            rows: page.data,
+        })
+    }
+
     /// Puts the rows of sessions created here that no list page has shown yet at the head of
     /// `sessions`, the newest first page, when it does not have them. One whose row is gone
     /// (deleted or left here) is forgotten.
-    fn keep_unlisted_creations(&mut self, sessions: &mut Vec<SessionSummary>) {
+    pub(super) fn keep_unlisted_creations(&mut self, sessions: &mut Vec<SessionSummary>) {
         let summaries = &self.summaries;
         self.unlisted_creations
             .retain(|id| summaries.contains_key(id));
@@ -1611,36 +1645,15 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<SessionPage, SessionError> {
         let prepared = self.prepare("GET", "/v1/sessions", query, None)?;
         let epochs = lock(&self.state).metadata_epochs.clone();
+        let request_epoch = prepared.epoch;
         let response = self.read(prepared).await?;
         let page = SessionList::from_json(&response.body)
             .map_err(|error| malformed("/v1/sessions")(error.to_string()))?;
-        let next = page
-            .next_cursor(after)
-            .map_err(|_| SessionError::InvalidPagination)?
-            .map(str::to_owned);
-        let selected_rows = page.selected_rows(|row| &row.id);
         let mut state = lock(&self.state);
-        let mut seen = BTreeSet::new();
-        let mut sessions = Vec::new();
-        for row in &page.data {
-            if !seen.insert(row.id.clone()) {
-                continue;
-            }
-            let projection = SessionProjection::from_list_item(row);
-            let epoch = epochs.get(&row.id).copied().unwrap_or(0);
-            let summary = state.accept_projection(&projection, epoch)?;
-            state.settle_intents(&summary);
-            sessions.push(summary);
+        if state.epoch != request_epoch {
+            return Err(SessionError::NotConnected);
         }
-        // The server lists them now, so from here a page without one means it is gone.
-        state.unlisted_creations.retain(|id| !seen.contains(id));
-        state.routing.resolve_modal();
-        Ok(SessionPage {
-            sessions: state.shown_rows(sessions),
-            next_cursor: next,
-            selected_rows,
-            rows: page.data,
-        })
+        state.record_list_page(page, after, &epochs)
     }
 
     /// `GET /v1/sessions/{id}?include_items=false`, decoded, with the metadata epoch the read

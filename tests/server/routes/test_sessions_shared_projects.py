@@ -57,8 +57,9 @@ def _multi_user_app(db_uri: str) -> FastAPI:
         create_sessions_router(
             conversation_store=SqlAlchemyConversationStore(db_uri),
             agent_store=SqlAlchemyAgentStore(db_uri),
-            auth_provider=UnifiedAuthProvider(source="header"),
+            auth_provider=UnifiedAuthProvider(source="header", local_single_user=False),
             permission_store=SqlAlchemyPermissionStore(db_uri),
+            project_store=SqlAlchemyProjectStore(db_uri),
         ),
         prefix="/v1",
     )
@@ -206,3 +207,55 @@ def test_client_scopes_preserve_owned_projects_and_shared_archives(
         response = client.get("/v1/sessions", params=params, headers={"X-Forwarded-Email": ALICE})
     assert response.status_code == 200
     assert {row["id"] for row in response.json()["data"]} == {ids[name] for name in expected}
+
+
+def test_sidebar_first_pages_match_existing_reads_and_resolve_only_owned_folders(
+    db_uri: str,
+) -> None:
+    shared = _seed_shared_project_session(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    mine = projects.create(uuid.uuid4().hex, "Bob Project", ALICE)
+    projects.save_order([mine.id], user_id=ALICE)
+    with TestClient(_multi_user_app(db_uri)) as client:
+        requested = [("folder", "label:Bob Project"), ("folder", mine.id)]
+        for user, own_folder, members, sort in (
+            (ALICE, mine.id, [], "manual"),
+            (BOB, "label:Bob Project", [shared], "alphabetical"),
+        ):
+            headers = {"X-Forwarded-Email": user}
+            response = client.get(
+                "/v1/sidebar", params=[("limit", "1"), *requested], headers=headers
+            )
+            assert response.status_code == 200, response.text
+            snapshot = response.json()
+            assert (
+                snapshot["projects"] == client.get("/v1/sessions/projects", headers=headers).json()
+            )
+            assert snapshot["sort_mode"] == sort
+            assert set(snapshot["folders"]) == {own_folder}
+            assert [row["id"] for row in snapshot["folders"][own_folder]["data"]] == members
+            query = {"sort_by": "updated_at", "expand_families": "true"}
+            assert (
+                snapshot["sessions"]
+                == client.get(
+                    "/v1/sessions", params={**query, "limit": "1"}, headers=headers
+                ).json()
+            )
+            assert (
+                snapshot["pinned"]
+                == client.get(
+                    "/v1/sessions",
+                    params={**query, "limit": "50", "pinned": "true"},
+                    headers=headers,
+                ).json()
+            )
+            assert (
+                snapshot["folders"][own_folder]
+                == client.get(
+                    "/v1/sessions",
+                    params={**query, "project": "Bob Project", "visibility": "mine"},
+                    headers=headers,
+                ).json()
+            )
+        assert client.get("/v1/sidebar", params=requested).status_code == 401
+        assert client.get("/v1/sidebar", params=requested * 9, headers=headers).status_code == 422

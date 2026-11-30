@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from itertools import batched
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from fastapi import (
@@ -315,7 +315,7 @@ from omnigent.stores.conversation_store import (
 from omnigent.stores.file_store import FileStore
 from omnigent.stores.host_store import host_is_live
 from omnigent.stores.permission_store import PermissionStore, read_all_grants
-from omnigent.stores.project_store import ProjectStore
+from omnigent.stores.project_store import ProjectOrderPreference, ProjectStore, apply_project_order
 from omnigent.stores.session_pull_request_store import SessionSummary
 from omnigent.telemetry.surface import CLIENT_SURFACE_LABEL_KEY, resolve_session_surface
 from omnigent.util.claude_launch_args import (
@@ -2496,34 +2496,40 @@ def register_core_routes(
 
         :returns: Project summaries in custom order, or alphabetical order by default.
         """
-        user_id = _require_user(request, auth_provider)
+        projects, _ = await asyncio.to_thread(
+            _sidebar_projects, _require_user(request, auth_provider)
+        )
+        return projects
 
-        def _list_union() -> list[SessionProjectSummary]:
-            # First-class first so its id wins when a name exists in both.
-            by_name: dict[str, SessionProjectSummary] = {}
-            if project_store is not None:
-                for proj in project_store.list(user_id=user_id):
-                    icon = proj.config.get("icon")
-                    by_name[proj.name] = SessionProjectSummary(
-                        id=proj.id,
-                        name=proj.name,
-                        icon=icon if isinstance(icon, str) else None,
-                        muted=proj.config.get("muted") is True,
-                    )
-            # Legacy path: label-derived projects (id=None unless already first-class).
-            for name in sorted(conversation_store.list_projects(owned_by=user_id)):
-                by_name.setdefault(name, SessionProjectSummary(id=None, name=name))
-            from omnigent.stores.project_store import apply_project_order
-
-            order = project_store.get_order(user_id=user_id) if project_store is not None else None
-            return apply_project_order(
-                list(by_name.values()),
-                order,
-                project_id=lambda p: p.id,
-                project_name=lambda p: p.name,
-            )
-
-        return await asyncio.to_thread(_list_union)
+    def _sidebar_projects(
+        user_id: str | None,
+    ) -> tuple[list[SessionProjectSummary], ProjectOrderPreference]:
+        # First-class first so its id wins when a name exists in both.
+        by_name: dict[str, SessionProjectSummary] = {}
+        if project_store is not None:
+            for proj in project_store.list(user_id=user_id):
+                icon = proj.config.get("icon")
+                by_name[proj.name] = SessionProjectSummary(
+                    id=proj.id,
+                    name=proj.name,
+                    icon=icon if isinstance(icon, str) else None,
+                    muted=proj.config.get("muted") is True,
+                )
+        # Legacy path: label-derived projects (id=None unless already first-class).
+        for name in sorted(conversation_store.list_projects(owned_by=user_id)):
+            by_name.setdefault(name, SessionProjectSummary(id=None, name=name))
+        preference: ProjectOrderPreference = (
+            project_store.get_order_preference(user_id=user_id)
+            if project_store is not None
+            else {"sort_mode": "alphabetical", "ordered_project_ids": None}
+        )
+        ordered = apply_project_order(
+            list(by_name.values()),
+            preference["ordered_project_ids"] if preference["sort_mode"] == "manual" else None,
+            project_id=lambda project: project.id,
+            project_name=lambda project: project.name,
+        )
+        return ordered, preference
 
     # ── PUT /sessions/{session_id}/read-state ─────────────────────
     #
@@ -2756,21 +2762,21 @@ def register_core_routes(
     )
     async def list_sessions(
         request: Request,
-        limit: int = Query(default=20, ge=1, le=1000),
-        after: str | None = Query(default=None),
-        before: str | None = Query(default=None),
-        agent_id: str | None = Query(default=None),
-        agent_name: str | None = Query(default=None),
-        order: str = Query(default="desc", pattern="^(asc|desc)$"),
-        sort_by: str = Query(default="created_at", pattern="^(created_at|updated_at)$"),
-        search_query: str | None = Query(default=None),
-        search_scope: str = Query(default="all", pattern="^(all|title|content)$"),
-        include_archived: bool = Query(default=False),
-        kind: str = Query(default="default", pattern="^(default|sub_agent|any)$"),
-        project: str | None = Query(default=None),
-        pinned: bool = Query(default=False),
-        expand_families: bool = Query(default=False),
-        visibility: str = Query(default="all", pattern="^(all|mine|shared|archived)$"),
+        limit: Annotated[int, Query(ge=1, le=1000)] = 20,
+        after: str | None = None,
+        before: str | None = None,
+        agent_id: str | None = None,
+        agent_name: str | None = None,
+        order: Annotated[str, Query(pattern="^(asc|desc)$")] = "desc",
+        sort_by: Annotated[str, Query(pattern="^(created_at|updated_at)$")] = "created_at",
+        search_query: str | None = None,
+        search_scope: Annotated[str, Query(pattern="^(all|title|content)$")] = "all",
+        include_archived: bool = False,
+        kind: Annotated[str, Query(pattern="^(default|sub_agent|any)$")] = "default",
+        project: str | None = None,
+        pinned: bool = False,
+        expand_families: bool = False,
+        visibility: Annotated[str, Query(pattern="^(all|mine|shared|archived)$")] = "all",
     ) -> dict[str, Any]:
         """
         List sessions with cursor-based pagination.
@@ -3076,6 +3082,54 @@ def register_core_routes(
         ).model_dump()
         result["page_boundary"] = reads.page_boundary
         return result
+
+    @router.get("/sidebar")
+    async def sidebar_snapshot(
+        request: Request,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 20,
+        include_archived: bool = False,
+        folder: Annotated[list[str] | None, Query(max_length=16)] = None,
+    ) -> dict[str, Any]:
+        """Return the caller's initial sidebar pages, resolving open folder IDs within their projects."""
+        user_id = _require_user(request, auth_provider)
+        (projects, preference), sessions, pins = await asyncio.gather(
+            asyncio.to_thread(_sidebar_projects, user_id),
+            list_sessions(
+                request,
+                limit=limit,
+                sort_by="updated_at",
+                expand_families=True,
+                include_archived=include_archived,
+            ),
+            list_sessions(
+                request, limit=50, sort_by="updated_at", expand_families=True, pinned=True
+            ),
+        )
+        requested = set(folder or ())
+        folders = [(project.id or f"label:{project.name}", project.name) for project in projects]
+        selected = [(key, name) for key, name in folders if key in requested]
+        pages: dict[str, Any] = {}
+        for batch in batched(selected, 4):
+            results = await asyncio.gather(
+                *(
+                    list_sessions(
+                        request,
+                        project=name,
+                        sort_by="updated_at",
+                        expand_families=True,
+                        visibility="mine",
+                    )
+                    for _, name in batch
+                )
+            )
+            pages.update((key, page) for (key, _), page in zip(batch, results, strict=True))
+        return {
+            "sessions": sessions,
+            "pinned": pins,
+            "projects": projects,
+            "sort_mode": preference["sort_mode"],
+            "folders": pages,
+        }
 
     def _comments_fingerprints_sync(
         conv_ids: list[str],

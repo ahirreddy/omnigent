@@ -10,12 +10,14 @@ use std::sync::Arc;
 
 use futures::future::AbortHandle;
 use omnigent_core::SessionError;
+use omnigent_core::auth::mode::SidebarRead;
 use omnigent_core::message_cache::SavedProjects;
 use omnigent_core::project_settings::ProjectSortMode as CoreSortMode;
 use omnigent_core::projects::ProjectSummary as CoreProject;
 use omnigent_core::sessions::{
     CANVAS_PAGE_LIMIT, DEFAULT_PAGE_LIMIT, ListedSessions, SessionPage, SessionSummary,
 };
+use omnigent_core::sidebar_snapshot::SidebarSnapshot;
 
 use crate::engine::{Engine, Msg};
 use crate::errors::CoreError;
@@ -28,6 +30,12 @@ use crate::sessions::SessionListChange;
 pub(crate) enum ListMsg {
     /// Reload the loaded pages now.
     Refresh,
+    /// The single initial sidebar read completed.
+    SnapshotLoaded {
+        generation: u64,
+        projects_read: u64,
+        result: Box<Result<SidebarSnapshot, SessionError>>,
+    },
     /// A reload finished.
     Loaded {
         generation: u64,
@@ -196,6 +204,13 @@ impl Engine {
     pub(crate) fn list_message(&mut self, message: ListMsg) {
         match message {
             ListMsg::Refresh => self.refresh_list(),
+            ListMsg::SnapshotLoaded {
+                generation,
+                projects_read,
+                result,
+            } => {
+                self.sidebar_loaded(generation, projects_read, *result);
+            }
             ListMsg::Loaded { generation, result } => self.list_loaded(generation, result),
             ListMsg::LoadMore => self.load_more_sessions(),
             ListMsg::ShowArchived(shown) => self.show_archived(shown),
@@ -267,10 +282,82 @@ impl Engine {
         }));
     }
 
+    pub(crate) fn first_sidebar_read(&mut self) {
+        let server = self
+            .sessions
+            .connected_server()
+            .filter(|server| server.sidebar_read == SidebarRead::Snapshot);
+        let Some(server) = server else {
+            self.refresh_list();
+            self.read_projects();
+            self.read_open_folders();
+            return;
+        };
+        self.list.generation = self.list.generation.wrapping_add(1);
+        let generation = self.list.generation;
+        let (projects_read, ids) = self.list.folders.reserve_snapshot();
+        let listed = self.list.listed;
+        let limit = self.list.reload_limit();
+        let sessions = Arc::clone(&self.sessions);
+        let tx = self.sender();
+        self.host.spawn(async move {
+            let result = sessions
+                .sidebar_snapshot(&server.scope, listed, limit, &ids)
+                .await;
+            post(
+                &tx,
+                Msg::List(ListMsg::SnapshotLoaded {
+                    generation,
+                    projects_read,
+                    result: Box::new(result),
+                }),
+            );
+        });
+    }
+
+    fn sidebar_loaded(
+        &mut self,
+        generation: u64,
+        projects_read: u64,
+        result: Result<SidebarSnapshot, SessionError>,
+    ) {
+        if generation != self.list.generation || !self.is_connected() {
+            return;
+        }
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let reason = CoreError::from(error);
+                if reason.requires_sign_in() {
+                    self.sign_in_lost(reason);
+                } else {
+                    // An older replica or one failing section must not hide the entire sidebar.
+                    self.refresh_list();
+                }
+                return;
+            }
+        };
+        self.list.folders.accept_snapshot_folders(
+            projects_read,
+            &snapshot.projects,
+            snapshot.folders,
+        );
+        self.projects_loaded(
+            projects_read,
+            false,
+            Ok((snapshot.projects, snapshot.sort_mode)),
+        );
+        self.pins_loaded(generation, Ok(Some(snapshot.pinned)));
+        self.list_loaded(generation, Ok(snapshot.sessions));
+    }
+
     pub(crate) fn refresh_list(&mut self) {
         self.cancel_list_timers();
         if !self.is_connected() {
             return;
+        }
+        if self.list.folders.snapshot_pending() {
+            self.read_projects();
         }
         self.list.generation = self.list.generation.wrapping_add(1);
         // The reload covers the page a "Load more" was reading; that read is dropped.

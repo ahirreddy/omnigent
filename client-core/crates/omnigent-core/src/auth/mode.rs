@@ -73,6 +73,15 @@ fn matches_domain(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+/// Which first-page sidebar contract discovery confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarRead {
+    /// Separate sessions, pins, project index, order and folder page reads.
+    SeparatePages,
+    /// The server accepts a single request for the sidebar's initial pages.
+    Snapshot,
+}
+
 /// The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerInfo {
@@ -84,6 +93,8 @@ pub struct ServerInfo {
     pub login_url: Option<String>,
     /// Accounts mode with no admin yet.
     pub needs_setup: bool,
+    /// The server serves the first sidebar pages in one account-scoped read.
+    pub sidebar_read: SidebarRead,
     /// Session events the connected server implements. Older servers omit this field.
     pub session_event_types: Vec<String>,
 }
@@ -120,6 +131,11 @@ impl ServerInfo {
             accounts_enabled: flag("accounts_enabled")?,
             login_url,
             needs_setup,
+            sidebar_read: if object.get("sidebar_snapshot").and_then(Value::as_bool) == Some(true) {
+                SidebarRead::Snapshot
+            } else {
+                SidebarRead::SeparatePages
+            },
             session_event_types: Self::session_event_types(&value)
                 .map(str::to_owned)
                 .collect(),
@@ -571,6 +587,7 @@ mod tests {
                 accounts_enabled: true,
                 login_url: None,
                 needs_setup: true,
+                sidebar_read: SidebarRead::SeparatePages,
                 session_event_types: Vec::new(),
             }
         );

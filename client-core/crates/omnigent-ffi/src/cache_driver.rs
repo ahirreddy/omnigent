@@ -245,6 +245,7 @@ impl Engine {
         self.leave_offline();
         self.saved.list = None;
         let scope = CacheScope::new(&server.base_url, &server.user_id);
+        self.list.folders.use_scope(scope.as_ref());
         let same_saved_account = shown.is_some() && shown == scope;
         if !same_saved_account {
             self.read_reset();

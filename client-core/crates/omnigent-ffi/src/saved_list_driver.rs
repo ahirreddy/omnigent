@@ -87,6 +87,7 @@ impl Engine {
     ) {
         // Publish once with the restored rows so a reconnect does not flash an empty badge.
         self.read.clear();
+        self.list.folders.use_scope(Some(&scope));
         self.saved.scope = Some(scope);
         self.restore_read_marks();
         self.saved.projects.clone_from(&list.projects);

@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use futures::future::AbortHandle;
 use omnigent_core::SessionError;
-use omnigent_core::message_cache::SavedProjects;
+use omnigent_core::message_cache::{CacheScope, SavedProjects};
 use omnigent_core::project_settings::ProjectSortMode as CoreSortMode;
 use omnigent_core::projects::ProjectSummary as CoreProject;
 use omnigent_core::sessions::{SessionPage, SessionSummary};
+use omnigent_core::sidebar_snapshot::MAX_SIDEBAR_FOLDERS;
 use omnigent_protocol::SessionListItem;
 
 use crate::engine::{Engine, Msg};
@@ -77,6 +78,10 @@ pub(crate) struct Folders {
     /// The projects last read on any connection, or saved: they name the open folders' first
     /// reads until this connection's projects land, so those reads need not wait for them.
     known: Vec<CoreProject>,
+    known_scope: Option<CacheScope>,
+    changed_scope: bool,
+    /// The first read owns these folder pages until it answers or a newer read supersedes it.
+    snapshot_ids: Option<BTreeSet<String>>,
     /// This connection's projects read answered.
     projects_answered: bool,
     /// Bumped by each projects read; older answers are dropped.
@@ -115,6 +120,8 @@ impl Folders {
         Self {
             open: std::mem::take(&mut self.open),
             known: std::mem::take(&mut self.known),
+            known_scope: self.known_scope.take(),
+            changed_scope: self.changed_scope,
             projects_read: self.projects_read.wrapping_add(1),
             next_read: self.next_read,
             reported: std::mem::take(&mut self.reported),
@@ -136,6 +143,71 @@ impl Folders {
     /// The loaded folders' rows as the server sent them.
     pub(crate) fn saved_rows(&self) -> impl Iterator<Item = &SessionListItem> {
         self.pages.values().flat_map(|pages| pages.saved.iter())
+    }
+
+    pub(crate) fn use_scope(&mut self, scope: Option<&CacheScope>) {
+        if self.known_scope.as_ref() != scope {
+            self.changed_scope = self.known_scope.is_some();
+            self.known.clear();
+            self.known_scope = scope.cloned();
+        }
+    }
+
+    pub(crate) fn reserve_snapshot(&mut self) -> (u64, Vec<String>) {
+        self.projects_read = self.projects_read.wrapping_add(1);
+        // Names in the device's expansion preference may belong to another server.
+        let ids: Vec<_> = self
+            .open
+            .iter()
+            .filter(|id| {
+                id.len() <= 128
+                    && ((!self.changed_scope && !id.starts_with("label:"))
+                        || self.project(id).is_some())
+            })
+            .take(MAX_SIDEBAR_FOLDERS)
+            .cloned()
+            .collect();
+        self.snapshot_ids = Some(ids.iter().cloned().collect());
+        (self.projects_read, ids)
+    }
+
+    pub(crate) const fn snapshot_pending(&self) -> bool {
+        self.snapshot_ids.is_some()
+    }
+
+    fn snapshot_includes(&self, id: &str) -> bool {
+        self.snapshot_ids
+            .as_ref()
+            .is_some_and(|folders| folders.contains(id))
+    }
+
+    pub(crate) fn accept_snapshot_folders(
+        &mut self,
+        read: u64,
+        projects: &[CoreProject],
+        mut pages: BTreeMap<String, SessionPage>,
+    ) {
+        if self.projects_read != read || self.snapshot_ids.take().is_none() {
+            return;
+        }
+        for project in projects {
+            let id = folder_id(project);
+            if self.open.contains(&id)
+                && let Some(page) = pages.remove(&id)
+            {
+                self.pages.insert(
+                    id,
+                    FolderPages {
+                        project: Some(project.clone()),
+                        loaded: true,
+                        next_cursor: page.next_cursor,
+                        rows: page.sessions,
+                        saved: page.rows,
+                        reading: None,
+                    },
+                );
+            }
+        }
     }
 
     /// Takes the saved projects as known, when no read has made any known.
@@ -212,6 +284,7 @@ impl Engine {
             return;
         }
         let folders = &mut self.list.folders;
+        folders.snapshot_ids = None;
         folders.cancel_poll();
         folders.projects_read = folders.projects_read.wrapping_add(1);
         let read = folders.projects_read;
@@ -325,6 +398,9 @@ impl Engine {
     /// member is. A first page the core read already answers a view that asks for it.
     pub(crate) fn load_folder(&mut self, project: CoreProject, next: bool) {
         let folder = folder_id(&project);
+        if self.list.folders.snapshot_includes(&folder) {
+            return;
+        }
         let pages = self.list.folders.pages.entry(folder.clone()).or_default();
         pages.project = Some(project);
         let read = match (pages.loaded, pages.reading, &pages.next_cursor) {
@@ -343,7 +419,9 @@ impl Engine {
         let open: Vec<String> = self.list.folders.open.iter().cloned().collect();
         for folder in open {
             let pages = self.list.folders.pages.get(&folder);
-            if pages.is_some_and(|pages| pages.loaded || pages.reading.is_some()) {
+            if self.list.folders.snapshot_includes(&folder)
+                || pages.is_some_and(|pages| pages.loaded || pages.reading.is_some())
+            {
                 continue;
             }
             if self.list.folders.project(&folder).is_some() {

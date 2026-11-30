@@ -174,10 +174,10 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 - [x] **Session updates snapshot.** Native paging, folder and pin changes now request rows
   for newly watched ids only. Opening or reconnecting the socket still requests a full snapshot.
   The web's shared socket retains full snapshots for joining tabs.
-- [ ] **One sidebar read:** the sidebar's first paint takes a sessions page, the pinned sessions,
-  the projects and their order, then each open folder's page, the folders a round trip after the
-  projects because `?project=` takes a name. A read that answers them together (or folder pages
-  by project id) would save a remote client that round trip; the web lacks it too.
+- [x] **One sidebar read.** On servers advertising `sidebar_snapshot`, native first paint
+  reads the first sessions page, pins, projects, order and up to 16 open folder pages from
+  `GET /v1/sidebar`. Folders beyond the limit and previously unseen legacy labels use normal
+  folder paging. Older servers retain their existing reads.
 
 ## Native apps: loading
 
