@@ -299,4 +299,54 @@ struct SidebarArrangementTests {
       #expect(spy.calls.last == "confirm one")
     }
   }
+
+  extension SidebarLiveTests {
+    @Test("The AppKit table reuses its drawn cell across live goal, status and selection changes")
+    func nativeSessionCellUpdates() throws {
+      let spy = SidebarSpy(Self.state)
+      let source = SidebarLiveSource()
+      let beta = try #require(spy.state.list.sessions.first)
+      source.rows[beta.id] = SidebarRowContent(session: beta)
+      var actions = spy.actions
+      actions.live = source.live
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        width: 340, height: 800)
+      defer { screen.close() }
+      let cell = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
+          $0.face.accessibilityIdentifier() == "session-row-beta"
+        })
+      let labels = cell.face.labels
+      #expect(cell.hosted == nil && labels.drawnText == "Beta")
+      let initialHeight = cell.face.intrinsicContentSize.height
+      #expect(
+        cell.dragWriter()?.string(forType: .string) == SidebarDragItem.session(beta.id).payload)
+      let pin = try #require(cell.face.accessibilityCustomActions()?.first { $0.name == "Pin" })
+      #expect(pin.handler?() == true)
+      #expect(spy.calls == ["pin beta true"])
+
+      source.rows[beta.id]?.info.goal = ComposerGoal(
+        objective: "Finish the index", status: "active")
+      screen.settle()
+      #expect(labels.drawnText.contains("Active · Finish the index"))
+      #expect(cell.hosted == nil && cell.face.intrinsicContentSize.height >= initialHeight)
+      #expect(cell.face.accessibilityLabel()?.contains("Finish the index") == true)
+      source.rows[beta.id]?.session.attention = .needsYou
+      screen.settle()
+      #expect(cell.hosted != nil)
+      source.rows[beta.id]?.session.attention = .idle
+      source.rows[beta.id]?.info.goal = nil
+      screen.settle()
+      #expect(cell.hosted == nil && cell.face.labels === labels && labels.drawnText == "Beta")
+
+      spy.selection = .session(beta.id)
+      screen.settle()
+      #expect(cell.hosted != nil)
+      spy.selection = .session("gamma")
+      screen.settle()
+      #expect(cell.hosted == nil && cell.face.labels === labels)
+    }
+
+  }
 #endif

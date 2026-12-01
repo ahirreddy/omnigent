@@ -4,6 +4,7 @@
 
   extension EnvironmentValues {
     @Entry var isAppKitSidebarList = false
+    @Entry var appKitSessionHovered = false
   }
 
   /// The table owns row identity and selection. Rich cells use the same content as the standard list.
@@ -24,6 +25,7 @@
       let id: RowID
       var destination: SidebarDestination?
       var title: String?
+      var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView
     }
 
@@ -70,6 +72,10 @@
       context.coordinator.update(self, environment: context.environment, table: table)
     }
 
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+      coordinator.ageTimer?.invalidate()
+    }
+
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
       private var rows: [Row] = []
       private var ids: [RowID] = []
@@ -77,6 +83,7 @@
       private var select: (SidebarDestination?) -> Void = { _ in }
       private var rename: (Set<SidebarDestination>) -> Void = { _ in }
       private var applying = false
+      var ageTimer: Timer?
 
       func update(_ list: MacSidebarTable, environment: EnvironmentValues, table: NSTableView) {
         applying = true
@@ -105,10 +112,11 @@
           if let selected { table.scrollRowToVisible(selected) }
         }
         table.enumerateAvailableRowViews { rowView, index in
-          if self.rows.indices.contains(index),
-            let cell = rowView.view(atColumn: 0) as? MacSidebarCell
-          {
-            self.configure(cell, at: index)
+          guard self.rows.indices.contains(index) else { return }
+          if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
+            self.configureSession(cell, at: index, in: table)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarCell {
+            cell.show(self.rows[index], environment: self.environment)
           }
         }
       }
@@ -136,24 +144,52 @@
       func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
         -> NSView?
       {
+        if rows[row].session != nil {
+          let id = NSUserInterfaceItemIdentifier("sidebar-session")
+          let cell =
+            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarSessionCell
+            ?? MacSidebarSessionCell()
+          cell.identifier = id
+          configureSession(cell, at: row, in: tableView)
+          return cell
+        }
         let identifier = NSUserInterfaceItemIdentifier("sidebar-row")
         let cell =
           tableView.makeView(withIdentifier: identifier, owner: nil) as? MacSidebarCell
           ?? MacSidebarCell()
         cell.identifier = identifier
-        configure(cell, at: row)
+        cell.show(rows[row], environment: environment)
         return cell
       }
 
-      private func configure(_ cell: MacSidebarCell, at index: Int) {
+      private func configureSession(
+        _ cell: MacSidebarSessionCell, at index: Int, in table: NSTableView
+      ) {
         let row = rows[index]
-        cell.host.rootView = AnyView(
-          VStack(alignment: .leading, spacing: 0) { row.content() }
-            .frame(maxWidth: .infinity, minHeight: Theme.Control.sidebarRow, alignment: .leading)
-            .padding(.horizontal, Theme.Spacing.medium)
-            .id(row.id)
-            .environment(\.isAppKitSidebarList, true)
-            .environment(\.self, environment))
+        guard let source = row.session?() else { return }
+        cell.show(source, rich: row, environment: environment)
+        guard ageTimer == nil else { return }
+        ageTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak table] _ in
+          MainActor.assumeIsolated {
+            guard let table, unsafe table.window?.occlusionState.contains(.visible) == true else {
+              return
+            }
+            table.enumerateAvailableRowViews { view, _ in
+              (view.view(atColumn: 0) as? MacSidebarSessionCell)?.tick()
+            }
+          }
+        }
+        ageTimer?.tolerance = 5
+      }
+
+      func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (
+        any NSPasteboardWriting
+      )? {
+        guard
+          let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
+            as? MacSidebarSessionCell
+        else { return nil }
+        return cell.dragWriter()
       }
 
       @objc func doubleClick(_ table: NSTableView) {
@@ -197,8 +233,19 @@
     }
   }
 
-  private final class MacSidebarCell: NSTableCellView {
+  final class MacSidebarCell: NSTableCellView {
     let host = NSHostingView(rootView: AnyView(EmptyView()))
+
+    func show(_ row: MacSidebarTable.Row, environment: EnvironmentValues, hovered: Bool = false) {
+      host.rootView = AnyView(
+        VStack(alignment: .leading, spacing: 0) { row.content() }
+          .frame(maxWidth: .infinity, minHeight: Theme.Control.sidebarRow, alignment: .leading)
+          .padding(.horizontal, Theme.Spacing.medium)
+          .id(row.id)
+          .environment(\.appKitSessionHovered, hovered)
+          .environment(\.isAppKitSidebarList, true)
+          .environment(\.self, environment))
+    }
 
     override init(frame frameRect: NSRect) {
       super.init(frame: frameRect)

@@ -24,6 +24,10 @@ extension SessionRow {
     return parts.joined(separator: ", ")
   }
 
+  var workMarker: SidebarMarker {
+    .work(backgroundOnly: info.backgroundOnly, unread: isUnread)
+  }
+
   private var accessibilityStatus: String? {
     switch session.attention {
     case .needsYou: attention > 1 ? "Needs you, \(attention) requests" : "Needs you"

@@ -16,6 +16,11 @@ struct SidebarRowPlace {
 }
 
 extension SidebarView {
+  /// The owner only, as the web, and never while selecting.
+  func canRenameInline(_ session: SessionSummary, info: SessionRowInfo) -> Bool {
+    actions.sessions.rename != nil && session.canRename && !info.isShared && !isBulkSelecting
+  }
+
   /// How a section or folder draws its families: `rows` family-ordered, `listedCount` of them on
   /// its page, collapsed in `scope`.
   func familyLayout(

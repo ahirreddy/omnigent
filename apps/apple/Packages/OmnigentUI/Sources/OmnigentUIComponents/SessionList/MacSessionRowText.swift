@@ -17,7 +17,7 @@
         .accessibilityHidden(true)
     }
 
-    private func nativeText(_ metadata: [Detail]) -> MacSessionRowText.Content {
+    func nativeText(_ metadata: [Detail]) -> MacSessionRowText.Content {
       let goal = info.goal.map {
         MacSessionRowText.Caption(text: "\($0.statusLabel) · \($0.objective)", symbol: $0.symbol)
       }

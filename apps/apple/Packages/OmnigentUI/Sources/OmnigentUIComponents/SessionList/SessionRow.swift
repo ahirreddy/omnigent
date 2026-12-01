@@ -11,7 +11,6 @@ struct SessionRow: View {
   let session: SessionSummary
   let info: SessionRowInfo
   let isUnread: Bool
-  /// Pending decisions the user can answer, shown in the Needs you capsule when more than one.
   let attention: Int
   let details: Set<SessionRowDetail>
   var project: SessionProject?
@@ -39,7 +38,16 @@ struct SessionRow: View {
 
   #if os(macOS)
     @Environment(\.usesAppKitSidebarRows) private var usesAppKitSidebarRows
+    @Environment(\.appKitSessionHovered) private var tableHover
   #endif
+  private var effectiveHover: Bool {
+    #if os(macOS)
+      isHovered || tableHover
+    #else
+      isHovered
+    #endif
+  }
+
   @State private var isHovered = false
   @Environment(\.defaultMinListRowHeight) private var rowHeight
   /// Hover shows Pin and Archive beside More; off, they stay in the menus.
@@ -56,8 +64,7 @@ struct SessionRow: View {
     .sessionFamilyConnector(rowHeight: rowHeight, family: family)
   }
 
-  /// The family chevron's place, empty on a row without one, so every row's icon and title line
-  /// up with its siblings'.
+  /// Aligns every icon and title with its siblings.
   @ViewBuilder private var gutter: some View {
     if case .head(let isExpanded, let toggle) = family {
       // Its own button, outside the row's combined element, so VoiceOver reads it apart.
@@ -86,7 +93,7 @@ struct SessionRow: View {
       }
       labels(metadata)
       Spacer(minLength: 4)
-      if isHovered, menu.showsHoverActions, !isSelecting, inlineRename == nil {
+      if effectiveHover, menu.showsHoverActions, !isSelecting, inlineRename == nil {
         HStack(spacing: Theme.Spacing.tiny) {
           if quickActions, menu.offersPin {
             Button(
@@ -135,7 +142,7 @@ struct SessionRow: View {
     .modifier(
       SessionCreatorTooltip(
         session: session, info: info, family: familyDetail, now: now,
-        lookup: creatorLookup, hovered: isHovered)
+        lookup: creatorLookup, hovered: effectiveHover)
     )
     .contextMenu { SessionRowMenuItems(menu: menu) }
     // One element for the row, except while its title is edited in place: a combined row
@@ -271,7 +278,7 @@ struct SessionRow: View {
 
   typealias Detail = (kind: SessionRowDetail, value: String)
 
-  private var visibleDetails: [Detail] {
+  var visibleDetails: [Detail] {
     let fields: [(SessionRowDetail, String?)] = [
       (.environment, info.environment), (.repo, info.repo), (.branch, info.branch),
     ]
@@ -281,9 +288,6 @@ struct SessionRow: View {
     }
   }
 
-  var workMarker: SidebarMarker {
-    .work(backgroundOnly: info.backgroundOnly, unread: isUnread)
-  }
 }
 
 /// A title edited in place: Return or leaving the field saves it, Escape cancels.

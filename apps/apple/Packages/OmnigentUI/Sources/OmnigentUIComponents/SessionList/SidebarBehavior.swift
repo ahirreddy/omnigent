@@ -161,11 +161,14 @@ struct SidebarLiveRow<Content: View>: View {
   @ViewBuilder let content: (SidebarRowContent) -> Content
 
   var body: some View {
-    content(current)
+    content(snapshot.current(live: live, showsDraft: showsDraft))
   }
 
-  private var current: SidebarRowContent {
-    var row = live?.row(snapshot.session.id, showsDraft) ?? snapshot
+}
+
+extension SidebarRowContent {
+  func current(live: SidebarLive?, showsDraft: Bool) -> Self {
+    var row = live?.row(session.id, showsDraft) ?? self
     row.info.hasDraft = row.info.hasDraft && showsDraft
     return row
   }

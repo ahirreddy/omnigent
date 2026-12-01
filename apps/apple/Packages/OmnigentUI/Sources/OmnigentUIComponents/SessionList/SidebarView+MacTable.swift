@@ -23,10 +23,14 @@
           rows.append(
             .init(
               id: .session(session.id), destination: state.destination(of: session),
-              title: session.title
-            ) {
-              AnyView(row(session, place: rowPlace(session, in: section, layout: layout)))
-            })
+              title: session.title,
+              session: {
+                let place = rowPlace(session, in: section, layout: layout)
+                return tableSession(session, place: place)
+              },
+              content: {
+                AnyView(row(session, place: rowPlace(session, in: section, layout: layout)))
+              }))
         }
       }
       let paging = pagingControls(sections)
@@ -44,6 +48,21 @@
       return MacSidebarTable(
         rows: rows, selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
         cancel: cancelSelection)
+    }
+
+    private func tableSession(_ summary: SessionSummary, place: SidebarRowPlace)
+      -> MacSidebarSessionSource
+    {
+      let selected =
+        selection == state.destination(of: summary) || state.gridSessions.contains(summary.id)
+      let snapshot = state.rowContent(summary)
+      let drag = rowDrag(summary, family: place.family)
+      return MacSidebarSessionSource(selected: selected, drag: drag) {
+        let row = snapshot.current(live: actions.live, showsDraft: !selected)
+        return sessionRow(row, reorder: dropHandler.move(in: place.target?.group), place: place)
+      } drop: { item in
+        !isBulkSelecting && dropHandler.rowDrop(item, on: summary, zone: .row, target: place.target)
+      }
     }
 
     private var projectTableRows: [MacSidebarTable.Row] {

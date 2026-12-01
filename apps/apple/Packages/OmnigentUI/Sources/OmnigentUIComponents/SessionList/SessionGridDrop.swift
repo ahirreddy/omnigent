@@ -23,7 +23,7 @@ nonisolated public struct SidebarGrid: Hashable, Sendable, Identifiable {
 }
 
 extension UTType {
-  nonisolated fileprivate static let gridSession = UTType(
+  nonisolated static let gridSession = UTType(
     exportedAs: "ai.omnigent.session-grid-row")
   nonisolated fileprivate static let gridCell = UTType(exportedAs: "ai.omnigent.session-grid-cell")
 }

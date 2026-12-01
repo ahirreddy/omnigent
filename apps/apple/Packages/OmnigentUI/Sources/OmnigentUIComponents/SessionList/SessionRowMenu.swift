@@ -65,25 +65,43 @@ struct SessionRowMenu {
     setPinned(session, !session.isPinned)
   }
 
-  /// The most used row actions as VoiceOver actions; the rest stay in the context menu.
-  @ViewBuilder var accessibilityItems: some View {
+  /// Actions shared by the drawn AppKit rows and the interactive session controls.
+  struct AccessibleAction {
+    let title: String
+    var enabled = true
+    let perform: @MainActor () -> Void
+  }
+
+  var accessibleActions: [AccessibleAction] {
+    var items: [AccessibleAction] = []
     if offersPin, session.isPinned || !pinLimitReached {
-      Button(session.isPinned ? "Unpin" : "Pin") { togglePin() }
+      items.append(.init(title: session.isPinned ? "Unpin" : "Pin", perform: togglePin))
     }
     if let setUnread = actions.setUnread, showsUnread || !isMuted {
-      Button(showsUnread ? "Mark as read" : "Mark as unread") { setUnread(session, !showsUnread) }
+      items.append(
+        .init(title: showsUnread ? "Mark as read" : "Mark as unread") {
+          setUnread(session, !showsUnread)
+        })
     }
     if let setMuted = actions.setMuted {
-      Button(muteTitle) { setMuted(session, !session.isMuted) }
-        .disabled(mutedByProject)
+      items.append(
+        .init(title: muteTitle, enabled: !mutedByProject) { setMuted(session, !session.isMuted) })
     }
     if let setArchived = actions.setArchived, session.canArchive {
-      Button(session.isArchived ? "Unarchive" : "Archive") {
-        setArchived(session, !session.isArchived)
-      }
+      items.append(
+        .init(title: session.isArchived ? "Unarchive" : "Archive") {
+          setArchived(session, !session.isArchived)
+        })
     }
     if actions.rename != nil, session.canRename {
-      Button("Rename", action: rename)
+      items.append(.init(title: String(localized: "Rename"), perform: { rename() }))
+    }
+    return items
+  }
+
+  var accessibilityItems: some View {
+    ForEach(accessibleActions, id: \.title) { item in
+      Button(item.title, action: item.perform).disabled(!item.enabled)
     }
   }
 

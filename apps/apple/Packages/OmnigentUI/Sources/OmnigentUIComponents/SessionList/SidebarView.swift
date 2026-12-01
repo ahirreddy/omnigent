@@ -23,6 +23,7 @@ public struct SidebarView: View {
   @State private var confirmingLeave: SessionSummary?
   @State private var confirmingStop: SessionSummary?
   @State private var bulk = SidebarBulkSelection()
+  var isBulkSelecting: Bool { bulk.isActive }
   @State private var inlineEdit = SidebarInlineEdit()
   /// Expanded project folders (they start collapsed), newline-separated, kept across launches.
   @AppStorage(SidebarNavigationOrder.expandedProjectsKey) private var expandedProjectIDs = ""
@@ -317,7 +318,13 @@ extension SidebarView {
     return SidebarLiveRow(
       snapshot: state.rowContent(session), live: actions.live, showsDraft: !isOpen
     ) { row in
-      sessionRow(row, reorder: dropHandler.move(in: target?.group), place: place)
+      let view = sessionRow(row, reorder: dropHandler.move(in: target?.group), place: place)
+      #if os(iOS)
+        view.modifier(
+          SessionSwipeActions(session: row.session, isUnread: row.isUnread, menu: view.menu))
+      #else
+        view
+      #endif
     }
     .tag(destination)
     .sidebarSelection(
@@ -329,9 +336,9 @@ extension SidebarView {
   }
 
   /// A row and its menu for the session as it is now.
-  private func sessionRow(
+  func sessionRow(
     _ row: SidebarRowContent, reorder: SessionRowMove?, place: SidebarRowPlace
-  ) -> some View {
+  ) -> SessionRow {
     let session = row.session
     var sessionActions = state.rowActions(session, actions.sessions)
     if let move = sessionActions.moveToProject {
@@ -372,9 +379,7 @@ extension SidebarView {
       beginInlineRename: canRenameInline(session, info: row.info)
         ? { inlineEdit.begin(session) } : nil, family: place.family, familyDetail: place.detail
     )
-    #if os(iOS)
-      .modifier(SessionSwipeActions(session: session, isUnread: row.isUnread, menu: menu))
-    #endif
+
   }
 
   /// A double-click on one session row renames it in place.
@@ -384,11 +389,6 @@ extension SidebarView {
       canRenameInline(session, info: state.rowInfo[id] ?? SessionRowInfo())
     else { return }
     inlineEdit.begin(session)
-  }
-
-  /// The owner only, as the web, and never while selecting.
-  private func canRenameInline(_ session: SessionSummary, info: SessionRowInfo) -> Bool {
-    actions.sessions.rename != nil && session.canRename && !info.isShared && !bulk.isActive
   }
 
   private func drop(_ item: SidebarDragItem, on target: SidebarDropTarget?) -> Bool {

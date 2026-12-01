@@ -1,0 +1,200 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  /// AppKit draws unselected standalone sessions without a hosting view.
+  final class MacSidebarSessionFace: NSView {
+    private static var marks: [String: NSImage] = [:]
+    let labels = MacSessionRowTextView(frame: .zero)
+    private let harness = NSImageView()
+    private let marker = NSImageView()
+    private let age = NSTextField(labelWithString: "")
+    private var height = Theme.Control.sidebarRow
+    private struct Display: Equatable {
+      var content: SidebarRowContent
+      var details: Set<SessionRowDetail>
+      var project: SessionProject?
+      var family: String?
+      var now: Date?
+      var harness: HarnessIconStyle
+      var dark: Bool
+      var scale: CGFloat
+      var unread: Color
+    }
+    private var display: Display?
+    private var sessionMenu: SessionRowMenu?
+    private var hasAge = false
+    private var markKey: String?
+    private var tail: Tail?
+    private var unreadColor: NSColor?
+    private enum Tail: Equatable {
+      case symbol(String)
+      case unread, time, none
+    }
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      for child in [harness, labels, marker, age] as [NSView] {
+        child.setAccessibilityElement(false)
+        addSubview(child)
+      }
+      age.font = .monospacedDigitSystemFont(
+        ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
+      age.textColor = .secondaryLabelColor
+      marker.contentTintColor = .secondaryLabelColor
+      marker.imageScaling = .scaleProportionallyDown
+      setAccessibilityElement(true)
+      setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize {
+      NSSize(width: NSView.noIntrinsicMetric, height: height)
+    }
+
+    func supports(_ row: SessionRow, in environment: EnvironmentValues) -> Bool {
+      guard case .standalone = row.family, row.inlineRename == nil, !row.isSelecting,
+        !row.info.isShared,
+        environment.layoutDirection == .leftToRight, environment.dynamicTypeSize == .large,
+        environment.legibilityWeight != .bold, !environment.accessibilityVoiceOverEnabled
+      else { return false }
+      return row.session.attention == .idle || row.session.attention == .unread
+    }
+
+    func show(_ row: SessionRow, in environment: EnvironmentValues) {
+      sessionMenu = row.menu
+      let next = Display(
+        content: SidebarRowContent(session: row.session, info: row.info, isUnread: row.isUnread),
+        details: row.details, project: row.project, family: row.familyDetail, now: row.now,
+        harness: row.harnessIcon, dark: environment.colorScheme == .dark,
+        scale: environment.displayScale,
+        unread: Theme.unread.resolve(in: environment))
+      guard next != display else { return }
+      display = next
+      labels.show(row.nativeText(row.visibleDetails))
+      let nextHeight = max(Theme.Control.sidebarRow, labels.idealSize.height)
+      if height != nextHeight {
+        height = nextHeight
+        invalidateIntrinsicContentSize()
+      }
+      updateHarness(row, in: environment)
+      updateTail(row, in: environment)
+      setAccessibilityIdentifier("session-row-\(row.session.id)")
+      updateAge(row)
+      needsLayout = true
+    }
+
+    func updateAge(_ row: SessionRow) {
+      let now = row.now ?? Date()
+      if hasAge {
+        let next = RelativeTime.short(row.session.updatedDate, now: now)
+        if age.stringValue != next {
+          age.stringValue = next
+          needsLayout = true
+        }
+      }
+      let help = SessionRowTooltip.text(
+        row.session, info: row.info, now: now, family: row.familyDetail)
+      if toolTip != help { toolTip = help }
+      let label = row.accessibilityText(for: row.visibleDetails)
+      if accessibilityLabel() != label { setAccessibilityLabel(label) }
+    }
+
+    // AppKit declares the collection optional.
+    // swiftlint:disable:next discouraged_optional_collection
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+      sessionMenu?.accessibleActions.filter(\.enabled).map { action in
+        NSAccessibilityCustomAction(name: action.title) {
+          MainActor.assumeIsolated { action.perform() }
+          return true
+        }
+      }
+    }
+
+    private func updateHarness(_ row: SessionRow, in environment: EnvironmentValues) {
+      let style = row.harnessIcon.resolved(
+        isActive: SessionRow.isActive(row.session, info: row.info))
+      harness.isHidden = style == .hidden
+      guard !harness.isHidden else {
+        markKey = nil
+        return
+      }
+      let key =
+        "\(style.rawValue):\(environment.colorScheme == .dark):\(environment.displayScale):\(row.info.harness ?? "")"
+      guard key != markKey else { return }
+      markKey = key
+      if let image = Self.marks[key] {
+        harness.image = image
+      } else {
+        let renderer = ImageRenderer(
+          content: HarnessIcon(harness: row.info.harness, style: style)
+            .environment(\.colorScheme, environment.colorScheme))
+        renderer.scale = environment.displayScale
+        harness.image = renderer.nsImage
+        if Self.marks.count >= 64 { Self.marks.removeAll(keepingCapacity: true) }
+        Self.marks[key] = harness.image
+      }
+    }
+
+    private func updateTail(_ row: SessionRow, in environment: EnvironmentValues) {
+      let next: Tail
+      if row.info.isDisconnected {
+        next = .symbol("bolt.horizontal.circle")
+      } else if row.session.attention == .unread {
+        next = .unread
+      } else if row.info.hasDraft {
+        next = .symbol("pencil")
+      } else if row.session.isMuted {
+        next = .symbol("bell.slash")
+      } else {
+        next = row.details.contains(.updated) ? .time : .none
+      }
+      let color: NSColor? = next == .unread ? NSColor(Theme.unread.resolve(in: environment)) : nil
+      guard next != tail || unreadColor != color else { return }
+      tail = next
+      unreadColor = color
+      hasAge = next == .time
+      age.isHidden = !hasAge
+      switch next {
+      case .time, .none: marker.isHidden = true
+      case .unread, .symbol:
+        let symbol = if case .symbol(let name) = next { name } else { "circle.fill" }
+        marker.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        marker.contentTintColor = color ?? .secondaryLabelColor
+        marker.isHidden = false
+      }
+    }
+
+    override func layout() {
+      super.layout()
+      let inset = Theme.Spacing.medium
+      var left = inset + SessionFamilyMetrics.lead
+      let right = max(left, bounds.maxX - inset)
+      let mid = bounds.midY
+      if !harness.isHidden {
+        let width = SessionFamilyMetrics.markWidth
+        harness.frame = CGRect(x: left, y: mid - width / 2, width: width, height: width)
+        left += width + Theme.Spacing.small
+      }
+      let tailWidth: CGFloat
+      if hasAge {
+        tailWidth = ceil(age.intrinsicContentSize.width)
+        let height = age.intrinsicContentSize.height
+        age.frame = CGRect(
+          x: right - tailWidth, y: mid - height / 2, width: tailWidth, height: height)
+      } else if !marker.isHidden {
+        tailWidth = tail == .unread ? 6 : 13
+        marker.frame = CGRect(
+          x: right - tailWidth, y: mid - tailWidth / 2, width: tailWidth, height: tailWidth)
+      } else {
+        tailWidth = 0
+      }
+      labels.frame = CGRect(
+        x: left, y: mid - labels.idealSize.height / 2,
+        width: max(0, right - left - tailWidth - 4), height: labels.idealSize.height)
+    }
+  }
+#endif
