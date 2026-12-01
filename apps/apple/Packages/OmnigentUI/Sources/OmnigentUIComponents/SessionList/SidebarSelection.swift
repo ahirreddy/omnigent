@@ -41,25 +41,36 @@ private struct SidebarSelectionModifier: ViewModifier {
   @State private var isHovered = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  func body(content: Content) -> some View {
-    content
-      #if os(iOS)
-        // A selected row in a focused list gets a prominent background and white labels; the
-        // softened fill behind it needs the standard label colors.
-        .foregroundStyle(.primary)
+  #if os(macOS)
+    @Environment(\.isAppKitSidebarList) private var isAppKitSidebarList
+  #endif
+
+  @ViewBuilder func body(content: Content) -> some View {
+    #if os(macOS)
+      if isAppKitSidebarList {
+        content.frame(maxWidth: .infinity, alignment: .leading)
+          .background { fill }
+          .onHover { isHovered = $0 }
+      } else {
+        content
+          .background { SidebarTableStyle().accessibilityHidden(true) }
+          .onHover { isHovered = $0 }
+          .listRowBackground(fill)
+      }
+    #else
+      content.foregroundStyle(.primary)
         .environment(\.backgroundProminence, .standard)
-      #endif
-      #if os(macOS)
-        .background { SidebarTableStyle().accessibilityHidden(true) }
-        .onHover { isHovered = $0 }
-      #endif
-      .listRowBackground(
-        ZStack {
-          if let box { SidebarProjectBox(part: box) }
-          SidebarSelectionBackground(isSelected: isSelected, isHovered: isHovered, box: box)
-            .padding(.leading, indent)
-        }
-        .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered))
+        .listRowBackground(fill)
+    #endif
+  }
+
+  private var fill: some View {
+    ZStack {
+      if let box { SidebarProjectBox(part: box) }
+      SidebarSelectionBackground(isSelected: isSelected, isHovered: isHovered, box: box)
+        .padding(.leading, indent)
+    }
+    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered)
   }
 }
 

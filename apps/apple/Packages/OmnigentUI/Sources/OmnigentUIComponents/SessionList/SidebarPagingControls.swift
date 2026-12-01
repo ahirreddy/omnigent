@@ -9,18 +9,24 @@ struct SidebarPagingControls: View {
   let load: (@MainActor () -> Void)?
   @Environment(\.openCommandPalette) private var palette
 
+  func showsSearch(hasPalette: Bool) -> Bool {
+    hasPalette && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  var showsLoadMore: Bool {
+    state.paging.hasMore && load != nil
+      && (!searchText.isEmpty || state.quickFilter != nil || hasOpenSection)
+  }
+
   var body: some View {
-    if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let palette {
+    if let palette, showsSearch(hasPalette: true) {
       Button("Search all sessions", systemImage: "magnifyingglass") {
         palette.searchSessions(searchText)
       }
       .accessibilityIdentifier("sidebar-search-all")
     }
     // Filtered paging stays reachable with empty or collapsed groups.
-    if state.paging.hasMore, let load,
-      !searchText.isEmpty || state.quickFilter != nil
-        || hasOpenSection
-    {
+    if showsLoadMore, let load {
       SidebarLoadMoreRow(
         isLoading: state.paging.isLoading, loaded: state.paging.loadedCount,
         autoLoads: autoLoads, scope: loadMoreScope, quickFilter: state.quickFilter,

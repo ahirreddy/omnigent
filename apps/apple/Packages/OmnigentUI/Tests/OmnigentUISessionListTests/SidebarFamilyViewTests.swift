@@ -33,6 +33,26 @@
 
     private func center(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
 
+    @Test("Collapsing a family in the grouped AppKit table keeps its head selected")
+    func groupedAppKitFamily() throws {
+      var state = FamilyFixture.state()
+      state.display.groupBy = .harness
+      let spy = SidebarSpy(state)
+      spy.selection = .session("coord")
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320, height: 800
+      )
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      let expandedCount = table.numberOfRows
+      try screen.clickListElement("session-family-toggle-coord")
+      #expect(MainLoop.settle(until: { table.numberOfRows == expandedCount - 2 }))
+      #expect(spy.selection == .session("coord"))
+      try screen.clickListElement("session-family-toggle-coord")
+      #expect(MainLoop.settle(until: { table.numberOfRows == expandedCount }))
+      #expect(spy.selection == .session("coord"))
+    }
+
     @Test(
       "Clicking a family's chevron hides its members, and clicking again shows them",
       arguments: [false, true])

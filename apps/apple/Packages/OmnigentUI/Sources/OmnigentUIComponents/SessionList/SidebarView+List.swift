@@ -1,0 +1,41 @@
+import SwiftUI
+
+extension SidebarView {
+  func standardList(
+    _ sections: [SidebarSections.Section], listed: Binding<SidebarDestination?>
+  ) -> some View {
+    List(selection: listed) {
+      SidebarNavigationRows(state: state, selection: selection, actions: actions)
+      gridSection
+      ForEach(sections) { section in
+        sessionSection(section)
+      }
+      pagingControls(sections)
+      SidebarEmptyState(
+        state: state, searchText: searchText, setQuickFilter: actions.setQuickFilter)
+    }
+  }
+
+  @ViewBuilder
+  private func sessionSection(_ section: SidebarSections.Section) -> some View {
+    Section(isExpanded: expansion(of: section.title)) {
+      if section.isProjects {
+        ForEach(state.projects) { project in
+          projectGroup(project)
+        }
+        if state.projects.isEmpty {
+          Text("No projects").foregroundStyle(.secondary)
+        }
+      } else {
+        let layout = familyLayout(section.sessions, scope: .section(section.title))
+        ForEach(layout.visible) { session in
+          let place = rowPlace(session, in: section, layout: layout)
+          row(session, place: place)
+        }
+      }
+    } header: {
+      sectionHeader(section)
+    }
+  }
+
+}

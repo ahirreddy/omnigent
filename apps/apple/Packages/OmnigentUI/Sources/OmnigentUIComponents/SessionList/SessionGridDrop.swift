@@ -157,16 +157,21 @@ extension SidebarView {
     if !state.grids.isEmpty {
       Section("Grids") {
         ForEach(state.grids) { grid in
-          Label(grid.title, systemImage: "square.grid.2x2")
-            .tag(SidebarDestination.grid(grid.id))
-            .sidebarSelection(selection == .grid(grid.id))
-            .contextMenu {
-              if let delete = actions.deleteGrid {
-                Button("Delete Grid", systemImage: "trash", role: .destructive) { delete(grid.id) }
-              }
-            }
+          gridRow(grid)
         }
       }
     }
   }
+
+  func gridRow(_ grid: SidebarGrid) -> some View {
+    Label(grid.title, systemImage: "square.grid.2x2")
+      .tag(SidebarDestination.grid(grid.id))
+      .sidebarSelection(selection == .grid(grid.id))
+      .contextMenu {
+        if let delete = actions.deleteGrid {
+          Button("Delete Grid", systemImage: "trash", role: .destructive) { delete(grid.id) }
+        }
+      }
+  }
+
 }

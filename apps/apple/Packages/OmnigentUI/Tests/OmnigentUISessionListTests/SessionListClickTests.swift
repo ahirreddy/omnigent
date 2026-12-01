@@ -23,6 +23,44 @@
       #expect(spy.selection == .session("pinned"))
     }
 
+    @Test(
+      "One grouped AppKit list navigates across grids and sessions and retains selection as rows move"
+    )
+    func groupedAppKitNavigation() throws {
+      var state = SidebarFixture.state
+      state.display.groupBy = .status
+      state.grids = [SidebarGrid(id: "review", title: "Review grid")]
+      let spy = SidebarSpy(state)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 350, height: 850
+      )
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      func named(_ title: String) throws -> Int {
+        try #require(
+          (0..<table.numberOfRows).first { row in
+            table.delegate?.tableView?(
+              table, typeSelectStringFor: table.tableColumns.first, row: row) == title
+          })
+      }
+      try screen.clickRow(named("Review grid"))
+      #expect(spy.selection == .grid("review"))
+      screen.activeWindow.makeFirstResponder(table)
+      try screen.press(keyCode: 125, characters: "\u{f701}")
+      #expect(spy.selection == .session("pinned"))
+      try screen.press(keyCode: 126, characters: "\u{f700}")
+      #expect(spy.selection == .grid("review"))
+      try screen.clickRow(named("Beta"))
+      #expect(spy.selection == .session("beta"))
+      spy.state.list.sessions.swapAt(1, 2)
+      screen.settle()
+      #expect(table.selectedRow == (try named("Beta")))
+      #expect(spy.selection == .session("beta"))
+      screen.activeWindow.makeFirstResponder(table)
+      try screen.press(keyCode: 51, characters: "\u{7f}")
+      #expect(spy.calls.contains("archive beta true"))
+    }
+
     @Test("the navigation rows open their pages, and only the ones the server offers show")
     func navigationRows() throws {
       var state = SidebarFixture.state

@@ -10,61 +10,111 @@ struct SidebarNavigationRows: View {
   @Environment(\.openGadgets) private var openGadgets
 
   var body: some View {
-    Label("New session", systemImage: "plus.bubble")
-      .neutralSidebarIcon()
-      .fontWeight(.medium)
-      .tag(SidebarDestination.newSession)
-      // A project's New session page draws its row in that folder instead.
-      .sidebarSelection(selection == .newSession && !state.composesInFolder)
-      .accessibilityIdentifier("sidebar-new-session")
-    if state.showsAutomations {
-      Label("Automations", systemImage: "clock")
-        .neutralSidebarIcon()
-        .tag(SidebarDestination.automations)
-        .sidebarSelection(selection == .automations)
+    ForEach(
+      SidebarNavigationItem.rows(
+        state, gadgets: openGadgets != nil, filters: actions.setQuickFilter != nil), id: \.self
+    ) { item in
+      SidebarNavigationRow(item: item, state: state, selection: selection, actions: actions)
+    }
+  }
+}
+
+enum SidebarNavigationItem: Hashable {
+  case newSession, automations, workflows, pagesFailure, inbox, gadgets, canvas, usage
+  case extensionPage(SidebarExtensionEntry)
+  case filter(SessionFilter)
+
+  static func rows(_ state: SidebarViewState, gadgets: Bool, filters: Bool) -> [Self] {
+    var rows: [Self] = [.newSession]
+    if state.showsAutomations { rows.append(.automations) }
+    if state.showsWorkflows { rows.append(.workflows) }
+    if state.pagesFailure != nil { rows.append(.pagesFailure) }
+    rows.append(.inbox)
+    if gadgets { rows.append(.gadgets) }
+    if state.showsCanvas { rows.append(.canvas) }
+    rows += state.extensionEntries.map(Self.extensionPage)
+    if state.showsUsage { rows.append(.usage) }
+    if filters { rows += [.filter(.running), .filter(.needsResponse)] }
+    return rows
+  }
+
+  var title: String? {
+    switch self {
+    case .newSession: "New session"
+    case .inbox: "Inbox"
+    case .automations: "Automations"
+    case .workflows: "Workflows"
+    case .canvas: "Canvas"
+    case .usage: "Usage"
+    case .extensionPage(let entry): entry.label
+    case .pagesFailure, .gadgets, .filter: nil
+    }
+  }
+
+  var destination: SidebarDestination? {
+    switch self {
+    case .newSession: .newSession
+    case .inbox: .inbox
+    case .automations: .automations
+    case .workflows: .workflows
+    case .canvas: .canvas
+    case .usage: .usage
+    case .extensionPage(let entry): entry.destination
+    case .pagesFailure, .gadgets, .filter: nil
+    }
+  }
+}
+
+struct SidebarNavigationRow: View {
+  let item: SidebarNavigationItem
+  let state: SidebarViewState
+  let selection: SidebarDestination?
+  let actions: SidebarActions
+  var inAppKitTable = false
+  @Environment(\.openGadgets) private var openGadgets
+
+  @ViewBuilder var body: some View {
+    if let destination = item.destination {
+      label.tag(destination)
+        .sidebarSelection(
+          selection == destination && !(item == .newSession && state.composesInFolder))
+    } else {
+      label
+    }
+  }
+
+  @ViewBuilder private var label: some View {
+    switch item {
+    case .newSession:
+      Label("New session", systemImage: "plus.bubble").neutralSidebarIcon().fontWeight(.medium)
+        .accessibilityIdentifier("sidebar-new-session")
+    case .automations:
+      Label("Automations", systemImage: "clock").neutralSidebarIcon()
         .accessibilityIdentifier("sidebar-automations")
-    }
-    if state.showsWorkflows {
-      Label("Workflows", systemImage: "flowchart")
-        .neutralSidebarIcon()
-        .tag(SidebarDestination.workflows)
-        .sidebarSelection(selection == .workflows)
+    case .workflows:
+      Label("Workflows", systemImage: "flowchart").neutralSidebarIcon()
         .accessibilityIdentifier("sidebar-workflows")
-    }
-    if let failure = state.pagesFailure {
-      SidebarPagesFailureRow(failure: failure, retry: actions.retryPages)
-    }
-    SidebarInboxLabel(fallback: state.counts.inboxBadge, live: actions.live)
-      .tag(SidebarDestination.inbox)
-      .sidebarSelection(selection == .inbox)
+    case .pagesFailure:
+      if let failure = state.pagesFailure {
+        SidebarPagesFailureRow(failure: failure, retry: actions.retryPages)
+      }
+    case .inbox:
+      SidebarInboxLabel(
+        fallback: state.counts.inboxBadge, live: actions.live, inAppKitTable: inAppKitTable
+      )
       .accessibilityIdentifier("sidebar-inbox")
-    if let openGadgets {
-      openGadgets.sidebarRows()
-    }
-    if state.showsCanvas {
-      Label("Canvas", systemImage: "square.grid.2x2")
-        .neutralSidebarIcon()
-        .tag(SidebarDestination.canvas)
-        .sidebarSelection(selection == .canvas)
+    case .gadgets: openGadgets?.sidebarRows()
+    case .canvas:
+      Label("Canvas", systemImage: "square.grid.2x2").neutralSidebarIcon()
         .accessibilityIdentifier("sidebar-canvas")
-    }
-    ForEach(state.extensionEntries) { entry in
-      Label(entry.label, systemImage: entry.systemImage)
-        .neutralSidebarIcon()
-        .tag(entry.destination)
-        .sidebarSelection(selection == entry.destination)
+    case .extensionPage(let entry):
+      Label(entry.label, systemImage: entry.systemImage).neutralSidebarIcon()
         .accessibilityIdentifier("sidebar-extension-\(entry.id)")
-    }
-    if state.showsUsage {
-      Label("Usage", systemImage: "creditcard")
-        .neutralSidebarIcon()
-        .tag(SidebarDestination.usage)
-        .sidebarSelection(selection == .usage)
+    case .usage:
+      Label("Usage", systemImage: "creditcard").neutralSidebarIcon()
         .accessibilityIdentifier("sidebar-usage")
-    }
-    if let setQuickFilter = actions.setQuickFilter {
-      quickFilter(.running, set: setQuickFilter)
-      quickFilter(.needsResponse, set: setQuickFilter)
+    case .filter(let filter):
+      if let set = actions.setQuickFilter { quickFilter(filter, set: set) }
     }
   }
 
@@ -85,12 +135,23 @@ private struct SidebarInboxLabel: View {
   let fallback: String?
   let live: SidebarLive?
 
+  let inAppKitTable: Bool
+
   var body: some View {
     let badge = if let live { live.inboxBadge() } else { fallback }
-    Label("Inbox", systemImage: "tray")
-      .neutralSidebarIcon()
-      .badge(badge.map { Text($0) })
-      .countsRenders("sidebar-inbox-count")
+    let label = Label("Inbox", systemImage: "tray").neutralSidebarIcon()
+    Group {
+      if inAppKitTable, let badge {
+        HStack {
+          label
+          Spacer()
+          Text(badge).font(.caption.monospacedDigit())
+        }
+      } else {
+        label.badge(badge.map { Text($0) })
+      }
+    }
+    .countsRenders("sidebar-inbox-count")
   }
 }
 

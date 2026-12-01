@@ -1,0 +1,99 @@
+#if os(macOS)
+  import SwiftUI
+
+  extension SidebarView {
+    /// Grouped sidebars have flat section headers and family-ordered sessions beneath each.
+    func groupedTable(
+      _ sections: [SidebarSections.Section], selection listed: Binding<SidebarDestination?>,
+      gridsExpanded: Binding<Bool>
+    ) -> some View {
+      var rows = navigationTableRows + gridTableRows(expanded: gridsExpanded)
+      for section in sections {
+        let expanded = expansion(of: section.title)
+        rows.append(
+          .init(id: .heading(section.title)) {
+            AnyView(tableHeader(sectionHeader(section), title: section.title, expanded: expanded))
+          })
+        guard expanded.wrappedValue else { continue }
+        let layout = familyLayout(section.sessions, scope: .section(section.title))
+        for session in layout.visible {
+          rows.append(
+            .init(
+              id: .session(session.id), destination: state.destination(of: session),
+              title: session.title
+            ) {
+              AnyView(row(session, place: rowPlace(session, in: section, layout: layout)))
+            })
+        }
+      }
+      let paging = pagingControls(sections)
+      if paging.showsSearch(hasPalette: openCommandPalette != nil) || paging.showsLoadMore {
+        rows.append(.init(id: .paging) { AnyView(paging) })
+      }
+      if SidebarEmptyState.content(state: state, searchText: searchText) != .nothing {
+        rows.append(
+          .init(id: .empty) {
+            AnyView(
+              SidebarEmptyState(
+                state: state, searchText: searchText, setQuickFilter: actions.setQuickFilter))
+          })
+      }
+      return MacSidebarTable(
+        rows: rows, selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
+        cancel: cancelSelection)
+    }
+
+    private func gridTableRows(expanded gridsExpanded: Binding<Bool>) -> [MacSidebarTable.Row] {
+      var rows: [MacSidebarTable.Row] = []
+      if !state.grids.isEmpty {
+        rows.append(
+          .init(id: .gridsHeading) {
+            AnyView(
+              tableHeader(
+                Text("Grids").font(Theme.Typography.section), title: "Grids",
+                expanded: gridsExpanded))
+          })
+        if gridsExpanded.wrappedValue {
+          for grid in state.grids {
+            rows.append(
+              .init(id: .grid(grid.id), destination: .grid(grid.id), title: grid.title) {
+                AnyView(gridRow(grid))
+              })
+          }
+        }
+      }
+      return rows
+    }
+
+    private var navigationTableRows: [MacSidebarTable.Row] {
+      let items = SidebarNavigationItem.rows(
+        state, gadgets: openGadgets != nil, filters: actions.setQuickFilter != nil)
+      return items.map { item in
+        MacSidebarTable.Row(id: .navigation(item), destination: item.destination, title: item.title)
+        {
+          AnyView(
+            SidebarNavigationRow(
+              item: item, state: state, selection: selection, actions: actions, inAppKitTable: true)
+          )
+        }
+      }
+    }
+
+    private func tableHeader(_ content: some View, title: String, expanded: Binding<Bool>)
+      -> some View
+    {
+      HStack {
+        content
+        Spacer(minLength: 0)
+        Button {
+          expanded.wrappedValue.toggle()
+        } label: {
+          Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("\(expanded.wrappedValue ? "Collapse" : "Expand") \(title)")
+        .accessibilityIdentifier("sidebar-disclosure-\(title)")
+      }
+    }
+  }
+#endif
