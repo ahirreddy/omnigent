@@ -106,8 +106,8 @@ struct SessionRow: View {
 
   @ViewBuilder private func face(_ metadata: [Detail]) -> some View {
     #if os(iOS)
-      if usesMobileQuietFace && !(effectiveHover && menu.showsHoverActions) {
-        MobileQuietSessionFace(row: self, labels: nativeText(metadata))
+      if usesMobileSessionFace && !(effectiveHover && menu.showsHoverActions) {
+        MobileSessionFace(row: self, labels: nativeText(metadata))
       } else {
         standardFace(metadata)
       }
