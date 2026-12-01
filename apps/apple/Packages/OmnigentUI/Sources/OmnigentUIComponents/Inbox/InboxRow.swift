@@ -21,7 +21,7 @@ struct InboxRow: View {
         // As the web, opening an unread agent item marks it read.
         if isExpanded, item.kind == .suggestion, item.isUnread { actions.markRead?(item) }
       } label: {
-        summary
+        InboxRowSummary(item: item, now: now)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -63,80 +63,9 @@ struct InboxRow: View {
     .accessibilityIdentifier("inbox-\(item.id)")
   }
 
-  private var summary: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-      InboxKindTile(item: item)
-      summaryText
-    }
-  }
-
-  private var summaryText: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      HStack {
-        Text(kindLabel)
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(item.isUnresolved ? Theme.brandAccent : Theme.secondary)
-        if item.isPinned {
-          Label("Pinned", systemImage: "pin.fill").font(.caption).foregroundStyle(.secondary)
-        }
-        if item.isUnread {
-          // Mail's unread dot: small, in the calm status blue.
-          Label {
-            Text("Unread").foregroundStyle(.secondary)
-          } icon: {
-            Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(Theme.unread)
-          }
-          .font(.caption2)
-          .labelStyle(.titleAndIcon)
-        }
-        Spacer(minLength: 0)
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-          Text(age(at: now ?? context.date)).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      Text(headline).font(Theme.Typography.label)
-        .fixedSize(horizontal: false, vertical: true)
-      Text([item.sessionTitle, item.agentName].filter { !$0.isEmpty }.joined(separator: " · "))
-        .font(.callout).foregroundStyle(.secondary)
-      if !item.executionContext.isEmpty {
-        Text(item.executionContext).font(.caption).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-  }
-
-  private var kindLabel: String {
-    if item.isUnresolved { return "Needs you" }
-    // As the web, an agent's item keeps its kind, read or not.
-    if let suggestion = item.suggestion { return suggestion.kindLabel }
-    if !item.isUnread { return "Read" }
-    switch item.kind {
-    case .unread: return item.isError ? "Error" : "Done"
-    case .approval, .question, .comment, .suggestion, .automationFailure: return item.kind.title
-    }
-  }
-
-  /// The preview, else the request's own title, so a row never has a blank headline.
-  private var headline: String {
-    let preview = item.preview.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !preview.isEmpty { return preview }
-    if let title = item.decision?.title, !title.isEmpty { return title }
-    return item.kind.title
-  }
-
   /// The selected binary approval answers Command-Return (E does the same from the list).
   private var ownsApproveShortcut: Bool {
     isSelected && item.approvesDirectly
-  }
-
-  private func age(at now: Date) -> String {
-    if item.isUnresolved, let waiting = item.waitingSince {
-      return "Waiting \(RelativeTime.short(waiting, now: now))"
-    }
-    if item.kind == .suggestion || item.kind == .automationFailure {
-      return RelativeTime.short(item.date, now: now)
-    }
-    return "Last activity \(RelativeTime.short(item.date, now: now))"
   }
 
   @ViewBuilder private var detail: some View {
