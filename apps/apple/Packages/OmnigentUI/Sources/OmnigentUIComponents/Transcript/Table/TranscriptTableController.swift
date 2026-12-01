@@ -130,7 +130,7 @@
     let disclosures = TranscriptDisclosures()
     /// An assistive client reads the window: rows not laid out are read through stand-ins.
     var isReadByAssistiveClient = false
-    var rowElements: [String: TranscriptRowElement] = [:]
+    var accessibleHistory = TranscriptAccessibleHistory<Any>()
 
     var isAdjusting = false
     var isMeasuring = false
@@ -230,7 +230,7 @@
       if isShown { syncWidth() }
       let topAnchor = readingAnchor()
       let pageAnchor = readingAnchor(belowHeader: true)
-      let change = model.replaceRows(rows)
+      let change = replaceRows(rows)
       // A page landing under the header keeps the reader on the rows they were reading.
       let anchor =
         change.inserted.lowerBound == 1 && !change.inserted.isEmpty ? pageAnchor : topAnchor
@@ -345,6 +345,7 @@
 
     /// Another session's rows are coming: it opens at its latest turn.
     func sessionOpened(_ id: String) {
+      accessibleHistory = .init()
       sessionID = id
       follow.reset()
       needsFraming = true

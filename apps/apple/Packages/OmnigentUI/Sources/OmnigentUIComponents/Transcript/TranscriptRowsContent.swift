@@ -44,10 +44,13 @@ struct PacedWhileShown: ViewModifier {
 enum AssistiveClientNotice {
   private(set) static var isWritten = false
 
-  static func write() {
+  static func write(usesTable: Bool = false) {
     guard !isWritten else { return }
     isWritten = true
-    HangLog.write("transcript: an assistive client reads the window, every row is built")
+    HangLog.write(
+      usesTable
+        ? "transcript table: assistive access uses text for offscreen rows"
+        : "transcript: an assistive client reads the window, every row is built")
   }
 }
 

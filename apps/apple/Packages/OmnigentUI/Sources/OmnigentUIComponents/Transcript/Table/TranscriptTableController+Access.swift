@@ -61,25 +61,30 @@
     func accessibilityRows() -> [Any] {
       // Only an assistive client asks: the rows on screen take elements made with it there.
       if !isReadByAssistiveClient { setReadByAssistiveClient(true) }
-      var elements: [Any] = []
-      for (index, row) in model.rows.enumerated() {
-        if let cell = realizedCell(at: index) {
-          // AppKit's helper is not annotated for memory safety; the cell is alive for the call.
-          elements += unsafe NSAccessibility.unignoredChildren(from: [cell])
-        } else if isReadByAssistiveClient, let text = row.accessibilityText {
-          elements.append(rowElement(row.id, text: text))
-        }
+      var mounted: [Int: [Any]] = [:]
+      tableView.enumerateAvailableRowViews { row, index in
+        guard let cell = row.view(atColumn: 0) as? any TranscriptTableCell else { return }
+        mounted[index] = unsafe NSAccessibility.unignoredChildren(from: [cell])
       }
-      return elements
+      return accessibleHistory.children(ids: model.ids, mounted: mounted) { id in
+        TranscriptRowElement(controller: self, table: tableView, rowID: id)
+      }
     }
 
-    /// The element standing in for a row the table has not laid out.
-    func rowElement(_ id: String, text: String) -> TranscriptRowElement {
-      if let element = rowElements[id], element.text == text { return element }
-      let element = TranscriptRowElement(
-        controller: self, table: tableView, rowID: id, text: text)
-      rowElements[id] = element
-      return element
+    func replaceRows(_ rows: TranscriptTableRows) -> TranscriptTableChange {
+      let previousRows = model.rows
+      let change = model.replaceRows(rows)
+      if isReadByAssistiveClient {
+        for row in previousRows[change.removed] { accessibleHistory.removed(row.id) }
+      }
+      return change
+    }
+
+    func accessibilityLabel(for id: String) -> String? {
+      guard let index = model.index(of: id) else { return nil }
+      return accessibleHistory.label(for: id, version: model.version(at: index)) {
+        model.rows[index].accessibilityText
+      }
     }
 
     /// Where row `id` is on the screen, for its stand-in element.
@@ -99,7 +104,7 @@
       isReadByAssistiveClient = isRead
       probe("transcript assistive client", "\(isRead)")
       if isRead {
-        AssistiveClientNotice.write()
+        AssistiveClientNotice.write(usesTable: true)
         // Cells made before a client read the window have no elements: the rows on screen
         // take new ones, made with the client there.
         let shown = tableView.rows(in: tableView.visibleRect)
@@ -109,7 +114,7 @@
             columnIndexes: [0])
         }
       } else {
-        rowElements = [:]
+        accessibleHistory = .init()
       }
       rowsChangedForAssistiveClient()
     }
@@ -131,19 +136,25 @@
     /// The transcript's table, which reads the rows.
     weak var table: NSView?
     let rowID: String
-    let text: String
+    let sessionID: String?
 
-    init(controller: TranscriptTableController, table: NSView, rowID: String, text: String) {
+    @MainActor init(controller: TranscriptTableController, table: NSView, rowID: String) {
       self.controller = controller
       self.table = table
       self.rowID = rowID
-      self.text = text
+      self.sessionID = controller.sessionID
       super.init()
     }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
-    override func accessibilityLabel() -> String? { text }
+    override func accessibilityLabel() -> String? {
+      let owner = controller
+      return MainActor.assumeIsolated {
+        guard let owner, sessionID == owner.sessionID else { return nil }
+        return owner.accessibilityLabel(for: rowID)
+      }
+    }
     override func accessibilityIdentifier() -> String { "transcript-row-\(rowID)" }
     override func accessibilityParent() -> Any? { table }
 
