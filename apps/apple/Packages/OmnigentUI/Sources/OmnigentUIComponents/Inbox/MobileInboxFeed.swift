@@ -74,6 +74,7 @@
     private var colors: [UIColor] = []
     private var clock: Timer?
     private var reveal: String?
+    private var anchor: (entry: MobileInboxEntry, distance: CGFloat)?
     private lazy var source = makeSource()
 
     private func makeSource() -> MobileInboxSource {
@@ -109,7 +110,10 @@
           prior.itemIdentifiers(inSection: $0) != snapshot.itemIdentifiers(inSection: $0)
         })
       {
+        let retained = next.selection == previous?.selection ? visibleAnchor(in: snapshot) : nil
         source.apply(snapshot, animatingDifferences: false)
+        anchor = retained
+        if retained != nil { view.setNeedsLayout() }
       }
       let style = InboxSummaryStyle(environment)
       let colors = [Theme.selection, Theme.warning, Theme.failure, Theme.secondary].map {
@@ -140,7 +144,31 @@
 
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
+      if let anchor, let path = source.indexPath(for: anchor.entry) {
+        self.anchor = nil
+        let top = -tableView.adjustedContentInset.top
+        let bottom = max(
+          top,
+          tableView.contentSize.height + tableView.adjustedContentInset.bottom
+            - tableView.bounds.height)
+        let offset = min(bottom, max(top, tableView.rectForRow(at: path).minY - anchor.distance))
+        if abs(tableView.contentOffset.y - offset) > 0.5 { tableView.contentOffset.y = offset }
+      }
       revealSelection()
+    }
+
+    private func visibleAnchor(
+      in snapshot: NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry>
+    )
+      -> (entry: MobileInboxEntry, distance: CGFloat)?
+    {
+      guard tableView.contentOffset.y > -tableView.adjustedContentInset.top + 1 else { return nil }
+      for path in (tableView.indexPathsForVisibleRows ?? []).sorted() {
+        if let entry = source.itemIdentifier(for: path), snapshot.indexOfItem(entry) != nil {
+          return (entry, tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
+        }
+      }
+      return nil
     }
 
     private func revealSelection() {

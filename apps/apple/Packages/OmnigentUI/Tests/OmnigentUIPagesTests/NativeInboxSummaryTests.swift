@@ -156,6 +156,57 @@ struct NativeInboxSummaryTests {
       #expect(loaded == 1)
     }
 
+    @Test(
+      "New arrivals keep the visible Inbox item in place and an active reply editable",
+      arguments: [393, 1024])
+    func incomingItems(width: Int) async throws {
+      var state = InboxViewState(items: (0..<180).map(item))
+      state.now = now
+      state.items[0].canReply = true
+      var replies = [String]()
+      let actions = InboxActions(reply: { _, text in replies.append(text) })
+      func inbox() -> some View { InboxView(state: state, actions: actions) }
+      let host = UIHostingController(rootView: inbox())
+      let screen = try InProcessWindow(
+        controller: host, width: CGFloat(width), height: 852,
+        horizontalSizeClass: width == 393 ? .compact : .regular)
+      defer { screen.close() }
+      await draw(screen)
+      let table = try #require(
+        screen.views(UITableView.self).first { $0.accessibilityIdentifier == "inbox" })
+      let detail = try #require(
+        table.visibleCells.first { $0.accessibilityIdentifier == "inbox-detail-item-0" })
+      let field = try #require(
+        screen.views(UIView.self).first {
+          ($0 is UITextView || $0 is UITextField) && $0.isDescendant(of: detail)
+            && $0.canBecomeFirstResponder
+        })
+      let input = try #require(field as? any UIKeyInput)
+      #expect(field.becomeFirstResponder())
+      input.insertText("A draft")
+      state.items[1].preview = "Updated"
+      host.rootView = inbox()
+      await draw(screen)
+      #expect(field.isFirstResponder)
+      try await screen.activate("inbox-send-item-0")
+      #expect(replies == ["A draft"])
+      field.resignFirstResponder()
+      table.scrollToRow(at: IndexPath(row: 101, section: 0), at: .top, animated: false)
+      await draw(screen)
+      let first = try #require(table.visibleCells.first)
+      let identifier = try #require(first.accessibilityIdentifier)
+      let before = first.convert(CGPoint.zero, to: table.superview).y
+      var incoming = item(180)
+      incoming.date = now.addingTimeInterval(20)
+      state.items.insert(incoming, at: 0)
+      host.rootView = inbox()
+      await draw(screen)
+      let retained = try #require(
+        table.visibleCells.first { $0.accessibilityIdentifier == identifier })
+      let after = retained.convert(CGPoint.zero, to: table.superview).y
+      #expect(abs(after - before) <= 1)
+    }
+
     private func draw(_ screen: InProcessWindow) async {
       screen.controller.view.setNeedsLayout()
       screen.controller.view.layoutIfNeeded()
@@ -198,6 +249,7 @@ struct NativeInboxSummaryTests {
       #expect(readItem(read))
 
       let path = IndexPath(row: 100, section: 0)
+      #expect(table.dataSource?.tableView?(table, canEditRowAt: path) == true)
       let open = try #require(
         table.delegate?.tableView?(table, leadingSwipeActionsConfigurationForRowAt: path)?.actions
           .first)
