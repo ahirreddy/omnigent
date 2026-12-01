@@ -87,7 +87,7 @@
     func mixedLayout() throws {
       _ = NSApplication.shared
       let seen = Seen()
-      let items = ["left", "top", "bottom"].map { Tab(id: $0) }
+      let items = ["left", "top", "bottom", "parked"].map { Tab(id: $0) }
       let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
         .splitting("top", with: "bottom", axis: .rows)
       func workspace(_ layout: PaneLayout<String>, focus: String) -> some View {
@@ -100,6 +100,7 @@
       layOut(view, at: size)
       #expect(seen.frames["bottom"] == CGRect(x: 500, y: 300, width: 500, height: 300))
       #expect(seen.isActive["bottom"] == true)
+      #expect(seen.isHidden["parked"] == true)
       let remainder = try #require(tree.removing("left"))
       let moved = remainder.splitting("top", with: "left", axis: .rows, before: true)
       view.rootView = workspace(moved, focus: "left")
@@ -107,7 +108,8 @@
       #expect(seen.frames["left"] == CGRect(x: 0, y: 0, width: 1000, height: 150))
       #expect(seen.isActive["left"] == true)
       #expect(seen.isActive["bottom"] == false)
-      #expect(seen.builds == ["left": 1, "top": 1, "bottom": 1])
+      #expect(seen.isHidden["parked"] == true)
+      #expect(seen.builds == ["left": 1, "top": 1, "bottom": 1, "parked": 1])
     }
 
     @Test("On an unfolded device the panes sit either side of the hinge")

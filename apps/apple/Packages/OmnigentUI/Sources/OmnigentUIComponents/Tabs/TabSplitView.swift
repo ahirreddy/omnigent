@@ -104,9 +104,9 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
   }
 
   /// Where a tab goes: its pane while both show, else the whole content for the shown one.
-  private func place(_ item: Item) -> KeptTabPlace {
-    if let tree = visibleLayout, let id = item.id as? String {
-      return tree.keys.contains(id) ? .tile(id, isFocused: item.id == shownID) : .hidden
+  private func place(_ item: Item, tileIDs: Set<String>) -> KeptTabPlace {
+    if !tileIDs.isEmpty, let id = item.id as? String {
+      return tileIDs.contains(id) ? .tile(id, isFocused: item.id == shownID) : .hidden
     }
     if let split, showsBoth {
       return paneOf(item).map { .pane($0, isFocused: $0 == split.focused) } ?? .hidden
@@ -118,11 +118,14 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
   public var body: some View {
     // The panes share the safe area; the outer panes' backgrounds and scroll views still
     // reach under a floating sidebar or inspector, as one pane's do.
+    let tree = visibleLayout
+    let tileIDs = tree.map { Set($0.keys) } ?? []
     KeptAliveTabs(
-      items, fraction: fraction, hinge: hinge, layout: visibleLayout, place: place, content: content
+      items, fraction: fraction, hinge: hinge, layout: tree,
+      place: { place($0, tileIDs: tileIDs) }, content: content
     )
     .environment(\.isActiveTabPane, true)
-    .modifier(PaneFocusOnClick(isActive: showsBoth || visibleLayout != nil) { focusPane(at: $0) })
+    .modifier(PaneFocusOnClick(isActive: showsBoth || tree != nil) { focusPane(at: $0) })
     // Markers beside the content, so the content keeps its own accessibility elements.
     .background { if let split, showsBoth { paneMarkers(split) } }
     #if os(macOS)

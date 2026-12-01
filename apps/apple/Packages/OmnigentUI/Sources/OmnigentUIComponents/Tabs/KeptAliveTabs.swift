@@ -146,7 +146,11 @@ private struct KeptAliveLayout: Layout {
     if Self.isMeasured(bounds.size) { sizes.lastMeasured = bounds.size }
     let hiddenSize = sizes.lastMeasured ?? bounds.size
     let panes = TabSplitLayout(width: bounds.width, fraction: fraction, hinge: hinge)
-    let tiles = layout?.geometry(in: bounds).panes ?? []
+    let tileFrames = layout.map { tree in
+      Dictionary(
+        tree.geometry(in: bounds).panes.lazy.map { ($0.key, $0.frame) },
+        uniquingKeysWith: { first, _ in first })
+    }
     for subview in subviews {
       switch subview[KeptAliveKey.self] {
       case .hidden:
@@ -154,7 +158,7 @@ private struct KeptAliveLayout: Layout {
       case .whole:
         subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
       case .tile(let id, _):
-        if let frame = tiles.first(where: { $0.key == id })?.frame {
+        if let frame = tileFrames?[id] {
           subview.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
         }
       case .pane(let pane, _):
