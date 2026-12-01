@@ -12,7 +12,13 @@
       "Restoring a measured page defers offscreen sizing, and an unmeasured page sizes its landing",
       arguments: [false, true])
     func restoringHistoryViewport(hasStaleVisibleRow: Bool) async throws {
-      let (driver, controller) = try await screen(session(turns: 24), renderer: .textKit)
+      let conversation = session(turns: 24)
+      // The landing buffer needs a complete row beyond the visible range.
+      for index in conversation.state.rows.indices
+      where conversation.state.rows[index].role == .assistant {
+        conversation.state.rows[index].text = "A short answer."
+      }
+      let (driver, controller) = try await screen(conversation, renderer: .textKit)
       let window = driver.screen
       defer { window.close() }
       try scroll(window, driver, to: driver.maximumOffset / 2)
