@@ -100,8 +100,7 @@
           \.remoteHostProviderSource, RemoteHostProviderSource(history: history) { provider })
       let screen = OffscreenWindow(ComposerSheetHost(sheet: sheet))
       defer { screen.close() }
-      await screen.drainTasks()
-      #expect(try screen.shows("worker.example.test"))
+      #expect(try await screen.waitUntil { try screen.shows("worker.example.test") })
       let actions = try screen.menu(at: 1)
       #expect(actions.item(withTitle: "Restart…") != nil)
       let modes = try #require(actions.item(withTitle: "Extend")?.submenu)
