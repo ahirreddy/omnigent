@@ -77,7 +77,7 @@ struct HostFolderList {
         tableView.makeView(withIdentifier: key, owner: nil) as? FolderNameCell
         ?? FolderNameCell()
       cell.identifier = key
-      cell.textField?.stringValue = entry.name
+      cell.label.stringValue = entry.name
       cell.setAccessibilityIdentifier("folder-browser-row-\(entry.name)")
       return cell
     }
@@ -94,19 +94,22 @@ struct HostFolderList {
   }
 
   private final class FolderNameCell: NSTableCellView {
+    let label = NSTextField(labelWithString: "")
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+      didSet { label.cell?.backgroundStyle = backgroundStyle }
+    }
+
     override init(frame: NSRect) {
       super.init(frame: frame)
       let symbol = NSImageView()
       symbol.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
       symbol.contentTintColor = .controlAccentColor
-      let label = NSTextField(labelWithString: "")
       label.lineBreakMode = .byTruncatingTail
       for view in [symbol as NSView, label] {
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
       }
-      imageView = symbol
-      textField = label
       NSLayoutConstraint.activate([
         symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Spacing.small),
         symbol.centerYAnchor.constraint(equalTo: centerYAnchor),
