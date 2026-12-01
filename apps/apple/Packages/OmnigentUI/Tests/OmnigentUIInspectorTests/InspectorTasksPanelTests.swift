@@ -107,6 +107,7 @@ struct InspectorTasksPanelTests {
       let calls = Calls()
       let shown = screen(.loaded(Self.plan), calls: calls)
       defer { shown.close() }
+      #expect(shown.allViews.compactMap { $0 as? MacTaskRowTextView }.count == Self.plan.rows.count)
       #expect(try shown.shows("Ship the JSON flag"))
       #expect(try shown.shows("2 of 4 finished"))
       #expect(try shown.shows("1 running"))

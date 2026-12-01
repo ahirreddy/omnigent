@@ -360,26 +360,32 @@ private struct TaskRowView: View {
     HStack(alignment: .top, spacing: Theme.Spacing.medium) {
       TaskGlyph(state: row.state, number: row.number)
         .padding(.top, 2)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(row.name)
-          .font(.callout.weight(emphasized ? .medium : .regular))
-          .foregroundStyle(row.state == .waiting ? Theme.secondary : ThemeColor.primary)
-          .fixedSize(horizontal: false, vertical: true)
-        if let detail = row.detail {
-          TaskDetailText(detail: detail)
-            .font(.caption)
-            .foregroundStyle(Theme.secondary)
-            .lineLimit(3)
+      #if os(macOS)
+        MacTaskRowText(row: row, emphasized: emphasized)
+          .equatable()
+          .frame(maxWidth: .infinity, alignment: .leading)
+      #else
+        VStack(alignment: .leading, spacing: 1) {
+          Text(row.name)
+            .font(.callout.weight(emphasized ? .medium : .regular))
+            .foregroundStyle(row.state == .waiting ? Theme.secondary : ThemeColor.primary)
+            .fixedSize(horizontal: false, vertical: true)
+          if let detail = row.detail {
+            TaskDetailText(detail: detail)
+              .font(.caption)
+              .foregroundStyle(Theme.secondary)
+              .lineLimit(3)
+          }
         }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      TaskMeta(row: row)
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(
-          row.state == .running
-            ? AnyShapeStyle(ThemeColor.controlTint) : AnyShapeStyle(Theme.secondary)
-        )
-        .padding(.top, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        TaskMeta(row: row)
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(
+            row.state == .running
+              ? AnyShapeStyle(ThemeColor.controlTint) : AnyShapeStyle(Theme.secondary)
+          )
+          .padding(.top, 2)
+      #endif
     }
     .contentShape(Rectangle())
   }
