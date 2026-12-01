@@ -75,6 +75,28 @@ struct InspectorTasksPanelTests {
     #expect(earlier.contains(","), "another year shows the date: \(earlier)")
   }
 
+  @Test("Task details preserve their status emphasis, dependencies, and relative start")
+  func detailWords() {
+    let start = Self.started
+    let now = start.addingTimeInterval(106)
+    func check(_ line: TaskDetailLine, lead: String? = nil, rest: String, tint: ThemeColor? = nil) {
+      let words = line.words(at: now)
+      #expect(words.lead == lead)
+      #expect(words.rest == rest)
+      #expect(words.tint == tint)
+    }
+    check(.text("Compiled"), rest: "Compiled")
+    check(.cantStart(failed: "Build"), lead: "Can't start", rest: " · Build failed")
+    check(.ready(goal: nil), lead: "Ready", rest: "", tint: .controlTint)
+    check(.ready(goal: "Ship"), lead: "Ready", rest: " · Ship", tint: .controlTint)
+    check(
+      .waitingForYou(text: "Pick a target"), lead: TaskTimes.waitingForYou,
+      rest: " · Pick a target",
+      tint: Theme.brandAccent)
+    check(.started(since: start, text: nil), rest: "Started 1m ago")
+    check(.started(since: start, text: "Compiling"), rest: "Started 1m ago · Compiling")
+  }
+
   @Test("Colors and symbols follow each state")
   func styles() {
     #expect(TaskStyle.symbol(.stop) == "stop.fill")
