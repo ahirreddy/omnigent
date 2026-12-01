@@ -96,7 +96,7 @@
       input.becomeFirstResponder()
       #expect(input.handle(.keyboardTab, flags: []))
       #expect(model.value == "/compact ")
-      model.value = "read @🙂.swift"
+      model.value = "read @🙂.swift now"
       input.owner?.update(input, enabled: true)
       let range = try #require(model.value.range(of: "@🙂.swift"))
       let token = NSRange(range, in: model.value)
@@ -105,7 +105,8 @@
       #expect(fill is UIColor)
       input.selectedRange = NSRange(location: 3, length: 0)
       #expect(!input.handle(.keyboardUpArrow, flags: []))
-      input.selectedRange = NSRange(location: 0, length: 0)
+      model.value = ""
+      input.owner?.update(input, enabled: true)
       #expect(input.handle(.keyboardUpArrow, flags: []))
       #expect(model.value == "first prompt")
     }
