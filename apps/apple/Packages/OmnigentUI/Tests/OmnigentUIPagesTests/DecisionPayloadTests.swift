@@ -316,7 +316,7 @@
       #expect(duplicates.count == 2)
       #expect(duplicates[0] === initial[0])
       #expect(duplicates[0] !== duplicates[1])
-      #expect(initial[1].superview == nil)
+      #expect(!view.subviews.contains(initial[1]))
     }
 
     @Test("A mirrored receipt opens the requesting child even before its name arrives")
