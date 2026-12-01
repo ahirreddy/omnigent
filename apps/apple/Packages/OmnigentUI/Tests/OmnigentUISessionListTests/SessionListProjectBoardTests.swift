@@ -119,6 +119,36 @@
       #expect(revision() != disconnected)
     }
 
+    @Test("Retained project headers follow the selected board as a neighbor expands")
+    func retainedBoardSelection() async throws {
+      let spy = spy(boards: true)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+      )
+      defer { screen.close() }
+      let table = try #require(screen.list)
+      let work = try #require(
+        table.view(atColumn: 0, row: workRow, makeIfNecessary: true)
+          as? MacSidebarProjectCell)
+      let home = try #require(
+        table.view(atColumn: 0, row: workRow + 1, makeIfNecessary: true)
+          as? MacSidebarProjectCell)
+      spy.selection = .project("p1")
+      #expect(await screen.waitUntil { work.isAccessibilitySelected() })
+      spy.selection = .project("p2")
+      #expect(
+        await screen.waitUntil { home.isAccessibilitySelected() && !work.isAccessibilitySelected() }
+      )
+      let toggle = try #require(
+        work.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sidebar-project-toggle-p1"
+        })
+      let before = table.numberOfRows
+      toggle.performClick(nil)
+      #expect(await screen.waitUntil { table.numberOfRows == before + 1 })
+      #expect(home.isAccessibilitySelected() && spy.selection == .project("p2"))
+    }
+
     @Test("Board, disclosure and create controls use the currently bound project")
     func nativeActivation() throws {
       _ = NSApplication.shared
