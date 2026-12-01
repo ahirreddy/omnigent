@@ -31,7 +31,7 @@
     }
   }
 
-  /// The browser in a sheet, as the option chip and Switch Host present it.
+  /// The folder picker with an in-memory host. The new-session page exercises sheet presentation.
   @Suite("New session: the folder browser", .serialized)
   @MainActor
   struct NewSessionFolderBrowserTests {
@@ -48,10 +48,9 @@
       log.listings["/home/me/src"] = FolderListing(
         path: "/home/me/src", parent: "/home/me", folders: [])
       let screen = OffscreenWindow(
-        ComposerSheetHost(
-          sheet: FolderBrowserView(
-            initialPath: initial, load: log.load,
-            choose: { log.chosen.append($0) }, cancel: { log.cancels += 1 })))
+        FolderBrowserView(
+          initialPath: initial, load: log.load,
+          choose: { log.chosen.append($0) }, cancel: { log.cancels += 1 }))
       screen.settle(0.5)
       await screen.drainTasks()
       return screen
@@ -63,8 +62,9 @@
       defer { screen.close() }
       #expect(log.reads == [nil])
       #expect(try screen.shows("Choose a Folder"))
-      #expect(try screen.shows("src"))
-      #expect(try screen.shows("docs"))
+      let labels = screen.allViews.compactMap { ($0 as? NSTextField)?.stringValue }
+      #expect(labels.contains("src"))
+      #expect(labels.contains("docs"))
       #expect(screen.fields.first?.stringValue == "/home/me")
       #expect(try screen.shows("/home/me"))
     }
