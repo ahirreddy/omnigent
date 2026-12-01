@@ -198,32 +198,10 @@
 
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
-      defer { highlight?.draw(in: bounds, box: projectBox) }
-      guard let part = projectBox, let context = NSGraphicsContext.current?.cgContext else {
-        return
+      if let projectBox, let context = NSGraphicsContext.current?.cgContext {
+        projectBox.draw(in: bounds, context: context)
       }
-      let inset = Theme.Spacing.medium + SidebarBoxMetrics.inset
-      let top = part.opens ? SidebarBoxMetrics.gap : 0
-      let bottom = part.closes ? SidebarBoxMetrics.gap : 0
-      let fill = CGRect(
-        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bottom)
-      guard !fill.isEmpty else { return }
-      context.saveGState()
-      defer { context.restoreGState() }
-      context.clip(to: fill)
-      context.setFillColor(NSColor(SidebarBoxMetrics.fill).cgColor)
-      context.addPath(part.shape.path(in: fill).cgPath)
-      context.fillPath()
-      guard let edge = SidebarBoxMetrics.edge else { return }
-      let reach = SidebarBoxMetrics.radius
-      let start = part.opens ? 0 : reach
-      let end = part.closes ? 0 : reach
-      let border = CGRect(
-        x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
-      context.setStrokeColor(NSColor(edge).cgColor)
-      context.setLineWidth(1)
-      context.addPath(part.shape.inset(by: 0.5).path(in: border).cgPath)
-      context.strokePath()
+      highlight?.draw(in: bounds, box: projectBox)
     }
 
     override func layout() {
