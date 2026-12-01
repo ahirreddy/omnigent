@@ -29,8 +29,6 @@ public struct TerminalSplitView<Pane: View>: View {
     self.pane = pane
   }
 
-  private static var space: String { "terminal-split" }
-
   /// The panes and their dividers.
   public var body: some View {
     GeometryReader { proxy in
@@ -45,19 +43,19 @@ public struct TerminalSplitView<Pane: View>: View {
             .frame(width: placed.frame.width, height: placed.frame.height)
             .position(x: placed.frame.midX, y: placed.frame.midY)
         }
-        if state != nil {
-          ForEach(geometry.dividers, id: \.path) { divider in
-            TerminalSplitDivider(
-              divider: divider,
-              drag: { drag = Drag(path: divider.path, ratio: $0) },
-              commit: { ratio in
-                drag = nil
-                resize(divider.path, ratio)
-              })
-          }
+      }
+    }
+    .overlay {
+      if let state {
+        workspaceDividerOverlay(.terminal(layout), source: .terminal(state.layout)) { path, ratio in
+          drag = Drag(path: path, ratio: ratio)
+        } commit: { path, ratio in
+          drag = nil
+          resize(path, ratio)
+        } cancel: {
+          drag = nil
         }
       }
-      .coordinateSpace(.named(Self.space))
     }
     .onChange(of: state) { drag = nil }
   }
@@ -79,60 +77,5 @@ public struct TerminalSplitView<Pane: View>: View {
     case .agent: "terminal-pane-agent"
     case .shell(let id): "terminal-pane-\(id)"
     }
-  }
-}
-
-/// The boundary between two panes: a hairline with a wider grip, dragged or adjusted with
-/// VoiceOver or a focused arrow key to resize its split within 25-75%.
-struct TerminalSplitDivider: View {
-  let divider: PaneDivider
-  var space = "terminal-split"
-  let drag: @MainActor (Double) -> Void
-  let commit: @MainActor (Double) -> Void
-
-  private var isColumns: Bool { divider.axis == .columns }
-
-  var body: some View {
-    let area = divider.area
-    let line = Rectangle().fill(ThemeColor.border)
-    return
-      line
-      .frame(
-        width: isColumns ? TabSplitMetrics.divider : area.width,
-        height: isColumns ? area.height : TabSplitMetrics.divider
-      )
-      .overlay {
-        Color.clear
-          .frame(
-            width: isColumns ? TabSplitMetrics.handle : area.width,
-            height: isColumns ? area.height : TabSplitMetrics.handle
-          )
-          .contentShape(Rectangle())
-          .gesture(resizing)
-          #if os(macOS)
-            .pointerStyle(isColumns ? .columnResize : .rowResize)
-          #endif
-          .accessibilityElement()
-          .accessibilityLabel(
-            space == "terminal-split" ? "Resize terminal panes" : "Resize tab panes"
-          )
-          .accessibilityValue("\(Int((divider.ratio * 100).rounded())) percent")
-          .modifier(
-            SplitDividerAdjustment(axis: divider.axis) { direction in
-              commit(
-                TerminalSplitLayout.clamped(
-                  TabSplitLayout.adjusted(divider.ratio, direction: direction)))
-            }
-          )
-          .accessibilityIdentifier("\(space)-divider")
-      }
-      .position(
-        x: isColumns ? divider.offset : area.midX, y: isColumns ? area.midY : divider.offset)
-  }
-
-  private var resizing: some Gesture {
-    DragGesture(minimumDistance: 1, coordinateSpace: .named(space))
-      .onChanged { drag(divider.ratio(at: $0.location)) }
-      .onEnded { commit(divider.ratio(at: $0.location)) }
   }
 }

@@ -71,7 +71,7 @@
   final class MobileDividerGrip: UIControl {
     private let line = UIView()
     private var placement: WorkspaceDividerGeometry?
-    private var gesture: WorkspaceDividerTouchDrag?
+    private var gesture: WorkspaceDividerDrag?
     private var overlay: MobileDividerOverlay? { superview as? MobileDividerOverlay }
 
     override init(frame: CGRect) {

@@ -4,6 +4,7 @@
 
   struct MacWorkspaceDividers: NSViewRepresentable {
     let layout: WorkspaceDividerLayout
+    let source: WorkspaceDividerLayout
     let drag: ([Int], Double) -> Void
     let commit: ([Int], Double) -> Void
 
@@ -13,13 +14,15 @@
       let color = ThemeColor.border.resolve(in: context.environment).resolve(
         in: context.environment)
       view.update(
-        layout, color: NSColor(cgColor: color.cgColor) ?? .separatorColor, drag: drag,
+        layout, source: source, color: NSColor(cgColor: color.cgColor) ?? .separatorColor,
+        drag: drag,
         commit: commit)
     }
   }
 
   final class WorkspaceDividerOverlay: NSView {
     private var model: WorkspaceDividerLayout?
+    private var source: WorkspaceDividerLayout?
     private var color = NSColor.separatorColor
     private var grips: [[Int]: WorkspaceDividerGrip] = [:]
     fileprivate var drag: (([Int], Double) -> Void)?
@@ -28,9 +31,13 @@
     override var isFlipped: Bool { true }
 
     func update(
-      _ model: WorkspaceDividerLayout, color: NSColor,
+      _ model: WorkspaceDividerLayout, source: WorkspaceDividerLayout, color: NSColor,
       drag: @escaping ([Int], Double) -> Void, commit: @escaping ([Int], Double) -> Void
     ) {
+      if self.source != source {
+        self.source = source
+        for grip in grips.values { grip.cancelDrag() }
+      }
       self.drag = drag
       self.commit = commit
       guard model != self.model || color != self.color else { return }
@@ -87,7 +94,7 @@
     private var placement: WorkspaceDividerGeometry?
     private var divider: PaneDivider? { placement?.divider }
     private var color = NSColor.separatorColor
-    private var lastDrag: Double?
+    private var gesture: WorkspaceDividerDrag?
     private var owner: WorkspaceDividerOverlay? { unsafe superview as? WorkspaceDividerOverlay }
 
     override var isFlipped: Bool { true }
@@ -109,7 +116,7 @@
         setAccessibilityOrientation(next.divider.axis == .columns ? .vertical : .horizontal)
         unsafe window?.invalidateCursorRects(for: self)
       }
-      if previous?.isClassic != next.isClassic {
+      if previous?.identifier != next.identifier {
         setAccessibilityIdentifier(next.identifier)
         setAccessibilityLabel(next.label)
       }
@@ -136,28 +143,28 @@
 
     override func mouseDown(with event: NSEvent) {
       if let window = unsafe window { window.makeFirstResponder(self) }
-      lastDrag = nil
+      gesture = location(of: event).map { WorkspaceDividerDrag(start: $0) }
     }
 
-    private func ratio(for event: NSEvent) -> Double? {
-      guard let point = owner?.convert(event.locationInWindow, from: nil) else { return nil }
-      return placement?.ratio(at: point)
+    fileprivate func cancelDrag() { gesture = nil }
+
+    private func location(of event: NSEvent) -> CGPoint? {
+      owner?.convert(event.locationInWindow, from: nil)
     }
 
     override func mouseDragged(with event: NSEvent) {
-      guard let divider, let ratio = ratio(for: event), ratio != lastDrag else {
-        return
-      }
-      lastDrag = ratio
-      owner?.drag?(divider.path, ratio)
+      guard let placement, let point = location(of: event),
+        let ratio = gesture?.move(to: point, in: placement)
+      else { return }
+      owner?.drag?(placement.divider.path, ratio)
     }
 
     override func mouseUp(with event: NSEvent) {
-      guard lastDrag != nil, let divider, let ratio = ratio(for: event) else {
-        return
-      }
-      lastDrag = nil
-      owner?.commit?(divider.path, ratio)
+      defer { cancelDrag() }
+      guard let placement, let point = location(of: event),
+        let ratio = gesture?.finish(at: point, in: placement)
+      else { return }
+      owner?.commit?(placement.divider.path, ratio)
     }
 
     override func keyDown(with event: NSEvent) {

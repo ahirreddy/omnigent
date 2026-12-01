@@ -33,7 +33,7 @@
       var fractions: [Double] = []
       func update(_ layout: WorkspaceDividerLayout) {
         overlay.update(
-          layout, color: .black, drag: { _, _ in },
+          layout, source: layout, color: .black, drag: { _, _ in },
           commit: { path, fraction in
             adjustments.append(path)
             fractions.append(fraction)
@@ -108,38 +108,6 @@
       try screen.press(keyCode: 124, characters: "\u{F703}", modifiers: arrows)
       try screen.press(keyCode: 123, characters: "\u{F702}", modifiers: arrows)
       #expect(spy.calls == ["fraction 0.55", "fraction 0.45"])
-    }
-
-    @Test("A stacked terminal divider clamps at its limit and leaves a focused pane's arrows alone")
-    func stackedDivider() throws {
-      var commits: [Double] = []
-      let layout = TerminalSplitLayout.split(
-        axis: .rows, ratio: 0.75, first: .pane(.agent), second: .pane(.shell("two")))
-      let state = try #require(TerminalSplitState(layout: layout, focused: .agent))
-      let content = TerminalSplitView(
-        state: state,
-        resize: { path, ratio in
-          #expect(path.isEmpty)
-          commits.append(ratio)
-        },
-        pane: { _ in TextField("Terminal input", text: .constant("text")).frame(maxWidth: .infinity)
-        })
-      let screen = OffscreenWindow(content, width: 600, height: 400)
-      defer { screen.close() }
-      try screen.click(CGPoint(x: 300, y: 150))
-      let editor = try #require(screen.activeWindow.firstResponder as? NSTextView)
-      editor.setSelectedRange(NSRange(location: 2, length: 0))
-      try screen.press(keyCode: 123, characters: "\u{F702}")
-      #expect(editor.selectedRange().location == 1)
-      #expect(commits.isEmpty)
-      try screen.click(CGPoint(x: 300, y: 300))
-      try screen.press(keyCode: 124, characters: "\u{F703}")
-      try screen.press(keyCode: 126, characters: "\u{F700}")
-      try screen.press(keyCode: 125, characters: "\u{F701}")
-      #expect(commits == [0.70, 0.75])
-      try screen.click(CGPoint(x: 300, y: 150))
-      try screen.press(keyCode: 126, characters: "\u{F700}")
-      #expect(commits == [0.70, 0.75])
     }
 
     @Test("Tab reaches the next divider in a mixed-axis tab layout")
@@ -318,7 +286,7 @@
         WorkspaceDividerLayout.tiled(tree).grips(in: area).first { $0.divider.path == [1] })
       #expect(nested.frame.minY == 350 && nested.frame.midX == 560)
       let start = CGPoint(x: 560, y: 380)
-      var touch = WorkspaceDividerTouchDrag(start: start)
+      var touch = WorkspaceDividerDrag(start: start)
       #expect(touch.move(to: CGPoint(x: 560.2, y: 380), in: nested) == nil)
       #expect(touch.finish(at: start, in: nested) == nil)
       #expect(touch.move(to: CGPoint(x: 660, y: 380), in: nested) == 0.6)

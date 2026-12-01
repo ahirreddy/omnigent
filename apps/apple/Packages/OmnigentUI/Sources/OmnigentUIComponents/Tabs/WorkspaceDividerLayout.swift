@@ -4,6 +4,7 @@ import SwiftUI
 enum WorkspaceDividerLayout: Equatable {
   case classic(Double, hinge: CGRect? = nil)
   case tiled(PaneLayout<String>)
+  case terminal(TerminalSplitLayout)
 
   func grips(in area: CGRect) -> [WorkspaceDividerGeometry] {
     switch self {
@@ -12,23 +13,46 @@ enum WorkspaceDividerLayout: Equatable {
       return [
         .init(
           divider: divider,
-          classic: TabSplitLayout(width: area.width, fraction: fraction, hinge: hinge))
+          style: .classic(TabSplitLayout(width: area.width, fraction: fraction, hinge: hinge)))
       ]
     case .tiled(let tree):
-      return tree.geometry(in: area).dividers.map { .init(divider: $0, classic: nil) }
+      return tree.geometry(in: area).dividers.map { .init(divider: $0, style: .tiled) }
+    case .terminal(let tree):
+      return tree.geometry(in: area).dividers.map { .init(divider: $0, style: .terminal) }
     }
   }
 }
 
 struct WorkspaceDividerGeometry: Equatable {
   let divider: PaneDivider
-  let classic: TabSplitLayout?
+  enum Style: Equatable {
+    case classic(TabSplitLayout)
+    case tiled
+    case terminal
+  }
+
+  let style: Style
+
+  private var classic: TabSplitLayout? {
+    if case .classic(let layout) = style { return layout }
+    return nil
+  }
 
   var isClassic: Bool { classic != nil }
   var isLocked: Bool { classic?.isAtHinge == true }
-  var identifier: String { isClassic ? "tab-split-divider" : "tab-tiles-divider" }
+  var identifier: String {
+    switch style {
+    case .classic: "tab-split-divider"
+    case .tiled: "tab-tiles-divider"
+    case .terminal: "terminal-split-divider"
+    }
+  }
   var label: String {
-    isClassic ? String(localized: "Split divider") : String(localized: "Resize tab panes")
+    switch style {
+    case .classic: String(localized: "Split divider")
+    case .tiled: String(localized: "Resize tab panes")
+    case .terminal: String(localized: "Resize terminal panes")
+    }
   }
   var value: String {
     let percent = divider.ratio * 100
@@ -58,7 +82,7 @@ struct WorkspaceDividerGeometry: Equatable {
 }
 
 /// A tap leaves the panes alone. Only a tracking sequence that published a preview may commit.
-struct WorkspaceDividerTouchDrag {
+struct WorkspaceDividerDrag {
   let start: CGPoint
   private(set) var lastRatio: Double?
 

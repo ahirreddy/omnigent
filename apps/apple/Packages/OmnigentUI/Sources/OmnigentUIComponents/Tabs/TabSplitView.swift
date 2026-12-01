@@ -220,7 +220,7 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
   @ViewBuilder private var workspaceDividers: some View {
     if let tree = visibleLayout, let layout {
       let source = WorkspaceDividerLayout.tiled(layout)
-      dividerOverlay(.tiled(tree), source: source) { path, ratio in
+      workspaceDividerOverlay(.tiled(tree), source: source) { path, ratio in
         tileDrag = (path, ratio)
       } commit: { path, ratio in
         tileDrag = nil
@@ -229,8 +229,10 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
         tileDrag = nil
       }
     } else if showsBoth {
+      let fraction = self.fraction
+      let hinge = self.hinge
       let source = WorkspaceDividerLayout.classic(split?.fraction ?? 0.5, hinge: hinge)
-      dividerOverlay(.classic(fraction, hinge: hinge), source: source) { _, ratio in
+      workspaceDividerOverlay(.classic(fraction, hinge: hinge), source: source) { _, ratio in
         liveFraction = ratio
       } commit: { _, ratio in
         liveFraction = nil
@@ -246,23 +248,6 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
         tracker?.dividerX = $0
       }
     }
-  }
-
-  private func dividerOverlay(
-    _ layout: WorkspaceDividerLayout, source: WorkspaceDividerLayout,
-    drag: @escaping ([Int], Double) -> Void, commit: @escaping ([Int], Double) -> Void,
-    cancel: @escaping () -> Void
-  ) -> some View {
-    #if os(macOS)
-      MacWorkspaceDividers(layout: layout, drag: drag, commit: commit)
-        .onDisappear(perform: cancel)
-    #else
-      MobileWorkspaceDividers(
-        layout: layout, source: source, drag: drag, commit: commit, cancel: cancel
-      )
-      .onChange(of: source) { _, _ in cancel() }
-      .onDisappear(perform: cancel)
-    #endif
   }
 }
 
