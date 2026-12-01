@@ -162,14 +162,15 @@
       defer { screen.close() }
       let picker = try #require(screen.popUps.first { $0.numberOfItems == 3 })
       #expect(picker.itemTitles == ["Automatic", "Unified", "Side by Side"])
-      let unifiedText = try screen.shownText()
-      let frame = picker.convert(picker.bounds, to: screen.host)
-      let menu = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      let scroll = try #require(screen.allViews.compactMap { $0 as? MacFileDiffScroll }.first)
+      let table = try #require(scroll.documentView as? NSTableView)
+      let unifiedRows = table.numberOfRows
+      let menu = try #require(picker.menu)
       try screen.choose("Side by Side", in: menu)
       await flush(screen)
-      let splitText = try screen.shownText()
-      // Side by side draws changed lines in two columns, so strings differ from one column's.
-      #expect(splitText != unifiedText)
+      #expect(picker.selectedItem?.title == "Side by Side")
+      #expect(table.numberOfRows == WorkspaceSamples.libDiff.splitRows.count)
+      #expect(table.numberOfRows != unifiedRows)
     }
 
     @Test("the actions menu offers the path actions")
