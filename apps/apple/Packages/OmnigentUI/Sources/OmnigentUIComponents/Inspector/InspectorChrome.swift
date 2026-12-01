@@ -289,6 +289,16 @@ struct InspectorDocumentStrip: View {
   let documents: InspectorDocuments
 
   var body: some View {
+    #if os(macOS)
+      MacInspectorDocumentStrip(documents: documents)
+        .frame(height: 24)
+        .padding(.bottom, Theme.Spacing.small)
+    #else
+      scrollingChips
+    #endif
+  }
+
+  private var scrollingChips: some View {
     ScrollViewReader { proxy in
       ScrollView(.horizontal) {
         HStack(spacing: Theme.Spacing.extraSmall) {

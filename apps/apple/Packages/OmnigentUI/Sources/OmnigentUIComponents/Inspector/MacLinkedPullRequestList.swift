@@ -106,7 +106,7 @@
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
-      if responder is LinkedRequestButton { return true }
+      if responder is InspectorMenuButton { return true }
       return super.validateProposedFirstResponder(responder, for: event)
     }
 
@@ -123,8 +123,8 @@
 
   final class MacLinkedRequestCell: NSTableCellView {
     let face = LinkedPullRequestFace()
-    let primary = LinkedRequestButton()
-    let more = LinkedRequestButton()
+    let primary = InspectorMenuButton()
+    let more = InspectorMenuButton()
     private var open: (() -> Void)?
     private var commands: [PullRequestList.Command] = []
     private static let menuWidth: CGFloat = 26
@@ -209,10 +209,5 @@
     @objc private func performCommand(_ sender: NSMenuItem) {
       (sender.representedObject as? PullRequestList.Command)?.run()
     }
-  }
-
-  final class LinkedRequestButton: NSButton {
-    var menuProvider: (() -> NSMenu?)?
-    override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
   }
 #endif
