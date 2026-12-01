@@ -101,46 +101,18 @@ struct AutomationRowView: View {
   }
 
   @ViewBuilder private var menuItems: some View {
-    if !row.isTrigger {
-      item("Run now", "play", actions.runNow, ownerOnly: OwnerOnlyReason.runNow)
-    }
-    item("Edit", "pencil", actions.edit, ownerOnly: OwnerOnlyReason.edit)
-    if row.isReadOnly {
-      item("Share", "square.and.arrow.up", nil, ownerOnly: OwnerOnlyReason.share)
-    } else if let reason = row.shareDisabledReason {
-      Button("Share", systemImage: "square.and.arrow.up") {}.disabled(true).help(reason)
-    } else if let share = actions.share {
-      Button("Share", systemImage: "square.and.arrow.up", action: share)
-        .accessibilityIdentifier("automation-share")
-    }
-    if actions.offersClone {
-      item("Clone", "plus.square.on.square", actions.clone, ownerOnly: OwnerOnlyReason.clone)
-        .accessibilityIdentifier("automation-clone")
-    }
-    if row.isPaused {
-      item("Resume", "play.circle", actions.togglePaused, ownerOnly: OwnerOnlyReason.resume)
-    } else {
-      item("Pause", "pause", actions.togglePaused, ownerOnly: OwnerOnlyReason.pause)
-    }
-    if let open = actions.openLastRun, !row.isReadOnly {
-      Button("Open last run", systemImage: "arrow.up.forward.app", action: open)
-    }
-    if actions.delete != nil || row.isReadOnly {
-      Divider()
-      item(
-        "Delete", "trash", actions.delete, ownerOnly: OwnerOnlyReason.delete, role: .destructive)
-    }
-  }
-
-  /// An action, shown disabled with the owner-only reason on a shared automation.
-  @ViewBuilder private func item(
-    _ title: String, _ image: String, _ action: (@MainActor () -> Void)?, ownerOnly: String,
-    role: ButtonRole? = nil
-  ) -> some View {
-    if row.isReadOnly {
-      Button(title, systemImage: image, role: role) {}.disabled(true).help(ownerOnly)
-    } else if let action {
-      Button(title, systemImage: image, role: role, action: action)
+    ForEach(actions.commands(for: row)) { command in
+      if command.destructive { Divider() }
+      let item = Button(
+        LocalizedStringKey(command.title), systemImage: command.symbol,
+        role: command.destructive ? .destructive : nil
+      ) { command.perform?() }
+      .accessibilityIdentifier("automation-\(command.id)")
+      if let reason = command.reason {
+        item.disabled(true).help(reason)
+      } else {
+        item
+      }
     }
   }
 }

@@ -12,9 +12,7 @@ public struct AutomationsView: View {
   @State private var sort: AutomationsSort = .nextRun
   @State private var search = ""
   @State private var confirmingDelete: AutomationRow?
-  #if os(macOS)
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
-  #endif
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
   @Environment(\.layoutWidth) private var layoutWidth
 
   /// Creates the page.
@@ -210,20 +208,19 @@ public struct AutomationsView: View {
   }
 
   @ViewBuilder private func rows(_ rows: [AutomationRow]) -> some View {
-    #if os(macOS)
-      // A short list already keeps its few rows alive when the window changes size.
-      if rows.count > 10, let first = rows.first, !voiceOverEnabled {
+    if rows.count > 10, !voiceOverEnabled {
+      #if os(macOS)
         AutomationCardLayout(count: rows.count, spacing: Theme.Spacing.small) {
-          AutomationRowView(row: first, actions: rowActions(first))
+          AutomationRowView(row: rows[0], actions: rowActions(rows[0]))
             .hidden().accessibilityHidden(true).allowsHitTesting(false)
           AutomationCardRegion(rows: rows, actions: rowActions)
         }
-      } else {
-        listedRows(rows)
-      }
-    #else
+      #else
+        AutomationCardRegion(rows: rows, actions: rowActions)
+      #endif
+    } else {
       listedRows(rows)
-    #endif
+    }
   }
 
   private func listedRows(_ rows: [AutomationRow]) -> some View {
