@@ -23,6 +23,9 @@ struct TabSplitTests {
       #expect(!target.isCenter)
     }
     #expect(TabTileDrop.find(in: tree, size: size, at: CGPoint(x: -1, y: 0)) == nil)
+    let frames = tree.geometry(in: CGRect(origin: .zero, size: size)).panes
+    let cached = try #require(TabTileDrop.find(in: frames, at: CGPoint(x: 405, y: 450)))
+    #expect(cached.id == "lower" && cached.edge == .left && !cached.isCenter)
     let center = CGPoint(x: 600, y: 450)
     let swap = try #require(TabTileDrop.find(in: tree, size: size, at: center))
     #expect(swap.id == "lower" && swap.isCenter)

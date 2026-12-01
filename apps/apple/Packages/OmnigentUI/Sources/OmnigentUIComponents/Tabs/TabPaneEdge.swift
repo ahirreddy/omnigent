@@ -39,6 +39,10 @@ nonisolated struct TabTileDrop {
 
   static func find(in layout: PaneLayout<String>, size: CGSize, at point: CGPoint) -> Self? {
     let panes = layout.geometry(in: CGRect(origin: .zero, size: size)).panes
+    return find(in: panes, at: point)
+  }
+
+  static func find(in panes: [PaneGeometry<String>.Pane], at point: CGPoint) -> Self? {
     guard let pane = panes.first(where: { $0.frame.contains(point) }) else { return nil }
     let frame = pane.frame
     let horizontal = (point.x - frame.minX) / frame.width
