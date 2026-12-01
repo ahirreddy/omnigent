@@ -72,7 +72,7 @@
     {
       MacSidebarSessionSource(
         selected: false, drag: .init(id: id, payload: nil, joinsNest: false),
-        snapshot: { row(id, title: id) }, read: read, drop: { _ in false })
+        snapshot: { row(id, title: id) }, read: read, drop: { _, _ in false })
     }
 
     @Test("Session row reads stay local and the first draw after reuse sees the latest title")

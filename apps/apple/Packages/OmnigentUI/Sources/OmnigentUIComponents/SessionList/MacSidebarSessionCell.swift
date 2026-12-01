@@ -9,7 +9,7 @@
     var box: SidebarBoxPart?
     var snapshot: @MainActor () -> SessionRow
     var read: @MainActor () -> SessionRow
-    var drop: @MainActor (SidebarDragItem) -> Bool
+    var drop: @MainActor (SidebarDragItem, SidebarRowDropZone) -> Bool
   }
 
   /// The table mounts the session's native face until editing or interaction calls for its full controls.
@@ -41,7 +41,10 @@
       self.source = source
       self.rich = rich
       self.environment = environment
-      if reusing || current == nil { current = source.snapshot() }
+      if reusing || current == nil {
+        face.dropTarget = nil
+        current = source.snapshot()
+      }
       refresh()
       observation.observe(source.read) { [weak self] row in
         self?.current = row
@@ -57,6 +60,7 @@
     override func prepareForReuse() {
       super.prepareForReuse()
       observation.cancel()
+      face.dropTarget = nil
       current = nil
       source = nil
       rich = nil
@@ -65,7 +69,7 @@
 
     private func refresh() {
       guard let source, let rich, let row = current else { return }
-      if !source.drag.joinsNest, face.supports(row, in: environment) {
+      if face.supports(row, in: environment) {
         if let hosted {
           hosted.removeFromSuperview()
           self.hosted = nil
@@ -73,11 +77,13 @@
           mount(face)
         }
         face.projectBox = source.box
+        face.hasNestTarget = source.drag.joinsNest
         face.show(row, in: environment)
         updateFaceInteraction()
       } else {
         let host = hosted ?? MacSidebarCell()
         if hosted == nil {
+          face.dropTarget = nil
           face.removeFromSuperview()
           unregisterDraggedTypes()
           hosted = host
@@ -169,12 +175,31 @@
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard hosted == nil, droppedItem(sender) != nil else { return [] }
       let mask = sender.draggingSourceOperationMask
-      return mask.contains(.move) ? .move : mask.intersection(.copy)
+      let operation: NSDragOperation = mask.contains(.move) ? .move : mask.intersection(.copy)
+      if !operation.isEmpty {
+        face.dropTarget =
+          face.hasNestTarget
+          ? NSColor(Color.accentColor) : NSColor(ThemeColor.border.resolve(in: environment))
+      }
+      return operation
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+      face.dropTarget = nil
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-      guard hosted == nil, let item = droppedItem(sender) else { return false }
-      return source?.drop(item) == true
+      face.dropTarget = nil
+      guard let item = droppedItem(sender) else { return false }
+      return drop(item, at: face.convert(sender.draggingLocation, from: nil).y)
+    }
+
+    func drop(_ item: SidebarDragItem, at offset: CGFloat) -> Bool {
+      guard hosted == nil, let source else { return false }
+      let zone =
+        source.drag.joinsNest
+        ? SidebarRowDropZone.at(offset, height: Theme.Control.sidebarRow) : .row
+      return source.drop(item, zone)
     }
 
     private func droppedItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {

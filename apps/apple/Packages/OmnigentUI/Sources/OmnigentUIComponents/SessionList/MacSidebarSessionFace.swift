@@ -2,10 +2,15 @@
   import AppKit
   import SwiftUI
 
-  /// The reusable AppKit face for a standalone session.
+  /// The reusable AppKit face for a session in the sidebar table.
   final class MacSidebarSessionFace: NSView {
     private static var marks: [String: NSImage] = [:]
     let labels = MacSessionRowTextView(frame: .zero)
+    private(set) var family = MacSidebarFamilyGutter()
+    var hasNestTarget = false
+    var dropTarget: NSColor? {
+      didSet { if dropTarget != oldValue { needsDisplay = true } }
+    }
     private let harness = NSImageView()
     private let marker = NSImageView()
     private(set) var activity: MacSidebarSessionActivity?
@@ -63,7 +68,7 @@
     }
 
     func supports(_ row: SessionRow, in environment: EnvironmentValues) -> Bool {
-      guard case .standalone = row.family, row.inlineRename == nil, !row.isSelecting,
+      guard row.inlineRename == nil, !row.isSelecting,
         !row.info.isShared,
         environment.layoutDirection == .leftToRight, environment.dynamicTypeSize == .large,
         environment.legibilityWeight != .bold, !environment.accessibilityVoiceOverEnabled
@@ -73,6 +78,7 @@
 
     func show(_ row: SessionRow, in environment: EnvironmentValues) {
       sessionMenu = row.menu
+      family.show(row, in: self, environment: environment)
       let appearance = row.activityMarker.map {
         MacSidebarSessionActivity.Appearance($0, in: environment)
       }
@@ -201,13 +207,29 @@
       if let projectBox, let context = NSGraphicsContext.current?.cgContext {
         projectBox.draw(in: bounds, context: context)
       }
-      highlight?.draw(in: bounds, box: projectBox)
+      highlight?.draw(in: bounds, box: projectBox, indent: family.indent)
+      let turn =
+        harness.isHidden ? labels.frame.minY + MacSessionRowTextView.titleHeight / 2 : bounds.midY
+      family.draw(in: bounds, inset: Theme.Spacing.medium, turn: turn)
+      if let dropTarget {
+        let outline = NSBezierPath(
+          roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75),
+          xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
+        outline.lineWidth = 1.5
+        if hasNestTarget {
+          dropTarget.withAlphaComponent(0.12).setFill()
+          outline.fill()
+        }
+        dropTarget.setStroke()
+        outline.stroke()
+      }
     }
 
     override func layout() {
       super.layout()
       let inset = Theme.Spacing.medium
-      var left = inset + SessionFamilyMetrics.lead
+      family.layout(in: bounds, inset: inset)
+      var left = inset + family.indent + SessionFamilyMetrics.lead
       let right = max(left, bounds.maxX - inset)
       let mid = bounds.midY
       if !harness.isHidden {

@@ -113,13 +113,13 @@
         ? ThemeColor.border.resolve(in: environment) : nil
     }
 
-    func draw(in bounds: CGRect, box: SidebarBoxPart?) {
+    func draw(in bounds: CGRect, box: SidebarBoxPart?, indent: CGFloat) {
       guard selection != nil || hover != nil else { return }
       let inset = 2 * Theme.Spacing.medium
       let top = box?.opens == true ? SidebarBoxMetrics.padding + SidebarBoxMetrics.gap : 1
       let bottom = box?.closes == true ? SidebarBoxMetrics.padding + SidebarBoxMetrics.gap : 1
       let rect = CGRect(
-        x: inset, y: top, width: bounds.width - 2 * inset,
+        x: inset + indent, y: top, width: bounds.width - 2 * inset - indent,
         height: bounds.height - top - bottom)
       guard rect.width > 0, rect.height > 0 else { return }
       let shape = NSBezierPath(

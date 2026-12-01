@@ -1,0 +1,83 @@
+#if os(macOS)
+  import AppKit
+  import OmnigentViewTesting
+  import SwiftUI
+  import Testing
+
+  @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
+
+  extension SidebarFamilyViewTests {
+    private func actions(for spy: SidebarSpy) -> SidebarActions {
+      var actions = spy.actions
+      actions.sessions.canJoinNests = true
+      actions.sessions.moveToNest = { session, nest in
+        spy.calls.append("nest \(session.id) \(nest?.id ?? "none")")
+      }
+      return actions
+    }
+
+    private func checkDrops(
+      child: MacSidebarSessionCell, head: MacSidebarSessionCell, solo: MacSidebarSessionCell,
+      spy: SidebarSpy
+    ) {
+      #expect(
+        child.dragWriter()?.string(forType: .string) == SidebarDragItem.session("impl").payload)
+      #expect(head.drop(.session("solo"), at: Theme.Control.sidebarRow / 2))
+      #expect(solo.drop(.session("impl"), at: 1))
+      #expect(spy.calls.suffix(2) == ["nest solo coord", "nest impl none"])
+    }
+
+    @Test("Native family rows select members and disclose their scope", arguments: [false, true])
+    func nativeFamilyRows(inProject: Bool) async throws {
+      let spy = SidebarSpy(FamilyFixture.state())
+      let key = SidebarNavigationOrder.expandedProjectsKey
+      let previous = UserDefaults.standard.string(forKey: key)
+      defer { if inProject { UserDefaults.standard.set(previous, forKey: key) } }
+      if inProject {
+        spy.state.projects = [
+          SessionProject(id: "work", name: "Work", sessionIds: ["impl", "review", "coord"])
+        ]
+        UserDefaults.standard.set("work", forKey: key)
+      }
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions(for: spy)).environment(
+          \.usesAppKitSidebarRows, true),
+        width: 320, height: 850)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      func cell(_ id: String) -> MacSidebarSessionCell? {
+        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
+          $0.hosted == nil && $0.face.accessibilityIdentifier() == "session-row-\(id)"
+        }
+      }
+      await screen.settleTasks()
+      let head = try #require(cell("coord"))
+      let child = try #require(cell("impl"))
+      let last = try #require(cell("review"))
+      let solo = try #require(cell("solo"))
+      #expect((head.face.projectBox != nil) == inProject)
+      #expect(
+        child.face.family.branch?.continues == true && last.face.family.branch?.continues == false)
+      #expect(child.face.family.disclosure == nil && solo.face.family.branch == nil)
+      #expect(
+        child.face.labels.frame.minX == head.face.labels.frame.minX + SessionFamilyMetrics.step)
+      checkDrops(child: child, head: head, solo: solo, spy: spy)
+      try screen.clickRow(table.row(for: child))
+      #expect(spy.selection == .session("impl"))
+      try screen.clickRow(table.row(for: head))
+      #expect(spy.selection == .session("coord"))
+      let button = try #require(head.face.family.disclosure)
+      #expect(table.validateProposedFirstResponder(button, for: nil))
+      #expect(button.accessibilityLabel() == "Collapse session family")
+      button.performClick(nil)
+      #expect(await screen.waitUntil { cell("impl") == nil && cell("review") == nil })
+      let collapsed = try #require(cell("coord")?.face.family.disclosure)
+      #expect(collapsed.accessibilityValue() as? String == "Collapsed")
+      #expect(spy.selection == .session("coord"))
+      collapsed.performClick(nil)
+      #expect(await screen.waitUntil { cell("impl") != nil && cell("review") != nil })
+      #expect(spy.selection == .session("coord"))
+    }
+  }
+#endif

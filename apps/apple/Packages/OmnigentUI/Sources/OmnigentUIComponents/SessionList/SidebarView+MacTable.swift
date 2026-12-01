@@ -68,9 +68,9 @@
           let row = snapshot.current(live: actions.live, showsDraft: !selected)
           return sessionRow(row, place: place)
         },
-        drop: { item in
+        drop: { item, zone in
           !isBulkSelecting
-            && dropHandler.rowDrop(item, on: summary, zone: .row, target: place.target)
+            && dropHandler.rowDrop(item, on: summary, zone: zone, target: place.target)
         })
     }
 
@@ -96,9 +96,7 @@
           if case .folder = entry {
             row.projectFolder = { (folder ?? projectGroup(project, index: index)).nativeHeader }
           }
-          if case .session(let session) = entry, let folder,
-            case .standalone = folder.layout.family(of: session)
-          {
+          if case .session(let session) = entry, let folder {
             row.session = {
               let place = rowPlace(session, in: project, layout: folder.layout)
               return tableSession(session, place: place, box: folder.boxPart(for: session))
