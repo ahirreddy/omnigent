@@ -22,6 +22,37 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
     }
   }
 
+  /// A structural edit keeps the heights already given to the viewport for surviving rows.
+  mutating func replace(_ removed: Range<Int>, with inserted: Range<Int>, height: (Int) -> CGFloat)
+  {
+    if removed.count == count {
+      rebuild(count: inserted.count, height: height)
+      return
+    }
+    if removed.count == inserted.count {
+      update(IndexSet(integersIn: inserted), height: height)
+      return
+    }
+
+    let prefix = removed.lowerBound
+    heights.replaceSubrange(removed, with: inserted.map(height))
+    sums.removeLast(sums.count - prefix - 1)
+    contentHeight = top(of: prefix)
+    for index in prefix..<count {
+      // Sums before the edit still address the same rows. Join their spans up to this row.
+      let slot = index + 1
+      let start = slot - (slot & -slot)
+      var cursor = index
+      var sum = heights[index]
+      while cursor > start {
+        sum += sums[cursor]
+        cursor -= cursor & -cursor
+      }
+      sums.append(sum)
+      contentHeight += heights[index]
+    }
+  }
+
   /// Only rows with new measurements need another height from the layout model.
   mutating func update(_ indexes: IndexSet, height: (Int) -> CGFloat) {
     for index in indexes where heights.indices.contains(index) {

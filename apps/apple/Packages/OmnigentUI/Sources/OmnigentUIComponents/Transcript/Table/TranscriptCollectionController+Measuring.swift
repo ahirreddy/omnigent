@@ -157,14 +157,14 @@
 
     /// A row measured while its cell was made: the layout takes its height on the next pass.
     func noteNextPass(_ index: Int) {
-      pendingNotes.insert(index)
+      pendingNotes.insert(model.rows[index].id)
       guard !awaitsNotes else { return }
       awaitsNotes = true
       MainRunLoop.perform { [weak self] in
         MainActor.assumeIsolated {
           guard let self else { return }
           self.awaitsNotes = false
-          let noted = self.pendingNotes.filteredIndexSet { $0 < self.model.rows.count }
+          let noted = IndexSet(self.pendingNotes.compactMap { self.model.index(of: $0) })
           self.pendingNotes = []
           self.noteHeights(noted)
         }

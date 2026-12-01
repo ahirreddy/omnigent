@@ -12,6 +12,33 @@
   @Suite("Transcript collection sizes", .serialized)
   @MainActor
   struct TranscriptCollectionSizesTests {
+    @Test(
+      "A pending measurement follows its message when a page arrives before the next layout pass")
+    func pendingMeasurementAfterPrepend() async throws {
+      let conversation = collectionSession(turns: 40)
+      let screen = try await collectionScreen(conversation)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let oldIndex = try #require(controller.model.index(of: "a10"))
+      let id = controller.model.rows[oldIndex].id
+      let height = controller.offsets.height(of: oldIndex) + 39
+      #expect(controller.model.record(height, at: oldIndex))
+      controller.noteNextPass(oldIndex)
+      var paged = conversation.state
+      paged.rows.insert(contentsOf: TranscriptFixture.turns(3, startingAt: 0), at: 0)
+      paged.revision += 1
+      let memo = TranscriptLayoutMemo()
+      let rows = memo.tableRows(for: paged, isCLI: false, offersOlder: false)
+      conversation.state = paged
+      controller.update(
+        rows: rows, state: paged, actions: ConversationActions(), isCLI: false,
+        environment: EnvironmentValues())
+      let index = try #require(controller.model.index(of: id))
+      #expect(index > oldIndex)
+      await screen.settle()
+      #expect(controller.offsets.height(of: index) == height)
+    }
+
     @Test("A spent scroll budget still measures visible cells and leaves offscreen work for later")
     func expiredLookahead() async throws {
       let screen = try await collectionScreen(collectionSession(turns: 32))

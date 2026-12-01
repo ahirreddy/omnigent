@@ -125,7 +125,7 @@
     var pendingHosts: [ObjectIdentifier: any TranscriptCollectionRowView] = [:]
     var awaitsRemeasure = false
     /// Rows measured while a cell was being made, whose heights the layout takes next pass.
-    var pendingNotes = IndexSet()
+    var pendingNotes: Set<String> = []
     var awaitsNotes = false
     var awaitsMetrics = false
     var prefetchGeneration = 0
@@ -282,8 +282,7 @@
           for case let cell as TranscriptCollectionCell in collectionView.visibleCells {
             if let host = cell.detach() { pool.park(host) }
           }
-          itemCount = model.rows.count
-          rebuildOffsets(keepingGiven: true)
+          applyRowOrder(change)
           hasLoadedItems = false
           collectionView.reloadData()
         } else {
@@ -293,8 +292,7 @@
             collectionView.performBatchUpdates(
               { [self] in
                 // The layout answers for the old rows until the collection view takes the new.
-                itemCount = model.rows.count
-                rebuildOffsets(keepingGiven: true)
+                applyRowOrder(change)
                 collectionView.deleteItems(at: removed)
                 collectionView.insertItems(at: inserted)
               }, completion: nil)
@@ -317,14 +315,14 @@
       noteHeights(noted)
     }
 
-    /// Lays every row out again at the heights the model has for them.
-    /// - Parameter keepingGiven: Rows keep the heights the layout had for them; the others get
-    ///   theirs. Rows arriving don't move the rows already there, whose estimates shift as rows
-    ///   of their kind are measured.
-    func rebuildOffsets(keepingGiven: Bool = false) {
-      offsets.rebuild(count: itemCount) {
-        keepingGiven ? model.givenHeight(at: $0) : model.provideHeight(at: $0)
-      }
+    private func applyRowOrder(_ change: TranscriptTableChange) {
+      itemCount = model.rows.count
+      offsets.replace(change.removed, with: change.inserted) { model.givenHeight(at: $0) }
+      layout.invalidateLayout()
+    }
+
+    func rebuildOffsets() {
+      offsets.rebuild(count: itemCount) { model.provideHeight(at: $0) }
       layout.invalidateLayout()
     }
 
