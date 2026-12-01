@@ -1,9 +1,9 @@
+import CoreText
 import SwiftUI
 
 #if os(macOS)
   import AppKit
 #else
-  import CoreText
   import UIKit
 #endif
 
@@ -168,14 +168,12 @@ struct PatchLineMeasure {
     if let advance, text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
       return CGFloat(text.utf8.count) * advance
     }
-    #if os(iOS)
-      if text.rangeOfCharacter(from: .newlines) == nil {
-        let value = NSAttributedString(string: text, attributes: [.font: font])
-        // Only the advance is needed for horizontal scrolling.
-        return CTLineGetTypographicBounds(
-          CTLineCreateWithAttributedString(value), nil, nil, nil)
-      }
-    #endif
+    if text.rangeOfCharacter(from: .newlines) == nil {
+      let value = NSAttributedString(string: text, attributes: [.font: font])
+      // Only the advance is needed for horizontal scrolling.
+      return CTLineGetTypographicBounds(
+        CTLineCreateWithAttributedString(value), nil, nil, nil)
+    }
     return text.size(withAttributes: [.font: font]).width
   }
 }

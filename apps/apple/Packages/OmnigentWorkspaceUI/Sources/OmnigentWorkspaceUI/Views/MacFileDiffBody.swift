@@ -306,9 +306,9 @@
     }
   }
 
-  private final class PatchPair: NSView {
-    private let left = MacPatchLineView()
-    private let right = MacPatchLineView()
+  final class PatchPair: NSView {
+    let left = MacPatchLineView()
+    let right = MacPatchLineView()
     private let divider = NSBox()
     private var rightToLeft = false
 
@@ -324,11 +324,16 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ leftCell: SplitCell?, _ rightCell: SplitCell?, scheme: ColorScheme, rightToLeft: Bool
+      _ leftCell: SplitCell?, _ rightCell: SplitCell?, scheme: ColorScheme, rightToLeft: Bool,
+      highlight: SplitHighlight? = nil
     ) {
       self.rightToLeft = rightToLeft
-      left.show(.side(leftCell), highlight: nil, scheme: scheme, rightToLeft: rightToLeft)
-      right.show(.side(rightCell), highlight: nil, scheme: scheme, rightToLeft: rightToLeft)
+      left.show(
+        .side(leftCell), highlight: highlight?.side == .old ? highlight?.range : nil,
+        scheme: scheme, rightToLeft: rightToLeft)
+      right.show(
+        .side(rightCell), highlight: highlight?.side == .new ? highlight?.range : nil,
+        scheme: scheme, rightToLeft: rightToLeft)
       needsLayout = true
     }
 

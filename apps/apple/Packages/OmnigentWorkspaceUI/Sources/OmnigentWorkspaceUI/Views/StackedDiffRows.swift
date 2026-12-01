@@ -4,42 +4,34 @@ import SwiftUI
   import UIKit
 #endif
 
-/// Width changes in the same display mode share one projection of the current patch.
+/// Scrolling and selection change frequently while the patch's row positions stay the same.
 final class StackedDiffProjection {
-  private let content: StackedDiffContent
-  private let expands: Bool
-  private var latest: (split: Bool, layout: StackedDiffLayout)?
-
-  #if os(iOS)
-    private var measuredWidth: (font: UIFont, source: CGFloat)?
-
-    /// A two-axis UIKit scroll view needs the document width even when the first lazy row is a narrow file header.
-    func unifiedWidth(in layout: StackedDiffLayout, viewport: CGFloat) -> CGFloat {
-      let font = CodeTypography.shared.nativeFont(size: 12)
-      if measuredWidth?.font != font {
-        let measure = PatchLineMeasure(font: font)
-        var widest: CGFloat = 0
-        for entry in layout.rows {
-          guard case .line(_, _, let line, let highlight) = entry.row else { continue }
-          widest = max(widest, measure.width(of: line, highlight: highlight))
-        }
-        measuredWidth = (font, widest)
-      }
-      let compact = DiffGutter.isCompact(viewport)
-      let gutter = PatchLineFace.unifiedCodeOffset(compact: compact)
-      return max(viewport, gutter + (measuredWidth?.source ?? 0) + 20)
-    }
-  #endif
-
-  init(_ content: StackedDiffContent, expands: Bool) {
-    self.content = content
-    self.expands = expands
+  private struct Inputs: Equatable {
+    let files: [StackedDiffFile]
+    let collapsed: Set<String>
+    let shownLargeFiles: Set<String>
+    let context: [String: DiffContextState]
+    let highlight: DiffFindMatch?
+    let fileAnnotations: Set<String>
+    let lineAnnotations: Set<DiffLineAnchor>
+    let hasFooter: Bool
+    let split: Bool
+    let expands: Bool
   }
+  private var inputs: Inputs?
+  private var latest: StackedDiffLayout?
 
-  func layout(split: Bool) -> StackedDiffLayout {
-    if let latest, latest.split == split { return latest.layout }
+  func layout(_ content: StackedDiffContent, split: Bool, expands: Bool) -> StackedDiffLayout {
+    let next = Inputs(
+      files: content.files, collapsed: content.collapsed, shownLargeFiles: content.shownLargeFiles,
+      context: content.context, highlight: content.highlight,
+      fileAnnotations: Set(content.annotations.files.keys),
+      lineAnnotations: Set(content.annotations.lines.keys), hasFooter: content.footer != nil,
+      split: split, expands: expands)
+    if let latest, inputs == next { return latest }
     let layout = StackedDiffLayout(content, split: split, expands: expands)
-    latest = (split, layout)
+    inputs = next
+    latest = layout
     return layout
   }
 }
@@ -56,7 +48,22 @@ enum StackedDiffRow {
   case line(path: String, hunk: Int?, line: DiffLine, highlight: Range<Int>?)
   case split(
     path: String, hunk: Int?, left: SplitCell?, right: SplitCell?, highlight: SplitHighlight?)
-  case annotation(AnyView)
+  case annotation(StackedDiffAnnotation)
+}
+
+/// Row geometry retains positions; review views and their actions come from the current render.
+enum StackedDiffAnnotation {
+  case file(String)
+  case line(DiffLineAnchor)
+  case footer
+
+  func view(in content: StackedDiffContent) -> AnyView? {
+    switch self {
+    case .file(let path): content.annotations.files[path]
+    case .line(let anchor): content.annotations.lines[anchor]
+    case .footer: content.footer
+    }
+  }
 }
 
 /// The active find match in a side-by-side row.
@@ -73,12 +80,31 @@ struct StackedDiffEntry: Identifiable {
 
 /// The rows of a stacked diff, with each row's id, the line rows' ids by anchor, and the file
 /// each row belongs to.
-struct StackedDiffLayout {
-  var rows: [StackedDiffEntry] = []
+final class StackedDiffLayout {
+  private var measuredWidth: (font: PlatformFont, source: CGFloat)?
+
+  /// A two-axis scroll view needs the document width before its longest row appears.
+  func unifiedWidth(viewport: CGFloat) -> CGFloat {
+    let font = CodeTypography.shared.nativeFont(size: 12)
+    if measuredWidth?.font != font {
+      let measure = PatchLineMeasure(font: font)
+      var widest: CGFloat = 0
+      for entry in rows {
+        guard case .line(_, _, let line, let highlight) = entry.row else { continue }
+        widest = max(widest, measure.width(of: line, highlight: highlight))
+      }
+      measuredWidth = (font, widest)
+    }
+    let compact = DiffGutter.isCompact(viewport)
+    let gutter = PatchLineFace.unifiedCodeOffset(compact: compact)
+    return max(viewport, gutter + (measuredWidth?.source ?? 0) + 20)
+  }
+
+  private(set) var rows: [StackedDiffEntry] = []
   /// The row drawing each numbered line.
-  var lineIDs: [DiffLineAnchor: String] = [:]
+  private(set) var lineIDs: [DiffLineAnchor: String] = [:]
   /// The file of each row, by row id, in order.
-  var paths: [String: (index: Int, path: String)] = [:]
+  private(set) var paths: [String: (index: Int, path: String)] = [:]
 
   /// The layout of `content`; `split` draws side by side.
   init(_ content: StackedDiffContent, split: Bool, expands: Bool) {
@@ -91,8 +117,8 @@ struct StackedDiffLayout {
       }
       lineIDs.merge(builder.lineIDs) { first, _ in first }
     }
-    if let footer = content.footer {
-      rows.append(StackedDiffEntry(id: "footer", row: .annotation(footer)))
+    if content.footer != nil {
+      rows.append(StackedDiffEntry(id: "footer", row: .annotation(.footer)))
     }
   }
 
@@ -136,7 +162,7 @@ private struct FileRows {
   mutating func build() {
     rows.append((Self.headerID(path), .header(file)))
     guard !content.collapsed.contains(path) else { return }
-    if let note = content.annotations.files[path] { append(.annotation(note), kind: "f") }
+    if content.annotations.files[path] != nil { append(.annotation(.file(path)), kind: "f") }
     guard let diff = file.diff else {
       append(.notice(path: path, text: "No text diff available for this file."), kind: "n")
       return
@@ -237,9 +263,9 @@ private struct FileRows {
     guard let id = rows.last?.0 else { return }
     for anchor in anchors where lineIDs[anchor] == nil { lineIDs[anchor] = id }
     for anchor in anchors where !placed.contains(anchor) {
-      guard let view = content.annotations.lines[anchor] else { continue }
+      guard content.annotations.lines[anchor] != nil else { continue }
       placed.insert(anchor)
-      append(.annotation(view), kind: "a")
+      append(.annotation(.line(anchor)), kind: "a")
     }
   }
 

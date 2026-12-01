@@ -10,8 +10,9 @@ public import SwiftUI
 public struct StackedDiffList: View {
   private let content: StackedDiffContent
   private let actions: StackedDiffActions
-  @State private var topPath: String?
+  @State private var projection = StackedDiffProjection()
   #if os(iOS)
+    @State private var topPath: String?
     @State private var patchSelection = MobilePatchSelection()
   #endif
 
@@ -26,17 +27,22 @@ public struct StackedDiffList: View {
 
   /// The view.
   public var body: some View {
-    let projection = StackedDiffProjection(content, expands: actions.expand != nil)
-    return GeometryReader { geometry in
+    GeometryReader { geometry in
       let split = content.layout.resolved(width: geometry.size.width) == .split
-      let layout = projection.layout(split: split)
-      ScrollViewReader { proxy in
-        scroll(layout, split: split, width: geometry.size.width, projection: projection)
-          .onChange(of: content.scroll) { _, request in
-            perform(request, in: layout, proxy: proxy)
-          }
-          .onAppear { perform(content.scroll, in: layout, proxy: proxy) }
-      }
+      let layout = projection.layout(content, split: split, expands: actions.expand != nil)
+      #if os(macOS)
+        MacStackedDiffTable(
+          layout: layout, content: content, actions: actions, split: split,
+          width: geometry.size.width)
+      #else
+        ScrollViewReader { proxy in
+          scroll(layout, split: split, width: geometry.size.width)
+            .onChange(of: content.scroll) { _, request in
+              perform(request, in: layout, proxy: proxy)
+            }
+            .onAppear { perform(content.scroll, in: layout, proxy: proxy) }
+        }
+      #endif
     }
     .accessibilityIdentifier("workspace.stacked-diff")
     #if os(iOS)
@@ -44,58 +50,55 @@ public struct StackedDiffList: View {
     #endif
   }
 
-  private func perform(
-    _ request: StackedDiffScroll?, in layout: StackedDiffLayout, proxy: ScrollViewProxy
-  ) {
-    guard let request, let id = layout.id(of: request.target) else { return }
-    let anchor: UnitPoint = if case .line = request.target { .center } else { .top }
-    let scrolled = actions.scrolled
-    // The revealed file's rows lay out first.
-    Task { @MainActor in
-      await Task.yield()
-      proxy.scrollTo(id, anchor: anchor)
-      scrolled?(request.token)
+  #if os(iOS)
+    private func perform(
+      _ request: StackedDiffScroll?, in layout: StackedDiffLayout, proxy: ScrollViewProxy
+    ) {
+      guard let request, let id = layout.id(of: request.target) else { return }
+      let anchor: UnitPoint = if case .line = request.target { .center } else { .top }
+      let scrolled = actions.scrolled
+      // The revealed file's rows lay out first.
+      Task { @MainActor in
+        await Task.yield()
+        proxy.scrollTo(id, anchor: anchor)
+        scrolled?(request.token)
+      }
     }
-  }
 
-  @ViewBuilder
-  private func scroll(
-    _ layout: StackedDiffLayout, split: Bool, width: CGFloat, projection: StackedDiffProjection
-  ) -> some View {
-    let stack = LazyVStack(alignment: .leading, spacing: 0) {
-      ForEach(layout.rows) { entry in
-        StackedDiffRowView(
-          row: entry.row, content: content, actions: actions, split: split, width: width)
-      }
-    }
-    .scrollTargetLayout()
-    .textSelection(.enabled)
-    Group {
-      if split {
-        ScrollView(.vertical) { stack.frame(width: width, alignment: .leading) }
-      } else {
-        ScrollView([.vertical, .horizontal]) {
-          #if os(iOS)
-            stack.frame(
-              width: projection.unifiedWidth(in: layout, viewport: width), alignment: .leading)
-          #else
-            stack.frame(minWidth: width, alignment: .leading)
-          #endif
+    @ViewBuilder
+    private func scroll(
+      _ layout: StackedDiffLayout, split: Bool, width: CGFloat
+    ) -> some View {
+      let stack = LazyVStack(alignment: .leading, spacing: 0) {
+        ForEach(layout.rows) { entry in
+          StackedDiffRowView(
+            row: entry.row, content: content, actions: actions, split: split, width: width)
         }
-        .defaultScrollAnchor(.topLeading, for: .alignment)
+      }
+      .scrollTargetLayout()
+      .textSelection(.enabled)
+      Group {
+        if split {
+          ScrollView(.vertical) { stack.frame(width: width, alignment: .leading) }
+        } else {
+          ScrollView([.vertical, .horizontal]) {
+            stack.frame(width: layout.unifiedWidth(viewport: width), alignment: .leading)
+          }
+          .defaultScrollAnchor(.topLeading, for: .alignment)
+        }
+      }
+      .onScrollTargetVisibilityChange(idType: String.self) { visible in
+        let top = visible.compactMap { layout.paths[$0] }.min { $0.index < $1.index }?.path
+        guard let top, top != topPath else { return }
+        topPath = top
+        actions.topFileChanged?(top)
       }
     }
-    .onScrollTargetVisibilityChange(idType: String.self) { visible in
-      let top = visible.compactMap { layout.paths[$0] }.min { $0.index < $1.index }?.path
-      guard let top, top != topPath else { return }
-      topPath = top
-      actions.topFileChanged?(top)
-    }
-  }
+  #endif
 }
 
 /// One row of a stacked diff.
-private struct StackedDiffRowView: View {
+struct StackedDiffRowView: View {
   let row: StackedDiffRow
   let content: StackedDiffContent
   let actions: StackedDiffActions
@@ -117,12 +120,16 @@ private struct StackedDiffRowView: View {
       HunkHeaderRow(header: header, isCurrent: false)
     case .gap(let path, let gap, let header, let hidden):
       gapRow(path, gap: gap, header: header, hidden: hidden)
-    case .line(let path, let hunk, let line, let highlight):
-      unified(line, path: path, hunk: hunk, highlight: highlight)
-    case .split(let path, let hunk, let left, let right, let highlight):
-      splitRow(path, hunk: hunk, left: left, right: right, highlight: highlight)
-    case .annotation(let view):
-      annotation(view)
+    #if os(iOS)
+      case .line(let path, let hunk, let line, let highlight):
+        unified(line, path: path, hunk: hunk, highlight: highlight)
+      case .split(let path, let hunk, let left, let right, let highlight):
+        splitRow(path, hunk: hunk, left: left, right: right, highlight: highlight)
+    #else
+      case .line, .split: EmptyView()  // The table draws code rows directly.
+    #endif
+    case .annotation(let location):
+      if let view = location.view(in: content) { annotation(view) }
     }
   }
 
@@ -159,16 +166,19 @@ private struct StackedDiffRowView: View {
       gap: gap, header: header, hidden: hidden, state: content.context[path], expand: expand)
   }
 
-  private func splitRow(
-    _ path: String, hunk: Int?, left: SplitCell?, right: SplitCell?, highlight: SplitHighlight?
-  ) -> some View {
-    HStack(spacing: 0) {
-      cell(left, side: .old, path: path, hunk: hunk, highlight: highlight)
-      Divider()
-      cell(right, side: .new, path: path, hunk: hunk, highlight: highlight)
+  #if os(iOS)
+    private func splitRow(
+      _ path: String, hunk: Int?, left: SplitCell?, right: SplitCell?, highlight: SplitHighlight?
+    ) -> some View {
+      HStack(spacing: 0) {
+        cell(left, side: .old, path: path, hunk: hunk, highlight: highlight)
+        Divider()
+        cell(right, side: .new, path: path, hunk: hunk, highlight: highlight)
+      }
+      .frame(width: width)
     }
-    .frame(width: width)
-  }
+
+  #endif
 
   private func annotation(_ view: AnyView) -> some View {
     view
@@ -177,44 +187,41 @@ private struct StackedDiffRowView: View {
       .padding(.vertical, 4)
   }
 
-  @ViewBuilder
-  private func unified(_ line: DiffLine, path: String, hunk: Int?, highlight: Range<Int>?)
-    -> some View
-  {
-    let compact = DiffGutter.isCompact(width)
-    let gutter = (compact ? DiffGutter.compactWidth : DiffGutter.width * 2) + 8
-    nativeLine(
-      .unified(line, compact: compact), highlight: highlight,
-      anchor: DiffLineAnchor.of(line, path: path), hunk: hunk, gutter: gutter
-    )
-    .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
-  }
+  #if os(iOS)
+    @ViewBuilder
+    private func unified(_ line: DiffLine, path: String, hunk: Int?, highlight: Range<Int>?)
+      -> some View
+    {
+      let compact = DiffGutter.isCompact(width)
+      let gutter = (compact ? DiffGutter.compactWidth : DiffGutter.width * 2) + 8
+      nativeLine(
+        .unified(line, compact: compact), highlight: highlight,
+        anchor: DiffLineAnchor.of(line, path: path), hunk: hunk, gutter: gutter
+      )
+      .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
+    }
 
-  @ViewBuilder
-  private func cell(
-    _ cell: SplitCell?, side: DiffLineAnchor.Side, path: String, hunk: Int?,
-    highlight: SplitHighlight?
-  ) -> some View {
-    let mark = highlight?.side == side ? highlight?.range : nil
-    let anchor = cell.map { DiffLineAnchor(path: path, side: side, line: $0.number) }
-    nativeLine(.side(cell), highlight: mark, anchor: anchor, hunk: hunk, gutter: 52)
-      .frame(maxWidth: .infinity)
-  }
+    @ViewBuilder
+    private func cell(
+      _ cell: SplitCell?, side: DiffLineAnchor.Side, path: String, hunk: Int?,
+      highlight: SplitHighlight?
+    ) -> some View {
+      let mark = highlight?.side == side ? highlight?.range : nil
+      let anchor = cell.map { DiffLineAnchor(path: path, side: side, line: $0.number) }
+      nativeLine(.side(cell), highlight: mark, anchor: anchor, hunk: hunk, gutter: 52)
+        .frame(maxWidth: .infinity)
+    }
 
-  @ViewBuilder
-  private func nativeLine(
-    _ line: PatchLineFace, highlight: Range<Int>?, anchor: DiffLineAnchor?, hunk: Int?,
-    gutter: CGFloat
-  ) -> some View {
-    let review = PatchLineReview(
-      anchor: anchor, hunk: hunk, gutter: gutter, annotations: content.annotations)
-    #if os(macOS)
-      let row = MacDiffLineFace(line, highlight: highlight)
-      if let review { LineChooser(review: review) { row } } else { row }
-    #else
+    @ViewBuilder
+    private func nativeLine(
+      _ line: PatchLineFace, highlight: Range<Int>?, anchor: DiffLineAnchor?, hunk: Int?,
+      gutter: CGFloat
+    ) -> some View {
+      let review = PatchLineReview(
+        anchor: anchor, hunk: hunk, gutter: gutter, annotations: content.annotations)
       MobileDiffLineFace(line: line, highlight: highlight, review: review)
-    #endif
-  }
+    }
+  #endif
 }
 
 /// A line whose number chooses it for a review: a click takes the line, and on the Mac
@@ -248,25 +255,6 @@ struct PatchLineReview {
     }
   }
 }
-
-#if os(macOS)
-  private struct LineChooser<Content: View>: View {
-    let review: PatchLineReview
-    @ViewBuilder let content: Content
-
-    var body: some View {
-      content.overlay(alignment: .leading) {
-        Rectangle().fill(TintShapeStyle.tint.opacity(review.selected ? 0.18 : 0.001))
-          .frame(width: review.gutter)
-          .contentShape(Rectangle())
-          .onTapGesture { review.choose(extend: NSEvent.modifierFlags.contains(.shift)) }
-          .help("Comment on this line; Shift-click to choose a range")
-          .accessibilityAddTraits(.isButton)
-          .accessibilityLabel(review.label)
-      }
-    }
-  }
-#endif
 
 /// Hidden unchanged lines between hunks: the next hunk's header, how many lines are hidden, and
 /// buttons that show ten more above or below, or all of them.
