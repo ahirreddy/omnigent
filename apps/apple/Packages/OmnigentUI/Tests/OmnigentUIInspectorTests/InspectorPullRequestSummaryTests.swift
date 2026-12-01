@@ -83,6 +83,7 @@
         outline.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CheckOutlineCell)
       let unavailable = try #require(
         outline.view(atColumn: 0, row: 2, makeIfNecessary: true) as? CheckOutlineCell)
+      #expect(lint.accessibilityURL() == run && unavailable.accessibilityURL() == nil)
       #expect(lint.accessibilityLabel() == "lint" && unavailable.accessibilityLabel() == "test")
       #expect(!unavailable.isAccessibilityEnabled() && !unavailable.accessibilityPerformPress())
       try screen.click(lint.convert(CGPoint(x: 4, y: lint.bounds.midY), to: screen.host))

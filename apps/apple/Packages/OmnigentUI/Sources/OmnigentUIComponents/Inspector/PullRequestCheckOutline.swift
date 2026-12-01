@@ -265,6 +265,7 @@
       toolTip = url.map { "\(text)\n\($0.absoluteString)" } ?? text
       setAccessibilityRole(symbol == nil ? .link : .button)
       setAccessibilityLabel(text)
+      setAccessibilityURL(url)
       setAccessibilityEnabled(enabled)
       needsLayout = true
     }
