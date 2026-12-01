@@ -26,7 +26,7 @@
         if case .worked = entry.segment { return true }
         return row.shellExecution != nil
       case .header(let header):
-        return header.plan == nil && header.superseded == nil && header.empty == nil
+        return header.historyControl != nil
       case .footer(let footer):
         return footer == TranscriptTableFooter(isCLI: footer.isCLI)
       case .block:

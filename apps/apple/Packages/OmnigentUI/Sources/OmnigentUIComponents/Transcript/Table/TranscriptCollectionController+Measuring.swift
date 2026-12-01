@@ -11,6 +11,10 @@
       let kind = cellKind(at: index)
       if let view = pool.take(id: model.rows[index].id, kind: kind) { return view }
       switch kind {
+      case .native(.header):
+        return TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
+          self?.requestOlder()
+        }
       case .text: return makeTextView()
       default: return makeHost()
       }
@@ -83,6 +87,7 @@
     func measureAway(_ index: Int) -> Bool {
       if let message = textMessage(at: index) { return measureText(index, message, draws: false) }
       let kind = model.rows[index].kind
+      if kind == .header, cellKind(at: index) == .native(.header) { return measureKeeping(index) }
       let host = measuringHosts[kind] ?? makeHost()
       measuringHosts[kind] = host
       return measure(index, with: host)

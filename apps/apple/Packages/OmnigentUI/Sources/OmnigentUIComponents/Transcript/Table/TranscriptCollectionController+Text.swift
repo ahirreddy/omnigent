@@ -16,6 +16,9 @@
     /// The kind of view row `index` shows in.
     func cellKind(at index: Int) -> TranscriptTableCellKind {
       let row = model.rows[index]
+      if case .header(let header) = row.content, header.historyControl != nil {
+        return .native(.header)
+      }
       return textMessage(at: index) != nil ? .text(row.kind) : .hosted(row.kind)
     }
 

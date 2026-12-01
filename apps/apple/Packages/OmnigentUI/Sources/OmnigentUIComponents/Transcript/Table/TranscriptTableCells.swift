@@ -77,18 +77,21 @@
         case .loading:
           HStack {
             Spacer()
-            LoadingCaption(title: "Loading earlier messages\u{2026}").controlSize(.small)
+            LoadingCaption(title: TranscriptTableHeader.History.loadingTitle).controlSize(.small)
             Spacer()
           }
-          .accessibilityIdentifier("history-loading")
+          .accessibilityIdentifier(TranscriptTableHeader.History.loadingIdentifier)
         case .offersOlder:
           HStack {
             Spacer()
-            Button("Load earlier messages", systemImage: "clock.arrow.circlepath") {
+            Button(
+              TranscriptTableHeader.History.loadTitle,
+              systemImage: TranscriptTableHeader.History.loadSymbol
+            ) {
               actions.loadOlder?()
             }
             .buttonStyle(.borderless)
-            .accessibilityIdentifier("load-older-messages")
+            .accessibilityIdentifier(TranscriptTableHeader.History.loadIdentifier)
             Spacer()
           }
         case .none:

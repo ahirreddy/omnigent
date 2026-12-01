@@ -1,24 +1,5 @@
 import Foundation
 
-/// What the table transcript's top row shows: the history's state, and the banners above the
-/// first message.
-nonisolated struct TranscriptTableHeader: Hashable, Sendable {
-  enum History: Hashable, Sendable {
-    case none
-    case offersOlder
-    case loading
-  }
-
-  var isCLI = false
-  var history: History = .none
-  /// The newer session this one was superseded by.
-  var superseded: EventSection?
-  /// The CLI style's plan, which scrolls with the rows.
-  var plan: EventSection?
-  /// The conversation, while it has no rows to show (its empty or loading state).
-  var empty: ConversationViewState?
-}
-
 /// What the table transcript's last row shows: requests, the working line and failures.
 nonisolated struct TranscriptTableFooter: Hashable, Sendable {
   struct Working: Hashable, Sendable {

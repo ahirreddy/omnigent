@@ -1,5 +1,6 @@
 #if os(iOS)
   import OmnigentViewTesting
+  import SwiftUI
   import Testing
   import UIKit
 
@@ -7,6 +8,59 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionScrollingTests {
+    @Test(
+      "History switches between an accessible action, progress and a spacer on phone and pad",
+      arguments: [false, true])
+    func nativeHistoryControls(regular: Bool) async throws {
+      let conversation = collectionSession(turns: 0, hasMore: true)
+      let screen = try await collectionScreen(
+        conversation, actions: pagingActions,
+        size: CGSize(width: regular ? 834 : 320, height: 840),
+        layoutWidth: regular ? .regular : .compact)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let view = try #require(controller.realizedHost(at: 0) as? TranscriptCollectionHistoryView)
+      let button = try #require(try screen.window.element("load-older-messages") as? UIButton)
+      #expect(button.isAccessibilityElement && button.accessibilityTraits.contains(.button))
+      #expect(button.accessibilityLabel == "Load earlier messages")
+      #expect(button.bounds.height >= 44)
+      let before = log.entries.count
+      button.sendActions(for: .primaryActionTriggered)
+      #expect(log.entries.count == before + 1)
+      conversation.state.isLoadingHistory = true
+      await screen.settle()
+      let progress = try #require(try screen.window.element("history-loading") as? UIStackView)
+      #expect(
+        progress.isAccessibilityElement
+          && progress.accessibilityLabel == "Loading earlier messages…")
+      #expect(button.superview == nil)
+      button.sendActions(for: .primaryActionTriggered)
+      #expect(log.entries.count == before + 1)
+      let size = view.idealHeight(at: controller.model.width)
+      screen.surroundings.typeSize = .accessibility5
+      await screen.settle()
+      #expect(view.idealHeight(at: controller.model.width) > size)
+      conversation.state.hasMoreHistory = false
+      conversation.state.isLoadingHistory = false
+      await screen.settle()
+      #expect(progress.superview == nil && view.subviews.isEmpty)
+      #expect(
+        view.idealHeight(at: controller.model.width)
+          == TranscriptTableHeaderView.topPadding(isCLI: false))
+      conversation.state.hasMoreHistory = true
+      await screen.settle()
+      #expect(button.superview === view && progress.superview == nil)
+      #expect(button.bounds.width <= view.bounds.width)
+      #expect(button.bounds.height > 44)
+      screen.list.semanticContentAttribute = .forceRightToLeft
+      screen.list.layoutIfNeeded()
+      #expect(button.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+      conversation.state.rows = []
+      conversation.state.revision += 1
+      await screen.settle()
+      #expect(controller.cellKind(at: 0) == .hosted(.header))
+    }
+
     @Test("Scrolling up reveals Jump to first message and two older pages land together")
     func jumpToFirst() async throws {
       let conversation = collectionSession(turns: 35)

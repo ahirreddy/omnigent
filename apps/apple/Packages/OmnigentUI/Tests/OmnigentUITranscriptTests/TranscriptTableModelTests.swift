@@ -295,7 +295,11 @@ extension TranscriptTableModelTests {
         Issue.record("Missing history header")
         return
       }
-      #expect(header.history == history && header.isCLI == isCLI)
+      #expect(header.historyControl == history && header.isCLI == isCLI)
+      let section = EventSection(id: "plan", title: "Plan", summary: "")
+      #expect(TranscriptTableHeader(history: history, plan: section).historyControl == nil)
+      #expect(TranscriptTableHeader(history: history, superseded: section).historyControl == nil)
+      #expect(TranscriptTableHeader(history: history, empty: conversation).historyControl == nil)
       if let previous { #expect(model.version(at: 0) != previous) }
       #expect(model.needsMeasure(at: 0))
       _ = model.record(64, at: 0)

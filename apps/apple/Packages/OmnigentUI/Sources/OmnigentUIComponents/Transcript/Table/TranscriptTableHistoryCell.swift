@@ -79,13 +79,14 @@
     private func historyButton() -> NSButton {
       if let button { return button }
       let button = NSButton(
-        title: "Load earlier messages", target: self, action: #selector(requestPage))
+        title: TranscriptTableHeader.History.loadTitle, target: self, action: #selector(requestPage)
+      )
       button.isBordered = false
       button.image = NSImage(
-        systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+        systemSymbolName: TranscriptTableHeader.History.loadSymbol, accessibilityDescription: nil)
       button.imagePosition = .imageLeading
       button.contentTintColor = .controlAccentColor
-      button.setAccessibilityIdentifier("load-older-messages")
+      button.setAccessibilityIdentifier(TranscriptTableHeader.History.loadIdentifier)
       addSubview(button)
       self.button = button
       return button
@@ -97,7 +98,7 @@
 
     private func progressControls() -> (NSProgressIndicator, NSTextField) {
       if let spinner, let caption { return (spinner, caption) }
-      let caption = NSTextField(wrappingLabelWithString: "Loading earlier messages…")
+      let caption = NSTextField(wrappingLabelWithString: TranscriptTableHeader.History.loadingTitle)
       caption.alignment = .center
       caption.textColor = .secondaryLabelColor
       caption.setAccessibilityElement(false)
@@ -106,7 +107,7 @@
       spinner.controlSize = .small
       spinner.isIndeterminate = true
       spinner.setAccessibilityLabel(caption.stringValue)
-      spinner.setAccessibilityIdentifier("history-loading")
+      spinner.setAccessibilityIdentifier(TranscriptTableHeader.History.loadingIdentifier)
       addSubview(spinner)
       addSubview(caption)
       self.spinner = spinner
