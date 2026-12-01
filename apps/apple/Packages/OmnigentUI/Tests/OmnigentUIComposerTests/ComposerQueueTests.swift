@@ -48,9 +48,9 @@ import Testing
       let screen = OffscreenWindow(
         HarnessInputStatus(state: state, actions: actions), width: CGFloat(width), height: 230)
       defer { screen.close() }
-      #expect(try screen.shows("Active"))
-      #expect(try screen.shows("Queued"))
-      #expect(try screen.shows("Submit all now"))
+      let nativeRows = screen.allViews.compactMap { $0 as? HarnessInputRowView }
+      #expect(nativeRows.map(\.title.stringValue) == ["Active", "Queued", "Queued"])
+      #expect(nativeRows.filter { !$0.button.isHidden }.map(\.button.title) == ["Submit all now"])
       try screen.withAccessibilityTree {
         let button = try screen.accessibilityFrame("harness-queue-start")
         let preview = try screen.accessibilityFrame("harness-queue-prompt-one")

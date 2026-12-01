@@ -45,19 +45,13 @@
       state.queue = [QueuedMessage(id: "first", text: "queued")]
       let log = ComposerActionLog()
       let model = ComposerScreenModel(draft: "more", state: state)
+      var actions = log.actions
+      actions.extras.startHarnessQueue = { log.events.append("promote:\($0)") }
       let screen = OffscreenWindow(
-        ComposerScreen(model: model, actions: log.actions).environment(\.usesAppKitComposer, true))
+        ComposerScreen(model: model, actions: actions).environment(\.usesAppKitComposer, true))
       defer { screen.close() }
       screen.focusEditor()
       let input = try #require(screen.textView as? MacComposerTextEditor.Input)
-      func enter(repeating: Bool) throws -> NSEvent {
-        try #require(
-          NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: screen.window.windowNumber, context: nil, characters: "\r",
-            charactersIgnoringModifiers: "\r", isARepeat: repeating, keyCode: ComposerKey.returnKey)
-        )
-      }
       input.setMarkedText(
         "文", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -71,7 +65,8 @@
           $0.accessibilityIdentifier() == "queued-send-now-next"
         })
       #expect(send.accessibilityPerformPress())
-      #expect(log.events == ["sendNow:next"])
+      try screen.clickElement("harness-queue-start")
+      #expect(log.events == ["sendNow:next", "promote:start"])
       model.state.queue.removeLast()
       model.state.activePrompt = receipt.text
       model.state.harnessQueue = []
@@ -80,16 +75,25 @@
       #expect(input.hasMarkedText())
       #expect(input.selectedRange() == caret)
 
-      let first = try enter(repeating: false)
+      let first = try returnEvent(in: screen.window, repeating: false)
       #expect(input.owner?.handle(first) == false)
       #expect(model.draft == "more")
       input.unmarkText()
       #expect(model.draft == "more文")
       try screen.pressReturn()
-      input.keyDown(with: try enter(repeating: true))
-      #expect(log.events == ["sendNow:next", "queueDraft"])
+      input.keyDown(with: try returnEvent(in: screen.window, repeating: true))
+      #expect(log.events == ["sendNow:next", "promote:start", "queueDraft"])
       try screen.pressReturn([.command, .option])
-      #expect(log.events == ["sendNow:next", "queueDraft", "send"])
+      #expect(log.events == ["sendNow:next", "promote:start", "queueDraft", "send"])
+    }
+
+    private func returnEvent(in window: NSWindow, repeating: Bool) throws -> NSEvent {
+      try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, characters: "\r",
+          charactersIgnoringModifiers: "\r", isARepeat: repeating, keyCode: ComposerKey.returnKey)
+      )
     }
 
     @Test("Sizing tracks CLI font changes, available width, bounds and the final caret line")

@@ -17,7 +17,7 @@ final class HarnessInputRowView: HarnessInputRowBase {
   #if os(macOS)
     let title = NSTextField(labelWithString: "")
     let preview = NSTextField(wrappingLabelWithString: "")
-    let button = NSButton()
+    let button = MacDecisionButton(frame: .zero)
     private let icon = NSImageView()
     override var isFlipped: Bool { true }
   #else
@@ -34,17 +34,17 @@ final class HarnessInputRowView: HarnessInputRowBase {
       setAccessibilityElement(true)
       setAccessibilityRole(.group)
       icon.setAccessibilityElement(false)
+      icon.cell?.setAccessibilityElement(false)
       icon.contentTintColor = .labelColor
       icon.imageScaling = .scaleProportionallyUpOrDown
       preview.maximumNumberOfLines = 2
       preview.isSelectable = true
       preview.lineBreakMode = .byTruncatingTail
       preview.textColor = .secondaryLabelColor
-      button.isBordered = false
+      button.secondary = true
       button.bezelStyle = .inline
       button.contentTintColor = .controlAccentColor
-      button.target = self
-      button.action = #selector(promote)
+      button.onPress = { [weak self] _ in self?.promote() }
       button.setAccessibilityIdentifier("harness-queue-start")
     #else
       icon.isAccessibilityElement = false
@@ -83,9 +83,10 @@ final class HarnessInputRowView: HarnessInputRowBase {
       if preview.stringValue != value.text { preview.stringValue = value.text }
       preview.toolTip = value.text
       preview.setAccessibilityIdentifier(value.previewID)
+      preview.cell?.setAccessibilityIdentifier(value.previewID)
       icon.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil)
       button.font = font
-      button.title = value.promotion.map(next.title) ?? ""
+      button.identify("harness-queue-start", title: value.promotion.map(next.title) ?? "")
       button.toolTip = value.promotion.map(next.hint)
       button.setAccessibilityHelp(button.toolTip)
       needsLayout = true
