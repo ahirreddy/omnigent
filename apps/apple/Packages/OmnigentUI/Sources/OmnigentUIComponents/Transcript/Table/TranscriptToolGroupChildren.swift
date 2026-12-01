@@ -9,16 +9,38 @@
 #if os(macOS) || os(iOS)
   import SwiftUI
 
+  @MainActor
+  protocol TranscriptGroupCard: LoopingPlatformView {
+    var shown: TranscriptTableShown? { get }
+    var memberExpanded: Bool { get }
+    var memberHeight: CGFloat { get }
+    func show(_ member: TranscriptToolMember, as next: TranscriptTableShown)
+  }
+
+  extension TranscriptToolChildCard: TranscriptGroupCard {
+    var memberExpanded: Bool { header.expanded }
+    var memberHeight: CGFloat {
+      #if os(macOS)
+        idealHeight
+      #else
+        idealHeight(at: shown?.width ?? 0)
+      #endif
+    }
+    func show(_ member: TranscriptToolMember, as next: TranscriptTableShown) {
+      if case .execution(let entry) = member { show(entry, as: next) }
+    }
+  }
+
   /// The expanded body of a tool group. Ordinary members share the standalone native tool cards.
   final class TranscriptToolGroupChildren: LoopingPlatformView {
     private let style: TranscriptNativeTextStyle
     private let disclosures: TranscriptDisclosures
     private var group: TranscriptTableShown?
     private var entries: [ToolEntry] = []
-    private var ordinary = false
+    private var members: [TranscriptToolMember] = []
     private var width: CGFloat = 0
     private var updating = false
-    private(set) var cards: [TranscriptToolChildCard] = []
+    private(set) var cards: [any TranscriptGroupCard] = []
     private(set) var idealHeight: CGFloat = 0
     var sizeChanged: (() -> Void)?
     #if os(macOS)
@@ -48,12 +70,13 @@
     func show(_ entries: [ToolEntry], group next: TranscriptTableShown, width: CGFloat) {
       updating = true
       if group?.id != next.id || group?.version != next.version {
-        ordinary = entries.allSatisfy { $0.specializedCard == nil }
+        members = entries.compactMap(TranscriptToolMember.init)
+        if members.count != entries.count { members = [] }
       }
       self.width = width
       group = next
       self.entries = entries
-      if ordinary {
+      if !members.isEmpty {
         #if os(macOS)
           rich?.sizeChanged = nil
           rich?.removeFromSuperview()
@@ -76,32 +99,45 @@
     private func showCards(version: Int) {
       var existing = Dictionary(
         cards.map { ($0.shown?.id, $0) }, uniquingKeysWith: { first, _ in first })
-      var next: [TranscriptToolChildCard] = []
-      for entry in entries {
-        let card: TranscriptToolChildCard
-        let reused = existing.removeValue(forKey: entry.id)
-        if let reused {
-          card = reused
-        } else {
+      var next: [any TranscriptGroupCard] = []
+      for member in members {
+        let prior = existing.removeValue(forKey: member.id)
+        let card: any TranscriptGroupCard
+        switch member {
+        case .execution:
           #if os(macOS)
-            card = TranscriptToolChildCard(
-              style: style, folds: .init(disclosures: disclosures), grouped: true)
-            card.idealSizeChanged = { [weak self] _ in self?.resized() }
+            let tool =
+              prior as? TranscriptToolChildCard
+              ?? TranscriptToolChildCard(
+                style: style, folds: .init(disclosures: disclosures), grouped: true)
+            tool.idealSizeChanged = { [weak self] _ in self?.resized() }
           #else
-            card = TranscriptToolChildCard(style: style, disclosures: disclosures, grouped: true)
-            card.sizeChanged = { [weak self] _ in self?.resized() }
+            let tool =
+              prior as? TranscriptToolChildCard
+              ?? TranscriptToolChildCard(style: style, disclosures: disclosures, grouped: true)
+            tool.sizeChanged = { [weak self] _ in self?.resized() }
           #endif
+          card = tool
+        case .sent:
+          let sent =
+            prior as? TranscriptSentMessageCell
+            ?? TranscriptSentMessageCell(style: style, disclosures: disclosures, grouped: true)
+          sent.memberSizeChanged = { [weak self] in self?.resized() }
+          card = sent
         }
-        card.show(entry, as: .init(id: entry.id, version: version, width: cardWidth))
-        if reused == nil { addSubview(card) }
+        card.show(member, as: .init(id: member.id, version: version, width: cardWidth))
+        if prior !== card {
+          prior?.removeFromSuperview()
+          addSubview(card)
+        }
         next.append(card)
       }
       for card in existing.values { card.removeFromSuperview() }
       setCards(next)
     }
 
-    private func setCards(_ next: [TranscriptToolChildCard]) {
-      guard next != cards else { return }
+    private func setCards(_ next: [any TranscriptGroupCard]) {
+      guard !next.elementsEqual(cards, by: { $0 === $1 }) else { return }
       cards = next
       #if os(macOS)
         setAccessibilityChildrenInNavigationOrder(next.isEmpty ? nil : next)
@@ -115,10 +151,10 @@
       guard !updating else { return }
       updating = true
       var changed = false
-      for (entry, card) in zip(entries, cards) {
-        let open = disclosures.madeChoice(entry.disclosureKey) ?? false
-        guard open != card.header.expanded, let shown = card.shown else { continue }
-        card.show(entry, as: shown)
+      for (member, card) in zip(members, cards) {
+        let open = disclosures.madeChoice(member.disclosureKey) ?? false
+        guard open != card.memberExpanded, let shown = card.shown else { continue }
+        card.show(member, as: shown)
         changed = true
       }
       updating = false
@@ -145,7 +181,7 @@
     private var cardWidth: CGFloat { max(0, width - Theme.Spacing.large) }
 
     private func place() {
-      if ordinary {
+      if !members.isEmpty {
         let values = style.environment.values
         let rtl = values?.layoutDirection == .rightToLeft
         let thickness = 1 / max(1, values?.displayScale ?? 1)
@@ -154,11 +190,7 @@
           x: rtl ? 0 : dividerIndent, y: 0, width: width - dividerIndent, height: thickness)
         var top = thickness
         for card in cards {
-          #if os(macOS)
-            let height = card.idealHeight
-          #else
-            let height = card.idealHeight(at: cardWidth)
-          #endif
+          let height = card.memberHeight
           card.frame = CGRect(
             x: rtl ? 0 : width - cardWidth, y: top, width: cardWidth, height: height)
           top += height

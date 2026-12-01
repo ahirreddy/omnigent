@@ -3,7 +3,7 @@
 
   extension TranscriptTableRow {
     /// Ordinary single tool cards have the same native header whether they were watched live or reopened.
-    nonisolated var toolExecution: ToolEntry? {
+    nonisolated var toolMember: TranscriptToolMember? {
       guard case .segment(let segment) = content else { return nil }
       let entry: ToolEntry
       switch segment.segment {
@@ -11,8 +11,50 @@
       case .item(.tools(_, let entries)) where entries.count == 1: entry = entries[0]
       default: return nil
       }
-      guard entry.specializedCard == nil else { return nil }
+      return TranscriptToolMember(entry)
+    }
+  }
+
+  extension TranscriptTableRow {
+    nonisolated var toolExecution: ToolEntry? {
+      guard case .execution(let entry) = toolMember else { return nil }
       return entry
+    }
+
+    nonisolated var nativeToolKind: TranscriptTableCellKind? {
+      if toolGroup != nil { return .toolSummary }
+      switch toolMember {
+      case .execution: return .native(.tools)
+      case .sent: return .sentMessage
+      case nil: return nil
+      }
+    }
+  }
+
+  nonisolated enum TranscriptToolMember {
+    case execution(ToolEntry)
+    case sent(String, OutboundSessionMessage)
+
+    init?(_ entry: ToolEntry) {
+      switch entry.specializedCard {
+      case nil: self = .execution(entry)
+      case .outbound(let message) where message.status == .sent: self = .sent(entry.id, message)
+      default: return nil
+      }
+    }
+
+    var id: String {
+      switch self {
+      case .execution(let entry): entry.id
+      case .sent(let id, _): id
+      }
+    }
+
+    var disclosureKey: String {
+      switch self {
+      case .execution: "tool-\(id)"
+      case .sent: "outbound-\(id)"
+      }
     }
   }
 

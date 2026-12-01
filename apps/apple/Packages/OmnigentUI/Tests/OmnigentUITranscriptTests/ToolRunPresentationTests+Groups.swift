@@ -68,8 +68,8 @@
         children.show(entries, group: .init(id: "group", version: version, width: 300), width: 300)
       }
       show(entries, version: 0)
-      let first = try #require(children.cards.first)
-      let second = try #require(children.cards.last)
+      let first = try #require(children.cards.first as? TranscriptToolChildCard)
+      let second = try #require(children.cards.last as? TranscriptToolChildCard)
       let height = children.idealHeight
       #expect(first.frame.maxY == second.frame.minY)
       #expect(first.header.frame.width == 300 - Theme.Spacing.large)
@@ -127,7 +127,7 @@
           .init(id: "arguments", title: "Arguments", text: arguments, isCode: true)
         ])
       children.show(entries, group: .init(id: "group", version: 0, width: 300), width: 300)
-      let card = try #require(children.cards.first)
+      let card = try #require(children.cards.first as? TranscriptToolChildCard)
       let file = card.header.fileButton
       #expect(!file.isHidden)
       #if os(macOS)

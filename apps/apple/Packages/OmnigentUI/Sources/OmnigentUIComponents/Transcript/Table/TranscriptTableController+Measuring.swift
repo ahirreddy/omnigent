@@ -46,8 +46,11 @@
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)
       }
+      if row.kind == .tools {
+        return cellStyle == .native ? row.nativeToolKind ?? .hosted(.tools) : .hosted(.tools)
+      }
       guard cellStyle.drawsNatively(row) else { return .hosted(row.kind) }
-      return row.toolGroup == nil ? .native(row.kind) : .toolSummary
+      return .native(row.kind)
     }
 
     /// A cell for row `index` that the table keeps: from the pool, else a new one.
@@ -62,19 +65,23 @@
 
     func makeCell(_ kind: TranscriptTableCellKind) -> any TranscriptTableCell {
       switch kind {
-      case .hosted where hostingStyle == .fitted:
-        TranscriptTableFittedCell(environment: environment)
-      case .hosted: TranscriptTableHostingCell.make(environment: environment)
+      case .hosted: makeHostedCell()
       case .text: TranscriptTableTextCell(style: textStyle, folds: folds)
       case .cliText: TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
       case .native(.header):
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
+      case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: folds.disclosures)
       case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: folds.disclosures)
       case .native(.tools): TranscriptTableShellCell(style: textStyle, folds: folds)
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()
       }
+    }
+
+    private func makeHostedCell() -> any TranscriptTableCell {
+      if hostingStyle == .fitted { return TranscriptTableFittedCell(environment: environment) }
+      return TranscriptTableHostingCell.make(environment: environment)
     }
 
     /// The cell showing row `index` in the table, if the row is laid out.
