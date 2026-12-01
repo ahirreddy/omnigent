@@ -82,19 +82,9 @@ struct RemoteHostList: View {
           hostRows(matches, aliases: unmatched)
         }
       } header: {
-        HStack {
-          Text(provider.live == nil ? "Known hosts" : "Hosts")
-          Spacer()
-          if provider.live != nil {
-            if readings.refreshing { ProgressView().controlSize(.small) }
-            Button("Refresh hosts", systemImage: "arrow.clockwise") { refreshID += 1 }
-              .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(readings.refreshing)
-          }
-        }
+        InventoryHeader(live: provider.live != nil, readings: readings) { refreshID += 1 }
       } footer: {
-        if let updated = readings.updated {
-          Text("Checked \(updated.formatted(date: .omitted, time: .standard))")
-        }
+        InventoryFooter(readings: readings)
       }
       .task(id: refreshID) {
         guard let inventory = provider.live, phase != .background else { return }
@@ -126,7 +116,7 @@ struct RemoteHostList: View {
           if let alias = readings.aliases.byHost[name] {
             RemoteHostAliasDetail(alias: alias, showsName: false)
           }
-          if readings.reports[name]?.state.lowercased() == "running",
+          if readings.reading(for: name).report?.state.lowercased() == "running",
             let read = provider.live?.resources
           {
             RemoteHostResources(name: name, read: read)
@@ -154,40 +144,36 @@ struct RemoteHostList: View {
   }
 
   private func hostname(for name: String) -> String? {
-    if let live = readings.reports[name]?.hostname, !live.isEmpty { return live }
+    if let live = readings.reading(for: name).report?.hostname, !live.isEmpty { return live }
     if let cached = readings.discovered[name], !cached.isEmpty { return cached }
     return records.first { $0.name == name && $0.hostname?.isEmpty == false }?.hostname
   }
 
   private func details(_ name: String) -> some View {
-    let report = readings.reports[name]
-    let failed = readings.failures[name]
-    return VStack(alignment: .leading, spacing: 3) {
-      HStack {
-        Text(displayName(name)).fontWeight(.medium)
-        if provider.live != nil {
-          Text(failed != nil ? "Status unavailable" : report?.state.capitalized ?? "Checking…")
-            .font(.caption).foregroundStyle(.secondary)
+    let summary = RemoteHostSummary(
+      title: displayName(name), live: provider.live != nil,
+      hostname: hostname(for: name), reading: readings.reading(for: name))
+    #if os(macOS)
+      return MacRemoteHostSummary(summary: summary)
+    #else
+      return VStack(alignment: .leading, spacing: 3) {
+        HStack {
+          Text(summary.title).fontWeight(.medium)
+          if let status = summary.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+        }
+        if let hostname = summary.hostname {
+          Text(hostname).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        if let hardware = summary.hardware { Text(hardware).font(.caption) }
+        if let shutdown = summary.shutdown { Text(shutdown).font(.caption) }
+        if let launched = summary.launched {
+          Text(launched).font(.caption).foregroundStyle(.secondary)
+        }
+        if let failure = summary.failure {
+          Text(failure).font(.caption).foregroundStyle(.secondary)
         }
       }
-      if let hostname = hostname(for: name) {
-        Text(hostname).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-      }
-      if let report {
-        let hardware = [report.type, report.region].compactMap(\.self).joined(separator: " · ")
-        if !hardware.isEmpty { Text(hardware).font(.caption) }
-        if let shutdown = report.shutdown {
-          Text("Scheduled shutdown: \(localTime(shutdown))").font(.caption)
-        }
-        if let launch = report.launched {
-          Text("Started \(localTime(launch))").font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      if let failed {
-        Text(report == nil ? failed : "Last known: \(report?.state ?? ""). \(failed)")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-    }
+    #endif
   }
 
   private func actions(_ name: String) -> some View {
@@ -239,7 +225,7 @@ struct RemoteHostList: View {
   }
 
   private func instanceType(for name: String) -> String {
-    let reported = readings.reports[name]?.type
+    let reported = readings.reading(for: name).report?.type
     if let reported,
       let size = provider.instanceTypes.first(where: {
         $0.caseInsensitiveCompare(reported) == .orderedSame
@@ -259,12 +245,31 @@ struct RemoteHostList: View {
   private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }
 }
 
-private func localTime(_ raw: String) -> String {
-  // Providers can return an offset and optional fractional seconds.
-  let formatter = ISO8601DateFormatter()
-  if let date = formatter.date(from: raw) {
-    return date.formatted(date: .abbreviated, time: .shortened)
+private struct InventoryHeader: View {
+  let live: Bool
+  let readings: RemoteHostReadings
+  let refresh: () -> Void
+
+  var body: some View {
+    HStack {
+      Text(live ? "Hosts" : "Known hosts")
+      Spacer()
+      if live {
+        if readings.refreshing { ProgressView().controlSize(.small) }
+        Button("Refresh hosts", systemImage: "arrow.clockwise", action: refresh)
+          .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(readings.refreshing)
+          .accessibilityIdentifier("remote-host-refresh")
+      }
+    }
   }
-  formatter.formatOptions.insert(.withFractionalSeconds)
-  return formatter.date(from: raw)?.formatted(date: .abbreviated, time: .shortened) ?? raw
+}
+
+private struct InventoryFooter: View {
+  let readings: RemoteHostReadings
+
+  var body: some View {
+    if let updated = readings.updated {
+      Text("Checked \(updated.formatted(date: .omitted, time: .standard))")
+    }
+  }
 }

@@ -19,7 +19,7 @@ public struct RemoteHostInventory: Sendable {
   }
 
   /// Last report from the instance provider.
-  nonisolated public struct Status: Sendable {
+  nonisolated public struct Status: Equatable, Sendable {
     let state: String
     let hostname: String?
     let region: String?
@@ -71,8 +71,16 @@ public struct RemoteHostInventory: Sendable {
 @Observable final class RemoteHostReadings {
   let aliases = RemoteHostAliasReadings()
   var discovered: [String: String]
-  private(set) var reports: [String: RemoteHostInventory.Status] = [:]
-  private(set) var failures: [String: String] = [:]
+  @ObservationIgnored private var readings: [String: RemoteHostReading] = [:]
+  var reports: [String: RemoteHostInventory.Status] { readings.compactMapValues(\.report) }
+  var failures: [String: String] { readings.compactMapValues(\.failure) }
+
+  func reading(for name: String) -> RemoteHostReading {
+    if let current = readings[name] { return current }
+    let current = RemoteHostReading()
+    readings[name] = current
+    return current
+  }
   private(set) var discoveryError: String?
   private(set) var updated: Date?
   private(set) var refreshing = false
@@ -86,14 +94,13 @@ public struct RemoteHostInventory: Sendable {
     do {
       let names = try await inventory.discover()
       guard !Task.isCancelled else { return }
-      discovered = names
+      if discovered != names { discovered = names }
       discoveryError = nil
     } catch { discoveryError = error.localizedDescription }
     if let sources = inventory.aliases { await aliases.refresh(sources) }
     guard !Task.isCancelled else { return }
     let candidates = historical.union(discovered.keys)
-    reports = reports.filter { candidates.contains($0.key) }
-    failures = failures.filter { candidates.contains($0.key) }
+    readings = readings.filter { candidates.contains($0.key) }
     aliases.match(reports: reports, failures: failures)
     await refreshReports(inventory, names: candidates.sorted())
     if !Task.isCancelled { aliases.match(reports: reports, failures: failures) }
@@ -101,29 +108,41 @@ public struct RemoteHostInventory: Sendable {
   }
 
   private func refreshReports(_ inventory: RemoteHostInventory, names candidates: [String]) async {
-    var names = candidates.makeIterator()
-    await withTaskGroup(of: (String, Result<RemoteHostInventory.Status, any Error>).self) { group in
-      func add(_ name: String) {
-        group.addTask {
-          do { return (name, .success(try await inventory.status(name))) } catch {
-            return (name, .failure(error))
-          }
-        }
-      }
-      for _ in 0..<2 { if let name = names.next() { add(name) } }
-      for await (name, result) in group {
+    // Each probe publishes directly to its host; the group only tracks completion.
+    await withTaskGroup(of: Void.self) { group in
+      for (index, name) in candidates.enumerated() {
+        if index >= 2 { await group.next() }
         guard !Task.isCancelled else {
           group.cancelAll()
           return
         }
-        switch result {
-        case .success(let status):
-          reports[name] = status
-          failures[name] = nil
-        case .failure(let error): failures[name] = error.localizedDescription
+        let row = reading(for: name)
+        group.addTask {
+          let result: Result<RemoteHostInventory.Status, any Error>
+          do { result = .success(try await inventory.status(name)) } catch {
+            result = .failure(error)
+          }
+          await row.receive(result)
         }
-        if let next = names.next() { add(next) }
       }
+    }
+  }
+}
+
+/// One host's status can change while another row is being read or selected.
+@Observable final class RemoteHostReading {
+  private(set) var report: RemoteHostInventory.Status?
+  private(set) var failure: String?
+
+  func receive(_ result: Result<RemoteHostInventory.Status, any Error>) {
+    guard !Task.isCancelled else { return }
+    switch result {
+    case .success(let next):
+      if report != next { report = next }
+      if failure != nil { failure = nil }
+    case .failure(let error):
+      let message = error.localizedDescription
+      if failure != message { failure = message }
     }
   }
 }

@@ -78,8 +78,8 @@ struct RemoteHostAlias: Identifiable, Equatable {
         remaining.append(alias)
       }
     }
-    byHost = matched
-    unmatched = remaining
+    if byHost != matched { byHost = matched }
+    if unmatched != remaining { unmatched = remaining }
   }
 }
 
