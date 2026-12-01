@@ -1330,9 +1330,9 @@ describe("side-chat interrupt", () => {
     expect(sessionsApi.interrupt).toHaveBeenCalledTimes(1);
   });
 
-  it("steers a follow-up into the running side chat when Always steer is on", async () => {
+  it.each([false, true])("steers into the running turn (full session: %s)", async (fullSession) => {
     writeAlwaysSteer(true);
-    renderPane(<SideChatPane childId={childId} />);
+    renderPane(<SideChatPane childId={childId} fullSession={fullSession} />);
     const input = screen.getByTestId("side-chat-input");
     fireEvent.change(input, { target: { value: "Steer this side answer" } });
     await readyTiming("Send now");
@@ -1348,23 +1348,26 @@ describe("side-chat interrupt", () => {
     expect(sessionsApi.interrupt).not.toHaveBeenCalled();
   });
 
-  it("submits Queue from Mod+Enter before the turn ends", async () => {
-    writeAlwaysSteer(true);
-    renderPane(<SideChatPane childId={childId} />);
-    const input = screen.getByTestId("side-chat-input");
-    fireEvent.change(input, { target: { value: "After this answer" } });
-    await readyTiming("Queue");
-    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
-    expect(send).toHaveBeenCalledExactlyOnceWith(
-      "After this answer",
-      "agent_side",
-      undefined,
-      expect.objectContaining({ pinnedConversationId: childId, nativeMode: "queue" }),
-    );
-    expect(useChatStore.getState().queuedMessages).toEqual([]);
-    act(() => conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" }));
-    expect(send).toHaveBeenCalledOnce();
-  });
+  it.each([false, true])(
+    "queues through the harness with Mod+Enter (full session: %s)",
+    async (fullSession) => {
+      writeAlwaysSteer(true);
+      renderPane(<SideChatPane childId={childId} fullSession={fullSession} />);
+      const input = screen.getByTestId("side-chat-input");
+      fireEvent.change(input, { target: { value: "After this answer" } });
+      await readyTiming("Queue");
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        "After this answer",
+        "agent_side",
+        undefined,
+        expect.objectContaining({ pinnedConversationId: childId, nativeMode: "queue" }),
+      );
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
+      act(() => conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" }));
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
 
   it("reports a failed interrupt and allows retry without clearing the draft", async () => {
     vi.mocked(sessionsApi.interrupt).mockRejectedValueOnce(new Error("Host unavailable"));
@@ -1384,97 +1387,115 @@ describe("side-chat interrupt", () => {
     expect(sessionsApi.interrupt).toHaveBeenLastCalledWith(childId, "codex_turn_side");
   });
 
-  it("submits Queue while the side chat runs", async () => {
-    writeAlwaysSteer(false);
-    renderPane(<SideChatPane childId={childId} />);
-    const input = screen.getByTestId("side-chat-input");
-    expect(screen.queryByTestId("side-chat-send")).toBeNull();
-    fireEvent.change(input, { target: { value: "Also check the tests" } });
-    fireEvent.click(await readyTiming("Queue"));
-    expect(send).toHaveBeenCalledExactlyOnceWith(
-      "Also check the tests",
-      "agent_side",
-      undefined,
-      expect.objectContaining({ pinnedConversationId: childId, nativeMode: "queue" }),
-    );
-    expect(useChatStore.getState().queuedMessages).toEqual([]);
-    act(() => conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" }));
-    expect(send).toHaveBeenCalledOnce();
-  });
+  it.each([false, true])(
+    "queues through the harness while the turn runs (full session: %s)",
+    async (fullSession) => {
+      writeAlwaysSteer(false);
+      renderPane(<SideChatPane childId={childId} fullSession={fullSession} />);
+      const input = screen.getByTestId("side-chat-input");
+      expect(screen.queryByTestId("side-chat-send")).toBeNull();
+      fireEvent.change(input, { target: { value: "Also check the tests" } });
+      fireEvent.click(await readyTiming("Queue"));
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        "Also check the tests",
+        "agent_side",
+        undefined,
+        expect.objectContaining({ pinnedConversationId: childId, nativeMode: "queue" }),
+      );
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
+      act(() => conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" }));
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
 
-  it("drains a queued follow-up after its side-chat tab unmounts", async () => {
-    writeAlwaysSteer(false);
-    const view = renderPane(<SideChatPane childId={childId} />);
-    act(() =>
-      useChatStore
-        .getState()
-        .enqueueMessage("Send after I switch tabs", undefined, undefined, childId),
-    );
-    view.unmount();
-    expect(send).not.toHaveBeenCalled();
+  it.each([
+    { fullSession: false, activeConversationId: "conv_main" },
+    { fullSession: false, activeConversationId: childId },
+    { fullSession: true, activeConversationId: "conv_main" },
+    { fullSession: true, activeConversationId: childId },
+  ])(
+    "drains a restored queue after unmount (full session: $fullSession, active: $activeConversationId)",
+    async ({ fullSession, activeConversationId }) => {
+      useChatStore.setState({ conversationId: activeConversationId });
+      writeAlwaysSteer(false);
+      const view = renderPane(<SideChatPane childId={childId} fullSession={fullSession} />);
+      act(() =>
+        useChatStore
+          .getState()
+          .enqueueMessage("Send after I switch tabs", undefined, undefined, childId),
+      );
+      view.unmount();
+      expect(send).not.toHaveBeenCalled();
 
-    conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" });
-    await waitFor(() => expect(send).toHaveBeenCalledOnce());
-    expect(send).toHaveBeenCalledWith(
-      "Send after I switch tabs",
-      "agent_side",
-      undefined,
-      expect.objectContaining({ pinnedConversationId: childId }),
-    );
-    expect(useChatStore.getState().queuedMessages).toEqual([]);
-  });
+      conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" });
+      await waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send).toHaveBeenCalledWith(
+        "Send after I switch tabs",
+        "agent_side",
+        undefined,
+        expect.objectContaining({ pinnedConversationId: childId }),
+      );
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
+    },
+  );
 
-  it("edits, steers, and steers all queued follow-ups like the main composer", async () => {
-    writeAlwaysSteer(false);
-    renderPane(<SideChatPane childId={childId} />);
-    const input = screen.getByTestId("side-chat-input");
-    act(() => {
-      for (const text of ["first", "second", "third"])
-        useChatStore.getState().enqueueMessage(text, undefined, undefined, childId);
-    });
-    const rows = () => screen.getAllByRole("listitem");
-    expect(rows().map((row) => row.textContent)).toEqual(["first", "second", "third"]);
+  it.each([false, true])(
+    "edits and steers restored queued follow-ups (full session: %s)",
+    async (fullSession) => {
+      writeAlwaysSteer(false);
+      renderPane(<SideChatPane childId={childId} fullSession={fullSession} />);
+      const input = screen.getByTestId("side-chat-input");
+      act(() => {
+        for (const text of ["first", "second", "third"])
+          useChatStore.getState().enqueueMessage(text, undefined, undefined, childId);
+      });
+      const rows = () => screen.getAllByRole("listitem");
+      expect(rows().map((row) => row.textContent)).toEqual(["first", "second", "third"]);
 
-    fireEvent.click(within(rows()[2]!).getByRole("button", { name: "Edit queued message" }));
-    expect(input).toHaveValue("third");
-    fireEvent.click(within(rows()[0]!).getByRole("button", { name: "Send queued message now" }));
-    expect(send).toHaveBeenCalledExactlyOnceWith(
-      "first",
-      "agent_side",
-      undefined,
-      expect.objectContaining({ pinnedConversationId: childId }),
-    );
+      fireEvent.click(within(rows()[2]!).getByRole("button", { name: "Edit queued message" }));
+      expect(input).toHaveValue("third");
+      fireEvent.click(within(rows()[0]!).getByRole("button", { name: "Send queued message now" }));
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        "first",
+        "agent_side",
+        undefined,
+        expect.objectContaining({ pinnedConversationId: childId }),
+      );
 
-    await readyTiming("Send now");
-    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
-    fireEvent.click(screen.getByRole("button", { name: "Send queued message now" }));
-    expect(send.mock.calls.map(([text]) => text)).toEqual(["first", "third", "second"]);
-    expect(input).toHaveValue("");
-    expect(useChatStore.getState().queuedMessages).toEqual([]);
-  });
+      await readyTiming("Send now");
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      fireEvent.click(screen.getByRole("button", { name: "Send queued message now" }));
+      expect(send.mock.calls.map(([text]) => text)).toEqual(["first", "third", "second"]);
+      expect(input).toHaveValue("");
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
+    },
+  );
 
-  it("restores a queued follow-up's quote when it is edited", () => {
-    writeAlwaysSteer(false);
-    const reply = {
-      version: 1 as const,
-      text: "Follow up",
-      quotes: [{ before: "Earlier answer", text: "Quoted passage" }],
-    };
-    useChatStore.getState().enqueueMessage(serializeReplyDraft(reply), undefined, reply, childId);
-    renderPane(<SideChatPane childId={childId} />);
-    const input = screen.getByTestId("side-chat-input");
-    fireEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
-    expect(screen.getByRole("textbox", { name: "Reply text before quote 1" })).toHaveValue(
-      "Earlier answer",
-    );
-    expect(useChatStore.getState().sideChatComposers[childId]).toEqual({
-      text: "Follow up",
-      files: [],
-      quotes: [expect.objectContaining({ before: "Earlier answer", text: "Quoted passage" })],
-    });
-    expect(input).toHaveValue("Follow up");
-    expect(useChatStore.getState().queuedMessages).toEqual([]);
-  });
+  it.each([false, true])(
+    "restores an edited follow-up's quote (full session: %s)",
+    (fullSession) => {
+      writeAlwaysSteer(false);
+      const reply = {
+        version: 1 as const,
+        text: "Follow up",
+        quotes: [{ before: "Earlier answer", text: "Quoted passage" }],
+      };
+      useChatStore.getState().enqueueMessage(serializeReplyDraft(reply), undefined, reply, childId);
+      renderPane(<SideChatPane childId={childId} fullSession={fullSession} />);
+      const input = screen.getByTestId("side-chat-input");
+      fireEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
+      expect(screen.getByRole("textbox", { name: "Reply text before quote 1" })).toHaveValue(
+        "Earlier answer",
+      );
+      expect(useChatStore.getState().sideChatComposers[childId]).toEqual({
+        text: "Follow up",
+        files: [],
+        quotes: [expect.objectContaining({ before: "Earlier answer", text: "Quoted passage" })],
+      });
+      expect(input).toHaveValue("Follow up");
+      expect(useChatStore.getState().queuedMessages).toEqual([]);
+    },
+  );
 
   it("keeps refused compact commands out of the queue with Always steer off", () => {
     writeAlwaysSteer(false);

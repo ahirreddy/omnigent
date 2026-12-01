@@ -941,10 +941,11 @@ function SideChatComposer({
     () => allQueuedMessages.filter((message) => message.conversationId === childId),
     [allQueuedMessages, childId],
   );
-  // Grid cells queue like the full-screen composer; other full sessions wait for the turn to end.
-  const queues = !pending && (!fullSession || gridCell);
+  const queues = !pending;
   useEffect(() => {
-    if (queues && queuedMessages.length > 0 && !settingsSaving) maybeFlushQueuedHead(childId);
+    if (queues && queuedMessages.length > 0 && !settingsSaving) {
+      maybeFlushQueuedHead(childId, { drainInStore: true });
+    }
   }, [queues, queuedMessages, busy, agentId, childId, maybeFlushQueuedHead, settingsSaving]);
   const info = useServerInfo();
   const attachmentPolicy = info === "loading" ? null : (info.filesystem_attachments ?? null);
@@ -1374,7 +1375,7 @@ function SideChatComposer({
     );
   const submission = useNativeSubmissionModes(showNativeTiming && canSend && busy ? childId : null);
   usePublishComposerCommands(childId, menuCommandNames, nativeShell);
-  // Like the main composer, a draft turns Interrupt into Send; a grid cell queues its draft.
+  // Like the main composer, a draft turns Interrupt into Send.
   const showInterrupt = !pending && busy && !canSend;
 
   const interruptSideChat = () => {

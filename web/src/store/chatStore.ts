@@ -1475,7 +1475,7 @@ export interface ChatActions {
    * the head starts a turn → the session goes busy → this no-ops until the next
    * idle, so the queue drains FIFO one per turn. Defaults to the visible conversation.
    */
-  maybeFlushQueuedHead: (conversationId?: string) => void;
+  maybeFlushQueuedHead: (conversationId?: string, opts?: { drainInStore?: boolean }) => void;
   /**
    * Flush queued messages for conversations OTHER than the active one, whose
    * status in the `["conversations"]` cache is idle. The active conversation is
@@ -2770,11 +2770,12 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     get().maybeFlushQueuedHead(conversationId);
   },
 
-  maybeFlushQueuedHead: (targetId) => {
+  maybeFlushQueuedHead: (targetId, opts) => {
     const target = queueTarget(get, targetId);
     if (target === null) return;
     const s = target.state;
-    if (targetId !== undefined && targetId !== get().conversationId) {
+    // An embedded composer can close while its session is still active.
+    if (targetId !== undefined && (opts?.drainInStore || targetId !== get().conversationId)) {
       watchEntryQueue(targetId);
     }
     // Flush once the agent loop is free to take a turn. `waiting` is NOT busy:
