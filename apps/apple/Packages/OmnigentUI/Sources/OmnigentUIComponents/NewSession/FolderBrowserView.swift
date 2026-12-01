@@ -74,7 +74,7 @@ struct FolderBrowserView: View {
   let choose: @MainActor (String) -> Void
   let cancel: @MainActor () -> Void
 
-  @State private var listing: FolderListing?
+  @State private var listing: FolderBrowserPage?
   @State private var error: String?
   @State private var isLoading = false
   @State private var typedPath = ""
@@ -99,30 +99,19 @@ struct FolderBrowserView: View {
         Button("Go") { open(typedPath) }
           .disabled(!typedPath.hasPrefix("/") || isLoading)
       }
-      List(selection: $selection) {
-        ForEach(listing?.visibleFolders ?? []) { entry in
-          Label(entry.name, systemImage: "folder")
-            .tag(entry.path)
-            .accessibilityIdentifier("folder-browser-row-\(entry.name)")
+      HostFolderList(page: listing, select: { selection = $0 }, open: { open($0) })
+        .overlay {
+          if isLoading {
+            ProgressView()
+          } else if let error {
+            ContentUnavailableView(
+              "Cannot Read Folder", systemImage: "exclamationmark.triangle",
+              description: Text(error))
+          } else if listing?.folders.isEmpty == true {
+            ContentUnavailableView("No Folders", systemImage: "folder")
+          }
         }
-      }
-      // A tap gesture on the row would keep a single click from selecting it.
-      .contextMenu(forSelectionType: String.self) { _ in
-      } primaryAction: { paths in
-        if let path = paths.first { open(path) }
-      }
-      .overlay {
-        if isLoading {
-          ProgressView()
-        } else if let error {
-          ContentUnavailableView(
-            "Cannot Read Folder", systemImage: "exclamationmark.triangle",
-            description: Text(error))
-        } else if listing?.visibleFolders.isEmpty == true {
-          ContentUnavailableView("No Folders", systemImage: "folder")
-        }
-      }
-      .frame(minHeight: 280)
+        .frame(minHeight: 280)
       HStack {
         Text(chosenPath ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
           .truncationMode(.middle)
@@ -158,7 +147,7 @@ struct FolderBrowserView: View {
       isLoading = false
       switch result {
       case .success(let value):
-        listing = value
+        listing = FolderBrowserPage(value)
         selection = nil
         typedPath = value.path ?? ""
       case .failure(let failure):
