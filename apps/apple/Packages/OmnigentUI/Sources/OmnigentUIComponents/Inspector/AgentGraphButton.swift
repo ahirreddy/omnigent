@@ -2,26 +2,6 @@
   import AppKit
   import SwiftUI
 
-  struct AgentGraphCardStyle: Equatable {
-    let cell: AgentTreeCellStyle
-    let running: Color
-    let border: Color
-
-    init(_ environment: EnvironmentValues) {
-      cell = AgentTreeCellStyle(environment: environment)
-      running = Theme.running.resolve(in: environment)
-      border = ThemeColor.border.resolve(in: environment)
-    }
-
-    func outline(_ activity: AgentTreeActivity) -> NSColor {
-      switch activity {
-      case .needsYou, .failed: cell.tint(activity)
-      case .working: NSColor(running)
-      default: NSColor(border)
-      }
-    }
-  }
-
   final class AgentGraphButton: MacPressButton {
     private(set) var node: AgentTreeNode?
     private var current = false

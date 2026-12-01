@@ -61,3 +61,23 @@ struct AgentHarnessImageKey: Hashable {
     return image
   }
 }
+
+struct AgentGraphCardStyle: Equatable {
+  let cell: AgentTreeCellStyle
+  let running: Color
+  let border: Color
+
+  init(_ environment: EnvironmentValues) {
+    cell = AgentTreeCellStyle(environment: environment)
+    running = Theme.running.resolve(in: environment)
+    border = ThemeColor.border.resolve(in: environment)
+  }
+
+  func outline(_ activity: AgentTreeActivity) -> PlatformColor {
+    switch activity {
+    case .needsYou, .failed: cell.tint(activity)
+    case .working: PlatformColor(running)
+    default: PlatformColor(border)
+    }
+  }
+}

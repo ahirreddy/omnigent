@@ -39,7 +39,7 @@
     private var nodes: [AgentTreeNode] = []
     private var cards: [String: AgentGraphButton] = [:]
     private var animating: [AgentGraphButton] = []
-    private var logicalSize: CGSize = .zero
+    private var geometry = AgentGraphGeometry([])
     private var zoom: CGFloat = 0
     private var currentID: String?
     private var style: AgentGraphCardStyle?
@@ -55,16 +55,12 @@
       let canOpen = self.open != nil
       self.open = open
       let changed = nodes != state.nodes
-      let topologyChanged =
-        changed
-        && !nodes.elementsEqual(state.nodes) {
-          $0.id == $1.id && $0.parentID == $1.parentID
-        }
+      let topologyChanged = changed && !AgentGraphGeometry.sameTopology(nodes, state.nodes)
       if topologyChanged { placeCards(state.nodes) }
       if zoom != self.zoom || topologyChanged {
         self.zoom = zoom
-        setFrameSize(NSSize(width: logicalSize.width * zoom, height: logicalSize.height * zoom))
-        setBoundsSize(logicalSize)
+        setFrameSize(NSSize(width: geometry.size.width * zoom, height: geometry.size.height * zoom))
+        setBoundsSize(geometry.size)
       }
       if changed || currentID != state.currentID || style != nextStyle || canOpen != (open != nil) {
         let redrawEdges =
@@ -82,17 +78,13 @@
     }
 
     private func placeCards(_ nodes: [AgentTreeNode]) {
-      let layout = AgentTreeLayout.layout(nodes)
-      let padding = AgentTreeGraph.padding
-      let size = AgentTreeLayout.nodeSize
-      logicalSize = NSSize(
-        width: layout.size.width + 2 * padding, height: layout.size.height + 2 * padding)
-      for (id, button) in cards where layout.centers[id] == nil {
+      geometry = AgentGraphGeometry(nodes)
+      for (id, button) in cards where geometry.frames[id] == nil {
         button.removeFromSuperview()
         cards.removeValue(forKey: id)
       }
       for node in nodes {
-        guard let center = layout.centers[node.id] else { continue }
+        guard let frame = geometry.frames[node.id] else { continue }
         let button = cards[node.id] ?? AgentGraphButton()
         if cards[node.id] == nil {
           cards[node.id] = button
@@ -100,9 +92,7 @@
           button.action = #selector(openAgent)
           addSubview(button)
         }
-        button.frame = NSRect(
-          x: center.x + padding - size.width / 2, y: center.y + padding - size.height / 2,
-          width: size.width, height: size.height)
+        button.frame = frame
       }
     }
 
@@ -121,32 +111,15 @@
     }
 
     @objc private func openAgent(_ sender: AgentGraphButton) {
-      guard let id = sender.node?.id, id != currentID else { return }
+      guard let id = sender.node?.id else { return }
       open?(id)
     }
 
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
-      for node in nodes {
-        guard let parent = node.parentID, let from = cards[parent]?.frame,
-          let to = cards[node.id]?.frame
-        else { continue }
-        let start = NSPoint(x: from.midX, y: from.maxY)
-        let end = NSPoint(x: to.midX, y: to.minY)
-        let extent = NSRect(
-          x: min(start.x, end.x), y: start.y, width: abs(start.x - end.x), height: end.y - start.y)
-        guard extent.insetBy(dx: -1, dy: -1).intersects(dirtyRect) else { continue }
-        let middle = (start.y + end.y) / 2
-        let path = NSBezierPath()
-        path.move(to: start)
-        path.curve(
-          to: end, controlPoint1: NSPoint(x: start.x, y: middle),
-          controlPoint2: NSPoint(x: end.x, y: middle))
-        NSColor.secondaryLabelColor.withAlphaComponent(node.activity == .working ? 0.6 : 0.3)
-          .setStroke()
-        path.lineWidth = 1.5
-        path.stroke()
-      }
+      guard let context = NSGraphicsContext.current?.cgContext else { return }
+      geometry.drawEdges(
+        in: context, dirtyRect: dirtyRect, nodes: nodes, color: NSColor.secondaryLabelColor.cgColor)
     }
   }
 #endif
