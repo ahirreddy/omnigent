@@ -16,35 +16,7 @@
   }
 
   final class AgentTreeTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    private enum RowID: Hashable {
-      case agent(String)
-      case error
-      case hint
-    }
-
-    private enum Row: Equatable {
-      case agent(AgentTreeNode)
-      case error(String)
-      case hint
-
-      var id: RowID {
-        switch self {
-        case .agent(let node): .agent(node.id)
-        case .error: .error
-        case .hint: .hint
-        }
-      }
-
-      var message: String? {
-        switch self {
-        case .error(let detail): "Couldn't refresh: \(detail)"
-        case .hint: "Sub-agents this session starts appear here."
-        case .agent: nil
-        }
-      }
-    }
-
-    private var rows: [Row] = []
+    private var rows: [AgentTreeListRow] = []
     private var displayed: MacAgentTreeList?
     private var style = AgentTreeCellStyle(environment: EnvironmentValues())
     let table = AgentTreeTableView()
@@ -78,10 +50,7 @@
       if previous?.state.nodes != next.state.nodes || previous?.collapsed != next.collapsed
         || previous?.state.errorMessage != next.state.errorMessage
       {
-        var nextRows = next.state.visible(collapsed: next.collapsed).map(Row.agent)
-        if let error = next.state.errorMessage { nextRows.insert(.error(error), at: 0) }
-        if next.state.nodes.count == 1 { nextRows.append(.hint) }
-        apply(nextRows)
+        apply(next.state.listRows(collapsed: next.collapsed))
       } else if !styleChanged, previous?.state.currentID == next.state.currentID,
         (previous?.open != nil) == (next.open != nil)
       {
@@ -96,7 +65,7 @@
       }
     }
 
-    private func apply(_ next: [Row]) {
+    private func apply(_ next: [AgentTreeListRow]) {
       let old = rows
       rows = next
       if old.isEmpty {
@@ -121,7 +90,7 @@
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { height(rows[row]) }
 
-    private func height(_ row: Row) -> CGFloat {
+    private func height(_ row: AgentTreeListRow) -> CGFloat {
       if case .agent(let node) = row { return node.preview == nil ? 30 : 46 }
       let width = max(1, table.tableColumns.first?.width ?? 1)
       let text = NSAttributedString(
@@ -175,7 +144,7 @@
       return view
     }
 
-    private func configure(_ view: NSView, row: Row) {
+    private func configure(_ view: NSView, row: AgentTreeListRow) {
       if case .agent(let node) = row, let displayed, let cell = view as? AgentTreeTableCell {
         cell.show(
           node, current: displayed.state.currentID == node.id,

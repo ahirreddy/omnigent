@@ -1,0 +1,61 @@
+import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+struct AgentTreeCellStyle: Equatable {
+  let scheme: ColorScheme
+  let scale: CGFloat
+  let failure: Color
+  let attention: Color
+  let success: Color
+
+  init(environment: EnvironmentValues) {
+    scheme = environment.colorScheme
+    scale = environment.displayScale
+    failure = Theme.failure.resolve(in: environment)
+    attention = Theme.attention.resolve(in: environment)
+    success = Theme.success.resolve(in: environment)
+  }
+
+  func tint(_ activity: AgentTreeActivity) -> PlatformColor {
+    switch activity {
+    case .needsYou: PlatformColor(attention)
+    case .failed: PlatformColor(failure)
+    case .done: PlatformColor(success)
+    default:
+      #if os(macOS)
+        .secondaryLabelColor
+      #else
+        .secondaryLabel
+      #endif
+    }
+  }
+}
+
+struct AgentHarnessImageKey: Hashable {
+  let identifier: String
+  let scheme: ColorScheme
+  let scale: CGFloat
+
+  private static var images: [Self: PlatformImage] = [:]
+
+  func image() -> PlatformImage? {
+    if let image = Self.images[self] { return image }
+    let renderer = ImageRenderer(
+      content: HarnessIcon(harness: identifier)
+        .environment(\.colorScheme, scheme))
+    renderer.scale = scale
+    guard let rendered = renderer.cgImage else { return nil }
+    #if os(macOS)
+      let image = NSImage(cgImage: rendered, size: NSSize(width: 16, height: 16))
+    #else
+      let image = UIImage(cgImage: rendered, scale: scale, orientation: .up)
+    #endif
+    Self.images[self] = image
+    return image
+  }
+}

@@ -2,51 +2,6 @@
   import AppKit
   import SwiftUI
 
-  struct AgentTreeCellStyle: Equatable {
-    let scheme: ColorScheme
-    let scale: CGFloat
-    let failure: Color
-    let attention: Color
-    let success: Color
-
-    init(environment: EnvironmentValues) {
-      scheme = environment.colorScheme
-      scale = environment.displayScale
-      failure = Theme.failure.resolve(in: environment)
-      attention = Theme.attention.resolve(in: environment)
-      success = Theme.success.resolve(in: environment)
-    }
-
-    func tint(_ activity: AgentTreeActivity) -> NSColor {
-      switch activity {
-      case .needsYou: NSColor(attention)
-      case .failed: NSColor(failure)
-      case .done: NSColor(success)
-      default: .secondaryLabelColor
-      }
-    }
-  }
-
-  private struct AgentHarnessImageKey: Hashable {
-    let identifier: String
-    let scheme: ColorScheme
-    let scale: CGFloat
-
-    private static var images: [Self: NSImage] = [:]
-
-    func image() -> NSImage? {
-      if let image = Self.images[self] { return image }
-      let renderer = ImageRenderer(
-        content: HarnessIcon(harness: identifier)
-          .environment(\.colorScheme, scheme))
-      renderer.scale = scale
-      guard let rendered = renderer.cgImage else { return nil }
-      let image = NSImage(cgImage: rendered, size: NSSize(width: 16, height: 16))
-      Self.images[self] = image
-      return image
-    }
-  }
-
   private final class AgentOpenButton: NSButton {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -125,29 +80,25 @@
       preview.stringValue = node.preview ?? ""
       preview.isHidden = node.preview == nil
       model.stringValue = node.routedModel ?? ""
-      model.toolTip = node.routedModel.map { "Smart routing picked \($0)" }
+      model.toolTip = node.routedModelHelp
       cost.stringValue = node.costLabel ?? ""
-      cost.toolTip = node.costLabel.map { $0.hasPrefix("~") ? "Estimated cost" : "Cost" }
+      cost.toolTip = node.costHelp
       updateIcons(node, style: style)
-      fold.isHidden = root || node.childCount == 0
+      fold.isHidden = !node.canFold
       fold.image = NSImage(
         systemSymbolName: collapsed ? "chevron.right" : "chevron.down",
         accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-      fold.setAccessibilityLabel(collapsed ? "Expand sub-agents" : "Collapse sub-agents")
+      fold.setAccessibilityLabel(node.foldLabel(collapsed: collapsed))
       fold.setAccessibilityIdentifier("agents.fold-\(node.id)")
       button.isEnabled = canOpen
-      button.setAccessibilityIdentifier(root ? "agents.main" : "agents.child-\(node.id)")
+      button.setAccessibilityIdentifier(node.rowIdentifier)
       button.setAccessibilityLabel(node.accessibilityLabel)
-      button.setAccessibilityValue(
-        [
-          node.statusDetail, node.preview, model.toolTip,
-          node.costLabel.map { "\(cost.toolTip ?? "Cost") \($0)" },
-        ].compactMap { $0 }.joined(separator: ", "))
+      button.setAccessibilityValue(node.rowAccessibilityValue)
       button.setAccessibilitySelected(current)
       button.toolTip = [
         current ? "This chat" : "Open \(node.name)", node.statusHelp, model.toolTip,
-        node.costLabel.map { "\(cost.toolTip ?? "Cost") \($0)" },
+        node.accessibleCost,
       ].compactMap { $0 }.joined(separator: "\n")
       alphaValue = node.isSettled && !current ? 0.6 : 1
       needsDisplay = true
@@ -170,7 +121,7 @@
       let tint = style.tint(node.activity)
       status.contentTintColor = tint
       status.layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-      let spins = node.activity == .working || (!root && node.activity == .launching)
+      let spins = node.showsActivitySpinner
       status.image =
         spins
         ? nil

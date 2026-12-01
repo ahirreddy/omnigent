@@ -21,6 +21,18 @@ struct AgentTreeStateTests {
     #expect(state.visible(collapsed: ["root"]).map(\.id) == ["root"])
   }
 
+  @Test("native list snapshots retain one stable row per session through folds and notice updates")
+  func listRowIdentity() {
+    var state = AgentTreeState(nodes: nodes + [nodes[1]], currentID: "a", errorMessage: "Offline")
+    #expect(
+      state.listRows(collapsed: ["a"]).map(\.id) == [
+        .error, .agent("root"), .agent("a"), .agent("b"),
+      ])
+    state.nodes = [nodes[0]]
+    state.errorMessage = nil
+    #expect(state.listRows(collapsed: []).map(\.id) == [.agent("root"), .hint])
+  }
+
   @Test("the graph centers each agent over its sub-agents, a level apart")
   func graphLayout() throws {
     let layout = AgentTreeLayout.layout(nodes)
