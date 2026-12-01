@@ -302,7 +302,7 @@
       var heading: (@MainActor () -> MacSidebarHeadingSource)?
       var navigation: MacSidebarNavigationSource?
       var projectFolder: (@MainActor () -> MacSidebarProjectSource)?
-      var more: MacSidebarMoreSource?
+      var more: SidebarProjectMore?
       var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView
     }

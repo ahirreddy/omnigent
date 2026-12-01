@@ -26,7 +26,7 @@ struct ProjectFolder<Row: View>: View {
   var entry: ProjectFolderEntry?
 
   @State private var isHovered = false
-  @Environment(\.defaultMinListRowHeight) private var rowHeight
+  @Environment(\.defaultMinListRowHeight) var rowHeight
 
   var body: some View {
     if let entry {
@@ -102,7 +102,13 @@ struct ProjectFolder<Row: View>: View {
       if hovered.wrappedValue, !project.isPlaceholder {
         hoverButtons
       } else {
-        folderMarker
+        #if os(iOS)
+          if let folderMarker {
+            MobileProjectActivity(projectID: project.id, hidden: folderMarker).fixedSize()
+          }
+        #else
+          folderMarker
+        #endif
       }
       expandButton
     }
@@ -180,31 +186,6 @@ struct ProjectFolder<Row: View>: View {
 
   var isWaitingForMore: Bool { pages.isLoading && pages.visibleCount >= sessions.count }
   var moreTitle: String { isWaitingForMore ? "Loading\u{2026}" : "Show more" }
-
-  private var showMore: some View {
-    // Keep the whole row clickable.
-    let reach = rowHeight / 2
-    return Button(action: pages.showMore) {
-      HStack {
-        Text(moreTitle)
-        Spacer(minLength: 4)
-        // Drawn only: the button takes its clicks and says its state.
-        moreMarker?.inButton()
-      }
-      .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
-      .padding(.vertical, reach)
-      .contentShape(Rectangle())
-    }
-    .padding(.vertical, -reach)
-    .help(moreMarker?.help ?? "")
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    .disabled(isWaitingForMore)
-    .accessibilityLabel(
-      [moreTitle, moreMarker?.accessibilityText].compactMap(\.self).joined(separator: ", ")
-    )
-    .accessibilityIdentifier("project-show-more-\(project.id)")
-  }
 
   /// The folder's open New session page, as the web's ghost row: italic, drawn selected, with
   /// no menu or drag; a click stays on the page.

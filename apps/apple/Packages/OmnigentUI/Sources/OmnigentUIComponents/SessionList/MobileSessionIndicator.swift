@@ -19,11 +19,26 @@
     case none
 
     init(_ row: SessionRow, now: Date, in values: EnvironmentValues) {
+      if let marker = row.activityMarker {
+        self.init(marker: marker, in: values)
+        return
+      }
+      switch row.quietIndicator {
+      case .unread: self.init(marker: .unread, in: values)
+      case .disconnected: self.init(marker: .disconnected, in: values)
+      case .draft: self = .symbol("pencil", tint: nil)
+      case .muted: self = .symbol("bell.slash", tint: nil)
+      case .age: self = .age(RelativeTime.short(row.session.updatedDate, now: now))
+      case .none: self = .none
+      }
+    }
+
+    init(marker: SidebarMarker, in values: EnvironmentValues) {
       func resolve(_ color: ThemeColor) -> Color.Resolved {
         color.resolve(in: values).resolve(in: values)
       }
-      switch (row.activityMarker, row.quietIndicator) {
-      case (.needsYou(let requests), _):
+      switch marker {
+      case .needsYou(let requests):
         var title = NeedsYouCapsule.title
         title.locale = values.locale
         self = .badge(
@@ -32,19 +47,15 @@
             count: requests > 1 ? requests.formatted(.number.locale(values.locale)) : nil,
             text: resolve(Theme.attention), fill: resolve(.attentionFill),
             surface: resolve(.surface)))
-      case (.working, _):
+      case .working:
         self = .working(
           animates: !values.accessibilityReduceMotion && values.appearsActive
             && values.windowIsActive && values.scenePhase == .active)
-      case (.background, _): self = .symbol("terminal", tint: nil)
-      case (.failed, _): self = .symbol("exclamationmark.circle", tint: resolve(Theme.failure))
-      case (.unread, _), (nil, .unread): self = .unread(resolve(Theme.unread))
-      case (.disconnected, _), (nil, .disconnected):
+      case .background: self = .symbol("terminal", tint: nil)
+      case .failed: self = .symbol("exclamationmark.circle", tint: resolve(Theme.failure))
+      case .unread: self = .unread(resolve(Theme.unread))
+      case .disconnected:
         self = .symbol("bolt.horizontal.circle", tint: nil)
-      case (nil, .draft): self = .symbol("pencil", tint: nil)
-      case (nil, .muted): self = .symbol("bell.slash", tint: nil)
-      case (nil, .age): self = .age(RelativeTime.short(row.session.updatedDate, now: now))
-      case (nil, .none): self = .none
       }
     }
   }

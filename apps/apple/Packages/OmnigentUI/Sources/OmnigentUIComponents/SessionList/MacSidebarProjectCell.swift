@@ -19,7 +19,7 @@
     private var hovered = false
     private var targeted = false
     private var marker: SidebarMarker?
-    private let observation = MacSidebarHiddenActivity()
+    private let observation = SidebarHiddenActivity()
     private let pager = MacSidebarProjectSource.Pager()
 
     override var isFlipped: Bool { true }

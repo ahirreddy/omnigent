@@ -54,6 +54,62 @@
       #expect(abs(viewport.position() - anchor) < 1)
     }
 
+    @Test(
+      "A hidden project member updates its folder badge without rereading its siblings",
+      arguments: [393, 1024])
+    func hiddenProjectActivity(width: Int) async throws {
+      let sessions = (0..<120).map {
+        SessionSummary(id: "member-\($0)", title: "Member \($0)", updatedAt: Int64(200 - $0))
+      }
+      let project = SessionProject(id: "project", name: "Work", sessionIds: sessions.map(\.id))
+      var changing = try #require(sessions.last)
+      let live = LiveRow()
+      changing.attention = .needsYou
+      live.row = SidebarRowContent(session: changing, requests: 2)
+      var reads: [String] = []
+      var actions = SidebarActions(sessions: .init())
+      actions.live = SidebarLive(
+        row: { id, _ in
+          reads.append(id)
+          return id == changing.id ? live.row : nil
+        }, counts: { .init() })
+      let suite = "activity-\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let sidebar = SidebarView(
+        state: .init(list: .init(sessions: sessions), projects: [project]),
+        selection: Binding(get: { live.selection }, set: { live.selection = $0 }),
+        searchText: .constant(""), actions: actions
+      ).defaultAppStorage(defaults)
+      let screen = try InProcessWindow(
+        controller: UIHostingController(rootView: sidebar), width: CGFloat(width), height: 600,
+        horizontalSizeClass: width == 393 ? .compact : .regular)
+      defer { screen.close() }
+      await screen.settle()
+      func checkUpdate(_ count: Int) async {
+        reads.removeAll()
+        live.row?.requests = count
+        await screen.settle()
+        let expected = "Needs you, \(count) requests"
+        #expect(screen.labels.contains { $0.contains(expected) })
+        #expect(Set(reads) == [changing.id])
+      }
+      await checkUpdate(3)
+      try await screen.activate("sidebar-project-toggle-project")
+      live.selection = .session("member-2")
+      let viewport = try #require(ProjectViewport(in: screen, projects: 12, row: 11))
+      await screen.settle()
+      let anchor = viewport.position()
+      await checkUpdate(4)
+      #expect(abs(viewport.position() - anchor) < 1)
+      let more = try screen.element("project-show-more-project")
+      #expect(more.accessibilityLabel == "Show more, Needs you, 4 requests")
+      #expect(more.accessibilityTraits.contains(.button))
+      try await screen.activate("project-show-more-project")
+      #expect(viewport.count() == 22)
+      #expect(live.selection == .session("member-2"))
+    }
+
     /// The displayed header's position in the list viewport, independent of offscreen estimates.
     private struct ProjectViewport {
       let count: () -> Int

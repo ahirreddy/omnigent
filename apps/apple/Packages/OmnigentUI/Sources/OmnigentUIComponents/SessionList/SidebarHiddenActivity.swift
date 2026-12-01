@@ -1,8 +1,8 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
   import Observation
 
   /// A mounted heading reads each hidden session once, then only the members whose activity changes.
-  @MainActor final class MacSidebarHiddenActivity {
+  @MainActor final class SidebarHiddenActivity {
     private final class Member {
       var fallback: SidebarMarker?
       var usesFallback = true

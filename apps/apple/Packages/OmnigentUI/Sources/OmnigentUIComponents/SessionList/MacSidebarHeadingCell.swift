@@ -9,7 +9,7 @@
     private var controls: [MacSidebarHeadingButton] = []
     private var source: MacSidebarHeadingSource?
     private var environment = EnvironmentValues()
-    private let observation = MacSidebarHiddenActivity()
+    private let observation = SidebarHiddenActivity()
     private var targeted = false
 
     override var intrinsicContentSize: NSSize {

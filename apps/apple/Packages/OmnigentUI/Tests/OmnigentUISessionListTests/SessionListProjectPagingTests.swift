@@ -18,7 +18,7 @@
       var calls: [String] = []
       func show(_ id: String, waiting: Bool) {
         cell.show(
-          MacSidebarMoreSource(
+          SidebarProjectMore(
             projectID: id, title: waiting ? "Loading" : "Show more", isWaiting: waiting,
             marker: nil, more: { calls.append(id) }),
           environment: .init(), fontSize: 13)
@@ -47,7 +47,7 @@
           session.attention = .needsYou
           return SidebarRowContent(session: session, requests: id == first.id ? 3 : 1)
         }, counts: { .init() })
-      let activity = MacSidebarHiddenActivity()
+      let activity = SidebarHiddenActivity()
       var displayed: SidebarMarker?
       func show(_ sessions: [SessionSummary]) {
         activity.show(SidebarHiddenMarker(sessions: sessions, state: state, live: live)) {

@@ -2,29 +2,13 @@
   import AppKit
   import SwiftUI
 
-  struct MacSidebarMoreSource {
-    let projectID: String
-    let title: String
-    let isWaiting: Bool
-    let marker: SidebarHiddenMarker?
-    let more: () -> Void
-  }
-
-  extension ProjectFolder {
-    var nativeMore: MacSidebarMoreSource {
-      MacSidebarMoreSource(
-        projectID: project.id, title: moreTitle, isWaiting: isWaitingForMore,
-        marker: moreMarker, more: pages.showMore)
-    }
-  }
-
   /// The full-width button below the loaded portion of an expanded project.
   final class MacSidebarMoreCell: NSTableCellView {
     let button = NSButton()
     private let name = NSTextField(labelWithString: "")
     private let activity = MacSidebarSessionActivity()
-    private let observation = MacSidebarHiddenActivity()
-    private var source: MacSidebarMoreSource?
+    private let observation = SidebarHiddenActivity()
+    private var source: SidebarProjectMore?
     private var environment = EnvironmentValues()
     private var marker: SidebarMarker?
 
@@ -58,7 +42,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ next: MacSidebarMoreSource, environment: EnvironmentValues, fontSize: CGFloat) {
+    func show(_ next: SidebarProjectMore, environment: EnvironmentValues, fontSize: CGFloat) {
       if source?.projectID != next.projectID {
         observation.cancel()
         marker = nil
