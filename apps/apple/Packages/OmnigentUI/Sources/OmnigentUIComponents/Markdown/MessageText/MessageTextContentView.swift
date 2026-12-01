@@ -20,6 +20,7 @@
     /// Each block's control, by block.
     private(set) var chromeViews: [Int: NSView] = [:]
     private var measurements: [CGFloat: Measurement] = [:]
+    private(set) var fragmentFit = MessageTextFragmentFit()
     /// The width the text is laid out at.
     private(set) var laidOutWidth: CGFloat?
     /// The width a bubble that hugs its text was measured at, kept while the bubble is narrower.
@@ -157,20 +158,9 @@
       // The same size again would throw away a layout made off the main actor.
       let size = CGSize(width: width, height: MessageTextPreparedLayout.unlimitedHeight)
       if container.size != size { container.size = size }
-      var collector = MessageTextLayerCollector(width: width)
-      var height: CGFloat = 0
-      var usedWidth: CGFloat = 0
-      _ = layout.enumerateTextLayoutFragments(
-        from: layout.documentRange.location, options: [.ensuresLayout]
-      ) { fragment in
-        let frame = fragment.layoutFragmentFrame
-        height = max(height, frame.maxY)
-        for line in fragment.textLineFragments {
-          usedWidth = max(usedWidth, frame.minX + line.typographicBounds.maxX)
-        }
-        collector.add(fragment)
-        return true
-      }
+      let fit = fragmentFit.measure(
+        layout, width: width, closedThrough: isStreaming ? document.tailStart : 0)
+      let collector = fit.collector
       let shapes = collector.shapes
       layers.show(shapes, palette: document.palette)
       placeChrome(collector.chromeFrames)
@@ -178,8 +168,8 @@
       linkRectsAreFound = false
       laidOutWidth = width
       let measured = Measurement(
-        height: (max(height, collector.bottom) + document.topInset).rounded(.up),
-        usedWidth: usedWidth.rounded(.up))
+        height: (max(fit.height, collector.bottom) + document.topInset).rounded(.up),
+        usedWidth: fit.usedWidth.rounded(.up))
       if measurements.count >= 4 { measurements.removeAll() }
       measurements[width] = measured
       return measured
@@ -226,7 +216,8 @@
 
     /// Forgets every width's layout, after the text or its wrapping changed; whoever hosts the
     /// view asks its size again.
-    private func forgetLayout() {
+    private func forgetLayout(unchangedThrough: Int = 0) {
+      fragmentFit.keep(through: unchangedThrough)
       measurements.removeAll()
       laidOutWidth = nil
       linkRectsAreFound = false
@@ -319,7 +310,7 @@
       document = next
       isStreaming = streaming
       spans = MessageTextBlockSpan.spans(in: next.text)
-      forgetLayout()
+      forgetLayout(unchangedThrough: start)
     }
 
   }

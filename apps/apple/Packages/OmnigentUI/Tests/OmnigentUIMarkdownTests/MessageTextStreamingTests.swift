@@ -85,6 +85,40 @@
       #expect(MessageTextDocument.unchangedPrefix(of: old, and: shorter, upTo: length) <= 6)
     }
 
+    @Test("Streaming a paragraph remeasures its open tail and preserves the closed block geometry")
+    func streamRefitsOpenTail() {
+      let builder = MessageTextStreamBuilder(palette: MessageTextPalette(MessageTextFixture.style))
+      let history = "# Heading\n\n> Quoted text\n\n```sh\necho example\n```\n\n"
+      func document(_ source: String) -> MessageTextDocument {
+        builder.document(MarkdownParser.parse(source))
+      }
+      let first = document(history + "Open")
+      let view = MessageTextContentView(document: first, isStreaming: true)
+      func check(_ width: CGFloat, against next: MessageTextDocument, from start: Int) {
+        let reference = MessageTextContentView(document: next)
+        #expect(view.measurement(for: width) == reference.measurement(for: width))
+        #expect(view.fragmentFit.measuredFrom == start)
+        #expect(view.chromeViews.mapValues(\.frame) == reference.chromeViews.mapValues(\.frame))
+        func shapes(_ view: MessageTextContentView) -> [MessageTextShape] {
+          view.subviews.compactMap { $0 as? MessageTextLayersView }.first?.shapes ?? []
+        }
+        #expect(shapes(view) == shapes(reference))
+      }
+      check(240, against: first, from: 0)
+      let wrap = document(history + String(repeating: "Open line ", count: 30))
+      view.show(wrap, isStreaming: true)
+      check(240, against: wrap, from: first.tailStart)
+      check(480, against: wrap, from: 0)
+      let next = document(history + "Changed tail\n\nA new paragraph")
+      view.show(next, isStreaming: true)
+      check(480, against: next, from: wrap.tailStart)
+      let edited = document("A replacement with emoji 🙂\n\nNew tail")
+      view.show(edited, isStreaming: true, continuesStream: false)
+      check(480, against: edited, from: 0)
+      view.show(next, isStreaming: false)
+      check(480, against: next, from: 0)
+    }
+
     @Test("The retained UTF-16 prefix fits both closed regions and the actual text storage")
     func closedPrefixBounds() {
       let origin = MessageTextClosedPrefix.Origin()
