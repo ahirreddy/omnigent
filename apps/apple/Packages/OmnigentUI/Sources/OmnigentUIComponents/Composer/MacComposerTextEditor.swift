@@ -5,13 +5,14 @@
   struct MacComposerTextEditor: NSViewRepresentable {
     @Binding var text: String
     let source: ComposerTokenSource
+    let style: ComposerDraftStyle
+    let placeholder: String
+    let minLines: Int
+    let maxLines: Int
     @Binding var focus: Bool
     let shortcut: (KeyEquivalent, EventModifiers, Bool, UndoManager?) -> KeyPress.Result
 
     @Environment(\.controlAccent) private var accent
-    @ScaledMetric(relativeTo: .body) private var fontSize = Theme.Typography.proseSize
-    @ScaledMetric(relativeTo: .body) private var leading = Theme.Typography.leading
-
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -26,11 +27,20 @@
       input.importsGraphics = false
       input.allowsUndo = true
       input.textContainerInset = .zero
-      unsafe input.textContainer?.lineFragmentPadding = 5
+      unsafe input.textContainer?.lineFragmentPadding = ComposerDraftStyle.horizontalPadding
       input.setAccessibilityIdentifier("composer-input")
       input.setAccessibilityLabel("Message")
       context.coordinator.attach(input)
       return scroll
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+      -> CGSize?
+    {
+      guard let input = nsView.documentView as? Input else { return nil }
+      return input.measurement.size(
+        of: text, proposedWidth: proposal.width, style: style,
+        minLines: minLines, maxLines: maxLines)
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -42,45 +52,6 @@
       coordinator.detach()
     }
 
-    final class Input: NSTextView {
-      weak var owner: Coordinator?
-
-      override func becomeFirstResponder() -> Bool {
-        guard super.becomeFirstResponder() else { return false }
-        owner?.setFocus(true)
-        return true
-      }
-
-      override func resignFirstResponder() -> Bool {
-        guard super.resignFirstResponder() else { return false }
-        owner?.setFocus(false)
-        return true
-      }
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        owner?.scheduleFocus()
-      }
-
-      override func keyDown(with event: NSEvent) {
-        if owner?.handle(event) != true { super.keyDown(with: event) }
-      }
-
-      override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if unsafe window?.firstResponder === self, event.modifierFlags.contains(.command),
-          owner?.handle(event) == true
-        {
-          return true
-        }
-        return super.performKeyEquivalent(with: event)
-      }
-
-      override func unmarkText() {
-        super.unmarkText()
-        owner?.edited()
-      }
-    }
-
     final class Coordinator: NSObject, NSTextViewDelegate {
       var parent: MacComposerTextEditor
       private weak var input: Input?
@@ -90,8 +61,8 @@
       private var focusScheduled = false
       private var shortcuts = MacComposerShortcuts()
       private var lastFocus = false
-      private var fontSize: CGFloat = 0
-      private var leading: CGFloat = 0
+      private var lastStyle: ComposerDraftStyle?
+      private var baseColor: NSColor?
       private var source: ComposerTokenSource?
       private var accent: Color?
       private var hadTokens = false
@@ -155,12 +126,13 @@
         shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
         toAttributes newTypingAttributes: [NSAttributedString.Key: Any]
       ) -> [NSAttributedString.Key: Any] {
+        guard let baseColor else { return newTypingAttributes }
         guard
           newTypingAttributes[.backgroundColor] != nil
-            || newTypingAttributes[.foregroundColor] as? NSColor != .textColor
+            || newTypingAttributes[.foregroundColor] as? NSColor != baseColor
         else { return newTypingAttributes }
         var attributes = newTypingAttributes
-        attributes[.foregroundColor] = NSColor.textColor
+        attributes[.foregroundColor] = baseColor
         attributes.removeValue(forKey: .backgroundColor)
         return attributes
       }
@@ -197,32 +169,47 @@
 
       private func style(_ input: Input, draft: String) {
         guard !input.hasMarkedText() else { return }
-        let typographyChanged = fontSize != parent.fontSize || leading != parent.leading
+        let style = parent.style
+        let typographyChanged = lastStyle != style
         let styleChanged = typographyChanged || source != parent.source || accent != parent.accent
+        if typographyChanged || input.placeholder?.string != parent.placeholder {
+          let paragraph = NSMutableParagraphStyle()
+          paragraph.lineSpacing = style.leading
+          input.setAccessibilityPlaceholderValue(parent.placeholder)
+          input.placeholder = NSAttributedString(
+            string: parent.placeholder,
+            attributes: [
+              .font: style.nativeFont, .paragraphStyle: paragraph,
+              .foregroundColor: style.cli?.placeholder.platformColor ?? NSColor.secondaryLabelColor,
+            ])
+          if draft.isEmpty { input.needsDisplay = true }
+        }
         guard styleChanged || lastStyledText != draft, let storage = unsafe input.textStorage else {
           return
         }
         if typographyChanged {
           let paragraph = NSMutableParagraphStyle()
-          paragraph.lineSpacing = parent.leading
-          let font = NSFont.systemFont(ofSize: parent.fontSize)
+          paragraph.lineSpacing = style.leading
+          let font = style.nativeFont
+          let color = style.cli?.text.platformColor ?? NSColor.textColor
+          baseColor = color
           input.font = font
-          input.textColor = .textColor
+          input.textColor = color
           input.defaultParagraphStyle = paragraph
           input.typingAttributes = [
-            .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph,
+            .font: font, .foregroundColor: color, .paragraphStyle: paragraph,
           ]
           if storage.length > 0 {
             storage.addAttribute(
               .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length)
             )
           }
-          fontSize = parent.fontSize
-          leading = parent.leading
+          lastStyle = style
         }
         let tokens = ComposerTokens(draft: storage.string, source: parent.source).tokens
         if hadTokens || !tokens.isEmpty || styleChanged {
-          MacComposerTint.apply(tokens, to: storage, accent: NSColor(parent.accent))
+          MacComposerTint.apply(
+            tokens, to: storage, accent: NSColor(parent.accent), base: baseColor ?? .textColor)
         }
         hadTokens = !tokens.isEmpty
         source = parent.source

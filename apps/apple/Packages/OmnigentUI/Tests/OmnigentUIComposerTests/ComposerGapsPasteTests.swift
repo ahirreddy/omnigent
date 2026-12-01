@@ -170,9 +170,10 @@
 
     @Test("Mac composer sizing follows wrapping, the final caret line, and the height limit")
     func macEditorHeight() {
-      let measure = MacComposerBackdrop.Measurement()
+      let measure = MacComposerMeasurement()
       func height(_ draft: String, at width: CGFloat, limit: CGFloat = 160) -> CGFloat {
-        measure.height(of: draft, width: width, limit: limit, fontSize: 15, leading: 5)
+        measure.height(
+          of: draft, width: width, limit: limit, font: .systemFont(ofSize: 15), leading: 5)
       }
       let one = height("a", at: 180)
       #expect(one > 0)

@@ -31,6 +31,9 @@ public struct ComposerView: View {
   @State private var recall = PromptRecall()
   @FocusState private var isFocused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var editorFontSize = Theme.Typography.proseSize
+  @ScaledMetric(relativeTo: .body) private var editorLeading = Theme.Typography.leading
+  @ScaledMetric(relativeTo: .body) private var editorLineHeight = Theme.Typography.editorLineHeight
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(\.composerLayoutStyle) private var layout
   @Environment(\.composerFillsWindow) private var fillsWindow
@@ -231,15 +234,14 @@ public struct ComposerView: View {
 
   private func editor(rules: ComposerSendRules) -> some View {
     let source = tokens(isShell: rules.state.shellHint != nil)
-    return GrowingTextEditor(
-      text: $draft, placeholder: rules.placeholder,
+    return ComposerDraftInput(
+      draft: $draft, source: source, focus: $isFocused, pasted: pasted,
+      state: state, actions: actions, keyboard: { keyboard }, placeholder: rules.placeholder,
       minLines: isExpanded ? 10 : (fillsWindow ? 3 : 1),
-      maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8)
-    ) {
-      ComposerDraftInput(
-        draft: $draft, source: source, focus: $isFocused, pasted: pasted,
-        state: state, actions: actions, keyboard: { keyboard })
-    }
+      maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8),
+      style: ComposerDraftStyle(
+        fontSize: editorFontSize, leading: editorLeading, lineHeight: editorLineHeight)
+    )
     .focused($isFocused)
     .locksEditor(unless: isEditable, focus: $isFocused)
     .imagePaste(

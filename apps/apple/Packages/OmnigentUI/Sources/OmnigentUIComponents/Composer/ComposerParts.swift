@@ -142,16 +142,13 @@ enum AttachmentLoading {
 /// A `TextEditor` that grows with its text between `minLines` and `maxLines`, then scrolls, with
 /// the draft's command, shell `!` and mentions tinted.
 struct GrowingTextEditor<Editor: View>: View {
-  #if os(macOS)
-    @Environment(\.usesAppKitComposer) private var usesAppKitComposer
-  #endif
-  @Binding var text: String
+  let text: String
+  let style: ComposerDraftStyle
   let placeholder: String
   let minLines: Int
   let maxLines: Int
   @ViewBuilder let editor: () -> Editor
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @ScaledMetric(relativeTo: .body) private var lineHeight = Theme.Typography.editorLineHeight
 
   private var inset: EdgeInsets {
     #if os(macOS)
@@ -163,63 +160,32 @@ struct GrowingTextEditor<Editor: View>: View {
 
   private var verticalInsets: CGFloat { inset.top + inset.bottom }
 
-  #if os(macOS)
-    @ScaledMetric(relativeTo: .body) private var fontSize = Theme.Typography.proseSize
-    @ScaledMetric(relativeTo: .body) private var leading = Theme.Typography.leading
-  #endif
-
-  private var usesNativeBackdrop: Bool {
-    #if os(macOS)
-      usesAppKitComposer
-    #else
-      false
-    #endif
-  }
-
   private var measuredText: some View {
     Text(verbatim: EditorHeightLayout.measurementText(for: text))
-      .proseStyle()
+      .font(style.font).lineSpacing(style.leading)
       .lineLimit(maxLines + 1)
       .padding(inset)
       .frame(maxWidth: .infinity, alignment: .leading)
       .hidden()
   }
 
-  @ViewBuilder private var backdrop: some View {
-    #if os(macOS)
-      if usesNativeBackdrop {
-        MacComposerBackdrop(
-          draft: text, placeholder: placeholder, fontSize: fontSize, leading: leading,
-          inset: inset.leading, maxHeight: lineHeight * CGFloat(maxLines)
-        )
-        .zIndex(1)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-      } else {
-        measuredText
-      }
-    #else
-      measuredText
-    #endif
-  }
-
   var body: some View {
     EditorHeightLayout(
-      minHeight: lineHeight * CGFloat(minLines) + verticalInsets,
-      maxHeight: lineHeight * CGFloat(maxLines) + verticalInsets
+      minHeight: style.lineHeight * CGFloat(minLines) + verticalInsets,
+      maxHeight: style.lineHeight * CGFloat(maxLines) + verticalInsets
     ) {
-      backdrop
+      measuredText
       editor()
     }
     .animation(
       reduceMotion ? nil : Theme.Motion.feedback,
-      value: reduceMotion ? 0 : Theme.lineCount(text, upTo: maxLines)
+      value: reduceMotion || style.cli != nil ? 0 : Theme.lineCount(text, upTo: maxLines)
     )
     .overlay(alignment: .topLeading) {
-      if text.isEmpty && !usesNativeBackdrop {
+      if text.isEmpty {
         Text(placeholder)
-          .proseStyle()
-          .foregroundStyle(.secondary)
+          .font(style.font).lineSpacing(style.leading)
+          .foregroundStyle(style.cli?.placeholder.color ?? .secondary)
           .padding(inset)
           .allowsHitTesting(false)
           .accessibilityHidden(true)

@@ -8,6 +8,10 @@ struct ComposerDraftInput: View {
   let state: ComposerViewState
   let actions: ComposerActions
   let keyboard: () -> ComposerKeyboard
+  let placeholder: String
+  let minLines: Int
+  let maxLines: Int
+  let style: ComposerDraftStyle
   #if os(macOS)
     @Environment(\.usesAppKitComposer) private var usesAppKitComposer
   #endif
@@ -16,7 +20,8 @@ struct ComposerDraftInput: View {
     #if os(macOS)
       if usesAppKitComposer {
         MacComposerTextEditor(
-          text: $draft, source: source,
+          text: $draft, source: source, style: style, placeholder: placeholder,
+          minLines: minLines, maxLines: maxLines,
           focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 })
         ) { key, modifiers, atBoundary, undoManager in
           switch key {
@@ -32,27 +37,43 @@ struct ComposerDraftInput: View {
           default: .ignored
           }
         }
+        .frame(maxWidth: .infinity)
       } else {
-        tintedInput
+        growingInput
       }
     #else
-      tintedInput
+      growingInput
     #endif
   }
 
-  private var tintedInput: some View {
-    TintedTextEditor(text: $draft, source: source) {
+  private var growingInput: some View {
+    GrowingTextEditor(
+      text: draft, style: style, placeholder: placeholder, minLines: minLines, maxLines: maxLines
+    ) {
+      styledInput
+        .accessibilityIdentifier("composer-input")
+        .deletesLastMention(draft: draft, state: state, actions: actions)
+        .shiftTabKey(isActive: focus.wrappedValue) { keyboard().cycleApprovalMode() }
+        .onKeyPress(.return, phases: .down) { keyboard().handleReturn($0.modifiers) }
+        .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) {
+          keyboard().handleTab($0.key, modifiers: $0.modifiers)
+        }
+        .onKeyPress(.escape, phases: .down) { _ in keyboard().handleEscape() }
+    }
+  }
+
+  @ViewBuilder private var styledInput: some View {
+    let color = style.cli?.text.color ?? TintedTextEditor.systemText
+    let editor = TintedTextEditor(text: $draft, source: source, textColor: color) {
       keyboard().handleArrow($0.key, modifiers: $0.modifiers, atBoundary: $1, editor: pasted)
     }
-    .proseStyle()
+    .font(style.font)
+    .lineSpacing(style.leading)
     .scrollContentBackground(.hidden)
-    .accessibilityIdentifier("composer-input")
-    .deletesLastMention(draft: draft, state: state, actions: actions)
-    .shiftTabKey(isActive: focus.wrappedValue) { keyboard().cycleApprovalMode() }
-    .onKeyPress(.return, phases: .down) { press in keyboard().handleReturn(press.modifiers) }
-    .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) { press in
-      keyboard().handleTab(press.key, modifiers: press.modifiers)
+    if style.cli != nil {
+      editor.foregroundStyle(color).textEditorStyle(.plain)
+    } else {
+      editor
     }
-    .onKeyPress(.escape, phases: .down) { _ in keyboard().handleEscape() }
   }
 }

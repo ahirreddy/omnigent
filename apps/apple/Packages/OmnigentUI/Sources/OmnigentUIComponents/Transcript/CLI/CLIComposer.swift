@@ -206,50 +206,20 @@ public struct CLIComposer: View {
     private static let inset = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
   #endif
 
-  private func textEditor(isShell: Bool) -> some View {
-    TintedTextEditor(
-      text: $draft,
-      source: ComposerTokenSource(
-        commands: state.slashCommands, isShell: isShell,
-        mentions: state.mentions
-          + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
-      textColor: palette.userText.color,
-      arrow: {
-        keyboard.handleArrow($0.key, modifiers: $0.modifiers, atBoundary: $1, editor: pasted)
-      }
-    )
-    .cliFont()
-    .foregroundStyle(palette.userText.color)
-    .scrollContentBackground(.hidden)
-    .textEditorStyle(.plain)
-    .accessibilityIdentifier("composer-input")
-  }
-
   private func editor(rules: ComposerSendRules) -> some View {
     let inset = Self.inset
-    let lines = layout == .touch ? ComposerBarMetrics.maxLines : 8
-    return EditorHeightLayout(
-      minHeight: size.line + inset.top + inset.bottom,
-      maxHeight: size.line * CGFloat(lines) + inset.top + inset.bottom
-    ) {
-      Text(verbatim: EditorHeightLayout.measurementText(for: draft))
-        .cliFont()
-        .lineLimit(lines + 1)
-        .padding(inset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hidden()
-      textEditor(isShell: rules.state.shellHint != nil)
-    }
-    .overlay(alignment: .topLeading) {
-      if draft.isEmpty {
-        Text(rules.placeholder)
-          .cliFont()
-          .foregroundStyle(palette.placeholder.color)
-          .padding(inset)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      }
-    }
+    let source = ComposerTokenSource(
+      commands: state.slashCommands, isShell: rules.state.shellHint != nil,
+      mentions: state.mentions
+        + pasted.names(in: state.attachments, target: actions.extras.pasteTarget))
+    return ComposerDraftInput(
+      draft: $draft, source: source, focus: $isFocused, pasted: pasted,
+      state: state, actions: actions, keyboard: { keyboard }, placeholder: rules.placeholder,
+      minLines: 1, maxLines: layout == .touch ? ComposerBarMetrics.maxLines : 8,
+      style: ComposerDraftStyle(
+        fontSize: size.points, leading: size.lineSpacing, lineHeight: size.line,
+        cli: .init(text: palette.userText, placeholder: palette.placeholder))
+    )
     // The text, not the text view's inset, sits on the column, with the prompt before it.
     .cliMarker(
       Text(verbatim: "\u{203A}").foregroundStyle(palette.prompt.color)
@@ -262,13 +232,6 @@ public struct CLIComposer: View {
       isActive: isFocused, state: state, actions: actions, references: pasted,
       paste: { providers in Task { await loadProviders(providers) } }
     )
-    .deletesLastMention(draft: draft, state: state, actions: actions)
-    .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
-    .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press.modifiers) }
-    .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) { press in
-      keyboard.handleTab(press.key, modifiers: press.modifiers)
-    }
-    .onKeyPress(.escape, phases: .down) { _ in keyboard.handleEscape() }
     .onChange(of: draft) {
       if highlightedCompletion != 0 { highlightedCompletion = 0 }
       if recall.offset != nil, !recall.isBrowsing(draft) { recall = PromptRecall() }

@@ -74,6 +74,64 @@
       #expect(log.events == ["queueDraft", "send"])
     }
 
+    @Test("Sizing tracks CLI font changes, available width, bounds and the final caret line")
+    func cliSizing() {
+      let sizing = MacComposerMeasurement()
+      let prose = ComposerDraftStyle(fontSize: 16, leading: 3, lineHeight: 23)
+      var cli = prose
+      cli.cli = .init(text: .white, placeholder: .black)
+      func size(
+        _ draft: String, _ width: CGFloat?, _ style: ComposerDraftStyle,
+        min: Int = 1, max: Int = 8
+      ) -> CGSize {
+        sizing.size(of: draft, proposedWidth: width, style: style, minLines: min, maxLines: max)
+      }
+      let draft = String(repeating: "i", count: 30)
+      let narrow = size(draft, 115, cli)
+      #expect(narrow.width == 115)
+      #expect(narrow.height > size(draft, 115, prose).height)
+      #expect(narrow.height > size(draft, 600, cli).height)
+      #expect(size(draft, 115, cli) == narrow)
+      #expect(size("x\n", 115, cli).height > size("x", 115, cli).height)
+      #expect(size("", nil, cli, min: 3) == CGSize(width: 320, height: 69))
+      #expect(size("", .infinity, cli, min: 3) == CGSize(width: 320, height: 69))
+      #expect(size(String(repeating: "line\n", count: 2000), 90, cli, max: 3).height == 69)
+    }
+
+    @Test("The CLI band uses its text color and font size while editing and sending")
+    func cliInput() throws {
+      let defaults = try #require(UserDefaults(suiteName: "cli-composer-\(UUID().uuidString)"))
+      let preferences = TranscriptPreferences(defaults: defaults)
+      preferences.fontSize = 18
+      let log = ComposerActionLog()
+      var palette = CLIPalette.fallback
+      palette.userText = SRGB(hex: 0xAACCEE)
+      palette.placeholder = SRGB(hex: 0x998877)
+      let screen = transcriptScreen(
+        CLIComposerHost(
+          state: ComposerSamples.idle, actions: log.actions, layoutStyle: .card,
+          preferences: preferences, draft: ""
+        )
+        .environment(\.cliPalette, palette)
+        .environment(\.usesAppKitComposer, true), width: 320)
+      defer { screen.close() }
+      screen.focusEditor()
+      let input = try #require(screen.textView as? MacComposerTextEditor.Input)
+      #expect(input.font == NSFont.monospacedSystemFont(ofSize: 18, weight: .regular))
+      #expect(input.textColor == palette.userText.platformColor)
+      let hint = try #require(input.placeholder)
+      #expect(!hint.string.isEmpty)
+      let color = unsafe hint.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+      #expect(color == palette.placeholder.platformColor)
+      try screen.type("typed")
+      preferences.fontSize = 12
+      screen.settle()
+      #expect(input.font == NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+      #expect(input.string == "typed")
+      try screen.pressReturn()
+      #expect(log.events == ["send"])
+    }
+
     @Test("Native shortcuts preserve modifiers and only suppress repeats of handled commands")
     func shortcutDelivery() {
       var shortcuts = MacComposerShortcuts()
