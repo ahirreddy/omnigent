@@ -55,7 +55,7 @@
 
     @objc private func toggleFamily() {
       willToggle?()
-      if superview != nil || willToggle == nil { toggle?() }
+      if unsafe superview != nil || willToggle == nil { toggle?() }
     }
 
     override func draw(_ dirtyRect: NSRect) {
