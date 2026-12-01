@@ -20,10 +20,38 @@
       case remaining(String, Int)
     }
 
-    var pageRequest: PageRequest? {
-      guard expanded, pages.load != nil, !pages.isLoading else { return nil }
+    /// A visible header schedules one load, even if it is rebound or reopened before the next turn.
+    final class Pager {
+      private var request: PageRequest?
+      private var load: (() -> Void)?
+      private var task: Task<Void, Never>?
+
+      deinit { task?.cancel() }
+
+      func update(_ source: MacSidebarProjectSource?) {
+        load = source?.pages.load
+        let next = source?.pageRequest
+        if source?.pages.isLoading == true {
+          task?.cancel()
+          request = next
+          return
+        }
+        guard next != request else { return }
+        task?.cancel()
+        request = next
+        guard next != nil else { return }
+        task = Task { @MainActor [weak self] in
+          guard !Task.isCancelled else { return }
+          self?.load?()
+        }
+      }
+    }
+
+    private var pageRequest: PageRequest? {
+      guard expanded, pages.load != nil else { return nil }
       if !pages.isLoaded { return .first(project.id) }
-      return pages.showsAll && pages.hasMore ? .remaining(project.id, memberCount) : nil
+      return pages.showsAll && pages.hasMore && !pages.isLoading
+        ? .remaining(project.id, memberCount) : nil
     }
   }
 

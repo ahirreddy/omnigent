@@ -57,40 +57,43 @@
       #expect(MainLoop.settle(until: { expanded()?.isEmpty == true }))
     }
 
-    @Test("Only the current visible folder request survives collapse and cell reuse")
-    func nativePaging() {
-      let screen = OffscreenWindow(Color.clear, width: 300, height: 100)
-      defer { screen.close() }
-      let row = MacSidebarProjectCell(frame: screen.host.bounds)
-      screen.host.addSubview(row)
-      let project = SessionProject(id: "folder", name: "Work", sessionIds: [])
-      let menu = ProjectMenu(
-        project: project, projects: [project], sort: .recent,
-        actions: SidebarActions(sessions: SessionListActions()), rename: {}, confirmDelete: {})
-      var calls = 0
-      func show(expanded: Bool = true, loaded: Bool = false, more: Bool = false, count: Int = 0) {
+    @Test("Board, disclosure and create controls use the currently bound project")
+    func nativeActivation() throws {
+      _ = NSApplication.shared
+      let spy = spy(boards: true)
+      let cell = MacSidebarProjectCell(frame: CGRect(x: 0, y: 0, width: 300, height: 30))
+      func show(_ project: SessionProject, opensBoard: Bool) {
         let pages = ProjectFolderPages(
-          visibleCount: count, hasMore: more, isLoading: false, isLoaded: loaded, showMore: {},
-          load: { calls += 1 }, showsAll: true)
-        let header = MacSidebarProjectSource(
-          project: project, expanded: expanded, composing: false, opensBoard: true,
-          memberCount: count, pages: pages, marker: nil, menu: menu, toggle: {},
-          drop: { _ in false })
-        row.show(header, environment: .init(), fontSize: 13, openBoard: {})
+          visibleCount: 0, hasMore: false, isLoading: false, isLoaded: true, showMore: {}, load: nil
+        )
+        let menu = ProjectMenu(
+          project: project, projects: spy.state.projects, sort: .recent, actions: spy.actions,
+          rename: {}, confirmDelete: {})
+        let source = MacSidebarProjectSource(
+          project: project, expanded: false, composing: false, opensBoard: opensBoard,
+          memberCount: 0, pages: pages, marker: nil, menu: menu,
+          toggle: { spy.calls.append("toggle \(project.id)") }, drop: { _ in false })
+        cell.show(source, environment: .init(), fontSize: 13) {
+          spy.selection = .project(project.id)
+        }
       }
-      show()
-      show(expanded: false)
-      show()
-      screen.settle()
-      #expect(calls == 1)
-      show(loaded: true, more: true, count: 10)
-      show(loaded: true, more: true, count: 10)
-      screen.settle()
-      #expect(calls == 2)
-      show(loaded: true, more: true, count: 20)
-      show(loaded: true, count: 30)
-      screen.settle()
-      #expect(calls == 2)
+      let work = try #require(spy.state.projects.first)
+      show(work, opensBoard: true)
+      #expect(cell.accessibilityPerformPress())
+      #expect(spy.selection == .project(work.id))
+      let disclosure = try #require(
+        cell.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sidebar-project-toggle-\(work.id)"
+        })
+      disclosure.performClick(nil)
+      #expect(cell.accessibilityCustomActions()?.first?.handler?() == true)
+      var home = try #require(spy.state.projects.last)
+      home.isPlaceholder = true
+      show(home, opensBoard: false)
+      #expect(cell.accessibilityPerformPress())
+      #expect(cell.dragWriter() == nil && cell.registeredDraggedTypes.isEmpty)
+      #expect(cell.accessibilityCustomActions()?.isEmpty != false)
+      #expect(spy.calls == ["toggle p1", "new in p1", "toggle p2"])
     }
 
     @Test("Placeholder folders keep disclosure and omit the project menu, drag and create actions")

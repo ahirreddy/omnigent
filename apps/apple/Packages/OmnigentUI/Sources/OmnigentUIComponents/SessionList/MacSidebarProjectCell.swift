@@ -20,8 +20,7 @@
     private var targeted = false
     private var marker: SidebarMarker?
     private let observation = MacSidebarCellObservation()
-    private var pageTask: Task<Void, Never>?
-    private var pageRequest: MacSidebarProjectSource.PageRequest?
+    private let pager = MacSidebarProjectSource.Pager()
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
@@ -122,7 +121,7 @@
       refreshAccessories()
       if unsafe window != nil {
         observeMarker()
-        requestPage()
+        pager.update(source)
       }
     }
 
@@ -130,24 +129,11 @@
       super.viewDidMoveToWindow()
       if unsafe window == nil {
         observation.cancel()
-        pageTask?.cancel()
-        pageRequest = nil
+        pager.update(nil)
         hovered = false
       } else {
         observeMarker()
-        requestPage()
-      }
-    }
-
-    private func requestPage() {
-      let next = source?.pageRequest
-      guard next != pageRequest else { return }
-      pageTask?.cancel()
-      pageRequest = next
-      guard next != nil else { return }
-      pageTask = Task { @MainActor [weak self] in
-        guard !Task.isCancelled else { return }
-        self?.source?.pages.load?()
+        pager.update(source)
       }
     }
 
