@@ -25,7 +25,8 @@
       let textWidth = message.textWidth(metrics, layoutWidth: style.layoutWidth)
       let measureAccessory =
         accessorySize ?? { accessory, rowID, width in
-          let view = TranscriptTableAccessoryView.make(environment: style.environment)
+          let view = TranscriptTableAccessoryRenderer(accessory, style: style, width: width).make(
+            style: style)
           view.show(accessory, rowID: rowID, width: width)
           return view.idealSize
         }

@@ -64,10 +64,12 @@
       return view
     }
 
-    func makeAccessoryView() -> TranscriptTableAccessoryView {
-      let view = TranscriptTableAccessoryView.make(environment: style.environment)
+    func makeAccessoryView(_ renderer: TranscriptTableAccessoryRenderer)
+      -> any TranscriptTableAccessorySurface
+    {
+      let view = renderer.make(style: style)
       view.sizeChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
-      view.action = { [weak self, weak view] in
+      view.onToggle = { [weak self, weak view] in
         if view?.accessory?.togglesOrigin == true {
           self?.toggleOrigin()
         } else {

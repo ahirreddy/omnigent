@@ -182,8 +182,9 @@
     func measuredAccessorySize(
       _ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat
     ) -> CGSize {
-      let view = measuringAccessory ?? TranscriptTableAccessoryView.make(environment: environment)
-      measuringAccessory = view
+      let renderer = TranscriptTableAccessoryRenderer(accessory, style: textStyle, width: width)
+      let view = measuringAccessories[renderer] ?? renderer.make(style: textStyle)
+      measuringAccessories[renderer] = view
       view.show(accessory, rowID: rowID, width: width)
       return view.idealSize
     }

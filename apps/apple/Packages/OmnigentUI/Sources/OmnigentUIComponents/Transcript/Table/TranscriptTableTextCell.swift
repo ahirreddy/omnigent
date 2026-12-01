@@ -20,7 +20,7 @@
     /// One view per run of text blocks, top to bottom.
     private(set) var runs: [TranscriptTableTextRun] = []
     /// One hosting view per part beside the text, top to bottom.
-    private(set) var accessoryViews: [TranscriptTableAccessoryView] = []
+    private(set) var accessoryViews: [any TranscriptTableAccessorySurface] = []
     /// The runs shown as live text views.
     var texts: [MessageTextContentView] {
       runs.compactMap {
@@ -195,10 +195,17 @@
     private func adoptAccessories(
       _ accessories: [TranscriptTableAccessory], rowID: String, width: CGFloat
     ) {
-      var adopted: [TranscriptTableAccessoryView] = []
+      var adopted: [any TranscriptTableAccessorySurface] = []
       for (index, accessory) in accessories.enumerated() {
-        let view =
-          accessoryViews.indices.contains(index) ? accessoryViews[index] : makeAccessoryView()
+        let kept = accessoryViews.indices.contains(index) ? accessoryViews[index] : nil
+        let renderer = TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
+        let view: any TranscriptTableAccessorySurface
+        if let kept, renderer.accepts(kept) {
+          view = kept
+        } else {
+          if let kept { release(kept) }
+          view = makeAccessoryView(renderer)
+        }
         view.show(accessory, rowID: rowID, width: width)
         adopted.append(view)
       }
@@ -206,7 +213,7 @@
       accessoryViews = adopted
     }
 
-    private func release(_ view: TranscriptTableAccessoryView) {
+    private func release(_ view: any TranscriptTableAccessorySurface) {
       view.sizeChanged = nil
       view.removeFromSuperview()
     }

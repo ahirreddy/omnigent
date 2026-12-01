@@ -202,6 +202,9 @@
       let collapsed = try textCell("u-long", in: screen)
       let collapsedHeight = collapsed.idealHeight
       let expand = try #require(collapsed.accessoryViews.last)
+      #expect(
+        expand is TranscriptTablePromptToggle
+          && expand.accessibilityIdentifier() == "user-prompt-show-more")
       try scrollToShow(expand, in: screen)
       try await letTasksRun(screen)
       try screen.click(expand)
@@ -217,6 +220,9 @@
       let collapse = try #require(expanded.accessoryViews.last)
       #expect(
         collapse.accessory == .promptToggle(title: UserPrompt.collapseTitle, collapses: true))
+      #expect(
+        collapse is TranscriptTablePromptToggle
+          && collapse.accessibilityLabel() == UserPrompt.collapseTitle)
       try scrollToShow(collapse, in: screen)
       try await letTasksRun(screen)
       try screen.click(collapse)
@@ -229,35 +235,6 @@
     }
 
     // MARK: Interrupted
-
-    @Test("An interrupted message says so where SwiftUI's row does, as tall as that row")
-    func interruptedMatchesSwiftUI() async throws {
-      let environment = textCellEnvironment()
-      let promptRow = Row(id: "u-cut", role: .user, text: "Cut off", interrupted: true)
-      let answerRow = Row(
-        id: "a-cut", role: .assistant, text: "Cut off too", responseId: "r1", interrupted: true)
-      // Under a prompt's bubble, at its trailing edge.
-      let prompt = try shownMatchingSwiftUI(textCellRow(promptRow), environment)
-      let line = try #require(prompt.accessoryViews.last)
-      #expect(line.accessory == .interrupted)
-      let bubble = try #require(prompt.subviews.first { $0 is TranscriptTableBubbleView })
-      #expect(abs(line.frame.minY - (bubble.frame.maxY + Theme.Spacing.extraSmall)) < 0.5)
-      #expect(abs(line.frame.maxX - bubble.frame.maxX) < 0.5)
-      // Under an answer's text, after its attachments.
-      var attached = answerRow
-      attached.attachments = [Self.attachment]
-      let answer = try shownMatchingSwiftUI(textCellRow(attached), environment)
-      #expect(
-        answer.accessoryViews.map(\.accessory) == [.attachments([Self.attachment]), .interrupted])
-      // Both read as SwiftUI's line does.
-      let screen = try await textTableScreen([promptRow, answerRow])
-      defer { screen.close() }
-      for id in ["u-cut", "a-cut"] {
-        let cell = try textCell(id, in: screen)
-        let shown = try #require(cell.accessoryViews.last)
-        #expect(try screen.shownText(under: shown) == ["Interrupted"], "\(id)")
-      }
-    }
 
     // MARK: Content this app can't show
 
@@ -298,6 +275,87 @@
       #expect(
         try await waitUntil(screen) { controller.model.height(at: index) == cell.idealHeight })
       #expect(shown.frame.size == shown.intrinsicContentSize)
+    }
+  }
+
+  extension TranscriptTableTextCellGapsTests {
+    @Test("An interrupted message says so where SwiftUI's row does, as tall as that row")
+    func interruptedMatchesSwiftUI() async throws {
+      let environment = textCellEnvironment()
+      let promptRow = Row(id: "u-cut", role: .user, text: "Cut off", interrupted: true)
+      let answerRow = Row(
+        id: "a-cut", role: .assistant, text: "Cut off too", responseId: "r1", interrupted: true)
+      // Under a prompt's bubble, at its trailing edge.
+      let prompt = try shownMatchingSwiftUI(textCellRow(promptRow), environment)
+      let line = try #require(prompt.accessoryViews.last)
+      #expect(line.accessory == .interrupted)
+      let bubble = try #require(prompt.subviews.first { $0 is TranscriptTableBubbleView })
+      #expect(abs(line.frame.minY - (bubble.frame.maxY + Theme.Spacing.extraSmall)) < 0.5)
+      #expect(abs(line.frame.maxX - bubble.frame.maxX) < 0.5)
+      // Under an answer's text, after its attachments.
+      var attached = answerRow
+      attached.attachments = [Self.attachment]
+      let answer = try shownMatchingSwiftUI(textCellRow(attached), environment)
+      #expect(
+        answer.accessoryViews.map(\.accessory) == [.attachments([Self.attachment]), .interrupted])
+      // Both read as SwiftUI's line does.
+      let screen = try await textTableScreen([promptRow, answerRow])
+      defer { screen.close() }
+      for id in ["u-cut", "a-cut"] {
+        let cell = try textCell(id, in: screen)
+        let shown = try #require(cell.accessoryViews.last as? TranscriptTableStatusLabel)
+        #expect(shown.label.stringValue == "Interrupted" && !shown.label.isHidden)
+        #expect(shown.accessibilityIdentifier() == "message-interrupted-\(id)")
+        #expect(
+          shown.accessibilityRole() == .staticText && shown.accessibilityLabel() == "Interrupted")
+      }
+    }
+
+    @Test(
+      "A reused status updates the delivery text and identifier, then yields to a hosted attachment"
+    )
+    func nativeDeliveryAndReuse() throws {
+      let environment = textCellEnvironment()
+      let style = textCellStyle(environment)
+      var row = Row(id: "retry", role: .user, text: "Waiting", startupDelivery: .unconfirmed)
+      let cell = try shownMatchingSwiftUI(textCellRow(row), environment)
+      let label = try #require(cell.accessoryViews.last as? TranscriptTableStatusLabel)
+      #expect(label.accessibilityIdentifier() == "message-undelivered-retry")
+      #expect(label.label.stringValue == "Delivery unconfirmed")
+      row.id = "missed"
+      row.startupDelivery = .notDelivered
+      cell.show(textCellRow(row), version: 1, width: textCellWidth)
+      #expect(cell.accessoryViews.last === label)
+      #expect(label.accessibilityIdentifier() == "message-undelivered-missed")
+      #expect(
+        label.label.stringValue == "Not delivered"
+          && label.accessibilityLabel() == label.label.stringValue)
+      let message = try #require(cell.message)
+      #expect(cell.idealHeight == hostedRowHeight(textCellRow(row), environment))
+      #expect(try farRowHeight(message, style) == cell.idealHeight)
+      row.startupDelivery = nil
+      row.attachments = [Self.attachment]
+      cell.show(textCellRow(row), version: 2, width: textCellWidth)
+      #expect(cell.accessoryViews.first is TranscriptTableAccessoryView)
+      #expect(!cell.subviews.contains(label))
+    }
+
+    @Test("Wrapping, larger text and right-to-left accessories keep their adaptive layout")
+    func adaptiveAccessories() {
+      let standard = textCellStyle(textCellEnvironment())
+      let enlarged = textCellStyle(textCellEnvironment { $0.dynamicTypeSize = .accessibility1 })
+      let rtl = textCellStyle(textCellEnvironment { $0.layoutDirection = .rightToLeft })
+      for accessory: TranscriptTableAccessory in [
+        .promptToggle(title: "Show full prompt", collapses: false), .interrupted,
+        .startupDelivery(.unconfirmed),
+      ] {
+        #expect(TranscriptTableAccessoryRenderer(accessory, style: standard, width: 1) == .hosted)
+        for style in [enlarged, rtl] {
+          #expect(
+            TranscriptTableAccessoryRenderer(accessory, style: style, width: textCellWidth)
+              == .hosted)
+        }
+      }
     }
   }
 

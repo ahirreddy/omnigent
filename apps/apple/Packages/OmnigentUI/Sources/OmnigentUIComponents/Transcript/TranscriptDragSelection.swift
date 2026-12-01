@@ -210,8 +210,8 @@
       }
 
       var displayedText: String? {
-        if let accessory = view as? TranscriptTableAccessoryView,
-          case .collapsedOrigin(_, let preview) = accessory.rootView.accessory
+        if let accessory = view as? any TranscriptTableAccessorySurface,
+          case .collapsedOrigin(_, let preview) = accessory.accessory
         {
           return preview
         }
@@ -226,7 +226,7 @@
       guard !view.isHidden else { return }
       let piece = Piece(view: view)
       if view is MessageTextRasterView || view is MessageTextContentView
-        || view is TranscriptTableAccessoryView || view is any TranscriptTableBlockSurface
+        || view is any TranscriptTableAccessorySurface || view is any TranscriptTableBlockSurface
       {
         result.append(piece)
       } else {

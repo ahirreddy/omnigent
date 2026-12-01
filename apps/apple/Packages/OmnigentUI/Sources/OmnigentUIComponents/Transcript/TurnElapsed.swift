@@ -87,12 +87,19 @@ struct StartupDeliveryLabel: View {
   let outcome: StartupDelivery
   let rowID: String
 
+  var title: LocalizedStringResource {
+    outcome == .notDelivered ? "Not delivered" : "Delivery unconfirmed"
+  }
+  static let symbol = "exclamationmark.circle"
+  var identifier: String { "message-undelivered-\(rowID)" }
+
   var body: some View {
-    Label(
-      outcome == .notDelivered ? "Not delivered" : "Delivery unconfirmed",
-      systemImage: "exclamationmark.circle"
-    )
+    Label {
+      Text(title)
+    } icon: {
+      Image(systemName: Self.symbol)
+    }
     .font(.caption).foregroundStyle(.secondary)
-    .accessibilityIdentifier("message-undelivered-\(rowID)")
+    .accessibilityIdentifier(identifier)
   }
 }

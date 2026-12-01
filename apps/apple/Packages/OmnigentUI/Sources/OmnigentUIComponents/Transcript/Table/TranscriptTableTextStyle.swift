@@ -13,6 +13,7 @@
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.regular
     private(set) var usesNativeTableGrid = false
+    private var accessoryLocale: Locale?
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var bubble = NSColor.clear
     /// The transcript's own text size, outside the reading ramp: a Worked fold's title.
@@ -58,7 +59,7 @@
       guard
         style != self.style || isEnabled != self.isEnabled
           || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
-          || maxWidth != self.maxWidth
+          || values.locale != accessoryLocale || maxWidth != self.maxWidth
           || bubble != self.bubble || labelSize != self.labelSize
           || values.promptCommands != promptCommands
       else { return false }
@@ -70,6 +71,7 @@
       self.ramp = style.ramp
       self.isEnabled = isEnabled
       self.usesNativeTableGrid = usesNativeTableGrid
+      accessoryLocale = values.locale
       layoutWidth = values.layoutWidth
       self.maxWidth = maxWidth
       self.bubble = bubble

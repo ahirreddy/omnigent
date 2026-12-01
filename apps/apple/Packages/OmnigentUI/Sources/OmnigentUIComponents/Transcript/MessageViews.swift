@@ -205,14 +205,17 @@ struct AuthorAvatar: View {
 /// A message's "Interrupted" line, as the turn's other status lines draw.
 struct InterruptedLabel: View {
   let rowID: String
+  static let title: LocalizedStringResource = "Interrupted"
+  static let symbol = "stop.circle"
+  var identifier: String { "message-interrupted-\(rowID)" }
 
   var body: some View {
     TurnStatusRow {
-      Image(systemName: "stop.circle").accessibilityHidden(true)
+      Image(systemName: Self.symbol).accessibilityHidden(true)
     } label: {
-      Text("Interrupted")
+      Text(Self.title)
     }
-    .accessibilityIdentifier("message-interrupted-\(rowID)")
+    .accessibilityIdentifier(identifier)
   }
 }
 

@@ -1,8 +1,7 @@
 #if os(macOS) || os(iOS)
   import SwiftUI
 
-  /// A part of a settled message beside its text that SwiftUI draws, hosted on its own in a
-  /// text cell as the message row draws it.
+  /// A part of a settled message beside its text that a text cell draws beside the message.
   enum TranscriptTableAccessory: Hashable {
     /// The message's attachments: uploaded images inline, everything else as chips.
     case attachments([Attachment])
@@ -94,8 +93,20 @@
     }
   }
 
+  /// A reusable part of a message, sized at the width offered by its bubble or column.
+  @MainActor
+  protocol TranscriptTableAccessorySurface: NSView {
+    var accessory: TranscriptTableAccessory? { get }
+    var idealSize: CGSize { get }
+    var onToggle: (@MainActor () -> Void)? { get set }
+    var sizeChanged: (() -> Void)? { get set }
+    func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat)
+  }
+
   /// The hosting view for one accessory of a text cell's message.
-  final class TranscriptTableAccessoryView: TranscriptTablePieceView<TranscriptTableAccessoryRoot> {
+  final class TranscriptTableAccessoryView: TranscriptTablePieceView<TranscriptTableAccessoryRoot>,
+    TranscriptTableAccessorySurface
+  {
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableAccessoryView {
       let view = TranscriptTableAccessoryView(
         rootView: TranscriptTableAccessoryRoot(
@@ -106,7 +117,7 @@
 
     var accessory: TranscriptTableAccessory? { rootView.accessory }
     /// What a button in it does: set once by the cell, which knows the message it shows.
-    var action: (@MainActor () -> Void)?
+    var onToggle: (@MainActor () -> Void)?
 
     /// Shows message `rowID`'s `accessory` offered `width`, unless it shows it already.
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
@@ -116,7 +127,7 @@
       }
       present(
         TranscriptTableAccessoryRoot(
-          accessory: accessory, rowID: rowID, width: width, action: action,
+          accessory: accessory, rowID: rowID, width: width, action: onToggle,
           environment: root.environment))
     }
   }
