@@ -68,9 +68,17 @@ struct QueueStrip: View {
     .tint(.secondary)
     .contextMenu {
       ForEach(controls, id: \.self) { kind in
-        Button(kind.title(in: locale), systemImage: kind.symbol) { perform(kind, for: message) }
-          .help(kind.help(running: isRunning, locale: locale))
-          .accessibilityIdentifier(kind.identifier(for: message.id))
+        Button {
+          perform(kind, for: message)
+        } label: {
+          Label {
+            Text(kind.title(in: locale))
+          } icon: {
+            if let symbol = kind.symbol { Image(systemName: symbol) }
+          }
+        }
+        .help(kind.help(running: isRunning, locale: locale))
+        .accessibilityIdentifier(kind.identifier(for: message.id))
       }
       if canReorder(message), let index = queue.firstIndex(of: message) {
         Button("Move Up", systemImage: "arrow.up.to.line") {
@@ -151,6 +159,8 @@ struct QueueStrip: View {
     case .edit: beginEditing(message)
     case .sendNow, .retry: actions.sendQueuedNow?(message)
     case .remove: actions.removeQueued?(message)
+    case .cancel: cancelEditing()
+    case .save: save(message)
     }
   }
 
@@ -167,11 +177,13 @@ struct QueueStrip: View {
           return .handled
         }
         .accessibilityIdentifier("queued-editor-\(message.id)")
-      Button("Cancel", action: cancelEditing)
-        .accessibilityIdentifier("queued-edit-cancel-\(message.id)")
-      Button("Save") { save(message) }
-        .disabled(!canSave(message))
-        .accessibilityIdentifier("queued-edit-save-\(message.id)")
+      QueuedMessageButton(kind: .cancel, messageID: message.id, running: isRunning) {
+        cancelEditing()
+      }
+      QueuedMessageButton(kind: .save, messageID: message.id, running: isRunning) {
+        save(message)
+      }
+      .disabled(!canSave(message))
     }
     .buttonStyle(.borderless)
     .controlSize(.small)

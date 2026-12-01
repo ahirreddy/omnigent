@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum QueuedMessageAction: Hashable {
-  case edit, sendNow, retry, remove
+  case edit, sendNow, retry, remove, save, cancel
 
-  var symbol: String {
+  var symbol: String? {
     switch self {
     case .edit: "pencil"
     case .sendNow, .retry: "arrow.up"
     case .remove: "xmark"
+    case .save, .cancel: nil
     }
   }
 
@@ -17,6 +18,8 @@ enum QueuedMessageAction: Hashable {
     case .sendNow: String(localized: "Send now", locale: locale)
     case .retry: String(localized: "Retry", locale: locale)
     case .remove: String(localized: "Remove", locale: locale)
+    case .save: String(localized: "Save", locale: locale)
+    case .cancel: String(localized: "Cancel", locale: locale)
     }
   }
 
@@ -25,7 +28,7 @@ enum QueuedMessageAction: Hashable {
     case .edit: String(localized: "Edit this queued message", locale: locale)
     case .sendNow where running:
       String(localized: "Send now and steer the running turn", locale: locale)
-    case .sendNow: title(in: locale)
+    case .sendNow, .save, .cancel: title(in: locale)
     case .retry: String(localized: "Send this message again", locale: locale)
     case .remove: String(localized: "Remove from the queue", locale: locale)
     }
@@ -36,6 +39,8 @@ enum QueuedMessageAction: Hashable {
     case .edit: "queued-edit-\(id)"
     case .sendNow, .retry: "queued-send-now-\(id)"
     case .remove: "queued-remove-\(id)"
+    case .save: "queued-edit-save-\(id)"
+    case .cancel: "queued-edit-cancel-\(id)"
     }
   }
 }
@@ -65,7 +70,6 @@ struct QueuedMessageButton {
       button.secondary = true
       button.controlSize = .small
       button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
-      button.imagePosition = .imageLeading
       button.imageScaling = .scaleProportionallyDown
       button.contentTintColor = .secondaryLabelColor
       return button
@@ -79,8 +83,11 @@ struct QueuedMessageButton {
       button.identify(kind.identifier(for: messageID), title: title)
       if context.coordinator.kind != kind {
         context.coordinator.kind = kind
-        button.image = NSImage(systemSymbolName: kind.symbol, accessibilityDescription: nil)?
-          .withSymbolConfiguration(.init(pointSize: NSFont.smallSystemFontSize, weight: .regular))
+        button.imagePosition = kind.symbol == nil ? .noImage : .imageLeading
+        button.image = kind.symbol.flatMap { symbol in
+          NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: NSFont.smallSystemFontSize, weight: .regular))
+        }
       }
       if button.isEnabled != context.environment.isEnabled {
         button.isEnabled = context.environment.isEnabled
@@ -125,7 +132,7 @@ struct QueuedMessageButton {
       {
         var config = UIButton.Configuration.plain()
         config.title = title
-        config.image = UIImage(systemName: kind.symbol)
+        config.image = kind.symbol.flatMap { UIImage(systemName: $0) }
         config.imagePadding = Theme.Spacing.extraSmall
         config.contentInsets = .zero
         config.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)

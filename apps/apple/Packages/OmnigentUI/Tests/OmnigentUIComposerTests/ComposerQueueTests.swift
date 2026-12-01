@@ -174,10 +174,9 @@ import Testing
     func editAndSave() throws {
       let screen = open([QueuedMessage(id: "one", text: "first")])
       defer { screen.close() }
-      try screen.tapButton(0)
+      try screen.clickElement("queued-edit-one")
       try screen.type("  more ", intoField: 0)
-      // The editor's Cancel, then Save.
-      try screen.tapButton(1)
+      try screen.clickElement("queued-edit-save-one")
       #expect(log.events.count == 1)
       #expect(log.events.first?.hasPrefix("edit:one:") == true)
       #expect(log.events.first?.hasSuffix(" ") == false)
