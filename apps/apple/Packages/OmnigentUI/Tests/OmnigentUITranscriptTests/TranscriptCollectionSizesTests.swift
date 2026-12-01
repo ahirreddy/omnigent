@@ -22,7 +22,8 @@
       let oldIndex = try #require(controller.model.index(of: "a10"))
       let id = controller.model.rows[oldIndex].id
       let height = controller.offsets.height(of: oldIndex) + 39
-      #expect(controller.model.record(height, at: oldIndex))
+      let needsLayout = controller.model.record(height, at: oldIndex)
+      #expect(needsLayout)
       controller.noteNextPass(oldIndex)
       var paged = conversation.state
       paged.rows.insert(contentsOf: TranscriptFixture.turns(3, startingAt: 0), at: 0)
