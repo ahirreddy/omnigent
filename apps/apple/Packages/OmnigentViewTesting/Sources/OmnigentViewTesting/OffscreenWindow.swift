@@ -273,14 +273,19 @@
 
     /// The frames of the controls in reading order, top to bottom and then left to right: every
     /// button of any style, toggle, menu and field, including those inside a scroll view.
-    public var controlFrames: [CGRect] {
+    public var controlFrames: [CGRect] { controlFrames(including: { _ in false }) }
+
+    /// Includes app-owned controls with the same visibility, ordering and frame deduplication.
+    public func controlFrames(including matches: (NSView) -> Bool) -> [CGRect] {
       // SwiftUI rebuilds its focus proxies only with the key view loop, so a control that just
       // became enabled or went away would otherwise be listed wrongly.
       activeWindow.recalculateKeyViewLoop()
       settle(0.02)
       let root = activeRoot
       // A lazy stack keeps the controls of a row it dropped, hidden, until it needs them again.
-      let shown = allViews.filter { Self.isControl($0) && !$0.isHiddenOrHasHiddenAncestor }
+      let shown = allViews.filter {
+        (Self.isControl($0) || matches($0)) && !$0.isHiddenOrHasHiddenAncestor
+      }
       let frames = shown.map { $0.convert($0.bounds, to: root) }
       return Self.readingOrder(Self.oneFramePerControl(frames.filter { !$0.isEmpty }))
     }

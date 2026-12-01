@@ -68,10 +68,8 @@ extension ComposerLayoutStyle {
   }
 
   /// Send and Stop's shape: a circle on touch, a rounded square in the Mac's pill.
-  var sendShape: RoundedRectangle {
-    self == .touch
-      ? RoundedRectangle(cornerRadius: sendCircle / 2, style: .circular)
-      : RoundedRectangle(cornerRadius: ComposerPillMetrics.buttonRadius, style: .continuous)
+  var sendCornerRadius: CGFloat {
+    self == .touch ? sendCircle / 2 : ComposerPillMetrics.buttonRadius
   }
 }
 

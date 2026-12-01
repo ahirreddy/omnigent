@@ -164,9 +164,7 @@
 
     /// Every control in reading order, on the current state of the view.
     private var freshControls: [CGRect] {
-      // SwiftUI rebuilds its focus proxies with the key loop, not when the view changes.
-      activeWindow.recalculateKeyViewLoop()
-      return controlFrames
+      controlFrames(including: { ($0 as? ComposerActionButton)?.isEnabled == true })
     }
 
     /// The buttons and fields in reading order, without the borderless menus. A disabled plain

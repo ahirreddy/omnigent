@@ -320,4 +320,47 @@
       }
     }
   #endif
+
+  extension ComposerControlTests {
+    @Test("A running turn routes the native button and its menu to the current harness intent")
+    func runningNativeChoices() throws {
+      var actions = log.actions
+      var delivered: [ComposerSendIntent] = []
+      actions.extras.submitToHarness = {
+        delivered.append($0)
+        return true
+      }
+      let model = ComposerScreenModel(
+        draft: "follow-up",
+        state: bare {
+          $0.isRunning = true
+          $0.canSteer = true
+          $0.prefersSteer = false
+        })
+      let screen = openComposer(model, actions)
+      defer { screen.close() }
+      let send = try #require(
+        screen.allViews.compactMap { $0 as? ComposerActionButton }
+          .first { $0.accessibilityIdentifier() == "composer-send" })
+      #expect(send.accessibilityLabel() == "Queue after this turn")
+      try screen.clickElement("composer-send")
+      let old = try #require(send.accessibilityCustomActions()?.first)
+      #expect(old.name == ComposerSendIntent.steer.label)
+      #expect(old.handler?() == true)
+      model.state.prefersSteer = true
+      screen.settle()
+      #expect(send.accessibilityLabel() == "Send now and steer")
+      #expect(old.handler?() == false)
+      let menu = try #require(send.menu)
+      #expect(menu.items.first?.title == ComposerSendIntent.queue.label)
+      menu.performActionForItem(at: 0)
+      model.state.availability = .unavailable(reason: "Waiting for host")
+      screen.settle()
+      #expect(!send.isEnabled)
+      #expect(send.accessibilityValue() as? String == "Waiting for host")
+      #expect(send.menu?.items.first?.isEnabled == false)
+      #expect(delivered == [.queue, .steer, .queue])
+      #expect(log.events.isEmpty)
+    }
+  }
 #endif

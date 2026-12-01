@@ -160,7 +160,6 @@ struct ComposerSendControls: View {
   let interrupt: (@MainActor () -> Void)?
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(\.composerLayoutStyle) private var layout
-  @Environment(\.colorScheme) private var colorScheme
 
   /// A pending request's Approve has Command-Return; Send gives it up and says so.
   private var approveOwnsCommandReturn: Bool { commandReturnOwner == .approve }
@@ -186,76 +185,34 @@ struct ComposerSendControls: View {
     }
   }
 
-  private var stopColors: (fill: Color, glyph: Color) {
-    colorScheme == .dark ? (Color(white: 0.92), .black) : (Color(white: 0.1), .white)
-  }
-
   private var stop: some View {
-    Button {
-      interrupt?()
-    } label: {
-      Group {
-        if state.isStopping {
-          ProgressView().controlSize(.small)
-        } else {
-          Image(systemName: "stop.fill").font(.caption.weight(.bold))
-            .accessibilityHidden(true)
-        }
-      }
-      // A filled shape with a square, always in reach while the agent works. Fixed colors, as
-      // glass would draw hierarchical styles vibrant (a washed-out gray).
-      .foregroundStyle(stopColors.glyph)
-      .frame(width: layout.sendCircle, height: layout.sendCircle)
-      .background(stopColors.fill, in: layout.sendShape)
-      .frame(width: layout.sendTarget, height: layout.sendTarget)
-      .contentShape(layout.sendShape)
-    }
-    .buttonStyle(.plain)
-    .keyboardShortcut(".", modifiers: .command)
-    .disabled(interrupt == nil || state.isStopping)
-    .help(layout == .touch ? "Stop" : "Stop (Esc)")
-    .accessibilityLabel("Stop")
-    .accessibilityHint("Stops the agent's current turn")
-    .accessibilityIdentifier("composer-stop")
+    let face = ComposerActionFace(
+      kind: .stop, title: "Stop", help: layout == .touch ? "Stop" : "Stop (Esc)",
+      hint: "Stops the agent's current turn", busy: state.isStopping)
+    return Button(face.title) { interrupt?() }
+      .buttonStyle(ComposerActionStyle(face: face))
+      .keyboardShortcut(".", modifiers: .command)
+      .disabled(interrupt == nil || state.isStopping)
   }
 
   private var send: some View {
     let intent = rules.intent
     let blocked = rules.blockedReason(for: intent)
-    return Button {
-      perform(intent)
-    } label: {
-      Group {
-        if state.delivery == .sending, blocked != nil {
-          ProgressView().controlSize(.small).tint(ThemeColor.onAccent)
-        } else {
-          Image(systemName: intent == .queue ? "text.append" : "arrow.up")
-            .font(.body.weight(.semibold))
-            .accessibilityHidden(true)
-        }
-      }
-      .foregroundStyle(blocked == nil ? ThemeColor.onAccent : ThemeColor.secondary)
-      .frame(width: layout.sendCircle, height: layout.sendCircle)
-      .background(blocked == nil ? Theme.accent : ThemeColor.hover, in: layout.sendShape)
-      .frame(width: layout.sendTarget, height: layout.sendTarget)
-      .contentShape(layout.sendShape)
+    let alternative = rules.alternative.map {
+      ComposerActionFace.Alternative(
+        intent: $0, title: $0.label ?? rules.title(for: $0),
+        enabled: rules.blockedReason(for: $0) == nil)
     }
-    .buttonStyle(.plain)
-    .keyboardShortcut(
-      approveOwnsCommandReturn ? nil : KeyboardShortcut(.return, modifiers: .command)
-    )
-    .disabled(blocked != nil)
-    .contextMenu {
-      if let alternative = rules.alternative {
-        Button(alternative.label ?? rules.title(for: alternative)) { perform(alternative) }
-          .disabled(rules.blockedReason(for: alternative) != nil)
-        Text("Option-Command-Return")
-      }
-    }
-    .help(sendHelp(blocked: blocked, intent: intent))
-    .accessibilityLabel(rules.title(for: intent))
-    .accessibilityValue(blocked ?? "")
-    .accessibilityIdentifier("composer-send")
+    let face = ComposerActionFace(
+      kind: .submit(intent), title: rules.title(for: intent),
+      help: sendHelp(blocked: blocked, intent: intent),
+      value: blocked, busy: state.delivery == .sending && blocked != nil, alternative: alternative)
+    return Button(face.title) { perform(intent) }
+      .buttonStyle(ComposerActionStyle(face: face, choose: perform))
+      .keyboardShortcut(
+        approveOwnsCommandReturn ? nil : KeyboardShortcut(.return, modifiers: .command)
+      )
+      .disabled(blocked != nil)
   }
 
   /// The tooltip; it names the request's Approve when that owns Command-Return.

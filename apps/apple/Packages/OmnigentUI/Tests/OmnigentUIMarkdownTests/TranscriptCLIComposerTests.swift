@@ -113,8 +113,7 @@
     func touchControls() throws {
       let screen = try composer(layoutStyle: .touch, draft: "ready")
       defer { screen.close() }
-      let send = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: send.midX, y: send.midY))
+      try screen.clickElement("composer-send")
       #expect(log.entries == ["send"])
     }
 

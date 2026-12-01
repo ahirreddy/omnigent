@@ -47,16 +47,46 @@
       window.rootViewController = host
       window.makeKeyAndVisible()
       host.view.layoutIfNeeded()
-      var pending = [try #require(host.view)]
+      guard let input: TouchComposerTextEditor.Input = control(in: window) else {
+        window.isHidden = true
+        throw EditorMissing()
+      }
+      return (window, input)
+    }
+
+    @MainActor
+    private func control<Control: UIView>(in root: UIView, id: String? = nil) -> Control? {
+      var pending = [root]
       while let view = pending.popLast() {
-        if let input = view as? TouchComposerTextEditor.Input { return (window, input) }
+        if let match = view as? Control, id == nil || match.accessibilityIdentifier == id {
+          return match
+        }
         pending.append(contentsOf: view.subviews)
       }
-      window.isHidden = true
-      throw EditorMissing()
+      return nil
     }
 
     private struct EditorMissing: Error {}
+
+    @Test(
+      "Touch submits the primary Queue action and exposes Send now to the menu and VoiceOver",
+      arguments: [390, 820])
+    @MainActor
+    func nativeTouchSubmit(width: Int) throws {
+      let model = Draft()
+      let (window, _) = try editor(model, width: width)
+      defer { window.isHidden = true }
+      let send: ComposerActionButton = try #require(control(in: window, id: "composer-send"))
+      #expect(send.bounds.width >= 44 && send.bounds.height >= 44)
+      #expect(send.accessibilityLabel == "Queue after this turn")
+      #expect(send.menu?.children.first?.title == ComposerSendIntent.steer.label)
+      #expect(!send.showsMenuAsPrimaryAction)
+      send.sendActions(for: .primaryActionTriggered)
+      let other = try #require(send.accessibilityCustomActions?.first)
+      #expect(other.name == ComposerSendIntent.steer.label)
+      #expect(other.actionHandler?(other) == true)
+      #expect(model.calls == ["queue", "send"])
+    }
 
     @Test(
       "iPhone and iPad edit selected text, preserve text undo, and distinguish software Return from keyboard submit",
