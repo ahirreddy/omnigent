@@ -33,6 +33,7 @@
     private var revealSelection = false
     private var didReveal = false
     private let fade = CAGradientLayer()
+    private var fadedEdges: UIRectEdge = []
     private typealias Source = UICollectionViewDiffableDataSource<Int, String>
     private lazy var source = Source(collectionView: self) { [weak self] list, path, id in
       let cell = list.dequeueReusableCell(withReuseIdentifier: "Tab", for: path)
@@ -182,23 +183,30 @@
 
     private func updateFade() {
       guard isScrollEnabled, bounds.width > 0 else {
-        layer.mask = nil
+        if layer.mask != nil { layer.mask = nil }
         return
       }
       let left = bounds.minX > 1
       let right = bounds.maxX < contentSize.width - 1
       guard left || right else {
-        layer.mask = nil
+        if layer.mask != nil { layer.mask = nil }
         return
       }
-      let edge = min(0.5, TabOverflowFade.width / bounds.width)
-      let solid = UIColor.black.cgColor
-      let clear = UIColor.clear.cgColor
+      let edges: UIRectEdge = left ? (right ? [.left, .right] : .left) : .right
+      let resized = fade.bounds.width != bounds.width
       CATransaction.begin()
       CATransaction.setDisableActions(true)
-      fade.frame = bounds
-      fade.colors = [left ? clear : solid, solid, solid, right ? clear : solid]
-      fade.locations = [0, edge, 1 - edge, 1].map { .init(value: Double($0)) }
+      if fade.frame != bounds { fade.frame = bounds }
+      if resized {
+        let edge = min(0.5, TabOverflowFade.width / bounds.width)
+        fade.locations = [0, edge, 1 - edge, 1].map { .init(value: Double($0)) }
+      }
+      if fadedEdges != edges {
+        let solid = UIColor.black.cgColor
+        let clear = UIColor.clear.cgColor
+        fade.colors = [left ? clear : solid, solid, solid, right ? clear : solid]
+        fadedEdges = edges
+      }
       if layer.mask !== fade { layer.mask = fade }
       CATransaction.commit()
     }

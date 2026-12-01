@@ -1,5 +1,7 @@
 #if os(iOS)
+  import CoreGraphics
   import OmnigentViewTesting
+  import QuartzCore
   import SwiftUI
   import Testing
   import UIKit
@@ -38,12 +40,18 @@
       #expect((1...12).contains(scrolling.visibleCells.count))
       #expect(scrolling.indexPathsForVisibleItems.contains(IndexPath(item: 0, section: 0)))
 
+      let fade = try #require(scrolling.layer.mask as? CAGradientLayer)
+      #expect((fade.colors as? [CGColor])?.first?.alpha == 1)
+      #expect((fade.colors as? [CGColor])?.last?.alpha == 0)
       model.tabs.selectedID = "item-159"
       let last = IndexPath(item: 157, section: 0)
       await screen.settle()
       let cell = try #require(scrolling.cellForItem(at: last))
       #expect(scrolling.indexPathsForVisibleItems.contains(last))
       #expect(cell.bounds.width == TabMetrics.selectedWidth)
+      #expect(scrolling.layer.mask === fade)
+      #expect((fade.colors as? [CGColor])?.first?.alpha == 0)
+      #expect((fade.colors as? [CGColor])?.last?.alpha == 1)
       #expect(pinned.contentOffset.x == 0)
       #expect(scrolling.visibleCells.count < 12)
 
@@ -128,9 +136,6 @@
     @Test("RTL tab controls mirror the pinned marks and actions follow a recycled cell")
     func mirroredFaces() async throws {
       let model = StripState(count: 160)
-      model.tabs.tabs[0].status = .needsYou
-      model.tabs.tabs[0].profileColor = .purple
-      model.tabs.tabs[0].agentControl = .active
       model.tabs.tabs[2].viewMode = .chat
       let spy = TabSpy()
       let screen = try InProcessWindow(
@@ -145,6 +150,11 @@
       let icon = try #require(
         (pinned.cellForItem(at: IndexPath(item: 0, section: 0)) as? MobileTabStripCell)?.contentView
           .subviews.compactMap { $0 as? MobileTabIcon }.first)
+      #expect(icon.subviews.count == 1)
+      model.tabs.tabs[0].status = .needsYou
+      model.tabs.tabs[0].profileColor = .purple
+      model.tabs.tabs[0].agentControl = .active
+      await screen.settle()
       let dots = icon.subviews.filter { !($0 is UIImageView) }.sorted {
         $0.frame.midY < $1.frame.midY
       }
