@@ -92,7 +92,8 @@
       let result = try #require(model.state.value)
       #expect(
         try screen.shows("\(result.matchCount) results in \(result.files.count) files"))
-      for file in result.files { #expect(try screen.shows(WorkspacePaths.name(of: file.path))) }
+      let headers = screen.allViews.compactMap { ($0 as? MacSearchFileCell)?.accessibilityLabel() }
+      #expect(Set(headers) == Set(result.files.map(\.path)))
       #expect(try !screen.shows("Results are partial."))
       var cut = result
       cut.truncated = true
@@ -146,7 +147,9 @@
       var opened: [ContentMatch] = []
       let screen = hosted(model) { opened.append($0) }
       defer { screen.close() }
-      let results = try #require(screen.controlFrames.last { $0.height > 100 })
+      let table = try #require(screen.allViews.compactMap { $0 as? SearchResultsTableView }.first)
+      let scroll = try #require(table.enclosingScrollView)
+      let results = scroll.convert(scroll.bounds, to: screen.host)
       try screen.click(CGPoint(x: results.midX, y: results.maxY - 10))
       try screen.press(keyCode: 125, characters: "\u{F701}")
       await flush(screen)
@@ -169,19 +172,91 @@
       let first = try #require(model.state.value?.files.first)
       let screen = hosted(model)
       defer { screen.close() }
-      let results = try #require(screen.controlFrames.last { $0.height > 100 })
-      let header = CGPoint(x: results.midX, y: results.minY + 30)
+      let table = try #require(screen.allViews.compactMap { $0 as? SearchResultsTableView }.first)
+      let headerRect = table.convert(table.rect(ofRow: 0), to: screen.host)
+      let header = CGPoint(x: headerRect.midX, y: headerRect.midY)
       let headerMenu = try #require(try screen.contextMenuUnder(header))
       try screen.choose("Copy Path", in: headerMenu)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == first.path)
       try screen.choose("Copy Absolute Path", in: headerMenu)
       let absolute = SampleWorkspaceDataSource().absoluteLocation(of: first.path)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == absolute)
-      let match = CGPoint(x: results.midX, y: results.minY + 55)
+      let matchRect = table.convert(table.rect(ofRow: 1), to: screen.host)
+      let match = CGPoint(x: matchRect.midX, y: matchRect.midY)
       let matchMenu = try #require(try screen.contextMenuUnder(match))
       #expect(matchMenu !== headerMenu)
       try screen.choose("Copy Path", in: matchMenu)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == first.path)
+    }
+  }
+  extension ContentSearchPanelTests {
+    @Test("a pinned file header keeps its menu while distant matches stay offscreen")
+    func pinnedMenu() async throws {
+      SystemSideEffects.reset()
+      let model = ContentSearchModel(source: SampleWorkspaceDataSource())
+      let groups = (0..<40).map { group in
+        let path = "Modules/Folder\(group)/Types.swift"
+        let matches = (0..<12).map { line in
+          ContentMatch(
+            path: path, line: UInt64(line + 1), column: 1, text: "type",
+            match: .init(start: 0, end: 4))
+        }
+        return ContentSearchFile(path: path, matches: matches)
+      }
+      model.restore(.init(files: groups))
+      let screen = hosted(model)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? SearchResultsTableView }.first)
+      let scroll = try #require(table.enclosingScrollView)
+      let header = 20 * 13
+      scroll.contentView.scroll(to: .init(x: 0, y: table.rect(ofRow: header + 4).minY))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      await flush(screen)
+      let visible = screen.allViews.compactMap { $0 as? MacSearchMatchCell }
+      #expect(visible.count < 40)
+      let row = try #require(table.rowView(atRow: header, makeIfNecessary: false))
+      #expect(row.isFloating)
+      let point = row.convert(.init(x: row.bounds.midX, y: row.bounds.midY), to: screen.host)
+      let menu = try #require(try screen.contextMenuUnder(point))
+      try screen.choose("Copy Path", in: menu)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == groups[20].path)
+    }
+
+    @Test("a refreshed match keeps its Unicode highlight, click and accessible action")
+    func refreshedMatch() async throws {
+      let path = "Sources/Find.swift"
+      let model = ContentSearchModel(source: SampleWorkspaceDataSource())
+      var match = ContentMatch(
+        path: path, line: 12, column: 3, text: "🍐 seed",
+        match: TextRange(start: 3, end: 7))
+      func publish() { model.restore(.init(files: [.init(path: path, matches: [match])])) }
+      publish()
+      var opened: [ContentMatch] = []
+      let screen = hosted(model) { opened.append($0) }
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? SearchResultsTableView }.first)
+      func row() throws -> MacSearchMatchCell {
+        try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? MacSearchMatchCell)
+      }
+      let cell = try row()
+      let highlighted = unsafe cell.preview.attribute(.backgroundColor, at: 3, effectiveRange: nil)
+      #expect(highlighted != nil)
+      let emoji = unsafe cell.preview.attribute(.backgroundColor, at: 1, effectiveRange: nil)
+      #expect(emoji == nil)
+      try screen.click(cell)
+      #expect(opened == [match])
+      match.text = "refreshed"
+      match.match = TextRange(start: 0, end: 200)
+      publish()
+      await flush(screen)
+      let current = try row()
+      #expect(table.selectedRow == 1)
+      #expect(current.preview.string == match.text)
+      let invalid = unsafe current.preview.attribute(.backgroundColor, at: 3, effectiveRange: nil)
+      #expect(invalid == nil)
+      #expect(current.accessibilityLabel() == "Line 12: refreshed")
+      #expect(current.accessibilityPerformPress())
+      #expect(opened.last == match)
     }
   }
 #endif

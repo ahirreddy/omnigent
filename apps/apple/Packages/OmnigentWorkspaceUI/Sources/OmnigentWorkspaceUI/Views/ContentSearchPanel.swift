@@ -138,115 +138,130 @@ public struct ContentSearchPanel: View {
   }
 
   private func matchList(_ result: ContentSearchResult) -> some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-          ForEach(result.files) { file in
-            Section {
-              ForEach(file.matches) { match in
-                MatchRow(match: match, isSelected: match.id == model.selection)
-                  .id(match.id)
-                  .contentShape(.rect)
-                  .accessibilityAddTraits(.isButton)
-                  .onTapGesture {
-                    model.selection = match.id
-                    field = .results
-                    onOpen(match)
-                  }
-                  .contextMenu { PathMenu(path: match.path, source: source, actions: actions) }
+    #if os(macOS)
+      MacSearchResultsTable(
+        result: result, model: model, source: source, actions: actions, onOpen: onOpen)
+    #else
+      mobileMatchList(result)
+    #endif
+  }
+
+  #if !os(macOS)
+    private func mobileMatchList(_ result: ContentSearchResult) -> some View {
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            ForEach(result.files) { file in
+              Section {
+                ForEach(file.matches) { match in
+                  MatchRow(match: match, isSelected: match.id == model.selection)
+                    .id(match.id)
+                    .contentShape(.rect)
+                    .accessibilityAddTraits(.isButton)
+                    .onTapGesture {
+                      model.selection = match.id
+                      field = .results
+                      onOpen(match)
+                    }
+                    .contextMenu { PathMenu(path: match.path, source: source, actions: actions) }
+                }
+              } header: {
+                FileMatchesHeader(file: file)
+                  .contextMenu { PathMenu(path: file.path, source: source, actions: actions) }
               }
-            } header: {
-              FileMatchesHeader(file: file)
-                .contextMenu { PathMenu(path: file.path, source: source, actions: actions) }
             }
           }
         }
-      }
-      .focusable()
-      .focused($field, equals: .results)
-      .focusEffectDisabled()
-      .onKeyPress(.upArrow) {
-        model.moveSelection(by: -1)
-        return .handled
-      }
-      .onKeyPress(.downArrow) {
-        model.moveSelection(by: 1)
-        return .handled
-      }
-      .onKeyPress(.return) {
-        if let match = model.matches.first(where: { $0.id == model.selection }) { onOpen(match) }
-        return .handled
-      }
-      .onChange(of: model.selection) { _, selection in
-        if let selection { proxy.scrollTo(selection) }
+        .focusable()
+        .focused($field, equals: .results)
+        .focusEffectDisabled()
+        .onKeyPress(.upArrow) {
+          model.moveSelection(by: -1)
+          return .handled
+        }
+        .onKeyPress(.downArrow) {
+          model.moveSelection(by: 1)
+          return .handled
+        }
+        .onKeyPress(.return) {
+          if let match = model.matches.first(where: { $0.id == model.selection }) { onOpen(match) }
+          return .handled
+        }
+        .onChange(of: model.selection) { _, selection in
+          if let selection { proxy.scrollTo(selection) }
+        }
       }
     }
-  }
+
+  #endif
 
   private func submit() {
     Task { await model.search() }
   }
 }
 
-private struct FileMatchesHeader: View {
-  let file: ContentSearchFile
+#if !os(macOS)
+  private struct FileMatchesHeader: View {
+    let file: ContentSearchFile
 
-  var body: some View {
-    HStack(spacing: 6) {
-      Image(systemName: FileIcons.symbol(forName: WorkspacePaths.name(of: file.path)))
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Text(WorkspacePaths.name(of: file.path))
-        .font(.system(size: 12, weight: .semibold))
-      Text(WorkspacePaths.directory(of: file.path))
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
+    var body: some View {
+      HStack(spacing: 6) {
+        Image(systemName: FileIcons.symbol(forName: WorkspacePaths.name(of: file.path)))
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+        Text(WorkspacePaths.name(of: file.path))
+          .font(.system(size: 12, weight: .semibold))
+        Text(WorkspacePaths.directory(of: file.path))
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.head)
+        Spacer(minLength: 4)
+        Text("\(file.matches.count)")
+          .font(.system(size: 10, weight: .semibold))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 1)
+          .background(.quaternary, in: .capsule)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(.bar)
+    }
+  }
+
+  private struct MatchRow: View {
+    let match: ContentMatch
+    let isSelected: Bool
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(String(match.line))
+          .font(WorkspaceTheme.gutter)
+          .foregroundStyle(.tertiary)
+          .frame(minWidth: 28, alignment: .trailing)
+        Text(
+          Highlighting.marked(
+            match.text, range: match.match.utf16Range(in: match.text),
+            background: WorkspaceTheme.matchBackground(scheme))
+        )
+        .font(WorkspaceTheme.code)
         .lineLimit(1)
-        .truncationMode(.head)
-      Spacer(minLength: 4)
-      Text("\(file.matches.count)")
-        .font(.system(size: 10, weight: .semibold))
-        .padding(.horizontal, 6)
-        .padding(.vertical, 1)
-        .background(.quaternary, in: .capsule)
-    }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 4)
-    .background(.bar)
-  }
-}
-
-private struct MatchRow: View {
-  let match: ContentMatch
-  let isSelected: Bool
-
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(String(match.line))
-        .font(WorkspaceTheme.gutter)
-        .foregroundStyle(.tertiary)
-        .frame(minWidth: 28, alignment: .trailing)
-      Text(
-        Highlighting.marked(
-          match.text, range: match.match.utf16Range(in: match.text),
-          background: WorkspaceTheme.matchBackground(scheme))
+        .truncationMode(.tail)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 3)
+      .background(
+        isSelected ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.22)) : AnyShapeStyle(.clear)
       )
-      .font(WorkspaceTheme.code)
-      .lineLimit(1)
-      .truncationMode(.tail)
-      Spacer(minLength: 0)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel("Line \(match.line): \(match.text)")
     }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 3)
-    .background(
-      isSelected ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.22)) : AnyShapeStyle(.clear)
-    )
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Line \(match.line): \(match.text)")
   }
-}
+
+#endif
 
 #Preview("Content search") {
   @Previewable @State var model = WorkspaceSamples.searchedModel()
