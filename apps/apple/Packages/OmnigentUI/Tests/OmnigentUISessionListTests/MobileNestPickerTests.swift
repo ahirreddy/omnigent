@@ -67,7 +67,8 @@
       #expect(cell.accessibilityIdentifier == "nest-destination-\(FamilyFixture.implementation.id)")
       #expect(!controller.tableView(table, canPerformPrimaryActionForRowAt: second))
       #expect(!controller.tableView(table, canFocusRowAt: second))
-      #expect(window.views(UIActivityIndicatorView.self).contains(where: \.isAnimating))
+      let searching = window.views(UIActivityIndicatorView.self).contains(where: \.isAnimating)
+      #expect(searching)
       update(
         [FamilyFixture.implementation],
         results: .init(found: [FamilyFixture.coordinator], failed: true))
