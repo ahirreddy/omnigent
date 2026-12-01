@@ -61,7 +61,25 @@
       input.setMarkedText(
         "文", selectedRange: NSRange(location: 1, length: 0),
         replacementRange: NSRange(location: NSNotFound, length: 0))
+      let caret = input.selectedRange()
+      model.state.queue.append(QueuedMessage(id: "next", text: "review this"))
+      let receipt = HarnessQueuedPrompt(id: "receipt", text: "from the harness", action: "start")
+      model.state.harnessQueue = [receipt]
+      screen.settle()
+      let send = try #require(
+        screen.allViews.compactMap { $0 as? MacDecisionButton }.first {
+          $0.accessibilityIdentifier() == "queued-send-now-next"
+        })
+      #expect(send.accessibilityPerformPress())
+      #expect(log.events == ["sendNow:next"])
+      model.state.queue.removeLast()
+      model.state.activePrompt = receipt.text
+      model.state.harnessQueue = []
+      screen.settle()
+      #expect(screen.window.firstResponder === input)
       #expect(input.hasMarkedText())
+      #expect(input.selectedRange() == caret)
+
       let first = try enter(repeating: false)
       #expect(input.owner?.handle(first) == false)
       #expect(model.draft == "more")
@@ -69,9 +87,9 @@
       #expect(model.draft == "more文")
       try screen.pressReturn()
       input.keyDown(with: try enter(repeating: true))
-      #expect(log.events == ["queueDraft"])
+      #expect(log.events == ["sendNow:next", "queueDraft"])
       try screen.pressReturn([.command, .option])
-      #expect(log.events == ["queueDraft", "send"])
+      #expect(log.events == ["sendNow:next", "queueDraft", "send"])
     }
 
     @Test("Sizing tracks CLI font changes, available width, bounds and the final caret line")

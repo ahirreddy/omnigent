@@ -11,6 +11,7 @@ struct QueueStrip: View {
   let canSteer: Bool
   let actions: ComposerExtraActions
 
+  @Environment(\.locale) private var locale
   @State private var editingID: String?
   @State private var editText = ""
   @FocusState private var isEditorFocused: Bool
@@ -50,28 +51,27 @@ struct QueueStrip: View {
   }
 
   private func row(_ message: QueuedMessage) -> some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-        // Keep enough of the message visible before sharing its line with controls.
-        messageSummary(message)
-          .frame(idealWidth: 144, maxWidth: .infinity, alignment: .leading)
+    let controls = controls(for: message)
+    return QueuedMessageLayout(spacing: Theme.Spacing.small) {
+      messageSummary(message)
+      FlowLayout(spacing: Theme.Spacing.small) {
         stateLabel(message.state)
-        HStack(spacing: Theme.Spacing.small) { buttons(message) }
-      }
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        messageSummary(message)
-        FlowLayout(spacing: Theme.Spacing.small) {
-          stateLabel(message.state)
-          buttons(message)
+        ForEach(controls, id: \.self) { kind in
+          QueuedMessageButton(kind: kind, messageID: message.id, running: isRunning) {
+            perform(kind, for: message)
+          }
         }
       }
     }
     .labelStyle(.titleAndIcon)
-    .buttonStyle(.borderless)
     .controlSize(.small)
     .tint(.secondary)
     .contextMenu {
-      buttons(message)
+      ForEach(controls, id: \.self) { kind in
+        Button(kind.title(in: locale), systemImage: kind.symbol) { perform(kind, for: message) }
+          .help(kind.help(running: isRunning, locale: locale))
+          .accessibilityIdentifier(kind.identifier(for: message.id))
+      }
       if canReorder(message), let index = queue.firstIndex(of: message) {
         Button("Move Up", systemImage: "arrow.up.to.line") {
           actions.moveQueued?(IndexSet([index]), index - 1)
@@ -131,22 +131,26 @@ struct QueueStrip: View {
     return (from, from < to ? to + 1 : to)
   }
 
-  @ViewBuilder
-  private func buttons(_ message: QueuedMessage) -> some View {
-    if actions.editQueued != nil, canEdit(message) {
-      Button("Edit", systemImage: "pencil") { beginEditing(message) }
-        .help("Edit this queued message")
-        .accessibilityIdentifier("queued-edit-\(message.id)")
+  private func controls(for message: QueuedMessage) -> [QueuedMessageAction] {
+    guard message.state != .sending else { return [] }
+    var controls = [QueuedMessageAction]()
+    if actions.editQueued != nil { controls.append(.edit) }
+    if actions.sendQueuedNow != nil {
+      switch message.state {
+      case .failed: controls.append(.retry)
+      case .queued where !isRunning || canSteer: controls.append(.sendNow)
+      default: break
+      }
     }
-    if let sendNow = actions.sendQueuedNow, let title = sendTitle(message) {
-      Button(title, systemImage: "arrow.up") { sendNow(message) }
-        .help(sendHelp(message))
-        .accessibilityIdentifier("queued-send-now-\(message.id)")
-    }
-    if let remove = actions.removeQueued, message.state != .sending {
-      Button("Remove", systemImage: "xmark") { remove(message) }
-        .help("Remove from the queue")
-        .accessibilityIdentifier("queued-remove-\(message.id)")
+    if actions.removeQueued != nil { controls.append(.remove) }
+    return controls
+  }
+
+  private func perform(_ control: QueuedMessageAction, for message: QueuedMessage) {
+    switch control {
+    case .edit: beginEditing(message)
+    case .sendNow, .retry: actions.sendQueuedNow?(message)
+    case .remove: actions.removeQueued?(message)
     }
   }
 
@@ -194,28 +198,6 @@ struct QueueStrip: View {
         .help(message)
         .accessibilityValue(message)
     }
-  }
-
-  private func canEdit(_ message: QueuedMessage) -> Bool {
-    switch message.state {
-    case .queued, .failed, .waitingForHost: true
-    case .sending: false
-    }
-  }
-
-  /// "Send now" steers the running turn; "Retry" resends a failure; nothing while sending, or
-  /// while a turn runs on a harness that cannot take mid-turn input (it sends after the turn).
-  private func sendTitle(_ message: QueuedMessage) -> String? {
-    switch message.state {
-    case .sending, .waitingForHost: nil
-    case .failed: "Retry"
-    case .queued: isRunning && !canSteer ? nil : "Send now"
-    }
-  }
-
-  private func sendHelp(_ message: QueuedMessage) -> String {
-    if case .failed = message.state { return "Send this message again" }
-    return isRunning ? "Send now and steer the running turn" : "Send now"
   }
 
   private func beginEditing(_ message: QueuedMessage) {
