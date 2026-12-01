@@ -31,7 +31,14 @@ struct PaneArrangementPreviewTests {
     let original = try #require(view.buttons["b"])
     show(tree.arranged(.rows), focus: "b", revision: "new")
     #expect(view.buttons["b"] === original)
-    view.activate("b")
+    #if os(macOS)
+      #expect(original.accessibilityPerformPress())
+      original.isEnabled = false
+      #expect(!original.accessibilityPerformPress())
+      original.isEnabled = true
+    #else
+      view.activate("b")
+    #endif
     #expect(selected == ["b new"])
     view.drag("a", to: CGPoint(x: 200, y: 150), commit: false)
     #expect(moves.isEmpty)

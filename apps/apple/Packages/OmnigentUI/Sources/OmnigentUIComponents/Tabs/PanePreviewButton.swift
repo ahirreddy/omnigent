@@ -2,7 +2,7 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
-  typealias PanePreviewButtonBase = NSButton
+  typealias PanePreviewButtonBase = MacPressButton
 #else
   import UIKit
   typealias PanePreviewButtonBase = UIButton
