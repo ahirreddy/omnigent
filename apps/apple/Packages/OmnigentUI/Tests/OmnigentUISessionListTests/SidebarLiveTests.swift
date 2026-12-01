@@ -215,13 +215,20 @@ struct SidebarArrangementTests {
       #expect(try screen.shownText().contains("3"), "its requests")
     }
 
-    @Test("A collapsed folder's header marks a session inside it that needs the user now")
-    func collapsedFolderMarker() throws {
+    @Test(
+      "A collapsed folder's header marks a session inside it that needs the user now",
+      arguments: [false, true])
+    func collapsedFolderMarker(native: Bool) throws {
       var state = SidebarFixture.state
       state.projects = [SessionProject(id: "p", name: "Work", sessionIds: ["beta"])]
       let spy = SidebarSpy(state)
       let source = SidebarLiveSource()
-      let screen = sidebar(spy, source)
+      var actions = spy.actions
+      actions.live = source.live
+      let screen = OffscreenWindow(
+        AnyView(
+          SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, native)),
+        width: 340, height: 800)
       defer { screen.close() }
       #expect(try screen.shows("Work") && !screen.shows("Beta"), "the folder is collapsed")
       let labels = try needsYouLabels(screen)
@@ -230,7 +237,19 @@ struct SidebarArrangementTests {
       beta.attention = .needsYou
       source.rows["beta"] = SidebarRowContent(session: beta)
       screen.settle()
-      #expect(try needsYouLabels(screen) == labels + 1, "the folder's, beside the filter's title")
+      if native {
+        let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first)
+        #expect(
+          MainLoop.settle(until: {
+            cell.activity.marker == .needsYou(requests: 1) && !cell.activity.isHidden
+          }
+          ))
+        #expect(cell.accessibilityValue() as? String == "Needs you")
+        source.rows["beta"] = SidebarRowContent(session: SidebarFixture.beta)
+        #expect(MainLoop.settle(until: { cell.accessibilityValue() as? String != "Needs you" }))
+      } else {
+        #expect(try needsYouLabels(screen) == labels + 1, "the folder's, beside the filter's title")
+      }
     }
 
     @Test("Delete archives the open session only if it can be archived now")

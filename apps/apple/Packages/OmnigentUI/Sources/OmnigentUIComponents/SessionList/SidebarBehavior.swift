@@ -157,7 +157,7 @@ struct SidebarHiddenMarker: View {
     return marker
   }
 
-  private var marker: SidebarMarker? {
+  var marker: SidebarMarker? {
     SidebarMarker.strongest(sessions.map { live?.row($0.id, false) ?? state.rowContent($0) })
   }
 }

@@ -120,7 +120,7 @@ struct ProjectFolder<Row: View>: View {
     }
   }
 
-  private func toggle() {
+  func toggle() {
     withAnimation { isExpanded.toggle() }
   }
 
@@ -145,7 +145,7 @@ struct ProjectFolder<Row: View>: View {
   }
 
   /// The project menu, with Show All Sessions for this folder.
-  private var folderMenu: ProjectMenu {
+  var folderMenu: ProjectMenu {
     var menu = menu
     menu.showAll = Binding(get: { pages.showsAll }, set: pages.setShowsAll)
     return menu

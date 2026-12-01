@@ -78,3 +78,32 @@ struct SidebarProjectBox: View {
       .accessibilityHidden(true)
   }
 }
+
+#if os(macOS)
+  extension SidebarBoxPart {
+    func draw(in bounds: CGRect, context: CGContext) {
+      let inset = Theme.Spacing.medium + SidebarBoxMetrics.inset
+      let top = opens ? SidebarBoxMetrics.gap : 0
+      let bottom = closes ? SidebarBoxMetrics.gap : 0
+      let fill = CGRect(
+        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bottom)
+      guard !fill.isEmpty else { return }
+      context.saveGState()
+      defer { context.restoreGState() }
+      context.clip(to: fill)
+      context.setFillColor(NSColor(SidebarBoxMetrics.fill).cgColor)
+      context.addPath(shape.path(in: fill).cgPath)
+      context.fillPath()
+      guard let edge = SidebarBoxMetrics.edge else { return }
+      let reach = SidebarBoxMetrics.radius
+      let start = opens ? 0 : reach
+      let end = closes ? 0 : reach
+      let border = CGRect(
+        x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
+      context.setStrokeColor(NSColor(edge).cgColor)
+      context.setLineWidth(1)
+      context.addPath(shape.inset(by: 0.5).path(in: border).cgPath)
+      context.strokePath()
+    }
+  }
+#endif

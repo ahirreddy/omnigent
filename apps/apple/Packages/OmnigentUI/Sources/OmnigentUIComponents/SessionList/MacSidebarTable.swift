@@ -26,6 +26,7 @@
       var destination: SidebarDestination?
       var title: String?
       var navigation: MacSidebarNavigationSource?
+      var projectFolder: (@MainActor () -> MacSidebarProjectSource)?
       var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView
     }
@@ -127,6 +128,8 @@
           guard self.rows.indices.contains(index) else { return }
           if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
             self.configureSession(cell, at: index, in: table)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
+            self.configureProject(cell, at: index)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNavigationCell {
             self.configureNavigation(cell, at: index, in: table)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarCell {
@@ -167,6 +170,15 @@
           configureSession(cell, at: row, in: tableView)
           return cell
         }
+        if rows[row].projectFolder != nil {
+          let id = NSUserInterfaceItemIdentifier("sidebar-project-folder")
+          let cell =
+            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarProjectCell
+            ?? MacSidebarProjectCell()
+          cell.identifier = id
+          configureProject(cell, at: row)
+          return cell
+        }
         if rows[row].navigation != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-navigation")
           let cell =
@@ -183,6 +195,15 @@
         cell.identifier = identifier
         cell.show(rows[row], environment: environment)
         return cell
+      }
+
+      private func configureProject(
+        _ cell: MacSidebarProjectCell, at index: Int
+      ) {
+        guard let source = rows[index].projectFolder?() else { return }
+        cell.show(source, environment: environment, fontSize: navigationFonts.body) { [weak self] in
+          self?.select(.project(source.project.id))
+        }
       }
 
       private func configureNavigation(
@@ -222,11 +243,9 @@
       func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (
         any NSPasteboardWriting
       )? {
-        guard
-          let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
-            as? MacSidebarSessionCell
-        else { return nil }
-        return cell.dragWriter()
+        let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
+        if let folder = cell as? MacSidebarProjectCell { return folder.dragWriter() }
+        return (cell as? MacSidebarSessionCell)?.dragWriter()
       }
 
       @objc func doubleClick(_ table: NSTableView) {

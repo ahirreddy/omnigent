@@ -37,6 +37,14 @@
         height: 800)
       defer { screen.close() }
       #expect((screen.list is MacSidebarListView) == native)
+      if native {
+        let table = try #require(screen.list)
+        let folder = try #require(
+          table.view(atColumn: 0, row: workRow, makeIfNecessary: true) as? MacSidebarProjectCell)
+        #expect(
+          folder.dragWriter()?.string(forType: .string) == SidebarDragItem.project("p1").payload)
+        #expect(folder.accessibilityLabel() == "Work")
+      }
       try screen.clickRow(workRow)
       #expect(spy.selection == .project("p1"))
       #expect(expanded()?.contains("p1") != true, "opening the board leaves the folder closed")
@@ -47,6 +55,26 @@
       #expect(spy.selection == .project("p1"), "the button leaves the board open")
       try screen.clickListElement("sidebar-project-toggle-p1")
       #expect(MainLoop.settle(until: { expanded()?.isEmpty == true }))
+    }
+
+    @Test("Placeholder folders keep disclosure and omit the project menu, drag and create actions")
+    func placeholder() throws {
+      let spy = spy(boards: true)
+      spy.state.projects[0].isPlaceholder = true
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+      )
+      defer { screen.close() }
+      let row = try #require(
+        screen.list?.view(atColumn: 0, row: workRow, makeIfNecessary: true)
+          as? MacSidebarProjectCell)
+      #expect(row.dragWriter() == nil)
+      #expect(row.registeredDraggedTypes.isEmpty)
+      #expect(row.accessibilityCustomActions()?.isEmpty != false)
+      #expect(try screen.menu(ofRow: workRow) == nil)
+      #expect(row.accessibilityPerformPress())
+      #expect(MainLoop.settle(until: { expanded() == "p1" }))
+      #expect(spy.selection != .project("p1"))
     }
 
     @Test(

@@ -93,6 +93,9 @@
             visible.entry = entry
             return AnyView(visible)
           }
+          if case .folder = entry {
+            row.projectFolder = { (folder ?? projectGroup(project, index: index)).nativeHeader }
+          }
           if case .session(let session) = entry, let folder,
             case .standalone = folder.layout.family(of: session)
           {
