@@ -84,23 +84,37 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
   /// Where tagged `@` paths sit (the web's `findMentionTokens`): a token starts a word and ends
   /// at whitespace, punctuation or the end; a longer token wins over one it contains.
   static func mentions(in draft: String, paths: [String]) -> [Range<Int>] {
-    guard !paths.isEmpty else { return [] }
-    let characters = Array(draft)
+    let bytes = draft.utf8
+    guard !paths.isEmpty, let first = bytes.firstIndex(of: UInt8(ascii: "@")),
+      let last = bytes.lastIndex(of: UInt8(ascii: "@"))
+    else { return [] }
+    let tokens = Set(paths.map { "@\($0)" }).map(Array.init).sorted { $0.count > $1.count }
+    let firstIndex = String.Index(first, within: draft) ?? draft.startIndex
+    let lastIndex = String.Index(last, within: draft) ?? draft.endIndex
+    // Keep the adjacent characters for word boundaries and match paths by whole graphemes.
+    let lower = firstIndex == draft.startIndex ? firstIndex : draft.index(before: firstIndex)
+    let upper =
+      draft.index(
+        lastIndex, offsetBy: (tokens.first?.count ?? 0) + 1, limitedBy: draft.endIndex
+      ) ?? draft.endIndex
+    let characters = Array(draft[lower..<upper])
     let starts = characters.indices.filter { index in
       characters[index].unicodeScalars.first == "@"
         && (index == 0 || characters[index - 1].isWhitespace)
     }
     guard !starts.isEmpty else { return [] }
-    let tokens = Set(paths.map { "@\($0)" }).sorted { $0.count > $1.count }
+    let offset = draft.distance(from: draft.startIndex, to: lower)
+    var occupied = Array(repeating: false, count: characters.count)
     var ranges: [Range<Int>] = []
-    for token in tokens {
-      let needle = Array(token)
-      for start in starts where needle.count <= characters.count - start {
-        guard characters[start..<start + needle.count].elementsEqual(needle) else { continue }
+    for needle in tokens {
+      for start in starts where needle.count <= characters.count - start && !occupied[start] {
         let end = start + needle.count
-        guard end == characters.count || endsToken(characters[end]) else { continue }
-        guard !ranges.contains(where: { $0.overlaps(start..<end) }) else { continue }
-        ranges.append(start..<end)
+        guard characters[start..<end].elementsEqual(needle),
+          end == characters.count || endsToken(characters[end]),
+          !occupied[start..<end].contains(true)
+        else { continue }
+        for index in start..<end { occupied[index] = true }
+        ranges.append((start + offset)..<(end + offset))
       }
     }
     return ranges.sorted { $0.lowerBound < $1.lowerBound }

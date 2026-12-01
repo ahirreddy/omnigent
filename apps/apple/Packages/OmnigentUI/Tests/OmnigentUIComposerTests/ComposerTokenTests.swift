@@ -81,6 +81,18 @@ struct ComposerTokenTests {
       ])
   }
 
+  @Test("Tagged filenames match Unicode characters and the longest overlapping path")
+  func taggedFilenames() {
+    let draft = "🧑🏽‍💻 e\u{301} @cafe\u{301}.swift 📎 @one @two longer"
+    let paths = ["café.swift", "one @two", "two longer"]
+    #expect(ComposerTokens.mentions(in: draft, paths: paths) == [4..<15, 23..<34])
+    #expect(ComposerTokens.mentions(in: "\u{0600}@x @x", paths: ["x"]) == [3..<5])
+    let padding = String(repeating: "🙂 ", count: 1_000)
+    let text = padding + "x@a @a. @ab" + padding
+    #expect(ComposerTokens.mentions(in: text, paths: ["a"]) == [2004..<2006])
+    #expect(ComposerTokens.mentions(in: padding, paths: ["a"]).isEmpty)
+  }
+
   #if os(macOS)
     @Test("A composer with its completion list open claims Escape, and one without doesn't")
     func claimsEscape() throws {
