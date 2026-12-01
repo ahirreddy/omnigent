@@ -10,7 +10,7 @@ import SwiftUI
 
 final class ComposerActionButton: ComposerPlatformButton {
   private var face: ComposerActionFace?
-  private var appearance: ComposerActionAppearance?
+  private var faceStyle: ComposerActionAppearance?
   private var press: (() -> Void)?
   private var choose: ((ComposerSendIntent) -> Void)?
   #if os(macOS)
@@ -44,10 +44,10 @@ final class ComposerActionButton: ComposerPlatformButton {
     self.choose = choose
     let style = ComposerActionAppearance(face: next, environment: environment)
     isEnabled = environment.isEnabled
-    guard face != next || appearance != style else { return }
+    guard face != next || faceStyle != style else { return }
     let menuChanged = face?.alternative != next.alternative
     face = next
-    appearance = style
+    faceStyle = style
     updateSymbol(next, style: style)
     updateProgress(next.busy && !style.reducedMotion)
     if menuChanged { updateAlternative(next.alternative) }
@@ -129,7 +129,11 @@ final class ComposerActionButton: ComposerPlatformButton {
 
   private func animateProgress() {
     #if os(macOS)
-      if window != nil { progress?.startAnimation(nil) } else { progress?.stopAnimation(nil) }
+      if unsafe window != nil {
+        progress?.startAnimation(nil)
+      } else {
+        progress?.stopAnimation(nil)
+      }
     #else
       if window != nil { progress?.startAnimating() } else { progress?.stopAnimating() }
     #endif
@@ -145,11 +149,11 @@ final class ComposerActionButton: ComposerPlatformButton {
 
   #if os(macOS)
     override func draw(_ dirtyRect: NSRect) {
-      if let appearance {
-        NSColor(Color(appearance.fill)).setFill()
+      if let faceStyle {
+        NSColor(Color(faceStyle.fill)).setFill()
         NSBezierPath(
-          roundedRect: appearance.rect(in: bounds), xRadius: appearance.radius,
-          yRadius: appearance.radius
+          roundedRect: faceStyle.rect(in: bounds), xRadius: faceStyle.radius,
+          yRadius: faceStyle.radius
         ).fill()
       }
       super.draw(dirtyRect)
@@ -193,9 +197,9 @@ final class ComposerActionButton: ComposerPlatformButton {
     }
   #else
     override func draw(_ rect: CGRect) {
-      if let appearance {
-        UIColor(Color(appearance.fill)).setFill()
-        UIBezierPath(roundedRect: appearance.rect(in: bounds), cornerRadius: appearance.radius)
+      if let faceStyle {
+        UIColor(Color(faceStyle.fill)).setFill()
+        UIBezierPath(roundedRect: faceStyle.rect(in: bounds), cornerRadius: faceStyle.radius)
           .fill()
       }
       super.draw(rect)
