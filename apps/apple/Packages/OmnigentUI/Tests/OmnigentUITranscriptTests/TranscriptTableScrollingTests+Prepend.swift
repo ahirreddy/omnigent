@@ -9,7 +9,7 @@
   extension TranscriptTableScrollingTests {
     @Test("Replacing the displayed turns at the same scroll position moves the rail selection")
     func replacedVisibleTurns() async throws {
-      let conversation = session(turns: 3)
+      let conversation = session(turns: 14)
       let (driver, controller) = try await screen(conversation, renderer: .textKit)
       let window = driver.screen
       defer { window.close() }
@@ -19,17 +19,16 @@
           $0.accessibilityIdentifier().hasPrefix(prefix) && $0.isAccessibilitySelected()
         }?.accessibilityIdentifier()
       }
+      controller.show("a15", at: .top)
+      try await letTasksRun(window)
       let before = try #require(selectedTurn())
       let range = controller.visibleRange
-      conversation.state.rows = conversation.state.rows.map { row in
-        var renamed = row
-        renamed.id = "replaced-" + row.id
-        return renamed
-      }
+      let oldID = String(before.dropFirst(prefix.count))
+      let index = try #require(conversation.state.rows.firstIndex { $0.id == oldID })
+      conversation.state.rows[index].id = "replaced-" + oldID
       conversation.state.revision += 1
       try await letTasksRun(window, milliseconds: 200)
       #expect(controller.visibleRange == range)
-      let oldID = String(before.dropFirst(prefix.count))
       #expect(selectedTurn() == TurnRailContent.identifier("replaced-" + oldID))
     }
 
