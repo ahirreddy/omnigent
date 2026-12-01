@@ -67,23 +67,23 @@ public struct ComposerView: View {
   }
 
   /// What the draft's tints follow.
-  private var tokens: ComposerTokenSource {
+  private func tokens(isShell: Bool) -> ComposerTokenSource {
     ComposerTokenSource(
-      commands: state.slashCommands, isShell: shellHint != nil,
+      commands: state.slashCommands, isShell: isShell,
       mentions: state.mentions
         + pasted.names(in: state.attachments, target: actions.extras.pasteTarget))
   }
 
   /// The touch bar at rest: one row until the user focuses it or there is something to send. A
   /// new session stays open: the agent and model are chosen before the first send.
-  private var isCollapsed: Bool {
+  private func collapsed(using rules: ComposerSendRules) -> Bool {
     layout == .touch && state.purpose == .session && !isFocused && !isExpanded
       && !rules.hasContent
   }
 
   /// The context tray: whenever the bar is open (always on the Mac and on a new session), or
   /// when it warns that nothing can run there.
-  private var showsTray: Bool {
+  private func showsTray(isCollapsed: Bool) -> Bool {
     guard state.tray != nil || state.context != nil else { return false }
     return !isCollapsed || state.context?.unavailableReason != nil
   }
@@ -93,12 +93,14 @@ public struct ComposerView: View {
     if layout == .touch, state.isReadOnly {
       ReadOnlyComposerBar(reason: state.availability.reason, fork: actions.extras.forkToContinue)
     } else {
-      composer
+      composer(rules: rules)
     }
   }
 
-  private var composer: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+  private func composer(rules: ComposerSendRules) -> some View {
+    let isCollapsed = collapsed(using: rules)
+    let parts = controls(rules: rules)
+    return VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       DeliveryBanner(
         delivery: state.delivery, acknowledge: actions.acknowledgeUncertainDelivery,
         dismiss: actions.dismissDeliveryError,
@@ -117,7 +119,7 @@ public struct ComposerView: View {
           queue: state.queue, isRunning: state.isRunning, canSteer: state.canSteer,
           actions: actions.extras)
       }
-      if showsTray, layout == .touch {
+      if layout == .touch, showsTray(isCollapsed: isCollapsed) {
         ComposerTrayView(
           tray: state.tray ?? ComposerTray(), context: state.context, actions: actions.extras,
           showsContextDetails: showsContextDetails
@@ -144,7 +146,7 @@ public struct ComposerView: View {
         if layout == .card {
           ComposerPillLayout(spacing: Theme.Spacing.extraSmall) {
             ZStack { parts.pillLeading }.frame(height: ComposerPillMetrics.row)
-            editor
+            editor(rules: rules)
               .padding(.vertical, Theme.Spacing.small - Theme.Spacing.tiny)
               .frame(minHeight: ComposerPillMetrics.row)
             parts.pillTrailing.frame(height: ComposerPillMetrics.row)
@@ -153,14 +155,14 @@ public struct ComposerView: View {
           // The editor keeps one place in the tree whether the bar is collapsed or open, so
           // focusing it (which opens the bar) never recreates it.
           HStack(alignment: .center, spacing: Theme.Spacing.tiny) {
-            if isCollapsed { collapsedLeading }
-            editor
-            if isCollapsed { collapsedTrailing }
+            if isCollapsed { parts.collapsedLeading }
+            editor(rules: rules)
+            if isCollapsed { parts.collapsedTrailing }
           }
-          if !isCollapsed { toolbar }
+          if !isCollapsed { parts }
         }
       }
-      .padding(cardPadding)
+      .padding(cardPadding(isCollapsed: isCollapsed))
       .modifier(
         ComposerCardSurface(
           layout: layout, isTargeted: isDropTargeted, isFocused: isFocused,
@@ -168,7 +170,7 @@ public struct ComposerView: View {
       )
       .overlay {
         // A shell command rings the card in the accent, as the web's composer does.
-        if shellHint != nil { ComposerShellRing() }
+        if rules.state.shellHint != nil { ComposerShellRing() }
       }
       .overlay(alignment: .top) {
         if let modeHUD {
@@ -179,7 +181,7 @@ public struct ComposerView: View {
         }
       }
       .animation(reduceMotion ? nil : Theme.Motion.feedback, value: modeHUD)
-      if let hint = shellHint {
+      if let hint = rules.state.shellHint {
         ComposerShellHintRow(hint: hint)
       }
       if layout == .card {
@@ -213,7 +215,7 @@ public struct ComposerView: View {
       }
     #endif
     .readingPostureFocus($isFocused, focusRequest: focusRequest)
-    .preference(key: ComposerClaimsEscape.self, value: keyboard.claimsEscape)
+    .preference(key: ComposerClaimsEscape.self, value: keyboard(rules: rules).claimsEscape)
     .task(id: modeHUD) { await clearHUD() }
     .composerPickerRequests(state: state, actions: actions)
     .accessibilityElement(children: .contain)
@@ -226,12 +228,12 @@ public struct ComposerView: View {
 
   // MARK: Editor
 
-  private var editor: some View {
+  private func editor(rules: ComposerSendRules) -> some View {
     GrowingTextEditor(
       text: $draft, placeholder: rules.placeholder,
       minLines: isExpanded ? 10 : (fillsWindow ? 3 : 1),
       maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8),
-      identifier: "composer-input", tokens: tokens,
+      identifier: "composer-input", tokens: tokens(isShell: rules.state.shellHint != nil),
       arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
     )
     .focused($isFocused)
@@ -292,7 +294,9 @@ extension ComposerView {
   // MARK: Keys
 
   /// The editor's keys over the current draft, completions and send rules.
-  private var keyboard: ComposerKeyboard {
+  private var keyboard: ComposerKeyboard { keyboard(rules: rules) }
+
+  private func keyboard(rules: ComposerSendRules) -> ComposerKeyboard {
     ComposerKeyboard(
       state: state, actions: actions, rules: rules, completions: completions,
       commandReturnOwner: commandReturnOwner, draft: $draft,
@@ -317,7 +321,7 @@ extension ComposerView {
   // MARK: Toolbar
 
   /// The controls around the editor, for the open row and the collapsed bar.
-  private var parts: ComposerControlParts {
+  private func controls(rules: ComposerSendRules) -> ComposerControlParts {
     ComposerControlParts(
       state: state, actions: actions, rules: rules,
       hasDraft: rules.hasContent,
@@ -350,16 +354,12 @@ extension ComposerView {
       }
     #endif
   }
-
-  private var toolbar: some View { parts }
-  private var collapsedLeading: some View { parts.collapsedLeading }
-  private var collapsedTrailing: some View { parts.collapsedTrailing }
 }
 
 extension ComposerView {
   // MARK: Layout and completions
 
-  private var cardPadding: EdgeInsets {
+  private func cardPadding(isCollapsed: Bool) -> EdgeInsets {
     switch layout {
     case .card:
       EdgeInsets(

@@ -157,7 +157,7 @@ public struct CLIComposer: View {
       }
       .transcriptColumn()
       .padding(.bottom, Theme.Spacing.small)
-      band
+      band(rules: rules)
       CLIStatusLine(
         state: state, actions: actions, warnings: warnings, showsWarnings: $showsWarnings
       )
@@ -165,6 +165,7 @@ public struct CLIComposer: View {
       .padding(.vertical, layout == .touch ? Theme.Spacing.extraSmall : Theme.Spacing.small)
       connectionRow
     }
+    .countsRenders("composer")
     .dropDestination(for: URL.self, isEnabled: canAttach) { urls, _ in
       add(urls.map { ComposerAttachmentInput.file(url: $0) })
     }
@@ -184,11 +185,11 @@ public struct CLIComposer: View {
     .accessibilityIdentifier("composer")
   }
 
-  private var band: some View {
+  private func band(rules: ComposerSendRules) -> some View {
     // Touch centers the text on the 44 pt control row; on the Mac, Add sits on the first line.
     HStack(alignment: layout == .touch ? .center : .top, spacing: Theme.Spacing.small) {
-      editor
-      if showsControls { controls }
+      editor(rules: rules)
+      if showsControls { controls(rules: rules) }
     }
     .transcriptColumn()
     .padding(
@@ -205,7 +206,7 @@ public struct CLIComposer: View {
     private static let inset = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
   #endif
 
-  private var editor: some View {
+  private func editor(rules: ComposerSendRules) -> some View {
     let inset = Self.inset
     let lines = layout == .touch ? ComposerBarMetrics.maxLines : 8
     return EditorHeightLayout(
@@ -221,7 +222,7 @@ public struct CLIComposer: View {
       TintedTextEditor(
         text: $draft,
         source: ComposerTokenSource(
-          commands: state.slashCommands, isShell: shellHint != nil,
+          commands: state.slashCommands, isShell: rules.state.shellHint != nil,
           mentions: state.mentions
             + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
         textColor: palette.userText.color,
@@ -275,7 +276,7 @@ public struct CLIComposer: View {
   /// The band's controls. Touch has Add (files, photos, paste), the Full access warning, Mic,
   /// then Send or Stop. The Mac has Add alone, no taller than a line of the text: Return sends
   /// and Esc stops, as in a terminal.
-  private var controls: some View {
+  private func controls(rules: ComposerSendRules) -> some View {
     let parts = ComposerControlParts(
       state: state, actions: actions, rules: rules,
       hasDraft: rules.hasContent,

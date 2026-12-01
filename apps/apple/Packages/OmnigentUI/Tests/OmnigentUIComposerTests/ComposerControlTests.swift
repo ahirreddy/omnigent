@@ -159,6 +159,54 @@
       #expect(MainLoop.settle(until: { editorHeight() < collapsed + 1 }))
     }
 
+    #if DEBUG
+      @MainActor private final class ShellPreview {
+        var reads = 0
+        var refusal: String? = "Command unavailable"
+
+        func hint(for text: String) -> ComposerShellHint? {
+          reads += 1
+          return text == "!pwd" ? ComposerShellHint(refusal: refusal) : nil
+        }
+      }
+
+      @Test("Typing resolves the live shell hint once per composer render in either style")
+      func shellHintPerRender() throws {
+        for style in TranscriptStyle.allCases {
+          let model = ComposerScreenModel(state: bare())
+          @Bindable var bound = model
+          let preview = ShellPreview()
+          var actions = log.actions
+          actions.extras.shellHint = preview.hint(for:)
+          let screen = OffscreenWindow(
+            TranscriptComposer(
+              draft: ComposerDraft { $bound.draft }, state: model.state, actions: actions,
+              focusRequest: 0, hasTextChanged: { _ in }
+            )
+            .transcriptAppearance(TranscriptAppearance(style: style)), width: 320, height: 520)
+          defer { screen.close() }
+          screen.focusEditor()
+          screen.settle()
+          for text in ["a", "", "!pwd"] {
+            preview.reads = 0
+            let renders = RenderTally.recording {
+              model.draft = text
+              screen.settle()
+            }["composer", default: 0]
+            #expect(renders > 0)
+            #expect(preview.reads == renders, "\(style) draft '\(text)'")
+          }
+          let before = log.events.count
+          try screen.pressReturn()
+          #expect(log.events.count == before)
+          #expect(model.draft == "!pwd")
+          preview.refusal = nil
+          try screen.pressReturn()
+          #expect(Array(log.events.dropFirst(before)) == ["send"])
+        }
+      }
+    #endif
+
     @Test("Long drafts keep their full editable text when the measured height is capped")
     func editorGrows() throws {
       for style in TranscriptStyle.allCases {
