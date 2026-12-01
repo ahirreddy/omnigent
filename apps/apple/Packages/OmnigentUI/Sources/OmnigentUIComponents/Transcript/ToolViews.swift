@@ -166,24 +166,13 @@ struct ToolRowView: View {
   let entry: ToolEntry
   @Environment(\.workspaceFileLinks) private var fileLinks
   @RowDisclosure private var disclosure
-  private var disclosureKey: String { "tool-\(entry.id)" }
+  private var disclosureKey: String { entry.disclosureKey }
   private var isExpanded: Bool {
     get { disclosure.choice(disclosureKey) ?? false }
     nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
   }
 
   private var activity: Activity? { entry.primary?.activity }
-
-  /// The edit the call's arguments describe, else a diff in its output.
-  private var diff: (summary: DiffSummary, isInput: Bool)? {
-    let output = entry.result?.activity?.detail("output")
-    if let call = entry.call?.activity, let arguments = call.detail("arguments"),
-      let diff = ToolEditDiff.diff(tool: call.title, arguments: arguments, output: output)
-    {
-      return (diff, true)
-    }
-    return output.flatMap(DiffSummary.find(in:)).map { ($0, false) }
-  }
 
   var body: some View {
     if let message = OutboundSessionMessage(entry: entry) {
@@ -200,7 +189,7 @@ struct ToolRowView: View {
 
   @ViewBuilder private var toolCard: some View {
     let title = activity?.formattedTitle ?? ToolTitle(body: "Tool")
-    let found = diff
+    let found = entry.cardDiff
     let diff = found?.summary
     VStack(alignment: .leading, spacing: 0) {
       ExpandableHeader(
@@ -210,7 +199,7 @@ struct ToolRowView: View {
         title: title.body, fileAction: fileAction(for: title), titleSuffix: title.lineCountLabel,
         titleLineLimit: 1,
         monospacedTitle: title.body.hasPrefix("$ "),
-        subtitle: firstLine(entry.call?.activity?.summary ?? activity?.summary ?? ""),
+        subtitle: entry.cardSubtitle,
         monospacedSubtitle: true, identifier: "tool-toggle-\(entry.id)"
       ) {
         HStack(spacing: Theme.Spacing.small) {
@@ -222,24 +211,8 @@ struct ToolRowView: View {
         }
       }
       if isExpanded {
-        VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-          if let diff { DiffView(diff: diff) }
-          // An edit's diff stands in for its raw arguments.
-          let fields = found?.isInput == true ? [] : inputFields
-          if !fields.isEmpty { bodyViewPicker }
-          if !fields.isEmpty, !showsRaw {
-            ToolFieldsBody(
-              input: fields,
-              output: entry.result?.activity?.detail("output") ?? entry.result?.text)
-          } else {
-            rawSections(showsInput: found?.isInput != true)
-          }
-          AttachmentStrip(
-            attachments: (entry.call?.attachments ?? []) + (entry.result?.attachments ?? []))
-        }
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.bottom, Theme.Spacing.medium)
-        .padding(.top, Theme.Spacing.tiny)
+        ToolRowDetails(
+          entry: entry, found: found, showsRaw: disclosure.binding("tool-raw-\(entry.id)"))
       }
     }
     .help(activity?.title ?? "")
@@ -266,19 +239,65 @@ struct ToolRowView: View {
     }
   }
 
+}
+
+extension ToolEntry {
+  var disclosureKey: String { "tool-\(id)" }
+
+  var cardSubtitle: String {
+    let text = call?.activity?.summary ?? primary?.activity?.summary ?? ""
+    return text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+  }
+
+  /// The edit the call's arguments describe, else a diff in its output.
+  var cardDiff: (summary: DiffSummary, isInput: Bool)? {
+    let output = result?.activity?.detail("output")
+    if let call = call?.activity, let arguments = call.detail("arguments"),
+      let diff = ToolEditDiff.diff(tool: call.title, arguments: arguments, output: output)
+    {
+      return (diff, true)
+    }
+    return output.flatMap(DiffSummary.find(in:)).map { ($0, false) }
+  }
+}
+
+/// The expanded body is shared by tool cards in both transcript renderers.
+struct ToolRowDetails: View {
+  let entry: ToolEntry
+  let found: (summary: DiffSummary, isInput: Bool)?
+  @Binding var showsRaw: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
+      if let diff = found?.summary { DiffView(diff: diff) }
+      // An edit's diff stands in for its raw arguments.
+      let fields = found?.isInput == true ? [] : inputFields
+      if !fields.isEmpty { bodyViewPicker }
+      if !fields.isEmpty, !showsRaw {
+        ToolFieldsBody(
+          input: fields,
+          output: entry.result?.activity?.detail("output") ?? entry.result?.text)
+      } else {
+        rawSections(showsInput: found?.isInput != true)
+      }
+      AttachmentStrip(
+        attachments: (entry.call?.attachments ?? []) + (entry.result?.attachments ?? []))
+    }
+    .padding(.horizontal, Theme.Spacing.medium)
+    .padding(.bottom, Theme.Spacing.medium)
+    .padding(.top, Theme.Spacing.tiny)
+  }
+
   /// The input as labeled fields, the web's default view, when it is a JSON object.
   private var inputFields: [ToolField] {
     entry.call?.activity?.detail("arguments").map(ToolFieldValue.fields(json:)) ?? []
   }
 
-  private var showsRaw: Bool { disclosure.choice("tool-raw-\(entry.id)") ?? false }
-
   /// Fields or the exact payloads, as the web's tool card switches them.
   private var bodyViewPicker: some View {
     Picker(
       "Tool call view",
-      selection: Binding(
-        get: { showsRaw }, set: { disclosure.choose($0, for: "tool-raw-\(entry.id)") })
+      selection: $showsRaw
     ) {
       Text("Fields").tag(false)
       Text("Raw").tag(true)
@@ -309,7 +328,4 @@ struct ToolRowView: View {
     }
   }
 
-  private func firstLine(_ text: String) -> String {
-    text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
-  }
 }

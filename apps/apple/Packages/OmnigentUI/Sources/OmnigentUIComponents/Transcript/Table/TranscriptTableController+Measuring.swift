@@ -33,6 +33,10 @@
       let row = model.rows[index]
       if cliText(at: index) != nil { return .cliText(row.kind) }
       if textMessage(at: index) != nil { return .text(row.kind) }
+      // Other text sizes and right-to-left tool headers use SwiftUI's adaptive layout.
+      if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
+        return .hosted(row.kind)
+      }
       return cellStyle.drawsNatively(row) ? .native(row.kind) : .hosted(row.kind)
     }
 
@@ -55,6 +59,7 @@
       case .cliText: TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
       case .native(.header):
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
+      case .native(.tools): TranscriptTableShellCell(style: textStyle, folds: folds)
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()
       }
@@ -107,7 +112,9 @@
           if index == 0, measureKeeping(index) { noted.insert(index) }
           continue
         }
-        if index == 0 || cell.kind?.isHosted == false, cell.kind != cellKind(at: index) {
+        if index == 0 || model.rows[index].kind == .tools || cell.kind?.isHosted == false,
+          cell.kind != cellKind(at: index)
+        {
           if measureKeeping(index) { noted.insert(index) }
           reloaded.insert(index)
         } else if measure(index, with: cell) {
@@ -293,7 +300,7 @@
         if cell.kind != cellKind(at: row) {
           reloaded.insert(row)
         } else if cell is TranscriptTableTextCell || cell is TranscriptTableFoldCell
-          || cell is TranscriptTableCLICell,
+          || cell is TranscriptTableCLICell || cell is TranscriptTableShellCell,
           measure(row, with: cell)
         {
           noted.insert(row)

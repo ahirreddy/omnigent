@@ -214,23 +214,41 @@ struct ActivityStatusView: View {
   let isFailure: Bool
   var status: String?
 
+  var state: State {
+    if isRunning { return .running }
+    if isFailure { return .failed }
+    if let status, ["cancelled", "canceled"].contains(status.lowercased()) { return .cancelled }
+    return .completed
+  }
+
+  enum State {
+    case running, failed, cancelled, completed
+
+    var symbol: String {
+      switch self {
+      case .running: "circle.dotted"
+      case .failed: "xmark.circle.fill"
+      case .cancelled: "minus.circle"
+      case .completed: "checkmark.circle"
+      }
+    }
+
+    var label: LocalizedStringResource {
+      switch self {
+      case .running: "Running"
+      case .failed: "Failed"
+      case .cancelled: "Cancelled"
+      case .completed: "Completed"
+      }
+    }
+  }
+
   var body: some View {
-    if isRunning {
-      Image(systemName: "circle.dotted")
-        .foregroundStyle(.secondary)
-        .accessibilityLabel("Running")
-    } else if isFailure {
-      Image(systemName: "xmark.circle.fill")
-        .foregroundStyle(Theme.failure)
-        .accessibilityLabel("Failed")
-    } else if let status, ["cancelled", "canceled"].contains(status.lowercased()) {
-      Image(systemName: "minus.circle")
-        .foregroundStyle(.secondary)
-        .accessibilityLabel("Cancelled")
-    } else {
-      Image(systemName: "checkmark.circle")
-        .foregroundStyle(.tertiary)
-        .accessibilityLabel("Completed")
+    let image = Image(systemName: state.symbol).accessibilityLabel(Text(state.label))
+    switch state {
+    case .running, .cancelled: image.foregroundStyle(.secondary)
+    case .failed: image.foregroundStyle(Theme.failure)
+    case .completed: image.foregroundStyle(.tertiary)
     }
   }
 }

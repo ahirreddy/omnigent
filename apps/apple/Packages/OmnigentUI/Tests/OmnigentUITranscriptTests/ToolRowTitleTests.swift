@@ -21,6 +21,76 @@
         ))
     }
 
+    private func row(_ fragment: ToolRunFragment) -> TranscriptTableRow {
+      TranscriptTableRow(
+        .segment(
+          SegmentEntry(segment: .item(.toolFragment(fragment)), decorations: [:], duration: nil)))
+    }
+
+    @Test("Only standalone chat shell calls select the native shell cell")
+    func nativeShellEligibility() {
+      let entry = ToolEntry(call: call("Bash", arguments: "{}"), result: nil)
+      let live = row(.execution(entry))
+      #expect(TranscriptTableCellStyle.native.drawsNatively(live))
+      #expect(!TranscriptTableCellStyle.hosted.drawsNatively(live))
+      #expect(!TranscriptTableCellStyle.native.drawsNatively(row(.summary([entry]))))
+      #expect(
+        !TranscriptTableCellStyle.native.drawsNatively(
+          row(.execution(ToolEntry(call: call("Read", arguments: "{}"), result: nil)))))
+    }
+
+    @Test(
+      "Native shell executions keep their command, time and disclosure across completion and reuse")
+    func nativeShellExecution() throws {
+      var shell = call("Bash", arguments: #"{"command":"printf hello\npwd"}"#)
+      shell.createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+      shell.activity?.status = "in_progress"
+      let entry = ToolEntry(call: shell, result: nil)
+      let live = row(.execution(entry))
+      let folds = TranscriptTableFolds()
+      let cell = TranscriptTableShellCell(
+        style: TranscriptTableTextStyle(environment: TranscriptTableEnvironment()), folds: folds)
+      cell.show(live, version: 0, width: 240)
+      let height = cell.idealHeight
+      let button = cell.header.toggle
+      #expect(cell.subviews.count == 1)
+      #expect(!cell.header.expanded && cell.kind == .native(.tools))
+      #expect(cell.header.command.stringValue == "$ printf hello")
+      #expect(button.accessibilityLabel() == "$ printf hello +1 line")
+      #expect(button.accessibilityHelp()?.contains("Running") == true)
+      #expect(button.menu?.items.last?.isEnabled == false)
+
+      var done = entry
+      done.result = Row(
+        id: "result", role: .tool, text: "hello",
+        activity: Activity(kind: .toolResult, title: "Output"),
+        createdAt: shell.createdAt?.addingTimeInterval(13))
+      cell.show(row(.execution(done)), version: 1, width: 240)
+      cell.header.layoutSubtreeIfNeeded()
+      #expect(cell.header.elapsed.stringValue == "13s")
+      #expect(
+        cell.header.elapsed.frame.width > 0
+          && cell.header.command.frame.maxX <= cell.header.elapsed.frame.minX)
+      #expect(cell.idealHeight == height)
+      #expect(button.accessibilityIdentifier() == "tool-toggle-call")
+      #expect(button.accessibilityHelp()?.contains("Completed") == true)
+      #expect(button.menu?.items.last?.isEnabled == true)
+      button.performClick(nil)
+      #expect(folds.isExpanded("tool-call", isLive: false))
+      #expect(cell.header.expanded && cell.subviews.count == 2 && cell.idealHeight > height)
+      #expect(button.accessibilityValue() as? String == "Expanded")
+
+      shell.id = "second"
+      let second = row(.execution(ToolEntry(call: shell, result: nil)))
+      cell.show(second, version: 0, width: 240)
+      #expect(!cell.header.expanded && cell.subviews.count == 1 && cell.idealHeight == height)
+      #expect(button.accessibilityIdentifier() == "tool-toggle-second")
+      cell.show(row(.execution(done)), version: 1, width: 240)
+      #expect(cell.header.expanded)
+      button.performClick(nil)
+      #expect(!folds.isExpanded("tool-call", isLive: false))
+    }
+
     @Test("Three collapsed shell calls retain the script line count and elapsed time in a split")
     func narrowScriptSummary() throws {
       let command =

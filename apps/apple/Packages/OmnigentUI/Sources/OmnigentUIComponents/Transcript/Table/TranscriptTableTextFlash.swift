@@ -3,13 +3,23 @@
   import Observation
   import SwiftUI
 
-  /// A text cell's linked-message flash, as ``MessageFlash`` tints a SwiftUI row: a warning
-  /// tint a little larger than the message, behind it, that holds for a moment and fades out.
-  extension TranscriptTableTextCell {
-    /// How long the tint holds before it fades, and how long it fades for.
-    static let flashHold: Duration = .seconds(0.6)
-    static let flashFade: TimeInterval = 0.9
+  /// A native chat row that can be highlighted when a link opens its message.
+  @MainActor
+  protocol TranscriptTableFlashCell: TranscriptTableCell {
+    var style: TranscriptTableTextStyle { get }
+    var flashFrame: CGRect { get }
+    var flashView: NSView? { get set }
+    var flashingRowID: String? { get set }
+    var flashFading: Task<Void, Never>? { get set }
+  }
 
+  extension TranscriptTableTextCell: TranscriptTableFlashCell {
+    var flashFrame: CGRect {
+      contentFrame.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    }
+  }
+
+  extension TranscriptTableFlashCell {
     /// Tints the message while `flashedRowID` is the row shown, and stops otherwise.
     func showFlash(_ flashedRowID: String?) {
       guard let id = shown?.id, flashedRowID == id else {
@@ -26,17 +36,12 @@
       flashFading?.cancel()
       flashFading = Task { [weak self] in
         do {
-          try await Task.sleep(for: Theme.Timing.pause(Self.flashHold))
+          try await Task.sleep(for: Theme.Timing.pause(.seconds(0.6)))
         } catch {
           return  // The flash ended, or another took over, with a fade of its own.
         }
         self?.fadeFlash()
       }
-    }
-
-    /// Where the tint goes: a little larger than the message, as ``MessageFlash`` pads it.
-    var flashFrame: CGRect {
-      contentFrame.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
 
     /// Takes the tint away at once: the flash ended, or the cell shows another row.
@@ -55,7 +60,7 @@
         return
       }
       NSAnimationContext.runAnimationGroup { context in
-        context.duration = Self.flashFade
+        context.duration = 0.9
         context.timingFunction = CAMediaTimingFunction(name: .easeOut)
         view.animator().alphaValue = 0
       }
@@ -104,7 +109,7 @@
       }
       tableView.enumerateAvailableRowViews { rowView, _ in
         guard rowView.numberOfColumns > 0 else { return }
-        (rowView.view(atColumn: 0) as? TranscriptTableTextCell)?.showFlash(flashed)
+        (rowView.view(atColumn: 0) as? any TranscriptTableFlashCell)?.showFlash(flashed)
       }
     }
   }
