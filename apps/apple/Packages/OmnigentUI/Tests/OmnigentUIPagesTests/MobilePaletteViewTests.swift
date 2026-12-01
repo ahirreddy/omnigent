@@ -1,0 +1,123 @@
+#if os(iOS)
+  import OmnigentViewTesting
+  import SwiftUI
+  import Testing
+  import UIKit
+
+  @testable import OmnigentUIComponents
+
+  @Suite("Touch command palette", .serialized)
+  @MainActor
+  struct MobilePaletteViewTests {
+    @Test(
+      "Session search reuses native rows and activates the currently displayed result",
+      arguments: [393, 1024])
+    func searchResults(width: Int) async throws {
+      let sessions = sessions()
+      let state = PaletteViewState(
+        scope: "Local", sessions: sessions, servers: [], hasNextRequest: false)
+      var opened: [PaletteTarget] = []
+      let palette = CommandPalette(state: state, commands: [], findsSessions: true) {
+        opened.append($0)
+      }
+      let screen = try InProcessWindow(
+        palette, width: CGFloat(width), height: 852,
+        horizontalSizeClass: width == 393 ? .compact : .regular)
+      defer { screen.close() }
+      await draw(screen)
+      let table = try #require(
+        screen.views(UITableView.self).first { $0.accessibilityIdentifier == "palette-results" })
+      #expect(table.numberOfRows(inSection: 0) == sessions.count)
+      let initialCells = Set(table.visibleCells.map(ObjectIdentifier.init))
+      #expect(!initialCells.isEmpty && initialCells.count < 40)
+      let first = try #require(
+        table.cellForRow(at: IndexPath(row: 0, section: 0)) as? MobilePaletteCell)
+      #expect(first.accessibilityTraits.contains(.selected))
+      #expect(first.accessibilityLabel?.contains("Project: Example") == true)
+      #expect(first.accessibilityLabel?.contains("Nested under: Parent") == true)
+      let disabled = try #require(
+        table.cellForRow(at: IndexPath(row: 1, section: 0)) as? MobilePaletteCell)
+      #expect(disabled.accessibilityTraits.contains(.notEnabled))
+      #expect(!disabled.accessibilityActivate())
+      for row in [60, 120] {
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: false)
+        table.layoutIfNeeded()
+      }
+      #expect(!initialCells.isDisjoint(with: table.visibleCells.map(ObjectIdentifier.init)))
+      let path = IndexPath(row: 120, section: 0)
+      let reused = try #require(table.cellForRow(at: path) as? MobilePaletteCell)
+      #expect(reused.accessibilityIdentifier == "palette-result-s120")
+      #expect(reused.accessibilityActivate())
+      #expect(opened == [.session("120")])
+
+      let field = try #require(screen.views(UITextField.self).first)
+      field.becomeFirstResponder()
+      field.insertText("Release")
+      await draw(screen)
+      #expect(table.numberOfRows(inSection: 0) == 2)
+      let selected = try #require(
+        table.cellForRow(at: IndexPath(row: 0, section: 0)) as? MobilePaletteCell)
+      #expect(selected.accessibilityTraits.contains(.selected))
+      #expect(field.isFirstResponder)
+      let controller = try #require(table.delegate as? MobilePaletteController)
+      controller.tableView(table, performPrimaryActionForRowAt: IndexPath(row: 0, section: 0))
+      #expect(opened == [.session("120"), .session("0")])
+    }
+
+    @Test("Server results share retry and paging actions with the palette")
+    func searchStatus() async throws {
+      let state = PaletteViewState(scope: "Local", sessions: [], servers: [], hasNextRequest: false)
+      var requests: [Int] = []
+      let palette = CommandPalette(
+        state: state, commands: [], initialQuery: "issue",
+        search: { _, limit in
+          requests.append(limit)
+          if requests.count == 1 { return PaletteSearchResults(failure: "Offline") }
+          var matches = PaletteSearchResults(titles: [
+            PaletteEntry(
+              id: "server", title: "Issue from server", symbol: "bubble.left",
+              target: .session("server"))
+          ])
+          matches.hasMore = requests.count == 2
+          return matches
+        }, perform: { _ in })
+      let screen = try InProcessWindow(palette)
+      defer { screen.close() }
+      func wait(for id: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat { await draw(screen) } while !screen.shows(id) && ContinuousClock.now < deadline
+        _ = try screen.element(id)
+      }
+      try await wait(for: "palette-search-retry")
+      try await screen.activate("palette-search-retry")
+      try await wait(for: "palette-show-more")
+      #expect(screen.shows("palette-result-server"))
+      try await screen.activate("palette-show-more")
+      let deadline = ContinuousClock.now + .seconds(3)
+      repeat { await draw(screen) } while requests.count < 3 && ContinuousClock.now < deadline
+      let pageSize = PaletteResults.searchPageSize
+      #expect(requests == [pageSize, pageSize, 2 * pageSize])
+      #expect(screen.shows("palette-result-server"))
+      #expect(!screen.shows("palette-show-more"))
+    }
+
+    private func sessions() -> [PaletteEntry] {
+      var sessions = (0..<240).map { index in
+        PaletteEntry(
+          id: "s\(index)", title: "Session \(index)", symbol: "bubble.left",
+          target: .session("\(index)"))
+      }
+      sessions[0].title = "Release plan"
+      sessions[0].breadcrumb = PaletteBreadcrumb(project: "Example", parent: "Parent")
+      sessions[1].title = "Release notes"
+      sessions[1].isEnabled = false
+      return sessions
+    }
+
+    private func draw(_ screen: InProcessWindow) async {
+      screen.controller.view.setNeedsLayout()
+      screen.controller.view.layoutIfNeeded()
+      await screen.settle()
+    }
+  }
+#endif

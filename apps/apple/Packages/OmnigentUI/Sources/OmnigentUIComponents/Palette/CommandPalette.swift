@@ -161,34 +161,27 @@ public struct CommandPalette: View {
       .padding(.horizontal, Theme.Spacing.large)
       .padding(.bottom, Theme.Spacing.small)
       Divider()
-      ScrollViewReader { proxy in
-        List {
-          ForEach(sections) { section in
-            Section(section.title) {
-              ForEach(section.entries) { row($0) }
-            }
-          }
-          if !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping {
-            PaletteSearchStatus(
-              isSearching: isSearching, found: found, retry: { searchAttempt += 1 },
-              showMore: { searchLimit += PaletteResults.searchPageSize })
-          }
-        }
-        .listStyle(.plain).scrollContentBackground(.hidden)
-        .overlay {
-          if results.isEmpty, !isSearching, found.failure == nil {
-            if showsActions, !isTyping {
-              ContentUnavailableView("No actions for this session", systemImage: "ellipsis.circle")
-            } else if pullRequestLookup {
-              ContentUnavailableView(
-                "No session found for that pull request", systemImage: "magnifyingglass",
-                description: Text("Search checks the linked pull requests of loaded sessions."))
-            } else {
-              ContentUnavailableView.search(text: query)
-            }
+      PaletteResultList(
+        sections: sections, query: query,
+        quickPick: state.quickPickAvailable && state.usesFuzzySearch,
+        selection: selection, status: searchStatus,
+        highlighted: {
+          PaletteResults.highlighted($0, query: query, state: state, index: searchIndex)
+        },
+        activate: activate
+      )
+      .overlay {
+        if results.isEmpty, !isSearching, found.failure == nil {
+          if showsActions, !isTyping {
+            ContentUnavailableView("No actions for this session", systemImage: "ellipsis.circle")
+          } else if pullRequestLookup {
+            ContentUnavailableView(
+              "No session found for that pull request", systemImage: "magnifyingglass",
+              description: Text("Search checks the linked pull requests of loaded sessions."))
+          } else {
+            ContentUnavailableView.search(text: query)
           }
         }
-        .onChange(of: selection) { _, id in if let id { proxy.scrollTo(id) } }
       }
       Divider()
       HStack {
@@ -256,36 +249,13 @@ public struct CommandPalette: View {
 }
 
 extension CommandPalette {
-  private func row(_ entry: PaletteEntry) -> some View {
-    Button {
-      activate(entry)
-    } label: {
-      result(entry)
-    }
-    .buttonStyle(.plain)
-    .disabled(!entry.isEnabled)
-    .listRowBackground(
-      Rectangle().fill(ThemeColor.selection.opacity(selection == entry.id ? 1 : 0))
-    )
-    .accessibilityIdentifier("palette-result-\(entry.id)")
-    .id(entry.id)
-  }
-
-  private func result(_ entry: PaletteEntry) -> some View {
-    let text = PaletteResults.highlighted(entry, query: query, state: state, index: searchIndex)
-    return HStack(spacing: Theme.Spacing.medium) {
-      Image(systemName: entry.symbol).frame(width: 24).accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        Text(text.title).font(Theme.Typography.label)
-        if let breadcrumb = entry.breadcrumb { PaletteBreadcrumbLine(breadcrumb: breadcrumb) }
-        Text(text.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-      }
-      Spacer()
-      Text(entry.shortcut).font(.caption.monospaced()).foregroundStyle(.secondary)
-    }
-    .padding(.vertical, Theme.Spacing.small)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .contentShape(Rectangle())
+  private var searchStatus: PaletteSearchStatus? {
+    guard !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping,
+      isSearching || found.failure != nil || found.hasMore
+    else { return nil }
+    return PaletteSearchStatus(
+      isSearching: isSearching, found: found, retry: { searchAttempt += 1 },
+      showMore: { searchLimit += PaletteResults.searchPageSize })
   }
 
   private var isTyping: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
