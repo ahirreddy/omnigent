@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
@@ -113,6 +114,35 @@ struct TabKeepAliveTests {
     groups.show(.session("one more"))
     #expect(!groups.liveSessionIDs.contains(sessions[0]), "the least recently shown closes")
     #expect(!groups.keptAlive().contains { $0.content == .chat(sessionID: sessions[0]) })
+  }
+
+  @Test("A retained window ignores changes to tabs in sessions that left it")
+  func ignoresInactiveGroups() throws {
+    let groups = SessionTabGroups()
+    groups.liveLimit = 1
+    groups.show(.session("first"))
+    let first = try #require(groups.current)
+    let previous = try #require(first.selectedID)
+    groups.show(.session("second"))
+    let second = try #require(groups.current)
+    let shown = try #require(second.selectedID)
+    let read = { _ = groups.keptAlive() }
+    #expect(!observationNotifies(read) { first.record(previous, title: "Background change") })
+    #expect(observationNotifies(read) { second.record(shown, title: "Visible change") })
+    #expect(groups.keptAlive().map(\.id) == [shown])
+  }
+
+  @Test("Returning to an open tab preserves its live sessions without notifying their reader")
+  func retainedSessionObservation() {
+    let store = TabStore()
+    let chat = store.open(.chat(sessionID: "s1"))
+    let child = store.open(.subagent(parentID: "s1", childID: "s2"))
+    let read = { _ = store.liveSessionIDs }
+    #expect(!observationNotifies(read) { store.select(chat.id) })
+    #expect(!observationNotifies(read) { store.select(child.id) })
+    let next = store.open(.subagent(parentID: "s1", childID: "s3"), select: false)
+    #expect(observationNotifies(read) { store.select(next.id) })
+    #expect(store.liveSessionIDs.contains("s3"))
   }
 
   @Test("A split session's panes both stay built: shown, behind another session, under a page")

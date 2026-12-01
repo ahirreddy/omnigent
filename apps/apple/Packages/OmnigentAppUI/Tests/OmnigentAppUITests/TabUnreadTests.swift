@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
@@ -6,6 +7,27 @@ import Testing
 
 @Suite("Tab unread marks")
 struct TabUnreadTests {
+  @Test("The busy-tab observer tracks work independently of tab and pane focus")
+  func busyObservation() throws {
+    let session = try ServerSession.demo()
+    session.tabs.show(.session("one"))
+    let store = try #require(session.tabs.current)
+    let primary = try #require(store.selectedID)
+    let page = UUID()
+    let browser = FakeBrowserHost()
+    browser.statuses[page] = BrowserTabStatus(title: "Page", isLoading: true)
+    let tab = store.open(.browser(browserID: page))
+    let routes = WindowTabs(
+      session: session, context: TabWindowContext(browser: browser), showAll: {}, fail: { _ in })
+    store.show(tab.id, in: .trailing)
+    #expect(routes.busyIDs == [tab.id])
+    #expect(routes.busyIDs == routes.state(store).busyIDs)
+    let read = { _ = routes.busyIDs }
+    #expect(!observationNotifies(read) { store.select(primary) })
+    browser.statuses[page]?.isLoading = false
+    #expect(routes.busyIDs.isEmpty)
+  }
+
   @Test("A background tab whose work settles is unread until it is shown")
   func settlesWhileHidden() {
     let store = TabStore()

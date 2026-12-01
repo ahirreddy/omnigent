@@ -23,12 +23,24 @@ struct TabCommandsPublishing: ViewModifier {
   }
 }
 
+extension WindowTabs {
+  /// The tabs whose work can settle while another tab is shown.
+  var busyIDs: Set<String> {
+    guard let store else { return [] }
+    return Set(
+      store.tabs.lazy.filter {
+        TabAdapter.item($0, session: session, browser: browser).status.isBusy
+      }
+      .map(\.id))
+  }
+}
+
 /// A background tab whose work settles gets the unread dot until it is shown.
 struct BusyTabsReport: ViewModifier {
   let tabs: WindowTabs
 
   func body(content: Content) -> some View {
-    let busy = tabs.store.map { tabs.state($0).busyIDs } ?? []
+    let busy = tabs.busyIDs
     return content.onChange(of: busy, initial: true) { _, busy in
       tabs.store?.noteBusy(busy)
     }
@@ -43,7 +55,7 @@ struct WindowTabOverview: ViewModifier {
   let renameSession: @MainActor (String) -> Void
 
   func body(content: Content) -> some View {
-    let strip = tabs.strip
+    let strip = isPresented ? tabs.strip : nil
     return content.tabOverview(
       isPresented: $isPresented, state: strip?.state ?? TabsState(),
       actions: strip.map { renaming($0.actions) } ?? TabActions()

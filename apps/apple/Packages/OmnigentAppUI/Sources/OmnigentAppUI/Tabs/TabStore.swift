@@ -332,7 +332,7 @@ public final class TabStore {
   /// - Parameter id: The tab.
   public func select(_ id: String) {
     guard tabs.contains(where: { $0.id == id }) else { return }
-    materialized.insert(id)
+    if !materialized.contains(id) { materialized.insert(id) }
     if let layout, let selectedID, !layout.keys.contains(id) {
       self.layout = layout.replacing(selectedID, with: id)
     }

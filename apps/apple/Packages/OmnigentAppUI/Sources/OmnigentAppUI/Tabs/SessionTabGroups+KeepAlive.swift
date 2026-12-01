@@ -20,17 +20,26 @@ extension SessionTabGroups {
   public func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
     var places = KeptPlaces(conversations: limit)
     var kept: Set<String> = []
-    for tab in current?.shownTabs ?? [] {
-      kept.insert(tab.id)
-      places.take(tab.content)
+    var owners: Set<String> = []
+    if let sessionID = currentSessionID, let group = groups[sessionID] {
+      owners.insert(sessionID)
+      for tab in group.shownTabs {
+        kept.insert(tab.id)
+        places.take(tab.content)
+      }
     }
-    let live = liveSessionIDs
-    for id in recentTabs where !places.isFull && !kept.contains(id) {
-      guard let (sessionID, tab) = tab(id), live.contains(sessionID), places.take(tab.content)
-      else { continue }
-      kept.insert(id)
+    if !places.isFull {
+      let live = liveSessionIDs
+      for recent in recentTabs {
+        if places.isFull { break }
+        guard !kept.contains(recent.id), live.contains(recent.sessionID),
+          let tab = groups[recent.sessionID]?.tab(recent.id), places.take(tab.content)
+        else { continue }
+        owners.insert(recent.sessionID)
+        kept.insert(tab.id)
+      }
     }
-    return groups.keys.sorted().flatMap { sessionID in
+    return owners.sorted().flatMap { sessionID in
       groups[sessionID]?.tabs.filter { kept.contains($0.id) } ?? []
     }
   }

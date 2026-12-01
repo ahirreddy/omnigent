@@ -55,7 +55,7 @@ public final class SessionTabGroups {
   /// agent's directory requests (which arrive on the session's stream) keep being answered.
   public var agentHeldSessions: Set<String> = []
   /// Tabs in the order they were last shown, across sessions, the most recent first.
-  @ObservationIgnored private(set) var recentTabs: [String] = []
+  @ObservationIgnored private(set) var recentTabs: [(id: String, sessionID: String)] = []
   /// Each chat's Chat or Terminal choice, by session (see ``viewChoice(_:)``).
   @ObservationIgnored var viewChoices: [String: SessionViewChoice] = [:]
   /// Reading positions belong to individual tabs in this window and account.
@@ -309,14 +309,14 @@ public final class SessionTabGroups {
   // MARK: Internals
 
   func groupChanged(_ sessionID: String) {
-    if sessionID == currentSessionID, let current { noteShownTabs(of: current) }
+    if sessionID == currentSessionID, let current { noteShownTabs(of: current, in: sessionID) }
     onChange?(sessionID)
   }
 
   /// Puts a session's shown tabs first in ``recentTabs``: a split's other pane counts as
   /// shown as recently as the focused one, so both stay built when another session shows.
-  private func noteShownTabs(of group: TabStore) {
-    for tab in group.shownTabs.reversed() { noteTab(tab.id) }
+  private func noteShownTabs(of group: TabStore, in sessionID: String) {
+    for tab in group.shownTabs.reversed() { noteTab(tab.id, in: sessionID) }
   }
 
   private func noteShown(_ sessionID: String) {
@@ -324,18 +324,18 @@ public final class SessionTabGroups {
     if recentSessions.first != sessionID {
       // A session that closed has nothing built: its hidden tabs wait until they show.
       if !liveSessionIDs.contains(sessionID) {
-        recentTabs.removeAll(where: Set(group.tabs.map(\.id)).contains)
+        recentTabs.removeAll { $0.sessionID == sessionID }
       }
       recentSessions.removeAll { $0 == sessionID }
       recentSessions.insert(sessionID, at: 0)
     }
-    noteShownTabs(of: group)
+    noteShownTabs(of: group, in: sessionID)
   }
 
-  private func noteTab(_ id: String) {
-    guard recentTabs.first != id else { return }
-    recentTabs.removeAll { $0 == id }
-    recentTabs.insert(id, at: 0)
+  private func noteTab(_ id: String, in sessionID: String) {
+    guard recentTabs.first?.id != id || recentTabs.first?.sessionID != sessionID else { return }
+    recentTabs.removeAll { $0.id == id }
+    recentTabs.insert((id, sessionID), at: 0)
     if recentTabs.count > 32 { recentTabs.removeLast(recentTabs.count - 32) }
   }
 }
