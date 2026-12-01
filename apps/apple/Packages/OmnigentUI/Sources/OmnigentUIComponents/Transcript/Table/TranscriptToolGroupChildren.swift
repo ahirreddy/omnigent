@@ -79,7 +79,8 @@
       var next: [TranscriptToolChildCard] = []
       for entry in entries {
         let card: TranscriptToolChildCard
-        if let reused = existing.removeValue(forKey: entry.id) {
+        let reused = existing.removeValue(forKey: entry.id)
+        if let reused {
           card = reused
         } else {
           #if os(macOS)
@@ -90,9 +91,9 @@
             card = TranscriptToolChildCard(style: style, disclosures: disclosures, grouped: true)
             card.sizeChanged = { [weak self] _ in self?.resized() }
           #endif
-          addSubview(card)
         }
         card.show(entry, as: .init(id: entry.id, version: version, width: cardWidth))
+        if reused == nil { addSubview(card) }
         next.append(card)
       }
       for card in existing.values { card.removeFromSuperview() }

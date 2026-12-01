@@ -47,7 +47,6 @@
       }
       self.menu = menu
       header.toggle.menu = menu
-      header.fileButton.menu = menu
     }
 
     @available(*, unavailable)
@@ -79,7 +78,7 @@
       setAccessibilityIdentifier("tool-\(entry.id)")
       menu?.items.first?.isEnabled = entry.call != nil
       menu?.items.last?.isEnabled = entry.result != nil
-      header.fileButton.setAccessibilityIdentifier("tool-file-\(entry.id)")
+      header.fileIdentifier = "tool-file-\(entry.id)"
       header.show(
         presentation, style: style, expanded: expanded, identifier: "tool-toggle-\(entry.id)",
         tooltip: entry.primary?.activity?.title)
@@ -141,7 +140,8 @@
       guard let shown else { return }
       let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
       header.frame = CGRect(
-        x: metrics.columnX, y: 0, width: metrics.columnWidth, height: header.idealHeight)
+        x: metrics.columnX, y: 0, width: metrics.columnWidth,
+        height: header.idealHeight + (grouped ? Theme.Spacing.tiny : 0))
       var bottom = header.frame.maxY
       if let details {
         details.frame = CGRect(

@@ -120,10 +120,10 @@
           details ?? TranscriptToolGroupChildren(style: style, disclosures: disclosures)
         if details == nil {
           details = children
-          addSubview(children)
           children.sizeChanged = { [weak self] in self?.detailsResized() }
         }
         children.show(entries, group: shown, width: metrics.columnWidth)
+        if !subviews.contains(children) { addSubview(children) }
       } else {
         details?.sizeChanged = nil
         details?.removeFromSuperview()

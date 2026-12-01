@@ -2,10 +2,10 @@
   #if os(macOS)
     import AppKit
     import OmnigentViewTesting
-    import SwiftUI
   #else
     import UIKit
   #endif
+  import SwiftUI
   import Testing
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
@@ -98,6 +98,50 @@
       #expect(children.cards.isEmpty && children.subviews.count == 1)
       show(entries, version: 3)
       #expect(children.cards.count == 2 && children.idealHeight == height)
+    }
+
+    @MainActor
+    @Test("A nested file control opens its current operand independently from its tool disclosure")
+    func groupFileAction() throws {
+      var opened: [WorkspaceFileTarget] = []
+      let environment = TranscriptTableEnvironment()
+      var values = EnvironmentValues()
+      values.workspaceFileLinks = WorkspaceFileLinks(
+        root: { "/work/sample" }, home: { nil }, listFolder: { _ in .init(files: []) },
+        open: { opened.append($0) })
+      environment.values = values
+      let disclosures = TranscriptDisclosures()
+      let children = TranscriptToolGroupChildren(
+        style: .init(environment: environment), disclosures: disclosures)
+      #if os(macOS)
+        let screen = OffscreenWindow(Color.clear, width: 300, height: 160)
+        defer { screen.close() }
+        children.frame = screen.host.bounds
+        screen.host.addSubview(children)
+      #endif
+      var entries = try #require(try reopenedToolGroup().toolGroup).entries
+      let arguments = #"{"file_path":"/work/sample/source.swift"}"#
+      entries[0].call = TranscriptFixture.toolCall(
+        "read", title: "Read",
+        details: [
+          .init(id: "arguments", title: "Arguments", text: arguments, isCode: true)
+        ])
+      children.show(entries, group: .init(id: "group", version: 0, width: 300), width: 300)
+      let card = try #require(children.cards.first)
+      let file = card.header.fileButton
+      #expect(!file.isHidden)
+      #if os(macOS)
+        #expect(file.accessibilityIdentifier() == "tool-file-read")
+        file.performClick(nil)
+      #else
+        #expect(file.accessibilityIdentifier == "tool-file-read")
+        file.sendActions(for: .primaryActionTriggered)
+      #endif
+      #expect(opened == [WorkspaceFileTarget(path: "source.swift")])
+      #expect(disclosures.madeChoice("tool-read") == nil)
+      entries[0].call = TranscriptFixture.toolCall("read", title: "Grep")
+      children.show(entries, group: .init(id: "group", version: 1, width: 300), width: 300)
+      #expect(children.cards.first === card && file.isHidden)
     }
 
     @MainActor
