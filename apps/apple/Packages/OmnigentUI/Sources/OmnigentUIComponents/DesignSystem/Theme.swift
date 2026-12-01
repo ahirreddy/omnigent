@@ -344,13 +344,14 @@ struct LiveIndicator: View {
 
 /// Three animated dots shown while the agent is working and nothing is streaming yet.
 struct TypingIndicator: View {
+  static let shape = LoopingShape.dots(count: 3, diameter: 6, spacing: 4)
+  static let motion = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0.15)
+  static let size = CGSize(width: 26, height: 6)
+
   var body: some View {
-    LoopingIndicator(
-      shape: .dots(count: 3, diameter: 6, spacing: 4),
-      motion: .fade(low: 0.25, duration: 0.5, stagger: 0.15)
-    )
-    .frame(width: 26, height: 6)
-    .accessibilityElement()
-    .accessibilityLabel("The agent is working")
+    LoopingIndicator(shape: Self.shape, motion: Self.motion)
+      .frame(width: Self.size.width, height: Self.size.height)
+      .accessibilityElement()
+      .accessibilityLabel("The agent is working")
   }
 }

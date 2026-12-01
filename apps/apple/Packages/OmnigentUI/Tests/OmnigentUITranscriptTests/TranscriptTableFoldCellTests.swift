@@ -96,6 +96,29 @@
       }
     }
 
+    @Test("The AppKit working footer reuses its views and clears them as the answer starts")
+    func workingFooter() throws {
+      let style = TranscriptTableTextStyle(environment: environment())
+      let view = TranscriptWorkingFooterView(style: style)
+      func show(_ start: Date?, _ version: Int) {
+        let footer = TranscriptTableFooter(working: .init(isBlocked: false, startedAt: start))
+        view.show(TranscriptTableRow(.footer(footer)), version: version, width: 400)
+      }
+      show(nil, 1)
+      let label = try #require(view.subviews.compactMap { $0 as? NSTextField }.first)
+      #expect(label.stringValue == "Working")
+      #expect(view.accessibilityIdentifier() == "transcript-working")
+      #expect(view.idealHeight >= Theme.Control.target)
+      show(Date().addingTimeInterval(-15), 2)
+      #expect(label.stringValue.hasPrefix("Working · "))
+      view.show(TranscriptTableRow(.footer(.init())), version: 3, width: 400)
+      #expect(view.subviews.isEmpty && !view.isAccessibilityElement())
+      #expect(view.idealHeight == 1)
+      show(nil, 4)
+      #expect(view.subviews.contains { $0 === label })
+      #expect(view.accessibilityLabel() == "Working")
+    }
+
     @Test("The reused history cell dispatches only the visible action and clears the loading state")
     func historyControls() throws {
       var requests = 0

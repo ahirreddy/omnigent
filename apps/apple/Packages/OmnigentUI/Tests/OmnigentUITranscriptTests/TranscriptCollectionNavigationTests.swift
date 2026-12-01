@@ -9,6 +9,31 @@
 
   extension TranscriptCollectionScrollingTests {
     @Test(
+      "The UIKit working footer clears its status and height when streaming begins",
+      arguments: [false, true])
+    func workingFooter(regular: Bool) async throws {
+      let conversation = collectionSession(turns: 1)
+      conversation.state.header.status = .running
+      let screen = try await collectionScreen(
+        conversation, actions: pagingActions, size: CGSize(width: regular ? 834 : 320, height: 840),
+        layoutWidth: regular ? .regular : .compact)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let index = try #require(controller.model.index(of: TranscriptTableRow.footerID))
+      let footer = try #require(controller.realizedHost(at: index) as? TranscriptWorkingFooterView)
+      #expect(footer.isAccessibilityElement)
+      #expect(footer.accessibilityLabel?.hasPrefix("Working") == true)
+      #expect(footer.accessibilityIdentifier == "transcript-working")
+      #expect(footer.idealHeight >= Theme.Control.target)
+      conversation.state.rows[conversation.state.rows.count - 1].isStreaming = true
+      conversation.state.revision += 1
+      await screen.settle()
+      let spacer = try #require(controller.realizedHost(at: index) as? TranscriptWorkingFooterView)
+      #expect(!spacer.isAccessibilityElement && spacer.accessibilityIdentifier == nil)
+      #expect(spacer.idealHeight == 1)
+    }
+
+    @Test(
       "History switches between an accessible action, progress and a spacer on phone and pad",
       arguments: [false, true])
     func nativeHistoryControls(regular: Bool) async throws {

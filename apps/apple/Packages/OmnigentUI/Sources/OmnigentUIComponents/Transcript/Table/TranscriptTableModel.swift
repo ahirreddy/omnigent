@@ -14,6 +14,12 @@ nonisolated struct TranscriptTableFooter: Hashable, Sendable {
   var working: Working?
   var turnFailure: String?
   var sessionError: String?
+
+  /// More complex footers include interactive requests, startup, failures or CLI styling.
+  var usesNativeWorkingLine: Bool {
+    decisions == nil && startup == nil && turnFailure == nil && sessionError == nil
+      && (working == nil || (!isCLI && working?.isBlocked == false))
+  }
 }
 
 /// One row's content: what its cell renders.

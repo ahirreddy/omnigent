@@ -99,6 +99,7 @@ struct TranscriptItemView: View {
 /// The live turn's one working line: typing dots and "Working · 12s", or the blocked-state text.
 /// Otto stays in empty states; a mascot is not a spinner.
 struct WorkingIndicator: View {
+  static let identifier = "transcript-working"
   let isBlocked: Bool
   /// When the turn started; `nil` shows "Working" without a time.
   var startedAt: Date?
@@ -123,7 +124,7 @@ struct WorkingIndicator: View {
       }
     }
     .frame(minHeight: Theme.Control.target)
-    .accessibilityIdentifier("transcript-working")
+    .accessibilityIdentifier(Self.identifier)
   }
 }
 

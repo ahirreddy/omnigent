@@ -37,6 +37,11 @@
       {
         return .text(row.kind)
       }
+      if case .footer(let footer) = row.content, footer.working != nil,
+        let values = environment.values, values.dynamicTypeSize != .large
+      {
+        return .hosted(.footer)
+      }
       // Other text sizes and right-to-left tool headers use SwiftUI's adaptive layout.
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)
@@ -63,6 +68,7 @@
       case .cliText: TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
       case .native(.header):
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
+      case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
       case .native(.tools): TranscriptTableShellCell(style: textStyle, folds: folds)
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()

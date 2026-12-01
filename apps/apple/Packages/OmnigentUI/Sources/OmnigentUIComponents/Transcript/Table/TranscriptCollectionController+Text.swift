@@ -19,6 +19,9 @@
       if case .header(let header) = row.content, header.historyControl != nil {
         return .native(.header)
       }
+      if case .footer(let footer) = row.content, footer.usesNativeWorkingLine {
+        return .native(.footer)
+      }
       if row.shellExecution != nil { return .native(.tools) }
       return textMessage(at: index) != nil ? .text(row.kind) : .hosted(row.kind)
     }

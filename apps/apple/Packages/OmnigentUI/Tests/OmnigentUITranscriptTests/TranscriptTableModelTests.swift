@@ -262,6 +262,7 @@ struct TranscriptTableModelTests {
     #expect(header.history == .offersOlder)
     #expect(header.empty == nil)
     #expect(footer.working?.isBlocked == false)
+    #expect(footer.usesNativeWorkingLine)
     // A streamed delta changes the answer's row, not the footer's.
     var streamed = conversation
     streamed.rows[1].isStreaming = true
@@ -275,6 +276,24 @@ struct TranscriptTableModelTests {
 }
 
 extension TranscriptTableModelTests {
+  @Test("Native working and empty footers give way to requests, failures and CLI activity")
+  func nativeWorkingFooters() {
+    let active = TranscriptTableFooter.Working(isBlocked: false, startedAt: nil)
+    #expect(TranscriptTableFooter().usesNativeWorkingLine)
+    #expect(TranscriptTableFooter(isCLI: true).usesNativeWorkingLine)
+    #expect(TranscriptTableFooter(working: active).usesNativeWorkingLine)
+    for footer in [
+      TranscriptTableFooter(isCLI: true, working: active),
+      TranscriptTableFooter(decisions: state(turns: 0), working: active),
+      TranscriptTableFooter(working: .init(isBlocked: true, startedAt: nil)),
+      TranscriptTableFooter(startup: EventSection(id: "startup", title: "Starting", summary: "")),
+      TranscriptTableFooter(working: active, turnFailure: "Failure"),
+      TranscriptTableFooter(sessionError: "Disconnected"),
+    ] {
+      #expect(!footer.usesNativeWorkingLine)
+    }
+  }
+
   @Test(
     "The history row invalidates its cached height when the action, progress or chat style changes")
   func historyChanges() {

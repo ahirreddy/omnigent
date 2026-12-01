@@ -18,6 +18,10 @@
         return TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
           self?.requestOlder()
         }
+      case .native(.footer):
+        let view = TranscriptWorkingFooterView(style: textStyle)
+        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+        return view
       case .native(.tools):
         let view = TranscriptCollectionShellView(style: textStyle, disclosures: disclosures)
         view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }

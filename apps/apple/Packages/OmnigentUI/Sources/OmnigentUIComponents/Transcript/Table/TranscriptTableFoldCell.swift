@@ -28,7 +28,7 @@
       case .header(let header):
         return header.historyControl != nil
       case .footer(let footer):
-        return footer == TranscriptTableFooter(isCLI: footer.isCLI)
+        return footer.usesNativeWorkingLine
       case .block:
         return false
       }
