@@ -61,34 +61,40 @@ struct TabItemView: View {
       if let number = tab.paneNumber { PaneNumberBadge(number).accessibilityHidden(true) }
       if let mode = tab.viewMode, let setViewMode = actions.setViewMode, !tab.isPinned {
         TabViewModeSwitch(mode: mode) { setViewMode(tab.id, $0) }
-      } else {
-        TabIcon(tab: tab, isSelected: isSelected)
       }
-      if !tab.isPinned {
-        Text(tab.displayTitle)
-          .font(.callout.weight(isSelected || isVisibleInOtherPane ? .medium : .regular))
-          .foregroundStyle(isSelected ? .primary : .secondary)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        // The title truncates first; the marks keep their own width after it. A background tab
-        // shows one trailing mark: Close while hovered, else its status, else the audio glyph.
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          if isSelected {
-            if tab.isPlayingAudio { audioMark }
-            TabStatusMark(status: tab.status)
-            if tab.isClosable { closeButton }
-          } else if isHovered, tab.isClosable {
-            closeButton
-          } else if tab.status != .none {
-            TabStatusMark(status: tab.status)
-          } else if tab.isPlayingAudio {
-            audioMark
-          }
+      #if os(macOS)
+        MacTabFace(
+          tab: tab, selected: isSelected, shown: isVisibleInOtherPane,
+          showsIcon: !showsModeSwitch, marks: marks
+        )
+        .equatable()
+        .frame(width: tab.isPinned ? Theme.Control.icon : nil, height: TabMetrics.height)
+        .frame(maxWidth: tab.isPinned ? nil : .infinity)
+        .accessibilityHidden(true)
+      #else
+        if !showsModeSwitch { TabIcon(tab: tab, isSelected: isSelected) }
+        if !tab.isPinned {
+          Text(tab.displayTitle)
+            .font(.callout.weight(isSelected || isVisibleInOtherPane ? .medium : .regular))
+            .foregroundStyle(isSelected ? .primary : .secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fixedSize()
-        .layoutPriority(1)
-      }
+      #endif
+      #if os(macOS)
+        if marks.close { closeButton.fixedSize() }
+      #else
+        if !tab.isPinned {
+          HStack(spacing: Theme.Spacing.extraSmall) {
+            if marks.audio { audioMark }
+            TabStatusMark(status: marks.status)
+            if marks.close { closeButton }
+          }
+          .fixedSize()
+          .layoutPriority(1)
+        }
+      #endif
     }
     .padding(.horizontal, tab.isPinned ? 0 : Theme.Spacing.small + 2)
     .frame(width: width, height: TabMetrics.height)
@@ -118,6 +124,14 @@ struct TabItemView: View {
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityAction { actions.select(tab.id) }
     .accessibilityIdentifier("tab-\(tab.kind.rawValue)-\(tab.id)")
+  }
+
+  private var showsModeSwitch: Bool {
+    !tab.isPinned && tab.viewMode != nil && actions.setViewMode != nil
+  }
+
+  private var marks: TabFaceMarks {
+    TabFaceMarks(tab: tab, selected: isSelected, hovered: isHovered)
   }
 
   private var menuItems: TabContextMenu {
@@ -197,6 +211,7 @@ struct TabItemView: View {
     if let status = tab.status.label { parts.append(status) }
     if tab.isPinned { parts.append("Pinned") }
     if tab.isReadOnly { parts.append("Read only") }
+    if tab.isPlayingAudio { parts.append("Playing audio") }
     return parts.joined(separator: ", ")
   }
 }
@@ -210,7 +225,7 @@ struct TabIcon: View {
     symbol
       .frame(width: Theme.Control.icon, height: Theme.Control.icon)
       .overlay(alignment: .topTrailing) {
-        if tab.isPinned, let color = dotColor {
+        if tab.isPinned, let color = tab.status.pinnedDotColor {
           Circle().fill(color).frame(width: 6, height: 6).offset(x: 3, y: -2)
         }
       }
@@ -246,49 +261,6 @@ struct TabIcon: View {
     #endif
   }
 
-  private var dotColor: ThemeColor? {
-    switch tab.status {
-    case .needsYou: Theme.attention
-    case .unread: Theme.unread
-    case .failed: Theme.failure
-    case .running, .loading, .terminalActivity: Theme.running
-    case .none, .exited: nil
-    }
-  }
-}
-
-/// Running, needs-you, loading and terminal activity marks.
-struct TabStatusMark: View {
-  let status: TabStatus
-
-  var body: some View {
-    switch status {
-    case .none:
-      EmptyView()
-    case .needsYou:
-      Circle().fill(Theme.attention).frame(width: 7, height: 7)
-        .accessibilityLabel("Needs you")
-    case .unread:
-      // Calm, not the pink "needs you": activity the user has not seen, cleared on focus.
-      Circle().fill(Theme.unread).frame(width: 7, height: 7)
-        .accessibilityLabel("Unread")
-    case .failed:
-      Image(systemName: "exclamationmark.triangle.fill")
-        .font(.caption2)
-        .foregroundStyle(Theme.failure)
-        .accessibilityLabel("Failed")
-    case .running, .loading:
-      ProgressView().controlSize(.mini)
-        .accessibilityLabel(status.label ?? "")
-    case .terminalActivity:
-      LiveIndicator()
-    case .exited:
-      Image(systemName: "stop.circle")
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .accessibilityLabel("Exited")
-    }
-  }
 }
 
 /// Pin, Duplicate, Move to New Window, the split view, Copy Link and the Close commands. A tab
