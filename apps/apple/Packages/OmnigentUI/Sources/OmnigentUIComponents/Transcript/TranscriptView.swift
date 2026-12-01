@@ -290,9 +290,9 @@ public struct TranscriptView: View {
   /// none below, the newest row shows.
   private func step(_ direction: TranscriptNavigation.Direction, _ proxy: ScrollViewProxy) {
     let entries = layout.entries(for: shown)
+    let top = entries.firstIndex { position.visible.contains($0.id) }
     let target = TranscriptNavigation.target(
-      direction, order: entries.map(\.id),
-      userMessages: TranscriptNavigation.userMessages(entries), visible: position.visible)
+      direction, in: entries, from: top, isUserMessage: \.isUserMessage)?.id
     guard let target else {
       if direction == .previous { loadOlder() } else { jumpToLatest(proxy) }
       return

@@ -2,6 +2,7 @@ import CoreFoundation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 @Suite("Message navigation")
 struct TranscriptNavigationTests {
@@ -11,7 +12,9 @@ struct TranscriptNavigationTests {
   private func target(_ direction: TranscriptNavigation.Direction, visible: Set<String>)
     -> String?
   {
-    TranscriptNavigation.target(direction, order: order, userMessages: users, visible: visible)
+    TranscriptNavigation.target(
+      direction, in: order, from: order.firstIndex(where: visible.contains),
+      isUserMessage: users.contains)
   }
 
   @Test("previous and next move from the top row on screen, in transcript order")
@@ -21,6 +24,44 @@ struct TranscriptNavigationTests {
     #expect(target(.next, visible: ["a3", "a2", "u3"]) == "u3")
     #expect(target(.previous, visible: ["u2", "a2"]) == "u1")
     #expect(target(.next, visible: ["u2", "a2"]) == "u3")
+  }
+
+  @Test("Long transcripts only visit the rows between the viewport and the adjacent message")
+  func adjacentRows() {
+    let history = 1_000..<11_000
+    var visited: [Int] = []
+    let isUser = { (row: Int) in
+      visited.append(row)
+      return row.isMultiple(of: 5)
+    }
+    #expect(
+      TranscriptNavigation.target(.previous, in: history, from: 9_997, isUserMessage: isUser)
+        == 9_995)
+    #expect(visited == [9_996, 9_995])
+    visited.removeAll()
+    #expect(
+      TranscriptNavigation.target(.next, in: history, from: 9_997, isUserMessage: isUser) == 10_000)
+    #expect(visited == [9_998, 9_999, 10_000])
+  }
+
+  @Test("Native message navigation starts at the visible row, including after a history prepend")
+  @MainActor func visibleMessageSteps() throws {
+    var model = TranscriptTableModel()
+    for start in [5, 3] {
+      let state = ConversationViewState(
+        header: TranscriptFixture.header,
+        rows: TranscriptFixture.turns(9 - start, startingAt: start))
+      _ = model.replaceRows(
+        TranscriptLayoutMemo().tableRows(for: state, isCLI: false, offersOlder: true))
+      let answer = try #require(model.index(of: "a6"))
+      let visible = answer..<(answer + 2)
+      #expect(model.rows.userMessage(.previous, from: visible) == "u6")
+      #expect(model.rows.userMessage(.next, from: visible) == "u7")
+      let stale = model.rows.endIndex..<(model.rows.endIndex + 4)
+      #expect(model.rows.userMessage(.previous, from: stale) == "u8")
+      #expect(model.rows.userMessage(.next, from: stale) == nil)
+      #expect(model.rows.userMessage(.next, from: 1..<1) == nil)
+    }
   }
 
   @Test("the ends of the loaded transcript have nothing further")

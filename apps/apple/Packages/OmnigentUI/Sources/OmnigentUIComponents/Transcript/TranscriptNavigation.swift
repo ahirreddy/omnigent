@@ -10,35 +10,30 @@ nonisolated enum TranscriptNavigation {
     case next
   }
 
-  /// The user message to move to.
-  /// - Parameters:
-  ///   - direction: Up or down.
-  ///   - order: Every rendered segment id, top to bottom.
-  ///   - userMessages: The ids in `order` that are user messages.
-  ///   - visible: The ids on screen, in any order.
-  /// - Returns: The target id, or `nil` when there is none in that direction.
-  static func target(
-    _ direction: Direction, order: [String], userMessages: Set<String>, visible: Set<String>
-  ) -> String? {
-    let top = order.firstIndex { visible.contains($0) }
-    let users = order.indices.filter { userMessages.contains(order[$0]) }
+  /// Walk out from the first visible row, stopping at the nearest user message.
+  static func target<Rows: BidirectionalCollection>(
+    _ direction: Direction, in rows: Rows, from top: Rows.Index?,
+    isUserMessage: (Rows.Element) -> Bool
+  ) -> Rows.Element? {
     switch direction {
     case .previous:
-      guard let top else { return users.last.map { order[$0] } }
-      return users.last { $0 < top }.map { order[$0] }
+      return rows[..<(top ?? rows.endIndex)].last(where: isUserMessage)
     case .next:
       guard let top else { return nil }
-      return users.first { $0 > top }.map { order[$0] }
+      return rows[rows.index(after: top)...].first(where: isUserMessage)
     }
   }
 
   /// The segment ids that are user messages.
   static func userMessages(_ entries: [SegmentEntry]) -> Set<String> {
-    Set(
-      entries.compactMap { entry in
-        if case .item(.message(let row)) = entry.segment, row.role == .user { return entry.id }
-        return nil
-      })
+    Set(entries.lazy.filter(\.isUserMessage).map(\.id))
+  }
+}
+
+nonisolated extension SegmentEntry {
+  var isUserMessage: Bool {
+    if case .item(let item) = segment { return item.isUserMessage }
+    return false
   }
 }
 

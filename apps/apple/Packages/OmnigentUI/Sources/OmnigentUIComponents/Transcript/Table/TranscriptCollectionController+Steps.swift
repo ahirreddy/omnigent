@@ -39,9 +39,7 @@
     /// does; with none above, older history loads, and with none below, the newest row shows.
     func step(_ direction: TranscriptNavigation.Direction) {
       cancelSeekingTop()
-      let users = Set(model.rows.filter(\.isUserMessage).map(\.id))
-      let target = TranscriptNavigation.target(
-        direction, order: model.ids, userMessages: users, visible: Set(visibleRowIDs))
+      let target = model.rows.userMessage(direction, from: visibleRange)
       guard let target else {
         if direction == .previous { requestOlder() } else { jumpToLatest() }
         return

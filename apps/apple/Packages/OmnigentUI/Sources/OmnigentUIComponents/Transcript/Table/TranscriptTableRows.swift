@@ -24,6 +24,14 @@ nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
   let startIndex = 0
   var endIndex: Int { (header == nil ? 0 : 1) + (history?.rows.count ?? 0) + tail.count }
 
+  func userMessage(_ direction: TranscriptNavigation.Direction, from visible: Range<Int>) -> String?
+  {
+    TranscriptNavigation.target(
+      direction, in: self, from: visible.clamped(to: startIndex..<endIndex).first,
+      isUserMessage: \.isUserMessage
+    )?.id
+  }
+
   subscript(index: Int) -> TranscriptTableRow {
     if index == 0, let header { return header }
     let offset = index - (header == nil ? 0 : 1)
