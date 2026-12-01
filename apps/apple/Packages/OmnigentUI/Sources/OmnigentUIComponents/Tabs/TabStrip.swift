@@ -94,6 +94,10 @@ public struct TabStrip: View {
       tabs: tabs, numberedPanes: state.numberedPanes, activeID: active, isFocused: isFocused,
       isSplit: split != nil,
       isInTitlebar: isInTitlebar, actions: actions, drag: drag,
+      dragPinned: { pointer, tab, group in
+        dragChanged(pointer, tab: tab, group: group) { _ in TabMetrics.pinnedWidth }
+      },
+      releasePinned: { dragEnded(at: $0, tab: $1) },
       moveDroppedTab: { state.reorder($0, onto: $1, using: actions) },
       reorder: { reorderGesture($0, group: $1, widthOf: $2) }
     )
@@ -175,8 +179,12 @@ public struct TabStrip: View {
   ) -> some Gesture {
     #if os(macOS)
       DragGesture(minimumDistance: 5, coordinateSpace: .global)
-        .onChanged { value in dragChanged(value, tab: tab, group: group, widthOf: widthOf) }
-        .onEnded { value in dragEnded(value, tab: tab) }
+        .onChanged { value in
+          dragChanged(
+            .init(translation: value.translation, location: value.location), tab: tab,
+            group: group, widthOf: widthOf)
+        }
+        .onEnded { value in dragEnded(at: value.location, tab: tab) }
     #else
       // iPad uses a long-press drag, leaving a normal swipe free to scroll.
       DragGesture(minimumDistance: .infinity)
@@ -185,28 +193,28 @@ public struct TabStrip: View {
 
   /// Live reorder and, below the strip, a preview of the content's drop targets.
   private func dragChanged(
-    _ value: DragGesture.Value, tab: TabItemState, group: [TabItemState],
+    _ pointer: TabDrag.Pointer, tab: TabItemState, group: [TabItemState],
     widthOf: (TabItemState) -> CGFloat
   ) {
     var current = drag ?? TabDrag(id: tab.id)
     let neighbour = current.follow(
-      TabDrag.Pointer(translation: value.translation, location: value.location), tab: tab,
+      pointer, tab: tab,
       group: group, widthOf: widthOf,
       drops: TabDrag.Drops(
-        tracker: tracker, section: otherSection(under: value.location, for: tab),
+        tracker: tracker, section: otherSection(under: pointer.location, for: tab),
         canShowInPane: actions.showInPane != nil, canTear: actions.moveToNewWindow != nil))
     if let neighbour { move(tab.id, besides: neighbour) }
     drag = current
   }
 
-  private func dragEnded(_ value: DragGesture.Value, tab: TabItemState) {
+  private func dragEnded(at location: CGPoint, tab: TabItemState) {
     let release = TabDragRelease(
       target: tracker?.target, isTearing: drag?.isTearing == true,
       canShowInPane: actions.showInPane != nil, isSplit: state.split != nil, pane: tab.pane,
-      isOverOtherSection: otherSection(under: value.location, for: tab) != nil)
+      isOverOtherSection: otherSection(under: location, for: tab) != nil)
     let drop = tracker?.tileTarget
     let overTile =
-      tracker?.tileLayout != nil && tracker?.contentFrame.contains(value.location) == true
+      tracker?.tileLayout != nil && tracker?.contentFrame.contains(location) == true
     tracker?.end()
     withAnimation(reduceMotion ? nil : Theme.Motion.feedback) { drag = nil }
     if overTile {

@@ -13,6 +13,8 @@ struct TabStripSection<Reorder: Gesture>: View {
   let isInTitlebar: Bool
   let actions: TabActions
   let drag: TabDrag?
+  let dragPinned: (TabDrag.Pointer, TabItemState, [TabItemState]) -> Void
+  let releasePinned: (CGPoint, TabItemState) -> Void
   let moveDroppedTab: (String, String) -> Bool
   let reorder: (TabItemState, [TabItemState], @escaping (TabItemState) -> CGFloat) -> Reorder
 
@@ -28,11 +30,24 @@ struct TabStripSection<Reorder: Gesture>: View {
     HStack(spacing: Theme.Spacing.extraSmall) {
       let pinned = tabs.filter(\.isPinned)
       if !pinned.isEmpty {
-        HStack(spacing: TabMetrics.spacing) {
-          ForEach(pinned) { tab in
-            item(tab, width: TabMetrics.pinnedWidth, group: pinned) { _ in TabMetrics.pinnedWidth }
+        #if os(macOS)
+          GeometryReader { frame in
+            MacPinnedTabStrip(
+              tabs: pinned, activeID: activeID, isFocused: isFocused, isSplit: isSplit,
+              isInTitlebar: isInTitlebar, numberedPanes: numberedPanes, actions: actions,
+              drag: drag,
+              origin: frame.frame(in: .global).origin, dragChanged: dragPinned,
+              dragEnded: releasePinned)
           }
-        }
+          .frame(width: MacPinnedTabStrip.width(count: pinned.count), height: TabMetrics.height)
+        #else
+          HStack(spacing: TabMetrics.spacing) {
+            ForEach(pinned) { tab in
+              item(tab, width: TabMetrics.pinnedWidth, group: pinned) { _ in TabMetrics.pinnedWidth
+              }
+            }
+          }
+        #endif
         Divider().frame(height: TabMetrics.height - 12)
       }
       unpinnedTabs

@@ -135,15 +135,21 @@
       return actions
     }
 
-    @Test("In a split window, a release on the other pane's section moves the tab to that pane")
-    func movesToOtherSection() throws {
+    @Test(
+      "Releasing a pinned or unpinned tab on the other section moves it there",
+      arguments: [false, true])
+    func movesToOtherSection(pinned: Bool) throws {
       let spy = TabSpy()
       let tracker = TabDragTracker()
-      let screen = screen(sideBySide, spy.actions, tracker: tracker)
+      var state = sideBySide
+      state.tabs[0].isPinned = pinned
+      let screen = screen(state, spy.actions, tracker: tracker)
       defer { screen.close() }
+      let start = CGPoint(
+        x: pinned ? Theme.Spacing.small + TabMetrics.pinnedWidth / 2 : 60, y: Self.stripY)
       try screen.dragGesture(
-        from: CGPoint(x: 60, y: Self.stripY),
-        through: [CGPoint(x: 70, y: Self.stripY), CGPoint(x: 600, y: Self.stripY)],
+        from: start,
+        through: [CGPoint(x: start.x + 10, y: Self.stripY), CGPoint(x: 600, y: Self.stripY)],
         releases: false)
       #expect(tracker.target == .trailing, "the right pane previews the drop")
       try screen.sendMouse(.leftMouseUp, CGPoint(x: 600, y: Self.stripY))
