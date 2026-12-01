@@ -12,6 +12,7 @@
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
       let table = MacPRActivityTable()
+      private let clip = MacPRActivityClip()
       private var feed: PullRequestActivityFeed?
       private var environment = EnvironmentValues()
       private var style: PullRequestActivityStyle?
@@ -24,6 +25,7 @@
       private var recentIDs: [String] = []
       lazy var scroll: NSScrollView = {
         let scroll = MacPRActivityScroll()
+        scroll.contentView = clip
         scroll.sizeChanged = { [weak self] in self?.scheduleInsets() }
         scroll.automaticallyAdjustsContentInsets = false
         scroll.drawsBackground = false
@@ -53,6 +55,7 @@
         let atBottom = switched || table.visibleRect.maxY >= table.bounds.maxY - 2
         revision &+= 1
         if switched {
+          clip.opensAtBottom = true
           recentComments.removeAll()
           recentIDs.removeAll()
         }
@@ -79,6 +82,7 @@
               switched || abs(table.visibleRect.minY - origin) < 2
                 || table.visibleRect.maxY >= table.bounds.maxY - 2
             else { return }
+            clip.opensAtBottom = false
             table.scrollRowToVisible(table.numberOfRows - 1)
           }
         }
@@ -158,6 +162,20 @@
             self.table.tableColumns.first?.width ?? 0)
         }
       }
+    }
+  }
+
+  private final class MacPRActivityClip: NSClipView {
+    var opensAtBottom = false
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+      var bounds = super.constrainBoundsRect(proposedBounds)
+      // Anchor while the table estimates its rows, before it prepares the first viewport.
+      if opensAtBottom, let table = documentView, bounds.height > 0,
+        table.frame.height > bounds.height
+      {
+        bounds.origin.y = table.frame.maxY - bounds.height
+      }
+      return bounds
     }
   }
 

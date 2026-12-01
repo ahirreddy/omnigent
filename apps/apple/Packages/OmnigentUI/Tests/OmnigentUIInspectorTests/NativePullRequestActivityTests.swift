@@ -164,6 +164,32 @@ struct NativePullRequestActivityTests {
       #expect(actions == [next])
     }
 
+    @Test("Opening a long activity feed prepares its newest comments first")
+    func initialViewport() async throws {
+      var state = PullRequestDetailViewState(
+        url: "https://example.test/p/1", title: "Review", numberLabel: "#1", status: .open,
+        context: "project", providerName: "Provider")
+      state.comments = (0..<120).map { index in
+        .init(
+          id: String(index), author: "Reviewer", date: Date(timeIntervalSince1970: Double(index)),
+          body: "Comment \(index)", url: nil)
+      }
+      var prepared: Set<String> = []
+      var extras = PullRequestPanelExtras()
+      extras.commentTools = { id in
+        prepared.insert(id)
+        return nil
+      }
+      let screen = OffscreenWindow(
+        PullRequestCommentsView(state: state, extras: extras, open: nil),
+        width: 460, height: 320)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.allViews.compactMap { $0 as? MacPRActivityTable }.first)
+      #expect(NSMaxRange(table.rows(in: table.visibleRect)) == 120)
+      #expect(prepared.contains("119") && !prepared.contains("0"))
+    }
+
     @Test("Reading older activity stays put on append, while a pinned reader follows")
     func scrollPosition() async throws {
       var state = PullRequestDetailViewState(
