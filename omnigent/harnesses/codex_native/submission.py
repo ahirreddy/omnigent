@@ -58,7 +58,10 @@ async def native_queue(state: CodexNativeBridgeState, action: str | None) -> dic
     """Read the thread-owned queue. Starting the first item may interrupt its preceding turn."""
     import hashlib
 
-    from omnigent.harnesses.codex_native.app_server import CodexAppServerResponseError
+    from omnigent.harnesses.codex_native.app_server import (
+        CodexAppServerResponseError,
+        is_no_active_turn_error,
+    )
 
     client = client_for_transport(state.socket_path, client_name="omnigent-codex-native-runner")
     try:
@@ -111,9 +114,13 @@ async def native_queue(state: CodexNativeBridgeState, action: str | None) -> dic
                         or not state.active_turn_id
                     ):
                         raise
-                    await client.request(
-                        "turn/interrupt", {**thread, "turnId": state.active_turn_id}
-                    )
+                    try:
+                        await client.request(
+                            "turn/interrupt", {**thread, "turnId": state.active_turn_id}
+                        )
+                    except CodexAppServerResponseError as interrupt_error:
+                        if not is_no_active_turn_error(interrupt_error):
+                            raise
                     # The harness may drain the item by itself as the interrupted turn ends.
                     while True:
                         remaining = await list_items()

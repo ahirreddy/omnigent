@@ -241,6 +241,60 @@ async def test_explicit_native_submission_reaches_the_running_codex_turn(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["interrupted", "already-started", "still-queued", "replaced"])
+async def test_start_queued_input_when_the_preceding_turn_ends(tmp_path, monkeypatch, outcome):
+    from unittest.mock import AsyncMock, call
+
+    from omnigent.harnesses.codex_native import submission
+
+    _start_state(tmp_path)
+    state = read_bridge_state(tmp_path)
+    assert state is not None
+    state = replace(state, active_turn_id="preceding")
+    client = AsyncMock()
+    monkeypatch.setattr(submission, "client_for_transport", lambda *args, **kwargs: client)
+    first = {"id": "first", "input": [{"text": "follow up"}]}
+    second = {**first, "id": "second"}
+    queued = {"result": {"data": [first, second]}}
+    client.request.return_value = queued
+    snapshot = await submission.native_queue(state, None)
+    item, later = snapshot["items"]
+    assert item["id"] == "first" and item["action"] and later["action"] is None
+    client.request.reset_mock()
+
+    busy = CodexAppServerResponseError(
+        {"code": -32600, "message": "thread already has an active or pending turn"}
+    )
+    ended = CodexAppServerResponseError(
+        {
+            "code": -32600,
+            "message": "expected active turn id `preceding` but found `newer`"
+            if outcome == "replaced"
+            else "no active turn to interrupt",
+        }
+    )
+    remaining = {"result": {"data": [second]}} if outcome == "already-started" else queued
+    interrupt = {"result": {}} if outcome == "interrupted" else ended
+    client.request.side_effect = [queued, busy, interrupt, remaining, {"result": {}}]
+    if outcome == "replaced":
+        with pytest.raises(CodexAppServerResponseError) as failure:
+            await submission.native_queue(state, item["action"])
+        assert failure.value is ended
+    else:
+        await submission.native_queue(state, item["action"])
+
+    thread = {"threadId": state.thread_id}
+    read = call("thread/queue/list", {**thread, "limit": 100})
+    start = call("thread/queue/start", {**thread, "queuedSubmissionId": first["id"]})
+    expected = [read, start, call("turn/interrupt", {**thread, "turnId": "preceding"})]
+    if outcome != "replaced":
+        expected.append(read)
+    if outcome in {"still-queued", "interrupted"}:
+        expected.append(start)
+    assert client.request.await_args_list == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("confirm", [True, False])
 async def test_native_queue_transfers_once_without_steering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm: bool
