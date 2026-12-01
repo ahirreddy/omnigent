@@ -79,7 +79,7 @@ extension ProjectFolder {
     #else
       // Keep the whole row clickable.
       let reach = rowHeight / 2
-      return Button(action: pages.showMore) {
+      Button(action: pages.showMore) {
         HStack {
           Text(moreTitle)
           Spacer(minLength: 4)
