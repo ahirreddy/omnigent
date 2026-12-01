@@ -45,6 +45,7 @@ public final class ComposerStore {
         submissionHarnessRevision &+= 1
         nativeSubmissionModes = nil
         nativeQueue = nil
+        unconfirmedQueueStart = nil
         nativeQueueIsStale = false
         queueReadRevision &+= 1
       }
@@ -59,6 +60,11 @@ public final class ComposerStore {
   public internal(set) var nativeQueueIsStale = false
   /// The queue action awaiting the host’s acknowledgement.
   public internal(set) var startingQueueAction: String?
+  struct UnconfirmedQueueStart: Equatable {
+    let action: String
+    var stillOffered = false
+  }
+  var unconfirmedQueueStart: UnconfirmedQueueStart?
   @ObservationIgnored var queueReadRevision = 0
   @ObservationIgnored var submissionHarnessRevision = 0
   let submissionModesRead = ConfigurationRead<NativeSubmissionModes>()

@@ -20,6 +20,12 @@ extension ComposerStore {
     return names.contains("claude-native") || names.contains("codex-native")
   }
 
+  /// A retry is useful while the harness still offers the same action after an unacknowledged start.
+  public var queueStartNotice: String? {
+    unconfirmedQueueStart?.stillOffered == true
+      ? "Still queued. You can try Submit now again." : nil
+  }
+
   /// A failed or superseded read leaves the last confirmed queue on screen.
   public func refreshNativeQueue() async {
     guard tracksNativeQueue else { return }
@@ -30,6 +36,13 @@ extension ComposerStore {
       guard !Task.isCancelled, revision == queueReadRevision else { return }
       if nativeQueue != snapshot { nativeQueue = snapshot }
       nativeQueueIsStale = false
+      if let review = unconfirmedQueueStart {
+        if snapshot?.items.contains(where: { $0.action == review.action }) == true {
+          if !review.stillOffered { unconfirmedQueueStart?.stillOffered = true }
+        } else {
+          unconfirmedQueueStart = nil
+        }
+      }
     } catch {
       guard !Task.isCancelled, revision == queueReadRevision else { return }
       nativeQueueIsStale = true
@@ -41,12 +54,15 @@ extension ComposerStore {
     guard !nativeQueueIsStale, startingQueueAction == nil,
       nativeQueue?.items.contains(where: { $0.action == action }) == true
     else { return }
+    let harnessRevision = submissionHarnessRevision
+    unconfirmedQueueStart = nil
     startingQueueAction = action
     defer { startingQueueAction = nil }
     do {
       try await core.startHarnessQueue(sessionId: sessionID, action: action)
     } catch {
-      commandNotice = "Couldn’t confirm Submit now. Check the queue before trying again."
+      guard harnessRevision == submissionHarnessRevision else { return }
+      unconfirmedQueueStart = .init(action: action)
     }
     await refreshNativeQueue()
   }

@@ -61,7 +61,7 @@ enum ComposerAdapter {
       state.configuration?.baseModel = modelInUse(store.sections)
     }
     state.offersUnsentMessage = !composer.unsentOffers.isEmpty
-    state.commandNotice = composer.commandNotice
+    state.commandNotice = composer.commandNotice ?? composer.queueStartNotice
     state.mcpPanel = mcpPanel(store, server: server)
     state.quickAnswer = quickAnswer(store)
     state.slashCommandsNote = composer.skillsProblem

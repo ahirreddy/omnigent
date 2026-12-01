@@ -83,8 +83,8 @@ struct ComposerQueueTests {
 
   @Test(
     "An admitted prompt survives reopening and Submit now addresses the original queue",
-    arguments: ["codex", "claude"])
-  func admittedInput(harness: String) async throws {
+    arguments: ["codex", "claude"], [true, false])
+  func admittedInput(harness: String, acknowledged: Bool) async throws {
     let live = try await LiveComposer(
       fields: harness == "codex" ? codexFields : claudeFields("default"))
     let queue = "/v1/sessions/conv_a/native_queue"
@@ -93,7 +93,11 @@ struct ComposerQueueTests {
     let waiting =
       #"{"acknowledged_by":"harness","scope":"\#(scope)","items":[{"id":"first","text":"follow up","action":"\#(action)"}]}"#
     live.server.route(queue, .json(waiting))
-    live.server.route("\(queue)/\(action)", method: "POST", .json(waiting))
+    if acknowledged {
+      live.server.route("\(queue)/\(action)", method: "POST", .json(waiting))
+    } else {
+      live.server.dropConnection("\(queue)/\(action)", method: "POST")
+    }
     await live.composer.loadConfiguration()
     await live.composer.refreshNativeQueue()
     #expect(live.composer.nativeQueue?.items.first?.text == "follow up")
@@ -104,9 +108,52 @@ struct ComposerQueueTests {
     live.server.route(queue, .json(#"{"acknowledged_by":"harness","scope":"one","items":[]}"#))
     gate.release()
     await submit.value
+    #expect(live.composer.commandNotice == nil && live.composer.queueStartNotice == nil)
     #expect(live.composer.nativeQueue?.items.isEmpty == true)
     #expect(live.postedTexts.isEmpty)
     #expect(live.server.requests(to: "\(queue)/\(action)", method: "POST").count == 1)
+  }
+
+  @Test("An unacknowledged Submit now shows a retry only when the harness still offers it")
+  func unconfirmedQueueStart() async throws {
+    let live = try await LiveComposer(fields: claudeFields("default"))
+    let composer = live.composer
+    let queue = "/v1/sessions/conv_a/native_queue"
+    let action = String(repeating: "a", count: 64)
+    let startPath = "\(queue)/\(action)"
+    let waiting =
+      #"{"acknowledged_by":"harness","scope":"all","items":[{"id":"one","text":"follow up","action":"\#(action)"}]}"#
+    let empty = #"{"acknowledged_by":"harness","scope":"all","items":[]}"#
+    live.server.route(queue, method: "GET", .json(waiting))
+    live.server.fail(startPath, method: "POST", status: 409)
+    await composer.loadConfiguration()
+    await composer.refreshNativeQueue()
+
+    let read = live.server.hold(queue, method: "GET")
+    let start = Task { await composer.startNativeQueue(action) }
+    try await eventually("the queue read after the missing acknowledgement") { read.arrivals == 1 }
+    #expect(composer.commandNotice == nil && composer.queueStartNotice == nil)
+    live.server.fail(queue, method: "GET", status: 409)
+    read.release()
+    await start.value
+    #expect(composer.nativeQueueIsStale && composer.queueStartNotice == nil)
+    #expect(composer.nativeQueue?.items.first?.text == "follow up")
+
+    live.server.route(queue, method: "GET", .json(waiting))
+    await composer.refreshNativeQueue()
+    #expect(composer.queueStartNotice != nil)
+    #expect(live.server.requests(to: startPath, method: "POST").count == 1)
+    composer.dismissCommandNotice()
+    await composer.refreshNativeQueue()
+    #expect(composer.queueStartNotice == nil)
+    await composer.startNativeQueue(action)
+    #expect(composer.queueStartNotice != nil)
+    composer.commandNotice = "Other command output"
+    live.server.route(queue, method: "GET", .json(empty))
+    await composer.refreshNativeQueue()
+    #expect(composer.queueStartNotice == nil && composer.commandNotice == "Other command output")
+    #expect(live.server.requests(to: startPath, method: "POST").count == 2)
+    #expect(live.postedTexts.isEmpty)
   }
 
   @Test("An offline native host returns the message to the draft and never drains it on reconnect")
@@ -124,7 +171,9 @@ struct ComposerQueueTests {
     await composer.drainQueue(isRunning: false)
     #expect(live.postedTexts == ["follow up"])
   }
+}
 
+extension ComposerQueueTests {
   @Test("A queued message can be edited, moved and removed; stale ids say so")
   func edits() async throws {
     let live = try await queued("one", "two")

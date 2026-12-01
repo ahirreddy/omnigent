@@ -79,6 +79,7 @@ extension ComposerStore {
 
   /// Hides ``commandNotice``.
   public func dismissCommandNotice() {
+    if commandNotice == nil { unconfirmedQueueStart = nil }
     commandNotice = nil
   }
 
