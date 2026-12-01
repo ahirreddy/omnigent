@@ -140,6 +140,8 @@
       let pinned = try button("sidebar-disclosure-Pinned")
       let heading = try #require(unsafe pinned.superview as? MacSidebarHeadingCell)
       #expect(heading.accessibilityLabel() == "Pinned")
+      let title = try #require(heading.subviews.compactMap { $0 as? NSTextField }.first)
+      #expect(title.stringValue == "Pinned" && !title.isHidden && title.frame.width > 0)
       for title in ["Projects", "Shared", "Sessions"] {
         #expect(
           try button("sidebar-disclosure-\(title)").accessibilityLabel() == "Collapse \(title)")
@@ -157,30 +159,66 @@
       #expect(await screen.waitUntil { table.numberOfRows == count })
       #expect(heading.accessibilityValue() == nil)
       let sort = try button("sidebar-sort-pinned")
-      let menu = try #require(sort.menu(for: NSEvent()))
-      try screen.choose(SessionGroupSort.name.title, in: menu)
-      #expect(spy.calls.contains("sort pinned name"))
-      let listActions = try #require(try button("project-list-actions").menu(for: NSEvent()))
-      #expect(listActions.item(named: "Expand all") != nil)
-      #expect(try button("sidebar-display-menu").menu(for: NSEvent()) != nil)
+      try checkMenus(
+        sort, projects: button("project-list-actions"), display: button("sidebar-display-menu"),
+        screen: screen, spy: spy)
       try button("sessions-new-session").performClick(nil)
       #expect(spy.calls.contains("new session"))
-      let drag = dropOnPinned(heading, screen: screen, spy: spy)
+      #expect(heading.registeredDraggedTypes.contains(.string))
+      try dropOnPinned(spy)
       try button("toggle-selection-mode").performClick(nil)
       #expect(await screen.waitUntil { unsafe sort.superview == nil })
-      #expect(heading.draggingEntered(drag).isEmpty)
+      #expect(!heading.registeredDraggedTypes.contains(.string))
       #expect(try button("sidebar-display-menu").isEnabled)
     }
 
-    private func dropOnPinned<Content: View>(
-      _ heading: MacSidebarHeadingCell, screen: OffscreenWindow<Content>, spy: SidebarSpy
-    ) -> DraggingInfoStub {
-      let item = SidebarDragItem.session("loose")
-      let drag = DraggingInfoStub(window: screen.window, location: .zero, string: item.payload)
-      #expect(heading.draggingEntered(drag) == .move)
-      #expect(heading.performDragOperation(drag))
-      #expect(spy.calls.contains("pin loose true"))
-      return drag
+    @Test("A right-to-left Grids heading folds and restores its saved grid")
+    func nativeGridsHeading() async throws {
+      var state = state
+      state.grids = [SidebarGrid(id: "review", title: "Review grid")]
+      let spy = SidebarSpy(state)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
+          .environment(\.layoutDirection, .rightToLeft), width: 320, height: 520)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      await screen.settleTasks()
+      let disclosure = try screen.withAccessibilityTree {
+        try #require(try screen.listElement("sidebar-disclosure-Grids") as? MacSidebarHeadingButton)
+      }
+      let cell = try #require(unsafe disclosure.superview as? MacSidebarHeadingCell)
+      #expect(disclosure.frame.midX < cell.bounds.midX)
+      let count = table.numberOfRows
+      disclosure.performClick(nil)
+      #expect(await screen.waitUntil { table.numberOfRows == count - 1 })
+      #expect(disclosure.accessibilityLabel() == "Expand Grids")
+      disclosure.performClick(nil)
+      #expect(await screen.waitUntil { table.numberOfRows == count })
+    }
+
+    private func checkMenus<Content: View>(
+      _ sort: NSButton, projects: NSButton, display: NSButton,
+      screen: OffscreenWindow<Content>, spy: SidebarSpy
+    ) throws {
+      let menu = try #require(sort.menu(for: NSEvent()))
+      menu.update()
+      try screen.choose(SessionGroupSort.name.title, in: menu)
+      #expect(spy.calls.contains("sort pinned name"))
+      let listActions = try #require(projects.menu(for: NSEvent()))
+      listActions.update()
+      #expect(listActions.item(named: "Expand all") != nil)
+      #expect(display.menu(for: NSEvent()) != nil)
+    }
+
+    private func dropOnPinned(_ spy: SidebarSpy) throws {
+      let view = SidebarView(
+        state: spy.state, selection: .constant(nil), searchText: .constant(""), actions: spy.actions
+      )
+      let sections = SidebarSections.sections(spy.state)
+      let pinned = try #require(sections.first { $0.isPinned })
+      let source = view.heading(pinned, expanded: .constant(true))
+      #expect(source.drop?(.session("loose")) == true)
+      #expect(spy.calls.contains("drop loose pin(slotOf: nil)"))
     }
   }
 #endif
