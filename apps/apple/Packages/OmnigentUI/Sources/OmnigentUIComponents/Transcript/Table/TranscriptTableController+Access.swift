@@ -150,9 +150,11 @@
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
     override func accessibilityLabel() -> String? {
       let owner = controller
+      let session = sessionID
+      let id = rowID
       return MainActor.assumeIsolated {
-        guard let owner, sessionID == owner.sessionID else { return nil }
-        return owner.accessibilityLabel(for: rowID)
+        guard let owner, session == owner.sessionID else { return nil }
+        return owner.accessibilityLabel(for: id)
       }
     }
     override func accessibilityIdentifier() -> String { "transcript-row-\(rowID)" }
