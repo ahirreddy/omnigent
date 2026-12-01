@@ -226,7 +226,15 @@
       return screen
     }
 
-    /// The picker comes first, the three cards next and the three zoom buttons last.
+    private func card(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> AgentGraphButton
+    {
+      try #require(
+        screen.allViews.compactMap { $0 as? AgentGraphButton }.first {
+          $0.accessibilityIdentifier() == "agent-graph.\(id)"
+        })
+    }
+
+    /// The three zoom buttons are at the end of the toolbar.
     private func zoomButton(_ screen: OffscreenWindow<AnyView>, fromLast offset: Int) throws {
       try screen.clickControl(at: screen.controlFrames.count - 1 - offset)
     }
@@ -236,10 +244,10 @@
       let screen = try panelOnGraph()
       defer { screen.close() }
       #expect(screen.list == nil)
-      #expect(try screen.shows("reading files"))
-      // A settled card keeps its status to itself; a running one states it.
-      #expect(try screen.shows("Working"))
-      #expect(try !screen.shows("Done"))
+      let explorer = try card("child", in: screen)
+      #expect(explorer.accessibilityLabel() == "Explorer, Working")
+      #expect((explorer.accessibilityValue() as? String)?.contains("reading files") == true)
+      #expect(try card("done", in: screen).node?.isSettled == true)
       let picker = try #require(screen.controlFrames.first)
       try screen.click(CGPoint(x: picker.minX + 6, y: picker.midY))
       #expect(screen.list != nil)
@@ -250,12 +258,13 @@
       let opened = Opened()
       let screen = try panelOnGraph(opened)
       defer { screen.close() }
-      // Reading order: the picker, Main on top, then its two children.
-      try screen.clickControl(at: 2)
-      try screen.clickControl(at: 3)
+      try screen.click(card("child", in: screen))
+      try screen.click(card("done", in: screen))
       #expect(opened.ids.count == 2)
       #expect(Set(opened.ids) == ["child", "done"])
-      try screen.clickControl(at: 1)
+      let root = try card("root", in: screen)
+      #expect(root.isAccessibilitySelected())
+      try screen.click(root)
       #expect(opened.ids.count == 2)
     }
 
@@ -283,8 +292,44 @@
     func cardsDisabled() throws {
       let screen = try panelOnGraph()
       defer { screen.close() }
-      // The picker and the three zoom buttons.
-      #expect(screen.controlFrames.count == 4)
+      for node in tree.nodes { #expect(try !card(node.id, in: screen).isEnabled) }
+    }
+
+    @Test("A distant card keeps its keyboard focus and opens its current agent after an update")
+    func refreshesFocusedCard() throws {
+      var state = tree
+      for index in 0..<24 {
+        state.nodes.append(
+          .init(
+            id: "agent-\(index)", parentID: "root", depth: 1,
+            name: "Worker \(index)", activity: .working, statusLabel: "Working"))
+      }
+      let opened = Opened()
+      func graph() -> AnyView {
+        AnyView(AgentTreeGraph(state: state, open: { opened.ids.append($0) }))
+      }
+      let screen = OffscreenWindow(graph(), width: 380, height: 280)
+      defer { screen.close() }
+      let last = try card("agent-23", in: screen)
+      let scroll = try #require(last.enclosingScrollView)
+      #expect(!last.frame.intersects(scroll.documentVisibleRect))
+      #expect(screen.window.makeFirstResponder(last))
+      screen.settle()
+      #expect(last.frame.intersects(scroll.documentVisibleRect))
+      let prior = scroll.contentView.bounds.origin
+      state.nodes[state.nodes.count - 1].activity = .failed
+      state.nodes[state.nodes.count - 1].statusLabel = "Failed"
+      state.nodes[state.nodes.count - 1].statusDetail = "Build failed"
+      screen.host.rootView = graph()
+      screen.settle()
+      #expect(try card("agent-23", in: screen) === last)
+      #expect(screen.window.firstResponder === last)
+      #expect(last.accessibilityLabel() == "Worker 23, Failed")
+      #expect(last.toolTip?.contains("Build failed") == true)
+      #expect(prior == scroll.contentView.bounds.origin)
+      try screen.press(keyCode: 49, characters: " ")
+      #expect(opened.ids == ["agent-23"])
+      #expect(screen.allViews.compactMap { $0 as? NSProgressIndicator }.count < 10)
     }
 
     @Test("Each state draws its own tile and card")
