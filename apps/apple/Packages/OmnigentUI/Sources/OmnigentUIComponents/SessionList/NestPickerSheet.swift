@@ -109,13 +109,17 @@ public struct NestPickerSheet: View {
     row.family?.representativeTitle ?? row.title
   }
 
-  private var shown: [SessionSummary] {
-    Self.destinations(
+  var entries: [NestPickerEntry] {
+    let destinations = Self.destinations(
       for: session, local: local, results: results, query: query, isShared: isShared)
-  }
-
-  private var answersQuery: Bool {
-    results.query == query.trimmingCharacters(in: .whitespaces)
+    var entries = destinations.map(NestPickerEntry.destination)
+    if results.isSearching {
+      entries.append(.searching)
+    } else if entries.isEmpty, results.query == query.trimmingCharacters(in: .whitespaces) {
+      entries.append(.empty)
+    }
+    if results.hasMore || results.failed { entries.append(.page(retry: results.failed)) }
+    return entries
   }
 
   /// The sheet.
@@ -182,38 +186,69 @@ public struct NestPickerSheet: View {
   #endif
 
   private var content: some View {
-    List {
-      ForEach(shown) { row in
-        Button {
-          actions.join(row)
-        } label: {
-          Label {
-            Text(Self.label(row)).lineLimit(1).truncationMode(.tail)
-          } icon: {
-            // A list tints a label's icon with the accent; these stay grey.
-            Image(systemName: "square.on.square").foregroundStyle(Color.secondary)
+    #if os(iOS)
+      MobileNestPickerList(entries: entries, actions: actions)
+    #else
+      List(entries) { entry in
+        switch entry {
+        case .destination(let row):
+          Button {
+            actions.join(row)
+          } label: {
+            Label {
+              Text(entry.title).lineLimit(1).truncationMode(.tail)
+            } icon: {
+              Image(systemName: "square.on.square").foregroundStyle(Color.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("nest-destination-\(row.id)")
-      }
-      if results.isSearching {
-        HStack(spacing: Theme.Spacing.small) {
-          ProgressView().controlSize(.small)
-          Text("Searching\u{2026}").foregroundStyle(.secondary)
-        }
-      } else if shown.isEmpty, answersQuery {
-        Text("No other nests").foregroundStyle(.secondary)
-      }
-      if results.hasMore || results.failed {
-        Button(results.failed ? "Retry" : "Show More", action: actions.more)
           .buttonStyle(.plain)
-          .foregroundStyle(.tint)
-          .accessibilityIdentifier("nest-search-more")
+          .accessibilityIdentifier("nest-destination-\(row.id)")
+        case .searching:
+          HStack(spacing: Theme.Spacing.small) {
+            ProgressView().controlSize(.small)
+            Text(entry.title).foregroundStyle(.secondary)
+          }
+        case .empty:
+          Text(entry.title).foregroundStyle(.secondary)
+        case .page:
+          Button(entry.title, action: actions.more)
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+            .accessibilityIdentifier("nest-search-more")
+        }
       }
+      .listStyle(.plain)
+    #endif
+  }
+}
+
+enum NestPickerEntry: Identifiable {
+  nonisolated enum ID: Hashable, Sendable {
+    case family(String)
+    case searching, empty, page
+  }
+
+  case destination(SessionSummary)
+  case searching, empty
+  case page(retry: Bool)
+
+  var id: ID {
+    switch self {
+    case .destination(let row): .family(row.family?.id ?? row.id)
+    case .searching: .searching
+    case .empty: .empty
+    case .page: .page
     }
-    .listStyle(.plain)
+  }
+
+  var title: String {
+    switch self {
+    case .destination(let row): NestPickerSheet.label(row)
+    case .searching: "Searching\u{2026}"
+    case .empty: "No other nests"
+    case .page(let retry): retry ? "Retry" : "Show More"
+    }
   }
 }
