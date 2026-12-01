@@ -147,6 +147,39 @@ struct SidebarFamilySectionsTests {
     #expect(ids(sections.first { $0.title == "Done" }?.sessions ?? []) == ["solo"])
   }
 
+  @Test("Draft changes follow the same status sections and saved filters as the full list")
+  func draftPlacement() {
+    var saved = SidebarSessionFilters()
+    saved.status = "Draft"
+    saved.project = work.id
+    saved.harness = "shell"
+    var waiting = FamilyFixture.state()
+    waiting.list.unreadIds = ["review"]
+    #expect(SidebarDraftRows(waiting, filters: SidebarSessionFilters()) == nil)
+    for sample in [FamilyFixture.state(), FamilyFixture.pinnedState, waiting] {
+      for grouping in [SessionGrouping.default, .status] {
+        for filters in [SidebarSessionFilters(), saved] {
+          var previous = sample
+          previous.display.groupBy = grouping
+          previous.projects = [work]
+          previous.rowInfo["impl", default: SessionRowInfo()].harness = "shell"
+          guard let index = SidebarDraftRows(previous, filters: filters) else { continue }
+          for changed: Set<String> in [
+            ["impl"], ["impl", "review"], ["solo", "missing"], ["coord"],
+          ] {
+            var next = previous
+            for id in changed { next.rowInfo[id, default: SessionRowInfo()].hasDraft.toggle() }
+            let moves =
+              SidebarArrangement(previous) != SidebarArrangement(next)
+              || filters.matching(previous).map(\.id) != filters.matching(next).map(\.id)
+            #expect(index.moved(changed, from: previous, to: next) == moves)
+            previous = next
+          }
+        }
+      }
+    }
+  }
+
   @Test("Created and Harness follow the family's head; Updated its first member")
   func otherGroupsKeepAFamily() throws {
     var calendar = Calendar(identifier: .gregorian)

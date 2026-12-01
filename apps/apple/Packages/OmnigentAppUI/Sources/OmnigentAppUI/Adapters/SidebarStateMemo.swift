@@ -29,6 +29,7 @@ final class SidebarStateMemo: SessionListFollower {
 
   @ObservationIgnored private var inputs: Inputs?
   @ObservationIgnored private var cached: SidebarViewState?
+  @ObservationIgnored private var draftRows: SidebarDraftRows?
   /// The list this follows, and whether it changed since `cached` was built.
   @ObservationIgnored private weak var followed: SessionListStore?
   @ObservationIgnored private var isStale = false
@@ -68,6 +69,7 @@ final class SidebarStateMemo: SessionListFollower {
     }
     inputs = current
     cached = state
+    draftRows = SidebarDraftRows(state, filters: savedFilters)
     isStale = false
     builds += 1
     if SidebarLoadSignposts.isEnabled { Self.markDrawn(Self.signpostDetail(state)) }
@@ -94,20 +96,18 @@ final class SidebarStateMemo: SessionListFollower {
 
   func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>) {
     guard list === followed, let inputs else { return }
-    let grouped = inputs.display.groupBy == .status
-    let filters = inputs.savedFilters
-    let followsDrafts = grouped || filters.status != nil
     if isStale {
-      if followsDrafts { sessionListChanged(list) }
+      if inputs.display.groupBy == .status || inputs.savedFilters.status != nil {
+        sessionListChanged(list)
+      }
       return
     }
-    let previous = followsDrafts ? cached : nil
+    let previous = draftRows == nil ? nil : cached
     let drafts = list.contents.draftSessionIDs
     for id in ids { cached?.rowInfo[id]?.hasDraft = drafts.contains(id) }
-    guard let previous, let cached else { return }
-    notifyIfRearranged(
-      from: previous, to: cached, groups: grouped,
-      filters: filters.status == nil ? SidebarSessionFilters() : filters)
+    if let previous, let cached, draftRows?.moved(ids, from: previous, to: cached) == true {
+      rearrangements += 1
+    }
   }
 
   private func notifyIfRearranged(

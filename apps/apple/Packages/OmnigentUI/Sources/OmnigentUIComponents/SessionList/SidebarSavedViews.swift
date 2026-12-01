@@ -55,17 +55,25 @@ nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
     -> [SessionSummary]
   {
     guard self != Self() else { return state.list.sessions }
-    let filed = state.projects.reduce(into: [String: String]()) { folders, project in
+    let filed = projectIDs(in: state)
+    return state.list.sessions.filter { row in
+      row.id == selected || matches(row, in: state, projectID: filed[row.id])
+    }
+  }
+
+  func projectIDs(in state: SidebarViewState) -> [String: String] {
+    guard project != nil else { return [:] }
+    return state.projects.reduce(into: [:]) { folders, project in
       for id in project.sessionIds { folders[id] = project.id }
     }
-    return state.list.sessions.filter { row in
-      if row.id == selected { return true }
-      let info = state.rowInfo[row.id]
-      return pullRequest.matches(info)
-        && (status == nil || status == SidebarSections.statusTitle(row, state: state))
-        && (harness == nil || harness == (info?.harness ?? ""))
-        && (project == nil || project == (filed[row.id] ?? ""))
-    }
+  }
+
+  func matches(_ row: SessionSummary, in state: SidebarViewState, projectID: String?) -> Bool {
+    let info = state.rowInfo[row.id]
+    return pullRequest.matches(info)
+      && (status == nil || status == SidebarSections.statusTitle(row, state: state))
+      && (harness == nil || harness == (info?.harness ?? ""))
+      && (project == nil || project == (projectID ?? ""))
   }
 }
 
