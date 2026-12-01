@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -6,6 +7,14 @@
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
+
+  @MainActor
+  private func mount(_ view: NSView, width: CGFloat) -> OffscreenWindow<Color> {
+    let screen = OffscreenWindow(Color.clear, width: width, height: 320)
+    view.frame = screen.host.bounds
+    screen.host.addSubview(view)
+    return screen
+  }
 
   @MainActor
   @Suite("Tool rows show readable titles", .serialized)
@@ -53,6 +62,8 @@
       let saved = TranscriptDisclosures()
       let cell = TranscriptToolSummaryCell(
         style: TranscriptTableTextStyle(environment: .init()), disclosures: saved)
+      let window = mount(cell, width: 320)
+      defer { window.close() }
       let summary = row(.summary([item]))
       cell.show(summary, version: 0, width: 320)
       let closed = cell.idealHeight
@@ -84,6 +95,8 @@
       let folds = TranscriptTableFolds()
       let cell = TranscriptTableShellCell(
         style: TranscriptTableTextStyle(environment: TranscriptTableEnvironment()), folds: folds)
+      let window = mount(cell, width: 240)
+      defer { window.close() }
       cell.show(live, version: 0, width: 240)
       let height = cell.idealHeight
       let button = cell.header.toggle
@@ -174,11 +187,10 @@
 
     @Test("A compact tool row opens the workspace file independently of its disclosure")
     func openToolFile() throws {
-      let root = "/work/sample"
       let relative = "Sources/Documentation/Release Notes.md"
       var opened: [WorkspaceFileTarget] = []
       let links = WorkspaceFileLinks(
-        root: { root }, home: { nil },
+        root: { "/work/sample" }, home: { nil },
         listFolder: { _ in
           Issue.record("A tool already supplies its exact file path")
           return WorkspaceFolderListing(files: [])
@@ -195,6 +207,8 @@
       let nativeFolds = TranscriptTableFolds()
       let native = TranscriptTableShellCell(
         style: .init(environment: environment), folds: nativeFolds)
+      let window = mount(native, width: 240)
+      defer { window.close() }
       native.show(self.row(.execution(entry)), version: 0, width: 240)
       let file = native.header.fileButton
       #expect(!file.isHidden && native.header.command.stringValue == "Read")
