@@ -17,7 +17,7 @@ struct MarkdownTableControls {
 
   extension MarkdownTableControls: NSViewRepresentable {
     func makeNSView(context: Context) -> MessageTableControlsView {
-      MessageTableControlsView(environment: TranscriptTableEnvironment())
+      MessageTableControlsView(environment: nil)
     }
 
     func updateNSView(_ view: MessageTableControlsView, context: Context) {
@@ -35,21 +35,17 @@ struct MarkdownTableControls {
   import UIKit
 
   extension MarkdownTableControls: UIViewRepresentable {
-    func makeCoordinator() -> TranscriptTableEnvironment { TranscriptTableEnvironment() }
-
     func makeUIView(context: Context) -> MessageTextTableControls {
       MessageTextTableControls(
-        table: table, environment: context.coordinator,
+        table: table, environment: nil,
         size: context.environment.typeRamp.body, tint: .secondaryLabel)
     }
 
     func updateUIView(_ view: MessageTextTableControls, context: Context) {
-      let previousDirection = context.coordinator.values?.layoutDirection
-      context.coordinator.values = context.environment
       view.table = table
       view.onExpand = { isExpanded = true }
       view.showsExpand = !isExpanded
-      if previousDirection != context.environment.layoutDirection { view.setNeedsLayout() }
+      view.direction = context.environment.layoutDirection
       view.updateSymbols(size: context.environment.typeRamp.body, tint: .secondaryLabel)
     }
 

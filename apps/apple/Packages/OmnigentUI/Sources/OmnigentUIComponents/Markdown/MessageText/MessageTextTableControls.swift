@@ -16,12 +16,13 @@
         setNeedsLayout()
       }
     }
-    private let environment: TranscriptTableEnvironment
+    private let environment: TranscriptTableEnvironment?
+    var direction: LayoutDirection? { didSet { if oldValue != direction { setNeedsLayout() } } }
     private var overflow: UIScrollView?
     private(set) var buttons: [MarkdownTableControl: UIButton] = [:]
 
     init(
-      table: MarkdownTable, environment: TranscriptTableEnvironment, size: CGFloat, tint: UIColor
+      table: MarkdownTable, environment: TranscriptTableEnvironment?, size: CGFloat, tint: UIColor
     ) {
       self.table = table
       self.environment = environment
@@ -84,7 +85,7 @@
     override func layoutSubviews() {
       super.layoutSubviews()
       let rtl =
-        environment.values.map { $0.layoutDirection == .rightToLeft }
+        (direction ?? environment?.values?.layoutDirection).map { $0 == .rightToLeft }
         ?? (effectiveUserInterfaceLayoutDirection == .rightToLeft)
       guard bounds.width > 0 else { return }
       let canvas = CGRect(
@@ -137,7 +138,7 @@
       }
       weak var presented: UIViewController?
       let content = ExpandedTable(table: table) { presented?.dismiss(animated: true) }
-        .transformEnvironment(\.self) { [values = environment.values] own in
+        .transformEnvironment(\.self) { [values = environment?.values] own in
           if let values { own = values }
         }
       let host = UIHostingController(rootView: content)

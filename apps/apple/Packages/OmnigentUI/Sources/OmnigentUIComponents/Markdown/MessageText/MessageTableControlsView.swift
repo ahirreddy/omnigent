@@ -10,9 +10,9 @@
     var showsExpand = true {
       didSet { if showsExpand != oldValue { subviews.last?.isHidden = !showsExpand } }
     }
-    private let environment: TranscriptTableEnvironment
+    private let environment: TranscriptTableEnvironment?
 
-    init(environment: TranscriptTableEnvironment) {
+    init(environment: TranscriptTableEnvironment?) {
       self.environment = environment
       super.init(frame: .zero)
       for control in MarkdownTableControl.allCases {
@@ -105,7 +105,7 @@
       let content = ExpandedTable(table: table) { [weak parent, weak sheet] in
         if let sheet { parent?.endSheet(sheet) }
       }
-      .transformEnvironment(\.self) { [values = environment.values] own in
+      .transformEnvironment(\.self) { [values = environment?.values] own in
         if let values { own = values }
       }
       sheet.contentViewController = NSHostingController(rootView: content)
