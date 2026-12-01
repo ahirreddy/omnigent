@@ -36,6 +36,7 @@
       contentView.addSubview(line)
       let margins = contentView.layoutMarginsGuide
       NSLayoutConstraint.activate([
+        contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Control.target),
         symbol.widthAnchor.constraint(equalToConstant: 24),
         line.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
         line.trailingAnchor.constraint(equalTo: margins.trailingAnchor),

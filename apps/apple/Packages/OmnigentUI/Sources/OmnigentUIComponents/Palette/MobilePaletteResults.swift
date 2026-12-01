@@ -18,6 +18,7 @@
   final class MobilePaletteController: UITableViewController {
     private var results: PaletteResultList?
     private var selectionColor = UIColor.clear
+    private var pendingSelection: String?
 
     override func viewDidLoad() {
       super.viewDidLoad()
@@ -51,13 +52,27 @@
         }
         refreshVisible(from: previous, to: next, colorChanged: colorChanged)
       }
-      if next.selection != previous?.selection, let id = next.selection {
-        for (section, group) in next.sections.enumerated() {
-          if let row = group.entries.firstIndex(where: { $0.id == id }) {
-            tableView.scrollToRow(
-              at: IndexPath(row: row, section: section), at: .none, animated: false)
-            break
+      if next.selection != previous?.selection { pendingSelection = next.selection }
+      revealSelection()
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      revealSelection()
+    }
+
+    private func revealSelection() {
+      guard let id = pendingSelection, let results, tableView.window != nil,
+        tableView.bounds.height > 0, tableView.bounds.width > 0
+      else { return }
+      pendingSelection = nil
+      for (section, group) in results.sections.enumerated() {
+        if let row = group.entries.firstIndex(where: { $0.id == id }) {
+          let path = IndexPath(row: row, section: section)
+          if !(tableView.indexPathsForVisibleRows ?? []).contains(path) {
+            tableView.scrollToRow(at: path, at: .none, animated: false)
           }
+          return
         }
       }
     }

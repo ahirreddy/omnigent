@@ -37,6 +37,7 @@
       #expect(first.accessibilityLabel?.contains("Nested under: Parent") == true)
       let disabled = try #require(
         table.cellForRow(at: IndexPath(row: 1, section: 0)) as? MobilePaletteCell)
+      #expect(disabled.bounds.height >= Theme.Control.target)
       #expect(disabled.accessibilityTraits.contains(.notEnabled))
       #expect(!disabled.accessibilityActivate())
       for row in [60, 120] {
