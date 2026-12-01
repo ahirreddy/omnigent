@@ -82,14 +82,7 @@ public struct TranscriptView: View {
           state: state, liveRows: liveRows, pacer: pacer, actions: actions, layout: layout,
           current: current, events: rowEvents(proxy), header: historyHeader)
       }
-      .safeAreaBar(edge: .top, spacing: 0) {
-        // The plan stays pinned above the thread, collapsed, as the web's tracker.
-        if !appearance.isCLI, let todos = state.section("todos"), !todos.details.isEmpty {
-          PlanCard(section: todos)
-            .transcriptColumn()
-            .padding(.top, Theme.Spacing.small)
-        }
-      }
+      .transcriptPlanBar(appearance.isCLI ? nil : state.section("todos"))
       .modifier(
         TranscriptEnvironment(
           relay: environmentRelay, publications: environmentRelay.publications, scroll: scroll)

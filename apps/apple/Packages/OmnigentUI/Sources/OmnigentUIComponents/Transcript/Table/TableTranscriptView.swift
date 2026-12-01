@@ -60,13 +60,7 @@
       } action: { insets in
         controller.setInsets(insets)
       }
-      .safeAreaBar(edge: .top, spacing: 0) {
-        if !appearance.isCLI, let todos = state.section("todos"), !todos.details.isEmpty {
-          PlanCard(section: todos)
-            .transcriptColumn()
-            .padding(.top, Theme.Spacing.small)
-        }
-      }
+      .transcriptPlanBar(appearance.isCLI ? nil : state.section("todos"))
       .onChange(of: scrollToLatestRequest) { _, _ in jumpToLatest() }
       .onChange(of: TranscriptSends(state)) { previous, latest in
         if latest.hasNewSend(since: previous) { jumpToLatest() }

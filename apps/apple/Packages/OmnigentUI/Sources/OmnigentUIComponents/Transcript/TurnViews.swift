@@ -137,6 +137,21 @@ struct WorkingIndicator: View {
   }
 }
 
+extension View {
+  func transcriptPlanBar(_ section: EventSection?) -> some View {
+    safeAreaBar(edge: .top, spacing: 0) {
+      if let section, !section.details.isEmpty {
+        PlanCard(section: section)
+          .transcriptColumn()
+          .padding(.top, Theme.Spacing.small)
+      } else {
+        // An empty conditional can consume the full available safe area.
+        Color.clear.frame(height: 0)
+      }
+    }
+  }
+}
+
 /// The plan card pinned above the transcript: "Plan (x/y)", collapsed until opened, scrolling
 /// past 150pt.
 struct PlanCard: View {

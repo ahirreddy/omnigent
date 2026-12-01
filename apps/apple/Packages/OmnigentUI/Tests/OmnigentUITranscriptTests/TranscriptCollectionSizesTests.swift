@@ -253,4 +253,39 @@
       }
     }
   }
+
+  extension TranscriptCollectionSizesTests {
+    @Test(
+      "A plan only takes its own height above a retained collection",
+      arguments: [
+        LayoutWidth.compact, .regular,
+      ])
+    func planBarViewport(layoutWidth: LayoutWidth) async throws {
+      let conversation = collectionSession(turns: 0)
+      let screen = try await collectionScreen(
+        conversation, size: CGSize(width: layoutWidth == .compact ? 393 : 1024, height: 852),
+        layoutWidth: layoutWidth)
+      defer { screen.window.close() }
+      let list = screen.list
+      let controller = screen.controller
+      let plainHeight = controller.visibleHeight
+      #expect(plainHeight > list.bounds.height / 2)
+      conversation.append(TranscriptFixture.user("another-turn"))
+      await screen.settle()
+      #expect(controller.model.index(of: "another-turn") != nil)
+      #expect(abs(controller.visibleHeight - plainHeight) < 1)
+      conversation.state.sections = [
+        EventSection(
+          id: "todos", title: "Plan", summary: "",
+          details: [.init(id: "step", title: "Review", text: "Check the changes")])
+      ]
+      await screen.settle()
+      #expect(controller.visibleHeight < plainHeight)
+      #expect(controller.visibleHeight > plainHeight / 2)
+      conversation.state.sections.removeAll()
+      await screen.settle()
+      #expect(abs(controller.visibleHeight - plainHeight) < 1)
+      #expect(screen.window.views(UICollectionView.self).contains { $0 === list })
+    }
+  }
 #endif
