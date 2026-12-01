@@ -312,11 +312,11 @@ extension TranscriptTableModelTests {
 
   @Test(
     "Resizing an unmeasured message preserves grapheme and blank-line heights and reflects edits",
-    arguments: [false, true])
-  func resizedEstimates(isCLI: Bool) throws {
+    arguments: [false, true], ["a", "👩🏽‍💻"])
+  func resizedEstimates(isCLI: Bool, character: String) throws {
     var model = TranscriptTableModel()
     let memo = TranscriptLayoutMemo()
-    let text = String(repeating: "👩🏽‍💻", count: 45) + "\n\n"
+    let text = String(repeating: character, count: 45) + "\n\n"
     var conversation = ConversationViewState(
       header: TranscriptFixture.header, rows: [TranscriptFixture.answer("answer", text)])
     _ = model.replaceRows(memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: false))
@@ -327,7 +327,7 @@ extension TranscriptTableModelTests {
     #expect(model.provideHeight(at: index) == 116)
 
     for ending in ["\r\n", "\r"] {
-      conversation.rows[0].text = String(repeating: "👩🏽‍💻", count: 45) + ending + ending
+      conversation.rows[0].text = String(repeating: character, count: 45) + ending + ending
       _ = model.replaceRows(memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: false))
       #expect(model.provideHeight(at: index) == 116)
       _ = model.setWidth(214)

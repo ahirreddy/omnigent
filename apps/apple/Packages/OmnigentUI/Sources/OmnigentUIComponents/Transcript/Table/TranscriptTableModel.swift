@@ -220,20 +220,35 @@ nonisolated enum TranscriptRowEstimate: Sendable {
   }
 
   private static func paragraphLengths(_ text: String) -> [Int] {
-    let bytes = text.utf8
-    let lineFeed = UInt8(ascii: "\n")
-    let carriageReturn = UInt8(ascii: "\r")
-    var start = bytes.startIndex
-    var lengths: [Int] = []
-    while let end = bytes[start...].firstIndex(where: { $0 == lineFeed || $0 == carriageReturn }) {
-      lengths.append(start == end ? 0 : text[start..<end].count)
-      start = bytes.index(after: end)
-      // CRLF is one break. Both ends of each slice are grapheme boundaries.
-      if bytes[end] == carriageReturn, start < bytes.endIndex, bytes[start] == lineFeed {
-        start = bytes.index(after: start)
-      }
+    var contiguous = text
+    contiguous.makeContiguousUTF8()
+    let utf8 = contiguous.utf8Span
+    let bytes = utf8.span
+    let ascii = utf8.isKnownASCII
+    func length(from start: Int, to end: Int) -> Int {
+      if ascii { return end - start }
+      let view = contiguous.utf8
+      let lower = view.index(view.startIndex, offsetBy: start)
+      let upper = view.index(lower, offsetBy: end - start)
+      return contiguous[lower..<upper].count
     }
-    lengths.append(text[start...].count)
+    var lengths: [Int] = []
+    var start = 0
+    var index = 0
+    while index < bytes.count {
+      let byte = bytes[index]
+      if byte == UInt8(ascii: "\n") || byte == UInt8(ascii: "\r") {
+        lengths.append(length(from: start, to: index))
+        if byte == UInt8(ascii: "\r"), index + 1 < bytes.count,
+          bytes[index + 1] == UInt8(ascii: "\n")
+        {
+          index += 1
+        }
+        start = index + 1
+      }
+      index += 1
+    }
+    lengths.append(length(from: start, to: index))
     return lengths
   }
 
