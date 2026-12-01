@@ -89,8 +89,12 @@ final class TurnRailModel {
     -> String
   {
     guard let start = entries.firstIndex(where: { $0.id == turnID }) else { return "" }
-    for entry in entries[(start + 1)...] {
-      guard case .item(.message(let row)) = entry.segment else { continue }
+    return responsePreview(in: entries[(start + 1)...].lazy.map(\.segment))
+  }
+
+  nonisolated static func responsePreview(in segments: some Sequence<TurnSegment>) -> String {
+    for segment in segments {
+      guard case .item(.message(let row)) = segment else { continue }
       if row.role == .user { return "" }
       let text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
       if row.role == .assistant, !text.isEmpty { return String(text.prefix(240)) }

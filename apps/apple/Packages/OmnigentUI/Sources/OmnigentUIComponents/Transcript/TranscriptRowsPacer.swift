@@ -58,6 +58,19 @@ final class TranscriptRowsPacer {
     return latest
   }
 
+  /// The state with the live rows, when the transcript reads them itself.
+  func state(_ state: ConversationViewState, reading liveRows: LiveTranscriptRows?)
+    -> ConversationViewState
+  {
+    guard let liveRows else { return state }
+    var state = state
+    let live = rows(from: liveRows)
+    state.rows = live.rows
+    state.revision = live.revision
+    if isPreparing { state.isHydrating = true }
+    return state
+  }
+
   /// Says whether the transcript is on screen. A hidden one keeps the rows it last showed, and
   /// takes what it missed when it shows again, without its body running for the change itself.
   /// - Parameter isShown: The transcript is on screen.

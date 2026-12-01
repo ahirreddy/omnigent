@@ -40,6 +40,24 @@ nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
   }
 }
 
+extension TranscriptTableModel {
+  /// Read the displayed turn without materializing historical segments to find its start.
+  func responsePreview(after turnID: String) -> String {
+    let start = rowIndex.hasRepeatedIDs ? rows.firstIndex { $0.id == turnID } : index(of: turnID)
+    guard let start else { return "" }
+    let segments = rows[(start + 1)...].lazy.compactMap { row -> TurnSegment? in
+      switch row.content {
+      case .segment(let entry): return entry.segment
+      case .block(let entry):
+        if case .segment(let segment) = entry.block { return segment }
+        return nil
+      case .header, .footer: return nil
+      }
+    }
+    return TurnRailModel.responsePreview(in: segments)
+  }
+}
+
 /// How the table's rows changed between two updates: one run of rows replaced (rows added at
 /// either end, a page of history above, a sent row's echo), and the rows kept whose content
 /// changed (a streamed answer, a decoration that moved).

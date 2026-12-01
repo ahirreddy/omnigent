@@ -94,7 +94,15 @@
               controller.show(id, at: .top)
             #endif
           },
-          preview: { TurnRailModel.responsePreview(after: $0, in: layout.entries(for: state)) },
+          preview: { id in
+            let shown = pacer.state(state, reading: liveRows)
+            if controller.state?.header.id == shown.header.id,
+              controller.state?.revision == shown.revision
+            {
+              return controller.model.responsePreview(after: id)
+            }
+            return TurnRailModel.responsePreview(after: id, in: layout.entries(for: shown))
+          },
           loadOlder: { controller.requestOlder() })
       )
       .background { if appearance.isCLI { CLICanvas() } }
@@ -217,7 +225,7 @@
     @Environment(\.accessibilityEnabled) private var isReadByAssistiveClient
 
     var body: some View {
-      let state = rowsState
+      let state = pacer.state(state, reading: liveRows)
       pacer.warmup.warm(state.rows)
       let isCLI = appearance.isCLI
       let rows = layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
@@ -262,17 +270,6 @@
         },
         loadOlder: { [actions] in actions.loadOlder?() },
         show: { [controller] in controller.show($0, at: .center) })
-    }
-
-    /// The state with the live rows, when the transcript reads them itself.
-    private var rowsState: ConversationViewState {
-      guard let liveRows else { return state }
-      var state = state
-      let live = pacer.rows(from: liveRows)
-      state.rows = live.rows
-      state.revision = live.revision
-      if pacer.isPreparing { state.isHydrating = true }
-      return state
     }
   }
 

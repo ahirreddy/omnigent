@@ -111,10 +111,16 @@ struct TurnRailTests {
     let memo = TranscriptLayoutMemo()
     var rows = TranscriptMemoTests.rows
     rows.insert(Row(id: "u0", role: .user, text: "Hello"), at: 0)
-    let entries = memo.entries(for: TranscriptMemoTests.conversation(rows: rows))
-    #expect(TurnRailModel.responsePreview(after: "u1", in: entries) == "Looking")
-    #expect(TurnRailModel.responsePreview(after: "u0", in: entries).isEmpty)
-    #expect(TurnRailModel.responsePreview(after: "missing", in: entries).isEmpty)
+    let state = TranscriptMemoTests.conversation(rows: rows)
+    let entries = memo.entries(for: state)
+    for isCLI in [false, true] {
+      var model = TranscriptTableModel()
+      _ = model.replaceRows(memo.tableRows(for: state, isCLI: isCLI, offersOlder: false))
+      for (id, expected) in [("u1", "Looking"), ("u0", ""), ("missing", "")] {
+        #expect(TurnRailModel.responsePreview(after: id, in: entries) == expected)
+        #expect(model.responsePreview(after: id) == expected)
+      }
+    }
   }
 
   @Test("publishing equal turns or the same active turn changes nothing")

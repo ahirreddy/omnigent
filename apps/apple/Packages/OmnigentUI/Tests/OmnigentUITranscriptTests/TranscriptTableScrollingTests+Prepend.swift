@@ -1,12 +1,36 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  import OmnigentViewTextReading
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   extension TranscriptTableScrollingTests {
+    @Test("Hovering an older turn previews its answer when live rows are supplied separately")
+    func liveRowsPreview() async throws {
+      let preview = "Reply from the older live turn"
+      var rows = TranscriptFixture.turns(12, startingAt: 20)
+      rows[1] = TranscriptFixture.answer("a20", preview, responseID: "r20")
+      let (driver, _) = try await screen(
+        LiveConversation.rowless(hasMore: false), rows: LiveRowsSource(rows), renderer: .textKit)
+      let window = driver.screen
+      defer { window.close() }
+      let tick = try #require(
+        window.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == TurnRailContent.identifier("u20")
+        })
+      let rect = tick.convert(tick.bounds, to: window.host)
+      let point = CGPoint(
+        x: rect.midX, y: window.host.isFlipped ? rect.midY : window.host.bounds.height - rect.midY)
+      #expect(try !window.shows(preview))
+      try window.hover(point)
+      #expect(try window.shows(preview))
+      try window.endHover()
+      #expect(try !window.shows(preview))
+    }
+
     @Test("Replacing the displayed turns at the same scroll position moves the rail selection")
     func replacedVisibleTurns() async throws {
       let conversation = session(turns: 14)
