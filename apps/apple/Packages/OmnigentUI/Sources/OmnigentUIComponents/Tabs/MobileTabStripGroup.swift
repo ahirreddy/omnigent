@@ -123,9 +123,12 @@
         let path = source.indexPath(for: id), let item = layoutAttributesForItem(at: path)
       {
         revealSelection = false
-        if item.frame.minX < bounds.minX - 0.5 || item.frame.maxX > bounds.maxX + 0.5 {
-          scrollToItem(
-            at: path, at: [], animated: didReveal && !environment.accessibilityReduceMotion)
+        let distance = max(bounds.minX - item.frame.minX, item.frame.maxX - bounds.maxX)
+        if distance > 0.5 {
+          // A long animation would construct tabs the reader only passes on the way.
+          let animated =
+            didReveal && !environment.accessibilityReduceMotion && distance <= bounds.width
+          scrollToItem(at: path, at: [], animated: animated)
         }
         didReveal = true
       }

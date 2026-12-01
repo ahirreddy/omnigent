@@ -40,16 +40,13 @@
 
       model.tabs.selectedID = "item-159"
       let last = IndexPath(item: 157, section: 0)
-      for _ in 0..<25 where scrolling.cellForItem(at: last) == nil {
-        await screen.settle(.milliseconds(40))
-      }
+      await screen.settle()
       let cell = try #require(scrolling.cellForItem(at: last))
       #expect(scrolling.indexPathsForVisibleItems.contains(last))
       #expect(cell.bounds.width == TabMetrics.selectedWidth)
       #expect(pinned.contentOffset.x == 0)
       #expect(scrolling.visibleCells.count < 12)
 
-      await screen.settle(.milliseconds(400))
       try await screen.activate(TabCloseButton.identifier("item-159"))
       #expect(spy.calls == ["close item-159"])
       try await screen.activate("tab-terminal-item-158")
