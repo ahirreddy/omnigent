@@ -80,7 +80,10 @@
           $0.bounds.contains(
             $0.convert(CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY), from: anchor))
         })
-      #expect(menuTarget.makeMenu?().items.isEmpty == false)
+      let point = menuTarget.convert(
+        NSPoint(x: anchor.bounds.midX, y: anchor.bounds.midY), from: anchor)
+      let makeMenu = try #require(menuTarget.menuBuilder(at: point))
+      #expect(!makeMenu().items.isEmpty)
     }
   }
 #endif

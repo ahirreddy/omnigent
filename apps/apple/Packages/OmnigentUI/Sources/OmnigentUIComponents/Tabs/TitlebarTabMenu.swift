@@ -66,6 +66,10 @@
       monitor = nil
     }
 
+    func menuBuilder(at point: NSPoint) -> (@MainActor () -> NSMenu)? {
+      menuAtPoint?(point) ?? makeMenu
+    }
+
     /// Shows the menu when `event` is a secondary click on this view.
     /// - Returns: Whether the click was taken, so nothing else answers it.
     func takes(_ event: NSEvent) -> Bool {
@@ -76,7 +80,7 @@
       guard
         Self.isMenuClick(
           isRightButton: event.type == .rightMouseDown, modifiers: event.modifierFlags,
-          isInside: visibleRect.contains(point)), let makeMenu = menuAtPoint?(point) ?? makeMenu
+          isInside: visibleRect.contains(point)), let makeMenu = menuBuilder(at: point)
       else { return false }
       // After the monitor returns: the menu tracks the mouse in a loop of its own.
       Task { @MainActor [weak self] in
