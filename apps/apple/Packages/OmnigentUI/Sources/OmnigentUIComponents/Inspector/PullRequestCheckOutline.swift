@@ -26,24 +26,24 @@
 
   final class CheckOutlineController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private final class Item: NSObject {
-      let bucket: PullRequestCheckGroup.Bucket
-      let run: PullRequestCheckGroup.Run?
+      let key: PullRequestCheckRow
       let title: String
-      let runValues: [PullRequestCheckGroup.Run]
-      lazy var runs = runValues.map { Item($0, bucket: bucket) }
+      let group: PullRequestCheckGroup?
+      var bucket: PullRequestCheckGroup.Bucket { key.bucket }
+      var run: PullRequestCheckGroup.Run? { key.job }
+      var childCount: Int { group?.runs.count ?? 0 }
+      lazy var runs = group.map { PullRequestCheckRow.jobs(in: $0).map { Item(key: $0) } } ?? []
 
       init(_ group: PullRequestCheckGroup) {
-        bucket = group.bucket
+        self.group = group
+        key = .group(group.bucket)
         title = "\(group.count) \(group.bucket.rawValue)"
-        run = nil
-        runValues = group.runs
       }
 
-      init(_ run: PullRequestCheckGroup.Run, bucket: PullRequestCheckGroup.Bucket) {
-        self.bucket = bucket
-        self.run = run
-        title = run.name
-        runValues = []
+      private init(key: PullRequestCheckRow) {
+        self.key = key
+        group = nil
+        title = key.job?.name ?? ""
       }
     }
 
@@ -114,20 +114,14 @@
 
     private func restore(_ selected: Item?) {
       guard let selected else { return }
-      var group = items.first { $0.bucket == selected.bucket }
-      var target = group
-      if let run = selected.run {
-        if group?.runValues.contains(run) != true {
-          group = items.first { $0.runValues.contains(run) }
-        }
-        if let group {
-          target = outline.isItemExpanded(group) ? group.runs.first { $0.run == run } : group
-        }
-      }
-      guard let target else {
+      guard let model = shown,
+        let key = selected.key.restored(in: model.groups, expanded: expanded),
+        let group = items.first(where: { $0.bucket == key.bucket })
+      else {
         outline.deselectAll(nil)
         return
       }
+      let target = key.job == nil ? group : group.runs.first { $0.key == key } ?? group
       let row = outline.row(forItem: target)
       if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
     }
@@ -144,7 +138,7 @@
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-      (item as? Item)?.runValues.count ?? items.count
+      (item as? Item)?.childCount ?? items.count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
@@ -153,7 +147,7 @@
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
       guard let item = item as? Item else { return false }
-      return !item.runValues.isEmpty
+      return item.childCount > 0
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor column: NSTableColumn?, item: Any)

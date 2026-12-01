@@ -10,33 +10,45 @@ struct PullRequestSummaryView: View {
   var draft: Binding<PullRequestDescriptionDraft?> = .constant(nil)
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-        if state.showsReviewers || state.showsLabels {
-          ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: Theme.Spacing.large) { people }
-            VStack(alignment: .leading, spacing: Theme.Spacing.large) { people }
+    #if os(iOS)
+      MobilePullRequestSummaryList(summary: self)
+    #else
+      ScrollView {
+        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
+          peopleSection
+          if showsChecks {
+            PullRequestChecksSection(groups: state.checks, note: state.checksNote, open: open)
           }
-          Divider()
+          mergeAndDescription
         }
-        if showsChecks {
-          PullRequestChecksSection(groups: state.checks, note: state.checksNote, open: open)
-        }
-        extras.autoMerge
-        if let queue = extras.mergeQueue {
-          queue
-        } else if let merge = state.merge {
-          PullRequestMergeSection(state: state, merge: merge, extras: extras)
-        }
-        if showsChecks || state.merge != nil || extras.mergeQueue != nil { Divider() }
-        PullRequestDescriptionSection(state: state, extras: extras, draft: draft)
+        .padding(Theme.Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(Theme.Spacing.medium)
-      .frame(maxWidth: .infinity, alignment: .leading)
+    #endif
+  }
+
+  var showsChecks: Bool { !state.checks.isEmpty || state.checksNote != nil }
+
+  @ViewBuilder var peopleSection: some View {
+    if state.showsReviewers || state.showsLabels {
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .top, spacing: Theme.Spacing.large) { people }
+        VStack(alignment: .leading, spacing: Theme.Spacing.large) { people }
+      }
+      Divider()
     }
   }
 
-  private var showsChecks: Bool { !state.checks.isEmpty || state.checksNote != nil }
+  @ViewBuilder var mergeAndDescription: some View {
+    extras.autoMerge
+    if let queue = extras.mergeQueue {
+      queue
+    } else if let merge = state.merge {
+      PullRequestMergeSection(state: state, merge: merge, extras: extras)
+    }
+    if showsChecks || state.merge != nil || extras.mergeQueue != nil { Divider() }
+    PullRequestDescriptionSection(state: state, extras: extras, draft: draft)
+  }
 
   @ViewBuilder private var people: some View {
     if state.showsReviewers {
@@ -72,47 +84,34 @@ struct PullRequestSectionHeading<Trailing: View>: View {
   }
 }
 
-/// CI checks per bucket; each bucket expands to its checks, which open their runs.
-struct PullRequestChecksSection: View {
-  let groups: [PullRequestCheckGroup]
+struct PullRequestChecksHeading: View {
   let note: String?
-  let open: (@MainActor (URL) -> Void)?
-
-  #if os(macOS)
-    @State private var expanded: Set<PullRequestCheckGroup.Bucket> = []
-  #endif
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       PullRequestSectionHeading(title: "Checks") { EmptyView() }
-      if let note {
-        Text(note).font(.callout).foregroundStyle(.secondary)
-      }
-      #if os(macOS)
+      if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
+    }
+  }
+}
+
+struct PullRequestChecksSection {
+  #if os(macOS)
+    let groups: [PullRequestCheckGroup]
+    let note: String?
+    let open: (@MainActor (URL) -> Void)?
+    @State private var expanded: Set<PullRequestCheckGroup.Bucket> = []
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+        PullRequestChecksHeading(note: note)
         if !groups.isEmpty {
           PullRequestCheckOutline(groups: groups, expanded: $expanded, open: open)
         }
-      #else
-        ForEach(groups) { group in
-          DisclosureGroup {
-            ForEach(group.runs, id: \.self) { run in
-              Button {
-                if let url = run.url { open?(url) }
-              } label: {
-                Text(run.name).frame(maxWidth: .infinity, alignment: .leading)
-              }
-              .buttonStyle(.plain)
-              .disabled(run.url == nil)
-              .help(run.url?.absoluteString ?? run.name)
-            }
-          } label: {
-            Label("\(group.count) \(group.bucket.rawValue)", systemImage: Self.symbol(group.bucket))
-              .foregroundStyle(Self.color(group.bucket))
-          }
-        }
-      #endif
+      }
     }
-  }
+
+  #endif
 
   static func symbol(_ bucket: PullRequestCheckGroup.Bucket) -> String {
     switch bucket {
@@ -133,6 +132,10 @@ struct PullRequestChecksSection: View {
     }
   }
 }
+
+#if os(macOS)
+  extension PullRequestChecksSection: View {}
+#endif
 
 /// The merge control: Merge with a method chosen in a confirmation, why it cannot merge yet,
 /// or auto-merge with Disable.
