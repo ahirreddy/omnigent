@@ -61,8 +61,13 @@
       let list = try #require(model.state.value)
       let read = try shownString(screen)
       #expect(read.contains("\(list.totals.files) changed"), "read: \(read)")
+      let cells = screen.allViews.compactMap { $0 as? MacChangedFileCell }
       for file in list.files {
-        #expect(read.contains(WorkspacePaths.name(of: file.path)), "\(file.path) in: \(read)")
+        let cell = try #require(cells.first { $0.file?.path == file.path })
+        let labels = cell.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+        #expect(labels.contains(WorkspacePaths.name(of: file.path)))
+        #expect(labels.contains(WorkspacePaths.directory(of: file.path)))
+        #expect(cell.accessibilityLabel() == "\(file.status.label) \(file.path)")
       }
     }
 
@@ -129,12 +134,11 @@
       #expect(revealed == [absolute])
       let current = try #require(files.firstIndex { $0.status != .deleted })
       let deleted = try #require(files.firstIndex { $0.status == .deleted })
-      let downloadFrame = try #require(
-        screen.controlFrames.filter {
-          $0.minY <= rows[current].y && $0.maxY >= rows[current].y && $0.width <= 30
-        }
-        .max { $0.midX < $1.midX })
-      try screen.click(CGPoint(x: downloadFrame.midX, y: downloadFrame.midY))
+      let downloadButton = try #require(
+        screen.appKitButtons.first {
+          $0.accessibilityIdentifier() == "workspace.row.download." + files[current].path
+        })
+      try screen.click(downloadButton)
       #expect(downloaded == [files[current].path])
       let currentMenu = try #require(try screen.contextMenu(at: rows[current]))
       try screen.choose("Download\u{2026}", in: currentMenu)
@@ -256,6 +260,41 @@
       #expect(await settle(cutScreen) { cutModel.state.value != nil })
       await flush(cutScreen)
       #expect(try cutScreen.shows("The server listed the first \(list.files.count)."))
+    }
+  }
+
+  extension ChangedFilesListTests {
+    @Test("keyboard selection survives refreshed counts and reordered paths")
+    func keyboardAndRefresh() async throws {
+      let source = FailingChanges(source: ListedSource([:]))
+      source.fails = false
+      let model = ChangesModel(source: source)
+      var opened: [String] = []
+      let screen = hosted(model, source: source) { opened.append($0.path) }
+      defer { screen.close() }
+      #expect(await settle(screen) { model.state.value != nil })
+      await flush(screen)
+      let table = try #require(screen.allViews.compactMap { $0 as? ChangedFilesTableView }.first)
+      let files = source.list.files
+      try #require(files.count >= 2)
+      model.selection = files[0].path
+      await flush(screen)
+      #expect(screen.activeWindow.makeFirstResponder(table))
+      try screen.press(keyCode: 125, characters: "\u{F701}", modifiers: [.numericPad, .function])
+      #expect(await settle(screen) { model.selection == files[1].path })
+      let cell = try #require(
+        table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? MacChangedFileCell)
+      source.list.files[1].linesAdded = 482
+      await model.reload()
+      await flush(screen)
+      #expect(table.view(atColumn: 0, row: 1, makeIfNecessary: false) === cell)
+      let expectedCounts = "+482" + (files[1].linesRemoved.map { " -\($0)" } ?? "")
+      #expect(cell.accessibilityValue() as? String == expectedCounts)
+      source.list.files.swapAt(0, 1)
+      await model.reload()
+      await flush(screen)
+      #expect(table.selectedRow == 0)
+      #expect(opened == [files[0].path, files[1].path])
     }
   }
 

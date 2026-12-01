@@ -71,23 +71,10 @@ public struct ChangedFilesList: View {
         VStack(spacing: 0) {
           ChangeSummary(totals: list.totals)
           Divider()
-          List(list.files, selection: $model.selection) { file in
-            ChangedFileRow(file: file)
-              .modifier(
-                WorkspaceRowDownload(
-                  path: file.status == .deleted ? nil : file.path, download: actions.download)
-              )
-              .tag(file.path)
-              .contextMenu {
-                PathMenu(
-                  path: file.path, source: source, actions: actions, isFile: file.status != .deleted
-                )
-              }
-          }
-          .listStyle(.plain)
-          .onChange(of: model.selection) { _, selection in
-            if let file = list.files.first(where: { $0.path == selection }) { onOpen(file) }
-          }
+          fileList(list.files)
+            .onChange(of: model.selection) { _, selection in
+              if let file = list.files.first(where: { $0.path == selection }) { onOpen(file) }
+            }
           if list.hasMore {
             let note =
               model.snapshot == nil
@@ -99,6 +86,28 @@ public struct ChangedFilesList: View {
       }
     }
   }
+  @ViewBuilder private func fileList(_ files: [ChangedFile]) -> some View {
+    #if os(macOS)
+      MacChangedFilesTable(
+        files: files, selection: $model.selection, source: source, actions: actions)
+    #else
+      List(files, selection: $model.selection) { file in
+        ChangedFileRow(file: file)
+          .modifier(
+            WorkspaceRowDownload(
+              path: file.status == .deleted ? nil : file.path, download: actions.download)
+          )
+          .tag(file.path)
+          .contextMenu {
+            PathMenu(
+              path: file.path, source: source, actions: actions, isFile: file.status != .deleted
+            )
+          }
+      }
+      .listStyle(.plain)
+    #endif
+  }
+
 }
 
 private struct ChangeSummary: View {
