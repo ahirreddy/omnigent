@@ -8,6 +8,21 @@
   @MainActor
   @Suite("Mobile read-only source", .serialized)
   struct MobileSourceTextTests {
+    @Test("Horizontal extent follows the rendered font for complex source and embedded line breaks")
+    func width() {
+      for font in [
+        UIFont.monospacedSystemFont(ofSize: 12, weight: .regular), UIFont.systemFont(ofSize: 15),
+      ] {
+        let measure = PatchLineMeasure(font: font)
+        for value in [
+          "plain  ", "let\tvalue = 🧩", "e\u{301}全", "אبت", "first\u{2028}second", "two\rlines",
+        ] {
+          let drawn = value.size(withAttributes: [.font: font]).width
+          #expect(abs(measure.width(of: value) - drawn) < 0.01)
+        }
+      }
+    }
+
     @Test(
       "Distant source jumps and horizontal panning keep the document windowed on a phone and a tablet",
       arguments: [430, 940])
