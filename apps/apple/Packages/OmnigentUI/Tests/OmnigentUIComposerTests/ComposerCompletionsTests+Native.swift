@@ -1,0 +1,80 @@
+import OmnigentViewTesting
+import SwiftUI
+import Testing
+
+@testable import OmnigentUIComponents
+
+extension ComposerCompletionsTests {
+  @Test func nativeRowHeightsAndActions() {
+    let items = ComposerCompletions(draft: "@", commands: [], mentions: ["folder/", "file"]).items
+    var picked: [String] = []
+    var attached: [String] = []
+    let source = ComposerCompletionRows(
+      items: items, highlighted: 0, titleSize: 13, detailSize: 10,
+      attachFolder: { attached.append($0.id) }, pick: { picked.append($0.id) })
+    #expect(source.height(upTo: 500) == 2 * source.buttonHeight)
+    #expect(source.height(upTo: 17) == 17)
+    source.activate(0, attach: true)
+    source.activate(1, attach: true)
+    source.activate(1, attach: false)
+    source.activate(-1, attach: false)
+    #expect(attached == [items[0].id])
+    #expect(picked == [items[1].id])
+    let commands = ComposerCompletions(
+      draft: "/", commands: [SlashCommand(name: "compact")], mentions: [])
+    let section = ComposerCompletionRows(
+      items: commands.items, highlighted: nil, titleSize: 13, detailSize: 10, attachFolder: nil,
+      pick: { _ in })
+    #expect(section.height(upTo: 500) > section.buttonHeight)
+  }
+}
+
+#if os(macOS)
+  import AppKit
+
+  extension ComposerCompletionsTests {
+    @Test func mountedNativePicker() async throws {
+      let commands = (0..<1_000).map { SlashCommand(name: "action-\($0)") }
+      let items = ComposerCompletions(draft: "/", commands: commands, mentions: []).items
+      var events: [String] = []
+      func picker(_ rows: [ComposerCompletions.Item], _ highlight: Int, prefix: String) -> some View
+      {
+        VStack {
+          CompletionList(
+            items: rows, highlighted: highlight,
+            attachFolder: { events.append("attach \($0.title)") },
+            pick: { events.append("\(prefix) \($0.title)") })
+          TextEditor(text: .constant("/")).frame(height: 50)
+        }.environment(\.usesAppKitComposer, true)
+      }
+      let screen = OffscreenWindow(picker(items, 0, prefix: "initial"), width: 500, height: 450)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let editor = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
+      #expect(screen.window.makeFirstResponder(editor))
+      let first = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
+      #expect(table.numberOfRows == 1_000)
+      let mounted = screen.allViews.filter { $0 is MacCompletionCell }.count
+      #expect(mounted > 0 && mounted < 32)
+      screen.host.rootView = picker(items, 1, prefix: "next")
+      await screen.settleTasks()
+      #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === first)
+      screen.host.rootView = picker(items, 999, prefix: "latest")
+      await screen.settleTasks()
+      #expect(table.rows(in: table.visibleRect).contains(999))
+      #expect(screen.window.firstResponder === editor)
+      func button(_ id: String) throws -> NSButton {
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }
+            .first { $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor })
+      }
+      try button("composer-completion-\(items[999].id)").performClick(nil)
+      let folders = ComposerCompletions(draft: "@", commands: [], mentions: ["folder/"]).items
+      screen.host.rootView = picker(folders, 0, prefix: "open")
+      await screen.settleTasks()
+      try button("composer-completion-attach-\(folders[0].id)").performClick(nil)
+      try button("composer-completion-\(folders[0].id)").performClick(nil)
+      #expect(events == ["latest \(items[999].title)", "attach folder/", "open folder/"])
+    }
+  }
+#endif
