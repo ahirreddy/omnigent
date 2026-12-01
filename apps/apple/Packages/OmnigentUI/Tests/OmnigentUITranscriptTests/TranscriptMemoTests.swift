@@ -39,6 +39,63 @@ struct TranscriptMemoTests {
     #expect(streamed.map(\.segment) == TranscriptView.segments(for: state))
   }
 
+  @Test("row copies and independently decoded rows preserve value equality across edits")
+  func rowSnapshotEquality() {
+    func decode() -> Row {
+      Row(id: "answer", role: .tool, text: "old", activity: Activity(kind: .toolCall, title: "Run"))
+    }
+    let original = decode()
+    var updated = original
+    #expect(Set([original, updated, decode()]).count == 1)
+    updated.text += " output"
+    updated.activity?.status = "done"
+    updated.awaitingAgentSince = Date(timeIntervalSince1970: 123)
+    #expect(original.text == "old")
+    #expect(original.activity?.status == nil)
+    #expect(original.awaitingAgentSince == nil)
+    #expect(Set([original, updated]).count == 2)
+    var decoded = decode()
+    decoded.activity?.status = "done"
+    decoded.text = "old output"
+    decoded.awaitingAgentSince = updated.awaitingAgentSince
+    #expect(Set([updated, decoded]).count == 1)
+  }
+
+  @Test("editing a projected row preserves its snapshot and all of its public fields")
+  func editedRowFields() {
+    let original = Row(id: "original", role: .user)
+    let attachment = Attachment(id: "file", kind: .file, title: "Readme")
+    let reply = QuestionReply(question: "Continue?", answer: "Yes")
+    let date = Date(timeIntervalSince1970: 100)
+    let activity = Activity(kind: .toolCall, title: "Inspect")
+    let expected = Row(
+      id: "edited", role: .assistant, text: "Text", isStreaming: true, activity: activity,
+      attachments: [attachment], callId: "call", responseId: "response", interrupted: true,
+      author: "author", agent: "agent", isEphemeral: true, isActivityOnly: true,
+      createdAt: date, originSessionId: "origin", questionReplies: [reply],
+      startupDelivery: .unconfirmed)
+    var edited = original
+    edited.id = "edited"
+    edited.role = .assistant
+    edited.text = "Text"
+    edited.isStreaming = true
+    edited.activity = activity
+    edited.attachments.append(attachment)
+    edited.callId = "call"
+    edited.responseId = "response"
+    edited.interrupted = true
+    edited.author = "author"
+    edited.agent = "agent"
+    edited.isEphemeral = true
+    edited.isActivityOnly = true
+    edited.createdAt = date
+    edited.originSessionId = "origin"
+    edited.questionReplies.append(reply)
+    edited.startupDelivery = .unconfirmed
+    #expect(edited == expected)
+    #expect(original == Row(id: "original", role: .user))
+  }
+
   @Test("decorations and durations follow the state")
   func decorationsFollowState() {
     let memo = TranscriptLayoutMemo()
