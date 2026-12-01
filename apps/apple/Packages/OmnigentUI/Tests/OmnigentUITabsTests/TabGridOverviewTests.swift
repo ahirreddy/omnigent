@@ -12,8 +12,7 @@
     var times = 0
   }
 
-  /// The overview over a window, with what it asks the window to do recorded. Its cards sit in
-  /// a scroll view, which the window can't reach into: these tests press the bar under them.
+  /// The overview in a window, with its tab operations and dismissals recorded.
   @MainActor
   private struct Overview {
     let spy = TabSpy()
@@ -29,6 +28,12 @@
         horizontalSizeClass: tablet ? .regular : .compact)
       // The shown tab zooms out into its card before the grid takes presses.
       await screen.settle(.milliseconds(500))
+    }
+
+    func collection() throws -> MobileTabGridController {
+      try #require(
+        screen.views(UICollectionView.self).compactMap { $0.delegate as? MobileTabGridController }
+          .first)
     }
 
     /// Whether the overview asked to be removed, soon: it waits for its zoom to end.
@@ -100,6 +105,71 @@
       #expect(field.delegate?.textFieldShouldReturn?(field) == true)
       #expect(await overview.dismissed())
       #expect(overview.spy.calls == ["select three"])
+    }
+
+    @Test(
+      "Native cards open, close, and move tabs without activating their neighbors",
+      arguments: [false, true])
+    func nativeCards(tablet: Bool) async throws {
+      var state = tabs(4)
+      state.tabs[0].isClosable = false
+      state.tabs[0].paneNumber = 1
+      let overview = try await Overview(state, tablet: tablet)
+      defer { overview.screen.close() }
+      let grid = try overview.collection()
+      let first = try #require(
+        grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MobileTabGridCell)
+      let second = try #require(
+        grid.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? MobileTabGridCell)
+      let main = try #require(first.accessibilityElements?.first as? UIAccessibilityElement)
+      #expect(main.accessibilityIdentifier == "tab-overview-row-one")
+      #expect(main.accessibilityLabel?.contains("Pane 1") == true)
+      #expect(main.accessibilityTraits.contains(.selected))
+      #expect(first.closeButton.isHidden)
+      #expect(second.closeButton.bounds.size == CGSize(width: 44, height: 44))
+      let moves = try #require(main.accessibilityCustomActions)
+      #expect(!moves.contains { $0.name == "Close Tab" || $0.name == "Move Earlier" })
+      let later = try #require(moves.first { $0.name == "Move Later" })
+      #expect(later.actionHandler?(later) == true)
+      second.closeButton.sendActions(for: .primaryActionTriggered)
+      #expect(overview.spy.calls == ["move one 1", "close two"])
+      #expect(overview.dismissals.times == 0)
+      #expect(
+        first.bounds.width
+          == MobileTabGridLayout.width(in: grid.collectionView))
+      let secondMain = try #require(second.accessibilityElements?.first as? UIAccessibilityElement)
+      #expect(secondMain.accessibilityActivate())
+      #expect(await overview.dismissed())
+      #expect(overview.spy.calls.last == "select two")
+    }
+
+    @Test("Search reuses the collection and its menu retains the full strip's move indices")
+    func nativeFilteredActions() async throws {
+      var state = tabs(4)
+      state.tabs[0].title = "Match one"
+      state.tabs[3].title = "Match four"
+      let overview = try await Overview(state)
+      defer { overview.screen.close() }
+      let grid = try overview.collection()
+      _ = try await overview.search("match")
+      #expect(try overview.collection() === grid)
+      #expect(grid.source.snapshot().itemIdentifiers == ["one", "four"])
+      let move = try #require(
+        grid.accessibleCommands(for: "one").first { $0.title == "Move Later" })
+      move.run()
+      #expect(overview.spy.calls == ["move one 3"])
+      #expect(grid.menu(for: "two") == nil)
+      let menu = try #require(grid.menu(for: "four"))
+      let commands = menu.children.compactMap { $0 as? UIMenu }.flatMap(\.children)
+      #expect(commands.contains { $0.title == "Pin Tab" })
+      #expect(
+        (commands.first { $0.title == "Close Tabs to the Right" } as? UIAction)?.attributes
+          .contains(.disabled)
+          == true)
+      grid.collectionView(
+        grid.collectionView, performPrimaryActionForItemAt: IndexPath(item: 1, section: 0))
+      #expect(await overview.dismissed())
+      #expect(overview.spy.calls.last == "select four")
     }
 
     @Test("Reordering accepts one tab from the same strip or overview")

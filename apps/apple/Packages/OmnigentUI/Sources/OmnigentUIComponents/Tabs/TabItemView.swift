@@ -260,64 +260,10 @@ struct TabContextMenu: View {
   var numberedPanes: [TabItemState] = []
   var isDraggingTab = false
 
-  var body: some View {
-    Button(tab.isPinned ? "Unpin Tab" : "Pin Tab", systemImage: tab.isPinned ? "pin.slash" : "pin")
-    {
-      actions.setPinned(tab.id, !tab.isPinned)
-    }
-    if tab.canDuplicate {
-      Button("Duplicate Tab", systemImage: "plus.square.on.square") { actions.duplicate(tab.id) }
-    }
-    if tab.canRenameSession, let rename = actions.renameSession {
-      Button("Rename Session\u{2026}", systemImage: "pencil") { rename(tab.id) }
-        .accessibilityIdentifier("tab-menu-rename-session")
-    }
-    // The tab's switch, for a pinned tab, the overview and a strip too narrow to show it.
-    if let mode = tab.viewMode, let setViewMode = actions.setViewMode {
-      let other: SessionViewMode = mode == .chat ? .terminal : .chat
-      Button("Show \(other.title)", systemImage: other.systemImage) {
-        setViewMode(tab.id, other)
-      }
-      .accessibilityIdentifier("tab-menu-view-mode")
-    }
-    if tab.canMoveToNewWindow, let moveToNewWindow = actions.moveToNewWindow {
-      Button("Move Tab to New Window", systemImage: "macwindow.badge.plus") {
-        moveToNewWindow(tab.id)
-      }
-      .disabled(!tab.isClosable)
-    }
-    TabPaneMenu(tab: tab, actions: actions, numberedPanes: numberedPanes)
-    if numberedPanes.isEmpty, let showInPane = actions.showInPane {
-      if isSplit {
-        let target = (tab.pane ?? .leading).other
-        Button("Move to \(target.label) Pane", systemImage: "rectangle.split.2x1") {
-          showInPane(tab.id, target)
-        }
-        .accessibilityIdentifier("tab-menu-other-pane")
-      } else {
-        Button("Open in Split View", systemImage: "rectangle.split.2x1") {
-          showInPane(tab.id, .trailing)
-        }
-        .accessibilityIdentifier("tab-menu-split")
-      }
-    }
-    if let link = tab.link {
-      ConfirmedCopyButton(
-        title: "Copy Link", systemImage: "link", text: link.absoluteString,
-        confirmation: "Link copied")
-    }
-    Divider()
-    Button("Close Tab", systemImage: "xmark") { actions.close(tab.id) }
-      .disabled(!tab.isClosable)
-    Button("Close Other Tabs") { actions.closeOthers(tab.id) }
-      .disabled(!actions.canCloseGroup(tab.id))
-    if let closeAll = actions.closeAll {
-      Button("Close All Tabs", action: closeAll)
-        .disabled(!actions.canCloseGroup(nil))
-    }
-    Button("Close Tabs to the Right") { actions.closeToRight(tab.id) }
-      .disabled(!canCloseToRight)
-  }
+  @Environment(\.copyWithConfirmation) var copy
+
+  var body: some View { TabContextMenuItems(entries: commands(copy: copy)) }
+
 }
 
 extension View {

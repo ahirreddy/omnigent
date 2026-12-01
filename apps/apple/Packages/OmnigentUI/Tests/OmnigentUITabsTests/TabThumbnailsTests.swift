@@ -66,6 +66,33 @@ struct TabThumbnailsTests {
       #expect(second.image(for: "shared") == nil)
     }
 
+    @Test func reusedNativeCardClearsRestrictedAndExpiredPictures() throws {
+      let capture = TabPreviewCapture()
+      let stored = try picture(width: 4)
+      capture.store(stored, for: "one")
+      var environment = EnvironmentValues()
+      environment.tabPreviewCapture = capture
+      let card = MobileTabGridCell(frame: CGRect(x: 0, y: 0, width: 160, height: 280))
+      var tab = TabItemState(id: "one", kind: .chat, title: "One")
+      card.apply(tab, selected: true, environment: environment)
+      #expect(card.picture.cached === stored)
+      tab.viewMode = .terminal
+      card.apply(tab, selected: true, environment: environment)
+      #expect(card.picture.cached == nil)
+      tab.viewMode = .chat
+      tab.kind = .browser
+      card.apply(tab, selected: false, environment: environment)
+      #expect(card.picture.cached == nil)
+      tab.kind = .chat
+      card.apply(tab, selected: false, environment: environment)
+      #expect(card.picture.cached === stored)
+      capture.clear()
+      card.apply(tab, selected: false, environment: environment)
+      #expect(card.picture.cached == nil)
+      card.prepareForReuse()
+      #expect(card.tabID == nil && card.open == nil && card.close == nil)
+    }
+
     @Test func externalSurfacesUsePlaceholders() {
       let external: Set<TabKind> = [
         .browser, .agentBrowser, .remoteBrowser, .terminal, .agentTerminal, .extensionPage, .grid,
