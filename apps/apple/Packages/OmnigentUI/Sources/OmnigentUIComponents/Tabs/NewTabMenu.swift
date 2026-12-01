@@ -56,86 +56,43 @@ struct NewTabMenu: View {
   @AppStorage(PreferredTerminal.key) private var preferredTerminal: String?
 
   var body: some View {
-    let actions = options.actions
-    if let newSideChat = actions.newSideChat {
-      Button("Side Chat", systemImage: TabKind.sideChat.systemImage, action: newSideChat)
-        .accessibilityIdentifier("tab-new-side-chat")
-    }
-    if let newTerminal = actions.newTerminal {
-      terminal(newTerminal)
-    }
-    if let open = actions.openPullRequests {
-      Button("Pull Requests", systemImage: TabKind.pullRequest.systemImage, action: open)
-        .accessibilityIdentifier("tab-new-pull-requests")
-    }
-    if let openBrowser = actions.browser(in: options.state) {
-      Button("Browser", systemImage: "globe", action: openBrowser)
-        .accessibilityIdentifier("tab-new-browser")
-    }
-    if let openRemoteBrowser = actions.openRemoteBrowser {
-      remoteBrowser(openRemoteBrowser)
-    } else if let issue = options.state.remoteBrowserIssue {
-      Button(
-        issue.menuTitle, systemImage: TabKind.remoteBrowser.systemImage,
-        action: actions.recoverRemoteBrowser ?? {}
-      )
-      .disabled(actions.recoverRemoteBrowser == nil)
-      .help(issue.detail)
-      .accessibilityIdentifier("tab-new-remote-browser")
+    ForEach(options.launchers(preferred: preferredTerminal)) { launcher in
+      let button = Button(launcher.menuTitle, systemImage: launcher.symbol) {
+        launcher.open(using: options.actions)
+      }
+      .disabled(!launcher.enabled)
+      .accessibilityIdentifier("tab-new-\(launcher.id)")
+      switch launcher {
+      case .remote, .recovery:
+        button.help(launcher.detail)
+      default:
+        button
+      }
+      if !launcher.choices.isEmpty { alternatives(launcher) }
     }
   }
 
-  /// Terminal, disabled when the agent declares none; with several, it names the one it opens
-  /// and the others follow in a submenu.
-  @ViewBuilder
-  private func terminal(_ newTerminal: @escaping @MainActor (String?) -> Void) -> some View {
-    switch options.state.terminals {
-    case .unknown:
-      terminalItem("Terminal") { newTerminal(nil) }
-    case .declared(let names) where names.isEmpty:
-      terminalItem("Terminal") {}
-        .disabled(true)
-    case .declared(let names) where names.count == 1:
-      terminalItem("Terminal") { newTerminal(names[0]) }
-    case .declared(let names):
-      let chosen = PreferredTerminal.resolve(names, preferred: preferredTerminal) ?? names[0]
-      terminalItem("Terminal (\(chosen))") { newTerminal(chosen) }
+  @ViewBuilder private func alternatives(_ launcher: NewTabLauncher) -> some View {
+    switch launcher {
+    case .terminal(_, let selected):
       Menu("Other Terminals", systemImage: "terminal") {
-        ForEach(names.filter { $0 != chosen }, id: \.self) { name in
+        ForEach(launcher.choices.filter { $0 != selected }, id: \.self) { name in
           Button(name) {
             preferredTerminal = name
-            newTerminal(name)
+            options.actions.newTerminal?(name)
           }
           .accessibilityIdentifier("tab-new-terminal-\(name)")
         }
-      }
-      .accessibilityIdentifier("tab-new-other-terminals")
-    }
-  }
-
-  private func terminalItem(_ title: String, action: @escaping @MainActor () -> Void)
-    -> some View
-  {
-    Button(title, systemImage: "terminal", action: action)
-      .accessibilityIdentifier("tab-new-terminal")
-  }
-
-  /// Opens a streamed browser immediately, with alternate profiles in their own submenu.
-  @ViewBuilder
-  private func remoteBrowser(_ open: @escaping @MainActor (String) -> Void) -> some View {
-    Button("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage) {
-      open(options.state.remoteBrowserProfile)
-    }
-    .help("Stream live video from this session’s host")
-    .accessibilityIdentifier("tab-new-remote-browser")
-    if !options.state.otherRemoteBrowserProfiles.isEmpty {
+      }.accessibilityIdentifier("tab-new-other-terminals")
+    case .remote:
       Menu("Other Browser Profiles", systemImage: "person.2") {
-        ForEach(options.state.otherRemoteBrowserProfiles, id: \.self) { profile in
-          Button(profile) { open(profile) }
+        ForEach(launcher.choices, id: \.self) { profile in
+          Button(profile) { options.actions.openRemoteBrowser?(profile) }
             .accessibilityIdentifier("tab-new-remote-browser-\(profile)")
         }
-      }
-      .accessibilityIdentifier("tab-new-remote-browser-profiles")
+      }.accessibilityIdentifier("tab-new-remote-browser-profiles")
+    default:
+      EmptyView()
     }
   }
 }
