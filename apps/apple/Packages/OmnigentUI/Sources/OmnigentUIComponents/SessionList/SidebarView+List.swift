@@ -1,6 +1,14 @@
 import SwiftUI
 
 extension SidebarView {
+  func composing(in project: SessionProject) -> Bool {
+    selection == .newSession && state.composingFolderID == project.id
+  }
+
+  func opensBoard(_ project: SessionProject) -> Bool {
+    allowsProjectBoards && !project.isPlaceholder
+  }
+
   func standardList(
     _ sections: [SidebarSections.Section], listed: Binding<SidebarDestination?>
   ) -> some View {

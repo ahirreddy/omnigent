@@ -41,10 +41,12 @@
       #expect(spy.calls == ["p1 \(!muted)"])
     }
 
-    @Test("a folder's context menu lists the web's items and runs them")
-    func folderMenu() throws {
+    @Test("a folder's context menu lists the web's items and runs them", arguments: [false, true])
+    func folderMenu(native: Bool) throws {
       let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: workRow))
       #expect(
@@ -142,11 +144,13 @@
           == outline.frameOfCell(atColumn: 0, row: 6).minX)
     }
 
-    @Test("an empty open folder says it's loading, then that it's empty")
-    func emptyFolder() throws {
+    @Test("an empty open folder says it's loading, then that it's empty", arguments: [false, true])
+    func emptyFolder(native: Bool) throws {
       let spy = spy()
       UserDefaults.standard.set("p2", forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
       #expect(Set(spy.calls) == ["load project p2"])
       #expect(screen.allViews.contains { $0 is NSProgressIndicator })
@@ -155,8 +159,10 @@
       #expect(!screen.allViews.contains { $0 is NSProgressIndicator })
     }
 
-    @Test("Show more on the folder's row works, and waits while the page is loading")
-    func showMoreRow() throws {
+    @Test(
+      "Show more on the folder's row works, and waits while the page is loading",
+      arguments: [false, true])
+    func showMoreRow(native: Bool) throws {
       let size = ProjectFolderPaging.pageSize
       let ids = (0..<size + 2).map { "s\($0)" }
       var state = SidebarFixture.state
@@ -165,7 +171,9 @@
       state.paging.loadedProjects = ["big"]
       let spy = SidebarSpy(state)
       UserDefaults.standard.set("big", forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 1_200)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 1_200)
       defer { screen.close() }
       let table = try #require(screen.list)
       let before = table.numberOfRows
@@ -269,26 +277,34 @@
       #expect(try buttons().count == 1)
     }
 
-    @Test("a folder's open New session page leads it as a row of its own, collapsed or not")
-    func composingRow() throws {
+  }
+
+  extension SessionListProjectTests {
+    @Test(
+      "a folder's open New session page leads it as a row of its own, collapsed or not",
+      arguments: [false, true])
+    func composingRow(native: Bool) throws {
       let spy = spy()
       spy.selection = .newSession
-      let plain = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let plain = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       let rows = plain.list?.numberOfRows ?? 0
       plain.close()
       #expect(!spy.state.composesInFolder)
       spy.state.composingFolderID = "p1"
       #expect(spy.state.composesInFolder)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
       #expect(screen.list?.numberOfRows == rows + 1)
+      if native { #expect(screen.list?.selectedRow == workRow + 1) }
       // It is the page that's open, so a click on it stays there.
       try screen.clickRow(workRow + 1)
       #expect(spy.selection == .newSession)
     }
-  }
 
-  extension SessionListProjectTests {
     @Test("Pins, other groupings and shared runs identify their own project")
     func projectRowLabels() {
       let folder = SessionProject(

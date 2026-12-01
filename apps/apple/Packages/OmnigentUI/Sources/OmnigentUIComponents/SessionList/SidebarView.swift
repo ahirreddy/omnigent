@@ -37,6 +37,7 @@ public struct SidebarView: View {
   @AppStorage(SidebarNavigationOrder.collapsedSectionsKey) private var collapsedSections = ""
   @AppStorage(InterfacePreferences.harnessIconKey) private var harnessIcon = HarnessIconStyle
     .default
+  @AppStorage(InterfacePreferences.projectBoardKey) private var boardsEnabled = true
   @State private var behavior = SidebarBehavior()
   @State private var drawnGroups = SidebarDrawnGroups()
 
@@ -138,8 +139,8 @@ public struct SidebarView: View {
     _ sections: [SidebarSections.Section], listed: Binding<SidebarDestination?>
   ) -> some View {
     #if os(macOS)
-      if usesAppKitSidebarRows, state.display.groupBy != .default {
-        groupedTable(sections, selection: listed, gridsExpanded: $showsGrids)
+      if usesAppKitSidebarRows {
+        sidebarTable(sections, selection: listed, gridsExpanded: $showsGrids)
       } else {
         standardList(sections, listed: listed)
       }
@@ -260,7 +261,7 @@ public struct SidebarView: View {
 }
 
 extension SidebarView {
-  private var expandedProjects: Set<String> {
+  var expandedProjects: Set<String> {
     Set(expandedProjectIDs.split(separator: "\n").map(String.init))
   }
 
@@ -269,17 +270,20 @@ extension SidebarView {
     if text != expandedProjectIDs { expandedProjectIDs = text }
   }
 
-  func projectGroup(_ project: SessionProject) -> some View {
+  var allowsProjectBoards: Bool { state.projectBoards && boardsEnabled }
+
+  func projectGroup(_ project: SessionProject) -> ProjectFolder<some View> {
     let sessions = SidebarSections.sessions(of: project, in: state)
     let marker = { (rows: ArraySlice<SessionSummary>) in
       SidebarHiddenMarker(sessions: Array(rows), state: state, live: actions.live)
     }
     let pages = ProjectFolderPages(
       project: project, sessions: sessions, paging: state.paging,
-      shown: shownInProject[project.id], selection: selection, boards: state.projectBoards,
+      shown: shownInProject[project.id], selection: selection,
       load: actions.loadProjectPage, setShown: { shownInProject[project.id] = $0 })
+    let expanded = expandedProjects.contains(project.id)
     let layout = familyLayout(
-      sessions, listedCount: pages.visibleCount, scope: .project(project.id))
+      expanded ? sessions : [], listedCount: pages.visibleCount, scope: .project(project.id))
     return ProjectFolder(
       project: project, sessions: sessions,
       isExpanded: Binding(
@@ -298,10 +302,10 @@ extension SidebarView {
         let place = rowPlace(session, in: project, layout: layout)
         row(session, place: place, box: box)
       },
-      folderMarker: expandedProjects.contains(project.id) ? nil : marker(sessions[...]),
+      folderMarker: expanded ? nil : marker(sessions[...]),
       moreMarker: pages.visibleCount < sessions.count
         ? marker(sessions.dropFirst(pages.visibleCount)) : nil, listed: layout.visible,
-      isComposing: selection == .newSession && state.composingFolderID == project.id)
+      isComposing: composing(in: project), boardsEnabled: opensBoard(project))
   }
   /// A session's row; a nested member drags only between nests, its family moving with its head.
   func row(

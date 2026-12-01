@@ -27,11 +27,16 @@
       UserDefaults.standard.string(forKey: SidebarNavigationOrder.expandedProjectsKey)
     }
 
-    @Test("a folder's row opens its board and only its button shows or hides its sessions")
-    func rowOpensBoard() throws {
+    @Test(
+      "a folder's row opens its board and only its button shows or hides its sessions",
+      arguments: [false, true])
+    func rowOpensBoard(native: Bool) throws {
       let spy = spy(boards: true)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
+      #expect((screen.list is MacSidebarListView) == native)
       try screen.clickRow(workRow)
       #expect(spy.selection == .project("p1"))
       #expect(expanded()?.contains("p1") != true, "opening the board leaves the folder closed")
@@ -44,14 +49,18 @@
       #expect(MainLoop.settle(until: { expanded()?.isEmpty == true }))
     }
 
-    @Test("without boards, or with them off in Settings, the row shows or hides the sessions")
-    func rowTogglesWithoutBoards() throws {
+    @Test(
+      "without boards, or with them off in Settings, the row shows or hides the sessions",
+      arguments: [false, true])
+    func rowTogglesWithoutBoards(native: Bool) throws {
       let key = InterfacePreferences.projectBoardKey
       for (boards, preference) in [(false, true), (true, false)] {
         UserDefaults.standard.set(preference, forKey: key)
         defer { UserDefaults.standard.removeObject(forKey: key) }
         let spy = spy(boards: boards)
-        let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+        let screen = OffscreenWindow(
+          SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+          height: 800)
         defer { screen.close() }
         try screen.clickRow(workRow)
         #expect(MainLoop.settle(until: { expanded() == "p1" }), "boards \(boards)")

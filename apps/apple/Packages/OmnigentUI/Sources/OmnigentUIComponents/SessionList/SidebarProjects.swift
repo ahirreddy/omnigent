@@ -21,33 +21,48 @@ struct ProjectFolder<Row: View>: View {
   /// Its New session page is open: a "New session" row leads it, collapsed or not.
   var isComposing = false
 
+  var boardsEnabled = false
+  var entry: ProjectFolderEntry?
+
   @State private var isHovered = false
-  /// With boards offered and on, a click on the row opens the project's board, as the list's
-  /// selection; only the expand button shows or hides its sessions (the web's project row).
-  @AppStorage(InterfacePreferences.projectBoardKey) private var boardsOn = true
   @Environment(\.defaultMinListRowHeight) private var rowHeight
 
   var body: some View {
-    folderRow
-    if isComposing { composingRow }
-    if isExpanded {
-      if sessions.isEmpty, !isComposing {
-        Group {
-          if pages.isLoading || (pages.load != nil && !pages.isLoaded) {
-            ProgressView().controlSize(.small)
-          } else {
-            Text("No sessions").foregroundStyle(.secondary)
-          }
+    if let entry {
+      content(entry)
+    } else {
+      ForEach(entries) { entry in
+        content(entry)
+      }
+    }
+  }
+
+  var entries: [ProjectFolderEntry] {
+    var result = ProjectFolderEntry.collapsed(isComposing: isComposing)
+    guard isExpanded else { return result }
+    if sessions.isEmpty, !isComposing { result.append(.notice) }
+    result += listed.map(ProjectFolderEntry.session)
+    if showsMore { result.append(.more) }
+    return result
+  }
+
+  @ViewBuilder private func content(_ entry: ProjectFolderEntry) -> some View {
+    switch entry {
+    case .folder: folderRow
+    case .composing: composingRow
+    case .notice:
+      Group {
+        if pages.isLoading || (pages.load != nil && !pages.isLoaded) {
+          ProgressView().controlSize(.small)
+        } else {
+          Text("No sessions").foregroundStyle(.secondary)
         }
-        .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
-        .listRowBackground(SidebarProjectBox(part: .bottom))
       }
-      ForEach(listed) { session in
-        row(session, session.id == listed.last?.id && !showsMore ? .bottom : .middle)
-      }
-      if showsMore {
-        showMore.listRowBackground(SidebarProjectBox(part: .bottom))
-      }
+      .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
+      .sidebarProjectBackground(.bottom)
+    case .session(let session):
+      row(session, session.id == listed.last?.id && !showsMore ? .bottom : .middle)
+    case .more: showMore.sidebarProjectBackground(.bottom)
     }
   }
 
@@ -74,7 +89,7 @@ struct ProjectFolder<Row: View>: View {
     .contentShape(Rectangle())
     .modifier(
       ProjectFolderClick(
-        project: project, opensBoard: pages.offersBoard && boardsOn,
+        project: project, opensBoard: boardsEnabled,
         isBoardShown: pages.isBoardShown, box: isExpanded || isComposing ? .top : .single,
         toggle: toggle)
     )
@@ -249,7 +264,7 @@ private struct ProjectFolderClick: ViewModifier {
       content
         .onTapGesture(perform: toggle)
         .accessibilityAddTraits(.isButton)
-        .listRowBackground(SidebarProjectBox(part: box))
+        .sidebarProjectBackground(box)
     }
   }
 }

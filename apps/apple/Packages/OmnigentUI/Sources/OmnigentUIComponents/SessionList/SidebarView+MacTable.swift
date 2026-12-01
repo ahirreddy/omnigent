@@ -2,8 +2,7 @@
   import SwiftUI
 
   extension SidebarView {
-    /// Grouped sidebars have flat section headers and family-ordered sessions beneath each.
-    func groupedTable(
+    func sidebarTable(
       _ sections: [SidebarSections.Section], selection listed: Binding<SidebarDestination?>,
       gridsExpanded: Binding<Bool>
     ) -> some View {
@@ -15,6 +14,10 @@
             AnyView(tableHeader(sectionHeader(section), title: section.title, expanded: expanded))
           })
         guard expanded.wrappedValue else { continue }
+        if section.isProjects {
+          rows += projectTableRows
+          continue
+        }
         let layout = familyLayout(section.sessions, scope: .section(section.title))
         for session in layout.visible {
           rows.append(
@@ -41,6 +44,28 @@
       return MacSidebarTable(
         rows: rows, selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
         cancel: cancelSelection)
+    }
+
+    private var projectTableRows: [MacSidebarTable.Row] {
+      guard !state.projects.isEmpty else {
+        return [.init(id: .noProjects) { AnyView(Text("No projects").foregroundStyle(.secondary)) }]
+      }
+      let expanded = expandedProjects
+      return state.projects.flatMap { project in
+        // Closed, offscreen folders need neither their sessions nor their family layout.
+        let folder = expanded.contains(project.id) ? projectGroup(project) : nil
+        let entries =
+          folder?.entries ?? ProjectFolderEntry.collapsed(isComposing: composing(in: project))
+        return entries.map { entry in
+          entry.tableRow(
+            project: project, opensBoard: opensBoard(project), destination: state.destination(of:)
+          ) {
+            var visible = folder ?? projectGroup(project)
+            visible.entry = entry
+            return AnyView(visible)
+          }
+        }
+      }
     }
 
     private func gridTableRows(expanded gridsExpanded: Binding<Bool>) -> [MacSidebarTable.Row] {

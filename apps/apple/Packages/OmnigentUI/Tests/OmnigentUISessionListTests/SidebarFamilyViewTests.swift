@@ -186,15 +186,19 @@
       #expect(spy.calls == ["move many coord,impl,solo home", "exit"])
     }
 
-    @Test("An open folder nests its family and collapses it apart from the other sections")
-    func folderNestsItsFamily() throws {
+    @Test(
+      "An open folder nests its family and collapses it apart from the other sections",
+      arguments: [false, true])
+    func folderNestsItsFamily(native: Bool) throws {
       var state = FamilyFixture.state()
       state.projects = [
         SessionProject(id: "work", name: "Work", sessionIds: ["impl", "coord", "review"])
       ]
       let spy = SidebarSpy(state)
       UserDefaults.standard.set("work", forKey: SidebarNavigationOrder.expandedProjectsKey)
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 320, height: 700)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 320,
+        height: 700)
       defer { screen.close() }
       // Where its rows sit is SidebarNestingLayoutTests'.
       try screen.clickListElement("session-family-toggle-coord")

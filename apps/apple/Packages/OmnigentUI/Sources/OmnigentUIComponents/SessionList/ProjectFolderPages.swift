@@ -14,8 +14,6 @@ struct ProjectFolderPages {
   let showMore: () -> Void
   /// Read the folder's first page, or its next.
   let load: (() -> Void)?
-  /// The server offers project boards, so a click on the row may open the folder's board.
-  var offersBoard = false
   /// Its board is shown.
   var isBoardShown = false
   /// Show All Sessions is on: every member is listed and every page read.
@@ -29,7 +27,7 @@ extension ProjectFolderPages {
   /// the loaded rows run out. `shown` is nil until Show more or the menu sets it.
   @MainActor init(
     project: SessionProject, sessions: [SessionSummary], paging: SidebarPaging, shown: Int?,
-    selection: SidebarDestination?, boards: Bool = false,
+    selection: SidebarDestination?,
     load: (@MainActor (SessionProject) -> Void)?, setShown: @escaping (Int) -> Void
   ) {
     let selectedID = selection?.sessionID
@@ -48,7 +46,7 @@ extension ProjectFolderPages {
         setShown(next)
         if next > sessions.count { loadPage?() }
       },
-      load: loadPage, offersBoard: boards && !project.isPlaceholder,
+      load: loadPage,
       isBoardShown: selection == .project(project.id),
       showsAll: shown == ProjectFolderPaging.all,
       setShowsAll: { isOn in

@@ -11,6 +11,8 @@
     enum RowID: Hashable {
       case navigation(SidebarNavigationItem)
       case heading(String)
+      case noProjects
+      case projectEntry(String, ProjectFolderEntry.ID)
       case gridsHeading
       case grid(String)
       case session(String)
@@ -92,7 +94,10 @@
           ids = next
           changes.apply(to: table)
         }
-        let selected = list.selection.flatMap { value in rows.firstIndex { $0.destination == value }
+        let selected = list.selection.flatMap { value in
+          // A folder's active new-session page follows the global New session command.
+          if value == .newSession { return rows.lastIndex { $0.destination == value } }
+          return rows.firstIndex { $0.destination == value }
         }
         if table.selectedRow != (selected ?? -1) {
           table.selectRowIndexes(

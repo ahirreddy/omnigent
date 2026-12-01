@@ -221,10 +221,12 @@
       #expect(spy.calls == ["delete beta branch false"])
     }
 
-    @Test("A real double click on a row starts renaming it")
-    func doubleClickRenames() throws {
+    @Test("A real double click on a row starts renaming it", arguments: [false, true])
+    func doubleClickRenames(native: Bool) throws {
       let spy = SidebarSpy(SidebarFixture.state)
-      let screen = sidebar(spy)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
       let point = try screen.center(ofRow: SidebarFixture.betaRow)
       try screen.click(point, clickCount: 1)
