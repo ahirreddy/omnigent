@@ -154,7 +154,11 @@ struct RemoteHostList: View {
       title: displayName(name), live: provider.live != nil,
       hostname: hostname(for: name), reading: readings.reading(for: name))
     #if os(macOS)
+      // This multi-line block aligns at its bounds. Looking up the field's text baselines
+      // would typeset every host's full status again whenever the sheet changes width.
       return MacRemoteHostSummary(summary: summary)
+        .alignmentGuide(.firstTextBaseline) { $0[.top] }
+        .alignmentGuide(.lastTextBaseline) { $0[.bottom] }
     #else
       return VStack(alignment: .leading, spacing: 3) {
         HStack {

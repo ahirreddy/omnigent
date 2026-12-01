@@ -280,6 +280,7 @@
         _ = unsafe button.perform(action)
       }
       #expect(try await screen.waitUntil { try screen.shows("large · east") })
+      try checkHostnameCopy("second.example.test", throughResizeOf: screen)
       try choose("Start", on: screen)
       try choose("Overnight", in: "Extend", on: screen)
       try choose("Diagnostics", in: "Tools", on: screen)
@@ -328,6 +329,27 @@
       #expect(field.stringValue.contains("Status unavailable"))
       #expect(field.stringValue.contains("Last known: shutting down."))
       #expect(field.stringValue.contains("small · east"))
+    }
+
+    private func checkHostnameCopy(
+      _ hostname: String, throughResizeOf screen: OffscreenWindow<some View>
+    ) throws {
+      let field = try #require(screen.allViews.compactMap { $0 as? HostSummaryField }.first)
+      try screen.click(field)
+      field.selectText(nil)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      let range = try #require(editor.string.range(of: hostname))
+      let selected = NSRange(range, in: editor.string)
+      editor.setSelectedRange(selected)
+      for width in [420.0, 620.0] {
+        screen.window.setContentSize(CGSize(width: width, height: 420))
+        screen.settle()
+        #expect(field.currentEditor() === editor)
+        #expect(editor.selectedRange() == selected)
+        let clipboard = SystemSideEffects.pasteboard
+        #expect(editor.writeSelection(to: clipboard, types: editor.writablePasteboardTypes))
+        #expect(clipboard.string(forType: .string) == hostname)
+      }
     }
 
     private func choose(
