@@ -258,6 +258,38 @@ struct OutboundSessionMessageTests {
     }
 
     @MainActor
+    @Test("The full delivery warning fits its native label across narrow split widths")
+    func nativeWarningFits() throws {
+      let cell = TranscriptSentMessageCell(
+        style: .init(environment: .init()), disclosures: .init(), grouped: true)
+      var uncertain = entry(receipt: #"{"error":"Connection closed"}"#)
+      uncertain.call?.createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+      uncertain.result?.createdAt = uncertain.call?.createdAt?.addingTimeInterval(13)
+      let row = nativeRow(uncertain)
+      cell.show(row, version: 0, width: 140)
+      #if os(macOS)
+        let note = try #require(
+          cell.header.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "don't resend automatically" })
+      #else
+        let note = try #require(
+          cell.header.subviews.compactMap { $0 as? UILabel }
+            .first { $0.text == "don't resend automatically" })
+      #endif
+      for width in 100...250 {
+        cell.show(row, version: 0, width: CGFloat(width))
+        let available = CGSize(width: note.bounds.width, height: 1_000)
+        #if os(macOS)
+          let height = try #require(
+            note.cell?.cellSize(forBounds: CGRect(origin: .zero, size: available)).height)
+        #else
+          let height = note.sizeThatFits(available).height
+        #endif
+        #expect(note.bounds.height >= ceil(height))
+      }
+    }
+
+    @MainActor
     @Test(
       "The live delivery clock and refusal reason reset when the cell shows a different receipt")
     func nativeDeliveryClock() {

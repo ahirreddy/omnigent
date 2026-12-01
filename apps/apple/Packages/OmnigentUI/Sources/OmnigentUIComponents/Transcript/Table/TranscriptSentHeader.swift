@@ -192,9 +192,9 @@
           Theme.Control.icon))
       let iconWidth = ceil(height * 0.7)
       let arrowWidth = ceil(height * 0.65)
-      let verbWidth = ceil(verb.intrinsicContentSize.width)
+      let verbWidth = captionWidth(verb)
       let nameWidth = ceil(recipient.intrinsicContentSize.width)
-      let previewWidth = ceil(preview.intrinsicContentSize.width)
+      let previewWidth = captionWidth(preview)
       let timeWidth = duration.map { ceil($0.intrinsicContentSize.width) + gap } ?? 0
       let actionsWidth = previewWidth + (previewWidth > 0 ? gap : 0) + timeWidth + arrowWidth
       let originWidth = iconWidth + verbWidth + nameWidth + 2 * gap
@@ -243,18 +243,26 @@
       private typealias Caption = UILabel
     #endif
 
-    private func wrappedHeight(_ label: Caption, width: CGFloat, minimum: CGFloat) -> CGFloat {
-      guard width > 0, label.intrinsicContentSize.width > width else { return minimum }
+    private func captionWidth(_ label: Caption) -> CGFloat {
       #if os(macOS)
-        let text = label.attributedStringValue
+        label.stringValue.isEmpty
+          ? 0 : ceil(label.cell?.cellSize.width ?? label.intrinsicContentSize.width)
       #else
-        let font = label.font ?? UIFont.preferredFont(forTextStyle: .caption1)
-        let text = NSAttributedString(string: label.text ?? "", attributes: [.font: font])
+        ceil(label.intrinsicContentSize.width)
       #endif
-      let size = text.boundingRect(
-        with: CGSize(width: width, height: .greatestFiniteMagnitude),
-        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-      return max(minimum, ceil(size.height))
     }
+
+    private func wrappedHeight(_ label: Caption, width: CGFloat, minimum: CGFloat) -> CGFloat {
+      guard width > 0 else { return minimum }
+      let available = CGSize(width: width, height: .greatestFiniteMagnitude)
+      #if os(macOS)
+        let bounds = CGRect(origin: .zero, size: available)
+        let height = label.cell?.cellSize(forBounds: bounds).height ?? minimum
+      #else
+        let height = label.sizeThatFits(available).height
+      #endif
+      return max(minimum, ceil(height))
+    }
+
   }
 #endif
