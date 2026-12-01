@@ -4,7 +4,7 @@
   extension SidebarView {
     func sidebarTable(
       _ sections: [SidebarSections.Section], selection listed: Binding<SidebarDestination?>,
-      gridsExpanded: Binding<Bool>
+      gridsExpanded: Binding<Bool>, sessionInputs: MacSidebarSessionInputs
     ) -> some View {
       var rows = navigationTableRows + gridTableRows(expanded: gridsExpanded)
       for section in sections {
@@ -45,7 +45,7 @@
       }
       return MacSidebarTable(
         rows: rows, selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
-        cancel: cancelSelection)
+        cancel: cancelSelection, sessionInputs: sessionInputs)
     }
 
     private func tableSession(

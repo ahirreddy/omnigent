@@ -76,6 +76,11 @@ extension SidebarView {
 
   var dropHandler: SidebarDropHandler { SidebarDropHandler(state: state, actions: actions) }
 
+  func drop(_ item: SidebarDragItem, on target: SidebarDropTarget?) -> Bool {
+    guard let target, !isBulkSelecting else { return false }
+    return dropHandler.drop(item, on: target)
+  }
+
   /// A row as a drag source and target; a row that moves with its family drags only between
   /// nests.
   func rowDrag(_ session: SessionSummary, family: SessionRowFamily) -> SidebarRowDrag {

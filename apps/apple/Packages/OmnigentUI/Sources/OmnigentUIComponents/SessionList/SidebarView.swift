@@ -141,7 +141,13 @@ public struct SidebarView: View {
   ) -> some View {
     #if os(macOS)
       if usesAppKitSidebarRows {
-        sidebarTable(sections, selection: listed, gridsExpanded: $showsGrids)
+        sidebarTable(
+          sections, selection: listed, gridsExpanded: $showsGrids,
+          sessionInputs: .init(
+            state: state, selection: selection,
+            store: actions.live.map { ObjectIdentifier($0.rowSource) },
+            bulk: bulk, editingID: inlineEdit.session?.id, harness: harnessIcon, search: searchText)
+        )
       } else {
         standardList(sections, listed: listed)
       }
@@ -381,7 +387,6 @@ extension SidebarView {
       beginInlineRename: canRenameInline(session, info: row.info)
         ? { inlineEdit.begin(session) } : nil, family: place.family, familyDetail: place.detail
     )
-
   }
 
   /// A double-click on one session row renames it in place.
@@ -391,10 +396,5 @@ extension SidebarView {
       canRenameInline(session, info: state.rowInfo[id] ?? SessionRowInfo())
     else { return }
     inlineEdit.begin(session)
-  }
-
-  private func drop(_ item: SidebarDragItem, on target: SidebarDropTarget?) -> Bool {
-    guard let target, !bulk.isActive else { return false }
-    return dropHandler.drop(item, on: target)
   }
 }

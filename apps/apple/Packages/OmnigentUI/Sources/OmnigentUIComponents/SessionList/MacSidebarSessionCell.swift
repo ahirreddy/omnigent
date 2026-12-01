@@ -14,6 +14,11 @@
     private var rich: MacSidebarTable.Row?
     private var environment = EnvironmentValues()
     private var current: SessionRow?
+    var bindBeforeInteraction: (() -> Void)?
+    var canDeferBinding: Bool {
+      current != nil && hosted == nil && !hovered && face.editing.field == nil
+        && face.family.disclosure == nil && face.dropTarget == nil
+    }
     var quickActions = true
     private var hovered = false
     private var area: NSTrackingArea?
@@ -21,6 +26,7 @@
     override init(frame: NSRect) {
       super.init(frame: frame)
       mount(face)
+      face.willReadActions = { [weak self] in self?.bindIfNeeded() }
       registerForDraggedTypes([.string])
     }
 
@@ -30,6 +36,7 @@
     func show(
       _ source: MacSidebarSessionSource, rich: MacSidebarTable.Row, environment: EnvironmentValues
     ) {
+      bindBeforeInteraction = nil
       let reusing = self.rich?.id != rich.id
       self.source = source
       self.rich = rich
@@ -57,6 +64,7 @@
 
     override func prepareForReuse() {
       super.prepareForReuse()
+      bindBeforeInteraction = nil
       observation.cancel()
       feed.cancel()
       clearCreatorTooltip()
@@ -143,7 +151,16 @@
       }
     }
 
+    private func bindIfNeeded() {
+      guard let update = bindBeforeInteraction else { return }
+      bindBeforeInteraction = nil
+      update()
+      feed.startIfNeeded()
+      observation.startIfNeeded()
+    }
+
     private func updateHover() {
+      bindIfNeeded()
       if let hosted, let rich {
         hosted.show(rich, environment: environment, hovered: hovered)
       } else {
@@ -186,12 +203,14 @@
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+      bindIfNeeded()
       guard hosted == nil, let current else { return super.menu(for: event) }
       return NSHostingMenu(
         rootView: SessionRowMenuItems(menu: current.menu).environment(\.self, environment))
     }
 
     func dragWriter() -> NSPasteboardItem? {
+      bindIfNeeded()
       guard hosted == nil, let drag = source?.drag, let payload = drag.payload else { return nil }
       let item = NSPasteboardItem()
       item.setString(payload, forType: .string)
@@ -204,6 +223,7 @@
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      bindIfNeeded()
       guard hosted == nil, droppedItem(sender) != nil else { return [] }
       let mask = sender.draggingSourceOperationMask
       let operation: NSDragOperation = mask.contains(.move) ? .move : mask.intersection(.copy)
@@ -226,6 +246,7 @@
     }
 
     func drop(_ item: SidebarDragItem, at offset: CGFloat) -> Bool {
+      bindIfNeeded()
       guard hosted == nil, let source else { return false }
       let zone =
         source.drag.joinsNest

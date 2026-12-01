@@ -111,14 +111,25 @@
     }
 
     var creatorTitle: String?
+    var willReadActions: (() -> Void)?
 
     // AppKit declares the collection optional.
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-      sessionMenu?.accessibleActions.filter(\.enabled).map { action in
-        NSAccessibilityCustomAction(name: action.title) {
-          MainActor.assumeIsolated { action.perform() }
-          return true
+      willReadActions?()
+      guard let menu = sessionMenu else { return nil }
+      return menu.accessibleActions.filter(\.enabled).map { action in
+        let title = action.title
+        let id = menu.session.id
+        return NSAccessibilityCustomAction(name: title) { [weak self] in
+          MainActor.assumeIsolated {
+            self?.willReadActions?()
+            guard let menu = self?.sessionMenu, menu.session.id == id,
+              let current = menu.accessibleActions.first(where: { $0.title == title && $0.enabled })
+            else { return false }
+            current.perform()
+            return true
+          }
         }
       }
     }

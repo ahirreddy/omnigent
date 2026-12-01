@@ -21,6 +21,7 @@
     let rename: (Set<SidebarDestination>) -> Void
     let delete: () -> Void
     let cancel: () -> Void
+    var sessionInputs: MacSidebarSessionInputs?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -65,15 +66,16 @@
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-      private var rows: [Row] = []
+      private(set) var rows: [Row] = []
       private var ids: [RowID] = []
-      private var environment = EnvironmentValues()
+      private(set) var environment = EnvironmentValues()
       private var navigationFonts = MacSidebarNavigationCell.Fonts()
       private var committedRow = -1
       private var select: (SidebarDestination?) -> Void = { _ in }
       private var rename: (Set<SidebarDestination>) -> Void = { _ in }
-      private var quickActions = true
+      private(set) var quickActions = true
       private var applying = false
+      private var sessionUpdates = MacSidebarSessionUpdates()
       var ageTimer: Timer?
 
       func update(
@@ -88,6 +90,9 @@
         rename = list.rename
         let next = list.rows.map(\.id)
         rows = list.rows
+        let changes = sessionUpdates.affected(
+          list.sessionInputs, environment: environment, quickActions: quickActions)
+        let affected = ids == next ? changes : .all
         let previousRow = table.selectedRow
         if ids != next {
           let previous = ids
@@ -100,7 +105,7 @@
           if let cell = rowView.view(atColumn: 0) as? MacSidebarHeadingCell {
             self.configureHeading(cell, at: index)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
-            self.configureSession(cell, at: index, in: table)
+            self.configureSession(cell, at: index, in: table, affected: affected)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarMoreCell,
@@ -232,27 +237,6 @@
           table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         cell.show(source, environment: environment, fonts: navigationFonts, select: select)
-      }
-
-      private func configureSession(
-        _ cell: MacSidebarSessionCell, at index: Int, in table: NSTableView
-      ) {
-        let row = rows[index]
-        guard let source = row.session?() else { return }
-        cell.quickActions = quickActions
-        cell.show(source, rich: row, environment: environment)
-        guard ageTimer == nil else { return }
-        ageTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak table] _ in
-          MainActor.assumeIsolated {
-            guard let table, unsafe table.window?.occlusionState.contains(.visible) == true else {
-              return
-            }
-            table.enumerateAvailableRowViews { view, _ in
-              (view.view(atColumn: 0) as? MacSidebarSessionCell)?.tick()
-            }
-          }
-        }
-        ageTimer?.tolerance = 5
       }
 
       func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (
