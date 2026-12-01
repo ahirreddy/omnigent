@@ -160,6 +160,11 @@ nonisolated struct MessageTextBuilder {
     content.addAttribute(
       .messageAccessibility, value: MessageAccessibilityMark(.heading(level: level)),
       range: NSRange(location: 0, length: content.length))
+    #if os(iOS)
+      content.addAttribute(
+        .accessibilityTextHeadingLevel, value: level,
+        range: NSRange(location: 0, length: content.length))
+    #endif
     emit(
       Paragraph(
         content: content, lineHeight: ramp.headingLineHeight(level),

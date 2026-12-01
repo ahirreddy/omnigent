@@ -113,25 +113,8 @@ struct MessageRowView: View, Equatable {
       AttachmentStrip(attachments: row.attachments)
       if let activity = row.activity { UnsupportedContentView(activity: activity, rowID: row.id) }
       if row.interrupted { InterruptedLabel(rowID: row.id) }
-      if row.isStreaming, !row.text.isEmpty {
-        RespondingLabel()
-      }
-      if !row.isStreaming {
-        if let workedFor = decoration.workedFor {
-          // The actions share the footer's line, at its trailing edge, so they add no height.
-          WorkedForLabel(duration: workedFor, finished: decoration.timestamp)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .trailing) {
-              MessageActionRow(
-                row: row, actions: actions, timestamp: decoration.timestamp,
-                focus: $actionsFocused)
-            }
-        } else {
-          MessageActionRow(
-            row: row, actions: actions, timestamp: decoration.timestamp, focus: $actionsFocused,
-            overlaysGap: true)
-        }
-      }
+      AssistantMessageFooter(
+        row: row, decoration: decoration, actions: actions, focus: $actionsFocused)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)

@@ -78,11 +78,11 @@
       #expect(old.tailStart == 7, "after \"Intro.\\n\"")
       let length = old.text.length
       let grown = document("Intro.\n\nSecond line")
-      #expect(MessageTextContentView.unchangedPrefix(of: old, and: grown, upTo: length) == 7)
+      #expect(MessageTextDocument.unchangedPrefix(of: old, and: grown, upTo: length) == 7)
       let changed = document("Other.\n\nSecond line")
-      #expect(MessageTextContentView.unchangedPrefix(of: old, and: changed, upTo: length) == 0)
+      #expect(MessageTextDocument.unchangedPrefix(of: old, and: changed, upTo: length) == 0)
       let shorter = document("Intro.")
-      #expect(MessageTextContentView.unchangedPrefix(of: old, and: shorter, upTo: length) <= 6)
+      #expect(MessageTextDocument.unchangedPrefix(of: old, and: shorter, upTo: length) <= 6)
     }
 
     @Test("A run before the streaming block keeps its layout while the answer streams on")

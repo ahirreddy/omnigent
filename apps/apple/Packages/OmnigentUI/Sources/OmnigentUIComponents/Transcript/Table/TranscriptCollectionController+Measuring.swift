@@ -84,7 +84,7 @@
       if let host = realizedHost(at: index), host.kind == cellKind(at: index) {
         return measure(index, with: host)
       }
-      if let message = textMessage(at: index) {
+      if let message = textMessage(at: index), !message.usesProseEditor {
         let id = model.rows[index].id
         let measuredWidth = model.heights.measurement(of: id)?.width
         if let measuredWidth, abs(measuredWidth - model.width) >= 0.5,
@@ -105,7 +105,9 @@
     /// Measures row `index`, far from view: a settled message drawn as text from its run's
     /// size, another row in its kind's measuring host.
     func measureAway(_ index: Int) -> Bool {
-      if let message = textMessage(at: index) { return measureText(index, message, draws: false) }
+      if let message = textMessage(at: index), !message.usesProseEditor {
+        return measureText(index, message, draws: false)
+      }
       let kind = cellKind(at: index)
       let host = measuringHosts[kind] ?? makeRowView(kind)
       measuringHosts[kind] = host

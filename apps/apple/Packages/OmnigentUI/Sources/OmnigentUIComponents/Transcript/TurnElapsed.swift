@@ -113,3 +113,32 @@ struct RespondingLabel: View {
     }
   }
 }
+
+struct AssistantMessageFooter: View {
+  let row: Row
+  let decoration: MessageDecoration
+  let actions: ConversationActions
+  let focus: FocusState<Bool>.Binding
+
+  var body: some View {
+    if row.isStreaming, !row.text.isEmpty {
+      RespondingLabel()
+    }
+    if !row.isStreaming {
+      if let workedFor = decoration.workedFor {
+        // The actions share the footer's line, at its trailing edge, so they add no height.
+        WorkedForLabel(duration: workedFor, finished: decoration.timestamp)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .overlay(alignment: .trailing) {
+            MessageActionRow(
+              row: row, actions: actions, timestamp: decoration.timestamp,
+              focus: focus)
+          }
+      } else {
+        MessageActionRow(
+          row: row, actions: actions, timestamp: decoration.timestamp, focus: focus,
+          overlaysGap: true)
+      }
+    }
+  }
+}

@@ -95,7 +95,7 @@
     /// drawn as text that is not built yet, or, `near` the viewport, not drawn yet, so the main
     /// thread doesn't draw it too. One citing workspace paths builds here.
     func awaitsPrewarm(_ index: Int, near: Bool = false) -> Bool {
-      guard let message = textMessage(at: index), textStyle.hasPrewarms,
+      guard let message = textMessage(at: index), !message.usesProseEditor, textStyle.hasPrewarms,
         message.split.cited.isEmpty,
         near ? !textStyle.isLaidOut(message, width: model.width) : !textStyle.isBuilt(message)
       else { return false }
@@ -116,7 +116,7 @@
     /// It is asked for, if it wasn't, and measured once it scrolls into view, by when its
     /// drawing has likely landed, rather than drawn on the main thread before it shows.
     func leavesToPrewarm(_ index: Int) -> Bool {
-      guard let message = textMessage(at: index), textStyle.hasPrewarms,
+      guard let message = textMessage(at: index), !message.usesProseEditor, textStyle.hasPrewarms,
         message.split.cited.isEmpty, !textStyle.isLaidOut(message, width: model.width)
       else { return false }
       let rect = frame(ofRow: index)
@@ -193,7 +193,9 @@
       for index in indexes where model.rows.indices.contains(index) {
         let id = model.rows[index].id
         let version = model.version(at: index)
-        guard prewarmed[id] != version, let message = textMessage(at: index) else { continue }
+        guard prewarmed[id] != version, let message = textMessage(at: index),
+          !message.usesProseEditor
+        else { continue }
         prewarmed[id] = version
         let position = Double(frame(ofRow: index).midY)
         switch message.role {

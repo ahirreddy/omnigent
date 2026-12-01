@@ -28,6 +28,7 @@
 
     /// Whether `point` is on the run's text.
     func isOnText(_ point: CGPoint) -> Bool {
+      if let prose { return prose.textView.frame.contains(convert(point, to: prose)) }
       guard let runView, let frames else { return false }
       return CGRect(origin: runView.frame.origin, size: frames.run.size).contains(point)
     }
@@ -105,6 +106,7 @@
         own.append(
           UIAction(title: "Reply", image: image) { [weak self] _ in
             self?.runView?.endSelecting()
+            self?.prose?.endSelecting()
             reply(selected)
           })
       }
@@ -113,6 +115,7 @@
         own.append(
           UIAction(title: "Ask in Side Chat", image: image) { [weak self] _ in
             self?.runView?.endSelecting()
+            self?.prose?.endSelecting()
             ask(selected)
           })
       }

@@ -4,13 +4,7 @@
   import SwiftUI
   import UIKit
 
-  /// A settled message drawn without SwiftUI on iPhone and iPad
-  /// (``TranscriptCollectionTextStyle/draws(_:)``): its text as a run drawn ahead
-  /// (``MessageTextRunView``), in a prompt's bubble or over an answer's "Worked for" line, laid
-  /// out from the run's size. A long press on the text selects it, and the edit menu offers Reply
-  /// and Ask in side chat for the selection and the message's own actions; elsewhere a long press
-  /// opens the message's context menu, as on its SwiftUI row. VoiceOver reads it as that row,
-  /// with the row's actions.
+  /// Selectable chat text on touch. Live prose keeps its TextKit editor; settled runs use cached drawings.
   final class TranscriptCollectionTextView: UIView, TranscriptCollectionRowView {
     let style: TranscriptCollectionTextStyle
     private(set) var shown: TranscriptTableShown?
@@ -18,6 +12,7 @@
     private(set) var message: TranscriptTableTextMessage?
     private(set) var document: MessageTextDocument?
     private(set) var runView: MessageTextRunView?
+    private(set) var prose: TranscriptCollectionLiveProse?
     let bubbleView = UIView()
     private(set) var workedLabel: UILabel?
     private(set) var frames: TranscriptCollectionTextFrames?
@@ -32,7 +27,7 @@
     var redrawPosition: ((String) -> Double?)?
     /// The width the run is being drawn at off the main thread, while its drawing at the width
     /// it had stands in.
-    private(set) var awaitedWidth: CGFloat?
+    var awaitedWidth: CGFloat?
     private var styleSerial = -1
     /// The row shown, to show again once its math is typeset or its links are found.
     private var shownRow: TranscriptTableRow?
@@ -76,45 +71,24 @@
         return
       }
       let isNewRow = next.id != shown?.id || next.version != shown?.version
-      let textWidth = style.textWidth(of: message, width: width)
+      let sameAnswer = shownRow?.id == row.id
       if isNewRow { runView?.endSelecting() }
       shownRow = row
-      self.message = message
-      guard let document = style.document(for: message, linked: linkedPaths(of: message)),
-        style.canDraw(document, width: textWidth),
-        let raster = drawing(
-          of: document, width: textWidth, rowID: row.id, standsIn: !isNewRow && !isRestyle),
-        raster.size.height * raster.scale <= TranscriptCollectionTextStyle.tallestDrawing
-      else {
-        style.keepHosted(row.id, version: version)
-        releaseContent()
-        cannotDraw?(row.id)
+      let keepEditor =
+        sameAnswer && prose != nil && message.supportsProseEditor
+        && (self.message?.row.isStreaming == true
+          || (prose?.textView.selectedRange.length ?? 0) > 0)
+      if message.usesProseEditor || keepEditor {
+        showProse(
+          message, next: next, sameAnswer: sameAnswer, isRestyle: isRestyle)
         return
       }
-      let previous = frames?.height
-      shown = next
-      kind = .text(row.kind)
-      styleSerial = style.serial
-      if isNewRow { restartLinkCheck() }
-      if let run = message.runs.first, let ramp = style.style?.ramp {
-        let soFar = TranscriptCollectionTextStyle.typesetMath(run.inlineMath, ramp: ramp)
-        typeset(run.inlineMath.filter { soFar[$0] == nil }, ramp: ramp, for: next)
-      }
-      adopt(document, raster: raster)
-      layOut(message, document: document, raster: raster, width: width)
-      accessibilityIdentifier = "message-\(message.row.id)"
-      accessibilityLabel = message.speaker
-      runView?.accessibilityIdentifier =
-        message.role == .answer ? "message-text-\(message.row.id)" : nil
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
-      if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
-        sizeChanged?(self)
-      }
+      showDrawing(message, row: row, next: next, isNewRow: isNewRow, isRestyle: isRestyle)
     }
 
     /// Shows `document` drawn as `raster`: in the run view that shows it already, else a new
     /// one.
-    private func adopt(_ document: MessageTextDocument, raster: MessageTextRaster) {
+    func adopt(_ document: MessageTextDocument, raster: MessageTextRaster) {
       if let runView, document === self.document {
         if raster !== runView.raster { runView.show(raster) }
         return
@@ -152,7 +126,7 @@
     }
 
     /// Places the run, the bubble and the "Worked for" line where the frames say.
-    private func layOut(
+    func layOut(
       _ message: TranscriptTableTextMessage, document: MessageTextDocument,
       raster: MessageTextRaster, width: CGFloat
     ) {
@@ -226,6 +200,8 @@
       runView?.endSelecting()
       runView?.removeFromSuperview()
       runView = nil
+      prose?.removeFromSuperview()
+      prose = nil
       document = nil
       awaitedWidth = nil
       message = nil
@@ -239,6 +215,7 @@
     /// Off screen, the drawing's bitmap goes; the rasters' cache keeps it under its budget.
     func didLeaveScreen() {
       runView?.releaseBitmap()
+      prose?.endSelecting()
       endFlash()
     }
 
@@ -286,67 +263,87 @@
   }
 
   extension TranscriptCollectionTextView {
-    // MARK: Drawings at a new width
-
-    /// `document`'s drawing `width` wide: the one kept or shown, else, for the run this view
-    /// shows at another width (`standsIn`), its drawing there while the new one is drawn off
-    /// the main thread, else one drawn now.
-    private func drawing(
-      of document: MessageTextDocument, width: CGFloat, rowID: String, standsIn: Bool
-    ) -> MessageTextRaster? {
-      if let kept = style.keptRaster(for: document, width: width) {
-        awaitedWidth = nil
-        return kept
-      }
-      if document === self.document, let own = standInDrawing() {
-        if abs(own.width - width) < 0.5 {
-          awaitedWidth = nil
-          return own
-        }
-        if standsIn,
-          style.redraw(
-            document, width: width, at: redrawPosition?(rowID) ?? 0,
-            landed: { [weak self, serial = document.serial] raster in
-              self?.redrawLanded(raster, serial: serial)
-            })
-        {
-          awaitedWidth = width
-          return own
-        }
-      }
-      awaitedWidth = nil
-      return style.raster(for: document, width: width)
-    }
-
-    /// The drawing the run view shows, or showed before it let its bitmap go, if the rasters'
-    /// cache still has it.
-    private func standInDrawing() -> MessageTextRaster? {
-      guard let runView, let document else { return nil }
-      guard runView.isReleased else { return runView.raster }
-      let key = MessageTextRasterKey(
-        document: document.serial, width: runView.raster.width, scale: runView.raster.scale)
-      return MessageTextRasters.shared.raster(for: key)
-    }
-
-    /// The run's drawing at the width it waited for landed: it takes the old one's place, and
-    /// the row's height follows it.
-    private func redrawLanded(_ raster: MessageTextRaster, serial: UInt64) {
-      guard let awaitedWidth, abs(raster.width - awaitedWidth) < 0.5, let document,
-        document.serial == serial, let message, let shown
-      else { return }
-      self.awaitedWidth = nil
-      guard raster.size.height * raster.scale <= TranscriptCollectionTextStyle.tallestDrawing
+    private func showDrawing(
+      _ message: TranscriptTableTextMessage, row: TranscriptTableRow,
+      next: TranscriptTableShown, isNewRow: Bool, isRestyle: Bool
+    ) {
+      self.message = message
+      let width = next.width
+      let textWidth = style.textWidth(of: message, width: width)
+      prose?.removeFromSuperview()
+      prose = nil
+      guard let document = style.document(for: message, linked: linkedPaths(of: message)),
+        style.canDraw(document, width: textWidth),
+        let raster = drawing(
+          of: document, width: textWidth, rowID: row.id, standsIn: !isNewRow && !isRestyle),
+        raster.size.height * raster.scale <= TranscriptCollectionTextStyle.tallestDrawing
       else {
-        style.keepHosted(shown.id, version: shown.version)
+        style.keepHosted(row.id, version: next.version)
         releaseContent()
-        cannotDraw?(shown.id)
+        cannotDraw?(row.id)
         return
       }
-      let previous = frames?.height ?? 0
+      let previous = frames?.height
+      shown = next
+      kind = .text(row.kind)
+      styleSerial = style.serial
+      if isNewRow { restartLinkCheck() }
+      if let run = message.runs.first, let ramp = style.style?.ramp {
+        let soFar = TranscriptCollectionTextStyle.typesetMath(run.inlineMath, ramp: ramp)
+        typeset(run.inlineMath.filter { soFar[$0] == nil }, ramp: ramp, for: next)
+      }
       adopt(document, raster: raster)
-      layOut(message, document: document, raster: raster, width: shown.width)
-      if window == nil { runView?.releaseBitmap() }
-      if abs(previous - (frames?.height ?? 0)) >= 0.5 { drawingLanded?(self) }
+      layOut(message, document: document, raster: raster, width: width)
+      accessibilityIdentifier = "message-\(message.row.id)"
+      accessibilityLabel = message.speaker
+      runView?.accessibilityIdentifier =
+        message.role == .answer ? "message-text-\(message.row.id)" : nil
+      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
+        sizeChanged?(self)
+      }
+    }
+
+    private func showProse(
+      _ message: TranscriptTableTextMessage, next: TranscriptTableShown,
+      sameAnswer: Bool, isRestyle: Bool
+    ) {
+      guard let document = style.document(for: message) else { return }
+      let appends =
+        sameAnswer && styleSerial == style.serial && message.row.isStreaming
+        && self.message.map { $0.row.isStreaming && message.markdown.hasPrefix($0.markdown) }
+          == true
+      self.message = message
+      let previous = frames?.height
+      shown = next
+      styleSerial = style.serial
+      kind = .text(.answer)
+      stopLinkCheck()
+      runView?.removeFromSuperview()
+      runView = nil
+      awaitedWidth = nil
+      bubbleView.isHidden = true
+      workedLabel?.isHidden = true
+      let editor = prose ?? TranscriptCollectionLiveProse(owner: self)
+      if prose == nil {
+        addSubview(editor)
+        prose = editor
+      }
+      self.document = document
+      let metrics = style.metrics(width: next.width)
+      editor.show(
+        message, document: document, width: metrics.columnWidth, sameAnswer: sameAnswer,
+        appends: appends)
+      editor.frame.origin = CGPoint(x: metrics.columnX, y: 0)
+      frames = TranscriptCollectionTextFrames(
+        role: .answer, runSize: editor.bounds.size, metrics: metrics, workedHeight: nil)
+      accessibilityIdentifier = "message-\(message.row.id)"
+      accessibilityLabel = nil
+      if flashingRowID != nil { flashView?.frame = flashFrame }
+      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
+        sizeChanged?(self)
+      }
     }
   }
 #endif

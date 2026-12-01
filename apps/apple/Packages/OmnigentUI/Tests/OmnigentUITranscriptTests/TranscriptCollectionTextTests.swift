@@ -78,10 +78,13 @@
       #expect(draws(TranscriptFixture.answer("code", "Run:\n\n```swift\nlet x = 1\n```")))
       var streaming = TranscriptFixture.answer("s", "Still going")
       streaming.isStreaming = true
-      #expect(!draws(streaming))
-      // The latest answer's action row is SwiftUI's.
+      #expect(draws(streaming))
+      var complex = TranscriptFixture.answer(
+        "s-code", streaming.text + "\n\n```swift\nprint(1)\n```")
+      complex.isStreaming = true
+      #expect(!draws(complex))
       #expect(
-        !draws(TranscriptFixture.answer("last", "Done"), MessageDecoration(showsActions: true)))
+        draws(TranscriptFixture.answer("last", "Done"), MessageDecoration(showsActions: true)))
       // Display math and a diagram are blocks only SwiftUI draws.
       #expect(!draws(TranscriptFixture.answer("math", "Cost:\n\n$$\nT(n) = n\n$$")))
       #expect(!draws(TranscriptFixture.answer("graph", "```mermaid\ngraph TD\n  A --> B\n```")))
@@ -158,7 +161,7 @@
       }
     }
 
-    private func screen(_ conversation: LiveConversation) async throws
+    func screen(_ conversation: LiveConversation) async throws
       -> (InProcessWindow, TranscriptCollectionController)
     {
       let window = try InProcessWindow(
@@ -182,8 +185,7 @@
         else { continue }
         #expect(abs(cell.bounds.height - measured.height) < 1, "\(id)")
         if id == "a-last" {
-          // The latest answer keeps its action row, in SwiftUI.
-          #expect(host is TranscriptCollectionRowHost)
+          #expect((host as? TranscriptCollectionTextView)?.prose != nil)
         } else if id.hasPrefix("a") || id.hasPrefix("u") {
           #expect(host is TranscriptCollectionTextView, "\(id)")
           text += 1
@@ -193,7 +195,7 @@
       #expect(controller.textViewsMade >= text)
     }
 
-    @Test("An answer that settles leaves SwiftUI for a text row once the next turn starts")
+    @Test("The latest answer releases its live text surface when the next turn starts")
     func settlesIntoText() async throws {
       let conversation = collectionSession()
       let (window, controller) = try await screen(conversation)
@@ -201,13 +203,13 @@
       func host(_ id: String) -> (any TranscriptCollectionRowView)? {
         controller.model.index(of: id).flatMap(controller.realizedHost(at:))
       }
-      #expect(host("a-last") is TranscriptCollectionRowHost)
+      #expect((host("a-last") as? TranscriptCollectionTextView)?.prose != nil)
       conversation.append(
         TranscriptFixture.user("u-next", "Next?"),
         TranscriptFixture.answer("a-next", "Sure.", responseID: "r-next"))
       await window.settle(.milliseconds(300))
       #expect(host("a-last") is TranscriptCollectionTextView)
-      #expect(host("a-next") is TranscriptCollectionRowHost)
+      #expect((host("a-next") as? TranscriptCollectionTextView)?.prose != nil)
       let index = try #require(controller.model.index(of: "a-last"))
       let cell = try #require(
         controller.collectionView.cellForItem(at: IndexPath(item: index, section: 0)))

@@ -7,6 +7,7 @@
   /// A change to ``serial`` makes visible rows check their renderer and layout again.
   @MainActor
   final class TranscriptCollectionTextStyle {
+    let streaming = TranscriptTableStreamingText()
     let environment: TranscriptTableEnvironment
     private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
     private(set) var style: MessageTextStyle?
@@ -108,6 +109,9 @@
       TranscriptTableTextMetrics(width: width, layoutWidth: layoutWidth, maxWidth: maxWidth)
     }
 
+  }
+
+  extension TranscriptCollectionTextStyle {
     // MARK: Messages
 
     /// The message a text row draws for `row`, or `nil` when the row stays SwiftUI's; worked
@@ -115,8 +119,13 @@
     func message(for row: TranscriptTableRow, version: Int) -> TranscriptTableTextMessage? {
       guard isEnabled else { return nil }
       if let known = messages[row.id], known.version == version { return known.message }
-      let made = TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
-      let drawn = made.flatMap { Self.draws($0) ? $0 : nil }
+      let made =
+        streaming.message(for: row, ramp: ramp, serial: serial)
+        ?? TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
+      let drawn = made.flatMap { message in
+        if message.usesProseEditor { return message.supportsProseEditor ? message : nil }
+        return Self.draws(message) ? message : nil
+      }
       messages[row.id] = (version, drawn)
       return drawn
     }
@@ -147,6 +156,9 @@
     func document(for message: TranscriptTableTextMessage, linked: [URL?] = [])
       -> MessageTextDocument?
     {
+      if message.row.isStreaming, let palette {
+        return streaming.document(for: message, palette: palette)
+      }
       guard let palette, let run = message.runs.first,
         let key = documentKey(for: message, linked: linked)
       else { return nil }
@@ -348,51 +360,6 @@
         MessageTextRunPrewarm.Context(
           palette: palette, width: metrics.promptWidth(layoutWidth), scale: scale,
           raster: rasterStyle))
-    }
-  }
-
-  /// Where a text row puts a message from its run's size: an answer's run down the column with
-  /// its "Worked for" line under it, a prompt's in a bubble that hugs it at the column's
-  /// trailing edge, as ``MessageRowView`` stacks them on touch, where a hidden action row takes
-  /// no space.
-  struct TranscriptCollectionTextFrames: Equatable {
-    var run: CGRect = .zero
-    /// A prompt's bubble.
-    var bubble: CGRect?
-    /// An answer's "Worked for" line.
-    var worked: CGRect?
-    /// The message's own frame in the column: what a linked message's flash tints.
-    var content: CGRect = .zero
-    var height: CGFloat = 0
-
-    init(
-      role: TranscriptTableTextMessage.Role, runSize: CGSize,
-      metrics: TranscriptTableTextMetrics, workedHeight: CGFloat?
-    ) {
-      switch role {
-      case .answer:
-        run = CGRect(origin: CGPoint(x: metrics.columnX, y: 0), size: runSize)
-        var bottom = runSize.height
-        if let workedHeight {
-          bottom += Theme.Spacing.small
-          worked = CGRect(
-            x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: workedHeight)
-          bottom += workedHeight
-        }
-        content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
-        height = (bottom + Theme.Spacing.row).rounded(.up)
-      case .user:
-        let bubbleWidth = runSize.width + 2 * Theme.Spacing.large
-        let bubbleX = metrics.columnX + metrics.columnWidth - bubbleWidth
-        run = CGRect(
-          origin: CGPoint(x: bubbleX + Theme.Spacing.large, y: Theme.Spacing.bubbleVertical),
-          size: runSize)
-        let bubbleHeight = runSize.height + 2 * Theme.Spacing.bubbleVertical
-        bubble = CGRect(x: bubbleX, y: 0, width: bubbleWidth, height: bubbleHeight)
-        content = CGRect(
-          x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bubbleHeight)
-        height = (bubbleHeight + Theme.Spacing.row).rounded(.up)
-      }
     }
   }
 #endif

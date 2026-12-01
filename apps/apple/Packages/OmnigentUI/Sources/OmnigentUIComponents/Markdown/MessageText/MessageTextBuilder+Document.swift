@@ -70,3 +70,20 @@ nonisolated final class MessageTextStreamBuilder {
     return prefix.openDocument(blocks.last, after: closed.last)
   }
 }
+
+nonisolated extension MessageTextDocument {
+  /// How much of `old`'s text `next` keeps: up to the old last block, or to the start of the
+  /// paragraph where the two first differ, should a parse have changed an earlier block.
+  static func unchangedPrefix(
+    of old: MessageTextDocument, and next: MessageTextDocument, upTo length: Int
+  ) -> Int {
+    let limit = min(old.tailStart, length, old.text.length, next.text.length)
+    let units = zip(old.text.string.utf16, next.text.string.utf16)
+    var paragraphStart = 0
+    for (index, pair) in units.prefix(limit).enumerated() {
+      if pair.0 != pair.1 { return paragraphStart }
+      if pair.0 == 0x0A { paragraphStart = index + 1 }
+    }
+    return limit
+  }
+}

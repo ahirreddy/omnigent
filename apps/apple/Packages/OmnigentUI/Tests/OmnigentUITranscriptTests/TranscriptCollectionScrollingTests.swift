@@ -143,7 +143,7 @@
     @Test("Opening at a turn that fits follows the end, and a streamed reply keeps it in view")
     func followsStreaming() async throws {
       let conversation = collectionSession()
-      let screen = try await collectionScreen(conversation)
+      let screen = try await collectionScreen(conversation, renderer: .textKit)
       defer { screen.window.close() }
       #expect(screen.isAtEnd, "\(screen.offset) of \(screen.controller.maximumOffset)")
       #expect(screen.controller.follow.follows)
@@ -156,13 +156,15 @@
           screen.isAtEnd, "step \(step): \(screen.offset) of \(screen.controller.maximumOffset)")
       }
       let row = try #require(screen.controller.model.index(of: "streamed"))
+      #expect(
+        (screen.controller.realizedHost(at: row) as? TranscriptCollectionTextView)?.prose != nil)
       #expect(!screen.controller.model.needsMeasure(at: row))
     }
 
     @Test("A reader who scrolled up stays put while output arrives; Jump to latest goes back")
     func readerStaysPut() async throws {
       let conversation = collectionSession()
-      let screen = try await collectionScreen(conversation)
+      let screen = try await collectionScreen(conversation, renderer: .textKit)
       defer { screen.window.close() }
       await screen.drag(to: screen.offset - 600)
       #expect(!screen.controller.follow.follows)

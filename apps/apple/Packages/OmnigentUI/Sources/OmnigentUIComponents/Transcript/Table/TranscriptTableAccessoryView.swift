@@ -13,9 +13,7 @@
     case designSubject(DesignRequest)
     /// "Interrupted": under an answer's text, or under a prompt's bubble.
     case interrupted
-    #if os(macOS)
-      case responding
-    #endif
+    case responding
     /// The server could not deliver the prompt.
     case startupDelivery(StartupDelivery)
     /// A content part this app can't show: one quiet line that opens to any safe text.

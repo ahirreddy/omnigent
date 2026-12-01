@@ -274,6 +274,7 @@
     /// Puts a change into the collection view without animation; kept rows on screen show their
     /// new content and are measured now, in this pass.
     func apply(_ change: TranscriptTableChange) {
+      textStyle.streaming.removeFinished(in: model)
       let isStructural = !change.removed.isEmpty || !change.inserted.isEmpty
       if isStructural {
         // A session's whole history replaced, or a list not loaded yet, reloads.
