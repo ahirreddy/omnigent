@@ -118,7 +118,7 @@
             tool.sizeChanged = { [weak self] _ in self?.resized() }
           #endif
           card = tool
-        case .sent:
+        case .outbound:
           let sent =
             prior as? TranscriptSentMessageCell
             ?? TranscriptSentMessageCell(style: style, disclosures: disclosures, grouped: true)

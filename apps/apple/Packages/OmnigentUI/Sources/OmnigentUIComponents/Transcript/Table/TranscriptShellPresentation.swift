@@ -25,7 +25,7 @@
       if toolGroup != nil { return .toolSummary }
       switch toolMember {
       case .execution: return .native(.tools)
-      case .sent: return .sentMessage
+      case .outbound: return .sentMessage
       case nil: return nil
       }
     }
@@ -33,12 +33,12 @@
 
   nonisolated enum TranscriptToolMember {
     case execution(ToolEntry)
-    case sent(String, OutboundSessionMessage)
+    case outbound(ToolEntry, OutboundSessionMessage)
 
     init?(_ entry: ToolEntry) {
       switch entry.specializedCard {
       case nil: self = .execution(entry)
-      case .outbound(let message) where message.status == .sent: self = .sent(entry.id, message)
+      case .outbound(let message): self = .outbound(entry, message)
       default: return nil
       }
     }
@@ -46,14 +46,14 @@
     var id: String {
       switch self {
       case .execution(let entry): entry.id
-      case .sent(let id, _): id
+      case .outbound(let entry, _): entry.id
       }
     }
 
     var disclosureKey: String {
       switch self {
       case .execution: "tool-\(id)"
-      case .sent: "outbound-\(id)"
+      case .outbound: "outbound-\(id)"
       }
     }
   }

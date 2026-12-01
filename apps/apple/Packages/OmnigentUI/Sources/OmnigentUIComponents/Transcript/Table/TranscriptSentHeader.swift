@@ -7,9 +7,10 @@
 #if os(macOS) || os(iOS)
   import SwiftUI
 
-  /// An acknowledged delivery's destination link and independent message disclosure.
+  /// A delivery's destination link and independent message disclosure.
   final class TranscriptSentHeader: LoopingPlatformView {
     #if os(macOS)
+      private(set) var duration: NSTextField?
       let recipient = NSButton()
       let toggle = NSButton()
       private let verb = NSTextField(labelWithString: "")
@@ -18,6 +19,7 @@
       private let chevron = NSImageView()
       override var isFlipped: Bool { true }
     #else
+      private(set) var duration: UILabel?
       let recipient = UIButton(type: .system)
       let toggle = UIButton(type: .custom)
       private let verb = UILabel()
@@ -28,6 +30,7 @@
     var openRecipient: (() -> Void)?
     var toggleBody: (() -> Void)?
     private var rtl = false
+    private var status: OutboundSessionMessage.Status = .sent
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -83,17 +86,16 @@
       style: TranscriptNativeTextStyle
     ) {
       let title = name.map { "@\($0)" } ?? String(localized: "another session")
-      let detail = expanded ? "" : SessionOrigin.preview(message.body)
+      status = message.status
+      let detail = message.detail(expanded: expanded) ?? ""
       let action = expanded ? String(localized: "Hide message") : String(localized: "Show message")
       let values = style.environment.values ?? EnvironmentValues()
       rtl = values.layoutDirection == .rightToLeft
       let link = Color(Theme.link.resolve(in: values).resolve(in: values))
       let arrow = expanded ? "chevron.up" : (rtl ? "chevron.left" : "chevron.right")
+      let font = configureCaptions(style: style)
       let recipientID = canOpen ? "message-destination-open-\(message.recipient)" : nil
       #if os(macOS)
-        let font = NSFont.preferredFont(forTextStyle: .caption1)
-        verb.font = font
-        preview.font = font
         verb.stringValue = message.status.verb
         preview.stringValue = detail
         recipient.attributedTitle = NSAttributedString(
@@ -111,9 +113,6 @@
         icon.image = NSImage(systemSymbolName: message.status.symbol, accessibilityDescription: nil)
         chevron.image = NSImage(systemSymbolName: arrow, accessibilityDescription: nil)
       #else
-        let font = style.captionFont
-        verb.font = font
-        preview.font = font
         verb.text = message.status.verb
         preview.text = detail
         recipient.titleLabel?.font = font
@@ -130,34 +129,132 @@
       #endif
     }
 
+    #if os(macOS)
+      private typealias CaptionFont = NSFont
+    #else
+      private typealias CaptionFont = UIFont
+    #endif
+
+    private func configureCaptions(style: TranscriptNativeTextStyle) -> CaptionFont {
+      #if os(macOS)
+        let font = NSFont.preferredFont(forTextStyle: .caption1)
+        verb.maximumNumberOfLines = status == .sent ? 1 : 0
+        verb.lineBreakMode = status == .sent ? .byTruncatingTail : .byWordWrapping
+        preview.maximumNumberOfLines = status == .unconfirmed ? 0 : 1
+        preview.lineBreakMode = status == .unconfirmed ? .byWordWrapping : .byTruncatingTail
+      #else
+        let font = style.captionFont
+        verb.numberOfLines = status == .sent ? 1 : 0
+        verb.lineBreakMode = status == .sent ? .byTruncatingTail : .byWordWrapping
+        preview.numberOfLines = status == .unconfirmed ? 0 : 1
+        preview.lineBreakMode = status == .unconfirmed ? .byWordWrapping : .byTruncatingTail
+      #endif
+      verb.font = font
+      preview.font = font
+      duration?.font = .monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
+      return font
+    }
+
+    func setDuration(_ text: String?) {
+      guard let text else {
+        duration?.removeFromSuperview()
+        duration = nil
+        return
+      }
+      #if os(macOS)
+        let label = duration ?? NSTextField(labelWithString: "")
+        if duration == nil {
+          label.textColor = .secondaryLabelColor
+          label.font = .monospacedDigitSystemFont(
+            ofSize: preview.font?.pointSize ?? NSFont.smallSystemFontSize, weight: .regular)
+          label.setAccessibilityElement(false)
+          addSubview(label, positioned: .below, relativeTo: toggle)
+        }
+        label.stringValue = text
+      #else
+        let label = duration ?? UILabel()
+        if duration == nil {
+          label.textColor = .secondaryLabel
+          label.font = .monospacedDigitSystemFont(ofSize: preview.font.pointSize, weight: .regular)
+          label.isAccessibilityElement = false
+          insertSubview(label, belowSubview: toggle)
+        }
+        label.text = text
+      #endif
+      duration = label
+    }
+
     func fit(width: CGFloat) -> CGFloat {
+      let gap = Theme.Spacing.tiny
       let height = ceil(
         max(
-          verb.intrinsicContentSize.height, preview.intrinsicContentSize.height,
-          recipient.intrinsicContentSize.height, Theme.Control.icon))
-      let gap = Theme.Spacing.tiny
+          verb.intrinsicContentSize.height, recipient.intrinsicContentSize.height,
+          Theme.Control.icon))
+      let iconWidth = ceil(height * 0.7)
+      let arrowWidth = ceil(height * 0.65)
+      let verbWidth = ceil(verb.intrinsicContentSize.width)
+      let nameWidth = ceil(recipient.intrinsicContentSize.width)
+      let previewWidth = ceil(preview.intrinsicContentSize.width)
+      let timeWidth = duration.map { ceil($0.intrinsicContentSize.width) + gap } ?? 0
+      let actionsWidth = previewWidth + (previewWidth > 0 ? gap : 0) + timeWidth + arrowWidth
+      let originWidth = iconWidth + verbWidth + nameWidth + 2 * gap
+      let stacked = status != .sent && originWidth + Theme.Spacing.small + actionsWidth > width
       var edge: CGFloat = 0
+      var top: CGFloat = 0
+      var lineHeight = height
       func place(_ view: LoopingPlatformView, _ proposed: CGFloat, gap nextGap: CGFloat = 0) {
         let length = min(max(0, proposed), max(0, width - edge))
         view.frame = CGRect(
-          x: rtl ? width - edge - length : edge, y: 0, width: length, height: height)
+          x: rtl ? width - edge - length : edge, y: top, width: length, height: lineHeight)
         edge = min(width, edge + length + nextGap)
       }
-      place(icon, height * 0.7, gap: gap)
-      place(verb, ceil(verb.intrinsicContentSize.width), gap: gap)
-      let remaining = max(0, width - edge - Theme.Spacing.small)
-      let arrowWidth = min(height * 0.65, remaining)
-      let textRoom = max(0, remaining - arrowWidth - gap)
-      let previewWidth = ceil(preview.intrinsicContentSize.width)
-      let nameWidth = min(
-        ceil(recipient.intrinsicContentSize.width), max(textRoom / 2, textRoom - previewWidth))
-      place(recipient, nameWidth, gap: Theme.Spacing.small)
+      func nextLine() {
+        top += lineHeight + gap
+        edge = 0
+        lineHeight = height
+      }
+      if stacked {
+        lineHeight = wrappedHeight(verb, width: width - iconWidth - gap, minimum: height)
+      }
+      place(icon, iconWidth, gap: gap)
+      place(verb, verbWidth, gap: gap)
+      if stacked { nextLine() }
+      let available = max(0, width - edge - Theme.Spacing.small - arrowWidth - gap)
+      let nameRoom = stacked ? width : max(available / 2, available - previewWidth - timeWidth)
+      place(recipient, min(nameWidth, nameRoom), gap: Theme.Spacing.small)
+      if stacked { nextLine() }
+
       let start = edge
-      place(preview, min(previewWidth, textRoom - nameWidth), gap: gap)
+      let noteRoom = max(0, width - edge - arrowWidth - timeWidth - gap)
+      if stacked && status == .unconfirmed {
+        lineHeight = wrappedHeight(preview, width: noteRoom, minimum: height)
+      }
+      place(preview, min(previewWidth, noteRoom), gap: previewWidth > 0 ? gap : 0)
+      if let duration { place(duration, timeWidth - gap, gap: gap) }
       place(chevron, arrowWidth)
       toggle.frame = CGRect(
-        x: rtl ? width - edge : start, y: 0, width: edge - start, height: height)
-      return height
+        x: rtl ? width - edge : start, y: top, width: edge - start, height: lineHeight)
+      return top + lineHeight
+    }
+
+    #if os(macOS)
+      private typealias Caption = NSTextField
+    #else
+      private typealias Caption = UILabel
+    #endif
+
+    private func wrappedHeight(_ label: Caption, width: CGFloat, minimum: CGFloat) -> CGFloat {
+      guard width > 0, label.intrinsicContentSize.width > width else { return minimum }
+      #if os(macOS)
+        let text = label.attributedStringValue
+      #else
+        let font = label.font ?? UIFont.preferredFont(forTextStyle: .caption1)
+        let text = NSAttributedString(string: label.text ?? "", attributes: [.font: font])
+      #endif
+      let size = text.boundingRect(
+        with: CGSize(width: width, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+      return max(minimum, ceil(size.height))
     }
   }
 #endif

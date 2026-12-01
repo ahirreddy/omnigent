@@ -30,6 +30,19 @@ nonisolated struct OutboundSessionMessage {
   let status: Status
   let error: String?
 
+  func detail(expanded: Bool) -> String? {
+    switch status {
+    case .sent: expanded ? nil : SessionOrigin.preview(body)
+    case .unconfirmed: "don't resend automatically"
+    case .refused: error
+    case .sending: nil
+    }
+  }
+
+  func showsDuration(for entry: ToolEntry) -> Bool {
+    status == .sending || (status != .sent && entry.result != nil)
+  }
+
   private struct Input: Decodable {
     var message: String
     var sessionId: String?
@@ -143,7 +156,7 @@ struct OutboundSessionMessageRow: View {
   }
 
   private func header(_ opened: Binding<Bool>, stacked: Bool) -> some View {
-    let detail = note(opened: opened.wrappedValue)
+    let detail = message.detail(expanded: opened.wrappedValue)
     let layout =
       stacked
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.tiny))
@@ -161,7 +174,7 @@ struct OutboundSessionMessageRow: View {
               .lineLimit(stacked && message.status == .unconfirmed ? nil : 1)
               .fixedSize(horizontal: false, vertical: true)
           }
-          if message.status == .sending || (message.status != .sent && entry.result != nil) {
+          if message.showsDuration(for: entry) {
             ToolExecutionTime(entry: entry)
           }
           Image(systemName: opened.wrappedValue ? "chevron.up" : "chevron.right").font(.caption2)
@@ -173,15 +186,6 @@ struct OutboundSessionMessageRow: View {
       .buttonStyle(.plain)
       .accessibilityLabel(opened.wrappedValue ? "Hide message" : "Show message")
       .accessibilityValue(detail ?? "")
-    }
-  }
-
-  private func note(opened: Bool) -> String? {
-    switch message.status {
-    case .sent: opened ? nil : SessionOrigin.preview(message.body)
-    case .unconfirmed: "don't resend automatically"
-    case .refused: message.error
-    case .sending: nil
     }
   }
 

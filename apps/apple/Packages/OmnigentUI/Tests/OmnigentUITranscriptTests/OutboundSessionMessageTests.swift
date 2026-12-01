@@ -146,17 +146,20 @@ struct OutboundSessionMessageTests {
     }
 
     @Test(
-      "Only acknowledged direct sends and independent initial messages use the native delivery card"
+      "Direct sends in every delivery state and independent initial messages use the native card"
     )
     func nativeAcknowledgement() {
       let send = entry(receipt: #"{"queued":true}"#)
       for live in [false, true] {
         #expect(nativeRow(send, live: live).nativeToolKind == .sentMessage)
-        #expect(nativeRow(entry(), live: live).nativeToolKind == nil)
-        #expect(nativeRow(entry(receipt: #"{"denied":true}"#), live: live).nativeToolKind == nil)
+        #expect(nativeRow(entry(), live: live).nativeToolKind == .sentMessage)
         #expect(
-          nativeRow(entry(receipt: #"{"error":"Disconnected"}"#), live: live).nativeToolKind == nil)
+          nativeRow(entry(receipt: #"{"denied":true}"#), live: live).nativeToolKind == .sentMessage)
+        #expect(
+          nativeRow(entry(receipt: #"{"error":"Disconnected"}"#), live: live).nativeToolKind
+            == .sentMessage)
       }
+      #expect(nativeRow(entry(tool: "sys_session_create")).nativeToolKind != .sentMessage)
       let initial = entry(
         tool: "sys_session_create", arguments: #"{"placement":"same_host","message":"Inspect"}"#,
         receipt: #"{"conversation_id":"sibling"}"#)
@@ -209,6 +212,83 @@ struct OutboundSessionMessageTests {
     }
 
     @MainActor
+    @Test("A delivery warning wraps in a split, retains its clock and reveals the transport error")
+    func nativeDeliveryWarning() throws {
+      let environment = TranscriptTableEnvironment()
+      var opened: [String] = []
+      var actions = ConversationActions(openSession: { opened.append($0) })
+      actions.sessionTitle = { _ in "Review release notes" }
+      var values = EnvironmentValues()
+      values.conversationActions = actions
+      environment.values = values
+      let disclosures = TranscriptDisclosures()
+      let cell = TranscriptSentMessageCell(
+        style: .init(environment: environment), disclosures: disclosures, grouped: true)
+      #if os(macOS)
+        let screen = OffscreenWindow(Color.clear, width: 240, height: 240)
+        defer { screen.close() }
+        cell.frame = screen.host.bounds
+        screen.host.addSubview(cell)
+      #endif
+      var uncertain = entry(receipt: #"{"error":"Connection closed"}"#)
+      uncertain.call?.createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+      uncertain.result?.createdAt = uncertain.call?.createdAt?.addingTimeInterval(13)
+      let row = nativeRow(uncertain)
+      cell.show(row, version: 1, width: 640)
+      let wideHeight = cell.idealHeight
+      cell.show(row, version: 1, width: 144)
+      #expect(cell.idealHeight > wideHeight)
+      #expect(cell.header.toggle.frame.minY >= cell.header.recipient.frame.maxY)
+      #expect(cell.header.toggle.frame.maxX <= 144 && cell.header.toggle.frame.width > 0)
+      #if os(macOS)
+        #expect(cell.header.duration?.stringValue == "13s")
+        #expect(cell.header.toggle.accessibilityValue() as? String == "don't resend automatically")
+        cell.header.recipient.performClick(nil)
+        cell.header.toggle.performClick(nil)
+        screen.settle()
+        #expect(try screen.shows("Connection closed"))
+      #else
+        #expect(cell.header.duration?.text == "13s")
+        #expect(cell.header.toggle.accessibilityValue == "don't resend automatically")
+        cell.header.recipient.sendActions(for: .primaryActionTriggered)
+        cell.header.toggle.sendActions(for: .primaryActionTriggered)
+      #endif
+      #expect(opened == ["target"])
+      #expect(cell.memberExpanded && disclosures.madeChoice("outbound-send") == true)
+    }
+
+    @MainActor
+    @Test(
+      "The live delivery clock and refusal reason reset when the cell shows a different receipt")
+    func nativeDeliveryClock() {
+      let cell = TranscriptSentMessageCell(
+        style: .init(environment: .init()), disclosures: .init(), grouped: true)
+      var pending = entry()
+      pending.isInLiveTurn = true
+      pending.call?.createdAt = Date().addingTimeInterval(-15)
+      cell.show(nativeRow(pending, live: true), version: 0, width: 144)
+      #if os(macOS)
+        #expect(cell.header.recipient.accessibilityLabel() == "Sending to another session")
+      #else
+        #expect(cell.header.recipient.accessibilityLabel == "Sending to another session")
+      #endif
+      #expect(cell.header.duration != nil)
+
+      cell.show(
+        nativeRow(entry(receipt: #"{"denied":true,"reason":"Delivery refused"}"#)), version: 2,
+        width: 144)
+      #if os(macOS)
+        #expect(cell.header.toggle.accessibilityValue() as? String == "Delivery refused")
+      #else
+        #expect(cell.header.toggle.accessibilityValue == "Delivery refused")
+      #endif
+      cell.show(nativeRow(entry()), version: 3, width: 144)
+      #expect(cell.header.duration == nil)
+      cell.show(nativeRow(entry(receipt: #"{"queued":true}"#)), version: 4, width: 144)
+      #expect(cell.header.duration == nil && !cell.memberExpanded)
+    }
+
+    @MainActor
     @Test("An already visible native recipient follows title and navigation availability")
     func nativeRecipientChanges() async {
       let environment = TranscriptTableEnvironment()
@@ -244,7 +324,8 @@ struct OutboundSessionMessageTests {
 
     @MainActor
     @Test(
-      "A retained mixed tool group swaps a completed send for a warning when its receipt changes")
+      "A retained mixed tool group updates a native delivery warning in place when its receipt changes"
+    )
     func nativeMixedGroup() throws {
       let accepted = entry(receipt: #"{"queued":true}"#)
       let original = ToolEntry(call: TranscriptFixture.toolCall("read"))
@@ -265,9 +346,14 @@ struct OutboundSessionMessageTests {
         #expect(!send.header.recipient.isUserInteractionEnabled)
       #endif
       show(entry(receipt: #"{"delivery":"refused"}"#), version: 2)
-      #expect(groups.cards.isEmpty && groups.subviews.count == 1)
+      #expect(groups.cards.last === send)
+      #if os(macOS)
+        #expect(send.header.recipient.accessibilityLabel() == "Not sent to another session")
+      #else
+        #expect(send.header.recipient.accessibilityLabel == "Not sent to another session")
+      #endif
       show(accepted, version: 3)
-      #expect(groups.cards.count == 2 && groups.cards.last is TranscriptSentMessageCell)
+      #expect(groups.cards.count == 2 && groups.cards.last === send)
     }
   }
 #endif

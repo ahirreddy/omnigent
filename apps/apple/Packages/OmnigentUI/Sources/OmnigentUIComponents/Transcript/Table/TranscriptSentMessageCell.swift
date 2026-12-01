@@ -8,13 +8,14 @@
   import Observation
   import SwiftUI
 
-  /// An acknowledged send in the table or nested in an expanded group of tools.
+  /// A cross-session delivery in the table or nested in an expanded group of tools.
   final class TranscriptSentMessageCell: LoopingPlatformView, TranscriptGroupCard {
     let style: TranscriptNativeTextStyle
     let header = TranscriptSentHeader(frame: .zero)
     private let disclosures: TranscriptDisclosures
     private let grouped: Bool
-    private var entryID = ""
+    private var entry: ToolEntry?
+    private var clock: Task<Void, Never>?
     private var message: OutboundSessionMessage?
     private var recipientName: String?
     private var canOpen = false
@@ -76,33 +77,34 @@
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      if shown?.id == row.id, shown?.version == version, let message {
-        show(.sent(entryID, message), as: next)
+      if shown?.id == row.id, shown?.version == version, let entry, let message {
+        show(.outbound(entry, message), as: next)
       } else if let member = row.toolMember {
         show(member, as: next)
       }
     }
 
     func show(_ member: TranscriptToolMember, as next: TranscriptTableShown) {
-      guard case .sent(let id, let message) = member else { return }
+      guard case .outbound(let entry, let message) = member else { return }
       let expanded = disclosures.madeChoice(member.disclosureKey) ?? false
       guard shown != next || memberExpanded != expanded || styleSerial != style.serial else {
         return
       }
       let newRecipient = self.message?.recipient != message.recipient
-      entryID = id
+      self.entry = entry
       self.message = message
       shown = next
       styleSerial = style.serial
       memberExpanded = expanded
       if newRecipient { observeDestination(redraw: false) }
       #if os(macOS)
-        setAccessibilityIdentifier("outbound-session-message-\(id)")
+        setAccessibilityIdentifier("outbound-session-message-\(entry.id)")
       #else
-        accessibilityIdentifier = "outbound-session-message-\(id)"
+        accessibilityIdentifier = "outbound-session-message-\(entry.id)"
         outline.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
       #endif
       render()
+      updateClock()
       if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
     }
 
@@ -131,9 +133,9 @@
     }
 
     private func toggle() {
-      guard message != nil else { return }
+      guard let entry else { return }
       memberExpanded.toggle()
-      disclosures.choice("outbound-\(entryID)").isExpanded = memberExpanded
+      disclosures.choice("outbound-\(entry.id)").isExpanded = memberExpanded
       render()
       notifySize()
     }
@@ -145,13 +147,15 @@
     }
 
     private func render() {
-      guard let shown, let message else { return }
+      guard let shown, let entry, let message else { return }
       updateHeader()
+      updateDuration()
+      outline.isHidden = message.status != .sent
       if memberExpanded {
         let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
-        let width = max(0, metrics.columnWidth - 2 * Theme.Spacing.medium)
+        let width = max(0, metrics.columnWidth - 2 * horizontalInset)
         let root = TranscriptSentDetails(
-          id: entryID, text: message.body, width: width, environment: style.environment)
+          id: entry.id, message: message, width: width, environment: style.environment)
         #if os(macOS)
           let host = rich ?? TranscriptTablePieceView(rootView: root)
           if rich == nil {
@@ -176,13 +180,60 @@
       place()
     }
 
+    private var horizontalInset: CGFloat { message?.status == .sent ? Theme.Spacing.medium : 0 }
+
+    private func updateDuration() {
+      let duration = entry.flatMap { entry in
+        message?.showsDuration(for: entry) == true ? entry.executionTime(at: Date()) : nil
+      }
+      header.setDuration(duration)
+    }
+
+    #if os(macOS)
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateClock()
+      }
+    #else
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateClock()
+      }
+    #endif
+
+    private func updateClock() {
+      #if os(macOS)
+        let attached = unsafe window != nil
+      #else
+        let attached = window != nil
+      #endif
+      guard attached, let entry, entry.isRunning, entry.result?.createdAt == nil,
+        let start = entry.call?.createdAt, start.timeIntervalSince1970 > 0,
+        message?.showsDuration(for: entry) == true
+      else {
+        clock?.cancel()
+        clock = nil
+        return
+      }
+      guard clock == nil else { return }
+      clock = Task { [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+          guard let self else { return }
+          updateDuration()
+          resized()
+        }
+      }
+    }
+
     private func place() {
       guard let shown else { return }
       let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
-      let inset = min(Theme.Spacing.medium, metrics.columnWidth / 2)
+      let inset = min(horizontalInset, metrics.columnWidth / 2)
+      let vertical = message?.status == .sent ? Theme.Spacing.small : Theme.Spacing.tiny
       let width = max(0, metrics.columnWidth - 2 * inset)
       header.frame = CGRect(
-        x: metrics.columnX + inset, y: Theme.Spacing.small, width: width,
+        x: metrics.columnX + inset, y: vertical, width: width,
         height: header.fit(width: width))
       var bottom = header.frame.maxY
       if memberExpanded {
@@ -196,7 +247,7 @@
         #endif
         bottom = origin.y + height
       }
-      let height = ceil(bottom + Theme.Spacing.small)
+      let height = ceil(bottom + vertical)
       outline.frame = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: height)
       idealHeight = height + (grouped ? 0 : Theme.Spacing.row)
     }
@@ -219,12 +270,15 @@
 
   private struct TranscriptSentDetails: View {
     let id: String
-    let text: String
+    let message: OutboundSessionMessage
     let width: CGFloat
     let environment: TranscriptTableEnvironment
 
     var body: some View {
-      MarkdownView(text).id(id)
+      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+        if let error = message.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+        MarkdownView(message.body)
+      }.id(id)
         .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .transformEnvironment(\.self) { own in
