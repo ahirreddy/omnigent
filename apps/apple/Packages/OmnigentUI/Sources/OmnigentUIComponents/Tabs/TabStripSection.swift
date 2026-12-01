@@ -20,25 +20,20 @@ struct TabStripSection: View {
 
   #if os(iOS)
     @State private var reorderScope = UUID()
-    @State private var available: CGFloat = 0
-    @State private var overflow = TabOverflow()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
   #endif
 
   var body: some View {
     HStack(spacing: Theme.Spacing.extraSmall) {
       let pinned = tabs.filter(\.isPinned)
       if !pinned.isEmpty {
-        #if os(macOS)
-          nativeGroup(pinned, pinned: true)
-            .frame(width: MacTabStripGroup.width(count: pinned.count), height: TabMetrics.height)
-        #else
-          HStack(spacing: TabMetrics.spacing) {
-            ForEach(pinned) { tab in
-              item(tab, width: TabMetrics.pinnedWidth)
-            }
-          }
-        #endif
+        Group {
+          #if os(macOS)
+            nativeGroup(pinned, pinned: true)
+          #else
+            MobileTabStripGroup(section: self, tabs: pinned, scope: reorderScope, pinned: true)
+          #endif
+        }
+        .frame(width: TabMetrics.pinnedGroupWidth(count: pinned.count), height: TabMetrics.height)
         Divider().frame(height: TabMetrics.height - 12)
       }
       #if os(macOS)
@@ -46,7 +41,10 @@ struct TabStripSection: View {
           .frame(maxWidth: .infinity)
           .padding(.trailing, Theme.Spacing.extraSmall)
       #else
-        unpinnedTabs
+        MobileTabStripGroup(section: self, tabs: unpinned, scope: reorderScope, pinned: false)
+          .frame(maxWidth: .infinity)
+          .frame(height: TabMetrics.height)
+          .padding(.trailing, Theme.Spacing.extraSmall)
       #endif
     }
   }
@@ -62,78 +60,6 @@ struct TabStripSection: View {
           origin: frame.frame(in: .global).origin, dragChanged: dragChanged, dragEnded: dragEnded,
           pinned: pinned)
       }
-    }
-  #else
-    private var unpinnedTabs: some View {
-      let unpinned = unpinned
-      let widths = TabStrip.widths(
-        available: available, count: unpinned.count,
-        includesSelected: unpinned.contains { $0.id == activeID })
-      let width: (TabItemState) -> CGFloat = { tab in
-        tab.id == activeID ? widths.selected : widths.other
-      }
-      return ScrollViewReader { proxy in
-        ScrollView(.horizontal) {
-          HStack(spacing: TabMetrics.spacing) {
-            ForEach(unpinned) { tab in
-              item(tab, width: width(tab)).id(tab.id)
-            }
-          }
-          .frame(minWidth: available, alignment: .leading)
-          .background { emptyStrip }
-        }
-        .scrollIndicators(.never)
-        .onScrollGeometryChange(for: TabOverflow.self) { geometry in
-          TabOverflow(
-            leading: geometry.contentOffset.x > 1,
-            trailing: geometry.contentOffset.x + geometry.containerSize.width
-              < geometry.contentSize.width - 1)
-        } action: { _, edges in
-          overflow = edges
-        }
-        .mask { TabOverflowFade(overflow: overflow) }
-        .onChange(of: activeID, initial: true) { _, id in
-          guard let id, unpinned.contains(where: { $0.id == id }) else { return }
-          withAnimation(reduceMotion ? nil : Theme.Motion.feedback) { proxy.scrollTo(id) }
-        }
-      }
-      .frame(maxWidth: .infinity)
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.width
-      } action: {
-        available = $0
-      }
-      .padding(.trailing, Theme.Spacing.extraSmall)
-    }
-
-    /// The strip's empty space. In the titlebar it behaves like the titlebar: it drags the window
-    /// and a double-click zooms it. In a bar of its own a double-click opens a new tab.
-    @ViewBuilder private var emptyStrip: some View {
-      let space = Color.clear.contentShape(Rectangle())
-      space.onTapGesture(count: 2) { actions.newTab() }
-    }
-
-    private func item(
-      _ tab: TabItemState, width: CGFloat
-    ) -> some View {
-      let dragged = drag?.id == tab.id ? drag : nil
-      let isLast = unpinned.last?.id == tab.id
-      let isActive = tab.id == activeID
-      let selected = isActive && isFocused
-      return TabItemView(
-        tab: tab, isSelected: selected, width: width, actions: actions,
-        canCloseToRight: !tab.isPinned && !isLast,
-        isVisibleInOtherPane: !selected && (tab.paneNumber != nil || isActive),
-        isSplit: isSplit, isInTitlebar: isInTitlebar, numberedPanes: numberedPanes,
-        isDraggingTab: drag != nil
-      )
-      .offset(x: dragged?.offset ?? 0, y: dragged?.isTearing == true ? dragged?.lift ?? 0 : 0)
-      .opacity(dragged?.isTearing == true ? 0.75 : 1)
-      .shadow(color: .black.opacity(dragged == nil ? 0 : 0.18), radius: 6, y: 2)
-      .zIndex(dragged == nil ? 0 : 1)
-      #if os(iOS)
-        .tabReorder(tab.id, in: reorderScope, move: moveDroppedTab)
-      #endif
     }
   #endif
 }

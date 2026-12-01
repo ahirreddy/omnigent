@@ -17,6 +17,11 @@ enum TabMetrics {
     static let stripHeight: CGFloat = 44
   #endif
   static let pinnedWidth: CGFloat = 38
+
+  static func pinnedGroupWidth(count: Int) -> CGFloat {
+    CGFloat(count) * Self.pinnedWidth + CGFloat(max(0, count - 1)) * Self.spacing
+  }
+
   /// A background tab's narrowest: its icon, a status mark and about fourteen characters. Below
   /// this the strip scrolls.
   static let minWidth: CGFloat = 140
@@ -39,7 +44,7 @@ enum TabMetrics {
 struct TabItemView: View {
   let tab: TabItemState
   let isSelected: Bool
-  let width: CGFloat
+  let width: CGFloat?
   let actions: TabActions
   let canCloseToRight: Bool
   /// The tab is shown in the split window's other pane, the one without focus.

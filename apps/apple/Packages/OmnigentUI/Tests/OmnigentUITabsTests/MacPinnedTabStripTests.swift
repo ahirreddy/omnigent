@@ -12,10 +12,10 @@
   struct MacPinnedTabStripTests {
     @Test("The rail keeps fixed slots, mirrors visual order, and lifts only a torn tab")
     func slots() {
-      let width = MacTabStripGroup.width(count: 3)
+      let width = TabMetrics.pinnedGroupWidth(count: 3)
       let size = CGSize(width: width, height: TabMetrics.height + 4)
       let step = TabMetrics.pinnedWidth + TabMetrics.spacing
-      #expect(MacTabStripGroup.width(count: 0) == 0)
+      #expect(TabMetrics.pinnedGroupWidth(count: 0) == 0)
       #expect(width == step * 2 + TabMetrics.pinnedWidth)
       let first = MacTabStripGroup.frame(
         leading: 0, width: TabMetrics.pinnedWidth, size: size, rtl: false, drag: nil)

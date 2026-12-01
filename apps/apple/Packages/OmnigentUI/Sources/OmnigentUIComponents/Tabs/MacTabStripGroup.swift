@@ -20,10 +20,6 @@
 
     var hasSplit: Bool { isSplit || numberedPanes.count > 1 }
 
-    static func width(count: Int) -> CGFloat {
-      CGFloat(count) * TabMetrics.pinnedWidth + CGFloat(max(0, count - 1)) * TabMetrics.spacing
-    }
-
     static func frame(leading: CGFloat, width: CGFloat, size: CGSize, rtl: Bool, drag: TabDrag?)
       -> NSRect
     {
