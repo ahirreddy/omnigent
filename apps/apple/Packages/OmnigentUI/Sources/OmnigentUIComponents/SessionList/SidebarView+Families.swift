@@ -54,6 +54,12 @@ extension SidebarView {
       detail: layout.detail(of: session), enclosingProject: project)
   }
 
+  func sectionMarker(_ section: SidebarSections.Section) -> SidebarHiddenMarker {
+    SidebarHiddenMarker(
+      sessions: section.isProjects ? loadedProjectSessions : section.sessions,
+      state: state, live: actions.live)
+  }
+
   var loadedProjectSessions: [SessionSummary] {
     let index = SidebarFamilies.Index(state.list.sessions)
     return state.projects.flatMap { $0.sessionIds.compactMap { index.loaded[$0] } }

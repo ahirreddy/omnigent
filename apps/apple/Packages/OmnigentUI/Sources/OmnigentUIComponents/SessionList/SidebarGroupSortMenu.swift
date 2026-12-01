@@ -18,9 +18,11 @@ struct PinnedSortMenu: View {
   let sort: SessionGroupSort
   let set: @MainActor (SessionGroupSort) -> Void
 
+  var items: some View { GroupSortPicker(sort: sort, set: set).pickerStyle(.inline) }
+
   var body: some View {
     Menu {
-      GroupSortPicker(sort: sort, set: set).pickerStyle(.inline)
+      items
     } label: {
       Label("Sort pinned sessions", systemImage: "arrow.up.arrow.down")
     }

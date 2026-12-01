@@ -230,10 +230,14 @@ struct DisplayMenu: View {
   var savedViews: SidebarSavedViewMenu?
   let set: @MainActor (SessionDisplayOptions) -> Void
 
+  @ViewBuilder var items: some View {
+    DisplayMenuItems(options: options, showsShared: showsShared, set: set)
+    savedViews
+  }
+
   var body: some View {
     Menu {
-      DisplayMenuItems(options: options, showsShared: showsShared, set: set)
-      savedViews
+      items
     } label: {
       Label("Group, sort, and filter sessions", systemImage: "line.3.horizontal.decrease")
         .labelStyle(.iconOnly)

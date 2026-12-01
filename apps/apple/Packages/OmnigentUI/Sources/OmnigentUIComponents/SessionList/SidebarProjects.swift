@@ -342,37 +342,41 @@ struct ProjectsHeaderMenu: View {
   let setExpanded: (Set<String>) -> Void
   let selectSessions: () -> Void
 
-  var body: some View {
+  @ViewBuilder var items: some View {
     let ids = state.projects.map(\.id)
     let allExpanded = !ids.isEmpty && ids.allSatisfy(expanded.contains)
     let anyExpanded = ids.contains(where: expanded.contains)
     let hasSessions = state.projects.contains { !$0.sessionIds.isEmpty }
-    if !ids.isEmpty {
+    if let setSort = actions.setProjectSort {
+      Picker(
+        "Sort projects by",
+        selection: Binding(
+          get: { state.projectSort ?? .alphabetical },
+          set: { sort in if sort != state.projectSort { setSort(sort) } })
+      ) {
+        ForEach(ProjectSort.allCases, id: \.self) { Text($0.title).tag($0) }
+      }
+      .disabled(state.projectSort == nil)
+    }
+    if !allExpanded {
+      Button("Expand all", systemImage: "arrow.up.left.and.arrow.down.right") {
+        setExpanded(expanded.union(ids))
+      }
+    }
+    if anyExpanded {
+      Button("Collapse all", systemImage: "arrow.down.right.and.arrow.up.left") {
+        setExpanded(expanded.subtracting(ids))
+      }
+    }
+    if hasSessions {
+      Button("Select sessions", systemImage: "checklist", action: selectSessions)
+    }
+  }
+
+  var body: some View {
+    if !state.projects.isEmpty {
       Menu {
-        if let setSort = actions.setProjectSort {
-          Picker(
-            "Sort projects by",
-            selection: Binding(
-              get: { state.projectSort ?? .alphabetical },
-              set: { sort in if sort != state.projectSort { setSort(sort) } })
-          ) {
-            ForEach(ProjectSort.allCases, id: \.self) { Text($0.title).tag($0) }
-          }
-          .disabled(state.projectSort == nil)
-        }
-        if !allExpanded {
-          Button("Expand all", systemImage: "arrow.up.left.and.arrow.down.right") {
-            setExpanded(expanded.union(ids))
-          }
-        }
-        if anyExpanded {
-          Button("Collapse all", systemImage: "arrow.down.right.and.arrow.up.left") {
-            setExpanded(expanded.subtracting(ids))
-          }
-        }
-        if hasSessions {
-          Button("Select sessions", systemImage: "checklist", action: selectSessions)
-        }
+        items
       } label: {
         Label("Project list actions", systemImage: "ellipsis")
       }

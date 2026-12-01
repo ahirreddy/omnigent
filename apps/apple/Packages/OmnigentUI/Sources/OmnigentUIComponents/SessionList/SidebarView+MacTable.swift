@@ -10,9 +10,7 @@
       for section in sections {
         let expanded = expansion(of: section.title)
         rows.append(
-          .init(id: .heading(section.title)) {
-            AnyView(tableHeader(sectionHeader(section), title: section.title, expanded: expanded))
-          })
+          .init(id: .heading(section.title), heading: { heading(section, expanded: expanded) }))
         guard expanded.wrappedValue else { continue }
         if section.isProjects {
           rows += projectTableRows
@@ -111,12 +109,11 @@
       var rows: [MacSidebarTable.Row] = []
       if !state.grids.isEmpty {
         rows.append(
-          .init(id: .gridsHeading) {
-            AnyView(
-              tableHeader(
-                Text("Grids").font(Theme.Typography.section), title: "Grids",
-                expanded: gridsExpanded))
-          })
+          .init(
+            id: .gridsHeading,
+            heading: {
+              MacSidebarHeadingSource(title: "Grids", expansion: gridsExpanded)
+            }))
         if gridsExpanded.wrappedValue {
           for grid in state.grids {
             rows.append(
@@ -144,21 +141,5 @@
       }
     }
 
-    private func tableHeader(_ content: some View, title: String, expanded: Binding<Bool>)
-      -> some View
-    {
-      HStack {
-        content
-        Spacer(minLength: 0)
-        Button {
-          expanded.wrappedValue.toggle()
-        } label: {
-          Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("\(expanded.wrappedValue ? "Collapse" : "Expand") \(title)")
-        .accessibilityIdentifier("sidebar-disclosure-\(title)")
-      }
-    }
   }
 #endif

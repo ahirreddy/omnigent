@@ -182,7 +182,7 @@ public struct SidebarView: View {
         .font(Theme.Typography.section)
         .foregroundStyle(Theme.mutedText)
         .textCase(nil)
-      hiddenMarker(section)
+      if collapsedTitles.contains(section.title) { sectionMarker(section) }
       if section.isPinned, !bulk.isActive, let setSort = actions.setGroupSort {
         PinnedSortMenu(sort: state.sort(of: .pinned)) { setSort(.pinned, $0) }
       }
@@ -191,7 +191,8 @@ public struct SidebarView: View {
       }
       if section.showsDisplayMenu {
         if !bulk.isActive {
-          SessionsHeaderButtons(newSession: actions.sessions.newSession) { bulk.begin() }
+          SessionsHeaderButtons(
+            newSession: actions.sessions.newSession, select: beginSessionSelection)
         }
         if let setDisplay = actions.setDisplay {
           DisplayMenu(state: state, actions: actions, set: setDisplay)
@@ -204,7 +205,9 @@ public struct SidebarView: View {
     .sidebarDropTarget { item in drop(item, on: dropHandler.sectionTarget(section)) }
   }
 
-  private var paletteControls: SidebarPaletteControls {
+  func beginSessionSelection() { bulk.begin() }
+
+  var paletteControls: SidebarPaletteControls {
     SidebarPaletteControls(
       state: state, actions: actions, selection: selection, bulk: $bulk,
       projectName: $projectName, projectPrompt: $projectPrompt,
@@ -246,15 +249,6 @@ public struct SidebarView: View {
         if !expanded { titles.append(title) }
         collapsedSections = titles.joined(separator: "\n")
       })
-  }
-
-  /// The strongest state hidden under a collapsed section, for its header.
-  @ViewBuilder
-  private func hiddenMarker(_ section: SidebarSections.Section) -> some View {
-    if collapsedTitles.contains(section.title) {
-      let sessions = section.isProjects ? loadedProjectSessions : section.sessions
-      SidebarHiddenMarker(sessions: sessions, state: state, live: actions.live)
-    }
   }
 
 }

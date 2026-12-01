@@ -1,9 +1,11 @@
 #if os(macOS)
   import AppKit
+  import OmnigentViewTesting
   import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
 
   @Suite("Native sidebar navigation")
   @MainActor
@@ -114,6 +116,71 @@
       #expect(cell.button === button && button.drawnText == "Needs you\t")
       button.performClick(nil)
       #expect(opened == 1 && filter == .needsResponse)
+    }
+  }
+  extension MacSidebarNavigationTests {
+    @Test(
+      "Native sidebar headings keep disclosure, live hidden markers, menus, drops and bulk actions")
+    func nativeSectionHeadings() async throws {
+      let spy = SidebarSpy(SidebarProjectsFixture.state)
+      let live = SidebarLiveSource()
+      var actions = spy.actions
+      actions.live = live.live
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        width: 320, height: 820)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      await screen.settleTasks()
+      func button(_ id: String) throws -> MacSidebarHeadingButton {
+        try screen.withAccessibilityTree {
+          try #require(try screen.listElement(id) as? MacSidebarHeadingButton)
+        }
+      }
+      let pinned = try button("sidebar-disclosure-Pinned")
+      let heading = try #require(unsafe pinned.superview as? MacSidebarHeadingCell)
+      #expect(heading.accessibilityLabel() == "Pinned")
+      for title in ["Projects", "Shared", "Sessions"] {
+        #expect(
+          try button("sidebar-disclosure-\(title)").accessibilityLabel() == "Collapse \(title)")
+      }
+      let count = table.numberOfRows
+      #expect(table.validateProposedFirstResponder(pinned, for: nil))
+      pinned.performClick(nil)
+      #expect(await screen.waitUntil { table.numberOfRows == count - 2 })
+      #expect(pinned.accessibilityLabel() == "Expand Pinned")
+      var session = try #require(spy.state.list.sessions.first { $0.id == "rollout" })
+      session.attention = .working
+      live.rows[session.id] = SidebarRowContent(session: session)
+      #expect(await screen.waitUntil { heading.accessibilityValue() as? String == "Running" })
+      pinned.performClick(nil)
+      #expect(await screen.waitUntil { table.numberOfRows == count })
+      #expect(heading.accessibilityValue() == nil)
+      let sort = try button("sidebar-sort-pinned")
+      let menu = try #require(sort.menu(for: NSEvent()))
+      try screen.choose(SessionGroupSort.name.title, in: menu)
+      #expect(spy.calls.contains("sort pinned name"))
+      let listActions = try #require(try button("project-list-actions").menu(for: NSEvent()))
+      #expect(listActions.item(named: "Expand all") != nil)
+      #expect(try button("sidebar-display-menu").menu(for: NSEvent()) != nil)
+      try button("sessions-new-session").performClick(nil)
+      #expect(spy.calls.contains("new session"))
+      let drag = dropOnPinned(heading, screen: screen, spy: spy)
+      try button("toggle-selection-mode").performClick(nil)
+      #expect(await screen.waitUntil { unsafe sort.superview == nil })
+      #expect(heading.draggingEntered(drag).isEmpty)
+      #expect(try button("sidebar-display-menu").isEnabled)
+    }
+
+    private func dropOnPinned<Content: View>(
+      _ heading: MacSidebarHeadingCell, screen: OffscreenWindow<Content>, spy: SidebarSpy
+    ) -> DraggingInfoStub {
+      let item = SidebarDragItem.session("loose")
+      let drag = DraggingInfoStub(window: screen.window, location: .zero, string: item.payload)
+      #expect(heading.draggingEntered(drag) == .move)
+      #expect(heading.performDragOperation(drag))
+      #expect(spy.calls.contains("pin loose true"))
+      return drag
     }
   }
 #endif

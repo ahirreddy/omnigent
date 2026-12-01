@@ -9,28 +9,6 @@
 
   /// The table owns row identity and selection. Rich cells use the same content as the standard list.
   struct MacSidebarTable: NSViewRepresentable {
-    enum RowID: Hashable {
-      case navigation(SidebarNavigationItem)
-      case heading(String)
-      case noProjects
-      case projectEntry(String, ProjectFolderEntry.ID)
-      case gridsHeading
-      case grid(String)
-      case session(String)
-      case paging
-      case empty
-    }
-
-    struct Row {
-      let id: RowID
-      var destination: SidebarDestination?
-      var title: String?
-      var navigation: MacSidebarNavigationSource?
-      var projectFolder: (@MainActor () -> MacSidebarProjectSource)?
-      var session: (@MainActor () -> MacSidebarSessionSource)?
-      let content: @MainActor () -> AnyView
-    }
-
     @ScaledMetric(relativeTo: .body) var navigationFontSize = NSFont.preferredFont(
       forTextStyle: .body
     ).pointSize
@@ -119,7 +97,9 @@
         syncSelection(list.selection, in: table, shifted: table.selectedRow != previousRow)
         table.enumerateAvailableRowViews { rowView, index in
           guard self.rows.indices.contains(index) else { return }
-          if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
+          if let cell = rowView.view(atColumn: 0) as? MacSidebarHeadingCell {
+            self.configureHeading(cell, at: index)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
             self.configureSession(cell, at: index, in: table)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
@@ -173,6 +153,15 @@
       func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
         -> NSView?
       {
+        if rows[row].heading != nil {
+          let id = NSUserInterfaceItemIdentifier("sidebar-heading")
+          let cell =
+            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarHeadingCell
+            ?? MacSidebarHeadingCell()
+          cell.identifier = id
+          configureHeading(cell, at: row)
+          return cell
+        }
         if rows[row].session != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-session")
           let cell =
@@ -207,6 +196,11 @@
         cell.identifier = identifier
         cell.show(rows[row], environment: environment)
         return cell
+      }
+
+      private func configureHeading(_ cell: MacSidebarHeadingCell, at index: Int) {
+        guard let source = rows[index].heading?() else { return }
+        cell.show(source, environment: environment, fontSize: navigationFonts.badge)
       }
 
       private func configureProject(
@@ -279,6 +273,31 @@
     }
   }
 
+  extension MacSidebarTable {
+    enum RowID: Hashable {
+      case navigation(SidebarNavigationItem)
+      case heading(String)
+      case noProjects
+      case projectEntry(String, ProjectFolderEntry.ID)
+      case gridsHeading
+      case grid(String)
+      case session(String)
+      case paging
+      case empty
+    }
+
+    struct Row {
+      let id: RowID
+      var destination: SidebarDestination?
+      var title: String?
+      var heading: (@MainActor () -> MacSidebarHeadingSource)?
+      var navigation: MacSidebarNavigationSource?
+      var projectFolder: (@MainActor () -> MacSidebarProjectSource)?
+      var session: (@MainActor () -> MacSidebarSessionSource)?
+      let content: @MainActor () -> AnyView
+    }
+  }
+
   final class MacSidebarListView: NSTableView {
     var deleteSelection: () -> Void = {}
     var cancelSelection: () -> Void = {}
@@ -286,7 +305,7 @@
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
-      if responder is MacSessionFamilyButton { return true }
+      if responder is MacSessionFamilyButton || responder is MacSidebarHeadingButton { return true }
       if let button = responder as? NSButton, unsafe button.superview is MacSidebarSessionControls {
         return true
       }
