@@ -337,10 +337,17 @@
         SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
       )
       defer { screen.close() }
+      let table = try #require(screen.list)
       func cell(_ id: String) -> MacSidebarSessionCell? {
-        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
-          $0.face.accessibilityIdentifier() == "session-row-\(id)" && $0.superview != nil
+        for row in 0..<table.numberOfRows {
+          if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false)
+            as? MacSidebarSessionCell,
+            cell.face.accessibilityIdentifier() == "session-row-\(id)"
+          {
+            return cell
+          }
         }
+        return nil
       }
       #expect(cell("beta") == nil && cell("gamma") == nil)
       try screen.clickListElement("sidebar-project-toggle-p1")
