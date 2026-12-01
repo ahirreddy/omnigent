@@ -85,13 +85,13 @@
       subtitle.isHidden = !expanded || presentation.subtitle.isEmpty
       added.text = presentation.added
       added.isHidden = presentation.added.isEmpty
-      removed.text = presentation.removed
-      removed.isHidden = presentation.removed.isEmpty
+      removed.text = presentation.failureCount ?? presentation.removed
+      removed.isHidden = removed.text?.isEmpty != false
       func color(_ color: ThemeColor) -> UIColor {
         UIColor(Color(color.resolve(in: values).resolve(in: values)))
       }
       added.textColor = color(.diffAdded)
-      removed.textColor = color(.diffRemoved)
+      removed.textColor = color(presentation.failureCount == nil ? .diffRemoved : Theme.failure)
       icon.tintColor = presentation.status == .failed ? color(Theme.failure) : .secondaryLabel
       switch presentation.status {
       case .failed: status.tintColor = color(Theme.failure)
@@ -100,12 +100,14 @@
       }
       let config = UIImage.SymbolConfiguration(font: style.captionFont)
       icon.image = UIImage(systemName: presentation.symbol, withConfiguration: config)
+      status.isHidden = presentation.failureCount != nil
       status.image = UIImage(systemName: presentation.status.symbol, withConfiguration: config)
       chevron.image = UIImage(
         systemName: expanded ? "chevron.down" : "chevron.forward", withConfiguration: config)
       placeMetadata(onSeparateLine: category.isAccessibilityCategory)
       self.expanded = expanded
-      stateLabel = String(localized: presentation.status.label)
+      stateLabel =
+        presentation.failureCount == nil ? String(localized: presentation.status.label) : ""
       accessibilityLabel = presentation.title.label
       accessibilityHint = String(localized: "Shows details")
       setDuration(elapsed.text)

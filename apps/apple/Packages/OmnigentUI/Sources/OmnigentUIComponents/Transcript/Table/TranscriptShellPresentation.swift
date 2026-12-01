@@ -19,6 +19,18 @@
     let status: ActivityStatusView.State
     let added: String
     let removed: String
+    private(set) var failureCount: String?
+
+    init(summary entries: [ToolEntry], running: Bool) {
+      title = ToolTitle(body: ToolGroupView.title(entries, isRunning: running))
+      symbol = "wrench.and.screwdriver"
+      subtitle = ""
+      let failed = entries.count(where: \.isFailure)
+      status = running ? .running : (failed > 0 ? .failed : .completed)
+      failureCount = !running && failed > 0 ? "\(failed) failed" : nil
+      added = ""
+      removed = ""
+    }
 
     init(_ entry: ToolEntry, diff: DiffSummary?) {
       let activity = entry.call?.activity

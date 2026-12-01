@@ -46,7 +46,8 @@
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)
       }
-      return cellStyle.drawsNatively(row) ? .native(row.kind) : .hosted(row.kind)
+      guard cellStyle.drawsNatively(row) else { return .hosted(row.kind) }
+      return row.olderToolEntries.isEmpty ? .native(row.kind) : .toolSummary
     }
 
     /// A cell for row `index` that the table keeps: from the pool, else a new one.
@@ -69,6 +70,7 @@
       case .native(.header):
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
+      case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: folds.disclosures)
       case .native(.tools): TranscriptTableShellCell(style: textStyle, folds: folds)
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()

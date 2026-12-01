@@ -121,16 +121,23 @@ struct ToolGroupView: View, Equatable {
     if !summarizesSingleCall, entries.count == 1, let entry = entries.first {
       ToolRowView(entry: entry)
     } else {
-      let key = "tools-\(entries.first?.id ?? "")"
+      let key = Self.disclosureKey(entries)
       let expanded = Binding(
         get: { disclosure.choice(key) ?? isRunning },
         set: { disclosure.choose($0, for: key) })
       VStack(alignment: .leading, spacing: 0) {
         ExpandableHeader(
           isExpanded: expanded, systemImage: "wrench.and.screwdriver",
-          title: groupTitle,
+          title: Self.title(entries, isRunning: isRunning),
           identifier: entries.first.map { "tool-group-toggle-\($0.id)" }
         ) {
+          if summarizesSingleCall, let timing = ToolGroupTiming(entries) {
+            ElapsedTimeline(start: timing.runs ? timing.start : nil) { now in
+              if let label = timing.label(at: now) {
+                Text(verbatim: label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              }
+            }
+          }
           // One status per row: running, else the failures, else done.
           if !isRunning, failures > 0 {
             Pill(text: "\(failures) failed", tint: Theme.failure)
@@ -139,13 +146,7 @@ struct ToolGroupView: View, Equatable {
           }
         }
         if expanded.wrappedValue {
-          Divider().padding(.leading, Theme.Spacing.section)
-          VStack(alignment: .leading, spacing: 0) {
-            ForEach(entries) { entry in
-              ToolRowView(entry: entry)
-            }
-          }
-          .padding(.leading, Theme.Spacing.large)
+          ToolGroupDetails(entries: entries)
         }
       }
       .accessibilityElement(children: .contain)
@@ -153,12 +154,27 @@ struct ToolGroupView: View, Equatable {
     }
   }
 
-  private var groupTitle: String {
-    isRunning
-      ? "Working with \(entries.count) tools"
-      : ToolRunSummary.text(for: entries)
+  static func disclosureKey(_ entries: [ToolEntry]) -> String {
+    "tools-\(entries.first?.id ?? "")"
   }
 
+  static func title(_ entries: [ToolEntry], isRunning: Bool) -> String {
+    isRunning ? "Working with \(entries.count) tools" : ToolRunSummary.text(for: entries)
+  }
+}
+
+struct ToolGroupDetails: View {
+  let entries: [ToolEntry]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Divider().padding(.leading, Theme.Spacing.section)
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(entries) { entry in ToolRowView(entry: entry) }
+      }
+      .padding(.leading, Theme.Spacing.large)
+    }
+  }
 }
 
 /// One tool call with its result.

@@ -110,6 +110,25 @@ struct ToolRunPresentationTests {
     #expect(entries.map { $0.result?.id } == ["one-result", "unrelated", "legacy-result"])
   }
 
+  @Test("Group timing spans concurrent calls once and requires complete timestamp pairs")
+  func summaryTiming() {
+    func entry(_ name: String, from offset: Double, to end: Double?) -> ToolEntry {
+      var item = ToolEntry(call: call(name), result: end.map { _ in result(name) })
+      item.call?.createdAt = start.addingTimeInterval(offset)
+      item.result?.createdAt = end.map(start.addingTimeInterval)
+      return item
+    }
+    let first = entry("first", from: 0, to: 3)
+    let second = entry("second", from: 1, to: 4.5)
+    let now = start.addingTimeInterval(8)
+    #expect(ToolGroupTiming([second, first])?.label(at: now) == "4.5s")
+    #expect(ToolGroupTiming([first, entry("running", from: 2, to: nil)])?.label(at: now) == "8.0s")
+    var incomplete = second
+    incomplete.result?.createdAt = nil
+    #expect(ToolGroupTiming([first, incomplete]) == nil)
+    #expect(ToolGroupTiming([entry("reversed", from: 2, to: 1)]) == nil)
+  }
+
   @Test("The execution clock uses timestamp pairs and keeps the web's duration precision")
   func timing() {
     let date = start.addingTimeInterval(15)
@@ -142,7 +161,7 @@ struct ToolRunPresentationTests {
       let controller = screen.controller
       let summary = try #require(controller.model.index(of: "tool-summary:first"))
       let index = try #require(controller.model.index(of: "tool:last"))
-      #expect(controller.cellKind(at: summary) == .hosted(.tools))
+      #expect(controller.cellKind(at: summary) == .toolSummary)
       #expect(controller.model.rows.filter { $0.shellExecution != nil }.count == 3)
       let view = try #require(controller.realizedHost(at: index) as? TranscriptCollectionShellView)
       let button = view.header
@@ -173,6 +192,35 @@ struct ToolRunPresentationTests {
       button.sendActions(for: .primaryActionTriggered)
       await screen.settle()
       #expect(abs(controller.model.height(at: index) - closed) < 1)
+    }
+
+    @MainActor
+    @Test("The older summary retains its disclosure when a completed call joins it")
+    func collectionToolSummary() async throws {
+      let conversation = shellSession()
+      let screen = try await collectionScreen(conversation)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let index = try #require(controller.model.index(of: "tool-summary:first"))
+      let view = try #require(controller.realizedHost(at: index) as? TranscriptToolSummaryCell)
+      let button = view.header
+      #expect(button.accessibilityIdentifier == "tool-group-toggle-first")
+      #expect(view.subviews.count == 1 && button.accessibilityValue?.contains("Collapsed") == true)
+      let height = controller.model.height(at: index)
+      button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(controller.disclosures.madeChoice("tools-first") == true)
+      #expect(controller.model.height(at: index) > height)
+      conversation.state.rows.append(contentsOf: [result("last"), call("next")])
+      conversation.state.revision += 1
+      await screen.settle()
+      #expect(button.accessibilityValue?.contains("Expanded") == true)
+      let entries = controller.model.rows[index].olderToolEntries
+      #expect(entries.map(\.id) == ["first", "second", "third"])
+      button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(view.subviews.count == 1)
+      #expect(abs(controller.model.height(at: index) - height) < 1)
     }
 
     @MainActor

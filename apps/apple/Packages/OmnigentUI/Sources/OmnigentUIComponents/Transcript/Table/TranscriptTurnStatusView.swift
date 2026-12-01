@@ -3,10 +3,10 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
-  typealias TranscriptFooterStyle = TranscriptTableTextStyle
+  typealias TranscriptNativeTextStyle = TranscriptTableTextStyle
 #elseif os(iOS)
   import UIKit
-  typealias TranscriptFooterStyle = TranscriptCollectionTextStyle
+  typealias TranscriptNativeTextStyle = TranscriptCollectionTextStyle
 #endif
 
 #if os(macOS) || os(iOS)
@@ -35,7 +35,7 @@ import SwiftUI
       case responding
     }
 
-    let style: TranscriptFooterStyle
+    let style: TranscriptNativeTextStyle
     private(set) var lineHeight: CGFloat = 0
     private let indicator = LoopingLayerHost()
     private var content: Content?
@@ -50,7 +50,7 @@ import SwiftUI
       private let caption = UILabel()
     #endif
 
-    init(style: TranscriptFooterStyle) {
+    init(style: TranscriptNativeTextStyle) {
       self.style = style
       super.init(frame: .zero)
       #if os(macOS)

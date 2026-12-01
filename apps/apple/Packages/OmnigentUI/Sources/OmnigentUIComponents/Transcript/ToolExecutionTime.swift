@@ -36,3 +36,37 @@ struct ToolExecutionTime: View {
     return "\(total / 3_600)h \(total / 60 % 60)m"
   }
 }
+
+/// Wall time from the first command's start to the last result, including overlapping calls.
+nonisolated struct ToolGroupTiming {
+  let start: Date
+  let lastResult: Date?
+  let runs: Bool
+
+  init?(_ entries: [ToolEntry]) {
+    var first: Date?
+    var last: Date?
+    var running = false
+    for entry in entries {
+      guard let start = entry.call?.createdAt, start.timeIntervalSince1970 > 0 else { return nil }
+      first = min(start, first ?? start)
+      if let end = entry.result?.createdAt, end >= start {
+        last = max(end, last ?? end)
+      } else if entry.isRunning, entry.result == nil {
+        running = true
+      } else {
+        return nil
+      }
+    }
+    guard let first else { return nil }
+    self.start = first
+    lastResult = last
+    runs = running
+  }
+
+  func label(at now: Date) -> String? {
+    let end = runs ? max(now, lastResult ?? now) : lastResult
+    guard let end, end >= start else { return nil }
+    return ToolExecutionTime.label(end.timeIntervalSince(start))
+  }
+}

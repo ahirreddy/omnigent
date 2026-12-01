@@ -33,10 +33,44 @@
       let live = row(.execution(entry))
       #expect(TranscriptTableCellStyle.native.drawsNatively(live))
       #expect(!TranscriptTableCellStyle.hosted.drawsNatively(live))
-      #expect(!TranscriptTableCellStyle.native.drawsNatively(row(.summary([entry]))))
+      let summary = row(.summary([entry]))
+      #expect(TranscriptTableCellStyle.native.drawsNatively(summary))
+      #expect(summary.shellExecution == nil && summary.olderToolEntries == [entry])
+      #expect(!TranscriptTableCellStyle.hosted.drawsNatively(summary))
       #expect(
         !TranscriptTableCellStyle.native.drawsNatively(
           row(.execution(ToolEntry(call: call("Read", arguments: "{}"), result: nil)))))
+    }
+
+    @Test("Older calls use a distinct native disclosure, timing and saved choice")
+    func nativeOlderCalls() throws {
+      var command = call("Bash", arguments: #"{"command":"pwd"}"#)
+      let start = Date(timeIntervalSince1970: 1_700_000_000)
+      command.createdAt = start
+      var result = Row(id: "result", role: .tool, text: "Output")
+      result.createdAt = start.addingTimeInterval(5)
+      let item = ToolEntry(call: command, result: result)
+      let saved = TranscriptDisclosures()
+      let cell = TranscriptToolSummaryCell(
+        style: TranscriptTableTextStyle(environment: .init()), disclosures: saved)
+      let summary = row(.summary([item]))
+      cell.show(summary, version: 0, width: 320)
+      let closed = cell.idealHeight
+      let button = cell.header.toggle
+      #expect(cell.kind == .toolSummary && cell.subviews.count == 1)
+      #expect(button.accessibilityIdentifier() == "tool-group-toggle-call")
+      #expect(cell.header.elapsed.stringValue == "5.0s")
+      button.performClick(nil)
+      #expect(saved.madeChoice("tools-call") == true)
+      #expect(cell.idealHeight > closed)
+      command.id = "other"
+      let other = ToolEntry(call: command, result: result)
+      cell.show(row(.summary([other])), version: 0, width: 320)
+      #expect(!cell.header.expanded && cell.subviews.count == 1)
+      cell.show(summary, version: 0, width: 320)
+      #expect(cell.header.expanded && cell.idealHeight > closed)
+      button.performClick(nil)
+      #expect(cell.subviews.count == 1 && cell.idealHeight == closed)
     }
 
     @Test(

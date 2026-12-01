@@ -197,6 +197,7 @@
     case text(TranscriptTableRowKind)
     case cliText(TranscriptTableRowKind)
     case native(TranscriptTableRowKind)
+    case toolSummary
 
     /// A SwiftUI row, whose height takes a layout to know.
     var isHosted: Bool {

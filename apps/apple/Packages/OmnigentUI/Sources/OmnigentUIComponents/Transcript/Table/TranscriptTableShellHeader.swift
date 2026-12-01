@@ -63,6 +63,15 @@
     ) {
       guard let activity = entry.call?.activity else { return }
       let presentation = TranscriptShellPresentation(entry, diff: diff)
+      show(
+        presentation, style: style, expanded: expanded,
+        identifier: "tool-toggle-\(entry.id)", tooltip: activity.title)
+    }
+
+    func show(
+      _ presentation: TranscriptShellPresentation, style: TranscriptTableTextStyle,
+      expanded: Bool, identifier: String, tooltip: String?
+    ) {
       let title = presentation.title
       let code = style.style?.code ?? MessageCodeFont()
       let codeFont = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
@@ -76,25 +85,26 @@
       suffix.stringValue = title.lineCountLabel ?? ""
       subtitle.stringValue = presentation.subtitle
       added.stringValue = presentation.added
-      removed.stringValue = presentation.removed
+      removed.stringValue = presentation.failureCount ?? presentation.removed
       let values = style.environment.values ?? EnvironmentValues()
       func color(_ color: ThemeColor) -> NSColor {
         NSColor(Color(color.resolve(in: values).resolve(in: values)))
       }
       let state = presentation.status
-      stateLabel = String(localized: state.label)
+      stateLabel = presentation.failureCount == nil ? String(localized: state.label) : ""
       icon.image = symbol(presentation.symbol)
-      icon.contentTintColor = entry.isFailure ? color(Theme.failure) : .secondaryLabelColor
+      icon.contentTintColor = state == .failed ? color(Theme.failure) : .secondaryLabelColor
+      status.isHidden = presentation.failureCount != nil
       status.image = symbol(state.symbol)
       status.contentTintColor =
         state == .failed
         ? color(Theme.failure) : (state == .completed ? .tertiaryLabelColor : .secondaryLabelColor)
       added.textColor = color(.diffAdded)
-      removed.textColor = color(.diffRemoved)
+      removed.textColor = color(presentation.failureCount == nil ? .diffRemoved : Theme.failure)
       self.expanded = expanded
       toggle.hoverColor = style.palette?.hover
-      toggle.toolTip = activity.title
-      toggle.setAccessibilityIdentifier("tool-toggle-\(entry.id)")
+      toggle.toolTip = tooltip
+      toggle.setAccessibilityIdentifier(identifier)
       toggle.setAccessibilityLabel(title.label)
     }
 
@@ -140,7 +150,7 @@
         right -= fitted + gap
       }
       trailing(chevron, width: 10)
-      trailing(status, width: 14)
+      if !status.isHidden { trailing(status, width: 14) }
       for label in [removed, added, elapsed] {
         label.isHidden = label.stringValue.isEmpty
         if !label.isHidden { trailing(label, width: ceil(label.intrinsicContentSize.width)) }
