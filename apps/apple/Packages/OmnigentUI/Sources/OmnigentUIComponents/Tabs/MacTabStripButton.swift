@@ -6,8 +6,10 @@
     let tabID: String
     private weak var strip: MacTabStripGroupView?
     private let face = MacTabFaceView()
-    private let controls = MacTabInlineControls()
+    private let controls: MacTabInlineControls
     private var tab: TabItemState?
+    private var liveStatus: String?
+    private var profileColor: Color.Resolved?
     private var selected = false
     private var shown = false
     private var environment = EnvironmentValues()
@@ -24,6 +26,7 @@
     private var didDrag = false
 
     init(id: String, strip: MacTabStripGroupView) {
+      controls = MacTabInlineControls(strip: strip)
       tabID = id
       self.strip = strip
       super.init(frame: .zero)
@@ -61,14 +64,25 @@
       return controls.hitTest(local) ?? self
     }
 
-    func show(_ tab: TabItemState, strip: MacTabStripGroup, environment: EnvironmentValues) {
+    func show(
+      _ tab: TabItemState, strip: MacTabStripGroup, environment: EnvironmentValues, refresh: Bool
+    ) {
       let active = tab.id == strip.activeID
-      selected = active && strip.isFocused
-      shown = !selected && (active || tab.paneNumber != nil)
-      self.tab = tab
-      self.environment = environment
-      controls.update(tab: tab, actions: strip.actions, environment: environment, in: self)
+      let selected = active && strip.isFocused
+      let shown = !selected && (active || tab.paneNumber != nil)
       let status = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
+      let color = tab.profileColor?.resolve(in: environment)
+      self.environment = environment
+      guard
+        refresh || self.tab != tab || self.selected != selected || self.shown != shown
+          || status != liveStatus || color != profileColor
+      else { return }
+      self.tab = tab
+      self.selected = selected
+      self.shown = shown
+      liveStatus = status
+      profileColor = color
+      controls.update(tab: tab, environment: environment, in: self)
       updateFace()
       badge.isHidden = tab.paneNumber == nil
       badge.stringValue = tab.paneNumber.map(String.init) ?? ""
@@ -83,7 +97,7 @@
         ThemeColor.border.opacity(selected ? 1 : (shown ? 0.6 : 0)).resolve(in: environment))
       highlight = NSColor(ThemeColor.hover.resolve(in: environment))
       preview = TabHoverDetails(
-        tab, liveStatus: status, hasSplit: strip.isSplit || strip.numberedPanes.count > 1)
+        tab, liveStatus: status, hasSplit: strip.hasSplit)
       stripDragging = strip.drag != nil
       updateHover()
       needsDisplay = true

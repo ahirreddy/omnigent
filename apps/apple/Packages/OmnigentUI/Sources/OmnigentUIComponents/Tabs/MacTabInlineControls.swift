@@ -17,24 +17,27 @@
     private var tabID = ""
     private var tabTitle = ""
     private var hoverColor = NSColor.clear
-    private var actions = TabActions()
+    private weak var strip: MacTabStripGroupView?
+
+    init(strip: MacTabStripGroupView) {
+      self.strip = strip
+    }
 
     func update(
-      tab: TabItemState, actions: TabActions, environment: EnvironmentValues, in owner: NSView
+      tab: TabItemState, environment: EnvironmentValues, in owner: NSView
     ) {
       tabID = tab.id
       tabTitle = tab.displayTitle
-      self.actions = actions
       hoverColor = NSColor(ThemeColor.hover.resolve(in: environment))
       close?.show(title: tabTitle, id: tabID, hoverColor: hoverColor)
-      if !tab.isPinned, let value = tab.viewMode, actions.setViewMode != nil {
+      if !tab.isPinned, let value = tab.viewMode, strip?.actions?.setViewMode != nil {
         let buttons: MacTabModeButtons
         if let mode {
           buttons = mode
         } else {
           buttons = MacTabModeButtons { [weak self] side in
             guard let self else { return }
-            self.actions.setViewMode?(self.tabID, side)
+            self.strip?.actions?.setViewMode?(self.tabID, side)
           }
           mode = buttons
           owner.addSubview(buttons)
@@ -63,7 +66,7 @@
       updateAccessibility(on: owner)
     }
 
-    @objc private func closeTab() { actions.close(tabID) }
+    @objc private func closeTab() { strip?.actions?.close(tabID) }
 
     func hitTest(_ point: NSPoint) -> NSView? {
       close?.hitTest(point) ?? mode?.hitTest(point)

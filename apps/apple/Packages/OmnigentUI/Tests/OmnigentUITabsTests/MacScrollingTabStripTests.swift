@@ -25,6 +25,45 @@
       #expect(origin(0, 100, width: 400) == 100)
     }
 
+    @Test("Switching other tabs keeps a native face in place and its actions current")
+    func unchangedButtons() throws {
+      let rail = MacTabStripGroupView(frame: .zero)
+      var other = TabFixture.tab("other")
+      other.viewMode = .chat
+      let tabs = [TabFixture.tab("one"), other, TabFixture.tab("two")]
+      var environment = EnvironmentValues()
+      let previous = TabSpy()
+      let current = TabSpy()
+      func update(_ id: String, actions: TabActions) {
+        rail.update(
+          MacTabStripGroup(
+            tabs: tabs, activeID: id, isFocused: true, isSplit: false, isInTitlebar: false,
+            numberedPanes: [], actions: actions, drag: nil, origin: .zero,
+            dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in }, pinned: false),
+          environment: environment)
+      }
+      update("one", actions: previous.actions)
+      let retained = rail.buttons[1]
+      let mode = try #require(retained.subviews.compactMap { $0 as? MacTabModeButtons }.first)
+      let terminal = try #require(
+        mode.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == TabViewModeSwitch.identifier(.terminal)
+        })
+      retained.needsLayout = false
+      update("two", actions: current.actions)
+      #expect(!retained.needsLayout)
+      terminal.performClick(nil)
+      #expect(current.calls == ["view other terminal"])
+      #expect(previous.calls.isEmpty)
+      environment.colorScheme = environment.colorScheme == .dark ? .light : .dark
+      update("two", actions: current.actions)
+      #expect(retained.needsLayout)
+      var withoutMode = current.actions
+      withoutMode.setViewMode = nil
+      update("two", actions: withoutMode)
+      #expect(!retained.subviews.contains(mode))
+    }
+
     @Test(
       "Selecting a distant tab reveals its retained button and status changes preserve a manual scroll"
     )

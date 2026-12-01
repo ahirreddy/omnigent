@@ -66,9 +66,15 @@
       let first = TabSpy()
       let second = TabSpy()
       let owner = NSView()
-      let controls = MacTabInlineControls()
+      let rail = MacTabStripGroupView(frame: .zero)
+      let controls = MacTabInlineControls(strip: rail)
       func show(_ actions: TabActions) {
-        controls.update(tab: tab, actions: actions, environment: EnvironmentValues(), in: owner)
+        let strip = MacTabStripGroup(
+          tabs: [], activeID: nil, isFocused: true, isSplit: false, isInTitlebar: false,
+          numberedPanes: [], actions: actions, drag: nil, origin: .zero,
+          dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in })
+        rail.update(strip, environment: EnvironmentValues())
+        controls.update(tab: tab, environment: EnvironmentValues(), in: owner)
       }
       show(first.actions)
       controls.showClose(true, in: owner)

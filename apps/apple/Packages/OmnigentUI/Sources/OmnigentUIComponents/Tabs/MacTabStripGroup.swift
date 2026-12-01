@@ -18,6 +18,8 @@
     let dragEnded: (CGPoint, TabItemState) -> Void
     var pinned = true
 
+    var hasSplit: Bool { isSplit || numberedPanes.count > 1 }
+
     static func width(count: Int) -> CGFloat {
       CGFloat(count) * TabMetrics.pinnedWidth + CGFloat(max(0, count - 1)) * TabMetrics.spacing
     }
@@ -47,7 +49,39 @@
     private var widths = (selected: TabMetrics.pinnedWidth, other: TabMetrics.pinnedWidth)
     private var titlebarMenu: TitlebarMenuClickView?
     private var strip: MacTabStripGroup?
+    private var faceAppearance: Appearance?
+    var actions: TabActions? { strip?.actions }
     private var environment = EnvironmentValues()
+
+    /// Inputs shared by every native face, including resolved colors from custom themes.
+    private struct Appearance: Equatable {
+      let colors: [Color.Resolved]
+      let fontSize: CGFloat
+      let colorScheme: ColorScheme
+      let contrast: ColorSchemeContrast
+      let locale: Locale
+      let layoutDirection: LayoutDirection
+      let reduceMotion: Bool
+      let active: Bool
+
+      init(_ values: EnvironmentValues) {
+        let roles = [
+          ThemeColor.surface, .border, .hover, .accent, Theme.attention, Theme.unread,
+          Theme.running,
+          Theme.failure,
+        ]
+        colors =
+          roles.map { $0.resolve(in: values).resolve(in: values) }
+          + [Color.accentColor.resolve(in: values)]
+        fontSize = NSFont.preferredFont(forTextStyle: .callout).pointSize
+        colorScheme = values.colorScheme
+        contrast = values.colorSchemeContrast
+        locale = values.locale
+        layoutDirection = values.layoutDirection
+        reduceMotion = values.accessibilityReduceMotion
+        active = values.appearsActive && values.windowIsActive
+      }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -56,16 +90,23 @@
       clipsToBounds = false
       setAccessibilityElement(true)
       setAccessibilityRole(.group)
-
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func update(_ strip: MacTabStripGroup, environment: EnvironmentValues) {
+      let nextAppearance = Appearance(environment)
+      let refresh =
+        faceAppearance != nextAppearance || self.strip?.hasSplit != strip.hasSplit
+        || (self.strip?.drag != nil) != (strip.drag != nil)
+        || (self.strip?.actions.setViewMode != nil) != (strip.actions.setViewMode != nil)
+      faceAppearance = nextAppearance
+      if self.strip?.pinned != strip.pinned {
+        setAccessibilityLabel(strip.pinned ? "Pinned tabs" : "Tabs")
+      }
       self.strip = strip
       self.environment = environment
-      setAccessibilityLabel(strip.pinned ? "Pinned tabs" : "Tabs")
       if buttons.map(\.tabID) != strip.tabs.map(\.id) {
         var previous = Dictionary(uniqueKeysWithValues: buttons.map { ($0.tabID, $0) })
         buttons = strip.tabs.map { tab in
@@ -78,7 +119,7 @@
         setAccessibilityChildren(buttons)
       }
       for (button, tab) in zip(buttons, strip.tabs) {
-        button.show(tab, strip: strip, environment: environment)
+        button.show(tab, strip: strip, environment: environment, refresh: refresh)
       }
       if strip.isInTitlebar && titlebarMenu == nil {
         let monitor = TitlebarMenuClickView()
@@ -120,10 +161,13 @@
       for button in buttons {
         let drag = strip.drag.flatMap { $0.id == button.tabID ? $0 : nil }
         let width = button.tabID == strip.activeID ? widths.selected : widths.other
-        button.frame = MacTabStripGroup.frame(
+        let frame = MacTabStripGroup.frame(
           leading: leading, width: width, size: bounds.size, rtl: rtl, drag: drag)
-        button.layer?.zPosition = drag == nil ? 0 : 1
-        button.alphaValue = drag?.isTearing == true ? 0.75 : 1
+        if button.frame != frame { button.frame = frame }
+        let depth: CGFloat = drag == nil ? 0 : 1
+        if button.layer?.zPosition != depth { button.layer?.zPosition = depth }
+        let alpha: CGFloat = drag?.isTearing == true ? 0.75 : 1
+        if button.alphaValue != alpha { button.alphaValue = alpha }
         leading += width + TabMetrics.spacing
       }
     }
