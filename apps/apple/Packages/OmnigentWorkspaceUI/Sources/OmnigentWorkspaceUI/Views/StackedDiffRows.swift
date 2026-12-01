@@ -1,10 +1,50 @@
 import SwiftUI
 
+#if os(iOS)
+  import UIKit
+#endif
+
 /// Width changes in the same display mode share one projection of the current patch.
 final class StackedDiffProjection {
   private let content: StackedDiffContent
   private let expands: Bool
   private var latest: (split: Bool, layout: StackedDiffLayout)?
+
+  #if os(iOS)
+    private var measuredWidth: (font: UIFont, source: CGFloat)?
+
+    /// A two-axis UIKit scroll view needs the document width even when the first lazy row is a narrow file header.
+    func unifiedWidth(in layout: StackedDiffLayout, viewport: CGFloat) -> CGFloat {
+      let font = CodeTypography.shared.nativeFont(size: 12)
+      if measuredWidth?.font != font {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let monospaced = font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+        let advance = "0".size(withAttributes: attributes).width
+        var widest: CGFloat = 0
+        for entry in layout.rows {
+          guard case .line(_, _, let line, let highlight) = entry.row else { continue }
+          let textWidth: CGFloat
+          if let highlight {
+            let face = PatchLineFace.unified(line, compact: false)
+            textWidth =
+              face.attributedSource(highlight: highlight, font: font, scheme: .light).size().width
+          } else {
+            let text = DiffText.display(line.text)
+            if monospaced, text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
+              textWidth = CGFloat(text.utf8.count) * advance
+            } else {
+              textWidth = text.size(withAttributes: attributes).width
+            }
+          }
+          widest = max(widest, ceil(textWidth) + (line.missingNewline ? 16 : 0))
+        }
+        measuredWidth = (font, widest)
+      }
+      let compact = DiffGutter.isCompact(viewport)
+      let gutter = PatchLineFace.unifiedCodeOffset(compact: compact)
+      return max(viewport, gutter + (measuredWidth?.source ?? 0) + 20)
+    }
+  #endif
 
   init(_ content: StackedDiffContent, expands: Bool) {
     self.content = content

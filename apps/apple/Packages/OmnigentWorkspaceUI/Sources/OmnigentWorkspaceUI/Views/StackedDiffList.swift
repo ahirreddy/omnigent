@@ -11,6 +11,9 @@ public struct StackedDiffList: View {
   private let content: StackedDiffContent
   private let actions: StackedDiffActions
   @State private var topPath: String?
+  #if os(iOS)
+    @State private var patchSelection = MobilePatchSelection()
+  #endif
 
   /// A stacked diff.
   /// - Parameters:
@@ -28,7 +31,7 @@ public struct StackedDiffList: View {
       let split = content.layout.resolved(width: geometry.size.width) == .split
       let layout = projection.layout(split: split)
       ScrollViewReader { proxy in
-        scroll(layout, split: split, width: geometry.size.width)
+        scroll(layout, split: split, width: geometry.size.width, projection: projection)
           .onChange(of: content.scroll) { _, request in
             perform(request, in: layout, proxy: proxy)
           }
@@ -36,6 +39,9 @@ public struct StackedDiffList: View {
       }
     }
     .accessibilityIdentifier("workspace.stacked-diff")
+    #if os(iOS)
+      .environment(\.patchSelection, patchSelection)
+    #endif
   }
 
   private func perform(
@@ -53,7 +59,9 @@ public struct StackedDiffList: View {
   }
 
   @ViewBuilder
-  private func scroll(_ layout: StackedDiffLayout, split: Bool, width: CGFloat) -> some View {
+  private func scroll(
+    _ layout: StackedDiffLayout, split: Bool, width: CGFloat, projection: StackedDiffProjection
+  ) -> some View {
     let stack = LazyVStack(alignment: .leading, spacing: 0) {
       ForEach(layout.rows) { entry in
         StackedDiffRowView(
@@ -67,7 +75,12 @@ public struct StackedDiffList: View {
         ScrollView(.vertical) { stack.frame(width: width, alignment: .leading) }
       } else {
         ScrollView([.vertical, .horizontal]) {
-          stack.frame(minWidth: width, alignment: .leading)
+          #if os(iOS)
+            stack.frame(
+              width: projection.unifiedWidth(in: layout, viewport: width), alignment: .leading)
+          #else
+            stack.frame(minWidth: width, alignment: .leading)
+          #endif
         }
         .defaultScrollAnchor(.topLeading, for: .alignment)
       }
@@ -169,20 +182,12 @@ private struct StackedDiffRowView: View {
     -> some View
   {
     let compact = DiffGutter.isCompact(width)
-    #if os(macOS)
-      let row = MacDiffLineFace(.unified(line, compact: compact), highlight: highlight)
-        .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
-    #else
-      let row = UnifiedLineRow(line: line, compactGutter: compact, highlight: highlight)
-    #endif
     let gutter = (compact ? DiffGutter.compactWidth : DiffGutter.width * 2) + 8
-    if let hunk, let anchor = DiffLineAnchor.of(line, path: path) {
-      LineChooser(
-        anchor: anchor, hunk: hunk, gutter: gutter, annotations: content.annotations
-      ) { row }
-    } else {
-      row
-    }
+    nativeLine(
+      .unified(line, compact: compact), highlight: highlight,
+      anchor: DiffLineAnchor.of(line, path: path), hunk: hunk, gutter: gutter
+    )
+    .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
   }
 
   @ViewBuilder
@@ -191,66 +196,77 @@ private struct StackedDiffRowView: View {
     highlight: SplitHighlight?
   ) -> some View {
     let mark = highlight?.side == side ? highlight?.range : nil
+    let anchor = cell.map { DiffLineAnchor(path: path, side: side, line: $0.number) }
+    nativeLine(.side(cell), highlight: mark, anchor: anchor, hunk: hunk, gutter: 52)
+      .frame(maxWidth: .infinity)
+  }
+
+  @ViewBuilder
+  private func nativeLine(
+    _ line: PatchLineFace, highlight: Range<Int>?, anchor: DiffLineAnchor?, hunk: Int?,
+    gutter: CGFloat
+  ) -> some View {
+    let review = PatchLineReview(
+      anchor: anchor, hunk: hunk, gutter: gutter, annotations: content.annotations)
     #if os(macOS)
-      let view = MacDiffLineFace(.side(cell), highlight: mark).frame(maxWidth: .infinity)
+      let row = MacDiffLineFace(line, highlight: highlight)
+      if let review { LineChooser(review: review) { row } } else { row }
     #else
-      let view = SplitCellView(cell: cell, highlight: mark)
+      MobileDiffLineFace(line: line, highlight: highlight, review: review)
     #endif
-    if let hunk, let cell {
-      LineChooser(
-        anchor: DiffLineAnchor(path: path, side: side, line: cell.number), hunk: hunk,
-        gutter: 52, annotations: content.annotations
-      ) { view }
-    } else {
-      view
-    }
   }
 }
 
 /// A line whose number chooses it for a review: a click takes the line, and on the Mac
 /// Shift-click extends the choice within its side and hunk.
-private struct LineChooser<Content: View>: View {
+struct PatchLineReview {
   let anchor: DiffLineAnchor
   let hunk: Int
   let gutter: CGFloat
-  let annotations: StackedDiffAnnotations
-  @ViewBuilder let content: Content
+  private let annotations: StackedDiffAnnotations
+  private let select: @MainActor (DiffLineSelection) -> Void
 
-  var body: some View {
-    if let select = annotations.select {
-      let chosen = annotations.selection?.contains(anchor) == true
-      content
-        .overlay(alignment: .leading) {
-          Rectangle().fill(TintShapeStyle.tint.opacity(chosen ? 0.18 : 0.001))
-            .frame(width: gutter)
-            .contentShape(Rectangle())
-            .onTapGesture { select(selection()) }
-            .help("Comment on this line\(Self.extendHint)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Comment on line \(anchor.line)")
-        }
+  init?(anchor: DiffLineAnchor?, hunk: Int?, gutter: CGFloat, annotations: StackedDiffAnnotations) {
+    guard let anchor, let hunk, let select = annotations.select else { return nil }
+    self.anchor = anchor
+    self.hunk = hunk
+    self.gutter = gutter
+    self.annotations = annotations
+    self.select = select
+  }
+
+  var label: String { "Comment on line \(anchor.line)" }
+  var selected: Bool { annotations.selection?.contains(anchor) == true }
+
+  func choose(extend: Bool = false) {
+    if extend, let current = annotations.selection {
+      select(current.extended(to: anchor, hunk: hunk))
     } else {
-      content
+      select(
+        DiffLineSelection(
+          path: anchor.path, side: anchor.side, start: anchor.line, end: anchor.line, hunk: hunk))
     }
   }
-
-  private func selection() -> DiffLineSelection {
-    let single = DiffLineSelection(
-      path: anchor.path, side: anchor.side, start: anchor.line, end: anchor.line, hunk: hunk)
-    #if os(macOS)
-      if NSEvent.modifierFlags.contains(.shift), let current = annotations.selection {
-        return current.extended(to: anchor, hunk: hunk)
-      }
-    #endif
-    return single
-  }
-
-  #if os(macOS)
-    private static var extendHint: String { "; Shift-click to choose a range" }
-  #else
-    private static var extendHint: String { "" }
-  #endif
 }
+
+#if os(macOS)
+  private struct LineChooser<Content: View>: View {
+    let review: PatchLineReview
+    @ViewBuilder let content: Content
+
+    var body: some View {
+      content.overlay(alignment: .leading) {
+        Rectangle().fill(TintShapeStyle.tint.opacity(review.selected ? 0.18 : 0.001))
+          .frame(width: review.gutter)
+          .contentShape(Rectangle())
+          .onTapGesture { review.choose(extend: NSEvent.modifierFlags.contains(.shift)) }
+          .help("Comment on this line; Shift-click to choose a range")
+          .accessibilityAddTraits(.isButton)
+          .accessibilityLabel(review.label)
+      }
+    }
+  }
+#endif
 
 /// Hidden unchanged lines between hunks: the next hunk's header, how many lines are hidden, and
 /// buttons that show ten more above or below, or all of them.
