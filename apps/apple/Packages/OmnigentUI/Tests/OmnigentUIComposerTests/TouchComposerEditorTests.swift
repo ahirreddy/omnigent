@@ -28,7 +28,9 @@
       state.queue = [QueuedMessage(id: "first", text: "queued")]
       var extras = ComposerExtraActions(queueDraft: { model.calls.append("queue") })
       extras.history = ComposerHistoryActions(prompts: { ["first prompt"] })
-      let actions = ComposerActions(send: { model.calls.append("send") }, extras: extras)
+      let actions = ComposerActions(
+        send: { model.calls.append("send") }, interrupt: { model.calls.append("stop") },
+        extras: extras)
       let root = ComposerView(draft: $draft.value, state: state, actions: actions)
         .environment(\.composerLayoutStyle, .touch)
         .environment(\.layoutWidth, width < 600 ? .compact : .regular)
@@ -74,10 +76,14 @@
     @MainActor
     func nativeTouchSubmit(width: Int) throws {
       let model = Draft()
-      let (window, _) = try editor(model, width: width)
+      let (window, input) = try editor(model, width: width)
       defer { window.isHidden = true }
       let send: ComposerActionButton = try #require(control(in: window, id: "composer-send"))
+      let stop: ComposerActionButton = try #require(control(in: window, id: "composer-stop"))
+      #expect(stop.bounds.width >= 44 && stop.bounds.height >= 44)
       #expect(send.bounds.width >= 44 && send.bounds.height >= 44)
+      input.becomeFirstResponder()
+      input.selectedRange = NSRange(location: 1, length: 2)
       #expect(send.accessibilityLabel == "Queue after this turn")
       #expect(send.menu?.children.first?.title == ComposerSendIntent.steer.label)
       #expect(!send.showsMenuAsPrimaryAction)
@@ -85,7 +91,10 @@
       let other = try #require(send.accessibilityCustomActions?.first)
       #expect(other.name == ComposerSendIntent.steer.label)
       #expect(other.actionHandler?(other) == true)
-      #expect(model.calls == ["queue", "send"])
+      stop.sendActions(for: .primaryActionTriggered)
+      #expect(model.calls == ["queue", "send", "stop"])
+      #expect(input.isFirstResponder)
+      #expect(input.selectedRange == NSRange(location: 1, length: 2))
     }
 
     @Test(

@@ -18,6 +18,7 @@ struct ComposerActionFace: Equatable {
   var hint: String?
   var value: String?
   var busy = false
+  var enabled = true
   var alternative: Alternative?
 
   var isStop: Bool { kind == .stop }
@@ -29,23 +30,6 @@ struct ComposerActionFace: Equatable {
     }
   }
   var identifier: String { isStop ? "composer-stop" : "composer-send" }
-}
-
-/// SwiftUI arbitrates window shortcuts with the approval buttons. The platform button handles input.
-struct ComposerActionStyle: PrimitiveButtonStyle {
-  let face: ComposerActionFace
-  let choose: (ComposerSendIntent) -> Void
-  @Environment(\.composerLayoutStyle) private var layout
-
-  init(face: ComposerActionFace, choose: @escaping (ComposerSendIntent) -> Void = { _ in }) {
-    self.face = face
-    self.choose = choose
-  }
-
-  func makeBody(configuration: Configuration) -> some View {
-    ComposerActionControl(face: face, press: configuration.trigger, choose: choose)
-      .frame(width: layout.sendTarget, height: layout.sendTarget)
-  }
 }
 
 struct ComposerActionAppearance: Equatable {
@@ -88,29 +72,3 @@ struct ComposerActionAppearance: Equatable {
       height: diameter)
   }
 }
-
-private struct ComposerActionControl {
-  let face: ComposerActionFace
-  let press: () -> Void
-  let choose: (ComposerSendIntent) -> Void
-
-  func apply(_ button: ComposerActionButton, environment: EnvironmentValues) {
-    button.update(face, environment: environment, press: press, choose: choose)
-  }
-}
-
-#if os(macOS)
-  extension ComposerActionControl: NSViewRepresentable {
-    func makeNSView(context: Context) -> ComposerActionButton { ComposerActionButton(frame: .zero) }
-    func updateNSView(_ button: ComposerActionButton, context: Context) {
-      apply(button, environment: context.environment)
-    }
-  }
-#else
-  extension ComposerActionControl: UIViewRepresentable {
-    func makeUIView(context: Context) -> ComposerActionButton { ComposerActionButton(frame: .zero) }
-    func updateUIView(_ button: ComposerActionButton, context: Context) {
-      apply(button, environment: context.environment)
-    }
-  }
-#endif

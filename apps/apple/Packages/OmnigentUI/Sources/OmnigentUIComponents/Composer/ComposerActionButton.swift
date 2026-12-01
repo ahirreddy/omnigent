@@ -2,7 +2,7 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
-  typealias ComposerPlatformButton = NSButton
+  typealias ComposerPlatformButton = MacPressButton
 #else
   import UIKit
   typealias ComposerPlatformButton = UIButton
@@ -22,6 +22,8 @@ final class ComposerActionButton: ComposerPlatformButton {
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
+      setAccessibilityElement(true)
+      setAccessibilityRole(.button)
       title = ""
       isBordered = false
       imagePosition = .imageOnly
@@ -43,7 +45,11 @@ final class ComposerActionButton: ComposerPlatformButton {
     self.press = press
     self.choose = choose
     let style = ComposerActionAppearance(face: next, environment: environment)
-    isEnabled = environment.isEnabled
+    let enabled = next.enabled && environment.isEnabled
+    #if os(macOS)
+      if face?.kind != next.kind { cancelPress() }
+    #endif
+    if isEnabled != enabled { isEnabled = enabled }
     guard face != next || faceStyle != style else { return }
     let menuChanged = face?.alternative != next.alternative
     face = next

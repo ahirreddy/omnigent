@@ -322,6 +322,37 @@
   #endif
 
   extension ComposerControlTests {
+    @Test(
+      "The action group keeps both buttons in a narrow pane and mirrors the caption",
+      arguments: [86, 320], [false, true])
+    func actionGroupWidth(width: Int, rtl: Bool) throws {
+      let state = bare {
+        $0.isRunning = true
+        $0.canSteer = true
+      }
+      let rules = ComposerSendRules(state: state, draft: "follow-up", canQueue: true)
+      var submitted: [ComposerSendIntent] = []
+      let screen = OffscreenWindow(
+        ComposerSendControls(
+          state: state, rules: rules, hasDraft: true,
+          perform: { submitted.append($0) }, interrupt: {}
+        )
+        .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+        .frame(width: CGFloat(width)), width: CGFloat(width), height: 72)
+      defer { screen.close() }
+      let buttons = screen.allViews.compactMap { $0 as? ComposerActionButton }
+      let send = try #require(buttons.first { $0.accessibilityIdentifier() == "composer-send" })
+      let stop = try #require(buttons.first { $0.accessibilityIdentifier() == "composer-stop" })
+      let caption = try #require(
+        screen.allViews.first { $0.accessibilityIdentifier() == "composer-send-intent" })
+      #expect(caption.isHidden == (width == 86))
+      #expect(rtl ? send.frame.maxX < stop.frame.minX : stop.frame.maxX < send.frame.minX)
+      #expect(send.bounds.width == ComposerLayoutStyle.card.sendTarget)
+      #expect(max(send.frame.maxX, stop.frame.maxX) <= CGFloat(width))
+      try screen.clickElement("composer-send")
+      #expect(submitted == [rules.intent])
+    }
+
     @Test("A running turn routes the native button and its menu to the current harness intent")
     func runningNativeChoices() throws {
       var actions = log.actions

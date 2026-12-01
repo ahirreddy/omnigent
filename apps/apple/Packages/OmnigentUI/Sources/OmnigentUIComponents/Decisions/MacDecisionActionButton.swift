@@ -49,7 +49,7 @@
     }
   }
 
-  final class MacDecisionButton: NSButton {
+  final class MacDecisionButton: MacPressButton {
     var onPress: ((MacDecisionButton) -> Void)?
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -68,54 +68,18 @@
 
     var secondary = false
     private var accent: NSColor?
-    private var trackingPress = false
 
     func identify(_ identifier: String?, title nextTitle: String) {
       guard accessibilityIdentifier() != identifier || title != nextTitle else { return }
-      trackingPress = false
-      highlight(false)
+      cancelPress()
       title = nextTitle
       setAccessibilityIdentifier(identifier)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-      guard isEnabled else { return }
-      trackingPress = true
-      highlight(true)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-      guard trackingPress else { return }
-      highlight(bounds.contains(convert(event.locationInWindow, from: nil)))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-      guard trackingPress else { return }
-      trackingPress = false
-      highlight(false)
-      if bounds.contains(convert(event.locationInWindow, from: nil)) { press() }
-    }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      trackingPress = false
-      highlight(false)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-      guard isEnabled else { return false }
-      press()
-      return true
     }
 
     func applyTint(_ tint: NSColor?, enabled: Bool) {
       guard tint != accent || isEnabled != enabled else { return }
       accent = tint
       isEnabled = enabled
-      if !enabled {
-        trackingPress = false
-        highlight(false)
-      }
       needsDisplay = true
       contentTintColor = tint == nil ? .labelColor : .white
     }

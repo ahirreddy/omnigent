@@ -1,0 +1,198 @@
+import SwiftUI
+
+struct ComposerActionGroup {
+  let stop: ComposerActionFace?
+  let send: ComposerActionFace?
+  let caption: String?
+  let perform: (ComposerSendIntent) -> Void
+  let interrupt: (() -> Void)?
+}
+
+#if os(macOS)
+  import AppKit
+  typealias ComposerActionGroupBase = NSView
+
+  extension ComposerActionGroup: NSViewRepresentable {
+    func makeNSView(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
+    func updateNSView(_ view: ComposerActionGroupView, context: Context) {
+      view.update(self, environment: context.environment)
+    }
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, nsView: ComposerActionGroupView, context: Context
+    ) -> CGSize? {
+      nsView.size(fitting: proposal.width)
+    }
+  }
+#else
+  import UIKit
+  typealias ComposerActionGroupBase = UIView
+
+  extension ComposerActionGroup: UIViewRepresentable {
+    func makeUIView(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
+    func updateUIView(_ view: ComposerActionGroupView, context: Context) {
+      view.update(self, environment: context.environment)
+    }
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, uiView: ComposerActionGroupView, context: Context
+    ) -> CGSize? {
+      uiView.size(fitting: proposal.width)
+    }
+  }
+#endif
+
+/// Retains each action while turns change and shows the intent caption wherever it fits.
+final class ComposerActionGroupView: ComposerActionGroupBase {
+  private let stop = ComposerActionButton(frame: .zero)
+  private let send = ComposerActionButton(frame: .zero)
+  #if os(macOS)
+    private let caption = NSTextField(labelWithString: "")
+    override var isFlipped: Bool { true }
+  #else
+    private let caption = UILabel()
+  #endif
+  private var targetSize: CGFloat = 0
+  private var captionSize = CGSize.zero
+  private var captionText: String?
+  private var captionTypeSize: DynamicTypeSize?
+  private var rtl = false
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(stop)
+    addSubview(caption)
+    addSubview(send)
+    #if os(macOS)
+      caption.textColor = .secondaryLabelColor
+      caption.setAccessibilityElement(false)
+      caption.cell?.setAccessibilityElement(false)
+      caption.setAccessibilityIdentifier("composer-send-intent")
+    #else
+      caption.textColor = .secondaryLabel
+      caption.isAccessibilityElement = false
+      caption.accessibilityIdentifier = "composer-send-intent"
+    #endif
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  func update(_ group: ComposerActionGroup, environment: EnvironmentValues) {
+    let previousSize = size(fitting: nil)
+    let wasRTL = rtl
+    let stopWasHidden = stop.isHidden
+    rtl = environment.layoutDirection == .rightToLeft
+    targetSize = environment.composerLayoutStyle.sendTarget
+    let hidesStop = group.stop == nil
+    let hidesSend = group.send == nil
+    if stop.isHidden != hidesStop { stop.isHidden = hidesStop }
+    if send.isHidden != hidesSend { send.isHidden = hidesSend }
+    #if os(macOS)
+      if stop.keyEquivalent.isEmpty {
+        stop.keyEquivalent = "."
+        stop.keyEquivalentModifierMask = .command
+      }
+      let key = environment.commandReturnOwner == .approve ? "" : "\r"
+      if send.keyEquivalent != key {
+        send.keyEquivalent = key
+        send.keyEquivalentModifierMask = .command
+      }
+    #endif
+    if let face = group.stop {
+      stop.update(
+        face, environment: environment, press: { group.interrupt?() }, choose: group.perform)
+    } else if stop.isEnabled {
+      stop.isEnabled = false
+    }
+    if let face = group.send, case .submit(let intent) = face.kind {
+      send.update(
+        face, environment: environment, press: { group.perform(intent) }, choose: group.perform)
+    } else if send.isEnabled {
+      send.isEnabled = false
+    }
+    updateCaption(group.caption, environment: environment)
+    if previousSize != size(fitting: nil) || wasRTL != rtl || stopWasHidden != stop.isHidden {
+      #if os(macOS)
+        needsLayout = true
+      #else
+        setNeedsLayout()
+      #endif
+    }
+  }
+
+  private func updateCaption(_ text: String?, environment: EnvironmentValues) {
+    guard text != captionText || captionTypeSize != environment.dynamicTypeSize else { return }
+    captionText = text
+    captionTypeSize = environment.dynamicTypeSize
+    guard let text else {
+      captionSize = .zero
+      return
+    }
+    #if os(macOS)
+      let font = NSFont.preferredFont(forTextStyle: .caption1)
+      if caption.font != font { caption.font = font }
+      if caption.stringValue != text { caption.stringValue = text }
+    #else
+      let traits = UITraitCollection(
+        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+      let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+      if caption.font != font { caption.font = font }
+      if caption.text != text { caption.text = text }
+    #endif
+    captionSize = caption.intrinsicContentSize
+  }
+
+  private var buttonsWidth: CGFloat {
+    let count = (stop.isHidden ? 0 : 1) + (send.isHidden ? 0 : 1)
+    return CGFloat(count) * targetSize + (count == 2 ? Theme.Spacing.small : 0)
+  }
+
+  private func fitsCaption(in width: CGFloat) -> Bool {
+    captionSize.width > 0 && width >= buttonsWidth + Theme.Spacing.small + captionSize.width
+  }
+
+  func size(fitting width: CGFloat?) -> CGSize {
+    let shown = fitsCaption(in: width ?? .infinity)
+    return CGSize(
+      width: buttonsWidth + (shown ? Theme.Spacing.small + captionSize.width : 0),
+      height: max(targetSize, shown ? captionSize.height : 0))
+  }
+
+  private func placeContents() {
+    let gap = Theme.Spacing.small
+    let buttonSize = CGSize(width: targetSize, height: targetSize)
+    var offset: CGFloat = 0
+    func frame(_ size: CGSize) -> CGRect {
+      let rect = CGRect(
+        x: rtl ? bounds.maxX - offset - size.width : bounds.minX + offset,
+        y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+      offset += size.width + gap
+      return rect
+    }
+    stop.frame = stop.isHidden ? .zero : frame(buttonSize)
+    caption.isHidden = !fitsCaption(in: bounds.width)
+    caption.frame = caption.isHidden ? .zero : frame(captionSize)
+    send.frame = send.isHidden ? .zero : frame(buttonSize)
+  }
+
+  #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let hit = super.hitTest(point)
+      return hit === self || hit === caption ? nil : hit
+    }
+
+    override func layout() {
+      super.layout()
+      placeContents()
+    }
+  #else
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      placeContents()
+    }
+  #endif
+}

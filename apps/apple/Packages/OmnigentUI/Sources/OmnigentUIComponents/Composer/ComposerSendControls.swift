@@ -165,66 +165,61 @@ struct ComposerSendControls: View {
   private var approveOwnsCommandReturn: Bool { commandReturnOwner == .approve }
 
   var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if state.isRunning {
-        stop
-      }
-      if layout == .card || !state.isRunning || hasDraft {
-        // The touch bar has no room for the words; Send's label and hint say it.
-        if state.isRunning, layout == .card, let label = rules.intent.label {
-          ViewThatFits(in: .horizontal) {
-            Text(label).font(.caption).foregroundStyle(.secondary).fixedSize()
-              .accessibilityIdentifier("composer-send-intent")
-            Color.clear.frame(width: 0, height: 0)
-          }
-          .accessibilityHidden(true)
-          .layoutPriority(-1)
-        }
-        send
-      }
-    }
-  }
-
-  private var stop: some View {
-    let face = ComposerActionFace(
-      kind: .stop, title: "Stop", help: layout == .touch ? "Stop" : "Stop (Esc)",
-      hint: "Stops the agent's current turn", busy: state.isStopping)
-    return Button(face.title) { interrupt?() }
-      .buttonStyle(ComposerActionStyle(face: face))
-      .keyboardShortcut(".", modifiers: .command)
-      .disabled(interrupt == nil || state.isStopping)
-  }
-
-  private var send: some View {
+    let stop = state.isRunning ? stopFace : nil
     let intent = rules.intent
+    let send = layout == .card || !state.isRunning || hasDraft ? sendFace(intent) : nil
+    let caption = layout == .card && state.isRunning ? intent.label : nil
+    ComposerActionGroup(
+      stop: stop, send: send, caption: caption, perform: perform, interrupt: interrupt
+    )
+    .frame(height: layout.sendTarget)
+    #if os(iOS)
+      .background {
+        // Let the window arbitrate shortcuts with a pending approval and the focused text editor.
+        ZStack {
+          if let stop {
+            Button(stop.title) { interrupt?() }
+            .keyboardShortcut(".", modifiers: .command)
+            .disabled(!stop.enabled)
+          }
+          if let send, !approveOwnsCommandReturn {
+            Button(send.title) { perform(intent) }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!send.enabled)
+          }
+        }
+        .buttonStyle(.plain)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+      }
+    #endif
+  }
+
+  private var stopFace: ComposerActionFace {
+    ComposerActionFace(
+      kind: .stop, title: "Stop", help: layout == .touch ? "Stop" : "Stop (Esc)",
+      hint: "Stops the agent's current turn", busy: state.isStopping,
+      enabled: interrupt != nil && !state.isStopping)
+  }
+
+  private func sendFace(_ intent: ComposerSendIntent) -> ComposerActionFace {
     let blocked = rules.blockedReason(for: intent)
     let alternative = rules.alternative.map {
       ComposerActionFace.Alternative(
         intent: $0, title: $0.label ?? rules.title(for: $0),
         enabled: rules.blockedReason(for: $0) == nil)
     }
-    let face = ComposerActionFace(
-      kind: .submit(intent), title: rules.title(for: intent),
-      help: sendHelp(blocked: blocked, intent: intent),
-      value: blocked, busy: state.delivery == .sending && blocked != nil, alternative: alternative)
-    return Button(face.title) { perform(intent) }
-      .buttonStyle(ComposerActionStyle(face: face, choose: perform))
-      .keyboardShortcut(
-        approveOwnsCommandReturn ? nil : KeyboardShortcut(.return, modifiers: .command)
-      )
-      .disabled(blocked != nil)
-  }
-
-  /// The tooltip; it names the request's Approve when that owns Command-Return.
-  private func sendHelp(blocked: String?, intent: ComposerSendIntent) -> String {
-    let text = blocked ?? help(intent)
-    return approveOwnsCommandReturn ? "\(text) Command-Return approves the request." : text
-  }
-
-  private func help(_ intent: ComposerSendIntent) -> String {
-    guard let alternative = rules.alternative, let other = alternative.label else {
-      return intent.label ?? rules.title(for: intent)
+    let title = rules.title(for: intent)
+    var help = blocked ?? (intent.label ?? title)
+    if blocked == nil, let other = alternative?.intent.label {
+      help += ". Option-Command-Return: \(other)."
     }
-    return "\(intent.label ?? rules.title(for: intent)). Option-Command-Return: \(other)."
+    if approveOwnsCommandReturn { help += " Command-Return approves the request." }
+    return ComposerActionFace(
+      kind: .submit(intent), title: title, help: help, value: blocked,
+      busy: state.delivery == .sending && blocked != nil, enabled: blocked == nil,
+      alternative: alternative)
   }
 }
