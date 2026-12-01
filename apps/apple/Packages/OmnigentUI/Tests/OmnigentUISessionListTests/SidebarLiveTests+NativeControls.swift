@@ -10,6 +10,7 @@
   extension SidebarLiveTests {
     @Test("Hover controls keep their views and act on the session currently shown")
     func nativeHoverActions() {
+      _ = NSApplication.shared
       let spy = SidebarSpy(SidebarFixture.state)
       let controls = MacSidebarSessionControls(frame: .zero)
       func show(_ session: SessionSummary, quickActions: Bool = true, limit: Bool = false) {
