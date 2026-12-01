@@ -16,6 +16,7 @@
     /// The kind of view row `index` shows in.
     func cellKind(at index: Int) -> TranscriptTableCellKind {
       let row = model.rows[index]
+      if row.kind == .cliFooter, textStyle.cliFooter != nil { return .native(.cliFooter) }
       if case .header(let header) = row.content, header.historyControl != nil {
         return .native(.header)
       }
@@ -133,12 +134,15 @@
     /// kind again, and the text rows on screen show again in it, once SwiftUI's update that
     /// handed the environment over is done.
     func syncTextStyle(_ values: EnvironmentValues, wrapsCode: Bool) {
+      let drewCLIFooters = textStyle.cliFooter != nil
       let wasEnabled = textStyle.isEnabled
       let wasWrapped = textStyle.wrapsCode
       guard textStyle.refresh(from: values, wrapsCode: wrapsCode) else { return }
       prewarmed = [:]
       textStyle.notePrewarms(width: model.width)
-      if textStyle.isEnabled != wasEnabled || textStyle.wrapsCode != wasWrapped {
+      if textStyle.isEnabled != wasEnabled || textStyle.wrapsCode != wasWrapped
+        || drewCLIFooters != (textStyle.cliFooter != nil)
+      {
         textKindsChanged = true
       }
       guard !awaitsTextStyle else { return }

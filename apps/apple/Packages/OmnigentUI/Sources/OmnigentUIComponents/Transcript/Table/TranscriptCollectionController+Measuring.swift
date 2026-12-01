@@ -14,6 +14,7 @@
 
     private func makeRowView(_ kind: TranscriptTableCellKind) -> any TranscriptCollectionRowView {
       switch kind {
+      case .native(.cliFooter): return TranscriptCollectionCLIFooter(style: textStyle)
       case .native(.header):
         return TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
           self?.requestOlder()

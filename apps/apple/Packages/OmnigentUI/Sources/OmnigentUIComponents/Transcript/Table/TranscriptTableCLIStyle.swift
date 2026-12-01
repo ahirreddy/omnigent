@@ -19,13 +19,6 @@
     }
   }
 
-  /// Where a CLI row's text goes in a cell: the column ``TranscriptColumn`` gives CLI rows, the
-  /// gutter wide enough for the markers that hang in it.
-  struct TranscriptTableCLIColumn: Equatable {
-    var leading: CGFloat
-    var width: CGFloat
-  }
-
   /// The style CLI text cells draw in, read from the transcript's environment: the CLI font and
   /// palette, the output rendering, the column, and the documents' and drawings' styles.
   /// ``serial`` rises when any of it changes, and the cells showing the old style lay out again.
@@ -106,27 +99,11 @@
     /// the chat's does, and stays within ``contentCeiling``.
     func column(width: CGFloat, exact: Bool = false) -> TranscriptTableCLIColumn {
       let points = text?.points ?? CGFloat(TranscriptAppearance.defaultFontSize)
-      let markers = points * CLIFontSize.characterRatio * CGFloat(CLIMetrics.markerColumns)
-      let minimum = layoutWidth == .compact ? CLIMetrics.compactGutter : CLIMetrics.gutter
-      let gutter = max(minimum, markers + Theme.Spacing.extraSmall)
-      let rail = layoutWidth == .regular ? TurnRail.restingEdge : 0
-      let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
-      var content = max(0, min(limit, width - 2 * gutter - rail))
-      let snap = TranscriptTableTextStyle.liveResizeSnap
-      // Where the column sits: the text under a ceiling starts there and leaves room at its end.
-      var placed = content
-      if textStyle.isLiveResizing, !exact {
-        if let contentCeiling, content >= contentCeiling {
-          content = contentCeiling
-        } else if content < limit {
-          content = (content / snap).rounded(.down) * snap
-          placed = content
-        }
-      }
-      let padded = placed + 2 * gutter + rail
-      let leading = max(0, (width - padded) / 2) + gutter + rail
-      let scale = max(1, textStyle.scale)
-      return TranscriptTableCLIColumn(leading: (leading * scale).rounded() / scale, width: content)
+      return TranscriptTableCLIColumn(
+        rowWidth: width, points: points, layoutWidth: layoutWidth, maxWidth: maxWidth,
+        scale: textStyle.scale,
+        snap: textStyle.isLiveResizing && !exact ? TranscriptTableTextStyle.liveResizeSnap : nil,
+        contentCeiling: contentCeiling)
     }
 
     /// Whether texts are drawn ahead, at a known scale.

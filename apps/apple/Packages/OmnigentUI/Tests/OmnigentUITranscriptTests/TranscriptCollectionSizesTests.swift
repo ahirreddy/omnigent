@@ -12,6 +12,66 @@
   @Suite("Transcript collection sizes", .serialized)
   @MainActor
   struct TranscriptCollectionSizesTests {
+    private func pointSize(of label: UILabel) throws -> CGFloat {
+      let font =
+        unsafe label.attributedText?.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+      return try #require(font).pointSize
+    }
+
+    @Test(
+      "Native CLI footers follow the transcript width, font size and renderer",
+      arguments: [LayoutWidth.compact, .regular])
+    func cliTurnFooter(layout: LayoutWidth) async throws {
+      let conversation = collectionSession(turns: 3)
+      conversation.state.rows[1].createdAt = Date(timeIntervalSince1970: 86_400)
+      let width: CGFloat = layout == .compact ? 393 : 1024
+      let screen = try await collectionScreen(
+        conversation, size: CGSize(width: width, height: 852), layoutWidth: layout,
+        renderer: .textKit)
+      defer { screen.window.close() }
+      screen.surroundings.appearance.style = .cli
+      await screen.settle()
+      #expect(screen.window.views(UICollectionView.self).contains { $0 === screen.list })
+      let controller = screen.controller
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .cliFooter })
+      let row = controller.model.rows[index]
+      guard case .block(let entry) = row.content, case .footer(_, let text) = entry.block else {
+        Issue.record("Expected a settled turn footer")
+        return
+      }
+      controller.show(row.id, at: .top)
+      await screen.settle()
+      #expect(controller.cellKind(at: index) == .native(.cliFooter))
+      let view = try #require(controller.realizedHost(at: index) as? TranscriptCollectionCLIFooter)
+      let label = try #require(view.subviews.compactMap { $0 as? UILabel }.first)
+      #expect(label.text == text && label.isAccessibilityElement)
+      let size = try pointSize(of: label)
+      let height = view.idealHeight(at: width)
+      let column = TranscriptTableCLIColumn(
+        rowWidth: width, points: size, layoutWidth: layout,
+        maxWidth: screen.surroundings.appearance.contentWidth.maxWidth,
+        scale: controller.textStyle.scale)
+      #expect(abs(label.frame.minX - column.leading) <= 1)
+      #expect(abs(label.frame.width - column.width) <= 1)
+      screen.surroundings.appearance.fontSize = 22
+      await screen.settle()
+      let larger = try pointSize(of: label)
+      #expect(larger > size)
+      #expect(view.idealHeight(at: width) > height)
+      screen.surroundings.typeSize = .accessibility3
+      await screen.settle()
+      let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraLarge)
+      let expected = UIFontMetrics(forTextStyle: .body).scaledValue(for: 22, compatibleWith: traits)
+      #expect(abs(try pointSize(of: label) - expected) < 1)
+      screen.surroundings.renderer = .swiftUI
+      await screen.settle()
+      #expect(controller.cellKind(at: index) == .hosted(.cliFooter))
+      screen.surroundings.appearance.style = .chat
+      await screen.settle()
+      #expect(screen.window.views(UICollectionView.self).contains { $0 === screen.list })
+      #expect(!screen.list.visibleCells.isEmpty)
+    }
+
     @Test(
       "A pending measurement follows its message when a page arrives before the next layout pass")
     func pendingMeasurementAfterPrepend() async throws {

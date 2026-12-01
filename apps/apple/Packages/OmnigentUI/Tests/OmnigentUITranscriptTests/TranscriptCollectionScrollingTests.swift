@@ -16,6 +16,7 @@
     var dock: CGFloat = 80
     var typeSize = DynamicTypeSize.large
     var layoutWidth = LayoutWidth.compact
+    var appearance = TranscriptAppearance()
     /// The launch's text rows unless a test hosts SwiftUI rows on purpose.
     var renderer = MessageTextRenderer.launchValue
     let focus = TranscriptFocus()
@@ -38,6 +39,7 @@
       .environment(\.transcriptFocus, surroundings.focus)
       .environment(\.layoutWidth, surroundings.layoutWidth)
       .environment(\.messageTextRenderer, surroundings.renderer)
+      .environment(\.transcriptAppearance, surroundings.appearance)
     }
   }
 

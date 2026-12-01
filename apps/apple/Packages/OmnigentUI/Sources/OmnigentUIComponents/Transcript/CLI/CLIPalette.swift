@@ -320,6 +320,7 @@ extension View {
 }
 
 private struct CLIPaletteProvider: ViewModifier {
+  @Environment(\.cliPalette) private var inheritedPalette
   @Environment(\.omnigentTheme) private var theme
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
@@ -327,16 +328,13 @@ private struct CLIPaletteProvider: ViewModifier {
 
   func body(content: Content) -> some View {
     let dark = colorScheme == .dark
-    if appearance.isCLI {
-      let palette = CLIPaletteCache.palette(
-        theme: theme, dark: dark, increasedContrast: contrast == .increased)
-      content
-        .environment(\.cliPalette, palette)
-        .environment(
-          \.omnigentTheme, CLIPaletteCache.canvasTheme(theme, palette: palette, dark: dark))
-    } else {
-      content
-    }
+    let palette =
+      appearance.isCLI
+      ? CLIPaletteCache.palette(theme: theme, dark: dark, increasedContrast: contrast == .increased)
+      : inheritedPalette
+    let canvas =
+      appearance.isCLI ? CLIPaletteCache.canvasTheme(theme, palette: palette, dark: dark) : theme
+    return content.environment(\.cliPalette, palette).environment(\.omnigentTheme, canvas)
   }
 }
 

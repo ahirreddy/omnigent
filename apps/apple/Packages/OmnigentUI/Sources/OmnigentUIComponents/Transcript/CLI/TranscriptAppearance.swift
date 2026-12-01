@@ -210,10 +210,7 @@ struct TranscriptColumn: ViewModifier {
 
   private var gutter: CGFloat {
     if appearance.isCLI {
-      // The `•` and `›` markers hang in the gutter, so it always fits two characters.
-      let markers = size.character * CGFloat(CLIMetrics.markerColumns)
-      let minimum = layoutWidth == .compact ? CLIMetrics.compactGutter : CLIMetrics.gutter
-      return max(minimum, markers + Theme.Spacing.extraSmall)
+      return CLIMetrics.gutter(points: size.points, layoutWidth: layoutWidth)
     }
     return layoutWidth == .compact ? Theme.Spacing.compactGutter : Theme.Spacing.gutter
   }
@@ -221,6 +218,11 @@ struct TranscriptColumn: ViewModifier {
 
 /// CLI layout metrics, in points.
 nonisolated enum CLIMetrics {
+  @MainActor static func gutter(points: CGFloat, layoutWidth: LayoutWidth) -> CGFloat {
+    let markers = points * CLIFontSize.characterRatio * CGFloat(markerColumns)
+    return max(layoutWidth == .compact ? compactGutter : gutter, markers + Theme.Spacing.extraSmall)
+  }
+
   /// Horizontal padding at regular width.
   static let gutter: CGFloat = 16
   /// Horizontal padding at compact width.
@@ -231,4 +233,34 @@ nonisolated enum CLIMetrics {
   static let bandPadding: CGFloat = 14
   /// The width of the `•` / `›` marker column, in character widths.
   static let markerColumns = 2
+}
+
+/// The native CLI text column, including space for turn markers and the regular-width rail.
+struct TranscriptTableCLIColumn: Equatable {
+  let leading: CGFloat
+  let width: CGFloat
+
+  init(
+    rowWidth: CGFloat, points: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat,
+    scale: CGFloat, snap: CGFloat? = nil, contentCeiling: CGFloat? = nil
+  ) {
+    let gutter = CLIMetrics.gutter(points: points, layoutWidth: layoutWidth)
+    let rail = layoutWidth == .regular ? TurnRail.restingEdge : 0
+    let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
+    var content = max(0, min(limit, rowWidth - 2 * gutter - rail))
+    var placed = content
+    if let snap {
+      if let contentCeiling, content >= contentCeiling {
+        content = contentCeiling
+      } else if content < limit {
+        content = (content / snap).rounded(.down) * snap
+        placed = content
+      }
+    }
+    let padded = placed + 2 * gutter + rail
+    let origin = max(0, (rowWidth - padded) / 2) + gutter + rail
+    let scale = max(1, scale)
+    leading = (origin * scale).rounded() / scale
+    width = content
+  }
 }
