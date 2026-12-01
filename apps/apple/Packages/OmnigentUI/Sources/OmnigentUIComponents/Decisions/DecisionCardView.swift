@@ -192,22 +192,8 @@ public struct DecisionCardView: View {
           act: act(_:))
       }
     case .choice(_, let options):
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-        ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-          Button {
-            act(.answer(value: option))
-          } label: {
-            Text(option)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
-          .buttonStyle(.bordered)
-          .tint(.primary)
-          .controlSize(.large)
-          .disabled(!canRespond)
-          .accessibilityIdentifier("\(idPrefix)decision-option-\(card.id)-\(index)")
-        }
-        dismissButton
-      }
+      DecisionOptions(
+        options: options, cardID: card.id, expanded: true, enabled: canRespond, act: act(_:))
     case .form(let fields):
       formControls(fields)
     case .externalPage(let address):

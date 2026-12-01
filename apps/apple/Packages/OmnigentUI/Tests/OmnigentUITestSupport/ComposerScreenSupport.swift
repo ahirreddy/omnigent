@@ -164,7 +164,10 @@
 
     /// Every control in reading order, on the current state of the view.
     private var freshControls: [CGRect] {
-      controlFrames(including: { ($0 as? ComposerActionButton)?.isEnabled == true })
+      controlFrames { view in
+        (view as? ComposerActionButton)?.isEnabled == true
+          || (view as? MacDecisionButton)?.isEnabled == true
+      }
     }
 
     /// The buttons and fields in reading order, without the borderless menus. A disabled plain

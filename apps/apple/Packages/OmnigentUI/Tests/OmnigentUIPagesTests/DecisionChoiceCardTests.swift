@@ -144,6 +144,35 @@
       }
     }
 
+    @Test("Narrowing an approval wraps the same buttons without losing their actions")
+    func wrappedApproval() throws {
+      var card = plan()
+      card.acceptsFeedback = true
+      let content = DecisionCardView(card: card, respond: log.respond)
+      let screen = OffscreenWindow(content.frame(width: 680), width: 700, height: 600)
+      defer { screen.close() }
+      screen.settle()
+      func button(_ id: String) throws -> MacDecisionButton {
+        try #require(
+          screen.drawnViews.compactMap { $0 as? MacDecisionButton }.first {
+            $0.accessibilityIdentifier() == id
+          })
+      }
+      let approve = try button("decision-plan-approve-card")
+      let feedback = try button("decision-plan-tell-agent-card")
+      let root = try #require(screen.window.contentView)
+      func middle(_ button: NSButton) -> CGFloat {
+        button.convert(button.bounds, to: root).midY
+      }
+      #expect(abs(middle(approve) - middle(feedback)) < 2)
+      screen.host.rootView = content.frame(width: 200)
+      screen.settle()
+      #expect(try button("decision-plan-approve-card") === approve)
+      #expect(middle(feedback) > middle(approve))
+      try screen.click(approve)
+      #expect(log.responses == [.approve])
+    }
+
     // MARK: Command-Return
 
     private func shortcutScreen(
@@ -170,6 +199,14 @@
       #expect(log.responses == [.approve])
     }
 
+    @Test("An ordinary Return does not approve a request that owns Command-Return")
+    func plainReturn() throws {
+      let screen = shortcutScreen("card")
+      defer { screen.close() }
+      _ = try screen.pressShortcut(keyCode: ComposerKey.returnKey, characters: "\r", modifiers: [])
+      #expect(log.responses.isEmpty)
+    }
+
     @Test("Command-Return does nothing on another card, or while the shortcut isn't live")
     func shortcutElsewhere() throws {
       for (owner, isLive) in [("other", true), ("card", false), (nil, true)] {
@@ -190,5 +227,92 @@
       _ = try pressCommandReturn(screen)
       #expect(log.responses.isEmpty)
     }
+  }
+
+  extension DecisionChoiceCardTests {
+    @Test("The native answer is reachable at its visible center and by accessibility")
+    func mountedOption() throws {
+      let screen = open(question)
+      defer { screen.close() }
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacDecisionButton }.first {
+          $0.accessibilityIdentifier() == "decision-option-card-1"
+        })
+      let root = try #require(screen.window.contentView)
+      let center = unsafe button.convert(
+        CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: root.superview)
+      let hit = try #require(root.hitTest(center))
+      #expect(hit === button || hit.isDescendant(of: button))
+      #expect(button.accessibilityRole() == .button)
+      #expect(button.accessibilityLabel() == "Memory" || button.accessibilityTitle() == "Memory")
+      #expect(button.accessibilityPerformPress())
+      #expect(log.responses == [.answer(value: "Memory")])
+    }
+
+    @Test("Native options retain the same buttons across updates and act on the current answers")
+    func optionReuse() throws {
+      let view = DecisionOptionsView(frame: CGRect(x: 0, y: 0, width: 240, height: 180))
+      var environment = EnvironmentValues()
+      var earlier: [DecisionResponse] = []
+      var latest: [DecisionResponse] = []
+      view.update(
+        DecisionOptions(options: ["One", "Two"], cardID: "first", expanded: true, enabled: true) {
+          earlier.append($0)
+        }, environment: environment)
+      let second = try #require(view.subviews[1] as? NSButton)
+      second.performClick(nil)
+      #expect(earlier == [.answer(value: "Two")])
+      let long = String(repeating: "Long answer ", count: 9)
+      view.update(
+        DecisionOptions(options: ["One", long], cardID: "next", expanded: true, enabled: false) {
+          latest.append($0)
+        }, environment: environment)
+      #expect(view.subviews[1] === second)
+      #expect(second.accessibilityIdentifier() == "decision-option-next-1")
+      #expect(!second.isEnabled)
+      second.performClick(nil)
+      #expect(latest.isEmpty)
+      #expect(view.size(at: 96).height > view.size(at: 240).height)
+      environment.layoutDirection = .rightToLeft
+      view.update(
+        DecisionOptions(options: ["One", "New"], cardID: "next", expanded: false, enabled: true) {
+          latest.append($0)
+        }, environment: environment)
+      view.layoutSubtreeIfNeeded()
+      #expect(second.frame.maxX <= view.subviews[0].frame.minX)
+      second.performClick(nil)
+      #expect(latest == [.answer(value: "New")])
+      #expect(earlier == [.answer(value: "Two")])
+    }
+
+    @Test("Releasing outside or after the answer changes cancels a pending click")
+    func canceledPress() throws {
+      let view = DecisionOptionsView(frame: CGRect(x: 0, y: 0, width: 180, height: 100))
+      func show(_ title: String) {
+        view.update(
+          DecisionOptions(options: [title], cardID: "card", expanded: true, enabled: true) {
+            log.responses.append($0)
+          }, environment: EnvironmentValues())
+      }
+      show("First")
+      view.layoutSubtreeIfNeeded()
+      let button = try #require(view.subviews.first as? MacDecisionButton)
+      func event(_ type: NSEvent.EventType, horizontal: CGFloat) throws -> NSEvent {
+        let location = button.convert(CGPoint(x: horizontal, y: button.bounds.midY), to: nil)
+        return try #require(
+          NSEvent.mouseEvent(
+            with: type, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+      }
+      let down = try event(.leftMouseDown, horizontal: 10)
+      button.mouseDown(with: down)
+      button.mouseDragged(with: try event(.leftMouseDragged, horizontal: -10))
+      button.mouseUp(with: try event(.leftMouseUp, horizontal: -10))
+      button.mouseDown(with: down)
+      show("Replacement")
+      button.mouseUp(with: try event(.leftMouseUp, horizontal: 10))
+      #expect(log.responses.isEmpty)
+    }
+
   }
 #endif

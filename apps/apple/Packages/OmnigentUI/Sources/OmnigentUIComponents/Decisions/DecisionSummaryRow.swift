@@ -113,15 +113,8 @@ struct DecisionSummaryRow: View {
       }
       .fixedSize()
     case .choice(_, let options):
-      FlowLayout(spacing: Theme.Spacing.small) {
-        ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-          Button(option) { act(.answer(value: option)) }
-            .buttonStyle(.bordered)
-            .tint(.primary)
-            .disabled(!canRespond)
-            .accessibilityIdentifier("\(idPrefix)decision-option-\(card.id)-\(index)")
-        }
-      }
+      DecisionOptions(
+        options: options, cardID: card.id, expanded: false, enabled: canRespond, act: act)
     case .form, .externalPage, .unsupported:
       reviewButton
     }

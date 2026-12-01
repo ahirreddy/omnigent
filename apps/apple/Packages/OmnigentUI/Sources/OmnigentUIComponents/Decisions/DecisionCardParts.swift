@@ -262,16 +262,11 @@ struct ApprovalControls: View {
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("\(idPrefix)approval-delivery-\(card.id)")
       }
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: Theme.Spacing.small) {
-          buttons
-          Spacer(minLength: 0)
-          moreMenu
-        }
-        FlowLayout(spacing: Theme.Spacing.small) {
-          buttons
-          moreMenu
-        }
+      ApprovalActionLayout(
+        hasMenu: !availability.widening.isEmpty, wrapped: FlowLayout(spacing: Theme.Spacing.small)
+      ) {
+        buttons
+        moreMenu
       }
       if draft.isComposingFeedback { feedbackComposer }
     }
@@ -287,29 +282,40 @@ struct ApprovalControls: View {
       ) { act(.approve) }
     }
     if availability.canReject {
-      Button {
-        act(.decline)
-      } label: {
-        Text(availability.rejectTitle).frame(minWidth: 64)
-      }
-      .buttonStyle(.bordered)
-      .tint(.primary)
-      .controlSize(.large)
-      .disabled(!canRespond)
-      .accessibilityIdentifier(id("decline", plan: "decline"))
+      secondaryAction(
+        availability.rejectTitle, identifier: id("decline", plan: "decline"),
+        borderless: false
+      ) { act(.decline) }
     }
     if availability.canTellAgent, !draft.isComposingFeedback {
-      Button("Tell the agent instead") {
+      secondaryAction(
+        String(localized: "Tell the agent instead"),
+        identifier: id("tell-agent", plan: "tell-agent"),
+        borderless: true, hint: "Rejects this request and sends your reply to the agent"
+      ) {
         draft.isComposingFeedback = true
         feedbackFocused = true
       }
-      .buttonStyle(.borderless)
-      .tint(.primary)
-      .controlSize(.large)
-      .disabled(!canRespond)
-      .accessibilityHint("Rejects this request and sends your reply to the agent")
-      .accessibilityIdentifier(id("tell-agent", plan: "tell-agent"))
     }
+  }
+
+  @ViewBuilder private func secondaryAction(
+    _ title: String, identifier: String, borderless: Bool, hint: String? = nil,
+    action: @escaping () -> Void
+  ) -> some View {
+    #if os(macOS)
+      MacDecisionActionButton(
+        title: title, enabled: canRespond, shortcut: false, identifier: identifier,
+        large: true, prominent: false, borderless: borderless, hint: hint, action: action)
+    #else
+      let button = Button(action: action) { Text(title).frame(minWidth: borderless ? 0 : 64) }
+        .controlSize(.large)
+        .tint(.primary)
+        .disabled(!canRespond)
+        .accessibilityIdentifier(identifier)
+        .accessibilityHint(hint ?? "")
+      if borderless { button.buttonStyle(.borderless) } else { button.buttonStyle(.bordered) }
+    #endif
   }
 
   @ViewBuilder private var moreMenu: some View {

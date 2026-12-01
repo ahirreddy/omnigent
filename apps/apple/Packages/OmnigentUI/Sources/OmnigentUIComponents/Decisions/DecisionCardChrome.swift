@@ -14,34 +14,31 @@ struct ApproveButton: View {
   let action: () -> Void
 
   var body: some View {
-    if isProminent {
-      button.buttonStyle(.borderedProminent).tint(Theme.accent)
-    } else {
-      button.buttonStyle(.bordered).tint(.primary)
-    }
+    #if os(macOS)
+      MacDecisionActionButton(
+        title: title, enabled: isEnabled, shortcut: ownsShortcut, identifier: identifier,
+        large: controlSize == .large, prominent: isProminent, action: action)
+    #else
+      if isProminent {
+        button.buttonStyle(.borderedProminent).tint(Theme.accent)
+      } else {
+        button.buttonStyle(.bordered).tint(.primary)
+      }
+    #endif
   }
 
-  private var button: some View {
-    Button(action: action) {
-      HStack(spacing: Theme.Spacing.small) {
-        Text(title)
-        #if os(macOS)
-          if ownsShortcut {
-            Text(verbatim: "\u{2318}\u{21A9}")
-              .font(.caption.weight(.medium))
-              .opacity(0.75)
-              .accessibilityHidden(true)
-          }
-        #endif
+  #if !os(macOS)
+    private var button: some View {
+      Button(action: action) {
+        Text(title).frame(minWidth: 64)
       }
-      .frame(minWidth: 64)
+      .controlSize(controlSize)
+      .keyboardShortcut(ownsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
+      .disabled(!isEnabled)
+      .help(ownsShortcut ? "\(title) (Command-Return)" : title)
+      .accessibilityIdentifier(identifier)
     }
-    .controlSize(controlSize)
-    .keyboardShortcut(ownsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
-    .disabled(!isEnabled)
-    .help(ownsShortcut ? "\(title) (Command-Return)" : title)
-    .accessibilityIdentifier(identifier)
-  }
+  #endif
 }
 
 /// The card's status line: read-only, sending, answered or failed.
@@ -114,6 +111,47 @@ struct DecisionStateGlyph: View {
     case .answered: Theme.success
     case .failed: Theme.failure
     case .pending, .resolving: .approval
+    }
+  }
+}
+
+/// Fits a single set of controls, so approving and tabbing reach the same button after a resize.
+struct ApprovalActionLayout: Layout {
+  let hasMenu: Bool
+  let wrapped: FlowLayout
+
+  func makeCache(subviews: Subviews) -> [CGSize] {
+    subviews.map { $0.sizeThatFits(.unspecified) }
+  }
+
+  private func idealWidth(_ sizes: [CGSize]) -> CGFloat {
+    sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * wrapped.spacing
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize
+  {
+    let ideal = idealWidth(cache)
+    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal
+    if ideal <= width { return CGSize(width: width, height: cache.map(\.height).max() ?? 0) }
+    var unused: Void = ()
+    return wrapped.sizeThatFits(proposal: proposal, subviews: subviews, cache: &unused)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]
+  ) {
+    guard idealWidth(cache) <= bounds.width else {
+      var unused: Void = ()
+      wrapped.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &unused)
+      return
+    }
+    var leading = bounds.minX
+    for index in subviews.indices {
+      let size = cache[index]
+      if hasMenu, index == subviews.count - 1 { leading = bounds.maxX - size.width }
+      subviews[index].place(
+        at: CGPoint(x: leading, y: bounds.midY - size.height / 2), proposal: ProposedViewSize(size))
+      leading += size.width + wrapped.spacing
     }
   }
 }

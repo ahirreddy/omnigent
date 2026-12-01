@@ -1,0 +1,247 @@
+import SwiftUI
+
+#if os(macOS)
+  import AppKit
+  typealias DecisionOptionsBase = NSView
+  private typealias OptionButton = MacDecisionButton
+#else
+  import UIKit
+  typealias DecisionOptionsBase = UIView
+  private typealias OptionButton = UIButton
+#endif
+
+/// Both the inline question and compact dock send the exact answer supplied by the agent.
+struct DecisionOptions {
+  let options: [String]
+  let cardID: String
+  let expanded: Bool
+  let enabled: Bool
+  let act: (DecisionResponse) -> Void
+
+}
+
+#if os(macOS)
+  extension DecisionOptions: NSViewRepresentable {
+    func makeNSView(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
+    func updateNSView(_ view: DecisionOptionsView, context: Context) {
+      view.update(self, environment: context.environment)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DecisionOptionsView, context: Context)
+      -> CGSize?
+    {
+      nsView.size(at: proposal.width)
+    }
+  }
+#else
+  extension DecisionOptions: UIViewRepresentable {
+    func makeUIView(context: Context) -> DecisionOptionsView { DecisionOptionsView(frame: .zero) }
+    func updateUIView(_ view: DecisionOptionsView, context: Context) {
+      view.update(self, environment: context.environment)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DecisionOptionsView, context: Context)
+      -> CGSize?
+    {
+      uiView.size(at: proposal.width)
+    }
+  }
+#endif
+
+final class DecisionOptionsView: DecisionOptionsBase {
+  private var buttons: [OptionButton] = []
+  private var answers: [String] = []
+  private var prefix = ""
+  private var cancelID: String?
+  private var titles: [String] = []
+  private var expanded = false
+  private var rightToLeft = false
+  private var font = PlatformFont.systemFont(ofSize: 13)
+  private var act: ((DecisionResponse) -> Void)?
+  private var enabled = true
+  private struct Arrangement {
+    var width: CGFloat?
+    var frames: [CGRect]
+    var size: CGSize
+  }
+  private var layoutCache: Arrangement?
+
+  func update(_ request: DecisionOptions, environment: EnvironmentValues) {
+    act = request.act
+    let expanded = request.expanded
+    let enabled = request.enabled && environment.isEnabled
+    let options = request.options
+    let id = "\(environment.decisionIDPrefix)decision-option-\(request.cardID)-"
+    let cancelID =
+      expanded ? "\(environment.decisionIDPrefix)decision-cancel-\(request.cardID)" : nil
+    #if os(macOS)
+      let size = NSFont.systemFontSize(for: expanded ? .large : .regular)
+      let nextFont = NSFont.systemFont(ofSize: size)
+    #else
+      let traits = UITraitCollection(
+        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+      let nextFont = UIFont.preferredFont(
+        forTextStyle: expanded ? .body : .subheadline, compatibleWith: traits)
+    #endif
+    let rtl = environment.layoutDirection == .rightToLeft
+    guard
+      answers != options || id != prefix || self.cancelID != cancelID || self.expanded != expanded
+        || self.enabled != enabled
+        || rightToLeft != rtl || nextFont != font
+    else { return }
+    answers = options
+    prefix = id
+    self.cancelID = cancelID
+    titles = options
+    if cancelID != nil { titles.append(String(localized: "Cancel")) }
+    self.expanded = expanded
+    self.enabled = enabled
+    rightToLeft = rtl
+    font = nextFont
+
+    while buttons.count > titles.count { buttons.removeLast().removeFromSuperview() }
+    for (index, answer) in titles.enumerated() {
+      let cancels = index == options.count
+      let identifier = cancels ? cancelID : "\(id)\(index)"
+      configure(
+        button(at: index), title: answer, identifier: identifier, cancels: cancels,
+        environment: environment)
+    }
+    #if os(macOS)
+      needsLayout = true
+    #else
+      setNeedsLayout()
+    #endif
+    layoutCache = nil
+    invalidateIntrinsicContentSize()
+  }
+
+  private func button(at index: Int) -> OptionButton {
+    if index == buttons.count {
+      #if os(macOS)
+        let button = MacDecisionButton(frame: .zero)
+        button.onPress = { [weak self] in self?.choose($0) }
+        button.cell?.wraps = true
+        button.lineBreakMode = .byWordWrapping
+      #else
+        let button = UIButton(configuration: .gray())
+        button.addTarget(self, action: #selector(choose(_:)), for: .primaryActionTriggered)
+      #endif
+      button.tag = index
+      addSubview(button)
+      buttons.append(button)
+    }
+    return buttons[index]
+  }
+
+  private func configure(
+    _ button: OptionButton, title answer: String, identifier: String?, cancels: Bool,
+    environment: EnvironmentValues
+  ) {
+    #if os(macOS)
+      button.secondary = cancels
+      button.applyTint(nil, enabled: enabled)
+      button.contentTintColor = cancels ? .secondaryLabelColor : .labelColor
+      button.controlSize = expanded ? .large : .regular
+      button.font = cancels ? .preferredFont(forTextStyle: .callout) : font
+      button.identify(identifier, title: answer)
+      button.setAccessibilityLabel(answer)
+      button.alignment = expanded ? (rightToLeft ? .right : .left) : .center
+    #else
+      let traits = UITraitCollection(
+        preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
+      button.isEnabled = enabled
+      var title = AttributedString(answer)
+      title.font = cancels ? .preferredFont(forTextStyle: .callout, compatibleWith: traits) : font
+      var configuration = cancels ? UIButton.Configuration.plain() : .gray()
+      configuration.titleLineBreakMode = .byWordWrapping
+      configuration.contentInsets = .init(top: 4, leading: 12, bottom: 4, trailing: 12)
+      configuration.baseForegroundColor = cancels ? .secondaryLabel : .label
+      configuration.attributedTitle = title
+      button.configuration = configuration
+      button.contentHorizontalAlignment = expanded ? (rightToLeft ? .right : .left) : .center
+      button.accessibilityIdentifier = identifier
+    #endif
+  }
+
+  @objc private func choose(_ sender: OptionButton) {
+    guard enabled, buttons.indices.contains(sender.tag), buttons[sender.tag] === sender else {
+      return
+    }
+    if sender.tag == answers.count {
+      act?(.decline)
+    } else {
+      act?(.answer(value: answers[sender.tag]))
+    }
+  }
+
+  func size(at proposedWidth: CGFloat?) -> CGSize {
+    layout(at: proposedWidth).size
+  }
+
+  private func layout(at proposedWidth: CGFloat?) -> Arrangement {
+    let spacing = Theme.Spacing.small
+    let limit = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
+    if let layoutCache, layoutCache.width == limit {
+      return layoutCache
+    }
+    var frames: [CGRect] = []
+    var leading: CGFloat = 0
+    var top: CGFloat = 0
+    var height: CGFloat = 0
+    var widest: CGFloat = 0
+    for (index, button) in buttons.enumerated() {
+      var natural = button.intrinsicContentSize
+      #if os(macOS)
+        natural.width += 24
+      #endif
+      let cancels = index == answers.count
+      let fillsWidth = expanded && !cancels
+      let width = fillsWidth ? (limit ?? natural.width) : min(limit ?? natural.width, natural.width)
+      let textWidth = max(1, width - 24)
+      let wrapped = NSAttributedString(string: titles[index], attributes: [.font: font])
+        .boundingRect(
+          with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+          options: [.usesLineFragmentOrigin, .usesFontLeading],
+          context: nil)
+      #if os(macOS)
+        let minimum: CGFloat = cancels ? 20 : (expanded ? 32 : 24)
+      #else
+        let minimum: CGFloat = 44
+      #endif
+      let buttonHeight = max(minimum, natural.height, ceil(wrapped.height) + 8)
+      if index > 0, expanded || leading + width > (limit ?? .infinity) {
+        leading = 0
+        top += height + spacing
+        height = 0
+      }
+      frames.append(CGRect(x: leading, y: top, width: width, height: buttonHeight))
+      widest = max(widest, leading + width)
+      leading += width + spacing
+      height = max(height, buttonHeight)
+    }
+    let size = CGSize(width: widest, height: top + height)
+    let result = Arrangement(width: limit, frames: frames, size: size)
+    layoutCache = result
+    return result
+  }
+
+  private func placeButtons() {
+    for (button, frame) in zip(buttons, layout(at: bounds.width).frames) {
+      var frame = frame
+      if rightToLeft { frame.origin.x = bounds.width - frame.maxX }
+      button.frame = frame
+    }
+  }
+
+  #if os(macOS)
+    override var isFlipped: Bool { true }
+    override func layout() {
+      super.layout()
+      placeButtons()
+    }
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      placeButtons()
+    }
+  #endif
+}
