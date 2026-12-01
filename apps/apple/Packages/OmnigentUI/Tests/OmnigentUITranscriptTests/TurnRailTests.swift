@@ -4,6 +4,7 @@ import Testing
 @testable import OmnigentUIComponents
 
 #if os(iOS)
+  import OmnigentViewTesting
   import UIKit
 #endif
 
@@ -206,39 +207,104 @@ extension TurnRailTests {
   }
 
   #if os(iOS)
-    @Test("A short iPad rail can still be pulled to load earlier turns")
+    @Test("Short iPad histories can be pulled for earlier turns")
     func nativeShortHistory() throws {
       let view = TurnRailMobileScroll()
       let content = rail(0..<2, active: 0)
-      view.frame.size = CGSize(width: TurnRail.width, height: content.documentHeight)
+      let window = try InProcessWindow(
+        view: view, width: TurnRail.width, height: content.documentHeight)
+      defer { window.close() }
       view.show(content, enabled: true, reduceMotion: true)
       view.layoutIfNeeded()
-      let collection = try #require(view.subviews.compactMap { $0 as? UICollectionView }.first)
-      #expect(collection.numberOfItems(inSection: 0) == 2)
-      #expect(collection.alwaysBounceVertical)
-      #expect(!collection.showsVerticalScrollIndicator)
+      let scroll = try #require(window.views(UIScrollView.self).first)
+      let document = try #require(window.views(TurnRailMobileTicks.self).first)
+      #expect(document.accessibilityElementCount() == 2)
+      #expect(
+        scroll.alwaysBounceVertical && !scroll.scrollsToTop && !scroll.showsVerticalScrollIndicator)
     }
 
-    @Test("A reused iPad tick keeps its button and updates its VoiceOver state and jump target")
+    @Test("Paging preserves the active tick and the VoiceOver target throughout a long history")
     func nativeTouchTarget() throws {
-      let cell = TurnRailMobileCell(frame: CGRect(x: 0, y: 0, width: 16, height: 8))
+      let view = TurnRailMobileScroll()
+      let window = try InProcessWindow(view: view, width: TurnRail.width, height: 288)
+      defer { window.close() }
+      let document = try #require(window.views(TurnRailMobileTicks.self).first)
+      let scroll = try #require(window.views(UIScrollView.self).first)
       var jumps: [String] = []
-      cell.jump = { jumps.append($0) }
-      let first = TranscriptTurn(id: "first", text: "First turn")
-      let next = TranscriptTurn(id: "next", text: "Next turn")
-      cell.show(first, active: true, hovered: false, enabled: true)
-      let button = try #require(cell.accessibilityElements?.first as? UIButton)
-      #expect(button.accessibilityTraits.contains(.selected))
+      func show(_ ids: Range<Int>, enabled: Bool) {
+        let model = rail(ids, active: 750)
+        let content = TurnRailContent(
+          turns: model.turns, indices: model.indices, activeID: model.activeID,
+          hoveredID: nil, jump: { jumps.append($0) }, offsetChanged: { _ in }, loadOlder: {})
+        view.show(content, enabled: enabled, reduceMotion: true)
+        view.layoutIfNeeded()
+      }
+      show(0..<1500, enabled: true)
+      let active = try #require(document.accessibilityElement(at: 750) as? UIAccessibilityElement)
+      let distant = try #require(document.accessibilityElement(at: 1490) as? UIAccessibilityElement)
+      let button = try #require(
+        window.views(UIButton.self).first {
+          $0.accessibilityIdentifier == TurnRailContent.identifier("750")
+        })
+      let previousY = button.convert(button.bounds, to: scroll.superview).midY
+      #expect(active.accessibilityTraits.contains(.selected))
+      #expect(distant.accessibilityLabel == TurnRailContent.label("Turn 1490"))
       button.sendActions(for: .primaryActionTriggered)
-      cell.show(next, active: false, hovered: true, enabled: true)
-      #expect(cell.accessibilityElements?.first as? UIButton === button)
-      #expect(button.accessibilityLabel == "Jump to: Next turn")
-      #expect(button.accessibilityIdentifier == "turn-rail-tick-next")
-      #expect(!button.accessibilityTraits.contains(.selected))
-      button.sendActions(for: .primaryActionTriggered)
-      cell.show(next, active: false, hovered: false, enabled: false)
-      button.sendActions(for: .primaryActionTriggered)
-      #expect(jumps == ["first", "next"])
+      show(-100..<1500, enabled: true)
+      #expect(document.accessibilityElementCount() == 1600)
+      #expect(document.index(ofAccessibilityElement: distant) == 1590)
+      #expect(document.accessibilityElement(at: 1590) as? UIAccessibilityElement === distant)
+      #expect(document.accessibilityElement(at: 850) as? UIAccessibilityElement === active)
+      #expect(abs(button.convert(button.bounds, to: scroll.superview).midY - previousY) < 1)
+      #expect(window.views(UIButton.self).count < 50)
+      #expect(distant.accessibilityActivate())
+      show(-100..<1500, enabled: false)
+      #expect(distant.accessibilityTraits.contains(.notEnabled))
+      #expect(!distant.accessibilityActivate())
+      distant.accessibilityElementDidBecomeFocused()
+      #expect(scroll.bounds.contains(distant.accessibilityFrameInContainerSpace))
+      let nowVisible = try #require(
+        window.views(UIButton.self).first {
+          $0.accessibilityIdentifier == TurnRailContent.identifier("1490")
+        })
+      nowVisible.sendActions(for: .primaryActionTriggered)
+      #expect(jumps == ["750", "1490"])
+      show(0..<3, enabled: true)
+      #expect(abs(scroll.contentOffset.y) < 1)
+      #expect(window.views(UIButton.self).count == 3)
+      #expect(document.index(ofAccessibilityElement: distant) == NSNotFound)
+      #expect(!distant.accessibilityActivate())
+    }
+
+    @Test("Repeated turn IDs keep distinct accessible rows and follow the current action")
+    func repeatedTurnAccessibility() throws {
+      let view = TurnRailMobileScroll()
+      let window = try InProcessWindow(view: view, width: TurnRail.width, height: 288)
+      defer { window.close() }
+      let document = try #require(window.views(TurnRailMobileTicks.self).first)
+      let turns = ["First", "Second"].map { TranscriptTurn(id: "repeat", text: $0) }
+      let model = TurnRailModel()
+      model.setTurns(turns)
+      var jumps = [String]()
+      func show(prefix: String) {
+        view.show(
+          TurnRailContent(
+            turns: turns, indices: model.indices, activeID: nil, hoveredID: nil,
+            jump: { jumps.append(prefix + $0) }, offsetChanged: { _ in }, loadOlder: {}),
+          enabled: true, reduceMotion: true)
+        view.layoutIfNeeded()
+      }
+      show(prefix: "old-")
+      let first = try #require(document.accessibilityElement(at: 0) as? UIAccessibilityElement)
+      let second = try #require(document.accessibilityElement(at: 1) as? UIAccessibilityElement)
+      #expect(first !== second)
+      #expect(second.accessibilityLabel == TurnRailContent.label("Second"))
+      #expect(document.index(ofAccessibilityElement: second) == 1)
+      document.semanticContentAttribute = .forceRightToLeft
+      show(prefix: "latest-")
+      #expect(second.accessibilityFrameInContainerSpace.minX == 0)
+      #expect(second.accessibilityActivate())
+      #expect(jumps == ["latest-repeat"])
     }
   #endif
 }

@@ -16,6 +16,13 @@ struct TurnRailContent {
     String(localized: "Jump to: \(text.prefix(80))")
   }
 
+  @MainActor static func visibleRange(in viewport: CGRect, count: Int, overscan: Int) -> Range<Int>
+  {
+    let lower = max(0, min(count, Int(floor(viewport.minY / TurnRail.pitch)) - overscan))
+    let upper = max(lower, min(count, Int(ceil(viewport.maxY / TurnRail.pitch)) + overscan))
+    return lower..<upper
+  }
+
   var documentHeight: CGFloat { 2 * TurnRail.fade + CGFloat(turns.count) * TurnRail.pitch }
   var markedID: String? { hoveredID == nil ? activeID : nil }
 }

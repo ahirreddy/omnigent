@@ -87,16 +87,14 @@
       private func tile() {
         guard let clip else { return }
         let viewport = convert(clip.bounds, from: clip)
-        let pitch = TurnRail.pitch
-        let lower = max(0, min(turns.count, Int(floor(viewport.minY / pitch)) - Self.overscan))
-        let upper = max(lower, min(turns.count, Int(ceil(viewport.maxY / pitch)) + Self.overscan))
-        let range = lower..<upper
+        let range = TurnRailContent.visibleRange(
+          in: viewport, count: turns.count, overscan: Self.overscan)
         guard drawnRange != range else { return }
         drawnRange = range
         let rows = turns[range]
         var reusable = inactiveButtons(excluding: Set(rows.map(\.id)))
         for (offset, turn) in rows.enumerated() {
-          let rect = frame(at: lower + offset)
+          let rect = frame(at: range.lowerBound + offset)
           let button: Tick
           if let existing = buttons[turn.id] {
             button = existing
