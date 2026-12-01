@@ -220,6 +220,10 @@
       let menu = try #require(try screen.contextMenuUnder(point))
       try screen.choose("Copy Path", in: menu)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == groups[20].path)
+      screen.window.setContentSize(.init(width: 480, height: 590))
+      await flush(screen)
+      #expect(scroll.frame.width == 480)
+      #expect(scroll.frame.maxY <= screen.host.bounds.height)
       let origin = scroll.contentView.bounds.minY
       var updated = groups
       updated[0].matches[0].text = "renamed"

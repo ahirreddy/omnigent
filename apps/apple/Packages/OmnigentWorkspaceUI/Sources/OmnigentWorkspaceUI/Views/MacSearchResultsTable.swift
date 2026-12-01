@@ -13,6 +13,14 @@
 
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
+      -> CGSize?
+    {
+      let size = proposal.replacingUnspecifiedDimensions()
+      guard size.width.isFinite, size.height.isFinite else { return nil }
+      return size
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
       context.coordinator.update(self, environment: context.environment)
     }
