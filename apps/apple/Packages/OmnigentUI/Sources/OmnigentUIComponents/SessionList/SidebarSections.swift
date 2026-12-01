@@ -77,13 +77,15 @@ nonisolated enum SidebarSections {
   }
 
   static func sessions(
-    of project: SessionProject, in state: SidebarViewState, index: SidebarFamilies.Index
+    of project: SessionProject, in state: SidebarViewState, index: SidebarFamilies.Index,
+    ordered: Bool = true
   )
     -> [SessionSummary]
   {
     let sessions = project.sessionIds.compactMap { id in
       index.pinnedIDs.contains(id) ? nil : index.loaded[id]
     }
+    guard ordered else { return sessions }
     let group = SessionGroup.project(project.id)
     let sort = state.sort(of: group)
     // A project's sessions arrive most recent first: the list's own order.

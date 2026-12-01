@@ -1,13 +1,13 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import SwiftUI
 
   struct MacSidebarNavigationSource {
     let item: SidebarNavigationItem
     let label: SidebarNavigationItem.LabelInfo
     let selected: Bool
-    var badge: (@MainActor () -> String?)?
+    var snapshotBadge: String?
+    var liveBadge: (@MainActor () -> String?)?
     var toggle: (@MainActor () -> Void)?
     var help: String?
     var hint: String?
@@ -23,17 +23,17 @@
       let live = actions.live
       switch item {
       case .inbox:
-        let fallback = state.counts.inboxBadge
-        badge = { if let live { live.inboxBadge() } else { fallback } }
+        snapshotBadge = state.counts.inboxBadge
+        if let live { liveBadge = { live.inboxBadge() } }
       case .filter(let filter):
         guard let set = actions.setQuickFilter else { return nil }
         let active = selected
-        let fallback = state.list.filterCounts[filter]
-        badge = {
-          let count = if let live { live.filterCount(filter) } else { fallback }
+        func badgeText(_ count: Int?) -> String? {
           guard let count, count > 0 else { return nil }
-          return "\(count)"
+          return String(count)
         }
+        snapshotBadge = badgeText(state.list.filterCounts[filter])
+        if let live { liveBadge = { badgeText(live.filterCount(filter)) } }
         toggle = { set(active ? nil : filter) }
         help = filter.sidebarHelp(active: active)
         hint = filter.sidebarHint(active: active)
@@ -48,8 +48,7 @@
       var badge = NSFont.preferredFont(forTextStyle: .caption1).pointSize
     }
 
-    @Observable fileprivate final class Watch { var generation = 0 }
-    private let watch = Watch()
+    private let observation = MacSidebarCellObservation()
     let button = MacSidebarNavigationButton()
     private var source: MacSidebarNavigationSource?
 
@@ -72,30 +71,26 @@
       _ source: MacSidebarNavigationSource, environment: EnvironmentValues, fonts: Fonts,
       select: @escaping @MainActor () -> Void
     ) {
-      watch.generation += 1
+      let reused = self.source?.item != source.item
       self.source = source
       button.show(source, environment: environment, fonts: fonts, press: source.toggle ?? select)
-      observeBadge()
+      if reused || source.liveBadge == nil { button.showBadge(source.snapshotBadge) }
+      if let liveBadge = source.liveBadge {
+        observation.observe(liveBadge) { [weak button] value in button?.showBadge(value) }
+      } else {
+        observation.cancel()
+      }
     }
 
-    private func observeBadge() {
-      guard let read = source?.badge else {
-        button.showBadge(nil)
-        return
-      }
-      let generation = watch.generation
-      let badge = withObservationTracking {
-        _ = watch.generation
-        return read()
-      } onChange: { [weak self] in
-        MainRunLoop.perform { [weak self] in
-          MainActor.assumeIsolated {
-            guard let self, self.watch.generation == generation else { return }
-            self.observeBadge()
-          }
-        }
-      }
-      button.showBadge(badge)
+    override func viewWillDraw() {
+      observation.startIfNeeded()
+      super.viewWillDraw()
+    }
+
+    override func prepareForReuse() {
+      super.prepareForReuse()
+      observation.cancel()
+      source = nil
     }
 
     // Destination clicks belong to the table, including its first-responder and bulk selection.

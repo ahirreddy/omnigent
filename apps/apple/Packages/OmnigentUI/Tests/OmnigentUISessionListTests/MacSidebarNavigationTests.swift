@@ -74,20 +74,20 @@
         try #require(
           MacSidebarNavigationSource(item, state: state, selection: nil, actions: actions))
       }
-      #expect(try face(.inbox).badge?() == "21")
-      #expect(try face(.filter(.running)).badge?() == "8")
+      #expect(try face(.inbox).snapshotBadge == "21")
+      #expect(try face(.filter(.running)).snapshotBadge == "8")
       let source = SidebarLiveSource()
       source.counts = SidebarCounts(inbox: 3, inboxIsAtLeast: true)
       actions.live = source.live
       let inbox = try face(.inbox)
       let running = try face(.filter(.running))
-      #expect(inbox.badge?() == "3+" && running.badge?() == nil)
+      #expect(inbox.liveBadge?() == "3+" && running.liveBadge?() == nil)
       source.counts.inbox = 0
       source.counts.filters[.running] = 13
-      #expect(inbox.badge?() == "+" && running.badge?() == "13")
+      #expect(inbox.liveBadge?() == "+" && running.liveBadge?() == "13")
       source.counts.inboxIsAtLeast = false
       source.counts.filters[.running] = 0
-      #expect(inbox.badge?() == nil && running.badge?() == nil)
+      #expect(inbox.liveBadge?() == nil && running.liveBadge?() == nil)
     }
 
     @Test("A reused navigation cell keeps its button and replaces both its action and badge")

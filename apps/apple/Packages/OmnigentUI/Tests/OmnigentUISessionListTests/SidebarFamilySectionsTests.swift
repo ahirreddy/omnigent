@@ -30,6 +30,26 @@ struct SidebarFamilySectionsTests {
     #expect(index.loaded[original.id] == original)
   }
 
+  @Test("A closed project's marker uses loaded unpinned members without family ordering")
+  func collapsedProjectMembers() {
+    var state = FamilyFixture.state()
+    state.list.unreadIds = ["impl"]
+    var project = work
+    project.sessionIds.append("missing")
+    let index = SidebarFamilies.Index(state.list.sessions)
+    let collapsed = SidebarSections.sessions(of: project, in: state, index: index, ordered: false)
+    let expanded = SidebarSections.sessions(of: project, in: state, index: index)
+    #expect(ids(collapsed) == ["impl", "solo", "coord", "review"])
+    #expect(ids(expanded) == ["coord", "impl", "review", "solo"])
+    #expect(SidebarMarker.strongest(collapsed.map(state.rowContent)) == .unread)
+    let pinned = FamilyFixture.pinnedState
+    #expect(
+      ids(
+        SidebarSections.sessions(
+          of: project, in: pinned, index: .init(pinned.list.sessions),
+          ordered: false)) == ["solo"])
+  }
+
   @Test("A pinned family shows whole in Pinned, nested, and leaves its folder and the list")
   func pinnedFamily() {
     var state = FamilyFixture.pinnedState

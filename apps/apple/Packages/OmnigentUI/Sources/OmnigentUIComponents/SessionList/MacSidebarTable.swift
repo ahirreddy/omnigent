@@ -279,12 +279,17 @@
     }
   }
 
+  private struct MacSidebarHostedContent: View {
+    let row: MacSidebarTable.Row
+    var body: some View { VStack(alignment: .leading, spacing: 0) { row.content() } }
+  }
+
   final class MacSidebarCell: NSTableCellView {
     let host = NSHostingView(rootView: AnyView(EmptyView()))
 
     func show(_ row: MacSidebarTable.Row, environment: EnvironmentValues, hovered: Bool = false) {
       host.rootView = AnyView(
-        VStack(alignment: .leading, spacing: 0) { row.content() }
+        MacSidebarHostedContent(row: row)
           .frame(maxWidth: .infinity, minHeight: Theme.Control.sidebarRow, alignment: .leading)
           .padding(.horizontal, Theme.Spacing.medium)
           .id(row.id)

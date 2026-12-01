@@ -59,12 +59,19 @@
         selection == state.destination(of: summary) || state.gridSessions.contains(summary.id)
       let snapshot = state.rowContent(summary)
       let drag = rowDrag(summary, family: place.family)
-      return MacSidebarSessionSource(selected: selected, drag: drag, box: box) {
-        let row = snapshot.current(live: actions.live, showsDraft: !selected)
-        return sessionRow(row, place: place)
-      } drop: { item in
-        !isBulkSelecting && dropHandler.rowDrop(item, on: summary, zone: .row, target: place.target)
-      }
+      return MacSidebarSessionSource(
+        selected: selected, drag: drag, box: box,
+        snapshot: {
+          sessionRow(snapshot.current(live: nil, showsDraft: !selected), place: place)
+        },
+        read: {
+          let row = snapshot.current(live: actions.live, showsDraft: !selected)
+          return sessionRow(row, place: place)
+        },
+        drop: { item in
+          !isBulkSelecting
+            && dropHandler.rowDrop(item, on: summary, zone: .row, target: place.target)
+        })
     }
 
     private var projectTableRows: [MacSidebarTable.Row] {

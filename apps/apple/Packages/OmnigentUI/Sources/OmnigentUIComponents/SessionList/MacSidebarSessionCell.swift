@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import SwiftUI
   import UniformTypeIdentifiers
 
@@ -8,14 +7,14 @@
     var selected: Bool
     var drag: SidebarRowDrag
     var box: SidebarBoxPart?
+    var snapshot: @MainActor () -> SessionRow
     var read: @MainActor () -> SessionRow
     var drop: @MainActor (SidebarDragItem) -> Bool
   }
 
   /// The table mounts the session's native face until editing or interaction calls for its full controls.
   final class MacSidebarSessionCell: NSTableCellView {
-    @Observable fileprivate final class Watch { var generation = 0 }
-    private let watch = Watch()
+    private let observation = MacSidebarCellObservation()
     let face = MacSidebarSessionFace()
     private(set) var hosted: MacSidebarCell?
     private var source: MacSidebarSessionSource?
@@ -38,29 +37,34 @@
     func show(
       _ source: MacSidebarSessionSource, rich: MacSidebarTable.Row, environment: EnvironmentValues
     ) {
+      let reusing = self.rich?.id != rich.id
       self.source = source
       self.rich = rich
       self.environment = environment
+      if reusing || current == nil { current = source.snapshot() }
       refresh()
+      observation.observe(source.read) { [weak self] row in
+        self?.current = row
+        self?.refresh()
+      }
+    }
+
+    override func viewWillDraw() {
+      observation.startIfNeeded()
+      super.viewWillDraw()
+    }
+
+    override func prepareForReuse() {
+      super.prepareForReuse()
+      observation.cancel()
+      current = nil
+      source = nil
+      rich = nil
+      hovered = false
     }
 
     private func refresh() {
-      guard let source, let rich else { return }
-      watch.generation += 1
-      let generation = watch.generation
-      let row = withObservationTracking {
-        _ = watch.generation
-        return source.read()
-      } onChange: { [weak self] in
-        if Thread.isMainThread {
-          MainActor.assumeIsolated { self?.scheduleRefresh(generation) }
-        } else {
-          MainRunLoop.perform { [weak self] in
-            MainActor.assumeIsolated { self?.scheduleRefresh(generation) }
-          }
-        }
-      }
-      current = row
+      guard let source, let rich, let row = current else { return }
       if !source.drag.joinsNest, face.supports(row, in: environment) {
         if let hosted {
           hosted.removeFromSuperview()
@@ -80,16 +84,6 @@
           mount(host)
         }
         host.show(rich, environment: environment, hovered: hovered)
-      }
-    }
-
-    private func scheduleRefresh(_ generation: Int) {
-      guard watch.generation == generation else { return }
-      MainRunLoop.perform { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self, self.watch.generation == generation else { return }
-          self.refresh()
-        }
       }
     }
 

@@ -274,7 +274,8 @@ extension SidebarView {
   func projectGroup(_ project: SessionProject, index: SidebarFamilies.Index) -> ProjectFolder<
     some View
   > {
-    let sessions = SidebarSections.sessions(of: project, in: state, index: index)
+    let expanded = expandedProjects.contains(project.id)
+    let sessions = SidebarSections.sessions(of: project, in: state, index: index, ordered: expanded)
     let marker = { (rows: ArraySlice<SessionSummary>) in
       SidebarHiddenMarker(sessions: Array(rows), state: state, live: actions.live)
     }
@@ -282,7 +283,6 @@ extension SidebarView {
       project: project, sessions: sessions, paging: state.paging,
       shown: shownInProject[project.id], selection: selection,
       load: actions.loadProjectPage, setShown: { shownInProject[project.id] = $0 })
-    let expanded = expandedProjects.contains(project.id)
     let layout = familyLayout(
       expanded ? sessions : [], listedCount: pages.visibleCount, scope: .project(project.id))
     return ProjectFolder(
@@ -304,7 +304,7 @@ extension SidebarView {
         row(session, place: place, box: box)
       },
       folderMarker: expanded ? nil : marker(sessions[...]),
-      moreMarker: pages.visibleCount < sessions.count
+      moreMarker: expanded && pages.visibleCount < sessions.count
         ? marker(sessions.dropFirst(pages.visibleCount)) : nil, layout: layout,
       isComposing: composing(in: project), boardsEnabled: opensBoard(project))
   }
