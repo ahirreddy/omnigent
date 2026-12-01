@@ -12,6 +12,29 @@
   @Suite("Transcript collection sizes", .serialized)
   @MainActor
   struct TranscriptCollectionSizesTests {
+    @Test("A spent scroll budget still measures visible cells and leaves offscreen work for later")
+    func expiredLookahead() async throws {
+      let screen = try await collectionScreen(collectionSession(turns: 32))
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let top = controller.offsets.contentHeight / 2
+      let height = screen.list.bounds.height
+      for upward in [true, false] {
+        controller.model.invalidateHeights()
+        let shown = controller.rowsNeedingMeasure(from: top, to: top + height)
+        let reach = height * TranscriptCollectionController.lookahead
+        let nearby =
+          upward
+          ? controller.rowsNeedingMeasure(from: top - reach, to: top)
+          : controller.rowsNeedingMeasure(from: top + height, to: top + height + reach)
+        let outside = Set(nearby).subtracting(shown)
+        try #require(!shown.isEmpty && !outside.isEmpty)
+        _ = controller.measureRows(at: top, height: height, upward: upward, deadline: 0)
+        #expect(shown.allSatisfy { !controller.model.needsMeasure(at: $0) })
+        #expect(outside.allSatisfy { controller.model.needsMeasure(at: $0) })
+      }
+    }
+
     @Test("The first populated layout and rotation put the latest row above the decision dock")
     func firstLayoutClearsDock() async throws {
       var state = collectionSession().state

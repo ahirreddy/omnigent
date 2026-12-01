@@ -5,9 +5,7 @@
   extension TranscriptCollectionController {
     // MARK: Layout passes
 
-    /// A layout pass is about to place cells: a new viewport size lays the rows out again, and
-    /// the rows the pass will show, and those just beyond in the direction the content moved,
-    /// are measured first.
+    /// Prepare visible cells before collection layout, including after a resize.
     func willLayout() {
       // A hidden tab lays its rows out again only once it shows.
       guard !isAdjusting, isShown else { return }
@@ -29,13 +27,14 @@
       let height = collectionView.bounds.height
       var top = collectionView.contentOffset.y
       let upward = top < laidOutOffset
+      let deadline = CACurrentMediaTime() + Self.lookaheadBudget
       let keepsEnd = follow.layoutGrew() && isNearBottom
       // Messages past what this pass measures build and draw off the main thread meanwhile.
       if top != laidOutOffset { prewarmAhead(top: top, height: height, upward: upward) }
       var moved = false
       for _ in 0..<3 {
         let anchor = readingAnchor(atOffset: top)
-        let noted = measureRows(at: top, height: height, upward: upward)
+        let noted = measureRows(at: top, height: height, upward: upward, deadline: deadline)
         guard !noted.isEmpty else { break }
         noteHeightsInPlace(noted)
         moved = true
@@ -54,19 +53,20 @@
       laidOutOffset = top
     }
 
-    /// Measures the rows a viewport at content offset `top` shows, then within the budget those
-    /// just beyond it in the direction of the scroll.
-    /// - Returns: The rows whose heights the layout has to take.
-    func measureRows(at top: CGFloat, height: CGFloat, upward: Bool) -> IndexSet {
+    /// Visible rows take priority. All passes share the deadline for offscreen work.
+    func measureRows(at top: CGFloat, height: CGFloat, upward: Bool, deadline: CFTimeInterval)
+      -> IndexSet
+    {
+      var noted = IndexSet()
+      for index in rowsNeedingMeasure(from: top, to: top + height) where measureKeeping(index) {
+        noted.insert(index)
+      }
+      guard CACurrentMediaTime() < deadline else { return noted }
       let reach = height * Self.lookahead
-      let shown = rowsNeedingMeasure(from: top, to: top + height)
       let ahead =
         upward
         ? rowsNeedingMeasure(from: top - reach, to: top, upward: true)
         : rowsNeedingMeasure(from: top + height, to: top + height + reach)
-      var noted = IndexSet()
-      for index in shown where measureKeeping(index) { noted.insert(index) }
-      let deadline = CACurrentMediaTime() + Self.lookaheadBudget
       for index in ahead {
         guard CACurrentMediaTime() < deadline else { break }
         if leavesToPrewarm(index) { continue }
