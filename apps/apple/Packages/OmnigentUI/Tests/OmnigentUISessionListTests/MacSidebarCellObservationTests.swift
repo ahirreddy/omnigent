@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Observation
+  import OmnigentViewTesting
   import SwiftUI
   import Testing
 
@@ -24,17 +25,22 @@
       }
     }
 
+    private func inboxSource(_ badge: @escaping @MainActor () -> String?) throws
+      -> MacSidebarNavigationSource
+    {
+      var actions = SidebarActions(sessions: SessionListActions())
+      actions.live = SidebarLive(
+        row: { _, _ in nil }, counts: { SidebarCounts() }, inboxBadge: badge)
+      return try #require(
+        MacSidebarNavigationSource(
+          .inbox, state: SidebarViewState(list: SessionListViewState(sessions: [])), selection: nil,
+          actions: actions))
+    }
+
     @Test("Configuring the same Inbox cell twice leaves its parent idle and updates its live badge")
     func idleInbox() throws {
       let live = Live()
-      var actions = SidebarActions(sessions: SessionListActions())
-      actions.live = SidebarLive(
-        row: { _, _ in nil }, counts: { SidebarCounts() }, inboxBadge: { live.badge })
-      let source = try #require(
-        MacSidebarNavigationSource(
-          .inbox,
-          state: SidebarViewState(list: SessionListViewState(sessions: [])), selection: nil,
-          actions: actions))
+      let source = try inboxSource { live.badge }
       let cell = MacSidebarNavigationCell()
       let parent = Parent()
       func show() {
@@ -50,26 +56,32 @@
       #expect(cell.button.drawnText == "Inbox\t3")
     }
 
+    private func row(_ id: String, title: String) -> SessionRow {
+      let session = SessionSummary(id: id, title: title, updatedAt: 0)
+      return SessionRow(
+        session: session, info: .init(), isUnread: false, attention: 0,
+        details: [], now: Date(timeIntervalSince1970: 5),
+        menu: SessionRowMenu(
+          session: session, isUnread: false, isShared: false, pinLimitReached: false,
+          projects: [], actions: SessionListActions(), rename: {}, confirmDelete: {},
+          confirmLeave: {}, confirmStop: {}))
+    }
+
+    private func sessionSource(_ id: String, read: @escaping @MainActor () -> SessionRow)
+      -> MacSidebarSessionSource
+    {
+      MacSidebarSessionSource(
+        selected: false, drag: .init(id: id, payload: nil, joinsNest: false),
+        snapshot: { row(id, title: id) }, read: read, drop: { _ in false })
+    }
+
     @Test("Session row reads stay local and the first draw after reuse sees the latest title")
     func idleSession() {
       let live = Live()
       let cell = MacSidebarSessionCell()
       let parent = Parent()
-      func row(_ id: String, title: String) -> SessionRow {
-        let session = SessionSummary(id: id, title: title, updatedAt: 0)
-        return SessionRow(
-          session: session, info: .init(), isUnread: false, attention: 0,
-          details: [], now: Date(timeIntervalSince1970: 5),
-          menu: SessionRowMenu(
-            session: session, isUnread: false, isShared: false, pinLimitReached: false,
-            projects: [], actions: SessionListActions(), rename: {}, confirmDelete: {},
-            confirmLeave: {}, confirmStop: {}))
-      }
       func show(_ id: String) {
-        let source = MacSidebarSessionSource(
-          selected: false,
-          drag: .init(id: id, payload: nil, joinsNest: false), snapshot: { row(id, title: id) },
-          read: { row(id, title: live.title) }, drop: { _ in false })
+        let source = sessionSource(id) { row(id, title: live.title) }
         cell.show(
           source, rich: .init(id: .session(id), content: { AnyView(EmptyView()) }),
           environment: .init())
@@ -84,6 +96,59 @@
       cell.viewWillDraw()
       #expect(parent.invalidations == 0)
       #expect(cell.face.accessibilityLabel()?.contains("Retitled") == true)
+    }
+
+    @Test("Mounted sidebar cells update their live values without reconfiguring the table")
+    func mountedLiveRows() async throws {
+      let live = Live()
+      var badgeReads = 0
+      var rowReads = 0
+      var configurations = 0
+      let inbox = try inboxSource {
+        badgeReads += 1
+        return live.badge
+      }
+      let session = MacSidebarTable.Row(
+        id: .session("first"), destination: .session("first"),
+        session: {
+          configurations += 1
+          return sessionSource("first") {
+            rowReads += 1
+            return row("first", title: live.title)
+          }
+        }, content: { AnyView(EmptyView()) })
+      let screen = OffscreenWindow(
+        MacSidebarTable(
+          rows: [
+            .init(id: .navigation(.inbox), destination: .inbox, navigation: inbox) {
+              AnyView(EmptyView())
+            }, session,
+          ], selection: .constant(nil), rename: { _ in }, delete: {}, cancel: {}),
+        width: 320, height: 180)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let cell = try #require(
+        table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? MacSidebarSessionCell)
+      let nav = try #require(
+        table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? MacSidebarNavigationCell)
+      #expect(screen.window.contentView === screen.host)
+      #expect(cell.isDescendant(of: screen.host) && nav.isDescendant(of: screen.host))
+      await screen.settleTasks()
+      #expect(nav.button.drawnText == "Inbox\t2" && cell.face.labels.drawnText == "Active")
+      let initial = (configurations: configurations, rowReads: rowReads, badgeReads: badgeReads)
+      #expect(initial.configurations > 0 && initial.rowReads > 0 && initial.badgeReads > 0)
+      await screen.settleTasks()
+      #expect((configurations, rowReads, badgeReads) == initial)
+
+      live.title = "Renamed"
+      live.badge = "3"
+      await screen.settleTasks()
+      #expect(nav.button.drawnText == "Inbox\t3" && cell.face.labels.drawnText == "Renamed")
+      #expect(
+        configurations == initial.configurations && rowReads == initial.rowReads + 1
+          && badgeReads == initial.badgeReads + 1)
+      #expect(table.view(atColumn: 0, row: 1, makeIfNecessary: false) === cell)
+      #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === nav)
     }
 
     @Test("Only the current live reader delivers changes after reuse, and cancellation stops it")

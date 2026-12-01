@@ -218,7 +218,7 @@ struct SidebarArrangementTests {
     @Test(
       "A collapsed folder's header marks a session inside it that needs the user now",
       arguments: [false, true])
-    func collapsedFolderMarker(native: Bool) throws {
+    func collapsedFolderMarker(native: Bool) async throws {
       var state = SidebarFixture.state
       state.projects = [SessionProject(id: "p", name: "Work", sessionIds: ["beta"])]
       let spy = SidebarSpy(state)
@@ -230,7 +230,17 @@ struct SidebarArrangementTests {
           SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, native)),
         width: 340, height: 800)
       defer { screen.close() }
-      #expect(try screen.shows("Work") && !screen.shows("Beta"), "the folder is collapsed")
+      let projectCell = screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first
+      if native {
+        let cell = try #require(projectCell)
+        #expect(cell.accessibilityLabel() == "Work")
+        #expect(
+          !screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.contains {
+            $0.face.accessibilityIdentifier() == "session-row-beta"
+          })
+      } else {
+        #expect(try screen.shows("Work") && !screen.shows("Beta"), "the folder is collapsed")
+      }
       let labels = try needsYouLabels(screen)
 
       var beta = SidebarFixture.beta
@@ -238,15 +248,14 @@ struct SidebarArrangementTests {
       source.rows["beta"] = SidebarRowContent(session: beta)
       screen.settle()
       if native {
-        let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first)
+        let cell = try #require(projectCell)
         #expect(
-          MainLoop.settle(until: {
+          await screen.waitUntil {
             cell.activity.marker == .needsYou(requests: 1) && !cell.activity.isHidden
-          }
-          ))
+          })
         #expect(cell.accessibilityValue() as? String == "Needs you")
         source.rows["beta"] = SidebarRowContent(session: SidebarFixture.beta)
-        #expect(MainLoop.settle(until: { cell.accessibilityValue() as? String != "Needs you" }))
+        #expect(await screen.waitUntil { cell.accessibilityValue() as? String != "Needs you" })
       } else {
         #expect(try needsYouLabels(screen) == labels + 1, "the folder's, beside the filter's title")
       }
@@ -320,39 +329,8 @@ struct SidebarArrangementTests {
   }
 
   extension SidebarLiveTests {
-    private func checkActivities(
-      _ cell: MacSidebarSessionCell, source: SidebarLiveSource, sessionID: String,
-      settle: () -> Void
-    ) throws {
-      source.rows[sessionID]?.session.attention = .working
-      settle()
-      let mark = try #require(cell.face.activity)
-      #expect(cell.hosted == nil && mark.marker == .working)
-      #expect(cell.face.accessibilityLabel()?.contains("Running") == true)
-      source.rows[sessionID]?.info.backgroundOnly = true
-      settle()
-      #expect(mark.marker == .background)
-      source.rows[sessionID]?.isUnread = true
-      settle()
-      #expect(mark.marker == .unread)
-      source.rows[sessionID]?.session.attention = .needsYou
-      source.rows[sessionID]?.requests = 1
-      settle()
-      #expect(cell.hosted == nil && cell.face.activity === mark)
-      let one = mark.idealSize
-      source.rows[sessionID]?.requests = 3
-      settle()
-      #expect(mark.marker == .needsYou(requests: 3) && mark.idealSize.width > one.width)
-      #expect(cell.face.accessibilityLabel()?.contains("Needs you, 3 requests") == true)
-      #expect(cell.face.labels.drawnText.contains("Finish the index"))
-      source.rows[sessionID]?.session.attention = .failed
-      settle()
-      #expect(cell.face.activity === mark && mark.marker == .failed)
-      source.rows[sessionID]?.isUnread = false
-    }
-
     @Test("The AppKit table reuses its drawn cell across live goal, status and selection changes")
-    func nativeSessionCellUpdates() throws {
+    func nativeSessionCellUpdates() async throws {
       let spy = SidebarSpy(Self.state)
       let source = SidebarLiveSource()
       let beta = try #require(spy.state.list.sessions.first)
@@ -378,20 +356,20 @@ struct SidebarArrangementTests {
 
       source.rows[beta.id]?.info.goal = ComposerGoal(
         objective: "Finish the index", status: "active")
-      screen.settle()
+      await screen.settleTasks()
       #expect(labels.drawnText.contains("Active · Finish the index"))
       #expect(cell.hosted == nil && cell.face.intrinsicContentSize.height >= initialHeight)
       #expect(cell.face.accessibilityLabel()?.contains("Finish the index") == true)
-      try checkActivities(cell, source: source, sessionID: beta.id) { screen.settle() }
+      try await checkActivities(cell, source: source, sessionID: beta.id) {
+        await screen.settleTasks()
+      }
       source.rows[beta.id]?.session.attention = .idle
       source.rows[beta.id]?.info.goal = nil
-      screen.settle()
+      await screen.settleTasks()
       #expect(cell.hosted == nil && cell.face.labels === labels && labels.drawnText == "Beta")
 
-      try checkNativeHover(cell, in: screen, spy: spy)
-
       spy.selection = .session(beta.id)
-      screen.settle()
+      await screen.settleTasks()
       #expect(cell.hosted == nil && cell.face.labels === labels)
       #expect(cell.face.isAccessibilitySelected())
       cell.mouseEntered(with: NSEvent())
@@ -400,7 +378,7 @@ struct SidebarArrangementTests {
       cell.mouseExited(with: NSEvent())
       #expect(controls.isHidden && cell.face.isAccessibilitySelected())
       spy.selection = .session("gamma")
-      screen.settle()
+      await screen.settleTasks()
       #expect(cell.hosted == nil && cell.face.labels === labels)
     }
 

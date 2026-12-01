@@ -36,14 +36,61 @@
       #expect(spy.calls == ["pin second false", "archive second true"])
     }
 
-    func checkNativeHover<Content: View>(
-      _ cell: MacSidebarSessionCell, in screen: OffscreenWindow<Content>, spy: SidebarSpy
-    ) throws {
+    func checkActivities(
+      _ cell: MacSidebarSessionCell, source: SidebarLiveSource, sessionID: String,
+      settle: () async -> Void
+    ) async throws {
+      source.rows[sessionID]?.session.attention = .working
+      await settle()
+      let mark = try #require(cell.face.activity)
+      #expect(cell.hosted == nil && mark.marker == .working)
+      #expect(cell.face.accessibilityLabel()?.contains("Running") == true)
+      source.rows[sessionID]?.info.backgroundOnly = true
+      await settle()
+      #expect(mark.marker == .background)
+      source.rows[sessionID]?.isUnread = true
+      await settle()
+      #expect(mark.marker == .unread)
+      source.rows[sessionID]?.session.attention = .needsYou
+      source.rows[sessionID]?.requests = 1
+      await settle()
+      #expect(cell.hosted == nil && cell.face.activity === mark)
+      let one = mark.idealSize
+      source.rows[sessionID]?.requests = 3
+      await settle()
+      #expect(mark.marker == .needsYou(requests: 3) && mark.idealSize.width > one.width)
+      #expect(cell.face.accessibilityLabel()?.contains("Needs you, 3 requests") == true)
+      #expect(cell.face.labels.drawnText.contains("Finish the index"))
+      source.rows[sessionID]?.session.attention = .failed
+      await settle()
+      #expect(cell.face.activity === mark && mark.marker == .failed)
+      source.rows[sessionID]?.isUnread = false
+    }
+
+    @Test("A mounted session’s native hover control pins its row on click")
+    func nativeHoverClick() throws {
+      let state = SidebarViewState(
+        list: SessionListViewState(sessions: [SessionSummary(id: "beta", title: "Beta")]))
+      let spy = SidebarSpy(state)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: spy.actions).environment(\.usesAppKitSidebarRows, true),
+        width: 340, height: 800)
+      defer { screen.close() }
+      let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
       let table = try #require(screen.list)
-      try screen.hover(try screen.center(ofRow: table.row(for: cell)))
+      let point = try screen.center(ofRow: table.row(for: cell))
+      let area = try #require(
+        cell.trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
+      #expect(area.owner === cell)
+      let event = unsafe NSEvent.enterExitEvent(
+        with: .mouseEntered, location: screen.host.convert(point, to: nil), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: screen.window.windowNumber,
+        context: nil, eventNumber: 1, trackingNumber: 0, userData: nil)
+      cell.mouseEntered(with: try #require(event))
+      screen.settle()
       let hovered = try #require(cell.face.controls)
       try screen.click(hovered.pin)
-      #expect(spy.calls == ["pin beta true", "pin beta true"])
+      #expect(spy.calls == ["pin beta true"])
       #expect(cell.hosted == nil)
     }
   }
