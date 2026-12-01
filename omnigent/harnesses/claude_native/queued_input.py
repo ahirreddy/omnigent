@@ -5,9 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 from functools import lru_cache
 from pathlib import Path
+
+from rich.ansi import AnsiDecoder
+from rich.style import Style
 
 from omnigent.harnesses.claude_native import bridge
 from omnigent.harnesses.claude_native.submission import submission_keys
@@ -63,6 +67,46 @@ def _journal(path: Path, native_id: str) -> _Journal:
     return _Journal(path, native_id)
 
 
+def _offers_send_now(capture: str, keys: tuple[str, ...]) -> bool:
+    """Match Claude's shortcut and empty editor, including a dim, clipped placeholder."""
+    decoder = AnsiDecoder()
+    rendered = [decoder.decode_line(row) for row in capture.splitlines()]
+    lines = [row.plain for row in rendered]
+    pane = "\n".join(lines)
+    if not bridge._composer_reads_clear(bridge._composer_box(pane)):
+        return False
+    if bridge._occupying_surface(pane) is not None:
+        return False
+    opening, closing = bridge._composer_frame_rule_indices(lines)[-2:]
+    chord = [key.lower().replace("c-", "ctrl+") for key in keys]
+    hint = r"\s+".join(re.escape(word) for word in [*chord, "to", "send", "now"])
+    if not re.search(
+        rf"^[ \t]*{hint}[ \t]*$", "\n".join(lines[:opening]), re.IGNORECASE | re.MULTILINE
+    ):
+        return False
+    prompt = rendered[bridge._first_non_blank(lines, opening + 1, closing)]
+    content = prompt.plain.strip()
+    if content == "❯":
+        return True
+    if not content.startswith("❯"):
+        return False
+    message = content[1:].strip()
+    full = bridge._QUEUED_MESSAGE_HINT
+    if message != full and not (
+        message.startswith("Press up") and message.endswith("…") and full.startswith(message[:-1])
+    ):
+        return False
+    # The cursor can invert the first character. The rest of the placeholder stays dim.
+    start = prompt.plain.index(message)
+    return any(
+        isinstance(span.style, Style)
+        and span.style.dim
+        and span.start <= start + 1
+        and span.end >= start + len(message)
+        for span in prompt.spans
+    )
+
+
 def native_queue(directory: Path, session_id: str, action: str | None) -> dict[str, object]:
     """Advance the observed queue only from an empty Claude prompt."""
     if bridge.read_active_session_id(directory) != session_id:
@@ -75,17 +119,8 @@ def native_queue(directory: Path, session_id: str, action: str | None) -> dict[s
     target = bridge.read_tmux_target(directory)
     keys = submission_keys(directory, "steer")
     if rows and target and keys and not bridge.has_pending_user_prompt(directory):
-        pane = bridge._capture_pane(target["socket_path"], target["tmux_target"])
-        box = bridge._composer_box(pane)
-        if (
-            box
-            and box.framed
-            and bridge._occupying_surface(pane) is None
-            and len([line for line in box.rows if line.strip()]) == 1
-            and box.rows[0].strip().removeprefix("❯").strip()
-            in ("", "Press up to edit queued messages")
-            and any(line.strip().lower().endswith(" to send now") for line in pane.splitlines())
-        ):
+        pane = bridge._capture_pane(target["socket_path"], target["tmux_target"], styled=True)
+        if _offers_send_now(pane, keys):
             token = hashlib.sha256("\n".join(key for key, _ in rows).encode()).hexdigest()
     if journal and token == journal.last_action:
         token = None

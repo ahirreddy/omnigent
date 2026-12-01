@@ -589,3 +589,28 @@ def test_native_queue_consumes_duplicates_once_and_waits_for_complete_records(
     assert journal.read() == both[1:]
     path.write_text("")
     assert journal.read() == []
+
+
+@pytest.mark.parametrize(
+    ("prompt", "shortcut", "available"),
+    [
+        ("❯", "ctrl+x ctrl+s to send now", True),
+        (
+            "❯ \x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m",
+            "ctrl+x ctrl+s to send now",
+            True,
+        ),
+        ("❯ \x1b[7mP\x1b[0;2mress up to edit queu…\x1b[0m", "ctrl+x ctrl+s to send\n  now", True),
+        ("❯ Press up to edit queu…", "ctrl+x ctrl+s to send\n  now", False),
+        ("❯ Press up to edit queued messages", "ctrl+x ctrl+s to send now", False),
+        ("❯ \x1b[2mPress up to edit queu…\x1b[0m\n  my draft", "ctrl+x ctrl+s to send now", False),
+        ("❯", "ctrl+g to send now", False),
+    ],
+)
+def test_send_now_requires_the_live_shortcut_and_an_empty_editor(prompt, shortcut, available):
+    from omnigent.harnesses.claude_native.queued_input import _offers_send_now
+
+    frame = "─" * 24
+    pane = f"❯ follow up\n  {shortcut}\n\n{frame}\n{prompt}\n{frame}\n"
+    assert _offers_send_now(pane, ("C-x", "C-s")) is available
+    assert _offers_send_now(pane, ("C-g",)) is (shortcut == "ctrl+g to send now")
