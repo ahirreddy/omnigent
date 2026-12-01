@@ -145,7 +145,7 @@ public struct SidebarView: View {
           sections, selection: listed, gridsExpanded: $showsGrids,
           sessionInputs: .init(
             state: state, selection: selection,
-            store: actions.live.map { ObjectIdentifier($0.rowSource) },
+            actions: .init(actions),
             bulk: bulk, editingID: inlineEdit.session?.id, harness: harnessIcon, search: searchText)
         )
       } else {

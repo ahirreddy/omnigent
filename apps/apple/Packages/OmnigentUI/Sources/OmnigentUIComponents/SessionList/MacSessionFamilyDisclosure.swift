@@ -17,6 +17,7 @@
   }
 
   final class MacSessionFamilyButton: NSButton {
+    var willToggle: (() -> Void)?
     private var toggle: (@MainActor () -> Void)?
     private var sessionID: String?
     private var expanded = false
@@ -52,7 +53,10 @@
       needsDisplay = true
     }
 
-    @objc private func toggleFamily() { toggle?() }
+    @objc private func toggleFamily() {
+      willToggle?()
+      if superview != nil || willToggle == nil { toggle?() }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
       let rightToLeft = userInterfaceLayoutDirection == .rightToLeft

@@ -250,37 +250,57 @@
   }
 
   extension MacSidebarCellObservationTests {
+    private final class SessionBindings {
+      var sessions = ["one", "two", "three"].map { SessionSummary(id: $0, title: $0) }
+      var bindings: [String] = []
+      var pinnedFrom: Int?
+      var expandsFamilies = false
+      var expandedFrom: Int?
+    }
+
+    private func list(_ fixture: SessionBindings, inbox: Int, selected: String?) -> MacSidebarTable
+    {
+      var state = SidebarViewState(list: SessionListViewState(sessions: fixture.sessions))
+      state.inboxCount = inbox
+      let selection = selected.map(SidebarDestination.session)
+      var sidebarActions = SidebarActions(sessions: .init())
+      if fixture.expandsFamilies {
+        sidebarActions.setFamilyCollapsed = { _, _ in fixture.expandedFrom = inbox }
+      }
+      let expand = sidebarActions.setFamilyCollapsed
+      let rows = fixture.sessions.map { session in
+        MacSidebarTable.Row(
+          id: .session(session.id), destination: .session(session.id),
+          session: {
+            fixture.bindings.append(session.id)
+            let actions = SessionListActions(setPinned: { _, _ in fixture.pinnedFrom = inbox })
+            return MacSidebarSessionSource(
+              selected: session.id == selected,
+              drag: .init(id: session.id, payload: nil, joinsNest: false),
+              snapshot: .init(session: session), live: nil,
+              row: {
+                var face = row($0.session, actions: actions)
+                if session.id == "one", let expand {
+                  face.family = .head(isExpanded: false, toggle: { expand(session.id, false) })
+                }
+                return face
+              }, drop: { _, _ in false })
+          }, content: { AnyView(EmptyView()) })
+      }
+      return MacSidebarTable(
+        rows: rows, selection: .constant(selection), rename: { _ in }, delete: {}, cancel: {},
+        sessionInputs: .init(
+          state: state, selection: selection, actions: .init(sidebarActions),
+          bulk: .init(), editingID: nil,
+          harness: .hidden, search: ""))
+    }
+
     @Test(
       "Inbox retains session bindings, selection refreshes its rows, and actions use the latest owner"
     )
     func retainedSessionBindings() async throws {
-      var sessions = ["one", "two", "three"].map { SessionSummary(id: $0, title: $0) }
-      var bindings: [String] = []
-      var pinnedFrom: Int?
-      func list(inbox: Int, selected: String?) -> MacSidebarTable {
-        var state = SidebarViewState(list: SessionListViewState(sessions: sessions))
-        state.inboxCount = inbox
-        let selection = selected.map(SidebarDestination.session)
-        let rows = sessions.map { session in
-          MacSidebarTable.Row(
-            id: .session(session.id), destination: .session(session.id),
-            session: {
-              bindings.append(session.id)
-              let actions = SessionListActions(setPinned: { _, _ in pinnedFrom = inbox })
-              return MacSidebarSessionSource(
-                selected: session.id == selected,
-                drag: .init(id: session.id, payload: nil, joinsNest: false),
-                snapshot: .init(session: session), live: nil,
-                row: { row($0.session, actions: actions) }, drop: { _, _ in false })
-            }, content: { AnyView(EmptyView()) })
-        }
-        return MacSidebarTable(
-          rows: rows, selection: .constant(selection), rename: { _ in }, delete: {}, cancel: {},
-          sessionInputs: .init(
-            state: state, selection: selection, store: nil, bulk: .init(), editingID: nil,
-            harness: .hidden, search: ""))
-      }
-      let screen = OffscreenWindow(list(inbox: 0, selected: nil), width: 320, height: 300)
+      let fixture = SessionBindings()
+      let screen = OffscreenWindow(list(fixture, inbox: 0, selected: nil), width: 320, height: 300)
       defer { screen.close() }
       await screen.settleTasks()
       let table = try #require(screen.allViews.compactMap { $0 as? MacSidebarListView }.first)
@@ -288,21 +308,32 @@
         table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? MacSidebarSessionCell)
       let pin = try #require(first.face.accessibilityCustomActions()?.first { $0.name == "Pin" })
       func update(inbox: Int, selected: String?) async -> Set<String> {
-        bindings.removeAll()
-        screen.host.rootView = list(inbox: inbox, selected: selected)
+        fixture.bindings.removeAll()
+        screen.host.rootView = list(fixture, inbox: inbox, selected: selected)
         await screen.settleTasks()
-        return Set(bindings)
+        return Set(fixture.bindings)
       }
       #expect(await update(inbox: 1, selected: nil).isEmpty)
       #expect(await update(inbox: 1, selected: "two") == ["two"])
       #expect(await update(inbox: 2, selected: "three") == ["two", "three"])
       #expect(table.selectedRow == 2)
-      bindings.removeAll()
-      #expect(pin.handler?() == true && pinnedFrom == 2)
-      #expect(bindings == ["one"])
-      sessions[0].title = "Retitled"
+      fixture.bindings.removeAll()
+      #expect(pin.handler?() == true && fixture.pinnedFrom == 2)
+      #expect(fixture.bindings == ["one"])
+      fixture.sessions[0].title = "Retitled"
       #expect(await update(inbox: 3, selected: "three").contains("one"))
       #expect(first.face.labels.drawnText == "Retitled")
+
+      fixture.expandsFamilies = true
+      #expect(await update(inbox: 4, selected: "three").contains("one"))
+      let disclosure = try #require(first.face.family.disclosure)
+      #expect(disclosure.accessibilityLabel() == "Expand session family")
+      #expect(await update(inbox: 5, selected: "three").isEmpty)
+      disclosure.performClick(nil)
+      #expect(fixture.expandedFrom == 5 && fixture.bindings == ["one"])
+      fixture.expandsFamilies = false
+      #expect(await update(inbox: 6, selected: "three").contains("one"))
+      #expect(first.face.family.disclosure == nil)
     }
   }
 #endif

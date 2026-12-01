@@ -63,6 +63,7 @@
       editing.update(row, in: self)
       sessionMenu = row.menu
       family.show(row, in: self, environment: environment)
+      family.disclosure?.willToggle = willReadActions
       let session = row.session
       let appearance = row.activityMarker.map {
         MacSidebarSessionActivity.Appearance($0, in: environment)

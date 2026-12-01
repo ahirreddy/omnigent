@@ -17,7 +17,7 @@
     var bindBeforeInteraction: (() -> Void)?
     var canDeferBinding: Bool {
       current != nil && hosted == nil && !hovered && face.editing.field == nil
-        && face.family.disclosure == nil && face.dropTarget == nil
+        && face.dropTarget == nil
     }
     var quickActions = true
     private var hovered = false

@@ -6,7 +6,17 @@
   struct MacSidebarSessionInputs: Equatable {
     var state: SidebarViewState
     var selection: SidebarDestination?
-    let store: ObjectIdentifier?
+    struct Actions: Equatable {
+      let rowSource: ObjectIdentifier?
+      let canCollapseFamily: Bool
+
+      init(_ actions: SidebarActions) {
+        rowSource = actions.live.map { ObjectIdentifier($0.rowSource) }
+        canCollapseFamily = actions.setFamilyCollapsed != nil
+      }
+    }
+
+    let actions: Actions
     let bulk: SidebarBulkSelection
     let editingID: String?
     let harness: HarnessIconStyle
