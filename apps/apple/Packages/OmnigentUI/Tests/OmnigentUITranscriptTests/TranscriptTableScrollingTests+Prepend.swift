@@ -8,6 +8,38 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptTableScrollingTests {
+    @Test(
+      "Restoring a measured page defers offscreen sizing, and an unmeasured page sizes its landing",
+      arguments: [false, true])
+    func restoringHistoryViewport(hasStaleVisibleRow: Bool) async throws {
+      let (driver, controller) = try await screen(session(turns: 24), renderer: .textKit)
+      let window = driver.screen
+      defer { window.close() }
+      try scroll(window, driver, to: driver.maximumOffset / 2)
+      let anchor = try #require(controller.readingAnchor())
+      let bounds = controller.clipView.bounds
+      let visible = controller.tableView.rows(in: bounds)
+      let landing = controller.tableView.rows(
+        in: NSRect(
+          x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height * 1.5))
+      let offscreen = NSMaxRange(visible)
+      try #require(visible.length > 1 && offscreen < NSMaxRange(landing))
+      let first = visible.location + 1
+      let rows = controller.model.rows
+      controller.isAdjusting = true
+      controller.move(to: controller.minimumOffset)
+      controller.isAdjusting = false
+      for index in visible.location..<NSMaxRange(visible) {
+        controller.model.record(controller.model.height(at: index), at: index)
+      }
+      controller.model.markStale([rows[offscreen].id])
+      if hasStaleVisibleRow { controller.model.markStale([rows[first].id]) }
+      controller.restore(anchor, keepsViewport: true)
+      #expect(isReading(anchor, controller))
+      #expect(!controller.model.needsMeasure(at: first))
+      #expect(controller.model.needsMeasure(at: offscreen) == !hasStaleVisibleRow)
+    }
+
     @Test("Hovering an older turn previews its answer when live rows are supplied separately")
     func liveRowsPreview() async throws {
       let preview = "Reply from the older live turn"

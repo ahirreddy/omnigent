@@ -212,7 +212,7 @@
     }
 
     /// Puts `anchor`'s row back under the viewport's top.
-    func restore(_ anchor: ReadingAnchor?) {
+    func restore(_ anchor: ReadingAnchor?, keepsViewport: Bool = false) {
       guard let anchor, let index = model.index(of: anchor.id) else { return }
       let offset = tableView.rect(ofRow: index).minY + anchor.offset - insets.top
       guard abs(offset - clipView.bounds.minY) >= 0.5 else { return }
@@ -221,10 +221,24 @@
       // A retained row already has its viewport. Measuring a jump here would lay out unrelated
       // rows at AppKit's intermediate origin while the table is shifting beneath the reader.
       let wasAdjusting = isAdjusting
-      if follow.isUserScrolling { isAdjusting = true }
+      let skipsJumpMeasure =
+        follow.isUserScrolling || (keepsViewport && isMeasuredViewport(at: offset))
+      if skipsJumpMeasure { isAdjusting = true }
       move(to: offset, keeping: anchor)
       isAdjusting = wasAdjusting
-      if follow.isUserScrolling { clipDidMove() }
+      if skipsJumpMeasure { clipDidMove() }
+    }
+
+    /// Newly exposed rows at the leading or trailing edge still need their first measurement.
+    private func isMeasuredViewport(at offset: CGFloat) -> Bool {
+      let bounds = clipView.bounds
+      guard bounds.height > 0 else { return false }
+      let rect = NSRect(x: bounds.minX, y: offset, width: model.width, height: bounds.height)
+      let shown = tableView.rows(in: rect)
+      guard shown.length > 0 else { return false }
+      return (shown.location..<NSMaxRange(shown)).allSatisfy {
+        model.rows.indices.contains($0) && !model.needsMeasure(at: $0)
+      }
     }
 
     /// Measures the rows from the end up through a viewport and a half, then goes to the end.

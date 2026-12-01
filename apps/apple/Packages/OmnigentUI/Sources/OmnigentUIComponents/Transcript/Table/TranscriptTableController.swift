@@ -230,6 +230,8 @@
       if isShown { syncWidth() }
       let topAnchor = readingAnchor()
       let pageAnchor = readingAnchor(belowHeader: true)
+      let keepsHistory =
+        rows.history?.retained.map { $0.identity === model.rows.history?.identity } ?? false
       let change = replaceRows(rows)
       // A page landing under the header keeps the reader on the rows they were reading.
       let anchor =
@@ -241,7 +243,9 @@
       if frameIfReady() {
         // Opened: framed at its latest turn.
       } else if !change.isEmpty {
-        keepReader(anchor, isNewOutput: previous?.revision != state.revision)
+        keepReader(
+          anchor, isNewOutput: previous?.revision != state.revision,
+          keepsViewport: keepsHistory && canDeferPrependViewport(change))
       }
       if previous?.header.id == state.header.id, previous?.rows.first?.id != state.rows.first?.id {
         firstRowChanged()
@@ -358,12 +362,12 @@
     }
 
     /// Rows changed: a follower goes to the end, and another reader stays on their row.
-    func keepReader(_ anchor: ReadingAnchor?, isNewOutput: Bool) {
+    func keepReader(_ anchor: ReadingAnchor?, isNewOutput: Bool, keepsViewport: Bool) {
       if isNewOutput ? follow.contentChanged() : follow.layoutGrew() {
         pinBottom()
       } else if activeJump == nil {
         // A jump under way goes on to its row, wherever the rows put it.
-        restore(anchor)
+        restore(anchor, keepsViewport: keepsViewport)
       }
     }
   }
