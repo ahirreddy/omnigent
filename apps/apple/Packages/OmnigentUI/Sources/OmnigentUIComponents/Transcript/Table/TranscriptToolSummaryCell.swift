@@ -52,7 +52,7 @@
         header.toggle.target = self
         header.toggle.action = #selector(toggle)
       #else
-        header.addTarget(self, action: #selector(toggle), for: .primaryActionTriggered)
+        header.toggle.addTarget(self, action: #selector(toggle), for: .primaryActionTriggered)
       #endif
       addSubview(header)
     }
@@ -103,7 +103,7 @@
           tooltip: nil)
       #else
         header.show(presentation, style: style, expanded: expanded)
-        header.accessibilityIdentifier = identifier
+        header.toggle.accessibilityIdentifier = identifier
       #endif
       header.setDuration(timing?.label(at: Date()))
       #if os(macOS)

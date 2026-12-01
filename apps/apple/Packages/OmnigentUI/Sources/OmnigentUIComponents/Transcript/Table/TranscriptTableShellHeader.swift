@@ -2,8 +2,10 @@
   import AppKit
   import SwiftUI
 
-  /// A shell invocation, timed and selectable as one disclosure button.
+  /// The timed tool disclosure and its independently actionable file operand.
   final class TranscriptTableShellHeader: NSView {
+    let fileButton = TranscriptToolFileButton(frame: .zero)
+    private var rtl = false
     let toggle = TranscriptMessageActionButton()
     let command = NSTextField(labelWithString: "")
     let elapsed = NSTextField(labelWithString: "")
@@ -19,7 +21,7 @@
     var expanded = false {
       didSet {
         toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-        chevron.image = symbol(expanded ? "chevron.down" : "chevron.right")
+        chevron.image = symbol(expanded ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right"))
         needsLayout = true
       }
     }
@@ -47,6 +49,7 @@
       toggle.title = ""
       toggle.isBordered = false
       addSubview(toggle)
+      addSubview(fileButton)
     }
 
     @available(*, unavailable)
@@ -56,16 +59,6 @@
 
     private func symbol(_ name: String) -> NSImage? {
       NSImage(systemSymbolName: name, accessibilityDescription: nil)
-    }
-
-    func show(
-      _ entry: ToolEntry, diff: DiffSummary?, style: TranscriptTableTextStyle, expanded: Bool
-    ) {
-      guard let activity = entry.call?.activity else { return }
-      let presentation = TranscriptShellPresentation(entry, diff: diff)
-      show(
-        presentation, style: style, expanded: expanded,
-        identifier: "tool-toggle-\(entry.id)", tooltip: activity.title)
     }
 
     func show(
@@ -81,7 +74,6 @@
         : .systemFont(
           ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
       subtitle.font = codeFont
-      command.stringValue = title.body
       suffix.stringValue = title.lineCountLabel ?? ""
       subtitle.stringValue = presentation.subtitle
       added.stringValue = presentation.added
@@ -101,11 +93,19 @@
         ? color(Theme.failure) : (state == .completed ? .tertiaryLabelColor : .secondaryLabelColor)
       added.textColor = color(.diffAdded)
       removed.textColor = color(presentation.failureCount == nil ? .diffRemoved : Theme.failure)
+      rtl = values.layoutDirection == .rightToLeft
       self.expanded = expanded
       toggle.hoverColor = style.palette?.hover
       toggle.toolTip = tooltip
       toggle.setAccessibilityIdentifier(identifier)
-      toggle.setAccessibilityLabel(title.label)
+      fileButton.show(
+        title, links: values.workspaceFileLinks, font: command.font ?? .systemFont(ofSize: 12)
+      ) { [weak self] file in
+        guard let self else { return }
+        command.stringValue = file?.verb ?? title.body
+        toggle.setAccessibilityLabel(file.map { "\($0.verb) \($0.path)" } ?? title.label)
+        needsLayout = true
+      }
     }
 
     func setDuration(_ duration: String?) {
@@ -164,11 +164,21 @@
         ceil(command.intrinsicContentSize.width))
       command.frame = CGRect(x: leading, y: top, width: commandWidth, height: height)
       suffix.frame = CGRect(x: command.frame.maxX + gap, y: top, width: suffixWidth, height: height)
+      if !fileButton.isHidden {
+        let start = command.frame.maxX + gap
+        let fileWidth = min(max(0, right - start), ceil(fileButton.intrinsicContentSize.width))
+        fileButton.frame = CGRect(x: start, y: top, width: fileWidth, height: height)
+      }
       subtitle.isHidden = !showsSubtitle
       if showsSubtitle {
         subtitle.frame = CGRect(
           x: leading, y: top + height + Theme.Spacing.tiny, width: available,
           height: ceil(subtitle.intrinsicContentSize.height))
+      }
+      if rtl {
+        for item in subviews where item !== toggle && !item.isHidden {
+          item.frame.origin.x = bounds.width - item.frame.maxX
+        }
       }
     }
   }

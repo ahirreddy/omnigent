@@ -24,7 +24,7 @@
       switch row.content {
       case .segment(let entry):
         if case .worked = entry.segment { return true }
-        return row.shellExecution != nil || !row.olderToolEntries.isEmpty
+        return row.toolExecution != nil || !row.olderToolEntries.isEmpty
       case .header(let header):
         return header.historyControl != nil
       case .footer(let footer):

@@ -84,6 +84,40 @@ struct ToolRunPresentationTests {
       ])
   }
 
+  @MainActor
+  @Test(
+    "Standalone tools share a native row in live and reopened history, while specialized cards retain their actions"
+  )
+  func standaloneToolCards() {
+    func row(_ item: TranscriptItem) -> TranscriptTableRow {
+      TranscriptTableRow(
+        .segment(SegmentEntry(segment: .item(item), decorations: [:], duration: nil)))
+    }
+    let read = ToolEntry(call: call("read", tool: "Read"), result: nil)
+    let output = ToolEntry(call: nil, result: result("read"))
+    for entry in [read, output] {
+      #expect(row(.tools(id: "history", entries: [entry])).toolExecution == entry)
+      #expect(row(.toolFragment(.execution(entry))).toolExecution == entry)
+      #expect(
+        TranscriptShellPresentation(entry, diff: nil).title.label
+          == entry.primary?.activity?.formattedTitle.label)
+    }
+    #expect(row(.tools(id: "history", entries: [read, output])).toolExecution == nil)
+    #expect(row(.toolFragment(.summary([read]))).toolExecution == nil)
+    var message = call("send", tool: "sys_session_message")
+    message.activity?.details = [
+      .init(
+        id: "session-message-input", title: "Session message",
+        text: #"{"session_id":"target","message":"Hello"}"#)
+    ]
+    let routing = call("route", tool: "mcp__omnigent__sys_advise_models")
+    for special in [message, routing] {
+      let entry = ToolEntry(call: special, result: nil)
+      #expect(row(.tools(id: "history", entries: [entry])).toolExecution == nil)
+      #expect(row(.toolFragment(.execution(entry))).toolExecution == nil)
+    }
+  }
+
   @Test("A tool summary names the work in shell commands")
   func semanticSummary() {
     var list = call("list", tool: "mcp__omnigent__sys_os_shell")
@@ -162,9 +196,9 @@ struct ToolRunPresentationTests {
       let summary = try #require(controller.model.index(of: "tool-summary:first"))
       let index = try #require(controller.model.index(of: "tool:last"))
       #expect(controller.cellKind(at: summary) == .toolSummary)
-      #expect(controller.model.rows.filter { $0.shellExecution != nil }.count == 3)
+      #expect(controller.model.rows.filter { $0.toolExecution != nil }.count == 3)
       let view = try #require(controller.realizedHost(at: index) as? TranscriptCollectionShellView)
-      let button = view.header
+      let button = view.header.toggle
       #expect(button.accessibilityIdentifier == "tool-toggle-last")
       #expect(button.accessibilityLabel == "$ printf hello +1 line")
       #expect(button.accessibilityValue?.contains("Running") == true)
@@ -195,6 +229,43 @@ struct ToolRunPresentationTests {
     }
 
     @MainActor
+    @Test("A native file operand stays independent of its disclosure after reuse")
+    func collectionToolFile() {
+      var opened: [WorkspaceFileTarget] = []
+      let links = WorkspaceFileLinks(
+        root: { "/work/sample" }, home: { nil },
+        listFolder: { _ in .init(files: []) }, open: { opened.append($0) })
+      var values = EnvironmentValues()
+      values.workspaceFileLinks = links
+      let environment = TranscriptTableEnvironment()
+      environment.values = values
+      let disclosures = TranscriptDisclosures()
+      let view = TranscriptCollectionShellView(
+        style: .init(environment: environment), disclosures: disclosures)
+      func show(_ name: String) {
+        var input = call(name, tool: name)
+        input.activity?.summary = #"{"file_path":"/work/sample/notes.md"}"#
+        let entry = ToolEntry(call: input, result: nil)
+        let row = TranscriptTableRow(
+          .segment(
+            SegmentEntry(
+              segment: .item(.tools(id: name, entries: [entry])), decorations: [:], duration: nil)))
+        view.show(row, version: 0, width: 240)
+      }
+      show("Read")
+      let file = view.header.fileButton
+      #expect(!file.isHidden && file.accessibilityIdentifier == "tool-file-Read")
+      #expect(file.accessibilityLabel == "Open file notes.md")
+      #expect(view.header.accessibilityElements?.count == 2)
+      file.sendActions(for: .primaryActionTriggered)
+      #expect(opened == [.init(path: "notes.md")] && disclosures.madeChoice("tool-Read") == nil)
+      show("Grep")
+      #expect(file.isHidden && view.header.accessibilityElements?.count == 1)
+      file.sendActions(for: .primaryActionTriggered)
+      #expect(opened.count == 1)
+    }
+
+    @MainActor
     @Test("The older summary retains its disclosure when a completed call joins it")
     func collectionToolSummary() async throws {
       let conversation = shellSession()
@@ -203,7 +274,7 @@ struct ToolRunPresentationTests {
       let controller = screen.controller
       let index = try #require(controller.model.index(of: "tool-summary:first"))
       let view = try #require(controller.realizedHost(at: index) as? TranscriptToolSummaryCell)
-      let button = view.header
+      let button = view.header.toggle
       #expect(button.accessibilityIdentifier == "tool-group-toggle-first")
       #expect(view.subviews.count == 1 && button.accessibilityValue?.contains("Collapsed") == true)
       let height = controller.model.height(at: index)
@@ -231,7 +302,7 @@ struct ToolRunPresentationTests {
       let controller = screen.controller
       let index = try #require(controller.model.index(of: "tool:last"))
       let view = try #require(controller.realizedHost(at: index) as? TranscriptCollectionShellView)
-      let button = view.header
+      let button = view.header.toggle
       button.sendActions(for: .primaryActionTriggered)
       await screen.settle()
       let other = TranscriptCollectionShellView(
@@ -241,7 +312,7 @@ struct ToolRunPresentationTests {
           controller.model.rows[slot], version: controller.model.version(at: slot),
           width: controller.model.width)
       }
-      #expect(other.header.accessibilityValue?.contains("Expanded, Running") == true)
+      #expect(other.header.toggle.accessibilityValue?.contains("Expanded, Running") == true)
       button.sendActions(for: .primaryActionTriggered)
       screen.surroundings.typeSize = .accessibility5
       await screen.settle()

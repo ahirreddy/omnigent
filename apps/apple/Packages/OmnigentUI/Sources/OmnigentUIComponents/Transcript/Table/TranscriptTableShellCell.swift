@@ -3,7 +3,7 @@
   import OmnigentPlatform
   import SwiftUI
 
-  /// A shell command in the live execution tail. Only opening its rich output needs a host.
+  /// A standalone tool call in live or historical chat. Only opening its rich output needs a host.
   final class TranscriptTableShellCell: NSView, TranscriptTableFlashCell {
     let header = TranscriptTableShellHeader()
     private(set) var shown: TranscriptTableShown?
@@ -22,6 +22,7 @@
     let style: TranscriptTableTextStyle
     private let folds: TranscriptTableFolds
     private var entry: ToolEntry?
+    private var presentation: TranscriptShellPresentation?
     private var diff: (summary: DiffSummary, isInput: Bool)?
     private var styleSerial = -1
     private var details: TranscriptTablePieceView<TranscriptShellDetails>?
@@ -44,6 +45,7 @@
       }
       self.menu = menu
       header.toggle.menu = menu
+      header.fileButton.menu = menu
     }
 
     @available(*, unavailable)
@@ -53,12 +55,16 @@
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard let entry = row.shellExecution else { return }
+      guard let entry = row.toolExecution else { return }
       let expanded = folds.isExpanded(entry.disclosureKey, isLive: false)
       guard shown != next || styleSerial != style.serial || expanded != header.expanded else {
         return
       }
-      if shown?.version != version || shown?.id != row.id { diff = entry.cardDiff }
+      if shown?.version != version || shown?.id != row.id {
+        diff = entry.cardDiff
+        presentation = TranscriptShellPresentation(entry, diff: diff?.summary)
+      }
+      guard let presentation else { return }
       self.entry = entry
       shown = next
       kind = .native(.tools)
@@ -66,7 +72,10 @@
       setAccessibilityIdentifier("tool-\(entry.id)")
       menu?.items.first?.isEnabled = entry.call != nil
       menu?.items.last?.isEnabled = entry.result != nil
-      header.show(entry, diff: diff?.summary, style: style, expanded: expanded)
+      header.fileButton.setAccessibilityIdentifier("tool-file-\(entry.id)")
+      header.show(
+        presentation, style: style, expanded: expanded, identifier: "tool-toggle-\(entry.id)",
+        tooltip: entry.primary?.activity?.title)
       updateTime()
       updateDetails()
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)

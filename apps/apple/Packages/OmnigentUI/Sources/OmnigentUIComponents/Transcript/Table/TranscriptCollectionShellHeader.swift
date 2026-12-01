@@ -4,7 +4,9 @@
 
   /// One disclosure button. Its command stays on the first line when accessibility text needs
   /// a separate line for the elapsed time and status.
-  final class TranscriptCollectionShellHeader: UIButton {
+  final class TranscriptCollectionShellHeader: UIView {
+    let toggle = UIButton(type: .custom)
+    let fileButton = TranscriptToolFileButton(frame: .zero)
     private let column = UIStackView()
     private let commandLine = UIStackView()
     private let metadata = UIStackView()
@@ -22,11 +24,10 @@
 
     init() {
       super.init(frame: .zero)
+      addSubview(toggle)
       column.axis = .vertical
       column.spacing = Theme.Spacing.tiny
-      column.isUserInteractionEnabled = false
       column.isAccessibilityElement = false
-      column.accessibilityElementsHidden = true
       addSubview(column)
       commandLine.alignment = .center
       commandLine.spacing = Theme.Spacing.extraSmall
@@ -48,7 +49,7 @@
       for view in [elapsed, added, removed, status] { metadata.addArrangedSubview(view) }
       let spacer = UIView()
       spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
-      for view in [icon, command, suffix, spacer, metadata, chevron] {
+      for view in [icon, command, fileButton, suffix, spacer, metadata, chevron] {
         commandLine.addArrangedSubview(view)
       }
       column.addArrangedSubview(commandLine)
@@ -78,7 +79,6 @@
         field.font = .monospacedDigitSystemFont(
           ofSize: style.captionFont.pointSize, weight: .regular)
       }
-      command.text = presentation.title.body
       suffix.text = presentation.title.lineCountLabel
       suffix.isHidden = presentation.title.lineCountLabel == nil
       subtitle.text = presentation.subtitle
@@ -108,9 +108,23 @@
       self.expanded = expanded
       stateLabel =
         presentation.failureCount == nil ? String(localized: presentation.status.label) : ""
-      accessibilityLabel = presentation.title.label
-      accessibilityHint = String(localized: "Shows details")
+      semanticContentAttribute =
+        values.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      showTitle(presentation.title, links: values.workspaceFileLinks)
+      toggle.accessibilityHint = String(localized: "Shows details")
       setDuration(elapsed.text)
+    }
+
+    private func showTitle(_ title: ToolTitle, links: WorkspaceFileLinks?) {
+      fileButton.show(title, links: links, font: command.font) { [weak self] file in
+        guard let self else { return }
+        command.text = file?.verb ?? title.body
+        command.setContentCompressionResistancePriority(
+          file == nil ? .defaultLow : .required, for: .horizontal)
+        toggle.accessibilityLabel = file.map { "\($0.verb) \($0.path)" } ?? title.label
+        accessibilityElements = file == nil ? [toggle] : [fileButton, toggle]
+        setNeedsLayout()
+      }
     }
 
     private func placeMetadata(onSeparateLine separate: Bool) {
@@ -133,7 +147,7 @@
         duration, added.text, removed.text,
       ]
       .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-      if accessibilityValue != description { accessibilityValue = description }
+      if toggle.accessibilityValue != description { toggle.accessibilityValue = description }
     }
 
     func idealHeight(width: CGFloat) -> CGFloat {
@@ -144,8 +158,15 @@
       return max(44, ceil(size.height + 2 * inset))
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      guard let hit = super.hitTest(point, with: event) else { return nil }
+      if hit === fileButton || hit.isDescendant(of: fileButton) { return hit }
+      return toggle
+    }
+
     override func layoutSubviews() {
       super.layoutSubviews()
+      toggle.frame = bounds
       column.frame = bounds.insetBy(dx: Theme.Spacing.small, dy: Theme.Spacing.small)
     }
   }

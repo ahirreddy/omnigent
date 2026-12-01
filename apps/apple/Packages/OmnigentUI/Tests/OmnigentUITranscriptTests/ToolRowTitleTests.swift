@@ -27,7 +27,7 @@
           SegmentEntry(segment: .item(.toolFragment(fragment)), decorations: [:], duration: nil)))
     }
 
-    @Test("Only standalone chat shell calls select the native shell cell")
+    @Test("Ordinary tool executions and their summaries select distinct native controls")
     func nativeShellEligibility() {
       let entry = ToolEntry(call: call("Bash", arguments: "{}"), result: nil)
       let live = row(.execution(entry))
@@ -35,10 +35,10 @@
       #expect(!TranscriptTableCellStyle.hosted.drawsNatively(live))
       let summary = row(.summary([entry]))
       #expect(TranscriptTableCellStyle.native.drawsNatively(summary))
-      #expect(summary.shellExecution == nil && summary.olderToolEntries == [entry])
+      #expect(summary.toolExecution == nil && summary.olderToolEntries == [entry])
       #expect(!TranscriptTableCellStyle.hosted.drawsNatively(summary))
       #expect(
-        !TranscriptTableCellStyle.native.drawsNatively(
+        TranscriptTableCellStyle.native.drawsNatively(
           row(.execution(ToolEntry(call: call("Read", arguments: "{}"), result: nil)))))
     }
 
@@ -188,6 +188,26 @@
           "Read", arguments: #"{"file_path":"/work/sample/Sources/Documentation/Release Notes.md"}"#
         ),
         result: nil)
+      let environment = TranscriptTableEnvironment()
+      var values = EnvironmentValues()
+      values.workspaceFileLinks = links
+      environment.values = values
+      let nativeFolds = TranscriptTableFolds()
+      let native = TranscriptTableShellCell(
+        style: .init(environment: environment), folds: nativeFolds)
+      native.show(self.row(.execution(entry)), version: 0, width: 240)
+      let file = native.header.fileButton
+      #expect(!file.isHidden && native.header.command.stringValue == "Read")
+      #expect(file.accessibilityLabel() == "Open file \(relative)")
+      file.performClick(nil)
+      #expect(opened == [WorkspaceFileTarget(path: relative)])
+      #expect(!nativeFolds.isExpanded(entry.disclosureKey, isLive: false))
+      let other = ToolEntry(call: call("Grep", arguments: "{}"), result: nil)
+      native.show(self.row(.execution(other)), version: 1, width: 240)
+      #expect(file.isHidden)
+      file.performClick(nil)
+      #expect(opened.count == 1)
+      opened.removeAll()
       let folds = TranscriptDisclosures()
       let row = ToolRowView(entry: entry).environment(\.workspaceFileLinks, links)
         .environment(\.transcriptDisclosures, folds)

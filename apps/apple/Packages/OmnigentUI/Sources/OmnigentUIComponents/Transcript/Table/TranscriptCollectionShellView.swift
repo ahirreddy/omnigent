@@ -3,7 +3,7 @@
   import SwiftUI
   import UIKit
 
-  /// One live-tail shell execution. The closed row has only UIKit controls.
+  /// A standalone tool call in live or historical chat. The closed row has only UIKit controls.
   final class TranscriptCollectionShellView: UIView, TranscriptCollectionFlashRow {
     let style: TranscriptCollectionTextStyle
     private let disclosures: TranscriptDisclosures
@@ -34,7 +34,7 @@
       self.style = style
       self.disclosures = disclosures
       super.init(frame: .zero)
-      header.addTarget(self, action: #selector(toggleDetails), for: .primaryActionTriggered)
+      header.toggle.addTarget(self, action: #selector(toggleDetails), for: .primaryActionTriggered)
       addSubview(header)
     }
 
@@ -42,7 +42,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      guard let entry = row.shellExecution else { return }
+      guard let entry = row.toolExecution else { return }
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       let open = disclosures.madeChoice(entry.disclosureKey) ?? false
       guard shown != next || expanded != open || styleSerial != style.serial else { return }
@@ -56,7 +56,8 @@
       expanded = open
       styleSerial = style.serial
       accessibilityIdentifier = "tool-\(entry.id)"
-      header.accessibilityIdentifier = "tool-toggle-\(entry.id)"
+      header.fileButton.accessibilityIdentifier = "tool-file-\(entry.id)"
+      header.toggle.accessibilityIdentifier = "tool-toggle-\(entry.id)"
       render()
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
       updateClock()
@@ -105,7 +106,7 @@
         (String(localized: "Copy Input"), entry.inputToCopy),
         (String(localized: "Copy Output"), entry.outputToCopy),
       ]
-      header.menu = UIMenu(
+      header.toggle.menu = UIMenu(
         children: options.map { title, text in
           UIAction(
             title: title, image: UIImage(systemName: "doc.on.doc"),
@@ -114,7 +115,8 @@
             if let text { Pasteboard.copy(text) }
           }
         })
-      header.accessibilityCustomActions = options.compactMap { title, text in
+      header.fileButton.menu = header.toggle.menu
+      header.toggle.accessibilityCustomActions = options.compactMap { title, text in
         guard let text else { return nil }
         return UIAccessibilityCustomAction(name: title) { _ in
           Pasteboard.copy(text)

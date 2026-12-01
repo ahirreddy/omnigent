@@ -191,15 +191,15 @@ struct ToolRowView: View {
   private var activity: Activity? { entry.primary?.activity }
 
   var body: some View {
-    if let message = OutboundSessionMessage(entry: entry) {
+    switch entry.specializedCard {
+    case .outbound(let message):
       OutboundSessionMessageRow(entry: entry, message: message)
-    } else if let call = entry.call?.activity, SmartRoutingPlan.toolNames.contains(call.title) {
+    case .routing(let call):
       let output = entry.result?.activity?.detail("output") ?? entry.result?.text
       SmartRoutingCardView(
         plan: .read(arguments: call.detail("arguments"), output: output),
         isJudging: entry.isRunning, output: output)
-    } else {
-      toolCard
+    case nil: toolCard
     }
   }
 
@@ -212,7 +212,8 @@ struct ToolRowView: View {
         isExpanded: disclosure.binding(disclosureKey),
         systemImage: activity?.kind.systemImage ?? "wrench.and.screwdriver",
         tint: entry.isFailure ? Theme.failure : .secondary,
-        title: title.body, fileAction: fileAction(for: title), titleSuffix: title.lineCountLabel,
+        title: title.body, fileAction: title.fileAction(using: fileLinks),
+        titleSuffix: title.lineCountLabel,
         titleLineLimit: 1,
         monospacedTitle: title.body.hasPrefix("$ "),
         subtitle: entry.cardSubtitle,
@@ -246,8 +247,11 @@ struct ToolRowView: View {
     .accessibilityIdentifier("tool-\(entry.id)")
   }
 
-  private func fileAction(for title: ToolTitle) -> ToolFileAction? {
-    guard let file = title.file, let fileLinks, let target = fileLinks.toolFileTarget(file.path)
+}
+
+extension ToolTitle {
+  func fileAction(using fileLinks: WorkspaceFileLinks?) -> ToolFileAction? {
+    guard let file, let fileLinks, let target = fileLinks.toolFileTarget(file.path)
     else { return nil }
     return ToolFileAction(verb: file.verb, path: target.path) {
       guard let current = fileLinks.toolFileTarget(file.path) else { return }
@@ -258,6 +262,19 @@ struct ToolRowView: View {
 }
 
 extension ToolEntry {
+  nonisolated enum SpecializedCard {
+    case outbound(OutboundSessionMessage)
+    case routing(Activity)
+  }
+
+  nonisolated var specializedCard: SpecializedCard? {
+    if let message = OutboundSessionMessage(entry: self) { return .outbound(message) }
+    if let activity = call?.activity, SmartRoutingPlan.toolNames.contains(activity.title) {
+      return .routing(activity)
+    }
+    return nil
+  }
+
   var disclosureKey: String { "tool-\(id)" }
 
   var cardSubtitle: String {

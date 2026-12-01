@@ -2,12 +2,16 @@
   import SwiftUI
 
   extension TranscriptTableRow {
-    /// Standalone shell calls in the regular chat's stable execution tail.
-    nonisolated var shellExecution: ToolEntry? {
-      guard case .segment(let segment) = content,
-        case .item(.toolFragment(.execution(let entry))) = segment.segment,
-        let name = entry.call?.activity?.title, ToolRunSummary.category(of: name) == .shell
-      else { return nil }
+    /// Ordinary single tool cards have the same native header whether they were watched live or reopened.
+    nonisolated var toolExecution: ToolEntry? {
+      guard case .segment(let segment) = content else { return nil }
+      let entry: ToolEntry
+      switch segment.segment {
+      case .item(.toolFragment(.execution(let call))): entry = call
+      case .item(.tools(_, let entries)) where entries.count == 1: entry = entries[0]
+      default: return nil
+      }
+      guard entry.specializedCard == nil else { return nil }
       return entry
     }
   }
@@ -33,7 +37,7 @@
     }
 
     init(_ entry: ToolEntry, diff: DiffSummary?) {
-      let activity = entry.call?.activity
+      let activity = entry.primary?.activity
       title = activity?.formattedTitle ?? ToolTitle(body: "Tool")
       symbol = activity?.kind.systemImage ?? "wrench.and.screwdriver"
       subtitle = entry.cardSubtitle
