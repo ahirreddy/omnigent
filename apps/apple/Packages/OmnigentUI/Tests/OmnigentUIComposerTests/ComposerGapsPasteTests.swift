@@ -37,6 +37,24 @@
       await screen.drainTasks()
     }
 
+    private func pasteFile<Content>(
+      in screen: OffscreenWindow<Content>, editor: NSTextView, appKit: Bool
+    ) async throws {
+      guard appKit else {
+        await paste(screen)
+        return
+      }
+      let input = try #require(editor as? MacComposerTextEditor.Input)
+      let menu = NSMenu(title: "Edit")
+      let item = menu.addItem(
+        withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+      item.target = input
+      menu.update()
+      #expect(item.isEnabled)
+      #expect(input.tryToPerform(#selector(NSText.paste(_:)), with: item))
+      await screen.drainTasks()
+    }
+
     @Test("Paste attaches a copied file")
     func composerPastesFile() async throws {
       let model = ComposerScreenModel(state: ComposerViewState())
@@ -49,8 +67,8 @@
       #expect(model.draft.isEmpty)
     }
 
-    @Test("Pasting a file at the caret keeps the tray as its owner")
-    func pastedReferences() async throws {
+    @Test("Pasting a file at the caret keeps the tray as its owner", arguments: [false, true])
+    func pastedReferences(appKit: Bool) async throws {
       let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString, isDirectory: true)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -65,14 +83,16 @@
         model.state.attachments.append(DraftAttachment(id: "first", title: name, kind: .file))
         return "first"
       }
-      let screen = openComposer(model, actions)
+      let screen = OffscreenWindow(
+        ComposerScreen(model: model, actions: actions).environment(\.usesAppKitComposer, appKit))
+      screen.focusEditor()
       defer { screen.close() }
       let editor = try #require(screen.window.firstResponder as? NSTextView)
       editor.setSelectedRange(NSRange(location: 3, length: 0))
       let clipboard = SystemSideEffects.pasteboard
       clipboard.clearContents()
       clipboard.setString(file.absoluteString, forType: .fileURL)
-      await paste(screen)
+      try await pasteFile(in: screen, editor: editor, appKit: appKit)
       let expected = "see @sample (2).txt @sample.txt today"
       #expect(try await screen.eventually { model.draft == expected })
       #expect(model.state.attachments.map(\.title) == ["sample (2).txt"])
@@ -99,8 +119,10 @@
       #expect(watcher.backspace?() == false)
     }
 
-    @Test("A large paste references its staged file and a refusal keeps the ordinary paste")
-    func pastedTextReference() async throws {
+    @Test(
+      "A large paste references its staged file and a refusal keeps the ordinary paste",
+      arguments: [false, true])
+    func pastedTextReference(appKit: Bool) async throws {
       let model = ComposerScreenModel(state: ComposerSamples.idle)
       var actions = log.actions
       actions.extras.pasteTarget = ComposerPasteTarget(owner: model) { name, type, bytes, text in
@@ -109,14 +131,30 @@
         model.state.attachments.append(DraftAttachment(id: "text", title: name, kind: .file))
         return "text"
       }
-      let screen = openComposer(model, actions)
+      let screen = OffscreenWindow(
+        ComposerScreen(model: model, actions: actions).environment(\.usesAppKitComposer, appKit))
+      screen.focusEditor()
       defer { screen.close() }
       let watcher = try #require(
         screen.allViews.compactMap { $0 as? ImagePasteWatcher.WatcherView }.first)
       let text = String(repeating: "a", count: 4_000)
-      #expect(watcher.pasteText?(text) == true)
+      let editor = try #require(screen.window.firstResponder as? NSTextView)
+      let board = SystemSideEffects.pasteboard
+      if appKit {
+        board.clearContents()
+        #expect(board.setString(text, forType: .string))
+        editor.paste(nil)
+      } else {
+        #expect(watcher.pasteText?(text) == true)
+      }
       #expect(try await screen.eventually { model.draft == "@pasted-text.txt " })
-      #expect(watcher.pasteText?(text) == false)
+      if appKit {
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        editor.paste(nil)
+        #expect(try await screen.eventually { model.draft == "@pasted-text.txt " + text })
+      } else {
+        #expect(watcher.pasteText?(text) == false)
+      }
       #expect(model.state.attachments.count == 1)
     }
 

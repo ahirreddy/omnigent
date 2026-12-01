@@ -3,7 +3,7 @@ import SwiftUI
 struct ComposerDraftInput: View {
   @Binding var draft: String
   let source: ComposerTokenSource
-  let focus: FocusState<Bool>.Binding
+  let focus: ComposerEditorFocus.Bindings
   let pasted: ComposerPasteReferences
   let state: ComposerViewState
   let actions: ComposerActions
@@ -12,6 +12,7 @@ struct ComposerDraftInput: View {
   let minLines: Int
   let maxLines: Int
   let style: ComposerDraftStyle
+  var expansion: Binding<Bool>?
   #if os(macOS)
     @Environment(\.usesAppKitComposer) private var usesAppKitComposer
   #elseif os(iOS)
@@ -24,26 +25,28 @@ struct ComposerDraftInput: View {
         MacComposerTextEditor(
           text: $draft, source: source, style: style, placeholder: placeholder,
           minLines: minLines, maxLines: maxLines,
-          focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 }),
+          focus: focus.binding, expansion: expansion,
+          paste: { pasted.host?.handlePaste(from: $0) == true },
           shortcut: shortcut
         )
         .frame(maxWidth: .infinity)
       } else {
-        growingInput
+        growingInput.focused(focus.framework)
       }
     #elseif os(iOS)
       TouchComposerTextEditor(
         text: $draft, source: source, style: style, placeholder: placeholder,
         minLines: minLines, maxLines: maxLines,
-        focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 }),
+        focus: focus.binding,
         shortcut: shortcut
       )
       .frame(maxWidth: .infinity)
+      .focused(focus.framework)
       .animation(
         reduceMotion ? nil : Theme.Motion.feedback,
         value: reduceMotion || style.cli != nil ? 0 : Theme.lineCount(draft, upTo: maxLines))
     #else
-      growingInput
+      growingInput.focused(focus.framework)
     #endif
   }
 
@@ -72,7 +75,7 @@ struct ComposerDraftInput: View {
       styledInput
         .accessibilityIdentifier("composer-input")
         .deletesLastMention(draft: draft, state: state, actions: actions)
-        .shiftTabKey(isActive: focus.wrappedValue) { keyboard().cycleApprovalMode() }
+        .shiftTabKey(isActive: focus.binding.wrappedValue) { keyboard().cycleApprovalMode() }
         .onKeyPress(.return, phases: .down) { keyboard().handleReturn($0.modifiers) }
         .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) {
           keyboard().handleTab($0.key, modifiers: $0.modifiers)

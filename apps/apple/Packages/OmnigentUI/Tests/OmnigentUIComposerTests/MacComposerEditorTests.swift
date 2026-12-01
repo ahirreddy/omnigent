@@ -14,8 +14,7 @@
     func draftReplacement() throws {
       let model = ComposerScreenModel(draft: "abc", state: ComposerSamples.idle)
       let screen = OffscreenWindow(
-        ComposerScreen(model: model, actions: ComposerActionLog().actions)
-          .environment(\.usesAppKitComposer, true))
+        ComposerScreen(model: model, actions: ComposerActionLog().actions))
       defer { screen.close() }
       screen.focusEditor()
       let input = try #require(screen.textView as? MacComposerTextEditor.Input)

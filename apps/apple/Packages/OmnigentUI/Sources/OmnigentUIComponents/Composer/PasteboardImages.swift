@@ -143,10 +143,16 @@ import SwiftUI
       private func handle(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if isActive, event.keyCode == 51, modifiers.isEmpty { return backspace?() == true }
-        guard isActive, let paste, modifiers == .command,
+        guard modifiers == .command,
           event.charactersIgnoringModifiers?.lowercased() == "v"
         else { return false }
-        let pasteboard = NSPasteboard.general
+        // A native text view receives text through its Paste action after this key event.
+        let handlesText = unsafe window?.firstResponder is MacComposerTextEditor.Input
+        return handlePaste(from: .general, includeText: !handlesText)
+      }
+
+      func handlePaste(from pasteboard: NSPasteboard, includeText: Bool = true) -> Bool {
+        guard isActive, let paste else { return false }
         let files = (pasteboard.pasteboardItems ?? []).compactMap { item -> NSItemProvider? in
           guard let value = item.string(forType: .fileURL), let url = URL(string: value),
             url.isFileURL
@@ -166,7 +172,7 @@ import SwiftUI
           paste(PasteboardImages.providers(pasteboard))
           return true
         }
-        guard let text = pasteboard.string(forType: .string) else { return false }
+        guard includeText, let text = pasteboard.string(forType: .string) else { return false }
         return pasteText?(text) == true
       }
     }

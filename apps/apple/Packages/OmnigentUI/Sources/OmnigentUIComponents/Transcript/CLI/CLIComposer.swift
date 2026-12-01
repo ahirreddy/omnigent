@@ -63,7 +63,7 @@ public struct CLIComposer: View {
   @State private var highlightedCompletion = 0
   @State private var recall = PromptRecall()
   @State private var showsWarnings = false
-  @FocusState private var isFocused: Bool
+  @ComposerEditorFocus private var isFocused: Bool
   @Environment(\.cliPalette) private var palette
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(\.composerLayoutStyle) private var layout
@@ -182,7 +182,7 @@ public struct CLIComposer: View {
         Task { await loadProviders(providers) }
       }
     #endif
-    .readingPostureFocus($isFocused, focusRequest: focusRequest)
+    .readingPostureFocus($isFocused.binding, focusRequest: focusRequest)
     .composerPickerRequests(state: state, actions: actions)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("composer")
@@ -229,8 +229,7 @@ public struct CLIComposer: View {
         .padding(.top, inset.top).padding(.leading, inset.leading)
     )
     .padding(.leading, -inset.leading)
-    .focused($isFocused)
-    .locksEditor(unless: isEditable, focus: $isFocused)
+    .locksEditor(unless: isEditable, focus: $isFocused.binding)
     .imagePaste(
       isActive: isFocused, state: state, actions: actions, references: pasted,
       paste: { providers in Task { await loadProviders(providers) } }

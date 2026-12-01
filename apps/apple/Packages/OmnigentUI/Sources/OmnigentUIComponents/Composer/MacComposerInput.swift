@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import SwiftUI
 
   extension MacComposerTextEditor {
     final class Input: NSTextView {
@@ -29,6 +30,26 @@
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         owner?.scheduleFocus()
+      }
+
+      override func accessibilityCustomActions() -> [NSAccessibilityCustomAction] {
+        guard let expansion = owner?.parent.expansion else {
+          return super.accessibilityCustomActions() ?? []
+        }
+        let title = expansion.wrappedValue ? "Collapse Editor" : "Expand Editor"
+        let action = NSAccessibilityCustomAction(name: title) { [weak self] in
+          MainActor.assumeIsolated {
+            guard let current = self?.owner?.parent.expansion else { return false }
+            current.wrappedValue.toggle()
+            return true
+          }
+        }
+        return (super.accessibilityCustomActions() ?? []) + [action]
+      }
+
+      override func paste(_ sender: Any?) {
+        if isEditable, owner?.parent.paste(.general) == true { return }
+        super.paste(sender)
       }
 
       override func keyDown(with event: NSEvent) {

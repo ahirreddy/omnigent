@@ -12,7 +12,7 @@ extension View {
   ///   - isFocused: The editor's focus.
   ///   - focusRequest: Increments when the host asks for focus.
   /// - Returns: The view.
-  func readingPostureFocus(_ isFocused: FocusState<Bool>.Binding, focusRequest: Int) -> some View {
+  func readingPostureFocus(_ isFocused: Binding<Bool>, focusRequest: Int) -> some View {
     modifier(ReadingPostureFocus(isFocused: isFocused, focusRequest: focusRequest))
   }
 }
@@ -24,14 +24,14 @@ extension View {
   ///   - isEditable: Whether the editor takes input.
   ///   - focus: The editor's focus.
   /// - Returns: The view.
-  func locksEditor(unless isEditable: Bool, focus: FocusState<Bool>.Binding) -> some View {
+  func locksEditor(unless isEditable: Bool, focus: Binding<Bool>) -> some View {
     modifier(EditorLock(isEditable: isEditable, isFocused: focus))
   }
 }
 
 private struct EditorLock: ViewModifier {
   let isEditable: Bool
-  let isFocused: FocusState<Bool>.Binding
+  let isFocused: Binding<Bool>
   /// The keyboard was asked for while locked (a session still loading when it comes on
   /// screen); the editor gets it once it takes input.
   @State private var owesFocus = false
@@ -85,7 +85,7 @@ enum ComposerShowingKey {
 }
 
 private struct ReadingPostureFocus: ViewModifier {
-  let isFocused: FocusState<Bool>.Binding
+  let isFocused: Binding<Bool>
   let focusRequest: Int
   /// UIKit makes the editor first responder again when a screen left with the keyboard up
   /// reappears; that restoration is refused for a moment after appearing. A touch on the

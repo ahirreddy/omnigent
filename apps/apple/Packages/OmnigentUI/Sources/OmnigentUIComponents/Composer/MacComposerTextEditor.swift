@@ -4,7 +4,7 @@
 
   extension EnvironmentValues {
     @Entry var usesAppKitComposer =
-      UserDefaults.standard.string(forKey: "omnigent:composer-layout") == "appkit"
+      (UserDefaults.standard.string(forKey: "omnigent:composer-layout") ?? "appkit") == "appkit"
   }
 
   struct MacComposerTextEditor: NSViewRepresentable {
@@ -15,6 +15,8 @@
     let minLines: Int
     let maxLines: Int
     @Binding var focus: Bool
+    let expansion: Binding<Bool>?
+    let paste: (NSPasteboard) -> Bool
     let shortcut: (KeyEquivalent, EventModifiers, Bool, UndoManager?) -> KeyPress.Result
 
     @Environment(\.controlAccent) private var accent

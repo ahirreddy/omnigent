@@ -30,7 +30,7 @@ public struct ComposerView: View {
   @State private var dismissedCompletionsDraft: String?
   @State private var highlightedCompletion = 0
   @State private var recall = PromptRecall()
-  @FocusState private var isFocused: Bool
+  @ComposerEditorFocus private var isFocused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ScaledMetric(relativeTo: .body) private var editorFontSize = Theme.Typography.proseSize
   @ScaledMetric(relativeTo: .body) private var editorLeading = Theme.Typography.leading
@@ -220,7 +220,7 @@ public struct ComposerView: View {
         Task { await loadProviders(providers) }
       }
     #endif
-    .readingPostureFocus($isFocused, focusRequest: focusRequest)
+    .readingPostureFocus($isFocused.binding, focusRequest: focusRequest)
     .preference(key: ComposerClaimsEscape.self, value: keyboard(rules: rules).claimsEscape)
     .task(id: modeHUD) { await clearHUD() }
     .composerPickerRequests(state: state, actions: actions)
@@ -242,10 +242,10 @@ public struct ComposerView: View {
       minLines: isExpanded ? 10 : (fillsWindow ? 3 : 1),
       maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8),
       style: ComposerDraftStyle(
-        fontSize: editorFontSize, leading: editorLeading, lineHeight: editorLineHeight)
+        fontSize: editorFontSize, leading: editorLeading, lineHeight: editorLineHeight),
+      expansion: $isExpanded
     )
-    .focused($isFocused)
-    .locksEditor(unless: isEditable, focus: $isFocused)
+    .locksEditor(unless: isEditable, focus: $isFocused.binding)
     .imagePaste(
       isActive: isFocused, state: state, actions: actions, references: pasted,
       paste: { providers in Task { await loadProviders(providers) } }
