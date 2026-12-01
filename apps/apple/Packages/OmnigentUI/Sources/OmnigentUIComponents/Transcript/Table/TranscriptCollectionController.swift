@@ -300,7 +300,7 @@
               }, completion: nil)
           }
         }
-        if !change.removed.isEmpty { pool.keep(only: Set(model.ids)) }
+        if !change.removed.isEmpty { pool.keep { model.index(of: $0) != nil } }
         // Rows above moved the indices the idle measuring had reached.
         prefetchCursor = nil
       }

@@ -28,7 +28,7 @@
           }
           tableView.endUpdates()
         }
-        if !change.removed.isEmpty { pool.keep(only: Set(model.ids)) }
+        if !change.removed.isEmpty { pool.keep { model.index(of: $0) != nil } }
         prefetchCursor = nil
       }
       showChanged(change.changed)

@@ -176,10 +176,7 @@ nonisolated struct TranscriptRowHeights: Sendable {
     for id in ids { measured[id]?.version = -1 }
   }
 
-  /// Drops the heights of rows that are gone.
-  mutating func keep(only ids: Set<String>) {
-    measured = measured.filter { ids.contains($0.key) }
-  }
+  mutating func remove(_ id: String) { measured[id] = nil }
 
 }
 
@@ -247,8 +244,8 @@ nonisolated enum TranscriptRowEstimate: Sendable {
 /// kept apart from AppKit so tests can drive it.
 nonisolated struct TranscriptTableModel: Sendable {
   private(set) var rows = TranscriptTableRows()
-  private(set) var ids: [String] = []
-  private var indexByID: [String: Int] = [:]
+  private var rowIndex = TranscriptRowIndex()
+  var ids: [String] { rowIndex.ids }
   /// Each row's content version, raised when the content under its id changes.
   private var versions: [String: Int] = [:]
   private(set) var heights = TranscriptRowHeights()
@@ -288,16 +285,11 @@ nonisolated struct TranscriptTableModel: Sendable {
       }
     }
     rows = new
-    for id in replaced.keys { indexByID[id] = nil }
-    ids.replaceSubrange(change.removed, with: new[change.inserted].map(\.id))
-    let shiftedEnd =
-      change.removed.count == change.inserted.count ? change.inserted.upperBound : ids.count
-    for index in change.inserted.lowerBound..<shiftedEnd { indexByID[ids[index]] = index }
-    if !change.removed.isEmpty {
-      let kept = Set(ids)
-      heights.keep(only: kept)
-      versions = versions.filter { kept.contains($0.key) }
-      provided = provided.filter { kept.contains($0.key) }
+    rowIndex.replace(change.removed, with: new[change.inserted].map(\.id))
+    for id in replaced.keys where rowIndex.index(of: id) == nil {
+      heights.remove(id)
+      versions[id] = nil
+      provided[id] = nil
     }
     return change
   }
@@ -316,7 +308,7 @@ nonisolated struct TranscriptTableModel: Sendable {
     for id in ids { versions[id, default: 0] += 1 }
   }
 
-  func index(of id: String) -> Int? { indexByID[id] }
+  func index(of id: String) -> Int? { rowIndex.index(of: id) }
 
   func version(at index: Int) -> Int { versions[ids[index]] ?? 0 }
 

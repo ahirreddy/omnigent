@@ -352,11 +352,11 @@
     }
 
     /// Lets go of the rows that are gone: their cells become spares.
-    mutating func keep(only ids: Set<String>) {
-      for id in order where !ids.contains(id) {
+    mutating func keep(where contains: (String) -> Bool) {
+      for id in order where !contains(id) {
         if let cell = parked.removeValue(forKey: id) { spare(cell) }
       }
-      order.removeAll { !ids.contains($0) }
+      order.removeAll { !contains($0) }
     }
 
     private mutating func spare(_ cell: Cell) {
