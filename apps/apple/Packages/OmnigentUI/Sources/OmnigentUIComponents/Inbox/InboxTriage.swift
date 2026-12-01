@@ -4,7 +4,7 @@ import Foundation
 nonisolated enum InboxTriage {
   struct Group {
     let title: String
-    let items: [InboxItem]
+    var items: [InboxItem]
   }
 
   static func items(
@@ -20,6 +20,8 @@ nonisolated enum InboxTriage {
       case .awaiting: matchesFilter = item.isUnresolved
       case .advisor: matchesFilter = item.suggestion?.isAdvisor == true
       }
+      guard matchesFilter else { return false }
+      guard !query.isEmpty else { return true }
       let text = [
         item.preview, item.sessionTitle, item.agentName, item.executionContext,
         item.decision?.title ?? "", item.comment?.author ?? "", item.comment?.path ?? "",
@@ -27,7 +29,7 @@ nonisolated enum InboxTriage {
         item.automationFailure?.name ?? "", item.automationFailure?.reason ?? "",
       ]
       .joined(separator: " ")
-      return matchesFilter && (query.isEmpty || text.localizedStandardContains(query))
+      return text.localizedStandardContains(query)
     }
     return groups(visible, now: now, calendar: calendar).flatMap(\.items)
   }
@@ -82,10 +84,10 @@ nonisolated enum InboxTriage {
     let sorted = items.enumerated().sorted {
       $0.element.date == $1.element.date ? $0.offset < $1.offset : $0.element.date > $1.element.date
     }
-    for item in sorted.map(\.element) {
+    for (_, item) in sorted {
       let label = title(item.date)
-      if let last = groups.last, last.title == label {
-        groups[groups.count - 1] = Group(title: label, items: last.items + [item])
+      if groups.last?.title == label {
+        groups[groups.count - 1].items.append(item)
       } else {
         groups.append(Group(title: label, items: [item]))
       }
