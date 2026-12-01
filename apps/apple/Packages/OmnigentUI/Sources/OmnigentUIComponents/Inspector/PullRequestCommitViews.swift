@@ -147,70 +147,16 @@ struct PullRequestChangesSincePicker: View {
     }
   }
 
-  private var options: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        option(nil, title: Text("PR base (all changes)"))
-        if let note = state.limitNote { caption(note) }
-        if let error = state.error {
-          caption("\(error) Open this list again to retry.", failure: true)
-        }
-        if state.isLoading, state.commits.isEmpty {
-          HStack(spacing: Theme.Spacing.small) {
-            ProgressView().controlSize(.small)
-            Text("Loading commits\u{2026}")
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .padding(Theme.Spacing.small)
-        }
-        ForEach(state.commits) { commit in
-          option(commit.sha, title: commitTitle(commit))
-        }
-      }
-      .padding(.vertical, Theme.Spacing.extraSmall)
-    }
+  @ViewBuilder private var options: some View {
+    #if os(macOS)
+      MacPullRequestSinceList(state: state, select: select)
+    #else
+      MobilePullRequestSinceList(state: state, select: select)
+    #endif
   }
 
-  private func commitTitle(_ commit: PullRequestCommitRow) -> some View {
-    HStack(spacing: Theme.Spacing.small) {
-      if let headOf = commit.headOf {
-        Text(headOf)
-          .font(.caption.weight(.medium))
-          .foregroundStyle(.white)
-          .padding(.horizontal, Theme.Spacing.extraSmall)
-          .background(ThemeColor.controlTint, in: RoundedRectangle(cornerRadius: 4))
-      }
-      Text(commit.shortSha).font(.caption.monospaced()).foregroundStyle(.secondary)
-      Text(commit.title.isEmpty ? commit.sha : commit.title).lineLimit(1)
-    }
-  }
-
-  private func option(_ sha: String?, title: some View) -> some View {
-    Button {
-      actions.setSince?(sha)
-      isPresented = false
-    } label: {
-      HStack(spacing: Theme.Spacing.small) {
-        Image(systemName: "checkmark")
-          .opacity(state.selected == sha ? 1 : 0)
-          .accessibilityHidden(true)
-        title.lineLimit(1)
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.extraSmall)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .font(.callout)
-  }
-
-  private func caption(_ text: String, failure: Bool = false) -> some View {
-    Text(text)
-      .font(.caption)
-      .foregroundStyle(failure ? AnyShapeStyle(Theme.failure) : AnyShapeStyle(.secondary))
-      .padding(.horizontal, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.extraSmall)
+  private func select(_ sha: String?) {
+    actions.setSince?(sha)
+    isPresented = false
   }
 }

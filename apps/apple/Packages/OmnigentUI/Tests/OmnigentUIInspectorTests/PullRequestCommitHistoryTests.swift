@@ -6,6 +6,7 @@ import Testing
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  @testable import OmnigentUITestSupport
 #else
   import UIKit
 #endif
@@ -118,6 +119,111 @@ struct PullRequestCommitHistoryTests {
       cell.show(row, style: .init(.init()), history: disabled, now: .now)
       #expect(cell.accessibilityCustomActions == nil && !cell.accessibilityActivate())
       #expect(controller.tableView(table, willSelectRowAt: path) == nil)
+    }
+  #endif
+
+  @Test("Status rows preserve retry and limit notes, and only choices submit a revision")
+  func sinceStatusRows() {
+    var state = PullRequestChangesSinceState()
+    state.limitNote = "Showing the first 250 commits"
+    state.error = "Unavailable"
+    state.isLoading = true
+    let options = PullRequestSinceOptions(state)
+    #expect(options.count == 4)
+    #expect(options[0].isCurrent(nil))
+    #expect(options[1].label == state.limitNote)
+    #expect(options[2].label == "Unavailable Open this list again to retry.")
+    #expect(options[3] == .loading)
+    var selected: [String?] = []
+    for index in 0..<options.count { options[index].choose { selected.append($0) } }
+    #expect(selected == [nil])
+  }
+
+  #if os(macOS)
+    @Test("Opening Changes since loads the history and choosing a row dismisses the popover")
+    func sincePopover() async throws {
+      let row = commit(11, title: "Update")
+      var state = PullRequestChangesSinceState()
+      state.commits = [row]
+      var loads = 0
+      var revisions: [String?] = []
+      var actions = PullRequestChangesActions()
+      actions.openSince = { loads += 1 }
+      actions.setSince = { revisions.append($0) }
+      let screen = OffscreenWindow(
+        PullRequestChangesSincePicker(state: state, actions: actions), width: 360, height: 120)
+      defer { screen.close() }
+      try screen.clickControl(at: 0)
+      await screen.settleTasks()
+      let table = try #require(
+        screen.popoverViews.compactMap { $0 as? MacCommitHistoryTable }.first)
+      #expect(loads == 1)
+      let cell = try #require(
+        table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? MacPullRequestSinceCell)
+      try screen.clickInPopover(cell)
+      await screen.settleTasks()
+      #expect(revisions == [row.sha])
+      #expect(screen.popoverWindow == nil)
+    }
+
+    @Test("The Changes since popover recycles options and submits the current revision or base")
+    func mountedSinceChoices() throws {
+      var state = PullRequestChangesSinceState()
+      state.commits = (0..<250).map { commit($0, title: "Change \($0)") }
+      state.limitNote = "History limited to 250"
+      state.commits[249].headOf = "Head of #18"
+      let last = state.commits[249]
+      state.selected = last.sha
+      var revisions: [String?] = []
+      let screen = OffscreenWindow(
+        MacPullRequestSinceList(state: state, select: { revisions.append($0) }), width: 360,
+        height: 320)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? MacCommitHistoryTable }.first)
+      #expect(table.numberOfRows == 252)
+      #expect(screen.allViews.filter { $0 is MacPullRequestSinceCell }.count < 30)
+      let base = try #require(
+        table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? MacPullRequestSinceCell)
+      let note = try #require(
+        table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? MacPullRequestSinceCell)
+      #expect(!note.accessibilityPerformPress())
+      #expect(base.accessibilityPerformPress())
+      table.scrollRowToVisible(251)
+      screen.settle()
+      let cell = try #require(
+        table.view(atColumn: 0, row: 251, makeIfNecessary: false) as? MacPullRequestSinceCell)
+      #expect(cell.isAccessibilitySelected())
+      #expect(cell.accessibilityLabel() == "Head of #18, \(last.shortSha), Change 249")
+      #expect(cell.accessibilityPerformPress())
+      screen.host.rootView = MacPullRequestSinceList(
+        state: state, select: { _ in revisions.append("updated") })
+      screen.settle()
+      table.activate?(251, false)
+      #expect(revisions == [nil, last.sha, "updated"])
+    }
+  #else
+    @Test("The UIKit chooser keeps its current revision, label and primary action after reuse")
+    func mobileSinceChoices() throws {
+      let controller = MobilePullRequestSinceList.Controller(style: .plain)
+      var state = PullRequestChangesSinceState()
+      state.commits = [commit(10, title: "Revise")]
+      state.selected = state.commits[0].sha
+      var selected: [String?] = []
+      let style = PullRequestSinceOptions.Style(.init())
+      controller.update(state, style: style, select: { selected.append($0) })
+      let table = try #require(controller.tableView)
+      let path = IndexPath(row: 1, section: 0)
+      let cell = controller.tableView(table, cellForRowAt: path)
+      #expect(cell.accessibilityLabel == "aabcdef, Revise")
+      #expect(cell.accessibilityTraits.contains(.selected))
+      controller.tableView(table, performPrimaryActionForRowAt: path)
+      state.error = "Refresh failed"
+      state.selected = nil
+      controller.update(state, style: style, select: { selected.append($0) })
+      #expect(!controller.tableView(table, canPerformPrimaryActionForRowAt: path))
+      controller.tableView(table, performPrimaryActionForRowAt: path)
+      controller.tableView(table, performPrimaryActionForRowAt: IndexPath(row: 0, section: 0))
+      #expect(selected == [state.commits[0].sha, nil])
     }
   #endif
 }
