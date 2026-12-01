@@ -74,6 +74,7 @@
       #expect(
         spy.calls.filter { $0.hasPrefix("rename ") }
           == (end == .cancel ? [] : ["rename beta Edited"]))
+      #expect(screen.window.firstResponder === table)
       #expect(cell.hosted == nil && !cell.face.labels.isEditingTitle)
     }
 
