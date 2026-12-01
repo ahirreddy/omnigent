@@ -21,19 +21,9 @@
     var projectBox: SidebarBoxPart? {
       didSet { if projectBox != oldValue { needsDisplay = true } }
     }
-    private struct Display: Equatable {
-      var content: SidebarRowContent
-      var details: Set<SessionRowDetail>
-      var project: SessionProject?
-      var family: String?
-      var now: Date?
-      var harness: HarnessIconStyle
-      var dark: Bool
-      var scale: CGFloat
-      var unread: Color
-      var appearance: MacSidebarSessionActivity.Appearance?
-    }
     private var display: Display?
+    private var updatedAt: Int64?
+    private var referenceDate: Date?
     private var sessionMenu: SessionRowMenu?
     private(set) var controls: MacSidebarSessionControls?
     private var highlight: MacSidebarRowHighlight?
@@ -73,17 +63,23 @@
       editing.update(row, in: self)
       sessionMenu = row.menu
       family.show(row, in: self, environment: environment)
+      let session = row.session
       let appearance = row.activityMarker.map {
         MacSidebarSessionActivity.Appearance($0, in: environment)
       }
       let next = Display(
-        content: SidebarRowContent(
-          session: row.session, info: row.info, isUnread: row.isUnread, requests: row.attention),
-        details: row.details, project: row.project, family: row.familyDetail, now: row.now,
+        sessionID: session.id, title: session.title, attention: session.attention,
+        failure: session.failureMessage, archived: session.isArchived, pinned: session.isPinned,
+        muted: session.isMuted, representative: session.family?.representativeID,
+        info: row.info, isUnread: row.isUnread, requests: row.attention, details: row.details,
+        projectName: row.project?.name, projectIcon: row.project?.icon, family: row.familyDetail,
         harness: row.harnessIcon, dark: environment.colorScheme == .dark,
         scale: environment.displayScale,
         unread: Theme.unread.resolve(in: environment), appearance: appearance)
-      guard next != display else { return }
+      guard next != display else {
+        if updatedAt != row.session.updatedAt || referenceDate != row.now { updateAge(row) }
+        return
+      }
       display = next
       showSharingMark(row.info.isShared)
       labels.show(row.nativeText(row.visibleDetails))
@@ -257,12 +253,38 @@
   }
 
   extension MacSidebarSessionFace {
+    /// Only the row's labels, marks and help affect this face. Its timestamp ticks separately.
+    private struct Display: Equatable {
+      let sessionID: String
+      let title: String
+      let attention: SessionAttentionState
+      let failure: String?
+      let archived: Bool
+      let pinned: Bool
+      let muted: Bool
+      let representative: String?
+      let info: SessionRowInfo
+      let isUnread: Bool
+      let requests: Int
+      let details: Set<SessionRowDetail>
+      let projectName: String?
+      let projectIcon: String?
+      let family: String?
+      let harness: HarnessIconStyle
+      let dark: Bool
+      let scale: CGFloat
+      let unread: Color
+      let appearance: MacSidebarSessionActivity.Appearance?
+    }
+
     func supports(_ environment: EnvironmentValues) -> Bool {
       environment.layoutDirection == .leftToRight && environment.dynamicTypeSize == .large
         && environment.legibilityWeight != .bold && !environment.accessibilityVoiceOverEnabled
     }
 
     func updateAge(_ row: SessionRow) {
+      updatedAt = row.session.updatedAt
+      referenceDate = row.now
       let now = row.now ?? Date()
       if hasAge {
         let next = RelativeTime.short(row.session.updatedDate, now: now)
@@ -317,7 +339,7 @@
         controls.isHidden = true
         needsLayout = true
       }
-      sharingMark?.isHidden = showsControls || display?.content.info.isShared != true
+      sharingMark?.isHidden = showsControls || display?.info.isShared != true
       activity?.isHidden = showsControls
       age.isHidden = showsControls || !hasAge
       switch tail {

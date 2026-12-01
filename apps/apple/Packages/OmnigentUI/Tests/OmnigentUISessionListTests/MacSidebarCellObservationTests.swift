@@ -57,14 +57,49 @@
     }
 
     private func row(_ id: String, title: String) -> SessionRow {
-      let session = SessionSummary(id: id, title: title, updatedAt: 0)
-      return SessionRow(
+      row(SessionSummary(id: id, title: title))
+    }
+
+    private func row(_ session: SessionSummary, details: Set<SessionRowDetail> = []) -> SessionRow {
+      SessionRow(
         session: session, info: .init(), isUnread: false, attention: 0,
-        details: [], now: Date(timeIntervalSince1970: 5),
+        details: details, now: Date(timeIntervalSince1970: 5),
         menu: SessionRowMenu(
           session: session, isUnread: false, isShared: false, pinLimitReached: false,
           projects: [], actions: SessionListActions(), rename: {}, confirmDelete: {},
           confirmLeave: {}, confirmStop: {}))
+    }
+
+    @Test("Streaming previews and same-age timestamps keep the native face laid out")
+    func streamingRowLayout() throws {
+      let face = MacSidebarSessionFace(frame: CGRect(x: 0, y: 0, width: 308, height: 32))
+      var session = SessionSummary(
+        id: "active", title: "Working", updatedAt: -3595, attention: .working)
+      func show() { face.show(row(session, details: [.updated]), in: .init()) }
+      show()
+      face.layoutSubtreeIfNeeded()
+      session.preview = "Next output"
+      show()
+      #expect(!face.needsLayout)
+      session.updatedAt = 4
+      show()
+      #expect(!face.needsLayout)
+      #expect(face.toolTip?.contains("Updated now ago") == true)
+      #expect(face.accessibilityLabel()?.contains("updated now ago") == true)
+      session.attention = .idle
+      show()
+      let age = try #require(face.subviews.compactMap { $0 as? NSTextField }.first)
+      #expect(!age.isHidden && age.stringValue == "now")
+      face.layoutSubtreeIfNeeded()
+      session.updatedAt = 3
+      show()
+      #expect(!face.needsLayout)
+      session.updatedAt = -3595
+      show()
+      #expect(age.stringValue == "1h" && face.needsLayout)
+      session.title = "Completed"
+      show()
+      #expect(face.labels.drawnText == "Completed")
     }
 
     private func sessionSource(_ id: String, read: @escaping @MainActor () -> SessionRow)
