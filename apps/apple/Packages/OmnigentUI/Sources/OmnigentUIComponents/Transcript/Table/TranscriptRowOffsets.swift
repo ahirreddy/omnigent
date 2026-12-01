@@ -1,45 +1,71 @@
 import SwiftUI
 
-/// Where each row of a list stacked top to bottom starts: the running sum of the rows' heights.
-/// A height change lays out only the rows from it down.
+/// Row heights and their prefix sums for a single transcript column.
 nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
-  /// Each row's top, then the content's height.
-  private(set) var tops: [CGFloat] = [0]
+  private var heights: [CGFloat] = []
+  /// A Fenwick tree. Each one-based slot sums the rows in its lowest set bit's span.
+  private var sums: [CGFloat] = [0]
+  private(set) var contentHeight: CGFloat = 0
 
-  var count: Int { tops.count - 1 }
+  var count: Int { heights.count }
+  var isEmpty: Bool { heights.isEmpty }
 
-  var isEmpty: Bool { tops.count < 2 }
-
-  var contentHeight: CGFloat { tops[count] }
-
-  /// Lays `count` rows out from scratch.
   mutating func rebuild(count: Int, height: (Int) -> CGFloat) {
-    tops = [0]
-    tops.reserveCapacity(count + 1)
-    for index in 0..<count { tops.append(tops[index] + height(index)) }
+    heights = (0..<count).map(height)
+    sums = [0] + heights
+    contentHeight = 0
+    for index in heights.indices {
+      contentHeight += heights[index]
+      let slot = index + 1
+      let parent = slot + (slot & -slot)
+      if parent <= count { sums[parent] += sums[slot] }
+    }
   }
 
-  /// Lays the rows from `first` down out again, after their heights changed.
-  mutating func update(from first: Int, height: (Int) -> CGFloat) {
-    guard first >= 0, first < count else { return }
-    for index in first..<count { tops[index + 1] = tops[index] + height(index) }
+  /// Only rows with new measurements need another height from the layout model.
+  mutating func update(_ indexes: IndexSet, height: (Int) -> CGFloat) {
+    for index in indexes where heights.indices.contains(index) {
+      let next = height(index)
+      let delta = next - heights[index]
+      guard delta != 0 else { continue }
+      heights[index] = next
+      contentHeight += delta
+      var slot = index + 1
+      while slot <= count {
+        sums[slot] += delta
+        slot += slot & -slot
+      }
+    }
   }
 
-  func top(of index: Int) -> CGFloat { tops[index] }
+  func top(of index: Int) -> CGFloat {
+    var slot = index
+    var total: CGFloat = 0
+    while slot > 0 {
+      total += sums[slot]
+      slot -= slot & -slot
+    }
+    return total
+  }
 
-  func height(of index: Int) -> CGFloat { tops[index + 1] - tops[index] }
+  func height(of index: Int) -> CGFloat { heights[index] }
 
-  /// The row under `point`, the first or last row beyond either end; `nil` without rows.
+  /// The row under the point, clamped to the nearest row outside the content.
   func row(at point: CGFloat) -> Int? {
     guard !isEmpty else { return nil }
-    // The last top at or above `point`.
-    var low = 0
-    var high = count - 1
-    while low < high {
-      let middle = (low + high + 1) / 2
-      if tops[middle] <= point { low = middle } else { high = middle - 1 }
+    var slot = 0
+    var top: CGFloat = 0
+    // Descend through successively smaller spans to find the last top at or before the point.
+    var span = 1 << (Int.bitWidth - count.leadingZeroBitCount - 1)
+    while span > 0 {
+      let next = slot + span
+      if next <= count, top + sums[next] <= point {
+        top += sums[next]
+        slot = next
+      }
+      span >>= 1
     }
-    return low
+    return min(slot, count - 1)
   }
 
   /// The rows that reach into `minY..<maxY`, top to bottom.
@@ -48,7 +74,7 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
       let first = row(at: minY), let last = row(at: maxY)
     else { return 0..<0 }
     // A row starting exactly at `maxY` does not reach into the range.
-    let end = tops[last] < maxY ? last + 1 : last
+    let end = top(of: last) < maxY ? last + 1 : last
     return first..<max(first, end)
   }
 }

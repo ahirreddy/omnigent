@@ -224,7 +224,7 @@ struct TranscriptTableModelTests {
     #expect(offsets.rows(from: 100, to: 200).isEmpty)
     #expect(offsets.rows(from: 90, to: 200) == 3..<4)
     heights[1] = 70
-    offsets.update(from: 1) { heights[$0] }
+    offsets.update([1]) { heights[$0] }
     #expect(offsets.top(of: 1) == 10)
     #expect(offsets.top(of: 3) == 110)
     #expect(offsets.contentHeight == 150)
@@ -356,5 +356,37 @@ extension TranscriptTableModelTests {
     #expect(model.provideHeight(at: index) == 96)
     _ = model.setWidth(214)
     #expect(model.provideHeight(at: index) == 176)
+  }
+}
+
+extension TranscriptTableModelTests {
+  @Test("Sparse changes read only measured heights and preserve every viewport boundary")
+  func sparseRowHeights() {
+    var offsets = TranscriptRowOffsets()
+    var heights = (0..<4099).map { CGFloat($0 % 11 + 1) * 0.5 }
+    offsets.rebuild(count: heights.count) { heights[$0] }
+    let changed = IndexSet([0, 3, 127, 2048, heights.count - 1])
+    for index in changed { heights[index] = index.isMultiple(of: 2) ? 0.5 : 29 }
+    var reads: [Int] = []
+    offsets.update(changed) {
+      reads.append($0)
+      return heights[$0]
+    }
+    #expect(reads == Array(changed))
+    var top: CGFloat = 0
+    for index in heights.indices {
+      if offsets.top(of: index) != top || offsets.height(of: index) != heights[index]
+        || offsets.rows(from: top, to: top + heights[index]) != index..<(index + 1)
+      {
+        Issue.record("Incorrect viewport boundary at row \(index)")
+        return
+      }
+      top += heights[index]
+    }
+    #expect(offsets.top(of: heights.count) == top)
+    #expect(offsets.contentHeight == top)
+    offsets.rebuild(count: 0) { _ in 0 }
+    #expect(offsets.contentHeight == 0)
+    #expect(offsets.row(at: 0) == nil)
   }
 }

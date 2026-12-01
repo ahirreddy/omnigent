@@ -142,8 +142,8 @@
     }
 
     func noteHeightsInPlace(_ indexes: IndexSet) {
-      guard let first = indexes.first, offsets.count == model.rows.count else { return }
-      offsets.update(from: first) { model.provideHeight(at: $0) }
+      guard !indexes.isEmpty, offsets.count == model.rows.count else { return }
+      offsets.update(indexes) { model.provideHeight(at: $0) }
       layout.invalidateLayout()
     }
 
