@@ -33,14 +33,14 @@
       defer { screen.close() }
       // The switch's two sides lead the chat's tab; then Close on the selected tab, New Tab
       // and the overview menu.
-      let controls = screen.controlFrames
+      let controls = screen.tabControlFrames
       try #require(controls.count == 5, "\(controls)")
       #expect(controls[1].minX - controls[0].maxX < 4, "the two sides sit together")
       #expect(controls[1].maxX < 80, "at the tab's leading end, in place of its icon")
 
-      try screen.clickControl(at: 1)
+      try screen.clickTabControl(at: 1)
       #expect(spy.calls == ["view chat terminal"])
-      try screen.clickControl(at: 0)
+      try screen.clickTabControl(at: 0)
       #expect(spy.calls == ["view chat terminal", "view chat chat"], "the shown side answers too")
 
       // The rest of the tab is still the tab: a click on its title selects it.
@@ -48,10 +48,68 @@
       #expect(spy.calls.last == "select chat")
     }
 
+    @Test("The native switch preserves both hit targets and mirrors them for right-to-left text")
+    func segmentFrames() {
+      let bounds = CGRect(x: 4, y: 6, width: 46, height: 22)
+      let left = CGRect(x: 5, y: 7, width: 22, height: 20)
+      let right = left.offsetBy(dx: 22, dy: 0)
+      #expect(MacTabModeButtons.frame(for: .chat, in: bounds, rightToLeft: false) == left)
+      #expect(MacTabModeButtons.frame(for: .terminal, in: bounds, rightToLeft: false) == right)
+      #expect(MacTabModeButtons.frame(for: .chat, in: bounds, rightToLeft: true) == right)
+      #expect(MacTabModeButtons.frame(for: .terminal, in: bounds, rightToLeft: true) == left)
+    }
+
+    @Test("State changes retain native actions and dispatch through the latest tab and handlers")
+    func retainsActions() throws {
+      var tab = TabFixture.tab("one")
+      tab.viewMode = .chat
+      let first = TabSpy()
+      let second = TabSpy()
+      let owner = NSView()
+      let controls = MacTabInlineControls()
+      func show(_ actions: TabActions) {
+        controls.update(tab: tab, actions: actions, environment: EnvironmentValues(), in: owner)
+      }
+      show(first.actions)
+      controls.showClose(true, in: owner)
+      let close = try #require(controls.close)
+      let group = try #require(controls.mode)
+      let buttons = try #require(group.accessibilityChildren() as? [NSButton])
+      try #require(buttons.count == 2)
+      #expect(buttons[0].accessibilityValue() as? String == "Shown")
+      #expect(buttons[1].accessibilityLabel() == "Terminal")
+      tab = TabFixture.tab("two")
+      tab.viewMode = .terminal
+      show(second.actions)
+      #expect(controls.mode === group)
+      #expect(controls.close === close)
+      #expect(close.accessibilityLabel() == "Close Two")
+      #expect(close.accessibilityIdentifier() == "tab-close-two")
+      #expect((buttons[0].accessibilityValue() as? String)?.isEmpty == true)
+      #expect(buttons[1].accessibilityValue() as? String == "Shown")
+      close.frame = CGRect(x: 37, y: 6, width: TabMetrics.closeSize, height: TabMetrics.closeSize)
+      #expect(close.hitTest(CGPoint(x: close.frame.midX, y: close.frame.midY)) === close)
+      #expect(close.hitTest(CGPoint(x: close.frame.minX + 1, y: close.frame.minY + 1)) == nil)
+      buttons[0].performClick(nil)
+      buttons[1].performClick(nil)
+      close.performClick(nil)
+      #expect(first.calls.isEmpty)
+      #expect(second.calls == ["view two chat", "view two terminal", "close two"])
+      controls.showClose(false, in: owner)
+      #expect(!owner.subviews.contains(close))
+      controls.showClose(true, in: owner)
+      #expect(controls.close === close)
+      tab.isPinned = true
+      show(second.actions)
+      #expect(controls.mode == nil)
+    }
+
     @Test("The shown view's side is the lit one")
     func shownSideIsLit() throws {
       func picture(_ mode: SessionViewMode) throws -> Data {
-        try RenderSupport.picture(TabViewModeSwitch(mode: mode) { _ in }, width: 60, height: 24)
+        let state = TabsState(tabs: [self.chat(mode)], selectedID: "chat")
+        return try RenderSupport.picture(
+          TabStrip(state: state, actions: TabSpy().actions), width: 320, height: 38)
       }
       let chat = try picture(.chat)
       #expect(chat != (try picture(.terminal)))
@@ -65,16 +123,16 @@
       let spy = TabSpy()
       let plain = strip(TabsState(tabs: [chat(nil)], selectedID: "chat"), spy.actions)
       defer { plain.close() }
-      #expect(plain.controlFrames.count == 2, "New Tab and the overview menu")
+      #expect(plain.tabControlFrames.count == 2, "New Tab and the overview menu")
 
       let pinned = strip(
         TabsState(tabs: [chat(.chat, isPinned: true)], selectedID: "chat"), spy.actions)
       defer { pinned.close() }
-      #expect(pinned.controlFrames.count == 2)
+      #expect(pinned.tabControlFrames.count == 2)
 
       let noAction = strip(TabsState(tabs: [chat(.chat)], selectedID: "chat"), spy.basicActions)
       defer { noAction.close() }
-      #expect(noAction.controlFrames.count == 2)
+      #expect(noAction.tabControlFrames.count == 2)
     }
 
     @Test("The tab's menu shows the other view, pinned or not")

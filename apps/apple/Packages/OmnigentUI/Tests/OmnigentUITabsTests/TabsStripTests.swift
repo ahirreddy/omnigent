@@ -83,8 +83,8 @@
       let screen = OffscreenWindow(strip(TabFixture.pair, spy.actions), width: 700, height: 38)
       defer { screen.close() }
       // The selected tab's Close, New Tab, the overview menu.
-      #expect(screen.controlFrames.count == 3)
-      try screen.clickControl(at: 1)
+      #expect(screen.tabControlFrames.count == 3)
+      try screen.clickTabControl(at: 1)
       #expect(spy.calls == ["new tab"])
     }
 
@@ -93,7 +93,7 @@
       let spy = TabSpy()
       let screen = OffscreenWindow(strip(TabFixture.pair, spy.actions), width: 700, height: 38)
       defer { screen.close() }
-      try screen.clickControl(at: 0)
+      try screen.clickTabControl(at: 0)
       #expect(spy.calls == ["close one"])
     }
 
@@ -105,9 +105,9 @@
         selectedID: "one")
       let screen = OffscreenWindow(strip(state, spy.actions), width: 700, height: 38)
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 2)
+      #expect(screen.tabControlFrames.count == 2)
       try screen.hover(screen.tabCenter(index: 1, width: 224))
-      #expect(screen.controlFrames.count == 2)
+      #expect(screen.tabControlFrames.count == 2)
     }
 
     @Test("A background tab shows Close only while hovered, and closes that tab")
@@ -115,11 +115,11 @@
       let spy = TabSpy()
       let screen = OffscreenWindow(strip(TabFixture.pair, spy.actions), width: 700, height: 38)
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 3)
+      #expect(screen.tabControlFrames.count == 3)
       try screen.hover(screen.tabCenter(index: 1, width: 224))
       // Close on both tabs now, then New Tab and the menu.
-      #expect(screen.controlFrames.count == 4)
-      try screen.clickControl(at: 1)
+      #expect(screen.tabControlFrames.count == 4)
+      try screen.clickTabControl(at: 1)
       #expect(spy.calls == ["close two"])
     }
 
@@ -131,9 +131,9 @@
       let state = TabsState(tabs: [TabFixture.tab("one"), running], selectedID: "one")
       let screen = OffscreenWindow(strip(state, spy.actions), width: 700, height: 38)
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 3)
+      #expect(screen.tabControlFrames.count == 3)
       try screen.hover(screen.tabCenter(index: 1, width: 224))
-      #expect(screen.controlFrames.count == 4)
+      #expect(screen.tabControlFrames.count == 4)
     }
 
     @Test("Each tab's title shows; an untitled tab shows its kind")
@@ -156,7 +156,7 @@
       #expect(try !screen.shows("Pinned"))
       #expect(try screen.shows("One"))
       // New Tab and the overview menu only: the selected tab is the pinned one.
-      #expect(screen.controlFrames.count == 2)
+      #expect(screen.tabControlFrames.count == 2)
     }
 
     @Test("A split strip lists each pane's tabs, and only the focused pane's has Close")
@@ -170,8 +170,8 @@
       defer { screen.close() }
       #expect(try screen.shows("One"))
       #expect(try screen.shows("Two"))
-      #expect(screen.controlFrames.count == 3)
-      try screen.clickControl(at: 0)
+      #expect(screen.tabControlFrames.count == 3)
+      try screen.clickTabControl(at: 0)
       #expect(spy.calls == ["close two"])
     }
 
@@ -185,7 +185,7 @@
       let screen = OffscreenWindow(view, width: 700, height: 30)
       defer { screen.close() }
       // Only the selected tab's Close.
-      #expect(screen.controlFrames.count == 1)
+      #expect(screen.tabControlFrames.count == 1)
     }
 
     @Test("Many tabs scroll: the far ones are not squeezed to nothing")
@@ -196,7 +196,7 @@
         strip(state, TabSpy().actions, width: 500), width: 500, height: 38)
       defer { screen.close() }
       // The selected tab scrolled into view, and its Close sits inside the window.
-      let close = try #require(screen.controlFrames.first)
+      let close = try #require(screen.tabControlFrames.first)
       #expect(close.minX > 0)
       #expect(close.maxX < 500)
       #expect(try screen.shows("Tab11"))

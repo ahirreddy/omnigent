@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct TabCloseButton: View {
+  static let help = "Close tab (Command-W)"
+  static func label(_ title: String) -> String { "Close \(title)" }
+  static func identifier(_ id: String) -> String { "tab-close-\(id)" }
+
   let id: String
   let title: String
   let close: (String) -> Void
@@ -19,8 +23,8 @@ struct TabCloseButton: View {
     .foregroundStyle(.secondary)
     .hoverHighlight(cornerRadius: TabMetrics.closeSize / 2)
     .onHover { hover($0) }
-    .help("Close tab (Command-W)")
-    .accessibilityLabel("Close \(title)")
-    .accessibilityIdentifier("tab-close-\(id)")
+    .help(Self.help)
+    .accessibilityLabel(Self.label(title))
+    .accessibilityIdentifier(Self.identifier(id))
   }
 }

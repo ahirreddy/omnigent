@@ -14,7 +14,15 @@ struct TabViewModeSwitch: View {
   @Namespace private var pill
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private static let radius = Theme.Radius.small - 2
+  static let label = "Chat or Terminal"
+  static let groupIdentifier = "session-view-mode"
+  static let shown = "Shown"
+  static func identifier(_ side: SessionViewMode) -> String { "tab-view-mode-\(side.rawValue)" }
+  static func help(_ side: SessionViewMode) -> String {
+    "Show the session's \(side.title.lowercased()) (Option-Command-\\)"
+  }
+
+  static let radius = Theme.Radius.small - 2
 
   var body: some View {
     HStack(spacing: 0) {
@@ -41,11 +49,11 @@ struct TabViewModeSwitch: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Show the session's \(side.title.lowercased()) (Option-Command-\\)")
+        .help(Self.help(side))
         .accessibilityLabel(side.title)
-        .accessibilityValue(isChosen ? "Shown" : "")
+        .accessibilityValue(isChosen ? Self.shown : "")
         .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .accessibilityIdentifier("tab-view-mode-\(side.rawValue)")
+        .accessibilityIdentifier(Self.identifier(side))
       }
     }
     .padding(1)
@@ -55,7 +63,7 @@ struct TabViewModeSwitch: View {
     .animation(reduceMotion ? nil : Theme.Motion.feedback, value: mode)
     .fixedSize()
     .accessibilityElement(children: .contain)
-    .accessibilityLabel("Chat or Terminal")
-    .accessibilityIdentifier("session-view-mode")
+    .accessibilityLabel(Self.label)
+    .accessibilityIdentifier(Self.groupIdentifier)
   }
 }
