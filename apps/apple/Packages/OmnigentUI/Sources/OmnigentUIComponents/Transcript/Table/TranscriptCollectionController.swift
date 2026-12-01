@@ -49,6 +49,7 @@
     /// the view that holds it, and keeps only the first.
     private(set) lazy var collectionView: UICollectionView = makeCollectionView()
     let environment = TranscriptTableEnvironment()
+    let disclosures = TranscriptDisclosures()
     lazy var layout = TranscriptCollectionLayout()
     lazy var cellRegistration = UICollectionView.CellRegistration<TranscriptCollectionCell, Int>(
       handler: { [weak self] cell, _, index in self?.configure(cell, at: index) })
@@ -62,7 +63,7 @@
     var pool = TranscriptTableCellPool<any TranscriptCollectionRowView>(
       shownID: { $0.shownID }, kind: { $0.kind })
     /// One host per kind measures rows away from the viewport, whose hosts are not kept.
-    var measuringHosts: [TranscriptTableRowKind: TranscriptCollectionRowHost] = [:]
+    var measuringHosts: [TranscriptTableCellKind: any TranscriptCollectionRowView] = [:]
     /// The style the text rows draw in.
     lazy var textStyle = TranscriptCollectionTextStyle(environment: environment)
     /// The content version of each row handed to the prewarms.
@@ -172,6 +173,7 @@
       isCLI: Bool, environment values: EnvironmentValues
     ) {
       _ = collectionView
+      if sessionID != state.header.id { disclosures.reset() }
       if environment.values == nil || sessionID != state.header.id || self.isCLI != isCLI {
         environment.values = quoteEnvironment(
           environment.values ?? values, session: state.header.id, isCLI: isCLI)
@@ -370,15 +372,6 @@
         present(index, in: host)
       }
       cell.attach(host)
-    }
-
-    /// Shows row `index` in `host`, measured now if it has to be, its height laid out next pass.
-    private func present(_ index: Int, in host: any TranscriptCollectionRowView) {
-      if model.needsMeasure(at: index) {
-        if measure(index, with: host) { noteNextPass(index) }
-      } else {
-        host.show(model.rows[index], version: model.version(at: index), width: model.width)
-      }
     }
 
     func collectionView(

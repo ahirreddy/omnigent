@@ -3,17 +3,6 @@
   import OmnigentPlatform
   import SwiftUI
 
-  extension TranscriptTableRow {
-    /// Standalone shell calls in the regular chat's stable execution tail.
-    nonisolated var shellExecution: ToolEntry? {
-      guard case .segment(let segment) = content,
-        case .item(.toolFragment(.execution(let entry))) = segment.segment,
-        let name = entry.call?.activity?.title, ToolRunSummary.category(of: name) == .shell
-      else { return nil }
-      return entry
-    }
-  }
-
   /// A shell command in the live execution tail. Only opening its rich output needs a host.
   final class TranscriptTableShellCell: NSView, TranscriptTableFlashCell {
     let header = TranscriptTableShellHeader()
@@ -35,7 +24,7 @@
     private var entry: ToolEntry?
     private var diff: (summary: DiffSummary, isInput: Bool)?
     private var styleSerial = -1
-    private var details: TranscriptTablePieceView<Details>?
+    private var details: TranscriptTablePieceView<TranscriptShellDetails>?
     private var ticking: Task<Void, Never>?
 
     init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
@@ -95,46 +84,19 @@
     }
 
     @objc private func copyInput() {
-      guard let call = entry?.call else { return }
-      Pasteboard.copy(call.activity?.summary ?? "")
+      guard let input = entry?.inputToCopy else { return }
+      Pasteboard.copy(input)
     }
 
     @objc private func copyOutput() {
-      guard let result = entry?.result else { return }
-      Pasteboard.copy(result.activity?.detail("output") ?? result.text)
-    }
-
-    private struct Details: View {
-      let entry: ToolEntry
-      let diff: (summary: DiffSummary, isInput: Bool)?
-      let width: CGFloat
-      let environment: TranscriptTableEnvironment
-      let disclosures: TranscriptDisclosures
-
-      var body: some View {
-        let choice = disclosures.choice("tool-raw-\(entry.id)")
-        ToolRowDetails(
-          entry: entry, found: diff,
-          showsRaw: Binding(
-            get: { choice.isExpanded ?? false },
-            set: {
-              choice.isExpanded = $0
-              disclosures.changed()
-            })
-        )
-        .id(entry.id)
-        .frame(width: width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { values in
-          if let current = environment.values { values = current }
-        }
-      }
+      guard let output = entry?.outputToCopy else { return }
+      Pasteboard.copy(output)
     }
 
     private func updateDetails() {
       guard let entry, let shown else { return }
       if header.expanded {
-        let root = Details(
+        let root = TranscriptShellDetails(
           entry: entry, diff: diff, width: style.metrics(width: shown.width).columnWidth,
           environment: style.environment, disclosures: folds.disclosures)
         let view = details ?? TranscriptTablePieceView(rootView: root)
@@ -180,8 +142,7 @@
 
     private func updateTime() {
       guard let entry else { return }
-      header.setDuration(
-        ToolExecutionTime.duration(of: entry, now: Date()).map(ToolExecutionTime.label))
+      header.setDuration(entry.executionTime(at: Date()))
     }
 
     private func updateClock() {

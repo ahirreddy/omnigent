@@ -2,14 +2,29 @@
   import SwiftUI
   import UIKit
 
-  /// A text row's linked-message flash, as ``MessageFlash`` tints a SwiftUI row: a
-  /// warning tint a little larger than the message that holds a moment and fades.
-  extension TranscriptCollectionTextView {
+  /// A native transcript row that can highlight a linked message.
+  @MainActor
+  protocol TranscriptCollectionFlashRow: TranscriptCollectionRowView where Self: UIView {
+    var style: TranscriptCollectionTextStyle { get }
+    var flashView: UIView? { get set }
+    var flashingRowID: String? { get set }
+    var flashFading: Task<Void, Never>? { get set }
+    var flashFrame: CGRect { get }
+  }
+
+  extension TranscriptCollectionTextView: TranscriptCollectionFlashRow {
+    /// A little larger than the message, as ``MessageFlash`` pads it.
+    var flashFrame: CGRect {
+      (frames?.content ?? .zero).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    }
+  }
+
+  extension TranscriptCollectionFlashRow {
     // MARK: Flash
 
     /// How long a linked message's tint holds before it fades, and how long it fades for.
-    static let flashHold: Duration = .seconds(0.6)
-    static let flashFade: TimeInterval = 0.9
+    static var flashHold: Duration { .seconds(0.6) }
+    static var flashFade: TimeInterval { 0.9 }
 
     /// Tints the message while `flashedRowID` is the row shown, as ``MessageFlash`` does.
     func showFlash(_ flashedRowID: String?) {
@@ -37,11 +52,6 @@
         }
         self?.fadeFlash()
       }
-    }
-
-    /// A little larger than the message, as ``MessageFlash`` pads it.
-    var flashFrame: CGRect {
-      (frames?.content ?? .zero).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
 
     func endFlash() {

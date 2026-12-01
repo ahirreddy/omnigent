@@ -3,6 +3,13 @@ import Testing
 
 @testable import OmnigentUIComponents
 
+#if os(iOS)
+  import OmnigentViewTesting
+  import SwiftUI
+  import UIKit
+  @testable import OmnigentUITestSupport
+#endif
+
 @Suite("Tool execution presentation")
 struct ToolRunPresentationTests {
   private let start = Date(timeIntervalSince1970: 1_700_000_000)
@@ -119,3 +126,97 @@ struct ToolRunPresentationTests {
       seconds.map(ToolExecutionTime.label) == ["1ms", "500ms", "1.3s", "13s", "1m 4s", "1h 2m"])
   }
 }
+
+#if os(iOS)
+  extension ToolRunPresentationTests {
+    @MainActor
+    @Test(
+      "A live shell tail keeps its native command, duration, details and reading state",
+      arguments: [false, true])
+    func collectionShellExecution(regular: Bool) async throws {
+      let conversation = shellSession()
+      let screen = try await collectionScreen(
+        conversation, size: CGSize(width: regular ? 834 : 320, height: 840),
+        layoutWidth: regular ? .regular : .compact)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let summary = try #require(controller.model.index(of: "tool-summary:first"))
+      let index = try #require(controller.model.index(of: "tool:last"))
+      #expect(controller.cellKind(at: summary) == .hosted(.tools))
+      #expect(controller.model.rows.filter { $0.shellExecution != nil }.count == 3)
+      let view = try #require(controller.realizedHost(at: index) as? TranscriptCollectionShellView)
+      let button = view.header
+      #expect(button.accessibilityIdentifier == "tool-toggle-last")
+      #expect(button.accessibilityLabel == "$ printf hello +1 line")
+      #expect(button.accessibilityValue?.contains("Running") == true)
+      #expect(button.accessibilityCustomActions?.map(\.name) == ["Copy Input"])
+      #expect(view.subviews.count == 1 && button.bounds.height >= 44)
+      let closed = controller.model.height(at: index)
+      button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(controller.disclosures.madeChoice("tool-last") == true)
+      #expect(controller.model.height(at: index) > closed)
+      var done = result("last")
+      done.createdAt = start.addingTimeInterval(13)
+      done.text = "hello"
+      conversation.state.rows.append(done)
+      conversation.state.revision += 1
+      await screen.settle()
+      #expect(button.accessibilityValue?.contains("Expanded, Completed, 13s") == true)
+      #expect(button.accessibilityCustomActions?.map(\.name) == ["Copy Input", "Copy Output"])
+      let copy = try #require(button.accessibilityCustomActions?.last)
+      #expect(copy.actionHandler?(copy) == true)
+      #expect(UIPasteboard.general.string == "hello")
+      screen.surroundings.focus.flash("tool:last")
+      await screen.settle()
+      #expect(view.flashingRowID == "tool:last")
+      button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(abs(controller.model.height(at: index) - closed) < 1)
+    }
+
+    @MainActor
+    @Test("Shell disclosure follows its row through reuse and scales with Dynamic Type")
+    func collectionShellReuse() async throws {
+      let screen = try await collectionScreen(shellSession())
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let index = try #require(controller.model.index(of: "tool:last"))
+      let view = try #require(controller.realizedHost(at: index) as? TranscriptCollectionShellView)
+      let button = view.header
+      button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      let other = TranscriptCollectionShellView(
+        style: controller.textStyle, disclosures: controller.disclosures)
+      for slot in [index - 1, index] {
+        other.show(
+          controller.model.rows[slot], version: controller.model.version(at: slot),
+          width: controller.model.width)
+      }
+      #expect(other.header.accessibilityValue?.contains("Expanded, Running") == true)
+      button.sendActions(for: .primaryActionTriggered)
+      screen.surroundings.typeSize = .accessibility5
+      await screen.settle()
+      #expect(button.bounds.height > 44)
+      #expect(button.accessibilityValue?.contains("Collapsed, Running") == true)
+    }
+
+    @MainActor
+    private func shellSession() -> LiveConversation {
+      let conversation = collectionSession(turns: 0)
+      let arguments = #"{"command":"printf hello\npwd"}"#
+      var live = call("last")
+      live.createdAt = start
+      live.isStreaming = true
+      live.activity?.status = "in_progress"
+      live.activity?.summary = arguments
+      live.activity?.details = [
+        DetailSection(id: "arguments", title: "Input", text: arguments, isCode: true)
+      ]
+      conversation.state.rows =
+        ["first", "second", "third", "fourth"].flatMap { [call($0), result($0)] } + [live]
+      conversation.state.header.status = .running
+      return conversation
+    }
+  }
+#endif

@@ -9,12 +9,19 @@
     /// new one.
     func keptView(at index: Int) -> any TranscriptCollectionRowView {
       let kind = cellKind(at: index)
-      if let view = pool.take(id: model.rows[index].id, kind: kind) { return view }
+      return pool.take(id: model.rows[index].id, kind: kind) ?? makeRowView(kind)
+    }
+
+    private func makeRowView(_ kind: TranscriptTableCellKind) -> any TranscriptCollectionRowView {
       switch kind {
       case .native(.header):
         return TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
           self?.requestOlder()
         }
+      case .native(.tools):
+        let view = TranscriptCollectionShellView(style: textStyle, disclosures: disclosures)
+        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+        return view
       case .text: return makeTextView()
       default: return makeHost()
       }
@@ -25,6 +32,15 @@
       let host = TranscriptCollectionRowHost(environment: environment)
       host.heightChanged = { [weak self] host, height in self?.hostLaidOut(host, height: height) }
       return host
+    }
+
+    /// Shows row `index` in `host`, measured now if it has to be, its height laid out next pass.
+    func present(_ index: Int, in host: any TranscriptCollectionRowView) {
+      if model.needsMeasure(at: index) {
+        if measure(index, with: host) { noteNextPass(index) }
+      } else {
+        host.show(model.rows[index], version: model.version(at: index), width: model.width)
+      }
     }
 
     /// The view showing row `index` in a cell on screen.
@@ -86,9 +102,8 @@
     /// size, another row in its kind's measuring host.
     func measureAway(_ index: Int) -> Bool {
       if let message = textMessage(at: index) { return measureText(index, message, draws: false) }
-      let kind = model.rows[index].kind
-      if kind == .header, cellKind(at: index) == .native(.header) { return measureKeeping(index) }
-      let host = measuringHosts[kind] ?? makeHost()
+      let kind = cellKind(at: index)
+      let host = measuringHosts[kind] ?? makeRowView(kind)
       measuringHosts[kind] = host
       return measure(index, with: host)
     }

@@ -50,8 +50,8 @@
         TranscriptEnvironment(
           relay: environmentRelay, publications: environmentRelay.publications, scroll: nil)
       )
+      .environment(\.transcriptDisclosures, controller.disclosures)
       #if os(macOS)
-        .environment(\.transcriptDisclosures, controller.disclosures)
         .environment(\.transcriptTableViewport, controller.tableViewport)
         // The rows scroll under the bars around them, which the scroll view insets them by.
         .ignoresSafeArea(.container, edges: .vertical)

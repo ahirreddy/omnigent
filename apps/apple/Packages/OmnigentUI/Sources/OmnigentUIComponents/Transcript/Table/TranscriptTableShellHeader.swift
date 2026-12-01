@@ -62,7 +62,8 @@
       _ entry: ToolEntry, diff: DiffSummary?, style: TranscriptTableTextStyle, expanded: Bool
     ) {
       guard let activity = entry.call?.activity else { return }
-      let title = activity.formattedTitle
+      let presentation = TranscriptShellPresentation(entry, diff: diff)
+      let title = presentation.title
       let code = style.style?.code ?? MessageCodeFont()
       let codeFont = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
       command.font =
@@ -73,19 +74,16 @@
       subtitle.font = codeFont
       command.stringValue = title.body
       suffix.stringValue = title.lineCountLabel ?? ""
-      subtitle.stringValue = entry.cardSubtitle
-      added.stringValue = diff.map { $0.added > 0 ? "+\($0.added)" : "" } ?? ""
-      removed.stringValue = diff.map { $0.removed > 0 ? "−\($0.removed)" : "" } ?? ""
+      subtitle.stringValue = presentation.subtitle
+      added.stringValue = presentation.added
+      removed.stringValue = presentation.removed
       let values = style.environment.values ?? EnvironmentValues()
       func color(_ color: ThemeColor) -> NSColor {
         NSColor(Color(color.resolve(in: values).resolve(in: values)))
       }
-      let state = ActivityStatusView(
-        isRunning: entry.isRunning, isFailure: entry.isFailure,
-        status: (entry.result ?? entry.call)?.activity?.status
-      ).state
+      let state = presentation.status
       stateLabel = String(localized: state.label)
-      icon.image = symbol(activity.kind.systemImage)
+      icon.image = symbol(presentation.symbol)
       icon.contentTintColor = entry.isFailure ? color(Theme.failure) : .secondaryLabelColor
       status.image = symbol(state.symbol)
       status.contentTintColor =

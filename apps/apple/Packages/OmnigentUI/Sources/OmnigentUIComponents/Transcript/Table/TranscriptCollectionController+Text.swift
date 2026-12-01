@@ -19,6 +19,7 @@
       if case .header(let header) = row.content, header.historyControl != nil {
         return .native(.header)
       }
+      if row.shellExecution != nil { return .native(.tools) }
       return textMessage(at: index) != nil ? .text(row.kind) : .hosted(row.kind)
     }
 
@@ -157,8 +158,7 @@
         if cell.host?.kind != cellKind(at: index) {
           configure(cell, at: index)
           noted.insert(index)
-        } else if let host = cell.host as? TranscriptCollectionTextView, measure(index, with: host)
-        {
+        } else if let host = cell.host, host.kind?.isHosted == false, measure(index, with: host) {
           noted.insert(index)
         }
       }
@@ -255,7 +255,7 @@
         }
       }
       for case let cell as TranscriptCollectionCell in collectionView.visibleCells {
-        (cell.host as? TranscriptCollectionTextView)?.showFlash(flashed)
+        (cell.host as? any TranscriptCollectionFlashRow)?.showFlash(flashed)
       }
     }
   }
