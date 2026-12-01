@@ -3,6 +3,10 @@ import Testing
 
 @testable import OmnigentUIComponents
 
+#if os(iOS)
+  import UIKit
+#endif
+
 @Suite("Turn rail")
 @MainActor
 struct TurnRailTests {
@@ -122,4 +126,70 @@ struct TurnRailTests {
     #expect(model.turns == turns)
     #expect(model.activeID == "u1")
   }
+}
+
+extension TurnRailTests {
+  private func rail(_ ids: Range<Int>, active: Int, hovering: Bool = false) -> TurnRailContent {
+    let turns = ids.map { TranscriptTurn(id: String($0), text: "Turn \($0)") }
+    let model = TurnRailModel()
+    model.setTurns(turns)
+    return TurnRailContent(
+      turns: model.turns, indices: model.indices, activeID: String(active),
+      hoveredID: hovering ? "0" : nil, jump: { _ in }, offsetChanged: { _ in }, loadOlder: {})
+  }
+
+  @Test("Following waits for layout, centers the active turn and clamps at either end")
+  func nativeFollow() {
+    var follow = TurnRailFollow()
+    let initial = rail(0..<100, active: 50)
+    #expect(follow.target(for: initial, offset: 0, height: 0, scrolling: false) == nil)
+    #expect(follow.target(for: initial, offset: 0, height: 288, scrolling: false) == 284)
+    #expect(follow.target(for: initial, offset: 129, height: 288, scrolling: false) == nil)
+    #expect(
+      follow.target(for: rail(0..<100, active: 99), offset: 129, height: 288, scrolling: false)
+        == 560)
+    #expect(
+      follow.target(for: rail(0..<100, active: 0), offset: 560, height: 288, scrolling: false) == 0)
+  }
+
+  @Test("Paging holds the visible turns while the reader scrolls or previews another turn")
+  func nativePageAnchor() {
+    var follow = TurnRailFollow()
+    let initial = rail(0..<160, active: 0)
+    #expect(follow.target(for: initial, offset: 0, height: 288, scrolling: false) == nil)
+    let scrolled = rail(-40..<160, active: 75)
+    #expect(follow.target(for: scrolled, offset: 22, height: 288, scrolling: true) == 342)
+    #expect(follow.target(for: scrolled, offset: 342, height: 288, scrolling: false) == nil)
+    let hovered = rail(-60..<160, active: 110, hovering: true)
+    #expect(follow.target(for: hovered, offset: 342, height: 288, scrolling: false) == 502)
+    #expect(hovered.markedID == nil)
+    #expect(scrolled.markedID == "75")
+    #expect(
+      follow.target(for: rail(-60..<162, active: 110), offset: 502, height: 288, scrolling: false)
+        == nil)
+  }
+
+  #if os(iOS)
+    @Test("A reused iPad tick keeps its button and updates its VoiceOver state and jump target")
+    func nativeTouchTarget() throws {
+      let cell = TurnRailMobileCell(frame: CGRect(x: 0, y: 0, width: 16, height: 8))
+      var jumps: [String] = []
+      cell.jump = { jumps.append($0) }
+      let first = TranscriptTurn(id: "first", text: "First turn")
+      let next = TranscriptTurn(id: "next", text: "Next turn")
+      cell.show(first, active: true, hovered: false, enabled: true)
+      let button = try #require(cell.accessibilityElements?.first as? UIButton)
+      #expect(button.accessibilityTraits.contains(.selected))
+      button.sendActions(for: .primaryActionTriggered)
+      cell.show(next, active: false, hovered: true, enabled: true)
+      #expect(cell.accessibilityElements?.first as? UIButton === button)
+      #expect(button.accessibilityLabel == "Jump to: Next turn")
+      #expect(button.accessibilityIdentifier == "turn-rail-tick-next")
+      #expect(!button.accessibilityTraits.contains(.selected))
+      button.sendActions(for: .primaryActionTriggered)
+      cell.show(next, active: false, hovered: false, enabled: false)
+      button.sendActions(for: .primaryActionTriggered)
+      #expect(jumps == ["first", "next"])
+    }
+  #endif
 }

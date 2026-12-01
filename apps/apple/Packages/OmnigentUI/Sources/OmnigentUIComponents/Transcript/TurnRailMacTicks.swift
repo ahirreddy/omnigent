@@ -4,22 +4,10 @@
   import SwiftUI
 
   /// The rail document keeps the visible turns in real buttons at their fixed positions.
-  struct TurnRailMacTicks: NSViewRepresentable {
-    let turns: [TranscriptTurn]
-    let activeID: String?
-    let hoveredID: String?
-    let jump: (String) -> Void
-
-    func makeNSView(context: Context) -> Document { Document() }
-
-    func updateNSView(_ document: Document, context: Context) {
-      document.show(
-        turns, activeID: activeID, hoveredID: hoveredID, enabled: context.environment.isEnabled,
-        jump: jump)
-    }
-
+  enum TurnRailMacTicks {
     final class Document: NSView {
       private var turns: [TranscriptTurn] = []
+      private var indices: [String: Int] = [:]
       private var activeID: String?
       private var hoveredID: String?
       private var buttonsEnabled = true
@@ -30,23 +18,39 @@
       private weak var clip: NSClipView?
       private var drawnRange: Range<Int>?
       private var accessibleTurns: [String: AccessibleTurn] = [:]
+      private var accessibleOrder: [AccessibleTurn] = []
       override var isFlipped: Bool { true }
 
-      func show(
-        _ turns: [TranscriptTurn], activeID: String?, hoveredID: String?, enabled: Bool,
-        jump: @escaping (String) -> Void
-      ) {
-        self.jump = jump
+      func show(_ content: TurnRailContent, enabled: Bool) {
+        jump = content.jump
+        let changed = turns != content.turns
+        let reload = changed || buttonsEnabled != enabled
+        let previousActive = activeID
+        let previousHover = hoveredID
         guard
-          self.turns != turns || self.activeID != activeID || self.hoveredID != hoveredID
+          changed || activeID != content.markedID || hoveredID != content.hoveredID
             || buttonsEnabled != enabled
         else { return }
-        self.turns = turns
-        self.activeID = activeID
-        self.hoveredID = hoveredID
+        if changed {
+          turns = content.turns
+          indices = content.indices
+          accessibleOrder = []
+        }
+        activeID = content.markedID
+        hoveredID = content.hoveredID
         buttonsEnabled = enabled
-        drawnRange = nil
-        needsLayout = true
+        if reload {
+          drawnRange = nil
+          needsLayout = true
+        } else {
+          let affected = Set(
+            [previousActive, previousHover, activeID, hoveredID].compactMap { $0 })
+          for id in affected {
+            if let button = buttons[id], let turn = button.turn {
+              button.show(turn, active: id == activeID, hovered: id == hoveredID)
+            }
+          }
+        }
       }
 
       override func viewDidMoveToWindow() {
@@ -118,8 +122,11 @@
         var reusable: [Tick] = []
         let focused = unsafe window?.firstResponder as? Tick
         for (id, button) in buttons where !wanted.contains(id) {
-          if focused === button, let index = turns.firstIndex(where: { $0.id == id }) {
-            button.frame = frame(at: index)
+          if focused === button, let index = indices[id] {
+            let rect = frame(at: index)
+            if button.frame != rect { button.frame = rect }
+            if button.isEnabled != buttonsEnabled { button.isEnabled = buttonsEnabled }
+            button.show(turns[index], active: id == activeID, hovered: id == hoveredID)
             continue
           }
           buttons[id] = nil
@@ -141,6 +148,7 @@
       override func isAccessibilityElement() -> Bool { true }
       override func accessibilityRole() -> NSAccessibility.Role? { .group }
       override func accessibilityChildren() -> [Any] {
+        if !accessibleOrder.isEmpty { return accessibleOrder }
         var updated: [String: AccessibleTurn] = [:]
         let children = turns.map { turn in
           let element = accessibleTurns[turn.id] ?? AccessibleTurn(id: turn.id, owner: self)
@@ -149,11 +157,12 @@
           return element
         }
         accessibleTurns = updated
+        accessibleOrder = children
         return children
       }
 
       private func focus(_ id: String) {
-        guard buttonsEnabled, let index = turns.firstIndex(where: { $0.id == id }),
+        guard buttonsEnabled, let index = indices[id],
           let window = unsafe window
         else { return }
         scrollToVisible(frame(at: index))
@@ -192,8 +201,8 @@
       func show(_ turn: TranscriptTurn, active: Bool, hovered: Bool) {
         if self.turn != turn {
           self.turn = turn
-          setAccessibilityLabel(String(localized: "Jump to: \(turn.text.prefix(80))"))
-          setAccessibilityIdentifier("turn-rail-tick-\(turn.id)")
+          setAccessibilityLabel(TurnRailContent.label(turn.text))
+          setAccessibilityIdentifier(TurnRailContent.identifier(turn.id))
         }
         if self.active != active { setAccessibilitySelected(active) }
         if self.hovered != hovered {
@@ -226,7 +235,9 @@
           active || hovered
           ? NSColor.labelColor : NSColor.secondaryLabelColor.withAlphaComponent(0.4)
         (isEnabled ? tint : NSColor.disabledControlTextColor).setFill()
-        let line = NSRect(x: 0, y: bounds.midY - 1, width: markWidth, height: 2)
+        let rtl = userInterfaceLayoutDirection == .rightToLeft
+        let line = NSRect(
+          x: rtl ? bounds.maxX - markWidth : 0, y: bounds.midY - 1, width: markWidth, height: 2)
         NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
       }
 
@@ -256,13 +267,13 @@
         self.owner = owner
         super.init()
         setAccessibilityRole(.button)
-        setAccessibilityIdentifier("turn-rail-tick-\(id)")
+        setAccessibilityIdentifier(TurnRailContent.identifier(id))
       }
 
       func show(_ text: String) {
         guard self.text != text else { return }
         self.text = text
-        setAccessibilityLabel(String(localized: "Jump to: \(text.prefix(80))"))
+        setAccessibilityLabel(TurnRailContent.label(text))
       }
 
       override func accessibilityParent() -> Any? { owner }
@@ -284,7 +295,7 @@
       }
       override func accessibilityPerformPress() -> Bool {
         MainActor.assumeIsolated { [owner, id] in
-          guard let owner, owner.buttonsEnabled, owner.turns.contains(where: { $0.id == id })
+          guard let owner, owner.buttonsEnabled, owner.indices[id] != nil
           else { return false }
           owner.jump(id)
           return true
@@ -294,7 +305,7 @@
       override func accessibilityFrame() -> NSRect {
         MainActor.assumeIsolated { [owner, id] in
           guard let owner, let window = unsafe owner.window,
-            let index = owner.turns.firstIndex(where: { $0.id == id })
+            let index = owner.indices[id]
           else { return .zero }
           let rect = owner.frame(at: index)
           return window.convertToScreen(owner.convert(rect, to: nil))

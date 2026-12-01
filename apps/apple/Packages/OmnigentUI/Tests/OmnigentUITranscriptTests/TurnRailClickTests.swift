@@ -228,7 +228,7 @@
       model.setTurns((0..<80).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
       let screen = OffscreenWindow(RailHost(target: target, model: model), width: 400, height: 400)
       defer { screen.close() }
-      let rail = try #require(screen.allViews.compactMap { $0 as? NSScrollView }.first)
+      let rail = try #require(screen.allViews.compactMap { $0 as? TurnRailMacScroll }.first)
       func scroll(to offset: CGFloat) {
         rail.contentView.scroll(to: NSPoint(x: 0, y: offset))
         rail.reflectScrolledClipView(rail.contentView)
