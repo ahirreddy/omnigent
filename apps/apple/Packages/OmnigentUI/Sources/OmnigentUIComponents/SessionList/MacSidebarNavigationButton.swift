@@ -116,6 +116,10 @@
       }
     }
 
+    override var acceptsFirstResponder: Bool {
+      source?.toggle != nil && super.acceptsFirstResponder
+    }
+
     override var intrinsicContentSize: NSSize {
       NSSize(
         width: NSView.noIntrinsicMetric,

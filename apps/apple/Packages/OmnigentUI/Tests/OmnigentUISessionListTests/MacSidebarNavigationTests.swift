@@ -76,16 +76,17 @@
       }
       #expect(try face(.inbox).badge?() == "21")
       #expect(try face(.filter(.running)).badge?() == "8")
-      var counts = SidebarCounts(inbox: 3, inboxIsAtLeast: true)
-      actions.live = SidebarLive(row: { _, _ in nil }, counts: { counts })
+      let source = SidebarLiveSource()
+      source.counts = SidebarCounts(inbox: 3, inboxIsAtLeast: true)
+      actions.live = source.live
       let inbox = try face(.inbox)
       let running = try face(.filter(.running))
       #expect(inbox.badge?() == "3+" && running.badge?() == nil)
-      counts.inbox = 0
-      counts.filters[.running] = 13
+      source.counts.inbox = 0
+      source.counts.filters[.running] = 13
       #expect(inbox.badge?() == "+" && running.badge?() == "13")
-      counts.inboxIsAtLeast = false
-      counts.filters[.running] = 0
+      source.counts.inboxIsAtLeast = false
+      source.counts.filters[.running] = 0
       #expect(inbox.badge?() == nil && running.badge?() == nil)
     }
 
@@ -105,6 +106,7 @@
         cell.show(source, environment: .init(), fonts: .init()) { opened += 1 }
       }
       try show(.inbox)
+      #expect(!button.acceptsFirstResponder)
       #expect(button.accessibilityIdentifier() == "sidebar-inbox")
       #expect(button.drawnText == "Inbox\t9" && button.isAccessibilitySelected())
       button.performClick(nil)
