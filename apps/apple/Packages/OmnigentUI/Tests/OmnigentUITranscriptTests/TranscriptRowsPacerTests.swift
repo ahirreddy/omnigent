@@ -3,6 +3,7 @@ import Observation
 import Testing
 
 @testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
 
 @Suite("Transcript rows paced while a reply streams")
 struct TranscriptRowsPacerTests {
@@ -123,6 +124,49 @@ struct TranscriptRowsPacerTests {
     try await Self.settle()
     #expect(pacer.published <= 2, "the late notice costs one update at most")
     #expect(pacer.rows(from: Self.reader(store)).revision == 2)
+  }
+
+  @Test("Reusing a list for another session drops held rows and pending change notices")
+  func switchesSessionDuringHeldUpdates() async throws {
+    let pacer = TranscriptRowsPacer(interval: .milliseconds(10))
+    let old = Store()
+    old.append("first conversation")
+    var state = ConversationViewState(header: TranscriptFixture.header)
+    #expect(
+      pacer.state(state, reading: Self.reader(old)).rows.map(\.text) == ["first conversation"])
+    pacer.hold()
+    old.append("old page")
+
+    let new = Store()
+    new.append("second conversation")
+    state.header.id = "second"
+    #expect(
+      pacer.state(state, reading: Self.reader(new)).rows.map(\.text) == ["second conversation"])
+    try await Self.settle()
+    #expect(pacer.published == 0)
+    new.append("new reply")
+    try await Self.waitForPublished(pacer, 1)
+    #expect(
+      pacer.state(state, reading: Self.reader(new)).rows.map(\.text) == [
+        "second conversation", "new reply",
+      ])
+  }
+
+  @Test("Leaving live rows detaches their source even when the session stays the same")
+  func resumesFromReplacementReader() async throws {
+    let pacer = TranscriptRowsPacer(interval: .milliseconds(10))
+    let state = ConversationViewState(header: TranscriptFixture.header)
+    let old = Store()
+    old.append("old source")
+    _ = pacer.state(state, reading: Self.reader(old))
+    old.append("pending change")
+    #expect(pacer.state(state, reading: nil).rows.isEmpty)
+    let replacement = Store()
+    replacement.append("current source")
+    #expect(
+      pacer.state(state, reading: Self.reader(replacement)).rows.map(\.text) == ["current source"])
+    try await Self.settle()
+    #expect(pacer.published == 0)
   }
 
   @Test("Shown before it has read any rows, it publishes nothing")

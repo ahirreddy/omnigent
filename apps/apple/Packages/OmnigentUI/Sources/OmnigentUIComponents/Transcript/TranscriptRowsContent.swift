@@ -137,13 +137,7 @@ struct TranscriptRowsContent<Header: View>: View {
 
   /// The state with the live rows, when the transcript reads them itself.
   private var rowsState: ConversationViewState {
-    guard let liveRows else { return state }
-    var state = state
-    let live = pacer.rows(from: liveRows)
-    state.rows = live.rows
-    state.revision = live.revision
-    if pacer.isPreparing { state.isHydrating = true }
-    return state
+    pacer.state(state, reading: liveRows)
   }
 
   @ViewBuilder private func rows(_ state: ConversationViewState) -> some View {

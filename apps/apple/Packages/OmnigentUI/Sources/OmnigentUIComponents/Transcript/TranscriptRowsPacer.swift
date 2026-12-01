@@ -22,9 +22,11 @@ final class TranscriptRowsPacer {
   /// A first page of rows waits for its markdown; the transcript still says it is loading.
   private(set) var isPreparing = false
   /// Parses the rows' markdown in the background, ahead of their first render.
-  @ObservationIgnored let warmup = MarkdownWarmup()
+  @ObservationIgnored private(set) var warmup = MarkdownWarmup()
   @ObservationIgnored private var hasPrepared = false
   @ObservationIgnored private var latest: Rows = ([], 0)
+  @ObservationIgnored private var sessionID: String?
+  @ObservationIgnored private var observation = 0
   @ObservationIgnored private var reader: LiveTranscriptRows?
   @ObservationIgnored private var isShown = true
   @ObservationIgnored private var isStale = false
@@ -62,13 +64,35 @@ final class TranscriptRowsPacer {
   func state(_ state: ConversationViewState, reading liveRows: LiveTranscriptRows?)
     -> ConversationViewState
   {
-    guard let liveRows else { return state }
+    if sessionID != state.header.id {
+      if sessionID != nil { resetRows() }
+      sessionID = state.header.id
+    }
+    guard let liveRows else {
+      if reader != nil { resetRows() }
+      return state
+    }
     var state = state
     let live = rows(from: liveRows)
     state.rows = live.rows
     state.revision = live.revision
     if isPreparing { state.isHydrating = true }
     return state
+  }
+
+  /// A reused list may switch sessions while an older observation or warmup is still pending.
+  private func resetRows() {
+    pending?.cancel()
+    pending = nil
+    observation &+= 1
+    reader = nil
+    lastPublished = nil
+    latest = ([], 0)
+    warmup = MarkdownWarmup()
+    hasPrepared = false
+    if isPreparing { isPreparing = false }
+    isHeld = false
+    isStale = false
   }
 
   /// Says whether the transcript is on screen. A hidden one keeps the rows it last showed, and
@@ -112,10 +136,15 @@ final class TranscriptRowsPacer {
 
   /// Reads the rows and asks to hear about their next change.
   private func track(_ reader: LiveTranscriptRows) -> Rows {
-    withObservationTracking {
+    observation &+= 1
+    let current = observation
+    return withObservationTracking {
       reader.read()
     } onChange: { [weak self] in
-      Task { @MainActor in self?.rowsChanged() }
+      Task { @MainActor in
+        guard let self, self.observation == current else { return }
+        self.rowsChanged()
+      }
     }
   }
 
@@ -141,7 +170,7 @@ final class TranscriptRowsPacer {
           return
         }
       }
-      self?.publish()
+      if !Task.isCancelled { self?.publish() }
     }
   }
 
@@ -158,12 +187,13 @@ final class TranscriptRowsPacer {
       let limit = preparingLimit
       pending = Task { [weak self] in
         await Self.wait(for: ready, atMost: limit)
-        guard let self else { return }
+        guard let self, !Task.isCancelled else { return }
         isPreparing = false
-        if !Task.isCancelled { publish() }
+        publish()
       }
       return
     }
+    if isPreparing { isPreparing = false }
     latest = track(reader)
     lastPublished = clock.now
     published += 1
