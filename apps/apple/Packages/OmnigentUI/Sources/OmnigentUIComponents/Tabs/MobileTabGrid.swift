@@ -47,6 +47,8 @@
       super.viewDidLoad()
       collectionView.backgroundColor = .clear
       collectionView.keyboardDismissMode = .interactive
+      collectionView.allowsFocus = true
+      collectionView.selectionFollowsFocus = false
       collectionView.alwaysBounceVertical = true
       collectionView.dragInteractionEnabled = true
       collectionView.dragDelegate = self

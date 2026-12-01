@@ -151,6 +151,7 @@
       let overview = try await Overview(state)
       defer { overview.screen.close() }
       let grid = try overview.collection()
+      #expect(grid.collectionView.allowsFocus && !grid.collectionView.selectionFollowsFocus)
       _ = try await overview.search("match")
       #expect(try overview.collection() === grid)
       #expect(grid.source.snapshot().itemIdentifiers == ["one", "four"])
