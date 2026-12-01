@@ -87,12 +87,47 @@
       #expect(spy.calls.count == 3)
     }
 
+    @Test(
+      "Closed headers keep their revision for navigation and refresh for hidden activity and permissions"
+    )
+    func closedHeaderUpdates() {
+      let spy = spy(boards: true)
+      var updates = MacSidebarSessionUpdates()
+      var actions = spy.actions
+      var inputs = MacSidebarSessionInputs(
+        state: spy.state, selection: nil, actions: .init(actions), bulk: .init(),
+        editingID: nil, harness: .default, search: "")
+      func revision() -> Int {
+        _ = updates.affected(inputs, environment: .init(), quickActions: true)
+        return updates.closedProjectRevision
+      }
+      let original = revision()
+      inputs.selection = .project("p1")
+      inputs.state.inboxCount += 1
+      inputs.state.collapsedFamilies.insert("family")
+      #expect(revision() == original)
+      inputs.state.list.unreadIds.insert("hidden-member")
+      let unread = revision()
+      #expect(unread != original)
+      inputs.state.rowInfo["beta", default: .init()].isDisconnected.toggle()
+      let disconnected = revision()
+      #expect(disconnected != unread)
+      actions.newSessionInProject = nil
+      inputs = MacSidebarSessionInputs(
+        state: inputs.state, selection: inputs.selection, actions: .init(actions),
+        bulk: inputs.bulk, editingID: nil, harness: .default, search: "")
+      #expect(revision() != disconnected)
+    }
+
     @Test("Board, disclosure and create controls use the currently bound project")
     func nativeActivation() throws {
       _ = NSApplication.shared
       let spy = spy(boards: true)
       let cell = MacSidebarProjectCell(frame: CGRect(x: 0, y: 0, width: 300, height: 30))
-      func show(_ project: SessionProject, opensBoard: Bool) {
+      var reads = 0
+      func show(
+        _ project: SessionProject, opensBoard: Bool, toggle: String = "toggle", revision: Int = 1
+      ) {
         let pages = ProjectFolderPages(
           visibleCount: 0, hasMore: false, isLoading: false, isLoaded: true, showMore: {}, load: nil
         )
@@ -102,13 +137,21 @@
         let source = MacSidebarProjectSource(
           project: project, expanded: false, composing: false, opensBoard: opensBoard,
           memberCount: 0, pages: pages, marker: nil, menu: menu,
-          toggle: { spy.calls.append("toggle \(project.id)") }, drop: { _ in false })
-        cell.show(source, environment: .init(), fontSize: 13) {
-          spy.selection = .project(project.id)
+          toggle: { spy.calls.append("\(toggle) \(project.id)") }, drop: { _ in false })
+        let closed = MacSidebarProjectRow.Closed(
+          id: project.id, composes: false, opensBoard: opensBoard, selected: false)
+        let row = MacSidebarProjectRow(closed: closed) {
+          reads += 1
+          return source
+        }
+        cell.bind(row, revision: revision, environment: .init(), fontSize: 13) {
+          spy.selection = .project($0)
         }
       }
       let work = try #require(spy.state.projects.first)
+      show(work, opensBoard: true, toggle: "previous")
       show(work, opensBoard: true)
+      #expect(reads == 1)
       #expect(cell.accessibilityPerformPress())
       #expect(spy.selection == .project(work.id))
       let disclosure = try #require(
@@ -117,6 +160,10 @@
         })
       disclosure.performClick(nil)
       #expect(cell.accessibilityCustomActions()?.first?.handler?() == true)
+      var renamed = work
+      renamed.name = "Renamed"
+      show(renamed, opensBoard: true, revision: 2)
+      #expect(cell.accessibilityLabel() == "Renamed")
       var home = try #require(spy.state.projects.last)
       home.isPlaceholder = true
       show(home, opensBoard: false)

@@ -1,6 +1,22 @@
 #if os(macOS)
   import SwiftUI
 
+  @MainActor final class MacSidebarProjectRow {
+    struct Closed: Equatable {
+      let id: String
+      let composes: Bool
+      let opensBoard: Bool
+      let selected: Bool
+    }
+    let closed: Closed?
+    let source: () -> MacSidebarProjectSource
+
+    init(closed: Closed?, source: @escaping () -> MacSidebarProjectSource) {
+      self.closed = closed
+      self.source = source
+    }
+  }
+
   struct MacSidebarProjectSource {
     let project: SessionProject
     let expanded: Bool

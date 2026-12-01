@@ -9,10 +9,12 @@
     struct Actions: Equatable {
       let rowSource: ObjectIdentifier?
       let canCollapseFamily: Bool
+      let canCreateInProject: Bool
 
       init(_ actions: SidebarActions) {
         rowSource = actions.live.map { ObjectIdentifier($0.rowSource) }
         canCollapseFamily = actions.setFamilyCollapsed != nil
+        canCreateInProject = actions.newSessionInProject != nil
       }
     }
 
@@ -56,6 +58,7 @@
 
     private var inputs: MacSidebarSessionInputs?
     private var appearance: Appearance?
+    private(set) var closedProjectRevision = 0
 
     mutating func affected(
       _ next: MacSidebarSessionInputs?, environment: EnvironmentValues, quickActions: Bool
@@ -73,7 +76,18 @@
         inputs = next
         appearance = style
       }
-      guard let next, var previous = inputs, style == appearance else { return .all }
+      guard let next, var previous = inputs, style == appearance else {
+        closedProjectRevision &+= 1
+        return .all
+      }
+      // Closed folders display their project, member activity and create action.
+      if previous.state.list != next.state.list || previous.state.projects != next.state.projects
+        || previous.state.rowInfo != next.state.rowInfo
+        || previous.actions.rowSource != next.actions.rowSource
+        || previous.actions.canCreateInProject != next.actions.canCreateInProject
+      {
+        closedProjectRevision &+= 1
+      }
       let old = previous.selection
       guard old != next.selection || previous.state.inboxCount != next.state.inboxCount else {
         return .all

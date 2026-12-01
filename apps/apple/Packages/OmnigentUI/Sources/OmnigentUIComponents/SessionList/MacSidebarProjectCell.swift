@@ -12,7 +12,16 @@
     private let disclosure = NSButton()
     private let create = NSButton()
     private let actions = NSButton()
+    private struct Binding: Equatable {
+      let closed: MacSidebarProjectRow.Closed
+      let revision: Int
+      let fontSize: CGFloat
+    }
+
+    private var binding: Binding?
+    private var pendingActions: (() -> MacSidebarProjectSource)?
     private var source: MacSidebarProjectSource?
+    private var actionSource: MacSidebarProjectSource? { pendingActions?() ?? source }
     private var environment = EnvironmentValues()
     private var openBoard: () -> Void = {}
     private var tracking: NSTrackingArea?
@@ -66,10 +75,12 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(
+    private func show(
       _ source: MacSidebarProjectSource, environment: EnvironmentValues,
       fontSize: CGFloat, openBoard: @escaping () -> Void
     ) {
+      binding = nil
+      pendingActions = nil
       let previous = self.source
       self.source = source
       self.environment = environment
@@ -157,11 +168,11 @@
     }
 
     @objc private func newSession() {
-      guard let source, canCreate else { return }
+      guard let source = actionSource, canCreate else { return }
       source.menu.actions.newSessionInProject?(source.project)
     }
 
-    @objc private func toggle() { source?.toggle() }
+    @objc private func toggle() { actionSource?.toggle() }
 
     override func accessibilityPerformPress() -> Bool {
       guard let source, environment.isEnabled else { return false }
@@ -172,7 +183,7 @@
     override func menu(for event: NSEvent) -> NSMenu? { projectMenu() }
 
     private func projectMenu() -> NSMenu? {
-      guard let source, !source.project.isPlaceholder else { return nil }
+      guard let source = actionSource, !source.project.isPlaceholder else { return nil }
       return NSHostingMenu(rootView: source.menu.items.environment(\.self, environment))
     }
 
@@ -235,11 +246,28 @@
       targeted = false
       needsDisplay = true
       guard let item = dragItem(sender) else { return false }
-      return source?.drop(item) == true
+      return actionSource?.drop(item) == true
     }
   }
 
   extension MacSidebarProjectCell {
+    func bind(
+      _ row: MacSidebarProjectRow, revision: Int, environment: EnvironmentValues, fontSize: CGFloat,
+      openBoard: @escaping (String) -> Void
+    ) {
+      let next = row.closed.map { Binding(closed: $0, revision: revision, fontSize: fontSize) }
+      if let next, next == binding {
+        self.environment = environment
+        self.openBoard = { openBoard(next.closed.id) }
+        pendingActions = row.source
+        return
+      }
+      let current = row.source()
+      let id = current.project.id
+      show(current, environment: environment, fontSize: fontSize) { openBoard(id) }
+      binding = next
+    }
+
     private func dragItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {
       guard source?.project.isPlaceholder == false else { return nil }
       return sender.draggingPasteboard.string(forType: .string).flatMap(

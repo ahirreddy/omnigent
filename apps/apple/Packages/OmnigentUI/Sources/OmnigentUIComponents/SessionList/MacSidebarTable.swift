@@ -220,10 +220,11 @@
       private func configureProject(
         _ cell: MacSidebarProjectCell, at index: Int
       ) {
-        guard let source = rows[index].projectFolder?() else { return }
-        cell.show(source, environment: environment, fontSize: navigationFonts.body) { [weak self] in
-          self?.select(.project(source.project.id))
-        }
+        guard let folder = rows[index].projectFolder else { return }
+        cell.bind(
+          folder, revision: sessionUpdates.closedProjectRevision,
+          environment: environment, fontSize: navigationFonts.body
+        ) { [weak self] id in self?.select(.project(id)) }
       }
 
       private func configureNavigation(
@@ -285,7 +286,7 @@
       var title: String?
       var heading: (@MainActor () -> MacSidebarHeadingSource)?
       var navigation: MacSidebarNavigationSource?
-      var projectFolder: (@MainActor () -> MacSidebarProjectSource)?
+      var projectFolder: MacSidebarProjectRow?
       var more: SidebarProjectMore?
       var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView

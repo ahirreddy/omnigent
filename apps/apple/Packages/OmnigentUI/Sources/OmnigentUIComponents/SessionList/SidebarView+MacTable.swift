@@ -75,19 +75,28 @@
       }
       let index = projectSections.projectIndex
       let expanded = expandedProjects
+      let selected = selection
       return state.projects.flatMap { project in
         // Closed, offscreen folders need neither their sessions nor their family layout.
         let folder = expanded.contains(project.id) ? projectGroup(project, index: index) : nil
-        let entries =
-          folder?.entries ?? ProjectFolderEntry.collapsed(isComposing: composing(in: project))
+        let composes = folder?.isComposing ?? composing(in: project)
+        let opensBoard = self.opensBoard(project)
+        let entries = folder?.entries ?? ProjectFolderEntry.collapsed(isComposing: composes)
         return entries.map { entry in
           var row = entry.tableRow(
-            project: project, opensBoard: opensBoard(project), destination: state.destination(of:)
+            project: project, opensBoard: opensBoard, destination: state.destination(of:)
           ) {
             AnyView((folder ?? projectGroup(project, index: index)).showing(entry))
           }
           if case .folder = entry {
-            row.projectFolder = { (folder ?? projectGroup(project, index: index)).nativeHeader }
+            let closed: MacSidebarProjectRow.Closed? =
+              folder == nil
+              ? .init(
+                id: project.id, composes: composes, opensBoard: opensBoard,
+                selected: selected == .project(project.id)) : nil
+            row.projectFolder = .init(closed: closed) {
+              (folder ?? projectGroup(project, index: index)).nativeHeader
+            }
           }
           if case .more = entry, let folder { row.more = folder.nativeMore }
           if case .session(let session) = entry, let folder {
