@@ -288,10 +288,9 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
         return [element]
       case .table(let block):
         element.setAccessibilityChildren(children)
-        // The SwiftUI controls row's own elements follow the table, as under a SwiftUI table.
-        let controls = (chromeViews[block] as? MessageTableControlsView)?.hosting
+        let controls = (chromeViews[block] as? MessageTableControlsView)
         let read = unsafe NSAccessibility.unignoredChildren(
-          from: controls?.accessibilityChildren() ?? [])
+          from: controls?.subviews ?? [])
         return [element] + read
       case .text:
         element.showLinks(children)

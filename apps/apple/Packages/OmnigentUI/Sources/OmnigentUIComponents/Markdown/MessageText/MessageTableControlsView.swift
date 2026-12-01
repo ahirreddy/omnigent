@@ -2,25 +2,49 @@
   import AppKit
   import SwiftUI
 
-  /// Plain grids can enter the transcript window with their controls already drawn by AppKit.
-  final class TranscriptTableGridControls: NSView {
+  /// The same native action row for selectable transcript grids and drawn TextKit tables.
+  final class MessageTableControlsView: NSView {
     var table: MarkdownTable?
     private let environment: TranscriptTableEnvironment
 
     init(environment: TranscriptTableEnvironment) {
       self.environment = environment
       super.init(frame: .zero)
-      let copy = menuButton(actions: MarkdownTableAction.copy)
-      let download = menuButton(actions: MarkdownTableAction.download)
-      let expand = NSButton()
-      expand.target = self
-      expand.action = #selector(openTable)
-      configure(copy, position: 0, icon: "doc.on.doc", label: "Copy table", id: "copy")
-      configure(
-        download, position: 1, icon: "arrow.down.circle", label: "Download table", id: "download")
-      configure(
-        expand, position: 2, icon: "arrow.up.left.and.arrow.down.right", label: "Expand table",
-        id: "expand")
+      for control in MarkdownTableControl.allCases {
+        let button: NSButton
+        if control == .expand {
+          button = NSButton()
+          button.target = self
+          button.action = #selector(openTable)
+        } else {
+          button = menuButton(actions: control.actions)
+        }
+        configure(button, for: control)
+        addSubview(button)
+      }
+    }
+
+    convenience init(table: MarkdownTable, palette: MessageTextPalette) {
+      let style = palette.style
+      var values = EnvironmentValues()
+      values.typeRamp = style.ramp
+      values.colorScheme = style.isDark ? .dark : .light
+      let environment = TranscriptTableEnvironment()
+      environment.values = values
+      self.init(environment: environment)
+      self.table = table
+      appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+      super.layout()
+      for (control, button) in zip(MarkdownTableControl.allCases, subviews) {
+        let frame = control.frame(
+          in: bounds, rightToLeft: userInterfaceLayoutDirection == .rightToLeft)
+        if button.frame != frame { button.frame = frame }
+      }
     }
 
     @available(*, unavailable)
@@ -39,15 +63,10 @@
       return button
     }
 
-    private func configure(
-      _ button: NSButton, position: Int, icon: String, label: String, id: String
-    ) {
-      let size = Theme.Control.target
-      button.frame = CGRect(
-        x: CGFloat(position) * (size + Theme.Spacing.extraSmall), y: 0, width: size, height: size)
+    private func configure(_ button: NSButton, for control: MarkdownTableControl) {
       button.isBordered = false
       button.title = ""
-      let image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+      let image = NSImage(systemSymbolName: control.systemImage, accessibilityDescription: nil)
       if let menu = button as? NSPopUpButton {
         menu.item(at: 0)?.image = image
         menu.synchronizeTitleAndSelectedItem()
@@ -56,10 +75,9 @@
       }
       button.imagePosition = .imageOnly
       button.contentTintColor = .secondaryLabelColor
-      button.toolTip = label
-      button.setAccessibilityLabel(label)
-      button.setAccessibilityIdentifier("markdown.table.\(id)")
-      addSubview(button)
+      button.toolTip = control.label
+      button.setAccessibilityLabel(control.label)
+      button.setAccessibilityIdentifier(control.identifier)
     }
 
     @objc private func performItem(_ item: NSMenuItem) {

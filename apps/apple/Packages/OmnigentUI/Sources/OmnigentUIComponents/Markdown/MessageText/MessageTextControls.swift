@@ -140,38 +140,4 @@
     }
   }
 
-  /// A table's controls in a row under it: the SwiftUI table's own row
-  /// (``MarkdownTableControlsRow``), Copy and Download menus and Expand, which shows the table on
-  /// its own in a sheet.
-  final class MessageTableControlsView: NSView {
-    let hosting: NSHostingView<AnyView>
-
-    init(table: MarkdownTable, palette: MessageTextPalette) {
-      let style = palette.style
-      hosting = NSHostingView(
-        rootView: AnyView(
-          MarkdownTableControlsRow(table: table)
-            .environment(\.typeRamp, style.ramp)
-            .environment(\.colorScheme, style.isDark ? .dark : .light)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)))
-      // Its frame is the controls' band, set in layout: it makes no constraints for the
-      // window's constraint pass.
-      hosting.sizingOptions = []
-      hosting.safeAreaRegions = []
-      super.init(frame: .zero)
-      addSubview(hosting)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-
-    override var isFlipped: Bool { true }
-
-    override func layout() {
-      super.layout()
-      if hosting.frame != bounds { hosting.frame = bounds }
-    }
-  }
 #endif

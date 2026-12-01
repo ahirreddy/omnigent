@@ -6,7 +6,7 @@
   final class TranscriptTableGridView: NSView, TranscriptTableBlockSurface {
     private let style: TranscriptTableTextStyle
     let grid = MacMarkdownTable.Scroll(measurement: nil)
-    private let controls: TranscriptTableGridControls
+    private let controls: MessageTableControlsView
     private var width: CGFloat = 0
     private(set) var piece = -1
     var markdownTable: MarkdownTable? { controls.table }
@@ -16,7 +16,7 @@
 
     init(style: TranscriptTableTextStyle) {
       self.style = style
-      controls = TranscriptTableGridControls(environment: style.environment)
+      controls = MessageTableControlsView(environment: style.environment)
       super.init(frame: .zero)
       addSubview(grid)
       addSubview(controls)
