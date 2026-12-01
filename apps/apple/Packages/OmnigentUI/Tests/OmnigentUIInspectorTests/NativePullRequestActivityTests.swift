@@ -110,6 +110,60 @@ struct NativePullRequestActivityTests {
   }
 
   #if os(macOS)
+
+    @Test("A revisited comment reuses its card and reads current edits, width, style and actions")
+    func revisitedComment() async throws {
+      let origin = try #require(providerURL)
+      var state = PullRequestDetailViewState(
+        url: origin.absoluteString, title: "Review", numberLabel: "#1", status: .open,
+        context: "project", providerName: "Provider")
+      state.comments = (0..<36).map { index in
+        .init(
+          id: "comment-\(index)", author: "Reviewer",
+          date: Date(timeIntervalSince1970: Double(index)),
+          body: "Original \(index)", url: origin)
+      }
+      var mirrored = false
+      var actions: [URL] = []
+      func view() -> some View {
+        var extras = PullRequestPanelExtras()
+        let label = mirrored ? "Updated actions" : "Original actions"
+        extras.commentTools = { _ in AnyView(Text(label)) }
+        return PullRequestCommentsView(state: state, extras: extras, open: { actions.append($0) })
+          .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
+      }
+      let screen = OffscreenWindow(view(), width: 470, height: 250)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.allViews.compactMap { $0 as? MacPRActivityTable }.first)
+      func card() -> MacPRCommentCell? {
+        table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? MacPRCommentCell
+      }
+      table.scrollRowToVisible(0)
+      await screen.settleTasks()
+      let original = try #require(card())
+      let width = original.bounds.width
+      table.scrollRowToVisible(18)
+      await screen.settleTasks()
+      let next = origin.appendingPathComponent("edit")
+      state.comments[0].url = next
+      state.comments[0].body = "**Changed content**"
+      mirrored = true
+      screen.window.setContentSize(NSSize(width: 350, height: 250))
+      screen.host.rootView = view()
+      await screen.settleTasks()
+      table.scrollRowToVisible(0)
+      await screen.settleTasks()
+      #expect(card() === original && original.bounds.width < width)
+      #expect(try screen.shows("Changed content") && screen.shows("Updated actions"))
+      let header = try #require(
+        screen.allViews.compactMap { $0 as? PullRequestActivityFace }
+          .first { $0.isDescendant(of: original) })
+      #expect(header.content?.style.rtl == true)
+      header.linkButton.performClick(nil)
+      #expect(actions == [next])
+    }
+
     @Test("Reading older activity stays put on append, while a pinned reader follows")
     func scrollPosition() async throws {
       var state = PullRequestDetailViewState(

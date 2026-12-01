@@ -17,6 +17,11 @@
       private var style: PullRequestActivityStyle?
       private var ids: [String] = []
       private var insetsPending = false
+      private var revision = 0
+      // Keep recent Markdown layouts across scrolls. The table owns all visible cells.
+      private static let recentCommentLimit = 24
+      private var recentComments: [String: MacPRCommentCell] = [:]
+      private var recentIDs: [String] = []
       lazy var scroll: NSScrollView = {
         let scroll = MacPRActivityScroll()
         scroll.sizeChanged = { [weak self] in self?.scheduleInsets() }
@@ -46,6 +51,11 @@
         let previous = ids
         let switched = feed?.pullRequestURL != next.pullRequestURL
         let atBottom = switched || table.visibleRect.maxY >= table.bounds.maxY - 2
+        revision &+= 1
+        if switched {
+          recentComments.removeAll()
+          recentIDs.removeAll()
+        }
         self.environment = environment
         style = PullRequestActivityStyle(environment)
         feed = next
@@ -96,13 +106,32 @@
       func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView?
       {
         guard let feed, feed.rows.indices.contains(row) else { return nil }
-        let event = feed.rows[row].event != nil
-        let id = NSUserInterfaceItemIdentifier(event ? "activity-event" : "activity-rich")
-        let cell: NSView =
-          table.makeView(withIdentifier: id, owner: nil)
-          ?? (event ? MacPREventCell() : MacPRCommentCell())
-        cell.identifier = id
+        let item = feed.rows[row]
+        let cell: NSView
+        if item.event == nil {
+          cell = commentCell(for: item.id)
+        } else {
+          let identifier = NSUserInterfaceItemIdentifier("activity-event")
+          cell = table.makeView(withIdentifier: identifier, owner: nil) ?? MacPREventCell()
+          cell.identifier = identifier
+        }
         show(cell, index: row)
+        return cell
+      }
+
+      private func commentCell(for id: String) -> MacPRCommentCell {
+        let cell: MacPRCommentCell
+        if let cached = recentComments[id], !cached.isDescendant(of: table) {
+          cell = cached
+        } else {
+          cell = MacPRCommentCell()
+        }
+        recentComments[id] = cell
+        recentIDs.removeAll { $0 == id }
+        recentIDs.append(id)
+        if recentIDs.count > Self.recentCommentLimit {
+          recentComments.removeValue(forKey: recentIDs.removeFirst())
+        }
         return cell
       }
 
@@ -114,6 +143,9 @@
             .init(event: event), provider: feed.provider, style: style, open: feed.open)
           cell.measure(table.tableColumns.first?.width ?? 0)
         } else if let cell = cell as? MacPRCommentCell {
+          guard cell.revision != revision || cell.rowID != row.id else { return }
+          cell.revision = revision
+          cell.rowID = row.id
           cell.host.rootView = AnyView(
             feed.hosted(row).fixedSize(horizontal: false, vertical: true).id(row.id).environment(
               \.self, environment))
@@ -173,6 +205,8 @@
   }
 
   final class MacPRCommentCell: NSTableCellView {
+    var rowID: String?
+    var revision: Int?
     let host = NSHostingView(rootView: AnyView(EmptyView()))
     override init(frame: NSRect) {
       super.init(frame: frame)
