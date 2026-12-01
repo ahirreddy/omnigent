@@ -1,5 +1,4 @@
 #if os(iOS)
-  import SwiftUI
   import UIKit
 
   extension TranscriptTableTextMessage {
@@ -27,7 +26,7 @@
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
     private weak var owner: TranscriptCollectionTextView?
     private var document: MessageTextDocument?
-    private var actionFooter: (any UIView & UIContentView)?
+    private var actionFooter: TranscriptCollectionAnswerFooter?
     private var responding: TranscriptRespondingView?
 
     init(owner: TranscriptCollectionTextView) {
@@ -101,7 +100,19 @@
       } else {
         responding?.removeFromSuperview()
         responding = nil
-        height = setActionFooter(message, width: width, environment: style.environment)
+        if message.decoration.showsActions || message.decoration.workedFor != nil {
+          let actions = actionFooter ?? TranscriptCollectionAnswerFooter(style: style)
+          if actionFooter == nil {
+            actionFooter = actions
+            addSubview(actions)
+            actions.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+          }
+          height = actions.show(message.row, decoration: message.decoration, width: width)
+        } else {
+          actionFooter?.removeFromSuperview()
+          actionFooter = nil
+          height = 0
+        }
         footer = actionFooter
       }
       let footerY = textHeight + (height > 0 ? Theme.Spacing.small : 0)
@@ -112,40 +123,6 @@
     func endSelecting() {
       textView.selectedRange = NSRange(location: 0, length: 0)
       if textView.isFirstResponder { textView.resignFirstResponder() }
-    }
-
-    private func setActionFooter(
-      _ message: TranscriptTableTextMessage, width: CGFloat,
-      environment: TranscriptTableEnvironment
-    ) -> CGFloat {
-      guard message.decoration.showsActions || message.decoration.workedFor != nil else {
-        actionFooter?.removeFromSuperview()
-        actionFooter = nil
-        return 0
-      }
-      let configuration = UIHostingConfiguration {
-        TranscriptCollectionAnswerFooter(message: message)
-          .frame(width: width, alignment: .leading)
-          .fixedSize(horizontal: false, vertical: true)
-          .transformEnvironment(\.self) { values in
-            if let current = environment.values { values = current }
-          }
-      }.margins(.all, 0).minSize(width: 0, height: 0)
-      let content: any UIView & UIContentView
-      if let actionFooter {
-        content = actionFooter
-        content.configuration = configuration
-      } else {
-        content = configuration.makeContentView()
-        content.backgroundColor = .clear
-        actionFooter = content
-        addSubview(content)
-      }
-      return ceil(
-        content.systemLayoutSizeFitting(
-          CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
-          verticalFittingPriority: .fittingSizeLevel
-        ).height)
     }
 
     func textView(
@@ -168,19 +145,6 @@
         children: Array(suggestedActions.prefix(1)) + [
           UIMenu(options: .displayInline, children: actions)
         ] + suggestedActions.dropFirst())
-    }
-  }
-
-  private struct TranscriptCollectionAnswerFooter: View {
-    let message: TranscriptTableTextMessage
-    @Environment(\.conversationActions) private var actions
-    @FocusState private var focused: Bool
-
-    var body: some View {
-      AssistantMessageFooter(
-        row: message.row, decoration: message.decoration, actions: actions, focus: $focused
-      )
-      .environment(\.messageActionsRevealed, message.decoration.showsActions)
     }
   }
 #endif
