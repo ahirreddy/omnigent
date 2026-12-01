@@ -185,3 +185,21 @@ struct MentionChips: View {
     .scrollIndicators(.never)
   }
 }
+
+/// The menu and keyboard share the last ranked result while the user moves the highlight.
+final class ComposerCompletionCache {
+  private struct Query: Equatable {
+    let draft: String
+    let commands: [SlashCommand]
+    let mentions: [String]
+  }
+  private var previous: (query: Query, result: ComposerCompletions)?
+
+  func result(draft: String, commands: [SlashCommand], mentions: [String]) -> ComposerCompletions {
+    let query = Query(draft: draft, commands: commands, mentions: mentions)
+    if let previous, previous.query == query { return previous.result }
+    let result = ComposerCompletions(draft: draft, commands: commands, mentions: mentions)
+    previous = (query, result)
+    return result
+  }
+}

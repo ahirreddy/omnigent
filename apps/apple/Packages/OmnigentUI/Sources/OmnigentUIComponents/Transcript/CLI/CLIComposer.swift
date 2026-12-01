@@ -58,6 +58,7 @@ public struct CLIComposer: View {
   @State private var photoItems: [PhotosPickerItem] = []
   @State private var isHovered = false
   @State private var attachmentError: String?
+  @State private var completionCache = ComposerCompletionCache()
   @State private var dismissedCompletionsDraft: String?
   @State private var highlightedCompletion = 0
   @State private var recall = PromptRecall()
@@ -99,7 +100,8 @@ public struct CLIComposer: View {
   private var isEditable: Bool { state.availability.reason == nil }
 
   private var completions: ComposerCompletions {
-    .offered(draft: draft, dismissed: dismissedCompletionsDraft, state: state)
+    .offered(
+      draft: draft, dismissed: dismissedCompletionsDraft, state: state, cache: completionCache)
   }
 
   /// The chat composer's keys; the CLI's status line shows the approval mode, so no HUD.
@@ -148,7 +150,8 @@ public struct CLIComposer: View {
         }
         ComposerSuggestions(
           state: state, actions: actions, draft: draft, dismissedDraft: dismissedCompletionsDraft,
-          highlighted: highlightedCompletion, attachFolder: { keyboard.attach($0) },
+          completions: completions, highlighted: highlightedCompletion,
+          attachFolder: { keyboard.attach($0) },
           apply: { keyboard.apply($0) })
         if state.isReadOnly, let fork = actions.extras.forkToContinue {
           ForkToContinueButton(action: fork)

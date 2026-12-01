@@ -5,13 +5,17 @@ import SwiftUI
 
 extension ComposerCompletions {
   /// The completions offered for `draft`; none once Esc dismissed them for this exact draft.
-  static func offered(draft: String, dismissed: String?, state: ComposerViewState) -> Self {
+  static func offered(
+    draft: String, dismissed: String?, state: ComposerViewState,
+    cache: ComposerCompletionCache? = nil
+  ) -> Self {
     // The `/mcp` panel takes the completions' place, so Return can't apply a hidden row.
     let showsMcpPanel = state.mcpPanel != nil && McpServersPanelState.isRequested(by: draft)
-    guard draft != dismissed, !showsMcpPanel else {
-      return Self(draft: draft, commands: [], mentions: [])
-    }
-    return Self(draft: draft, commands: state.slashCommands, mentions: state.mentionCandidates)
+    let hidden = draft == dismissed || showsMcpPanel
+    let commands = hidden ? [] : state.slashCommands
+    let mentions = hidden ? [] : state.mentionCandidates
+    if let cache { return cache.result(draft: draft, commands: commands, mentions: mentions) }
+    return Self(draft: draft, commands: commands, mentions: mentions)
   }
 
   /// A mention's note under its rows, or the skills note under commands.
@@ -51,14 +55,13 @@ struct ComposerSuggestions: View {
   let actions: ComposerActions
   let draft: String
   let dismissedDraft: String?
+  let completions: ComposerCompletions
   let highlighted: Int
   /// Attaches an `@` folder row whole.
   var attachFolder: ((ComposerCompletions.Item) -> Void)?
   let apply: (ComposerCompletions.Item) -> Void
 
   var body: some View {
-    let completions = ComposerCompletions.offered(
-      draft: draft, dismissed: dismissedDraft, state: state)
     if let answer = state.quickAnswer {
       QuickAnswerView(answer: answer, dismiss: actions.extras.dismissQuickAnswer)
     }

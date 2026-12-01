@@ -26,6 +26,7 @@ public struct ComposerView: View {
   @State private var isDropTargeted = false
   @State private var attachmentError: String?
   @State private var modeHUD: ApprovalModeOption?
+  @State private var completionCache = ComposerCompletionCache()
   @State private var dismissedCompletionsDraft: String?
   @State private var highlightedCompletion = 0
   @State private var recall = PromptRecall()
@@ -132,7 +133,8 @@ public struct ComposerView: View {
       }
       ComposerSuggestions(
         state: state, actions: actions, draft: draft, dismissedDraft: dismissedCompletionsDraft,
-        highlighted: highlightedCompletion, attachFolder: { keyboard.attach($0) },
+        completions: completions, highlighted: highlightedCompletion,
+        attachFolder: { keyboard.attach($0) },
         apply: { keyboard.apply($0) })
       VStack(alignment: .leading, spacing: isCollapsed ? 0 : Theme.Spacing.small) {
         if let reason = state.availability.reason {
@@ -375,7 +377,8 @@ extension ComposerView {
   }
 
   private var completions: ComposerCompletions {
-    .offered(draft: draft, dismissed: dismissedCompletionsDraft, state: state)
+    .offered(
+      draft: draft, dismissed: dismissedCompletionsDraft, state: state, cache: completionCache)
   }
 }
 

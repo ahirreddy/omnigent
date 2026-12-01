@@ -5,6 +5,20 @@ import Testing
 @testable import OmnigentUIComponents
 
 extension ComposerCompletionsTests {
+  @Test func completionCacheUsesTheCurrentDraftAndCatalog() {
+    let cache = ComposerCompletionCache()
+    let commands = [SlashCommand(name: "first")]
+    func titles(_ draft: String, _ options: [SlashCommand], _ mentions: [String]) -> [String] {
+      cache.result(draft: draft, commands: options, mentions: mentions).items.map(\.title)
+    }
+    #expect(titles("/", commands, []) == ["/first"])
+    #expect(titles("/", commands, []) == ["/first"])
+    #expect(titles("/", [], []).isEmpty)
+    #expect(titles("@", commands, ["first.swift"]) == ["first.swift"])
+    #expect(titles("@", commands, ["next.swift"]) == ["next.swift"])
+    #expect(titles("/", commands, []) == ["/first"])
+  }
+
   @Test func nativeRowHeightsAndActions() {
     let items = ComposerCompletions(draft: "@", commands: [], mentions: ["folder/", "file"]).items
     var picked: [String] = []
@@ -21,11 +35,17 @@ extension ComposerCompletionsTests {
     #expect(attached == [items[0].id])
     #expect(picked == [items[1].id])
     let commands = ComposerCompletions(
-      draft: "/", commands: [SlashCommand(name: "compact")], mentions: [])
+      draft: "/",
+      commands: [SlashCommand(name: "compact"), SlashCommand(name: "triage", isSkill: true)],
+      mentions: [])
     let section = ComposerCompletionRows(
       items: commands.items, highlighted: nil, titleSize: 13, detailSize: 10, attachFolder: nil,
       pick: { _ in })
-    #expect(section.height(upTo: 500) > section.buttonHeight)
+    #expect(section.sectionHeight(at: 0) > 0)
+    #expect(section.sectionHeight(at: 1) == section.sectionHeight(at: 0) + 8)
+    #expect(
+      section.height(upTo: 500) == section.buttonHeight * 2 + section.sectionHeight(at: 0)
+        + section.sectionHeight(at: 1))
   }
 }
 
