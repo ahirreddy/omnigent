@@ -14,6 +14,7 @@
     var performed: [PaletteTarget] = []
     var searches: [String] = []
     var answer = PaletteSearchResults()
+    var answerGate: AsyncGate?
   }
 
   private let arrowDown = (key: UInt16(125), text: "\u{F701}")
@@ -46,12 +47,16 @@
       _ spy: PaletteSpy, findsSessions: Bool = false, searches: Bool = false,
       initialQuery: String = ""
     ) -> OffscreenWindow<CommandPalette> {
-      let search: (@MainActor @Sendable (String, Int) async -> PaletteSearchResults)? =
-        searches
-        ? { @MainActor query, limit in
+      let search: (@MainActor @Sendable (String, Int) async -> PaletteSearchResults)?
+      if searches {
+        search = { query, limit in
           spy.searches.append("\(query) \(limit)")
+          if let gate = spy.answerGate { await gate.wait() }
           return spy.answer
-        } : nil
+        }
+      } else {
+        search = nil
+      }
       let view = CommandPalette(
         state: state, commands: commands, findsSessions: findsSessions, initialQuery: initialQuery,
         search: search
@@ -213,6 +218,9 @@
       #expect(spy.performed.isEmpty)
     }
 
+  }
+
+  extension PaletteViewTests {
     /// Whether `condition` comes true while the palette runs, checked about every 40 ms for up to
     /// five seconds. A search answers once typing has paused and the main actor gets to it, which
     /// a busy machine can put off well past the debounce.
@@ -238,6 +246,9 @@
     @Test("a search asks the server once typing pauses, trimmed, and shows what it found")
     func serverSearch() async throws {
       let spy = PaletteSpy()
+      let gate = AsyncGate()
+      spy.answerGate = gate
+      defer { gate.open() }
       spy.answer = PaletteSearchResults(
         titles: [entry("far", "Remote Alpha")],
         messages: [entry("msg", "A message"), entry("far", "Remote Alpha")])
@@ -248,7 +259,8 @@
       try screen.type(" a")
       #expect(spy.searches.isEmpty)
       try screen.type("l")
-      #expect(try screen.shows("Searching\u{2026}"))
+      #expect(try await comesToShow("Searching\u{2026}", screen))
+      gate.open()
       #expect(try await comesToShow("Remote Alpha", screen))
       #expect(spy.searches == ["al 10"])
       #expect(try !screen.shows("Searching\u{2026}"))
@@ -311,6 +323,36 @@
       #expect(try field(screen).stringValue == "quiet launch")
       #expect(try await comesToShow("Archived conversation", screen))
       #expect(spy.searches == ["quiet launch 10"])
+    }
+  }
+
+  extension PaletteViewTests {
+    @Test("Result cells stay bounded and follow their current session after paging")
+    func recycledSessions() throws {
+      let spy = PaletteSpy()
+      var entries = (0..<200).map { entry("item-\($0)", "Session \($0)") }
+      entries[199].breadcrumb = PaletteBreadcrumb(project: "Workspace", parent: "Parent session")
+      let sessions = PaletteViewState(
+        scope: "Local", sessions: entries, servers: [], hasNextRequest: false)
+      let palette = CommandPalette(state: sessions, commands: [], findsSessions: true) {
+        spy.performed.append($0)
+      }
+      let screen = OffscreenWindow(palette, width: 640, height: 520)
+      defer { screen.close() }
+      screen.settle()
+      let table = try #require(screen.list)
+      #expect(table.numberOfRows == 201)
+      table.scrollRowToVisible(200)
+      screen.settle()
+      let cells = screen.allViews.compactMap { $0 as? MacPaletteResultCell }
+      #expect((1...25).contains(cells.count))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-result-item-199"
+        })
+      #expect(button.accessibilityLabel()?.contains("Nested under: Parent session") == true)
+      try screen.clickRow(200)
+      #expect(spy.performed == [.session("item-199")])
     }
   }
 #endif

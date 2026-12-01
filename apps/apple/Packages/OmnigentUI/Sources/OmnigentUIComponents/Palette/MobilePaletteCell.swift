@@ -67,13 +67,7 @@
       breadcrumb.isHidden = entry.breadcrumb == nil
       contentView.alpha = entry.isEnabled ? 1 : 0.45
       accessibilityIdentifier = "palette-result-\(entry.id)"
-      var label = [entry.title]
-      if let crumb = entry.breadcrumb {
-        if let project = crumb.project { label.append(String(localized: "Project: \(project)")) }
-        label.append(String(localized: "Nested under: \(crumb.parent)"))
-      }
-      label += [entry.detail, entry.shortcut].filter { !$0.isEmpty }
-      accessibilityLabel = label.joined(separator: ", ")
+      accessibilityLabel = entry.accessibilityLabel
       accessibilityTraits = entry.isEnabled ? [.button] : [.button, .notEnabled]
       applyText()
     }
@@ -93,54 +87,15 @@
       guard let highlighted = styledText, let entry else { return }
       let label = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traitCollection)
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
-      title.attributedText = Self.styled(highlighted.title, size: label.pointSize, weight: .medium)
-      detail.attributedText = Self.styled(
+      title.attributedText = PaletteEntry.styled(
+        highlighted.title, size: label.pointSize, weight: .medium)
+      detail.attributedText = PaletteEntry.styled(
         highlighted.detail, size: caption.pointSize, weight: .regular)
       shortcut.font = .monospacedSystemFont(ofSize: caption.pointSize, weight: .regular)
       if let crumb = entry.breadcrumb {
-        breadcrumb.attributedText = Self.breadcrumb(crumb, font: caption)
+        breadcrumb.attributedText = crumb.attributedCaption(font: caption)
       }
     }
 
-    private static func styled(_ text: AttributedString, size: CGFloat, weight: UIFont.Weight)
-      -> NSAttributedString
-    {
-      let result = NSMutableAttributedString()
-      for run in text.runs {
-        let bold = run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
-        result.append(
-          NSAttributedString(
-            string: String(text[run.range].characters),
-            attributes: [
-              .font: UIFont.systemFont(ofSize: size, weight: bold ? .bold : weight)
-            ]))
-      }
-      return result
-    }
-
-    private static func breadcrumb(_ crumb: PaletteBreadcrumb, font: UIFont) -> NSAttributedString {
-      let result = NSMutableAttributedString()
-      func symbol(_ name: String) {
-        guard
-          let image = UIImage(
-            systemName: name, withConfiguration: UIImage.SymbolConfiguration(font: font))
-        else { return }
-        let attachment = NSTextAttachment()
-        attachment.image = image.imageFlippedForRightToLeftLayoutDirection()
-        result.append(NSAttributedString(attachment: attachment))
-      }
-      func append(_ text: String) {
-        result.append(NSAttributedString(string: text, attributes: [.font: font]))
-      }
-      if let project = crumb.project {
-        symbol("folder")
-        append(" \(project) ")
-        symbol("chevron.forward")
-        append(" ")
-      }
-      symbol("arrow.turn.down.forward")
-      append(" \(crumb.parent)")
-      return result
-    }
   }
 #endif

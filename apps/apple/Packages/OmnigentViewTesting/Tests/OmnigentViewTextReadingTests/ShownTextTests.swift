@@ -124,6 +124,23 @@
       #expect(try !screen.shows("Typed draft"), "an editor's text is typed, not shown")
     }
 
+    @Test("Reads a mounted AppKit label and follows its visibility and current title")
+    func nativeLabel() throws {
+      let screen = OffscreenWindow(Text("Content"), width: 220, height: 120)
+      defer { screen.close() }
+      let label = NSTextField(labelWithString: "First result")
+      label.frame = CGRect(x: 0, y: 0, width: 180, height: 24)
+      screen.host.addSubview(label)
+      #expect(try screen.shownText(under: label) == ["First result"])
+      label.stringValue = "Next result"
+      #expect(try screen.shownText(under: label) == ["Next result"])
+      label.isHidden = true
+      #expect(try screen.shownText(under: label).isEmpty)
+      label.isHidden = false
+      label.isEditable = true
+      #expect(try screen.shownText(under: label).isEmpty)
+    }
+
     /// Without the setting, an empty list would read as a view showing nothing.
     @Test("A process that records no view tree fails the read")
     func noViewTree() throws {

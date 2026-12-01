@@ -20,7 +20,7 @@
     /// The text the view draws now, one string per text view, read from SwiftUI's view tree. Text
     /// that is laid out counts even when it is transparent or scrolled out of the window. That
     /// includes the rows a `List` has made and a sheet over the window, not rows it hasn't made.
-    /// A read-only TextKit view counts too, and a drawing of laid-out text that says what it
+    /// A visible AppKit label or read-only TextKit view counts too, and a drawing of laid-out text that says what it
     /// shows, one string per paragraph and tab-separated piece, as SwiftUI would draw its
     /// paragraphs, list markers and table cells.
     /// - Returns: The strings; they are not in layout order.
@@ -55,7 +55,11 @@
         if let hosting = view as? any ViewTreeHosting {
           for node in hosting.viewTree { try ShownTextReader.collect(node, into: &found) }
         }
-        if let text = TextKitTextReader.text(of: view) {
+        if let label = view as? NSTextField, !label.isEditable,
+          !label.isHiddenOrHasHiddenAncestor, !label.visibleRect.isEmpty
+        {
+          found += TextKitTextReader.pieces(of: label.stringValue)
+        } else if let text = TextKitTextReader.text(of: view) {
           found += TextKitTextReader.pieces(of: text)
         }
         pending.append(contentsOf: view.subviews)
