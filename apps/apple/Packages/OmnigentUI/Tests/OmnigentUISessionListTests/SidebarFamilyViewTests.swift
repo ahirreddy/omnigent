@@ -33,9 +33,14 @@
 
     private func center(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
 
-    @Test("Clicking a family's chevron hides its members, and clicking again shows them")
-    func chevronCollapsesAndExpands() throws {
-      let (spy, screen) = sidebar()
+    @Test(
+      "Clicking a family's chevron hides its members, and clicking again shows them",
+      arguments: [false, true])
+    func chevronCollapsesAndExpands(native: Bool) throws {
+      let spy = SidebarSpy(FamilyFixture.state())
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 320,
+        height: 700)
       defer { screen.close() }
       #expect(try screen.shows("Implementation") && screen.shows("Review"))
       try screen.clickListElement("session-family-toggle-coord")

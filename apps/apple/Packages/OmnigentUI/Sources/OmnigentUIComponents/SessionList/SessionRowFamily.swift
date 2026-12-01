@@ -120,9 +120,26 @@ struct SessionFamilyChevron: View {
   let isExpanded: Bool
   let toggle: @MainActor () -> Void
 
+  #if os(macOS)
+    @Environment(\.usesAppKitSidebarRows) private var usesAppKitSidebarRows
+  #endif
+
   var body: some View {
+    #if os(macOS)
+      if usesAppKitSidebarRows {
+        MacSessionFamilyDisclosure(sessionID: sessionID, isExpanded: isExpanded, toggle: toggle)
+          .frame(width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter)
+      } else {
+        standardButton
+      }
+    #else
+      standardButton
+    #endif
+  }
+
+  private var standardButton: some View {
     let label = isExpanded ? "Collapse session family" : "Expand session family"
-    Button(action: toggle) {
+    return Button(action: toggle) {
       Image(systemName: "chevron.right")
         .font(.system(size: 9, weight: .semibold))
         .frame(width: SessionFamilyMetrics.chevronWidth)

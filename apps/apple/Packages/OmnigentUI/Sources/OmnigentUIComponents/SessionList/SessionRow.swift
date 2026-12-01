@@ -37,6 +37,9 @@ struct SessionRow: View {
   /// Its tooltip's family line: "Nested sessions: 2" or "Nested in: Lead".
   var familyDetail: String?
 
+  #if os(macOS)
+    @Environment(\.usesAppKitSidebarRows) private var usesAppKitSidebarRows
+  #endif
   @State private var isHovered = false
   @Environment(\.defaultMinListRowHeight) private var rowHeight
   /// Hover shows Pin and Archive beside More; off, they stay in the menus.
@@ -81,43 +84,7 @@ struct SessionRow: View {
         )
         .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
       }
-      VStack(alignment: .leading, spacing: 1) {
-        if let inlineRename {
-          InlineTitleField(rename: inlineRename)
-        } else {
-          Text(session.title)
-            .lineLimit(1)
-            .fontWeight(isUnread ? .semibold : .regular)
-            .foregroundStyle(session.isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-            .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
-        }
-        if let goal = info.goal {
-          Label("\(goal.statusLabel) · \(goal.objective)", systemImage: goal.symbol)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .accessibilityHidden(true)
-        }
-        if project != nil || !metadata.isEmpty {
-          HStack(spacing: Theme.Spacing.tiny) {
-            if let project {
-              if let icon = project.icon {
-                Text(icon).accessibilityHidden(true)
-              } else {
-                Image(systemName: "folder").accessibilityHidden(true)
-              }
-              Text(project.name)
-            }
-            if !metadata.isEmpty {
-              if project != nil { Text("\u{00B7}") }
-              Text(metadata.map(\.value).joined(separator: " \u{00B7} "))
-            }
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-        }
-      }
+      labels(metadata)
       Spacer(minLength: 4)
       if isHovered, menu.showsHoverActions, !isSelecting, inlineRename == nil {
         HStack(spacing: Theme.Spacing.tiny) {
@@ -178,6 +145,58 @@ struct SessionRow: View {
     .accessibilityAddTraits(isSelecting && isChecked ? .isSelected : [])
     .accessibilityActions { menu.accessibilityItems }
     .accessibilityIdentifier("session-row-\(session.id)")
+  }
+
+  @ViewBuilder private func labels(_ metadata: [Detail]) -> some View {
+    #if os(macOS)
+      if usesAppKitSidebarRows, inlineRename == nil {
+        nativeLabels(metadata)
+      } else {
+        standardLabels(metadata)
+      }
+    #else
+      standardLabels(metadata)
+    #endif
+  }
+
+  private func standardLabels(_ metadata: [Detail]) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      if let inlineRename {
+        InlineTitleField(rename: inlineRename)
+      } else {
+        Text(session.title)
+          .lineLimit(1)
+          .fontWeight(isUnread ? .semibold : .regular)
+          .foregroundStyle(session.isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+          .anchorPreference(key: SessionMarkAnchor.self, value: .bounds) { $0 }
+      }
+      if let goal = info.goal {
+        Label("\(goal.statusLabel) · \(goal.objective)", systemImage: goal.symbol)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .accessibilityHidden(true)
+      }
+      if project != nil || !metadata.isEmpty {
+        HStack(spacing: Theme.Spacing.tiny) {
+          if let project {
+            if let icon = project.icon {
+              Text(icon).accessibilityHidden(true)
+            } else {
+              Image(systemName: "folder").accessibilityHidden(true)
+            }
+            Text(project.name)
+          }
+          if !metadata.isEmpty {
+            if project != nil { Text("\u{00B7}") }
+            Text(metadata.map(\.value).joined(separator: " \u{00B7} "))
+          }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+      }
+    }
   }
 
   /// Whether the session is alive for its harness mark: a turn runs or waits on the user, or its

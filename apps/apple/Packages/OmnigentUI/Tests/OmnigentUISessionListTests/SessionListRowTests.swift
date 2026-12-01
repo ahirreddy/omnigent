@@ -315,6 +315,42 @@
   }
 
   extension SessionListRowTests {
+    @Test("The native session label measures only its visible lines and updates reused rows")
+    func nativeLabelReuse() {
+      let view = MacSessionRowTextView(frame: .zero)
+      var content = MacSessionRowText.Content(title: "Review", unread: false, muted: false)
+      view.show(content)
+      let single = view.idealSize
+      #expect(single.width > 0 && single.height == MacSessionRowTextView.titleHeight)
+      content.unread = true
+      content.goal = .init(text: "Active · Ship", symbol: "target")
+      content.metadata = .init(text: "Work · main", symbol: "folder")
+      view.show(content)
+      #expect(view.drawnText == "Review\nActive · Ship\nWork · main")
+      #expect(view.idealSize.height > single.height)
+      view.setFrameSize(CGSize(width: 42, height: view.idealSize.height))
+      #expect(view.hitTest(CGPoint(x: 2, y: 2)) == nil)
+      view.show(.init(title: "Review", unread: false, muted: true))
+      #expect(view.drawnText == "Review")
+      #expect(view.idealSize == single)
+    }
+
+    @Test(
+      "The native title draws the live goal and enabled metadata and leaves row actions accessible")
+    func nativeLabelInRow() throws {
+      var info = SessionRowInfo(environment: "Desktop", repo: "example-repo", branch: "main")
+      info.goal = ComposerGoal(objective: "Ship", status: "paused")
+      let screen = OffscreenWindow(
+        RowHost(spy: spy, session: session, info: info, details: [.branch])
+          .environment(\.usesAppKitSidebarRows, true), width: 280, height: 60)
+      defer { screen.close() }
+      let label = try #require(screen.allViews.compactMap { $0 as? MacSessionRowTextView }.first)
+      #expect(label.drawnText == "Fix the build\nPaused · Ship\nmain")
+      let words = try screen.words(of: "session-row-s").joined(separator: " ")
+      #expect(words.contains("Goal (Paused): Ship") && words.contains("Branch main"))
+      #expect(!words.contains("example-repo"))
+    }
+
     @Test("A narrow row reads its full enabled details and draft to VoiceOver")
     func readsDetailsAndDraft() throws {
       let branch = "feature/branch-with-a-long-name"
