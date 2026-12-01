@@ -39,22 +39,51 @@
       let folders = try #require(builds["project folder model"])
       #expect(folders < projects.count)
       await screen.settle()
-      let scroll = try #require(
-        screen.views(UIScrollView.self).first { $0.contentSize.height > 2000 })
-      scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height / 2), animated: false)
+      let row = 45
+      let viewport = try #require(ProjectViewport(in: screen, projects: projects.count, row: row))
       await screen.settle()
-      let offset = scroll.contentOffset
-      let height = scroll.contentSize.height
-      defaults.set(projects[50].id, forKey: SidebarNavigationOrder.expandedProjectsKey)
-      host.rootView = sidebar
-      await screen.settle()
-      #expect(scroll.contentSize.height > height)
-      #expect(abs(scroll.contentOffset.y - offset.y) < 1)
-      defaults.removeObject(forKey: SidebarNavigationOrder.expandedProjectsKey)
-      host.rootView = sidebar
-      await screen.settle()
-      #expect(abs(scroll.contentSize.height - height) < 1)
-      #expect(abs(scroll.contentOffset.y - offset.y) < 1)
+      let anchor = viewport.position()
+      let toggle = "sidebar-project-toggle-\(projects[row].id)"
+      try await screen.activate(toggle)
+      #expect(viewport.count() == projects.count + 1)
+      #expect(try screen.value(of: toggle) == "Expanded")
+      #expect(abs(viewport.position() - anchor) < 1)
+      try await screen.activate(toggle)
+      #expect(viewport.count() == projects.count)
+      #expect(try screen.value(of: toggle) == "Collapsed")
+      #expect(abs(viewport.position() - anchor) < 1)
+    }
+
+    /// The displayed header's position in the list viewport, independent of offscreen estimates.
+    private struct ProjectViewport {
+      let count: () -> Int
+      let position: () -> CGFloat
+
+      init?(in screen: InProcessWindow, projects: Int, row: Int) {
+        if let table = screen.views(UITableView.self).first,
+          let section = (0..<table.numberOfSections).first(where: {
+            table.numberOfRows(inSection: $0) == projects
+          })
+        {
+          let path = IndexPath(row: row, section: section)
+          table.scrollToRow(at: path, at: .middle, animated: false)
+          count = { table.numberOfRows(inSection: section) }
+          position = { table.rectForRow(at: path).minY - table.contentOffset.y }
+        } else if let list = screen.views(UICollectionView.self).first,
+          let section = (0..<list.numberOfSections).first(where: {
+            list.numberOfItems(inSection: $0) == projects
+          })
+        {
+          let path = IndexPath(item: row, section: section)
+          list.scrollToItem(at: path, at: .centeredVertically, animated: false)
+          count = { list.numberOfItems(inSection: section) }
+          position = {
+            (list.layoutAttributesForItem(at: path)?.frame.minY ?? .infinity) - list.contentOffset.y
+          }
+        } else {
+          return nil
+        }
+      }
     }
   }
 #endif
