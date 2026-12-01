@@ -17,32 +17,50 @@ struct ClaudeTerminalQueue: Equatable {
     }
     guard let frame = lines.lastIndex(where: Self.isRule),
       let top = lines[..<frame].lastIndex(where: Self.isRule),
-      let hint = lines[..<top].lastIndex(of: "ctrl+x ctrl+s to send now")
+      let hint = Self.actionHintStart(in: lines[..<top])
     else {
       ids = []
       canSubmit = false
       return
     }
     let prompt = lines[(top + 1)..<frame].filter { !$0.isEmpty }
-    let empty =
-      prompt == ["❯"] || prompt == ["❯ Press up to edit queued messages"]
-      || prompt == ["❯ Press up to edit queued messages"]
+    let empty = prompt == ["❯"] || Self.displays("❯ Press up to edit queued messages", over: prompt)
     var remaining = lines[..<hint]
     var matches: [String] = []
     // Walk backward from the actual action hint so earlier transcript echoes do not match.
     for row in pending.reversed() {
-      let text = row.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-      guard !text.isEmpty else { break }
       while remaining.last?.isEmpty == true { remaining = remaining.dropLast() }
       guard let start = remaining.lastIndex(where: { $0.hasPrefix("❯") }) else { break }
-      let display = ([String(remaining[start].dropFirst())] + Array(remaining[(start + 1)...]))
-        .joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-      guard display == text else { break }
+      let display = [String(remaining[start].dropFirst())] + remaining[(start + 1)...]
+      guard Self.displays(row.text, over: display) else { break }
       matches.append(row.id)
       remaining = remaining[..<start]
     }
     ids = Array(matches.reversed())
     canSubmit = empty && !ids.isEmpty && ids == pending.map(\.id)
+  }
+
+  private static func actionHintStart(in lines: ArraySlice<String>) -> Int? {
+    let hint = "ctrl+x ctrl+s to send now"
+    return lines.indices.reversed().first { index in
+      let first = lines[index]
+      if first == hint { return true }
+      guard first.hasPrefix("ctrl+x"), index + 1 < lines.endIndex else { return false }
+      return displays(hint, over: lines[index...(index + 1)])
+    }
+  }
+
+  /// A terminal row can end at whitespace or partway through a long filename.
+  private static func displays(_ text: String, over lines: some Sequence<String>) -> Bool {
+    var remainder = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")[...]
+    guard !remainder.isEmpty else { return false }
+    for line in lines {
+      let fragment = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      guard remainder.hasPrefix(fragment) else { return false }
+      remainder = remainder.dropFirst(fragment.count)
+      if remainder.first == " " { remainder = remainder.dropFirst() }
+    }
+    return remainder.isEmpty
   }
 
   private static func isRule(_ line: String) -> Bool {

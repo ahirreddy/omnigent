@@ -58,6 +58,41 @@ extension ConversationWiringTests {
       ).canSubmit)
   }
 
+  @Test("A narrow Claude terminal can wrap a queued filename inside a word")
+  func wrappedLegacyQueue() {
+    let path = "docs/QuarterlyForecastReview.swift"
+    let rows = [
+      HarnessQueueItem(id: "first", text: "review", action: nil),
+      HarnessQueueItem(id: "second", text: "please open \(path) before review", action: nil),
+    ]
+    let screen = """
+      ❯ review
+      ❯ please open
+        docs/QuarterlyForecast
+        Review.swift before review
+        ctrl+x ctrl+s to send now
+
+      ────────────────────────────
+      ❯ Press up to edit queued
+        messages
+      ────────────────────────────
+      """
+    let queue = ClaudeTerminalQueue(screen: screen, pending: rows)
+    #expect(queue.ids == ["first", "second"] && queue.canSubmit)
+    let wrappedHint = screen.replacingOccurrences(of: "to send now", with: "to send\n  now")
+    #expect(ClaudeTerminalQueue(screen: wrappedHint, pending: rows) == queue)
+    let clippedEditor = wrappedHint.replacingOccurrences(
+      of: "queued\n  messages", with: "queu…")
+    let clipped = ClaudeTerminalQueue(screen: clippedEditor, pending: rows)
+    #expect(clipped.ids == queue.ids && !clipped.canSubmit)
+    for other in ["Review.swift before reviews", "Review.swift beforereview"] {
+      let different = screen.replacingOccurrences(of: "Review.swift before review", with: other)
+      #expect(!ClaudeTerminalQueue(screen: different, pending: rows).canSubmit)
+    }
+    let occupied = screen.replacingOccurrences(of: "  messages", with: "  messages and my draft")
+    #expect(!ClaudeTerminalQueue(screen: occupied, pending: rows).canSubmit)
+  }
+
   @Test("An open composer discovers native timing when a turn starts and follows later changes")
   func runningSubmissionModes() async throws {
     let server = threeSessionServer()
