@@ -255,18 +255,20 @@
       _ = controller.scrollView
       let calls = Calls()
       var collapsed: Set<String> = []
-      var value = PullRequestFileOutline(
-        files: state().treeFiles, activePath: nil, viewedPaths: [],
-        collapsed: Binding(get: { collapsed }, set: { collapsed = $0 }),
-        jump: { calls.log.append($0) })
-      controller.update(value)
+      let allFiles = state().treeFiles.sorted { $0.path < $1.path }
+      let file = try #require(allFiles.first)
+      func update(_ files: [PullRequestTreeFile], active: String? = nil, viewed: Set<String> = []) {
+        controller.update(
+          PullRequestFileOutline(
+            files: files, activePath: active, viewedPaths: viewed,
+            collapsed: Binding(get: { collapsed }, set: { collapsed = $0 }),
+            jump: { calls.log.append($0) }))
+      }
+      update(allFiles)
       let outline = controller.outline
       let root = try #require(outline.item(atRow: 0) as AnyObject?)
       let row = try #require(outline.item(atRow: 1) as AnyObject?)
-      let file = value.files[0]
-      value.viewedPaths = [file.path]
-      value.activePath = file.path
-      controller.update(value)
+      update(allFiles, active: file.path, viewed: [file.path])
       #expect((outline.item(atRow: 1) as AnyObject?) === row)
       let cell = try #require(controller.outlineView(outline, viewFor: nil, item: row))
       let button = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
@@ -274,10 +276,8 @@
       #expect(button.isAccessibilitySelected())
       outline.collapseItem(root)
       #expect(collapsed == ["src"])
-      value.files = []
-      controller.update(value)
-      value.files = [file]
-      controller.update(value)
+      update([], active: file.path, viewed: [file.path])
+      update([file], active: file.path, viewed: [file.path])
       #expect(outline.numberOfRows == 1)
       let restoredRoot = try #require(outline.item(atRow: 0))
       outline.expandItem(restoredRoot)
