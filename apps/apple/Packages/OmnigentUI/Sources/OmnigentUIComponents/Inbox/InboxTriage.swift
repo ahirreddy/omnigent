@@ -90,10 +90,13 @@ nonisolated enum InboxTriage {
     }
     var groups: [Group] = []
     // A stable sort keeps same-time items in the adapter's order.
-    let sorted = items.enumerated().sorted {
-      $0.element.date == $1.element.date ? $0.offset < $1.offset : $0.element.date > $1.element.date
+    let order = items.indices.sorted { first, second in
+      let firstDate = items[first].date
+      let secondDate = items[second].date
+      return firstDate == secondDate ? first < second : firstDate > secondDate
     }
-    for (_, item) in sorted {
+    for index in order {
+      let item = items[index]
       let label = title(item.date)
       if groups.last?.title == label {
         groups[groups.count - 1].items.append(item)
