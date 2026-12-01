@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Observation
   import OmnigentViewTesting
   import SwiftUI
   import Testing
@@ -49,6 +50,102 @@
       }
       defer { screen?.close() }
       #expect((renders["session row"] ?? 0) < 60, "\(renders)")
+    }
+  }
+
+  extension SidebarRowCostTests {
+    @Observable final class LiveSession {
+      var row: SidebarRowContent
+      init(_ session: SessionSummary) { row = SidebarRowContent(session: session) }
+    }
+
+    private struct Position: Equatable {
+      let id: String
+      let offset: CGFloat
+    }
+
+    private func position(in table: NSTableView) throws -> Position {
+      let index = table.rows(in: table.visibleRect).location
+      let cell = try sessionCell(at: index, in: table)
+      return Position(
+        id: cell.face.accessibilityIdentifier(),
+        offset: table.visibleRect.minY - table.rect(ofRow: index).minY)
+    }
+
+    private func sessionCell(at index: Int, in table: NSTableView) throws -> MacSidebarSessionCell {
+      try #require(
+        table.view(atColumn: 0, row: index, makeIfNecessary: true) as? MacSidebarSessionCell)
+    }
+
+    private func scroll(to row: Int, offset: CGFloat, in table: NSTableView) throws {
+      let scroll = try #require(table.enclosingScrollView)
+      let point = CGPoint(x: 0, y: table.rect(ofRow: row).minY + offset)
+      scroll.contentView.scroll(to: point)
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func updateVisibleSession(
+      _ screen: OffscreenWindow<AnyView>, table: NSTableView, feeds: [String: LiveSession]
+    ) async throws -> String {
+      let index = table.rows(in: table.visibleRect).location + 3
+      let cell = try sessionCell(at: index, in: table)
+      let id = String(cell.face.accessibilityIdentifier().dropFirst("session-row-".count))
+      let feed = try #require(feeds[id])
+      for update in 1...24 {
+        let title = "Update \(update)"
+        feed.row.session.title = title
+        #expect(await screen.waitUntil { cell.face.labels.drawnText == title })
+      }
+      #expect(try sessionCell(at: index, in: table) === cell)
+      return id
+    }
+
+    @Test("Live titles and large family folds preserve the session at the top of the viewport")
+    func largeNativeFamily() async throws {
+      let head = FamilyFixture.coordinator
+      let members = (0..<240).map {
+        FamilyFixture.member("child\($0)", "Child \($0)", updatedAt: Int64(50_000 - $0))
+      }
+      let all = [head] + members + sessions(360)
+      let spy = SidebarSpy(FamilyFixture.state(all))
+      let feeds = Dictionary(uniqueKeysWithValues: all.map { ($0.id, LiveSession($0)) })
+      var reads: [String: Int] = [:]
+      var actions = spy.actions
+      actions.live = SidebarLive(
+        row: { id, _ in
+          reads[id, default: 0] += 1
+          return feeds[id]?.row
+        }, counts: { .init() })
+      let screen = OffscreenWindow(
+        AnyView(
+          SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true)),
+        width: 320, height: 640)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      await screen.settleTasks()
+      let count = table.numberOfRows
+      try scroll(to: 340, offset: 9, in: table)
+      await screen.settleTasks()
+      let anchor = try position(in: table)
+      #expect(anchor.offset == 9)
+      reads.removeAll()
+      let id = try await updateVisibleSession(screen, table: table, feeds: feeds)
+      #expect(reads == [id: 24])
+      #expect(try position(in: table) == anchor)
+
+      let key = SidebarFamilyScope.section("Sessions").key(family: head.id)
+      spy.state.collapsedFamilies.insert(key)
+      #expect(await screen.waitUntil { table.numberOfRows == count - members.count })
+      #expect(try position(in: table) == anchor)
+      spy.state.collapsedFamilies.remove(key)
+      #expect(await screen.waitUntil { table.numberOfRows == count })
+      #expect(try position(in: table) == anchor)
+
+      try scroll(to: 80, offset: 9, in: table)
+      await screen.settleTasks()
+      spy.state.collapsedFamilies.insert(key)
+      #expect(await screen.waitUntil { table.numberOfRows == count - members.count })
+      #expect(try position(in: table) == Position(id: "session-row-coord", offset: 0))
     }
   }
 #endif

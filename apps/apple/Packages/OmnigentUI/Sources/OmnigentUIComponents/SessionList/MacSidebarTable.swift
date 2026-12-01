@@ -98,7 +98,9 @@
       private var applying = false
       var ageTimer: Timer?
 
-      func update(_ list: MacSidebarTable, environment: EnvironmentValues, table: NSTableView) {
+      func update(
+        _ list: MacSidebarTable, environment: EnvironmentValues, table: MacSidebarListView
+      ) {
         applying = true
         defer { applying = false }
         self.environment = environment
@@ -112,11 +114,7 @@
         if ids != next {
           let previous = ids
           ids = next
-          if previous.isEmpty {
-            table.reloadData()
-          } else {
-            MacTableRowChanges(from: previous, to: next).apply(to: table)
-          }
+          table.updateRows(from: previous, to: next)
         }
         syncSelection(list.selection, in: table, shifted: table.selectedRow != previousRow)
         table.enumerateAvailableRowViews { rowView, index in
