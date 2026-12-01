@@ -78,6 +78,53 @@
       #expect(resized.contentView.bounds.width == resized.bounds.width)
     }
 
+    @Test("The native tab keeps selection, mode, close and reordering as separate actions")
+    func nativeControls() async throws {
+      let model = StripState(count: 12)
+      model.tabs.tabs[0].agentControl = .active
+      model.tabs.tabs[2].viewMode = .chat
+      model.tabs.tabs[3].paneNumber = 2
+      model.tabs.tabs[3].status = .unread
+      model.tabs.tabs[3].isPlayingAudio = true
+      let spy = TabSpy()
+      let screen = try InProcessWindow(
+        StripUnderTest(model: model, actions: spy.actions), width: 1024,
+        horizontalSizeClass: .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let list = try #require(screen.views(MobileTabStripList.self).first { $0.isScrollEnabled })
+      let background = IndexPath(item: 1, section: 0)
+      let cell = try #require(list.cellForItem(at: background) as? MobileTabStripCell)
+      #expect(cell.contentConfiguration == nil)
+      #expect(
+        try screen.element("tab-terminal-item-0").accessibilityLabel?.contains(
+          "Agent is controlling") == true)
+      let face = try #require(screen.element("tab-terminal-item-3") as? UIButton)
+      #expect(face.accessibilityValue?.contains("Shown") == true)
+      #expect(face.accessibilityValue?.contains("Unread") == true)
+      #expect(face.accessibilityValue?.contains("Playing audio") == true)
+      #expect(!screen.identifiers.contains("tab-close-item-3"))
+      cell.setHovered(true)
+      try await screen.activate("tab-close-item-3")
+      cell.setHovered(false)
+      try await screen.activate("tab-view-mode-terminal")
+      try await screen.activate("tab-terminal-item-3")
+      let pin = try #require(face.accessibilityCustomActions?.first { $0.name == "Pin Tab" })
+      let invoke = try #require(pin.actionHandler)
+      #expect(invoke(pin))
+      #expect(
+        spy.calls == ["close item-3", "view item-2 terminal", "select item-3", "pin item-3 true"])
+      let scope = try #require(list.group?.scope)
+      let local = TabReorderDrag(scope: scope, tab: "item-2").dragItem()
+      #expect(list.acceptedDrop([local], at: background)?.target == "item-3")
+      #expect(
+        list.acceptedDrop([TabReorderDrag(scope: UUID(), tab: "item-2").dragItem()], at: background)
+          == nil)
+      #expect(
+        list.acceptedDrop([TabReorderDrag(scope: scope, tab: "item-0").dragItem()], at: background)
+          == nil)
+    }
+
     private struct StripUnderTest: View {
       let model: StripState
       let actions: TabActions

@@ -9,12 +9,7 @@
       at path: IndexPath
     ) -> [UIDragItem] {
       guard let id = source.itemIdentifier(for: path) else { return [] }
-      let payload = TabReorderDrag(scope: scope, tab: id)
-      let provider = NSItemProvider()
-      provider.register(payload)
-      let item = UIDragItem(itemProvider: provider)
-      item.localObject = payload
-      return [item]
+      return [TabReorderDrag(scope: scope, tab: id).dragItem()]
     }
 
     func collectionView(
@@ -108,47 +103,10 @@
         + tabMenu.commands(copy: environment.copyWithConfirmation)
     }
 
-    func menu(for id: String) -> UIMenu? {
-      let entries = entries(for: id)
-      return entries.isEmpty ? nil : UIMenu(children: Self.elements(entries))
-    }
+    func menu(for id: String) -> UIMenu? { MobileTabMenu.menu(entries(for: id)) }
 
     func accessibleCommands(for id: String) -> [TabMenuEntry.Item] {
-      func actions(_ entries: [TabMenuEntry], prefix: String) -> [TabMenuEntry.Item] {
-        entries.flatMap { entry -> [TabMenuEntry.Item] in
-          switch entry {
-          case .action(let item):
-            guard item.enabled else { return [] }
-            return [.init(title: prefix + item.title, run: item.run)]
-          case .submenu(let title, let children):
-            return actions(children, prefix: prefix + title + ", ")
-          case .divider: return []
-          }
-        }
-      }
-      return actions(entries(for: id), prefix: "")
-    }
-
-    private static func elements(_ entries: [TabMenuEntry]) -> [UIMenuElement] {
-      let sections = entries.split { if case .divider = $0 { true } else { false } }
-      let children: [[UIMenuElement]] = sections.map { section in
-        section.compactMap { entry in
-          switch entry {
-          case .action(let item):
-            let action = UIAction(
-              title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
-              attributes: item.enabled ? [] : [.disabled]
-            ) { _ in item.run() }
-            action.accessibilityIdentifier = item.identifier
-            return action
-          case .submenu(let title, let children):
-            return UIMenu(title: title, children: elements(children))
-          case .divider: return nil
-          }
-        }
-      }
-      return children.count == 1
-        ? children[0] : children.map { UIMenu(options: .displayInline, children: $0) }
+      MobileTabMenu.accessible(entries(for: id))
     }
   }
 #endif

@@ -24,7 +24,7 @@
   final class MobileTabStripList: UICollectionView, UICollectionViewDelegateFlowLayout,
     UIGestureRecognizerDelegate
   {
-    private var group: MobileTabStripGroup?
+    private(set) var group: MobileTabStripGroup?
     private var environment = EnvironmentValues()
     private var ordered: [String] = []
     private var tabs: [String: TabItemState] = [:]
@@ -52,7 +52,10 @@
       showsVerticalScrollIndicator = false
       allowsSelection = false
       delegate = self
-      register(UICollectionViewCell.self, forCellWithReuseIdentifier: "Tab")
+      dragInteractionEnabled = true
+      dragDelegate = self
+      dropDelegate = self
+      register(MobileTabStripCell.self, forCellWithReuseIdentifier: "Tab")
       _ = source
       fade.startPoint = CGPoint(x: 0, y: 0.5)
       fade.endPoint = CGPoint(x: 1, y: 0.5)
@@ -144,28 +147,37 @@
     }
 
     private func configure(_ cell: UICollectionViewCell, id: String) {
-      guard let group, let tab = tabs[id] else { return }
+      guard let group, let tab = tabs[id], let cell = cell as? MobileTabStripCell else { return }
       let section = group.section
       let active = id == section.activeID
       let selected = active && section.isFocused
-      let environment = environment
-      let canCloseToRight = !group.pinned && id != ordered.last
-      let pinnedWidth = group.pinned ? TabMetrics.pinnedWidth : nil
-      let scope = group.scope
-      cell.contentConfiguration = UIHostingConfiguration {
-        TabItemView(
-          tab: tab, isSelected: selected, width: pinnedWidth, actions: section.actions,
-          canCloseToRight: canCloseToRight,
-          isVisibleInOtherPane: !selected && (tab.paneNumber != nil || active),
-          isSplit: section.isSplit, isInTitlebar: section.isInTitlebar,
-          numberedPanes: section.numberedPanes
-        )
-        .tabReorder(id, in: scope, move: section.moveDroppedTab)
-        .environment(\.self, environment)
-        .id(id)
+      cell.show(
+        tab, selected: selected, shown: !selected && (active || tab.paneNumber != nil),
+        offersModes: section.actions.setViewMode != nil, environment: environment)
+      cell.perform = { [weak self] id, action in
+        guard let self, let tab = tabs[id], let actions = self.group?.section.actions else {
+          return
+        }
+        switch action {
+        case .select: actions.select(id)
+        case .close: if tab.isClosable && !tab.isPinned { actions.close(id) }
+        case .mode(let mode):
+          if tab.viewMode != nil && !tab.isPinned { actions.setViewMode?(id, mode) }
+        }
       }
-      .margins(.all, 0)
-      .background(.clear)
+      cell.commands = { [weak self] id in MobileTabMenu.accessible(self?.entries(for: id) ?? []) }
+    }
+
+    func tabID(at path: IndexPath) -> String? { source.itemIdentifier(for: path) }
+
+    func entries(for id: String) -> [TabMenuEntry] {
+      guard let group, let tab = tabs[id] else { return [] }
+      return TabContextMenu(
+        tab: tab, actions: group.section.actions,
+        canCloseToRight: !group.pinned && id != ordered.last,
+        isSplit: group.section.isSplit, numberedPanes: group.section.numberedPanes
+      )
+      .commands(copy: environment.copyWithConfirmation)
     }
 
     private func updateFade() {
