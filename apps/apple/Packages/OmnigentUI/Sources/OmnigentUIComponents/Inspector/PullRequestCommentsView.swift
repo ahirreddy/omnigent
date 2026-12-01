@@ -10,46 +10,21 @@ struct PullRequestCommentsView: View {
   /// view keeps its own.
   var keptDraft: Binding<String>?
 
-  @State private var ownDraft = ""
-
-  private var draft: String {
-    get { keptDraft?.wrappedValue ?? ownDraft }
-    nonmutating set {
-      if let keptDraft { keptDraft.wrappedValue = newValue } else { ownDraft = newValue }
-    }
-  }
-
   var body: some View {
     VStack(spacing: 0) {
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          notes
-          let hues = PullRequestAuthorAvatar.hues(state.comments.map(\.author))
-          ForEach(state.feed) { entry in
-            switch entry {
-            case .comment(let comment):
-              PullRequestCommentCard(
-                comment: comment, providerName: state.providerName,
-                hue: hues[comment.author.lowercased()], open: open,
-                tools: extras.commentTools?(comment.id))
-            case .event(let event):
-              PullRequestTimelineRowView(
-                event: event, providerName: state.providerName, open: open)
-            }
-          }
-        }
-        .padding(Theme.Spacing.medium)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .defaultScrollAnchor(.bottom)
+      #if os(macOS)
+        MacPullRequestActivityList(feed: PullRequestActivityFeed(view: self))
+      #else
+        MobilePullRequestActivityList(feed: PullRequestActivityFeed(view: self))
+      #endif
       if state.canComment, let post = extras.actions.comment {
         Divider()
-        composer(post)
+        PullRequestCommentsComposer(state: state, extras: extras, keptDraft: keptDraft, post: post)
       }
     }
   }
 
-  @ViewBuilder private var notes: some View {
+  @ViewBuilder var notes: some View {
     if state.commentsPartial {
       Text("Some comments are unavailable.").font(.callout).foregroundStyle(.secondary)
     }
@@ -75,9 +50,24 @@ struct PullRequestCommentsView: View {
     }
   }
 
-  private func composer(
-    _ post: @escaping @MainActor (String, @escaping @MainActor (Bool) -> Void) -> Void
-  ) -> some View {
+}
+
+private struct PullRequestCommentsComposer: View {
+  let state: PullRequestDetailViewState
+  let extras: PullRequestPanelExtras
+  let keptDraft: Binding<String>?
+  let post: @MainActor (String, @escaping @MainActor (Bool) -> Void) -> Void
+
+  @State private var ownDraft = ""
+
+  private var draft: String {
+    get { keptDraft?.wrappedValue ?? ownDraft }
+    nonmutating set {
+      if let keptDraft { keptDraft.wrappedValue = newValue } else { ownDraft = newValue }
+    }
+  }
+
+  var body: some View {
     PullRequestCommentField(
       prompt: "Leave a comment\u{2026}", text: draft, isBusy: extras.isBusy,
       problem: extras.actions.commentProblem?(draft),
@@ -95,128 +85,40 @@ struct PullRequestCommentsView: View {
 }
 
 /// One comment: author, when, the Markdown body, and a link to it on the provider.
-private struct PullRequestCommentCard: View {
+struct PullRequestCommentCard: View {
   let comment: PullRequestCommentRow
   let providerName: String
   let hue: Double?
   let open: (@MainActor (URL) -> Void)?
   var tools: AnyView?
+  @Environment(\.markdownOutputRendering) private var rendering
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-      HStack(spacing: Theme.Spacing.small) {
-        PullRequestAuthorAvatar(author: comment.author, hue: hue)
-        Text(comment.author).font(.callout.weight(.semibold)).lineLimit(1)
-        if let date = comment.date {
-          Text(Theme.relativeDate(date, now: .now))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .help(date.formatted(date: .abbreviated, time: .shortened))
-        }
-        Spacer(minLength: 0)
-        if let url = comment.url {
-          Button {
-            open?(url)
-          } label: {
-            Image(systemName: "arrow.up.right.square")
-              .accessibilityLabel("Open on \(providerName)")
-          }
-          .buttonStyle(.borderless)
-          .help("Open on \(providerName)")
-        }
-      }
-      MarkdownView(comment.body).textSelection(.enabled)
+      PullRequestActivityView(
+        activity: .init(comment: comment, hue: hue), provider: providerName, open: open)
+      commentBody.textSelection(.enabled)
       tools
     }
     .padding(Theme.Spacing.small)
     .frame(maxWidth: .infinity, alignment: .leading)
     .cardSurface(cornerRadius: Theme.Radius.small)
   }
-}
 
-/// A commit or force push: "ann committed abc1234", or "ann force-pushed from abc1234 to
-/// def5678", with the commit's message beneath, as the web's `PullRequestTimelineRow`.
-struct PullRequestTimelineRowView: View {
-  let event: PullRequestTimelineRow
-  let providerName: String
-  let open: (@MainActor (URL) -> Void)?
-
-  private var forcePush: Bool {
-    if case .forcePush = event.kind { return true }
-    return false
-  }
-
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.small) {
-      Image(systemName: forcePush ? "arrow.triangle.branch" : "smallcircle.filled.circle")
-        .frame(width: 16)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.extraSmall) {
-          Text(event.author).foregroundStyle(.primary).fontWeight(.medium)
-          Text(forcePush ? "force-pushed" : "committed")
-          if case .forcePush(let previous?) = event.kind {
-            Text("from")
-            Text(Self.short(previous)).monospaced().help(previous)
-          }
-          if forcePush { Text(event.sha == nil ? "the branch" : "to") }
-          commit
-          Spacer(minLength: Theme.Spacing.small)
-          if let date = event.date {
-            Text(Theme.relativeDate(date, now: .now))
-              .help(date.formatted(date: .abbreviated, time: .shortened))
-          }
-        }
-        if let message = event.message {
-          Text(message).lineLimit(1).truncationMode(.tail).help(message)
-        }
+  @ViewBuilder private var commentBody: some View {
+    #if os(macOS)
+      if rendering == .rich {
+        MessageTextMarkdownView(text: comment.body).readingProseStyle().tint(Theme.link)
+      } else {
+        MarkdownView(comment.body)
       }
-    }
-    .font(.caption)
-    .foregroundStyle(.secondary)
-    .padding(.horizontal, Theme.Spacing.small)
-    .padding(.vertical, Theme.Spacing.extraSmall)
-    .accessibilityElement(children: .combine)
+    #else
+      MarkdownView(comment.body)
+    #endif
   }
-
-  @ViewBuilder private var commit: some View {
-    if let url = event.url {
-      Button(event.sha.map(Self.short) ?? "View event") { open?(url) }
-        #if os(macOS)
-          .buttonStyle(.link)
-        #else
-          .buttonStyle(.borderless)
-        #endif
-        .monospaced()
-        .help("Open on \(providerName)")
-    } else if let sha = event.sha {
-      Text(Self.short(sha)).monospaced().help(sha)
-    }
-  }
-
-  /// The first seven characters, as the provider abbreviates a commit.
-  static func short(_ sha: String) -> String { String(sha.prefix(7)) }
 }
 
-/// An author's initial on a circle of their own hue, as the web's comment avatars; the hues
-/// spread evenly over the PR's authors.
-struct PullRequestAuthorAvatar: View {
-  let author: String
-  let hue: Double?
-
-  var body: some View {
-    Text(author.first.map { String($0).uppercased() } ?? "?")
-      .font(.system(size: 10, weight: .semibold))
-      .foregroundStyle(hue == nil ? Color.secondary : Color.white)
-      .frame(width: 18, height: 18)
-      .background(
-        hue.map { Color(hue: $0 / 360, saturation: 0.55, brightness: 0.62) }
-          ?? Color.secondary.opacity(0.2),
-        in: Circle()
-      )
-      .accessibilityHidden(true)
-  }
-
+enum PullRequestAuthorAvatar {
   /// Each author's hue in degrees, by lowercased name: evenly spaced, authors sorted by their
   /// reversed names so shared suffixes sit together, as the web's `pullRequestAuthorHues`.
   static func hues(_ authors: [String]) -> [String: Double] {
