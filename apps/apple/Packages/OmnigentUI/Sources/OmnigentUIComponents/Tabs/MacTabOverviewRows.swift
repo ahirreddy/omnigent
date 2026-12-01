@@ -48,7 +48,12 @@
       rows.append(.newTab)
       if canReopen, !closed.isEmpty {
         rows.append(.heading)
-        rows += closed.prefix(10).map(Self.closed)
+        // Restored histories can repeat an ID. Reopen resolves its newest occurrence.
+        var seen: Set<String> = []
+        for tab in closed where seen.insert(tab.id).inserted {
+          rows.append(.closed(tab))
+          if seen.count == 10 { break }
+        }
         rows.append(.reopen)
       }
       return rows

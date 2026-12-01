@@ -11,11 +11,21 @@
   struct MacTabOverviewCollectionTests {
     @Test("Filtered tabs and recently closed entries have stable, separate identities")
     func sections() {
-      let recent = [TabFixture.tab("one")] + (0..<12).map { TabFixture.tab("recent\($0)") }
+      var newest = TabFixture.tab("one")
+      newest.title = "Renamed before closing"
+      let recent =
+        [newest, TabFixture.tab("recent0"), TabFixture.tab("one")]
+        + (1..<12).map { TabFixture.tab("recent\($0)") }
       let shown = [TabFixture.tab("one"), TabFixture.tab("three")]
       let rows = MacTabOverviewRow.rows(matches: shown, closed: recent, canReopen: true)
       #expect(
         rows.map(\.id).prefix(5) == [.tab("one"), .tab("three"), .newTab, .heading, .closed("one")])
+      let closed = rows.compactMap { row -> TabItemState? in
+        guard case .closed(let tab) = row else { return nil }
+        return tab
+      }
+      #expect(closed.first == newest)
+      #expect(closed.map(\.id) == ["one"] + (0..<9).map { "recent\($0)" })
       #expect(rows.count == 15 && rows.last?.id == .reopen)
       #expect(MacTabOverviewRow.rows(matches: [], closed: recent, canReopen: false) == [.newTab])
     }
