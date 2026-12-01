@@ -57,81 +57,84 @@ public struct FileTreeView: View {
     }
   }
 
-  private var rows: some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(model.rows) { row in
-            FileTreeRow(
-              row: row, isSelected: row.id == model.selection,
-              onToggle: { path in Task { await model.toggle(path) } },
-              onLoadMore: { directory in Task { await model.loadMore(directory) } },
-              onRetry: { directory in Task { await model.retry(directory) } }
-            )
-            .id(row.id)
-            .contentShape(.rect)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityIdentifier(
-              row.entry.map { "workspace.tree.row.\($0.path)" } ?? "",
-              isEnabled: row.entry != nil
-            )
-            .onTapGesture {
-              guard let entry = row.entry else { return }
-              model.selection = entry.path
-              focused = true
-              Task { await model.activateSelection(openFile: openFile) }
-            }
-            .modifier(
-              WorkspaceRowDownload(
-                path: row.entry.flatMap { $0.kind.isDirectory ? nil : $0.path },
-                download: actions.download)
-            )
-            .contextMenu {
-              if let entry = row.entry {
-                if entry.kind.isDirectory {
-                  Button("Show Folder as Tree Root", systemImage: "folder") {
-                    Task { await model.showFolder(entry.path) }
-                  }
+  @ViewBuilder private var rows: some View {
+    #if os(macOS)
+      MacFileTreeTable(model: model, source: source, actions: actions, openFile: openFile)
+    #else
+      mobileRows
+    #endif
+  }
+
+  #if !os(macOS)
+    private var mobileRows: some View {
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(model.rows) { row in
+              FileTreeRow(
+                row: row, isSelected: row.id == model.selection,
+                onToggle: { path in Task { await model.toggle(path) } },
+                onLoadMore: { directory in Task { await model.loadMore(directory) } },
+                onRetry: { directory in Task { await model.retry(directory) } }
+              )
+              .id(row.id)
+              .contentShape(.rect)
+              .accessibilityAddTraits(.isButton)
+              .accessibilityIdentifier(
+                row.entry.map { "workspace.tree.row.\($0.path)" } ?? "",
+                isEnabled: row.entry != nil
+              )
+              .onTapGesture {
+                guard let entry = row.entry else { return }
+                model.selection = entry.path
+                focused = true
+                Task { await model.activateSelection(openFile: openFile) }
+              }
+              .modifier(
+                WorkspaceRowDownload(
+                  path: row.entry.flatMap { $0.kind.isDirectory ? nil : $0.path },
+                  download: actions.download)
+              )
+              .contextMenu {
+                if let entry = row.entry {
+                  FileTreeEntryMenu(entry: entry, model: model, source: source, actions: actions)
                 }
-                PathMenu(
-                  path: entry.path, source: source, actions: actions,
-                  isFile: !entry.kind.isDirectory)
               }
             }
           }
+          .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress(.upArrow) {
+          model.moveSelection(by: -1)
+          return .handled
+        }
+        .onKeyPress(.downArrow) {
+          model.moveSelection(by: 1)
+          return .handled
+        }
+        .onKeyPress(.rightArrow) {
+          Task { await model.stepIn() }
+          return .handled
+        }
+        .onKeyPress(.leftArrow) {
+          model.stepOut()
+          return .handled
+        }
+        .onKeyPress(.return) {
+          Task { await model.activateSelection(openFile: openFile) }
+          return .handled
+        }
+        .onChange(of: model.selection) { _, selection in
+          guard let selection else { return }
+          proxy.scrollTo(selection)
+        }
+        .accessibilityIdentifier("workspace.tree")
       }
-      .focusable()
-      .focused($focused)
-      .focusEffectDisabled()
-      .onKeyPress(.upArrow) {
-        model.moveSelection(by: -1)
-        return .handled
-      }
-      .onKeyPress(.downArrow) {
-        model.moveSelection(by: 1)
-        return .handled
-      }
-      .onKeyPress(.rightArrow) {
-        Task { await model.stepIn() }
-        return .handled
-      }
-      .onKeyPress(.leftArrow) {
-        model.stepOut()
-        return .handled
-      }
-      .onKeyPress(.return) {
-        Task { await model.activateSelection(openFile: openFile) }
-        return .handled
-      }
-      .onChange(of: model.selection) { _, selection in
-        guard let selection else { return }
-        proxy.scrollTo(selection)
-      }
-      .accessibilityIdentifier("workspace.tree")
     }
-  }
+  #endif
 }
 
 /// The tree's header, as the web's Files panel: a workspace-wide file search with include and
@@ -247,7 +250,7 @@ private struct FileTreeToolbar: View {
 
 }
 
-private struct FileTreeRow: View {
+struct FileTreeRow: View {
   let row: FileTreeModel.Row
   let isSelected: Bool
   let onToggle: (String) -> Void
@@ -261,8 +264,8 @@ private struct FileTreeRow: View {
       content
       Spacer(minLength: 0)
       // One flexible gap, so every size ends on the row's right edge whatever the name's length.
-      if case .entry(let entry, _) = row.content, let size = entry.size, !entry.kind.isDirectory {
-        Text(size.formatted(.byteCount(style: .file)))
+      if let size = row.sizeLabel {
+        Text(size)
           .font(.system(size: 10))
           .monospacedDigit()
           .foregroundStyle(.tertiary)
@@ -298,7 +301,7 @@ private struct FileTreeRow: View {
       } else {
         Color.clear.frame(width: 12)
       }
-      Image(systemName: icon(for: entry, isExpanded: isExpanded))
+      Image(systemName: entry.treeSymbol(expanded: isExpanded))
         .foregroundStyle(
           entry.kind.isDirectory ? AnyShapeStyle(TintShapeStyle.tint) : AnyShapeStyle(.secondary)
         )
@@ -326,7 +329,7 @@ private struct FileTreeRow: View {
       InlineFailure(failure: failure) { onRetry(row.directory) }
     case .match(let entry):
       Color.clear.frame(width: 12)
-      Image(systemName: icon(for: entry, isExpanded: false))
+      Image(systemName: entry.treeSymbol(expanded: false))
         .foregroundStyle(
           entry.kind.isDirectory ? AnyShapeStyle(TintShapeStyle.tint) : AnyShapeStyle(.secondary)
         )
@@ -348,12 +351,22 @@ private struct FileTreeRow: View {
     }
   }
 
-  private func icon(for entry: WorkspaceEntry, isExpanded: Bool) -> String {
-    switch entry.kind {
-    case .directory: isExpanded ? "folder.fill" : "folder"
+}
+
+extension FileTreeModel.Row {
+  var sizeLabel: String? {
+    guard case .entry(let entry, _) = content, !entry.kind.isDirectory else { return nil }
+    return entry.size?.formatted(.byteCount(style: .file))
+  }
+}
+
+extension WorkspaceEntry {
+  func treeSymbol(expanded: Bool) -> String {
+    switch kind {
+    case .directory: expanded ? "folder.fill" : "folder"
     case .symlink: "arrow.triangle.turn.up.right.diamond"
     case .other, .unknown: "questionmark.square.dashed"
-    case .file: FileIcons.symbol(forName: entry.name)
+    case .file: FileIcons.symbol(forName: name)
     }
   }
 }

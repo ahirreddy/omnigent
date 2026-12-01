@@ -134,7 +134,9 @@
       // The rows change before the list draws them.
       _ = await settle(screen) { (try? shownString(screen))?.contains("More files match") == true }
       let text = try shownString(screen)
-      #expect(text.contains("main.rs"), "read: \(text)")
+      let entry = screen.allViews.compactMap { $0 as? MacFileTreeCell }
+        .first { $0.row?.id == "src/main.rs" }
+      #expect(entry?.accessibilityLabel() == "main.rs")
       #expect(text.contains("More files match"), "read: \(text)")
     }
 
@@ -142,7 +144,10 @@
     private func firstChevron<Content: View>(
       _ screen: OffscreenWindow<Content>
     ) throws -> CGRect {
-      try #require(screen.controlFrames.first { $0.minX < 30 && $0.minY > 30 && $0.height < 24 })
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacFileTreeCell }
+          .first { $0.row?.id == "src" }?.disclosure)
+      return button.convert(button.bounds, to: screen.host)
     }
 
     @Test("a chevron expands and collapses its folder")
@@ -249,7 +254,9 @@
       model.onOpen = { opened.append($0.path) }
       let screen = hosted(model, source)
       defer { screen.close() }
-      let scrollArea = try #require(screen.controlFrames.first { $0.height > 40 })
+      let table = try #require(screen.allViews.compactMap { $0 as? FileTreeTableView }.first)
+      let scroll = try #require(table.enclosingScrollView)
+      let scrollArea = scroll.convert(scroll.bounds, to: screen.host)
       try screen.click(CGPoint(x: scrollArea.midX, y: scrollArea.maxY - 8))
       let (down, upKey, right, left) = (125 as UInt16, 126 as UInt16, 124 as UInt16, 123 as UInt16)
       try screen.press(keyCode: down, characters: "\u{F701}")
@@ -267,6 +274,32 @@
     }
   }
   extension FileTreeInteractionTests {
+    @Test("reused rows open their current file by click and accessibility press")
+    func reusedEntry() async throws {
+      let source = ListedSource(["": Self.files])
+      let model = await tree(source)
+      var opened: [String] = []
+      model.onOpen = { opened.append($0.path) }
+      let screen = hosted(model, source)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? FileTreeTableView }.first)
+      let cell = try #require(
+        table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MacFileTreeCell)
+      let first = try #require(cell.row?.entry)
+      try screen.click(cell)
+      #expect(await settle(screen) { opened == [first.path] })
+      model.sort = .size
+      await flush(screen)
+      let changed = try #require(
+        table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MacFileTreeCell)
+      #expect(changed === cell)
+      let current = try #require(changed.row?.entry)
+      #expect(current.path != first.path)
+      #expect(changed.accessibilityIdentifier() == "workspace.tree.row." + current.path)
+      #expect(changed.accessibilityPerformPress())
+      #expect(await settle(screen) { opened == [first.path, current.path] })
+    }
+
     @Test(
       "an owner can navigate above the workspace and reveal the active relative file from there")
     func ownerFolder() async throws {

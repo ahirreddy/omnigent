@@ -9,6 +9,20 @@ extension FileTreeModel {
     return WorkspacePaths.directory(of: folder)
   }
 
+  func activate(_ entry: WorkspaceEntry, openFile: ((WorkspaceEntry) -> Void)?) async {
+    if entry.kind.isDirectory, isSearching {
+      filter = ""
+      await reveal(entry.path)
+      await expand(entry.path)
+    } else if entry.kind.isDirectory {
+      await toggle(entry.path)
+    } else {
+      var file = entry
+      file.path = location(for: entry.path)
+      (openFile ?? onOpen)?(file)
+    }
+  }
+
   func location(for path: String) -> String {
     // Drop redundant separators and "." while leaving traversal to the core's path validator.
     let path =

@@ -43,7 +43,9 @@
       #expect(await settle(screen) { tree.hasLoadedRoot && model.state.value != nil })
       screen.host.rootView = panel(.asleep)
       await flush(screen)
-      #expect(try shownString(screen).contains("a.txt"))
+      #expect(
+        screen.allViews.compactMap { $0 as? MacFileTreeCell }
+          .contains { $0.row?.entry?.path == "a.txt" })
       #expect(try !shownString(screen).contains("Sandbox Is Asleep"))
 
       let denied = WorkspaceFailure(.forbidden, message: "Access denied")
@@ -274,7 +276,7 @@
       defer { screen.close() }
       #expect(await settle(screen) { model.state.value != nil })
       await flush(screen)
-      let table = try #require(screen.allViews.compactMap { $0 as? ChangedFilesTableView }.first)
+      let table = try #require(screen.allViews.compactMap { $0 as? WorkspacePathTableView }.first)
       let files = source.list.files
       try #require(files.count >= 2)
       model.selection = files[0].path

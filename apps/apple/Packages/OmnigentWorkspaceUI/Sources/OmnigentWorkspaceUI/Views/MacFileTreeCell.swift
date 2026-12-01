@@ -1,0 +1,155 @@
+#if os(macOS)
+  import AppKit
+
+  final class MacFileTreeCell: NSTableCellView {
+    let disclosure = NSButton()
+    let downloadButton = NSButton()
+    private let icon = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private(set) var row: FileTreeModel.Row?
+    var open: ((WorkspaceEntry) -> Void)?
+    var toggle: ((String) -> Void)?
+    private var download: ((String) -> Void)?
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      for button in [disclosure, downloadButton] {
+        button.title = ""
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.target = self
+        addSubview(button)
+      }
+      disclosure.action = #selector(toggleFolder)
+      downloadButton.action = #selector(downloadFile)
+      downloadButton.image = NSImage(
+        systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+      icon.setAccessibilityElement(false)
+      addSubview(icon)
+      name.font = .systemFont(ofSize: 12)
+      name.textColor = .labelColor
+      detail.textColor = .tertiaryLabelColor
+      for label in [name, detail] {
+        label.maximumNumberOfLines = 1
+        label.setAccessibilityElement(false)
+        addSubview(label)
+      }
+      setAccessibilityElement(true)
+      setAccessibilityRole(.button)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func show(_ entry: WorkspaceEntry, row: FileTreeModel.Row, download: ((String) -> Void)?) {
+      self.download = download
+      let hidesDownload = download == nil || entry.kind.isDirectory
+      guard self.row != row || downloadButton.isHidden != hidesDownload else { return }
+      self.row = row
+      downloadButton.isHidden = hidesDownload
+      let isExpanded: Bool
+      let isMatch: Bool
+      if case .entry(_, let expanded) = row.content {
+        isExpanded = expanded
+        isMatch = false
+      } else {
+        isExpanded = false
+        isMatch = true
+      }
+      name.stringValue = entry.name
+      name.lineBreakMode = isMatch ? .byTruncatingTail : .byTruncatingMiddle
+      detail.stringValue = isMatch ? row.directory : row.sizeLabel ?? ""
+      detail.font =
+        isMatch ? .systemFont(ofSize: 10) : .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+      detail.textColor = isMatch ? .secondaryLabelColor : .tertiaryLabelColor
+      detail.alignment = isMatch ? .natural : .right
+      detail.lineBreakMode = isMatch ? .byTruncatingHead : .byClipping
+      icon.image = NSImage(
+        systemSymbolName: entry.treeSymbol(expanded: isExpanded), accessibilityDescription: nil)
+      icon.contentTintColor = entry.kind.isDirectory ? .controlAccentColor : .secondaryLabelColor
+      disclosure.isHidden = !entry.kind.isDirectory || isMatch
+      let disclosureTitle = (isExpanded ? "Collapse " : "Expand ") + entry.name
+      disclosure.image = NSImage(
+        systemSymbolName: isExpanded ? "chevron.down" : "chevron.forward",
+        accessibilityDescription: nil)
+      disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+      disclosure.setAccessibilityLabel(disclosureTitle)
+      downloadButton.toolTip = "Download " + entry.name
+      downloadButton.setAccessibilityLabel("Download " + entry.name)
+      downloadButton.setAccessibilityIdentifier("workspace.row.download." + entry.path)
+      setAccessibilityIdentifier("workspace.tree.row." + entry.path)
+      setAccessibilityLabel(entry.name)
+      let value = [
+        detail.stringValue, disclosure.isHidden ? "" : (isExpanded ? "Expanded" : "Collapsed"),
+      ]
+      .filter { !$0.isEmpty }.joined(separator: ", ")
+      setAccessibilityValue(value)
+      setActions(disclosureTitle: disclosureTitle)
+      needsLayout = true
+    }
+
+    private func setActions(disclosureTitle: String) {
+      var actions: [NSAccessibilityCustomAction] = []
+      if !disclosure.isHidden {
+        actions.append(
+          NSAccessibilityCustomAction(name: disclosureTitle) { [weak self] in
+            guard let self else { return false }
+            toggleFolder()
+            return true
+          })
+      }
+      if !downloadButton.isHidden {
+        actions.append(
+          NSAccessibilityCustomAction(name: "Download") { [weak self] in
+            guard let self else { return false }
+            downloadFile()
+            return true
+          })
+      }
+      setAccessibilityCustomActions(actions)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+      guard let entry = row?.entry, let open else { return false }
+      open(entry)
+      return true
+    }
+
+    @objc private func toggleFolder() {
+      if let path = row?.entry?.path { toggle?(path) }
+    }
+
+    @objc private func downloadFile() {
+      if let entry = row?.entry, !entry.kind.isDirectory { download?(entry.path) }
+    }
+
+    override func layout() {
+      super.layout()
+      guard let row else { return }
+      func place(_ view: NSView, leading: CGFloat, width: CGFloat, height: CGFloat) {
+        view.frame = CGRect(
+          x: userInterfaceLayoutDirection == .rightToLeft
+            ? bounds.width - leading - width : leading,
+          y: floor((bounds.height - height) / 2), width: max(0, width), height: height)
+      }
+      let indent = min(CGFloat(row.depth) * 14 + 8, max(8, bounds.width - 52))
+      place(disclosure, leading: indent, width: 12, height: 21)
+      place(icon, leading: indent + 16, width: 16, height: 16)
+      let leading = indent + 36
+      let end = bounds.width - (downloadButton.isHidden ? 10 : 28)
+      place(downloadButton, leading: bounds.width - 22, width: 20, height: 20)
+      let available = max(0, end - leading)
+      let measured = ceil(detail.intrinsicContentSize.width)
+      if case .match = row.content {
+        let title = min(available, ceil(name.intrinsicContentSize.width))
+        place(name, leading: leading, width: title, height: 17)
+        place(detail, leading: leading + title + 4, width: available - title - 4, height: 15)
+      } else {
+        let detailWidth = min(measured, available)
+        place(name, leading: leading, width: available - detailWidth - 4, height: 17)
+        place(detail, leading: end - detailWidth, width: detailWidth, height: 15)
+      }
+    }
+  }
+#endif

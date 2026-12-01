@@ -240,17 +240,7 @@ public final class FileTreeModel {
   /// tree.
   public func activateSelection(openFile: ((WorkspaceEntry) -> Void)? = nil) async {
     guard let entry = selectedEntry else { return }
-    if entry.kind.isDirectory, isSearching {
-      filter = ""
-      await reveal(entry.path)
-      await expand(entry.path)
-    } else if entry.kind.isDirectory {
-      await toggle(entry.path)
-    } else {
-      var file = entry
-      file.path = location(for: entry.path)
-      (openFile ?? onOpen)?(file)
-    }
+    await activate(entry, openFile: openFile)
   }
 
   // MARK: Loading
