@@ -129,6 +129,20 @@ final class TranscriptRowsPacer {
     publish()
   }
 
+  /// A completed older page can appear immediately while new output is still being paced.
+  func showCompletedPage(from reader: LiveTranscriptRows) {
+    guard isShown, !isHeld, let first = latest.rows.first?.id, let lastPublished,
+      clock.now - lastPublished < interval
+    else { return }
+    let page = reader.read()
+    let added = page.rows.count - latest.rows.count
+    guard page.revision != latest.revision, added > 0, page.rows.first?.id != first,
+      page.rows[added].id == first
+    else { return }
+    self.reader = reader
+    schedule(after: .zero)
+  }
+
   /// The rows changed since the last update, whether or not the change's notice has run yet.
   private var hasUnreadRevision: Bool {
     guard let reader else { return false }

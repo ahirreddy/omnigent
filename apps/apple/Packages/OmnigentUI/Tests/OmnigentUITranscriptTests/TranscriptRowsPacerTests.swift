@@ -52,6 +52,50 @@ struct TranscriptRowsPacerTests {
     #expect(pacer.published == 2, "a change after a quiet spell is its own update")
   }
 
+  @Test("A completed prepend is shown immediately while later output and held pages stay paced")
+  @MainActor
+  func completedHistoryPage() async throws {
+    let store = Store()
+    let reader = Self.reader(store)
+    let pacer = TranscriptRowsPacer(interval: .seconds(60))
+    _ = pacer.rows(from: reader)
+    store.append("first")
+    pacer.showCompletedPage(from: reader)
+    #expect(pacer.published == 0, "the first page keeps its preparation")
+
+    let shown = TranscriptRowsPacer(interval: .seconds(60))
+    _ = shown.rows(from: reader)
+    store.append("later")
+    shown.showCompletedPage(from: reader)
+    #expect(shown.published == 0, "an ordinary append waits for the stream interval")
+    store.rows.removeLast()
+    func prepend(_ id: String) {
+      store.rows.insert(Row(id: id, role: .user, text: id), at: 0)
+      store.revision += 1
+    }
+    prepend("older")
+    shown.showCompletedPage(from: reader)
+    #expect(shown.published == 0, "the table finishes its current update before the page publishes")
+    try await Self.waitForPublished(shown, 1)
+    #expect(shown.rows(from: reader).rows.first?.id == "older")
+    #expect(shown.published == 1)
+    shown.showCompletedPage(from: reader)
+    #expect(shown.published == 1, "the same page publishes once")
+
+    shown.hold()
+    prepend("held")
+    shown.showCompletedPage(from: reader)
+    #expect(shown.published == 1)
+    shown.release()
+    #expect(shown.rows(from: reader).rows.first?.id == "held")
+    shown.setShown(false)
+    prepend("hidden")
+    shown.showCompletedPage(from: reader)
+    #expect(shown.published == 2)
+    shown.setShown(true)
+    #expect(shown.rows(from: reader).rows.first?.id == "hidden")
+  }
+
   @Test("A hidden transcript keeps its rows and catches up when it shows again")
   func pausesWhileHidden() async throws {
     let store = Store()

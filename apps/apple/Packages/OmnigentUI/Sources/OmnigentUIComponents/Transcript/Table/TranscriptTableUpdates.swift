@@ -50,11 +50,18 @@
 
     func update(_ content: TranscriptTableInputs, environment: EnvironmentValues) {
       if self.content?.pacer !== content.pacer { detach() }
+      let previous = self.content?.state
       self.content = content
       self.environment = environment
       content.pacer.nativeList = self
       awaitsRows = true
-      if !environment.isTabContentHidden { flushPendingRows() }
+      guard !environment.isTabContentHidden else { return }
+      if let previous, previous.header.id == content.state.header.id,
+        content.state.historyReads > previous.historyReads, let reader = content.liveRows
+      {
+        content.pacer.showCompletedPage(from: reader)
+      }
+      flushPendingRows()
     }
 
     func detach() {

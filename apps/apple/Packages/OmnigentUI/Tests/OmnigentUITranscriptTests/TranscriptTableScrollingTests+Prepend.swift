@@ -56,8 +56,10 @@
       #expect(controller.model.index(of: "after-detach") == nil)
     }
 
-    @Test("The native list preserves the reading anchor when the live source prepends a page")
-    func nativeListReceivesHistory() async throws {
+    @Test(
+      "The native list preserves its reading anchor as older rows and the read completion arrive",
+      arguments: [false, true])
+    func nativeListReceivesHistory(completesRead: Bool) async throws {
       let source = LiveRowsSource(TranscriptFixture.turns(24, startingAt: 20))
       let conversation = LiveConversation.rowless(hasMore: true)
       let (driver, controller) = try await screen(conversation, rows: source)
@@ -65,7 +67,12 @@
       defer { window.close() }
       try scroll(window, driver, to: driver.offset / 2)
       let anchor = try #require(controller.readingAnchor())
-      source.prepend(TranscriptFixture.turns(2, startingAt: 4))
+      let page = TranscriptFixture.turns(2, startingAt: 4)
+      if completesRead {
+        try await source.readPage(page, of: conversation, hasMore: true, on: window)
+      } else {
+        source.prepend(page)
+      }
       #expect(await window.waitUntil { controller.model.index(of: "u4") != nil })
       #expect(controller.state?.revision == source.revision)
       #expect(isReading(anchor, controller))
