@@ -26,6 +26,8 @@
       title = ""
       isBordered = false
       setButtonType(.momentaryPushIn)
+      setAccessibilityElement(true)
+      setAccessibilityRole(.button)
       target = self
       action = #selector(toggleFamily)
     }

@@ -28,6 +28,18 @@
       #expect(spy.calls.suffix(2) == ["nest solo coord", "nest impl none"])
     }
 
+    private func checkGutters(
+      _ head: MacSidebarSessionCell, _ child: MacSidebarSessionCell, _ last: MacSidebarSessionCell,
+      solo: MacSidebarSessionCell, inProject: Bool
+    ) {
+      #expect((head.face.projectBox != nil) == inProject)
+      #expect(
+        child.face.family.branch?.continues == true && last.face.family.branch?.continues == false)
+      #expect(child.face.family.disclosure == nil && solo.face.family.branch == nil)
+      #expect(
+        child.face.labels.frame.minX == head.face.labels.frame.minX + SessionFamilyMetrics.step)
+    }
+
     @Test("Native family rows select members and disclose their scope", arguments: [false, true])
     func nativeFamilyRows(inProject: Bool) async throws {
       let spy = SidebarSpy(FamilyFixture.state())
@@ -56,18 +68,17 @@
       let child = try #require(cell("impl"))
       let last = try #require(cell("review"))
       let solo = try #require(cell("solo"))
-      #expect((head.face.projectBox != nil) == inProject)
-      #expect(
-        child.face.family.branch?.continues == true && last.face.family.branch?.continues == false)
-      #expect(child.face.family.disclosure == nil && solo.face.family.branch == nil)
-      #expect(
-        child.face.labels.frame.minX == head.face.labels.frame.minX + SessionFamilyMetrics.step)
+      checkGutters(head, child, last, solo: solo, inProject: inProject)
+      let button = try #require(head.face.family.disclosure)
+      let element = try screen.withAccessibilityTree {
+        try screen.listElement("session-family-toggle-coord")
+      }
+      #expect(element === button)
       checkDrops(child: child, head: head, solo: solo, spy: spy)
       try screen.clickRow(table.row(for: child))
       #expect(spy.selection == .session("impl"))
       try screen.clickRow(table.row(for: head))
       #expect(spy.selection == .session("coord"))
-      let button = try #require(head.face.family.disclosure)
       #expect(table.validateProposedFirstResponder(button, for: nil))
       #expect(button.accessibilityLabel() == "Collapse session family")
       button.performClick(nil)
