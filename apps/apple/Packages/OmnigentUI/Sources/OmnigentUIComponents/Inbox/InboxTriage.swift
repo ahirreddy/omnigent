@@ -11,7 +11,16 @@ nonisolated enum InboxTriage {
     _ items: [InboxItem], filter: InboxFilter, search: String, now: Date = .now,
     calendar: Calendar = .current
   ) -> [InboxItem] {
+    filteredGroups(items, filter: filter, search: search, now: now, calendar: calendar).flatMap(
+      \.items)
+  }
+
+  static func filteredGroups(
+    _ items: [InboxItem], filter: InboxFilter, search: String, now: Date,
+    calendar: Calendar = .current
+  ) -> [Group] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    if query.isEmpty && filter == .all { return groups(items, now: now, calendar: calendar) }
     let visible = items.filter { item in
       let matchesFilter: Bool
       switch filter {
@@ -31,7 +40,7 @@ nonisolated enum InboxTriage {
       .joined(separator: " ")
       return text.localizedStandardContains(query)
     }
-    return groups(visible, now: now, calendar: calendar).flatMap(\.items)
+    return groups(visible, now: now, calendar: calendar)
   }
 
   /// The count pill's description, as the web: "2 approvals · 1 comment · 3 unread · 1 failed

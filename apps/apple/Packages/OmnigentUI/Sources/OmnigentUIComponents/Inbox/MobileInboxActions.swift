@@ -2,25 +2,16 @@
   import UIKit
 
   extension MobileInboxTable {
-    func options(for item: InboxItem) -> [MobileInboxAction] {
+    func options(for item: InboxItem) -> [InboxItemAction] {
       guard let actions else { return [] }
-      var options: [MobileInboxAction] = []
-      if item.approvesDirectly, actions.respond != nil { options.append(.approve) }
-      if actions.open != nil { options.append(.open) }
-      if item.isUnread, actions.markRead != nil { options.append(.markRead) }
-      return options
+      return InboxItemAction.options(for: item, actions: actions)
     }
 
-    @discardableResult func perform(_ option: MobileInboxAction, id: String) -> Bool {
+    @discardableResult func perform(_ option: InboxItemAction, id: String) -> Bool {
       guard let actions, let item = item(id), options(for: item).contains(option) else {
         return false
       }
-      switch option {
-      case .open: actions.open?(item)
-      case .markRead: actions.markRead?(item)
-      case .approve:
-        if let card = item.decision { actions.respond?(card, .approve) }
-      }
+      option.perform(on: item, actions: actions)
       return true
     }
 
@@ -63,34 +54,4 @@
 
   }
 
-  enum MobileInboxAction {
-    case approve, open, markRead
-
-    var symbol: String {
-      switch self {
-      case .approve: "checkmark"
-      case .open: "arrow.up.forward.app"
-      case .markRead: "envelope.open"
-      }
-    }
-    var swipeTitle: String {
-      switch self {
-      case .approve: String(localized: "Approve")
-      case .open: String(localized: "Open")
-      case .markRead: String(localized: "Mark read")
-      }
-    }
-    func title(for item: InboxItem) -> String {
-      switch self {
-      case .approve: swipeTitle
-      case .open:
-        if item.comment == nil {
-          String(localized: "Open session")
-        } else {
-          String(localized: "Open file")
-        }
-      case .markRead: String(localized: "Mark as read")
-      }
-    }
-  }
 #endif

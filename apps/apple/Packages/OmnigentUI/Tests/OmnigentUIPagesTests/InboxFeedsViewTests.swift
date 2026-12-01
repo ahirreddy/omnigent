@@ -77,12 +77,14 @@
         let screen = bed.screen(
           InboxViewState(items: [suggestion(unread: unread)]), actions: actions)
         defer { screen.close() }
-        _ = screen.restingControlFrames()
-        let row = try #require(screen.buttonFrames.first { $0.width > 200 && $0.height < 200 })
+        let row = try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "inbox-toggle-s1"
+          })
         // The selected row opens by itself; the first click closes it and the second opens it.
-        try screen.click(row.center)
+        try screen.click(row)
         screen.settle(0.3)
-        try screen.click(row.center)
+        try screen.click(row)
         screen.settle(0.3)
         let markedNow = bed.log.entries.count { $0 == "read s1" }
         #expect(markedNow == marked + (unread ? 1 : 0), "\(bed.log.entries)")

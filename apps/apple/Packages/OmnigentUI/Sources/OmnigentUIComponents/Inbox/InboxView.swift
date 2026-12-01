@@ -16,6 +16,8 @@ public struct InboxView: View {
   @State private var replies: [String: String] = [:]
   @FocusState private var focus: Focus?
 
+  @State private var listFocusRequest = 0
+
   private enum Focus: Hashable { case list, search }
 
   /// The chosen filter, kept across visits and launches.
@@ -27,10 +29,6 @@ public struct InboxView: View {
     self.actions = actions
   }
 
-  private var filtered: [InboxItem] {
-    InboxTriage.items(state.items, filter: shownFilter, search: search, now: state.now ?? .now)
-  }
-
   /// The chosen tab, or All while Omni Advisor's tab isn't offered.
   private var shownFilter: InboxFilter {
     InboxFilter.effective(filter, advisorTab: state.advisorTab)
@@ -38,52 +36,61 @@ public struct InboxView: View {
 
   /// The triage list and its keyboard hints.
   public var body: some View {
-    VStack(spacing: 0) {
-      header
-      ScrollViewReader { proxy in
-        feed
-          .accessibilityIdentifier("inbox")
-          .listStyle(.plain)
-          .scrollContentBackground(.hidden)
+    let groups = InboxTriage.filteredGroups(
+      state.items, filter: shownFilter, search: search, now: state.now ?? .now)
+    let filtered = groups.flatMap(\.items)
+    let selected = filtered.first { $0.id == selection }
+    let markAll = markAll(in: filtered)
+    let navigate: (InboxNavigationKey) -> Void = { key in
+      switch key {
+      case .next: move(1, in: filtered)
+      case .previous: move(-1, in: filtered)
+      case .search: focus = .search
+      case .primary: performPrimary(selected)
+      case .open: if let selected { actions.open?(selected) }
+      }
+    }
+    return VStack(spacing: 0) {
+      header(markAll: markAll)
+      feed(groups, navigate: navigate)
+        .accessibilityIdentifier("inbox")
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        #if os(iOS)
           .focusable()
           .focused($focus, equals: .list)
           .onKeyPress(characters: CharacterSet(charactersIn: "jk/e")) { press in
             guard focus == .list, press.modifiers.isEmpty else { return .ignored }
             switch press.characters {
-            case "j": move(1)
-            case "k": move(-1)
-            case "/": focus = .search
-            case "e": performPrimary()
+            case "j": navigate(.next)
+            case "k": navigate(.previous)
+            case "/": navigate(.search)
+            case "e": navigate(.primary)
             default: return .ignored
             }
             return .handled
           }
           .onKeyPress(.return, phases: .down) { press in
-            guard focus == .list, press.modifiers.isEmpty, let item = selected else {
+            guard focus == .list, press.modifiers.isEmpty, selected != nil else {
               return .ignored
             }
-            actions.open?(item)
+            navigate(.open)
             return .handled
           }
           .onKeyPress(.downArrow, phases: .down) { press in
             guard focus == .list, press.modifiers.isEmpty else { return .ignored }
-            move(1)
+            navigate(.next)
             return .handled
           }
           .onKeyPress(.upArrow, phases: .down) { press in
             guard focus == .list, press.modifiers.isEmpty else { return .ignored }
-            move(-1)
+            navigate(.previous)
             return .handled
           }
-          #if !os(iOS)
-            .onChange(of: selection) { _, id in
-              if let id { proxy.scrollTo(id) }
-            }
-          #endif
-          .overlay {
-            if filtered.isEmpty { emptyState }
-          }
-      }
+        #endif
+        .overlay {
+          if filtered.isEmpty { emptyState }
+        }
       #if os(macOS)
         Text(
           "J / K  Move    Return  Open    E or \u{2318}Return  Approve    E  Mark read    /  Search"
@@ -97,41 +104,39 @@ public struct InboxView: View {
     .frame(maxWidth: .infinity)
     .themeCanvas()
     .navigationTitle("Inbox")
-    .onAppear { focus = .list }
+    .onAppear { focusList() }
     .onChange(of: filtered, initial: true) { previous, current in
       selection = InboxTriage.selection(selection, previous: previous, current: current)
       if let selection { expanded.insert(selection) }
     }
     .modifier(StoredPreference($filter, stored: AppStorage(wrappedValue: .all, Self.filterKey)))
-    .pagePaletteActions { paletteActions }
+    .pagePaletteActions { paletteActions(for: filtered, markAll: markAll) }
     .countsRenders("inbox")
   }
 
-  @ViewBuilder private var feed: some View {
-    let groups = InboxTriage.groups(filtered, now: state.now ?? .now)
-    #if os(iOS)
-      MobileInboxFeed(
-        groups: groups, selection: selection, expanded: expanded, now: state.now, actions: actions,
-        offersPaging: (state.isAssembling && !groups.isEmpty)
-          || (state.hasMoreSessions && actions.loadMoreSessions != nil)
-          || (shownFilter != .awaiting
-            && ((state.hasMoreSuggestions && actions.loadMoreSuggestions != nil)
-              || (state.hasMoreAutomations && actions.loadMoreAutomations != nil))),
-        row: row, paging: AnyView(paging))
-    #else
-      List {
-        ForEach(groups, id: \.title) { group in
-          Section(group.title) {
-            ForEach(group.items) { item in row(item).id(item.id) }
-          }
-        }
-        paging
-      }
+  private func focusList() {
+    focus = .list
+    #if os(macOS)
+      listFocusRequest += 1
     #endif
   }
 
-  @ViewBuilder private var paging: some View {
-    if state.isAssembling, !filtered.isEmpty {
+  private func feed(_ groups: [InboxTriage.Group], navigate: @escaping (InboxNavigationKey) -> Void)
+    -> some View
+  {
+    InboxFeed(
+      groups: groups, selection: selection, expanded: expanded, now: state.now, actions: actions,
+      offersPaging: (state.isAssembling && !groups.isEmpty)
+        || (state.hasMoreSessions && actions.loadMoreSessions != nil)
+        || (shownFilter != .awaiting
+          && ((state.hasMoreSuggestions && actions.loadMoreSuggestions != nil)
+            || (state.hasMoreAutomations && actions.loadMoreAutomations != nil))),
+      row: row, paging: AnyView(paging(hasItems: !groups.isEmpty)), focusRequest: listFocusRequest,
+      navigate: navigate)
+  }
+
+  @ViewBuilder private func paging(hasItems: Bool) -> some View {
+    if state.isAssembling, hasItems {
       Label {
         Text("Checking remaining sessions\u{2026}")
       } icon: {
@@ -161,9 +166,9 @@ public struct InboxView: View {
     }
   }
 
-  private var header: some View {
+  private func header(markAll: (@MainActor () -> Void)?) -> some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      heading
+      heading(markAll: markAll)
       HStack {
         Picker("Filter", selection: Binding(get: { shownFilter }, set: { filter = $0 })) {
           ForEach(InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter)) {
@@ -184,7 +189,7 @@ public struct InboxView: View {
       TextField("Search Inbox", text: $search)
         .textFieldStyle(.roundedBorder)
         .focused($focus, equals: .search)
-        .onSubmit { focus = .list }
+        .onSubmit { focusList() }
         .accessibilityIdentifier("inbox-search")
       if state.failedSessionCount > 0 {
         HStack {
@@ -241,14 +246,12 @@ public struct InboxView: View {
     }
   }
 
-  private var selected: InboxItem? { filtered.first { $0.id == selection } }
-
-  private func move(_ offset: Int) {
+  private func move(_ offset: Int, in filtered: [InboxItem]) {
     selection = InboxTriage.move(selection, by: offset, in: filtered)
     if let selection { expanded.insert(selection) }
   }
 
-  private func performPrimary() {
+  private func performPrimary(_ selected: InboxItem?) {
     guard let item = selected else { return }
     if item.approvesDirectly, let card = item.decision {
       actions.respond?(card, .approve)
@@ -263,7 +266,7 @@ public struct InboxView: View {
       isSelected: selection == item.id,
       select: {
         selection = item.id
-        focus = .list
+        focusList()
       },
       isExpanded: Binding(
         get: { expanded.contains(item.id) },
@@ -274,7 +277,7 @@ public struct InboxView: View {
 }
 
 extension InboxView {
-  private var heading: some View {
+  private func heading(markAll: (@MainActor () -> Void)?) -> some View {
     HStack(spacing: Theme.Spacing.small) {
       Text("Inbox").font(.title2)
         .accessibilityAddTraits(.isHeader)
@@ -304,7 +307,7 @@ extension InboxView {
 
   private var markAllTitle: String { search.isEmpty ? "Mark All as Read" : "Mark Matches as Read" }
 
-  private var markAll: (@MainActor () -> Void)? {
+  private func markAll(in filtered: [InboxItem]) -> (@MainActor () -> Void)? {
     guard let mark = actions.markAllRead, shownFilter != .awaiting else { return nil }
     let targets = filtered.filter(\.canMarkInBulk)
     let wholeFilter = search.isEmpty
@@ -330,7 +333,9 @@ extension InboxView {
     }
   }
 
-  private var paletteActions: [PagePaletteAction] {
+  private func paletteActions(for filtered: [InboxItem], markAll: (@MainActor () -> Void)?)
+    -> [PagePaletteAction]
+  {
     var commands = InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter).map { choice in
       PagePaletteAction(
         "filter-\(choice.id)", "Inbox filter: \(choice.title)",

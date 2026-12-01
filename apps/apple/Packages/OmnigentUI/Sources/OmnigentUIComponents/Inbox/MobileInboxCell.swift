@@ -58,7 +58,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func show(
-      _ item: InboxItem, feed: MobileInboxFeed, environment: EnvironmentValues, width: CGFloat
+      _ item: InboxItem, feed: InboxFeed, environment: EnvironmentValues, width: CGFloat
     ) {
       let summary = InboxSummary(item, now: feed.now ?? .now)
       let selected = feed.selection == item.id

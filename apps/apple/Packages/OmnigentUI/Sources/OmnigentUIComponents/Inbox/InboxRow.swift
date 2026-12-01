@@ -13,20 +13,14 @@ struct InboxRow: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var commandReturnSends = ComposerPreferences.commandReturnSends
 
-  #if os(iOS)
-    var detailOnly = false
-  #endif
+  var detailOnly = false
 
   var body: some View {
-    #if os(iOS)
-      if detailOnly {
-        expandedContent
-      } else {
-        fullRow
-      }
-    #else
+    if detailOnly {
+      expandedContent
+    } else {
       fullRow
-    #endif
+    }
   }
 
   private var fullRow: some View {
@@ -82,13 +76,14 @@ struct InboxRow: View {
     if isExpanded, item.kind == .suggestion, item.isUnread { actions.markRead?(item) }
   }
 
-  #if os(iOS)
-    var expandedContent: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.small) { detail }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .commandReturnPreference($commandReturnSends)
-    }
-  #endif
+  var expandedContent: some View {
+    VStack(alignment: .leading, spacing: Theme.Spacing.small) { detail }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .commandReturnPreference($commandReturnSends)
+      #if os(macOS)
+        .contextMenu { rowActions }
+      #endif
+  }
 
   /// The selected binary approval answers Command-Return (E does the same from the list).
   private var ownsApproveShortcut: Bool {

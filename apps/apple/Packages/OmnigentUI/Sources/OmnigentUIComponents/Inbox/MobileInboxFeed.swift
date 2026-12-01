@@ -3,16 +3,7 @@
   import SwiftUI
   import UIKit
 
-  struct MobileInboxFeed: UIViewControllerRepresentable {
-    let groups: [InboxTriage.Group]
-    let selection: String?
-    let expanded: Set<String>
-    let now: Date?
-    let actions: InboxActions
-    let offersPaging: Bool
-    let row: (InboxItem) -> InboxRow
-    let paging: AnyView
-
+  extension InboxFeed: UIViewControllerRepresentable {
     var snapshot: NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry> {
       var snapshot = NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry>()
       for group in groups {
@@ -67,7 +58,7 @@
   }
 
   final class MobileInboxTable: UITableViewController {
-    private var feed: MobileInboxFeed?
+    private var feed: InboxFeed?
     private var environment = EnvironmentValues()
     private var items: [String: InboxItem] = [:]
     private var summaryStyle: InboxSummaryStyle?
@@ -96,7 +87,7 @@
       tableView.keyboardDismissMode = .interactive
     }
 
-    func show(_ next: MobileInboxFeed, environment: EnvironmentValues) {
+    func show(_ next: InboxFeed, environment: EnvironmentValues) {
       loadViewIfNeeded()
       let previous = feed
       feed = next
