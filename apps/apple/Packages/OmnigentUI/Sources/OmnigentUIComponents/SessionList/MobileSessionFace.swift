@@ -14,18 +14,20 @@
     let labels: SessionRowLabels
 
     var body: some View {
-      if row.activityMarker == nil, row.quietIndicator == .age, row.now == nil {
-        TimelineView(.periodic(from: .now, by: 60)) { clock in
-          face(at: clock.date)
-        }
-      } else {
-        face(at: row.now ?? .now)
+      let ticks = row.activityMarker == nil && row.quietIndicator == .age && row.now == nil
+      TimelineView(SessionAgeSchedule(ticks: ticks)) { clock in
+        MobileSessionFaceSurface(row: row, labels: labels, now: row.now ?? clock.date)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
+  }
 
-    private func face(at now: Date) -> some View {
-      MobileSessionFaceSurface(row: row, labels: labels, now: now)
-        .frame(maxWidth: .infinity, alignment: .leading)
+  /// The age ticks every minute. A change of status keeps the same timeline and native row view.
+  nonisolated struct SessionAgeSchedule: TimelineSchedule {
+    let ticks: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> some Sequence<Date> {
+      sequence(first: startDate) { date in ticks ? date.addingTimeInterval(60) : nil }
     }
   }
 
@@ -147,8 +149,11 @@
       shared.tintColor = .secondaryLabel
       shared.isHidden = !next.shared
       indicator.show(next.indicator, caption: caption, small: small, bold: next.bold)
-      idealSize = rowStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-      invalidateIntrinsicContentSize()
+      let size = rowStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+      if idealSize != size {
+        idealSize = size
+        invalidateIntrinsicContentSize()
+      }
       setNeedsLayout()
     }
 

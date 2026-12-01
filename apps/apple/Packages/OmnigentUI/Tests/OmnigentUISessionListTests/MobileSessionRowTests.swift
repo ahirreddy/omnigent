@@ -1,4 +1,5 @@
 #if os(iOS)
+  import Observation
   import OmnigentViewTesting
   import SwiftUI
   import Testing
@@ -216,6 +217,72 @@
         session.attention = attention
         #expect(makeRow(session).usesMobileSessionFace)
       }
+    }
+  }
+  extension MobileSessionRowTests {
+    @Test("Only a live session age requests another timeline entry")
+    func ageSchedule() {
+      let start = Date(timeIntervalSince1970: 20)
+      for mode in [TimelineScheduleMode.normal, .lowFrequency] {
+        let active = SessionAgeSchedule(ticks: true).entries(from: start, mode: mode)
+        #expect(Array(active.prefix(2)) == [start, start.addingTimeInterval(60)])
+        #expect(Array(SessionAgeSchedule(ticks: false).entries(from: start, mode: mode)) == [start])
+      }
+    }
+
+    @Test(
+      "A scrolled sidebar retains its native session, selection and position as attention changes",
+      arguments: [393, 1024])
+    func liveRowRetention(width: Int) async throws {
+      let sessions = (0..<100).map {
+        SessionSummary(id: "r\($0)", title: "Row \($0)", updatedAt: Int64(1000 - $0))
+      }
+      let state = SidebarViewState(list: .init(sessions: sessions))
+      let live = LiveRow()
+      var actions = SidebarActions(sessions: .init())
+      actions.live = .init(
+        row: { id, _ in live.row?.session.id == id ? live.row : nil }, counts: { .init() })
+      let sidebar = SidebarView(
+        state: state,
+        selection: Binding(get: { live.selection }, set: { live.selection = $0 }),
+        searchText: .constant(""), actions: actions)
+      let screen = try InProcessWindow(
+        sidebar, width: CGFloat(width), height: 520,
+        horizontalSizeClass: width == 393 ? .compact : .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let scroll = try #require(
+        screen.views(UIScrollView.self).first { $0.contentSize.height > 1500 })
+      scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height / 2), animated: false)
+      await screen.settle()
+      let original = try #require(
+        screen.views(MobileSessionFaceView.self).first {
+          let frame = $0.convert($0.bounds, to: scroll)
+          return frame.midY > scroll.bounds.midY
+            && scroll.bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
+        })
+      let session = try #require(sessions.first { $0.title == original.title.text })
+      live.selection = .session(session.id)
+      await screen.settle()
+      let point = original.convert(CGPoint.zero, to: screen.window)
+      let offset = scroll.contentOffset.y
+      live.row = SidebarRowContent(session: session)
+      for attention in [SessionAttentionState.working, .idle] {
+        live.row?.session.attention = attention
+        await screen.settle()
+        #expect(
+          screen.views(MobileSessionFaceView.self).first { $0.title.text == session.title }
+            === original)
+        #expect(original.indicator.ageLabel.isHidden == (attention == .working))
+        #expect(live.selection == .session(session.id))
+        #expect(abs(scroll.contentOffset.y - offset) < 1)
+        #expect(abs(original.convert(CGPoint.zero, to: screen.window).y - point.y) < 1)
+      }
+    }
+
+    @MainActor @Observable private final class LiveRow {
+      var row: SidebarRowContent?
+      var selection: SidebarDestination?
     }
   }
 #endif
