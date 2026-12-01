@@ -202,14 +202,14 @@ struct ChildTabsTests {
     window.tabs.routes(for: "conv_a", subagentsApart: false).openSession("conv_child")
     #expect(window.strip.map(\.canMoveToNewWindow) == [false, true])
 
-    // The overview's rows carry each tab's menu, after the list's own first row.
+    // The overview's rows carry each tab's menu.
     let strip = try #require(window.tabs.strip)
     let screen = OffscreenWindow(
       TabOverviewSheet(state: strip.state, actions: strip.actions) {}, width: 600, height: 600)
     defer { screen.close() }
     let title = "Move Tab to New Window"
-    #expect(!menuTitles(try contextMenu(ofListRow: 1, in: screen)).contains(title))
-    try screen.choose(title, in: try contextMenu(ofListRow: 2, in: screen))
+    #expect(!menuTitles(try overviewMenu(for: strip.state.tabs[0].id, in: screen)).contains(title))
+    try screen.choose(title, in: try overviewMenu(for: strip.state.tabs[1].id, in: screen))
     #expect(windows.sessions == ["conv_child"])
     #expect(group.tabs.map(\.id) == [chat.id], "the tab left this window")
     #expect(group.closed.isEmpty, "it moved: Reopen Closed Tab has nothing to bring back")

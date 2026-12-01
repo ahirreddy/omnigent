@@ -27,11 +27,8 @@
     private let title = NSTextField(labelWithString: "")
     private let icon = MacTabFaceIcon()
     private let audio = NSImageView()
-    private let status = NSImageView()
-    private var spinner: NSProgressIndicator?
-    private var live: LoopingLayerHost?
-    private var statusWidth: CGFloat = 0
-    private var lastMark: TabStatus?
+    private let mark = MacTabStatusViews()
+    private var statusWidth: CGFloat { mark.width }
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -41,7 +38,7 @@
       title.maximumNumberOfLines = 1
       audio.image = Self.symbol("speaker.wave.2.fill", size: 10)
       audio.contentTintColor = .secondaryLabelColor
-      for child in [icon, title, audio, status] {
+      for child in [icon, title, audio, mark.image] {
         addSubview(child)
         child.setAccessibilityElement(false)
       }
@@ -66,65 +63,8 @@
         title.textColor = face.selected ? .labelColor : .secondaryLabelColor
       }
       audio.isHidden = !face.marks.audio
-      showMark(face.marks.status, environment: environment)
+      mark.show(face.marks.status, in: self, environment: environment)
       needsLayout = true
-    }
-
-    private func showActivity(_ mark: TabStatus, environment: EnvironmentValues) {
-      if mark == .terminalActivity {
-        let host = live ?? LoopingLayerHost()
-        if live == nil {
-          addSubview(host)
-          live = host
-        }
-        let shape = LoopingShape.dot(diameter: 7)
-        host.configure(
-          shape: shape, motion: .fade(low: 0.3, duration: 0.7),
-          colors: LoopingColors(Theme.running, for: shape, in: environment),
-          isAnimating: !environment.accessibilityReduceMotion && environment.appearsActive
-            && environment.windowIsActive)
-      } else if let live {
-        live.removeFromSuperview()
-        self.live = nil
-      }
-      let spinning = mark == .running || mark == .loading
-      if spinning && spinner == nil {
-        let indicator = NSProgressIndicator()
-        indicator.style = .spinning
-        indicator.controlSize = .mini
-        indicator.isDisplayedWhenStopped = false
-        addSubview(indicator)
-        indicator.startAnimation(nil)
-        spinner = indicator
-      } else if !spinning, let spinner {
-        spinner.stopAnimation(nil)
-        spinner.removeFromSuperview()
-        self.spinner = nil
-      }
-    }
-
-    private func showMark(_ mark: TabStatus, environment: EnvironmentValues) {
-      showActivity(mark, environment: environment)
-      status.isHidden = spinner != nil || mark == .terminalActivity || mark == .none
-      switch mark {
-      case .needsYou, .unread:
-        if lastMark != mark { status.image = Self.dot }
-        status.contentTintColor = NSColor(
-          (mark == .needsYou ? Theme.attention : Theme.unread).resolve(in: environment))
-        statusWidth = 7
-      case .failed, .exited:
-        if lastMark != mark {
-          status.image = Self.symbol(
-            mark == .failed ? "exclamationmark.triangle.fill" : "stop.circle", size: 10)
-        }
-        status.contentTintColor =
-          mark == .failed ? NSColor(Theme.failure.resolve(in: environment)) : .secondaryLabelColor
-        statusWidth = 12
-      case .running, .loading: statusWidth = 12
-      case .terminalActivity: statusWidth = 7
-      case .none: statusWidth = 0
-      }
-      lastMark = mark
     }
 
     override func layout() {
@@ -147,9 +87,7 @@
       if statusWidth > 0 {
         trailing -= statusWidth
         let statusSlot = slot(trailing, width: statusWidth, height: statusWidth)
-        status.frame = statusSlot
-        spinner?.frame = statusSlot
-        live?.frame = statusSlot
+        mark.layout(in: statusSlot)
       }
       if !audio.isHidden {
         if statusWidth > 0 { trailing -= Theme.Spacing.extraSmall }
@@ -170,14 +108,5 @@
         .withSymbolConfiguration(.init(pointSize: size, weight: weight))
     }
 
-    private static let dot: NSImage = {
-      let image = NSImage(size: NSSize(width: 7, height: 7), flipped: false) { rect in
-        NSColor.black.setFill()
-        NSBezierPath(ovalIn: rect).fill()
-        return true
-      }
-      image.isTemplate = true
-      return image
-    }()
   }
 #endif

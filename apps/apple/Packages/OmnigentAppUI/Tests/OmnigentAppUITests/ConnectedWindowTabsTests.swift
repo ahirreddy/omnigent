@@ -94,8 +94,8 @@ extension ConnectedWindowFlowTests {
 
     // The rename prompt is the connected window's; its Rename button answers it.
     SystemSideEffects.answer(alert: .alertFirstButtonReturn, for: mounted.screen.window)
-    // The chat's row follows the list's own first row.
-    let menu = try contextMenu(ofListRow: 1, in: overview)
+    let tab = try #require(mounted.session.tabs.group("conv_a").selected)
+    let menu = try overviewMenu(for: tab.id, in: overview)
     let rename = try #require(menu.items.firstIndex { $0.title == "Rename Session\u{2026}" })
     menu.performActionForItem(at: rename)
     // The prompt opens on the session's title.

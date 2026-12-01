@@ -116,6 +116,33 @@ public struct TabOverviewSheet: View {
   /// The sheet.
   public var body: some View {
     NavigationStack {
+      overviewList
+        .overlay {
+          if state.tabs.isEmpty && (state.recentlyClosed.isEmpty || actions.reopenClosed == nil) {
+            ContentUnavailableView(
+              "No Tabs", systemImage: "square.on.square",
+              description: Text("Open a session from the sidebar, or start a new tab."))
+          }
+        }
+        .searchable(text: $query, prompt: "Search tabs")
+        .navigationTitle("Tabs")
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Done", action: dismiss)
+              .accessibilityIdentifier("tab-overview-done")
+          }
+        }
+    }
+    #if os(macOS)
+      .frame(minWidth: 420, minHeight: 420)
+    #endif
+    .accessibilityIdentifier("tab-overview-sheet")
+  }
+
+  @ViewBuilder private var overviewList: some View {
+    #if os(macOS)
+      MacTabOverviewCollection(state: state, matches: matches, actions: actions, dismiss: dismiss)
+    #else
       List {
         Section {
           ForEach(matches) { tab in row(tab) }
@@ -139,68 +166,52 @@ public struct TabOverviewSheet: View {
           }
         }
       }
-      .overlay {
-        if state.tabs.isEmpty && (state.recentlyClosed.isEmpty || actions.reopenClosed == nil) {
-          ContentUnavailableView(
-            "No Tabs", systemImage: "square.on.square",
-            description: Text("Open a session from the sidebar, or start a new tab."))
-        }
-      }
-      .searchable(text: $query, prompt: "Search tabs")
-      .navigationTitle("Tabs")
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done", action: dismiss)
-            .accessibilityIdentifier("tab-overview-done")
-        }
-      }
-    }
-    #if os(macOS)
-      .frame(minWidth: 420, minHeight: 420)
     #endif
-    .accessibilityIdentifier("tab-overview-sheet")
   }
 
-  private func row(_ tab: TabItemState) -> some View {
-    Button {
-      actions.select(tab.id)
-      dismiss()
-    } label: {
-      HStack(spacing: Theme.Spacing.medium) {
-        TabIcon(tab: tab, isSelected: tab.id == state.selectedID)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(tab.displayTitle).lineLimit(1)
-          Text(Self.detail(tab))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+  #if !os(macOS)
+    private func row(_ tab: TabItemState) -> some View {
+      Button {
+        actions.select(tab.id)
+        dismiss()
+      } label: {
+        HStack(spacing: Theme.Spacing.medium) {
+          TabIcon(tab: tab, isSelected: tab.id == state.selectedID)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(tab.displayTitle).lineLimit(1)
+            Text(Self.detail(tab))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+          Spacer(minLength: 0)
+          if tab.isPinned {
+            Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
+              .accessibilityLabel("Pinned")
+          }
+          TabStatusMark(status: tab.status)
+          if tab.id == state.selectedID {
+            Image(systemName: "checkmark").foregroundStyle(.primary)
+              .accessibilityLabel("Selected")
+          }
         }
-        Spacer(minLength: 0)
-        if tab.isPinned {
-          Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
-            .accessibilityLabel("Pinned")
-        }
-        TabStatusMark(status: tab.status)
-        if tab.id == state.selectedID {
-          Image(systemName: "checkmark").foregroundStyle(.primary)
-            .accessibilityLabel("Selected")
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .swipeActions {
+        if tab.isClosable {
+          Button("Close", systemImage: "xmark", role: .destructive) { actions.close(tab.id) }
         }
       }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .swipeActions {
-      if tab.isClosable {
-        Button("Close", systemImage: "xmark", role: .destructive) { actions.close(tab.id) }
+      .contextMenu {
+        TabContextMenu(
+          tab: tab, actions: actions, canCloseToRight: state.unpinned.last?.id != tab.id,
+          isSplit: state.split != nil, numberedPanes: state.numberedPanes)
       }
+      .accessibilityIdentifier("tab-overview-row-\(tab.id)")
     }
-    .contextMenu {
-      TabContextMenu(
-        tab: tab, actions: actions, canCloseToRight: state.unpinned.last?.id != tab.id,
-        isSplit: state.split != nil, numberedPanes: state.numberedPanes)
-    }
-    .accessibilityIdentifier("tab-overview-row-\(tab.id)")
-  }
+
+  #endif
 
   /// The row's second line: the pane in a split window, the live state ("Needs you",
   /// "Running"), then the subtitle (the agent and project) or the kind.

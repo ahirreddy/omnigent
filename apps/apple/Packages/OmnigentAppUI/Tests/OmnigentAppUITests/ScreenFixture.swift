@@ -87,6 +87,16 @@ func menu<Content: View>(
   return menu
 }
 
+/// The tab overview's menu for a visible open tab.
+@MainActor
+func overviewMenu<Content: View>(for id: String, in screen: OffscreenWindow<Content>) throws
+  -> NSMenu
+{
+  let row = try #require(
+    screen.allViews.first { $0.accessibilityIdentifier() == "tab-overview-row-\(id)" })
+  return try #require(screen.contextMenu(of: row))
+}
+
 /// The context menu of a row of the screen's first list, as a right click on the row opens it.
 @MainActor
 func contextMenu<Content: View>(

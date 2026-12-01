@@ -25,8 +25,9 @@
   @Suite("Tabs: the overview sheet", .serialized)
   @MainActor
   struct TabsOverviewSheetTests {
-    /// The list's first row is its untitled section's.
-    static let firstTabRow = 1
+    private func overviewRow(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> NSView {
+      try #require(screen.allViews.first { $0.accessibilityIdentifier() == id })
+    }
 
     private func sheet(_ state: TabsState, spy: TabSpy, actions: TabActions? = nil)
       -> OffscreenWindow<AnyView>
@@ -59,7 +60,7 @@
       let spy = TabSpy()
       let screen = sheet(TabFixture.pair, spy: spy)
       defer { screen.close() }
-      try screen.clickRow(Self.firstTabRow + 1)
+      try screen.click(overviewRow("tab-overview-row-two", in: screen))
       #expect(spy.calls == ["select two", "dismissed"])
     }
 
@@ -83,7 +84,8 @@
       let spy = TabSpy()
       let screen = rootSheet(TabFixture.pair, spy: spy)
       defer { screen.close() }
-      let menu = try #require(try screen.menu(ofRow: Self.firstTabRow))
+      let menu = try #require(
+        try screen.contextMenu(of: overviewRow("tab-overview-row-one", in: screen)))
       try screen.choose("Close Other Tabs", in: menu)
       #expect(spy.calls == ["close others one"])
     }
@@ -92,9 +94,11 @@
     func closeRightInMenu() throws {
       let screen = rootSheet(TabFixture.pair, spy: TabSpy())
       defer { screen.close() }
-      let first = try #require(try screen.menu(ofRow: Self.firstTabRow))
+      let first = try #require(
+        try screen.contextMenu(of: overviewRow("tab-overview-row-one", in: screen)))
       #expect(first.item(named: "Close Tabs to the Right")?.isEnabled == true)
-      let last = try #require(try screen.menu(ofRow: Self.firstTabRow + 1))
+      let last = try #require(
+        try screen.contextMenu(of: overviewRow("tab-overview-row-two", in: screen)))
       #expect(last.item(named: "Close Tabs to the Right")?.isEnabled == false)
     }
 
@@ -112,8 +116,9 @@
       defer { screen.close() }
       #expect(try screen.shows("Recently Closed"))
       #expect(try screen.shows("Closed0"))
-      // The two sections, New Tab, ten tabs and Reopen.
-      #expect(try #require(screen.list).numberOfRows == 14)
+      // New Tab, the recent heading, ten tabs and Reopen.
+      let collection = try #require(screen.allViews.compactMap { $0 as? NSCollectionView }.first)
+      #expect(collection.numberOfItems(inSection: 0) == 13)
     }
 
     @Test("Reopen brings a tab back and closes the sheet")
@@ -125,7 +130,7 @@
         ),
         spy: spy)
       defer { screen.close() }
-      try screen.clickControl(at: screen.controlFrames.count - 2)
+      try screen.click(overviewRow("tab-overview-reopen", in: screen))
       #expect(spy.calls == ["reopen", "dismissed"])
     }
 
@@ -157,8 +162,7 @@
       let screen = sheet(TabFixture.pair, spy: spy)
       defer { screen.close() }
       #expect(try screen.shows("New Tab"))
-      // The row after the tabs, above Done.
-      try screen.clickControl(at: screen.controlFrames.count - 2)
+      try screen.click(overviewRow("tab-overview-new", in: screen))
       #expect(spy.calls == ["new tab", "dismissed"])
     }
 
