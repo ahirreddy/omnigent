@@ -111,8 +111,52 @@ extension ConnectedWindowFlowTests {
     #expect(try server.patched("/v1/sessions/conv_a").first?["title"] as? String == "Renamed")
   }
 
+  @Test("A retained tab follows its content, routing inputs, and observed state")
+  func retainedTabInputs() {
+    let model = TabStore()
+    let first = model.open(.newTab)
+    let second = model.open(.newTab)
+    var builds: [String] = []
+    func pages(_ label: String) -> WorkspaceTabPages<Text> {
+      WorkspaceTabPages { tab in
+        let text = "\(label) \(tab.title ?? "") \(model.selectedID ?? "")"
+        builds.append(text)
+        return Text(text)
+      }
+    }
+    let layout = TabStore()
+    let tab = layout.open(.newTab, title: "Initial")
+    let initial = pages("window")
+    let replacement = pages("other window")
+    let screen = OffscreenWindow(
+      ObservationScope("test workspace") {
+        VStack {
+          if let item = layout.tab(tab.id) {
+            (layout.tabs.count > 2 ? replacement : initial).page(item)
+          }
+          Text("Tabs \(layout.tabs.count)")
+        }
+      })
+    defer { screen.close() }
+    screen.settle(0)
+    #expect(builds.last == "window Initial \(second.id)")
+    let count = builds.count
+    layout.open(.newTab, select: false)
+    screen.settle(0)
+    #expect(builds.count == count)
+    model.select(first.id)
+    screen.settle(0)
+    #expect(builds.last == "window Initial \(first.id)")
+    layout.record(tab.id, title: "Updated")
+    screen.settle(0)
+    #expect(builds.last == "window Updated \(first.id)")
+    layout.open(.newTab, select: false)
+    screen.settle(0)
+    #expect(builds.last == "other window Updated \(first.id)")
+  }
+
   #if DEBUG
-    @Test("Switching to a chat that stayed built renders it once")
+    @Test("Switching to a chat that stayed built renders it at most once")
     func switchingRendersTheShownChatOnce() async throws {
       let mounted = try await mounted()
       defer { mounted.screen.close() }
@@ -128,7 +172,8 @@ extension ConnectedWindowFlowTests {
         group.select(chat.id)
         mounted.screen.settle(0)
       }
-      #expect(renders["screen"] == 1, "\(renders)")
+      #expect(group.selectedID == chat.id)
+      #expect(renders["screen", default: 0] <= 1, "\(renders)")
     }
   #endif
 

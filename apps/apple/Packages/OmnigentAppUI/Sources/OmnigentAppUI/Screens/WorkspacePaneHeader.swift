@@ -1,6 +1,30 @@
 import OmnigentUIComponents
 import SwiftUI
 
+/// Retains the window's content builder while only pane placement or selection changes.
+final class WorkspaceTabPages<Content: View> {
+  private let content: (AppTab) -> Content
+
+  init(@ViewBuilder content: @escaping (AppTab) -> Content) {
+    self.content = content
+  }
+
+  func page(_ tab: AppTab) -> some View {
+    Page(tab: tab, pages: self).equatable()
+  }
+
+  private struct Page: View, Equatable {
+    let tab: AppTab
+    let pages: WorkspaceTabPages
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+      left.tab == right.tab && left.pages === right.pages
+    }
+
+    var body: some View { pages.content(tab).countsRenders("tab") }
+  }
+}
+
 /// Keep tab content mounted as panes are shown and hidden.
 struct WorkspacePane<Content: View>: View {
   let tab: AppTab

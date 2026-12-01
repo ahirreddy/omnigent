@@ -89,15 +89,15 @@ public struct ConnectedServerView: View {
   /// The connected server’s sidebar and selected destination.
   public var body: some View {
     let tabs = windowTabs
-    // The sidebar, the strip and the detail read their state where they show it: a session's
-    // row, a tab's title, the shown tab or the selection that changes then renders that part,
-    // not the window.
+    let pages = WorkspaceTabPages { tabContent($0, routes: tabs) }
+    // The sidebar, strip and detail each read their own state. The tab pages share the window's
+    // routing inputs until the window itself changes.
     AppShell(
       sidebar: { sidebarState }, selection: selectionBinding, searchText: { searchBinding },
       actions: sidebarActions, tabs: strip(of: tabs),
       detail: {
         ObservationScope("detail") {
-          tabDetail
+          tabDetail(pages)
             .modifier(SessionlessNewTab(tabs: tabs, isPresented: $showsNewTabSessions))
             .safeAreaInset(edge: .top, spacing: 0) {
               VStack(spacing: 0) {
@@ -308,7 +308,7 @@ extension ConnectedServerView {
   }
 
   /// Keeps session tabs mounted beneath session-less pages and split panes.
-  @ViewBuilder private var tabDetail: some View {
+  @ViewBuilder private func tabDetail<Page: View>(_ pages: WorkspaceTabPages<Page>) -> some View {
     let tabs = session.tabs
     let routes = windowTabs
     let store = tabs.current
@@ -326,7 +326,7 @@ extension ConnectedServerView {
           actions: store.map(routes.actions) ?? TabActions()
         ) { tab in
           WorkspacePane(tab: tab, store: store, session: session, browser: tabContext.browser) {
-            ObservationScope("tab") { tabContent(tab, routes: routes) }
+            pages.page(tab)
           }
         }
         if store == nil, page == nil { detail(tabs.page).zIndex(1) }
