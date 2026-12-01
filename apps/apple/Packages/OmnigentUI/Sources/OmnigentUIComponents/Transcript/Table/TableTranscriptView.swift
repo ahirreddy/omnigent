@@ -39,8 +39,9 @@
       let actions = environmentRelay.publish(self.actions)
       wireController()
       return TranscriptTableRowsContent(
-        state: state, liveRows: liveRows, pacer: pacer, layout: layout, controller: controller,
-        actions: actions, rail: rail, keys: keys
+        content: TranscriptTableInputs(
+          state: state, liveRows: liveRows, pacer: pacer, layout: layout, controller: controller,
+          actions: actions, rail: rail, keys: keys, isCLI: appearance.isCLI)
       )
       .modifier(
         TranscriptEnvironment(
@@ -172,6 +173,11 @@
   @Observable
   final class TranscriptTableKeys {
     var hasUserMessages = false
+    struct Displayed: Equatable {
+      let session: String
+      let revision: UInt64
+    }
+    var focusedRevision: Displayed?
   }
 
   #if os(macOS)
@@ -204,80 +210,72 @@
     }
   }
 
-  /// The table's rows, read in this view's own body (paced, as the stack's are), so a row
-  /// change updates the table and not the scroll view's modifiers and overlays.
   private struct TranscriptTableRowsContent: View {
-    let state: ConversationViewState
-    let liveRows: LiveTranscriptRows?
-    let pacer: TranscriptRowsPacer
-    let layout: TranscriptLayoutMemo
-    let controller: TranscriptListController
-    let actions: ConversationActions
-    let rail: TurnRailModel
-    let keys: TranscriptTableKeys
-    @Environment(\.transcriptAppearance) private var appearance
+    let content: TranscriptTableInputs
     @Environment(\.accessibilityEnabled) private var isReadByAssistiveClient
 
     var body: some View {
-      let state = pacer.state(state, reading: liveRows)
-      pacer.warmup.warm(state.rows)
-      let isCLI = appearance.isCLI
-      let rows = layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
-      let focus = messageFocus(state, rows: rows)
-      controller.locateMessage = focus.locate
-      return TranscriptTableList(
-        rows: rows, state: state, actions: actions, isCLI: isCLI, controller: controller
-      )
-      .background {
-        TranscriptTableEnvironmentFeed(controller: controller).frame(width: 0, height: 0)
-      }
-      .onChange(of: layout.turns(for: state), initial: true) { _, turns in
-        rail.setTurns(turns)
-        controller.reportVisibleRows(force: true)
-      }
-      #if os(macOS)
-        .onChange(of: isReadByAssistiveClient, initial: true) { _, isRead in
-          controller.setReadByAssistiveClient(isRead)
+      TranscriptTableList(content: content)
+        .background {
+          TranscriptTableEnvironmentFeed(controller: content.controller).frame(width: 0, height: 0)
+          TranscriptTableFocusWatch(content: content).frame(width: 0, height: 0)
         }
-      #endif
-      // Previous and next need a second message to move between.
-      .onChange(of: state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2, initial: true)
-      { _, several in
-        if keys.hasUserMessages != several { keys.hasUserMessages = several }
+        #if os(macOS)
+          .onChange(of: isReadByAssistiveClient, initial: true) { _, isRead in
+            content.controller.setReadByAssistiveClient(isRead)
+          }
+        #endif
+        .modifier(TableShownWatch(list: content))
+        .countsRenders("rows")
+    }
+  }
+
+  /// Only a pending message link needs the SwiftUI navigation modifier to observe live rows.
+  private struct TranscriptTableFocusWatch: View {
+    let content: TranscriptTableInputs
+    @Environment(\.transcriptFocus) private var focus
+
+    var body: some View {
+      if focus?.messageID(in: content.state.header.id) != nil {
+        let state = displayedState
+        let rows = content.rows(for: state)
+        Color.clear.modifier(
+          TranscriptMessageFocus(
+            state: state, pages: content.actions.loadOlder != nil,
+            locate: content.locator(for: state, rows: rows),
+            readRows: { [liveRows = content.liveRows, state = content.state] in
+              liveRows?.read() ?? (rows: state.rows, revision: state.revision)
+            },
+            loadOlder: { [actions = content.actions] in actions.loadOlder?() },
+            show: { [controller = content.controller] in controller.show($0, at: .center) })
+        )
+        .id(state.header.id)
       }
-      .modifier(PacedWhileShown(pacer: pacer))
-      .modifier(TableShownWatch(controller: controller))
-      .modifier(focus)
-      .countsRenders("rows")
     }
 
-    /// Lands a `?message=` link on its row, found among the rows this list shows; a row the
-    /// table does not have yet is shown once it does.
-    private func messageFocus(_ state: ConversationViewState, rows: TranscriptTableRows)
-      -> TranscriptMessageFocus
-    {
-      TranscriptMessageFocus(
-        state: state, pages: actions.loadOlder != nil,
-        locate: { [weak controller, layout] messageID in
-          controller?.model.directMessageID(messageID, in: rows)
-            ?? TranscriptFocus.entryID(forMessage: messageID, in: layout.entries(for: state))
-        },
-        readRows: { [liveRows] in
-          liveRows?.read() ?? (rows: state.rows, revision: state.revision)
-        },
-        loadOlder: { [actions] in actions.loadOlder?() },
-        show: { [controller] in controller.show($0, at: .center) })
+    /// A link can arrive while a newer history page is still waiting for the native list.
+    private var displayedState: ConversationViewState {
+      _ = content.keys.focusedRevision
+      var state = content.state
+      if let displayed = content.controller.state, displayed.header.id == state.header.id {
+        state.rows = displayed.rows
+        state.revision = displayed.revision
+      } else {
+        state.rows = []
+        state.revision = 0
+      }
+      return state
     }
   }
 
   /// Tells the controller when the tab hides and shows, without the row list reading it.
   private struct TableShownWatch: ViewModifier {
-    let controller: TranscriptListController
+    let list: TranscriptTableInputs
     @Environment(\.isTabContentHidden) private var isHidden
 
     func body(content: Content) -> some View {
       content.onChange(of: isHidden, initial: true) { _, isHidden in
-        controller.setShown(!isHidden)
+        list.setShown(!isHidden)
       }
     }
   }
@@ -298,17 +296,11 @@
     }
   }
 
-  /// The controller's scroll view in the SwiftUI tree; each update hands it the rows.
   private struct TranscriptTableList {
-    let rows: TranscriptTableRows
-    let state: ConversationViewState
-    let actions: ConversationActions
-    let isCLI: Bool
-    let controller: TranscriptListController
+    let content: TranscriptTableInputs
 
-    func update(in environment: EnvironmentValues) {
-      controller.update(
-        rows: rows, state: state, actions: actions, isCLI: isCLI, environment: environment)
+    func makeCoordinator() -> TranscriptTableUpdates {
+      TranscriptTableUpdates(controller: content.controller)
     }
   }
 
@@ -340,13 +332,12 @@
     }
 
     extension TranscriptTableList: NSViewRepresentable {
-      func makeCoordinator() -> TranscriptListController { controller }
-
-      static func dismantleNSView(_ view: NSScrollView, coordinator: TranscriptListController) {
-        coordinator.saveReadingPlace()
+      static func dismantleNSView(_ view: NSScrollView, coordinator: TranscriptTableUpdates) {
+        coordinator.controller.saveReadingPlace()
+        coordinator.detach()
       }
 
-      func makeNSView(context: Context) -> NSScrollView { controller.scrollView }
+      func makeNSView(context: Context) -> NSScrollView { content.controller.scrollView }
 
       /// It fills a size it is offered, with no layout of the scroll view's own; anything else
       /// asks the scroll view as before.
@@ -360,7 +351,7 @@
       }
 
       func updateNSView(_ view: NSScrollView, context: Context) {
-        update(in: context.environment)
+        context.coordinator.update(content, environment: context.environment)
       }
     }
   #else
@@ -375,17 +366,16 @@
     }
 
     extension TranscriptTableList: UIViewRepresentable {
-      func makeCoordinator() -> TranscriptListController { controller }
-
-      static func dismantleUIView(_ view: UICollectionView, coordinator: TranscriptListController) {
-        coordinator.dismissQuote()
-        coordinator.saveReadingPlace()
+      static func dismantleUIView(_ view: UICollectionView, coordinator: TranscriptTableUpdates) {
+        coordinator.controller.dismissQuote()
+        coordinator.controller.saveReadingPlace()
+        coordinator.detach()
       }
 
-      func makeUIView(context: Context) -> UICollectionView { controller.collectionView }
+      func makeUIView(context: Context) -> UICollectionView { content.controller.collectionView }
 
       func updateUIView(_ view: UICollectionView, context: Context) {
-        update(in: context.environment)
+        context.coordinator.update(content, environment: context.environment)
       }
     }
   #endif

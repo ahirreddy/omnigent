@@ -73,6 +73,43 @@
       #expect(viewport.fractionRead < 0.5, "the oldest page's second turn is in view")
     }
 
+    @Test(
+      "A state-backed table lands on a linked message when its row and completed read arrive together"
+    )
+    func tableMessageLinkOnCompletedPage() async throws {
+      let target = "u1"
+      let focus = TranscriptFocus.linking(to: target)
+      let conversation = session(hasMore: true)
+      let window = transcriptScreen(
+        TableTranscriptHost(conversation: conversation, actions: pagingActions, rows: nil)
+          .environment(\.transcriptFocus, focus),
+        width: Self.width, height: Self.height)
+      defer { window.close() }
+      #expect(await window.waitUntil { log.entries == ["older"] })
+      let table = try #require(
+        TranscriptScrollDriver(screen: window).scrollView?.documentView as? NSTableView)
+      let controller = try #require(table.delegate as? TranscriptTableController)
+      #expect(controller.model.index(of: target) == nil)
+      #expect(focus.messageID(in: TranscriptFixture.header.id) == target)
+      #expect(focus.flashedRowID == nil)
+
+      var page = conversation.state
+      page.rows.insert(contentsOf: TranscriptFixture.turns(2), at: 0)
+      page.revision += 1
+      page.historyReads += 1
+      page.hasMoreHistory = false
+      conversation.state = page
+
+      #expect(await window.waitUntil { focus.flashedRowID == target })
+      #expect(focus.messageID(in: TranscriptFixture.header.id) == nil)
+      #expect(
+        await window.waitUntil {
+          guard let index = controller.model.index(of: target) else { return false }
+          return table.rect(ofRow: index).intersects(controller.clipView.bounds)
+        })
+      #expect(log.entries == ["older"])
+    }
+
     @Test("Over live rows, a link to a message that doesn't exist reads to the first, then stops")
     func liveMessageLinkMissing() async throws {
       let focus = TranscriptFocus.linking(to: "gone")

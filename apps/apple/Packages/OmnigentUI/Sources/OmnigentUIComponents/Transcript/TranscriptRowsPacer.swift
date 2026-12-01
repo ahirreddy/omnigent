@@ -3,12 +3,7 @@ import Observation
 import OmnigentPlatform
 import os
 
-/// Hands the transcript its rows at most once per ``interval``. A streamed reply changes the
-/// rows for every delta (30 or more a second), and each change costs a whole SwiftUI update of
-/// the transcript; the first change after a quiet spell shows at once, the rest of a burst
-/// together on the next tick. While the transcript is out of view (a kept tab) it stops reading
-/// until it shows again. A conversation's first page of rows waits (briefly) until its newest
-/// answers are parsed off the main actor (``MarkdownWarmup``), so its first frame only lays out.
+/// Coalesces streamed changes, pauses hidden lists, and warms the first history page.
 @MainActor
 @Observable
 final class TranscriptRowsPacer {
@@ -23,12 +18,13 @@ final class TranscriptRowsPacer {
   private(set) var isPreparing = false
   /// Parses the rows' markdown in the background, ahead of their first render.
   @ObservationIgnored private(set) var warmup = MarkdownWarmup()
+  @ObservationIgnored weak var nativeList: (any TranscriptRowsSubscriber)?
   @ObservationIgnored private var hasPrepared = false
   @ObservationIgnored private var latest: Rows = ([], 0)
   @ObservationIgnored private var sessionID: String?
   @ObservationIgnored private var observation = 0
   @ObservationIgnored private var reader: LiveTranscriptRows?
-  @ObservationIgnored private var isShown = true
+  @ObservationIgnored private(set) var isShown = true
   @ObservationIgnored private var isStale = false
   @ObservationIgnored private var isHeld = false
   @ObservationIgnored private var lastPublished: ContinuousClock.Instant?
@@ -48,20 +44,25 @@ final class TranscriptRowsPacer {
 
   /// The rows to render. Call it from the transcript's body, which is then told about the next
   /// update.
-  /// - Parameter reader: Reads the rows.
+  /// - Parameters:
+  ///   - reader: Reads the rows.
+  ///   - trackingPublications: Whether this read observes the next paced publication.
   /// - Returns: The rows as of the last update.
-  func rows(from reader: LiveTranscriptRows) -> Rows {
+  func rows(from reader: LiveTranscriptRows, trackingPublications: Bool = true) -> Rows {
     self.reader = reader
     if lastPublished == nil {
       latest = track(reader)
       lastPublished = clock.now
     }
-    _ = published
+    if trackingPublications { _ = published }
     return latest
   }
 
   /// The state with the live rows, when the transcript reads them itself.
-  func state(_ state: ConversationViewState, reading liveRows: LiveTranscriptRows?)
+  func state(
+    _ state: ConversationViewState, reading liveRows: LiveTranscriptRows?,
+    trackingPublications: Bool = true
+  )
     -> ConversationViewState
   {
     if sessionID != state.header.id {
@@ -73,7 +74,7 @@ final class TranscriptRowsPacer {
       return state
     }
     var state = state
-    let live = rows(from: liveRows)
+    let live = rows(from: liveRows, trackingPublications: trackingPublications)
     state.rows = live.rows
     state.revision = live.revision
     if isPreparing { state.isHydrating = true }
@@ -184,6 +185,7 @@ final class TranscriptRowsPacer {
     if latest.rows.isEmpty, !hasPrepared, let ready = warmup.warm(reader.read().rows) {
       hasPrepared = true
       isPreparing = true
+      nativeList?.rowsDidChange()
       let limit = preparingLimit
       pending = Task { [weak self] in
         await Self.wait(for: ready, atMost: limit)
@@ -197,6 +199,7 @@ final class TranscriptRowsPacer {
     latest = track(reader)
     lastPublished = clock.now
     published += 1
+    nativeList?.rowsDidChange()
     PerformanceSignposts.transcript.emitEvent("rows published")
   }
 
@@ -214,6 +217,12 @@ final class TranscriptRowsPacer {
       }
     }
   }
+}
+
+@MainActor
+protocol TranscriptRowsSubscriber: AnyObject {
+  func flushPendingRows()
+  func rowsDidChange()
 }
 
 /// Resumes a continuation the first time it is asked to.

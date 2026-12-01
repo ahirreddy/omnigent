@@ -2,12 +2,75 @@
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
+  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   extension TranscriptTableScrollingTests {
+    @Test("Replacing and detaching the native list routes only its current session's updates")
+    func nativeUpdatesSwitchAndDetach() async throws {
+      let source = LiveRowsSource([TranscriptFixture.user("first")])
+      let nextSource = LiveRowsSource([TranscriptFixture.user("second")])
+      let initialState = LiveConversation.rowless(hasMore: false).state
+      let controller = TranscriptTableController()
+      let pacer = TranscriptRowsPacer(interval: .zero)
+      let updates = TranscriptTableUpdates(controller: controller)
+      let layout = TranscriptLayoutMemo()
+      let rail = TurnRailModel()
+      let keys = TranscriptTableKeys()
+      func content(for session: String, from source: LiveRowsSource) -> TranscriptTableInputs {
+        var state = initialState
+        state.header.id = session
+        return TranscriptTableInputs(
+          state: state, liveRows: source.reader, pacer: pacer, layout: layout,
+          controller: controller,
+          actions: ConversationActions(), rail: rail, keys: keys, isCLI: false)
+      }
+      let window = transcriptScreen(Color.clear)
+      defer { window.close() }
+      updates.update(content(for: "a", from: source), environment: EnvironmentValues())
+      source.prepend([TranscriptFixture.user("old-page")])
+      let next = content(for: "b", from: nextSource)
+      updates.update(next, environment: EnvironmentValues())
+      #expect(controller.model.index(of: "first") == nil)
+      #expect(controller.model.index(of: "second") != nil)
+      nextSource.prepend([TranscriptFixture.user("new-page")])
+      #expect(
+        await window.waitUntil {
+          keys.hasUserMessages && rail.turns.map(\.id) == ["new-page", "second"]
+        })
+      #expect(controller.model.index(of: "new-page") != nil)
+      #expect(controller.model.index(of: "old-page") == nil)
+
+      next.setShown(false)
+      nextSource.prepend([TranscriptFixture.user("hidden-page")])
+      #expect(controller.model.index(of: "hidden-page") == nil)
+      next.setShown(true)
+      #expect(controller.model.index(of: "hidden-page") != nil)
+      let published = pacer.published
+      updates.detach()
+      nextSource.prepend([TranscriptFixture.user("after-detach")])
+      #expect(await window.waitUntil { pacer.published > published })
+      #expect(controller.model.index(of: "after-detach") == nil)
+    }
+
+    @Test("The native list preserves the reading anchor when the live source prepends a page")
+    func nativeListReceivesHistory() async throws {
+      let source = LiveRowsSource(TranscriptFixture.turns(24, startingAt: 20))
+      let conversation = LiveConversation.rowless(hasMore: true)
+      let (driver, controller) = try await screen(conversation, rows: source)
+      let window = driver.screen
+      defer { window.close() }
+      try scroll(window, driver, to: driver.offset / 2)
+      let anchor = try #require(controller.readingAnchor())
+      source.prepend(TranscriptFixture.turns(2, startingAt: 4))
+      #expect(await window.waitUntil { controller.model.index(of: "u4") != nil })
+      #expect(controller.state?.revision == source.revision)
+      #expect(isReading(anchor, controller))
+    }
+
     @Test(
       "Restoring a measured page defers offscreen sizing, and an unmeasured page sizes its landing",
       arguments: [false, true])

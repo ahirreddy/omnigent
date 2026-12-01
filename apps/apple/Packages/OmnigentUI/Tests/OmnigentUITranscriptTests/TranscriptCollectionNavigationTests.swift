@@ -8,6 +8,55 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionScrollingTests {
+    @Test("The kept collection reveals held rows immediately and updates its message navigation")
+    func keptCollectionNavigation() async throws {
+      let source = collectionSession(turns: 0)
+      let live = LiveTranscriptRows { (rows: source.state.rows, revision: source.state.revision) }
+      let controller = TranscriptCollectionController()
+      let pacer = TranscriptRowsPacer(interval: .zero)
+      let content = TranscriptTableInputs(
+        state: LiveConversation.rowless(hasMore: false).state, liveRows: live,
+        pacer: pacer, layout: TranscriptLayoutMemo(), controller: controller,
+        actions: ConversationActions(), rail: TurnRailModel(), keys: TranscriptTableKeys(),
+        isCLI: false)
+      let updates = TranscriptTableUpdates(controller: controller)
+      let window = try InProcessWindow(view: controller.collectionView)
+      defer { window.close() }
+      updates.update(content, environment: EnvironmentValues())
+      pacer.hold()
+      source.append(TranscriptFixture.user("second"))
+      await window.settle()
+      #expect(controller.model.index(of: "second") == nil)
+      #expect(content.rail.turns.map(\.id) == ["u-last"])
+      #expect(!content.keys.hasUserMessages)
+
+      pacer.release()
+      content.setShown(false)
+      await window.settle()
+      #expect(controller.model.index(of: "second") == nil)
+      content.setShown(true)
+      #expect(controller.model.index(of: "second") != nil)
+      #expect(controller.collectionView.numberOfItems(inSection: 0) == controller.model.rows.count)
+      await window.settle()
+      #expect(content.rail.turns.map(\.id) == ["u-last", "second"])
+      #expect(content.keys.hasUserMessages)
+
+      source.state.rows.removeLast()
+      source.state.revision += 1
+      await window.settle()
+      #expect(controller.model.index(of: "second") == nil)
+      #expect(content.rail.turns.map(\.id) == ["u-last"])
+      #expect(!content.keys.hasUserMessages)
+
+      pacer.hold()
+      source.append(TranscriptFixture.user("detached"))
+      pacer.release()
+      updates.detach()
+      await window.settle()
+      #expect(controller.model.index(of: "detached") == nil)
+      #expect(!content.keys.hasUserMessages)
+    }
+
     @Test(
       "The UIKit working footer clears its status and height when streaming begins",
       arguments: [false, true])
