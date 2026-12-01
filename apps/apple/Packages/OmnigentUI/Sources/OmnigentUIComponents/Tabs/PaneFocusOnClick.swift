@@ -28,7 +28,7 @@ struct PaneFocusOnClick: ViewModifier {
 
 #if os(macOS)
   /// Calls `onClick` for a mouse-down inside its frame.
-  private struct PaneClickMonitor: NSViewRepresentable {
+  struct PaneClickMonitor: NSViewRepresentable {
     let onClick: @MainActor (CGPoint) -> Void
 
     func makeNSView(context: Context) -> MonitorView {
@@ -57,7 +57,7 @@ struct PaneFocusOnClick: ViewModifier {
         monitor = NSEvent.addLocalMonitorForEvents(
           matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] event in
-          self?.handle(event)
+          self?.handleMouseDown(at: event.locationInWindow, in: event.window)
           return event
         }
       }
@@ -71,9 +71,9 @@ struct PaneFocusOnClick: ViewModifier {
         monitor = nil
       }
 
-      private func handle(_ event: NSEvent) {
-        guard let window = unsafe window, event.window === window else { return }
-        let point = convert(event.locationInWindow, from: nil)
+      func handleMouseDown(at location: NSPoint, in source: NSWindow?) {
+        guard let window = unsafe window, source === window else { return }
+        let point = convert(location, from: nil)
         if bounds.contains(point) { onClick?(point) }
       }
     }

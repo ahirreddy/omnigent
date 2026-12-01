@@ -49,7 +49,16 @@
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: screen.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
             pressure: 1))
-        NSApp.sendEvent(event)
+        if event.window == nil && screen.window.windowNumber <= 0 {
+          // Without a WindowServer backing number AppKit cannot recover the source window.
+          if type == .leftMouseDown || type == .rightMouseDown {
+            for monitor in screen.allViews.compactMap({ $0 as? PaneClickMonitor.MonitorView }) {
+              monitor.handleMouseDown(at: location, in: screen.window)
+            }
+          }
+        } else {
+          NSApp.sendEvent(event)
+        }
       }
       screen.settle(0.02)
     }
