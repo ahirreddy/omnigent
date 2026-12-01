@@ -5,6 +5,12 @@
   struct SearchResultFonts: Equatable {
     let body = CodeTypography.shared.nativeFont(size: 12)
     let gutter = CodeTypography.shared.nativeFont(size: 11)
+    let bold: NSFont
+
+    init() {
+      bold = NSFontManager.shared.convert(body, toHaveTrait: .boldFontMask)
+    }
+
     var rowHeight: CGFloat {
       ceil(max(body.ascender - body.descender, gutter.ascender - gutter.descender)) + 6
     }
@@ -37,8 +43,8 @@
           .font: fonts.body, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
         ])
       if let range = match.match.utf16Range(in: match.text) {
-        text.addAttribute(
-          .backgroundColor, value: NSColor(WorkspaceTheme.matchBackground(scheme)),
+        text.addAttributes(
+          [.backgroundColor: NSColor(WorkspaceTheme.matchBackground(scheme)), .font: fonts.bold],
           range: NSRange(range, in: match.text))
       }
       preview = text

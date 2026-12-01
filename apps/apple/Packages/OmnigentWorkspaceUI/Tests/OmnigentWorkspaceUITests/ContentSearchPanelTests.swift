@@ -255,6 +255,9 @@
       let cell = try row()
       let highlighted = unsafe cell.preview.attribute(.backgroundColor, at: 3, effectiveRange: nil)
       #expect(highlighted != nil)
+      let font = unsafe cell.preview.attribute(.font, at: 3, effectiveRange: nil) as? NSFont
+      #expect(try #require(font).fontDescriptor.symbolicTraits.contains(.bold))
+
       let emoji = unsafe cell.preview.attribute(.backgroundColor, at: 1, effectiveRange: nil)
       #expect(emoji == nil)
       try screen.click(cell)
