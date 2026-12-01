@@ -168,116 +168,21 @@ struct PullRequestList: View {
         "No pull requests", systemImage: "arrow.triangle.pull",
         description: Text("Pull requests created or worked on in this session appear here."))
     } else {
-      List(pullRequests) { request in
-        HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
-          Button {
-            if let select = actions.select {
-              select(request.url)
-            } else if let url = URL(string: request.url) {
-              open?(url)
-            }
-          } label: {
-            row(request)
-          }
-          .buttonStyle(.plain)
-          .help(request.url)
-          .accessibilityIdentifier("pr-\(request.id)")
-          PullRequestRowBadges(extras: rows[request.url])
-          Menu {
-            menu(request)
-          } label: {
-            Image(systemName: "ellipsis.circle")
-              .accessibilityLabel("Actions for \(request.numberLabel)")
-          }
-          #if os(macOS)
-            .menuStyle(.borderlessButton)
-          #endif
-          .menuIndicator(.hidden)
-          .fixedSize()
-          .help("More actions")
-          .accessibilityIdentifier("pr-actions-\(request.id)")
-        }
-        .contextMenu { menu(request) }
+      TimelineView(
+        .animation(
+          minimumInterval: 60, paused: !rows.values.contains(where: { $0.updatedAt != nil }))
+      ) { context in
+        table(now: context.date)
       }
-      .listStyle(.plain)
     }
   }
 
-  private func row(_ request: PullRequestSummary) -> some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.small) {
-      PullRequestStatusIcon(status: request.status)
-      VStack(alignment: .leading, spacing: Theme.Spacing.extraSmall) {
-        Text(request.title).lineLimit(2)
-        HStack(spacing: Theme.Spacing.small) {
-          Text(request.status.title).foregroundStyle(PullRequestStatusIcon.color(request.status))
-          Text("\(request.repo) \(request.numberLabel)").foregroundStyle(.secondary)
-        }
-        .font(.caption)
-        if let detail = request.detail {
-          Text(detail).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      Spacer(minLength: 0)
-    }
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .combine)
-  }
-
-  @ViewBuilder private func menu(_ request: PullRequestSummary) -> some View {
-    if let url = URL(string: request.url) {
-      Button("Open in \(providerName)", systemImage: "safari") { open?(url) }
-      Button("Copy PR Link", systemImage: "link") { Pasteboard.copy(request.url) }
-    }
-    if let unlink = actions.unlink {
-      Divider()
-      Button("Unlink PR", systemImage: "minus.circle", role: .destructive) { unlink(request.url) }
-    }
-  }
-}
-
-/// A row's failing and running checks, or why its host can't read it now, as the web's list
-/// row shows beside the title.
-struct PullRequestRowBadges: View {
-  let extras: PullRequestRowExtras?
-
-  var body: some View {
-    if let extras, !extras.isEmpty {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        if let size = extras.diffSize { Text(size).help("Added and removed lines") }
-        if let files = extras.changedFiles { Text("\(files) files") }
-        if let time = extras.updatedAt { Text(time, style: .relative).help(time.formatted()) }
-        if let offline = extras.offline {
-          Label(offline.title, systemImage: "moon.zzz")
-            .foregroundStyle(.secondary)
-            .help(offline.hint)
-            .accessibilityIdentifier("pr-row-offline")
-        } else if extras.checksUnavailable {
-          Text("Checks unavailable")
-            .foregroundStyle(.secondary)
-            .help("Checks can\u{2019}t be read with the signed-in account.")
-        }
-        if extras.failing > 0 {
-          count(extras.failing, "failed", symbol: "xmark.circle.fill", color: .prRed)
-        }
-        if extras.pending > 0 {
-          count(extras.pending, "pending", symbol: "circle.dotted.circle", color: .prAmber)
-        }
-      }
-      .font(.caption)
-      .labelStyle(.titleAndIcon)
-      .lineLimit(1)
-      .fixedSize()
-    }
-  }
-
-  private func count(_ value: Int, _ noun: String, symbol: String, color: ThemeColor)
-    -> some View
-  {
-    Label("\(value)", systemImage: symbol)
-      .monospacedDigit()
-      .foregroundStyle(color)
-      .help("\(value) \(noun)")
-      .accessibilityLabel("\(value) \(noun)")
+  @ViewBuilder private func table(now: Date) -> some View {
+    #if os(macOS)
+      MacLinkedPullRequestList(source: self, now: now)
+    #else
+      MobileLinkedPullRequestList(source: self, now: now)
+    #endif
   }
 }
 
