@@ -38,7 +38,7 @@ final class StackedDiffProjection {
 
 /// One row of a stacked diff. Every row has an id that stays put while the content around it
 /// changes, so scrolling and recycling find it.
-enum StackedDiffRow {
+nonisolated enum StackedDiffRow: Sendable {
   case header(StackedDiffFile)
   case notice(path: String, text: String)
   case largeFile(path: String, lines: Int)
@@ -52,12 +52,12 @@ enum StackedDiffRow {
 }
 
 /// Row geometry retains positions; review views and their actions come from the current render.
-enum StackedDiffAnnotation {
+nonisolated enum StackedDiffAnnotation: Sendable {
   case file(String)
   case line(DiffLineAnchor)
   case footer
 
-  func view(in content: StackedDiffContent) -> AnyView? {
+  @MainActor func view(in content: StackedDiffContent) -> AnyView? {
     switch self {
     case .file(let path): content.annotations.files[path]
     case .line(let anchor): content.annotations.lines[anchor]
@@ -67,13 +67,13 @@ enum StackedDiffAnnotation {
 }
 
 /// The active find match in a side-by-side row.
-struct SplitHighlight: Hashable {
+nonisolated struct SplitHighlight: Hashable, Sendable {
   let side: DiffLineAnchor.Side
   let range: Range<Int>
 }
 
 /// A row and its id.
-struct StackedDiffEntry: Identifiable {
+nonisolated struct StackedDiffEntry: Identifiable, Sendable {
   let id: String
   let row: StackedDiffRow
 }
@@ -85,7 +85,12 @@ final class StackedDiffLayout {
 
   /// A two-axis scroll view needs the document width before its longest row appears.
   func unifiedWidth(viewport: CGFloat) -> CGFloat {
-    let font = CodeTypography.shared.nativeFont(size: 12)
+    Self.unifiedWidth(
+      source: self.sourceWidth(font: CodeTypography.shared.nativeFont(size: 12)), viewport: viewport
+    )
+  }
+
+  func sourceWidth(font: PlatformFont) -> CGFloat {
     if measuredWidth?.font != font {
       let measure = PatchLineMeasure(font: font)
       var widest: CGFloat = 0
@@ -95,9 +100,12 @@ final class StackedDiffLayout {
       }
       measuredWidth = (font, widest)
     }
-    let compact = DiffGutter.isCompact(viewport)
-    let gutter = PatchLineFace.unifiedCodeOffset(compact: compact)
-    return max(viewport, gutter + (measuredWidth?.source ?? 0) + 20)
+    return measuredWidth?.source ?? 0
+  }
+
+  static func unifiedWidth(source: CGFloat, viewport: CGFloat) -> CGFloat {
+    let gutter = PatchLineFace.unifiedCodeOffset(compact: DiffGutter.isCompact(viewport))
+    return max(viewport, gutter + source + 20)
   }
 
   private(set) var rows: [StackedDiffEntry] = []

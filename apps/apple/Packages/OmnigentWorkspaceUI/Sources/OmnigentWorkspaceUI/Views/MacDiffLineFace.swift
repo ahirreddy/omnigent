@@ -18,9 +18,11 @@
     private var background = NSColor.clear
     private var gutterBackground = NSColor.clear
 
-    var naturalWidth: CGFloat {
-      (line?.codeOffset ?? 0) + codeWidth + (line?.missingNewline == true ? 16 : 0) + 16
+    var measuredSourceWidth: CGFloat {
+      max(0, codeWidth - 4) + (line?.missingNewline == true ? 16 : 0)
     }
+
+    var naturalWidth: CGFloat { (line?.codeOffset ?? 0) + measuredSourceWidth + 20 }
 
     override var isFlipped: Bool { true }
 

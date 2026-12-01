@@ -138,7 +138,7 @@ enum PatchLineFace: Equatable {
 }
 
 /// The horizontal scroll extent follows the selected code font, including tabs and composed text.
-struct PatchLineMeasure {
+nonisolated struct PatchLineMeasure {
   let font: PlatformFont
   private let advance: CGFloat?
 
@@ -152,16 +152,15 @@ struct PatchLineMeasure {
     advance = monospaced ? "0".size(withAttributes: [.font: font]).width : nil
   }
 
-  func width(of line: DiffLine, highlight: Range<Int>? = nil) -> CGFloat {
-    let width: CGFloat
-    if let highlight {
-      width =
-        PatchLineFace.unified(line, compact: false)
-        .attributedSource(highlight: highlight, font: font, scheme: .light).size().width
-    } else {
-      width = self.width(of: DiffText.display(line.text))
-    }
-    return ceil(width) + (line.missingNewline ? 16 : 0)
+  func width(of line: DiffLine) -> CGFloat {
+    ceil(width(of: DiffText.display(line.text))) + (line.missingNewline ? 16 : 0)
+  }
+
+  @MainActor func width(of line: DiffLine, highlight: Range<Int>?) -> CGFloat {
+    guard let highlight else { return width(of: line) }
+    let marked = PatchLineFace.unified(line, compact: false)
+      .attributedSource(highlight: highlight, font: font, scheme: .light)
+    return ceil(marked.size().width) + (line.missingNewline ? 16 : 0)
   }
 
   func width(of text: String) -> CGFloat {

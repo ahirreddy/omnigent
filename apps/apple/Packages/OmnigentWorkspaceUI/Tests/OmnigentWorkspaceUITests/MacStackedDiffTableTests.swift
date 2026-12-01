@@ -8,6 +8,31 @@
 
   @MainActor
   struct MacStackedDiffTableTests {
+    @Test func horizontalRangeIncludesUnvisitedFilesAndShrinksAfterCollapse() async throws {
+      let first = SampleDiffs.diff(
+        path: "First.swift",
+        hunks: [
+          .init(old: 1, new: 1, lines: (1...350).map { .context("First line \($0)") })
+        ])
+      let last = SampleDiffs.diff(
+        path: "Last.swift",
+        hunks: [
+          .init(old: 1, new: 1, lines: [.added(String(repeating: "wide 🌲 ", count: 180))])
+        ])
+      var content = StackedDiffContent(files: [.init(diff: first), .init(diff: last)])
+      let shown = OffscreenWindow(StackedDiffList(content: content), width: 430, height: 220)
+      defer { shown.close() }
+      let table = try #require(shown.allViews.compactMap { $0 as? NSTableView }.first)
+      let measured = await shown.waitUntil(timeout: .seconds(3)) { table.bounds.width > 4_000 }
+      #expect(measured)
+      #expect(table.rows(in: table.visibleRect).location == 0)
+      content.collapsed.insert(last.path)
+      shown.host.rootView = StackedDiffList(content: content)
+      let narrowed = await shown.waitUntil(timeout: .seconds(3)) { table.bounds.width < 500 }
+      #expect(narrowed)
+      #expect(table.rows(in: table.visibleRect).location == 0)
+    }
+
     @Test func editingAnInlineCommentSurvivesAHeaderUpdate() async throws {
       let path = "Source.swift"
       let file = SampleDiffs.diff(

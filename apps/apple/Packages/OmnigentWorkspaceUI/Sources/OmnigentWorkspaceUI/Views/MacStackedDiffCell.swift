@@ -26,6 +26,8 @@
     private let face: NSView
     private lazy var height = heightAnchor.constraint(equalToConstant: WorkspaceTheme.lineHeight)
 
+    var sourceWidth: CGFloat? { (face as? MacPatchLineView)?.measuredSourceWidth }
+
     init(face: NSView) {
       self.face = face
       super.init(frame: .zero)

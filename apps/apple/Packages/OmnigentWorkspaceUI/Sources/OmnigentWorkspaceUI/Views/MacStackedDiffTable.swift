@@ -9,6 +9,7 @@
     let actions: StackedDiffActions
     let split: Bool
     let width: CGFloat
+    let height: CGFloat
 
     func makeNSView(context: Context) -> MacStackedDiffScroll { MacStackedDiffScroll() }
 
@@ -20,6 +21,7 @@
   final class MacStackedDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = StackedPatchTable()
     private let column = NSTableColumn(identifier: .init("patch"))
+    private let extent = MacStackedDiffWidth()
     private var model: MacStackedDiffTable?
     private var environment = EnvironmentValues()
     private var reportedPath: String?
@@ -65,13 +67,8 @@
       let switched = previous?.split != next.split
       let top = switched ? topFile(in: previous?.layout) : nil
       hasHorizontalScroller = !next.split
-      let viewport = max(
-        1, next.width - (scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0))
-      let width = next.split ? viewport : next.layout.unifiedWidth(viewport: viewport)
-      if column.width != width {
-        column.width = width
-        table.setFrameSize(CGSize(width: width, height: table.frame.height))
-      }
+      extent.prepare(next) { [weak self] in self?.sizeColumn() }
+      sizeColumn()
       let changed = previous?.layout !== next.layout
       if changed {
         if let previous, !switched {
@@ -90,6 +87,17 @@
         reveal(.file(top))
       }
       scheduleReport()
+    }
+
+    private func sizeColumn() {
+      guard let model else { return }
+      let viewport = max(
+        1, model.width - (scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0))
+      let width = model.split ? viewport : extent.width(viewport: viewport)
+      if column.width != width {
+        column.width = width
+        table.setFrameSize(CGSize(width: width, height: table.frame.height))
+      }
     }
 
     private func updateRows(from old: StackedDiffLayout, to new: StackedDiffLayout) {
@@ -178,6 +186,9 @@
       let entry = model.layout.rows[index]
       if let code = cell as? MacStackedCodeCell {
         code.show(entry.row, model: model, environment: environment)
+        if let width = code.sourceWidth, extent.includeVisible(width) {
+          DispatchQueue.main.async { [weak self] in self?.sizeColumn() }
+        }
       } else if let hosted = cell as? MacStackedReviewCell {
         hosted.show(entry, model: model, environment: environment)
       }

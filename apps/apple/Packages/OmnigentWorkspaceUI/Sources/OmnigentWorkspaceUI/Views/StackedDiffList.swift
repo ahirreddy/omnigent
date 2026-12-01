@@ -33,7 +33,7 @@ public struct StackedDiffList: View {
       #if os(macOS)
         MacStackedDiffTable(
           layout: layout, content: content, actions: actions, split: split,
-          width: geometry.size.width)
+          width: geometry.size.width, height: geometry.size.height)
       #else
         ScrollViewReader { proxy in
           scroll(layout, split: split, width: geometry.size.width)
