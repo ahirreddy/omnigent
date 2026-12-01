@@ -60,9 +60,14 @@ nonisolated public struct SidebarCounts: Hashable, Sendable {
 /// status or mark draws that session's row and not the list. Each reader is called in the body of
 /// the view that shows the value, which is then the only view the value's change draws again.
 public struct SidebarLive {
+  private final class RowSource {}
+  private(set) var rowSource: AnyObject
+
   /// One session's row; `nil` once the session is gone. Its draft is read only when
   /// `showsDraft`, so a row that hides the mark is not drawn for it.
-  public var row: @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?
+  public var row: @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent? {
+    didSet { rowSource = RowSource() }
+  }
   /// The counts on the top rows.
   public var counts: @MainActor () -> SidebarCounts
   private var readInboxBadge: (@MainActor () -> String?)?
@@ -70,16 +75,19 @@ public struct SidebarLive {
 
   /// Creates the readers.
   /// - Parameters:
+  ///   - rowSource: The store shared by equivalent row readers across sidebar updates.
   ///   - row: One session's row.
   ///   - counts: The top rows' counts.
   ///   - inboxBadge: A reader that observes just the Inbox.
   ///   - filterCount: A reader that observes just the given filter.
   public init(
+    rowSource: AnyObject? = nil,
     row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
     counts: @escaping @MainActor () -> SidebarCounts,
     inboxBadge: (@MainActor () -> String?)? = nil,
     filterCount: (@MainActor (SessionFilter) -> Int?)? = nil
   ) {
+    self.rowSource = rowSource ?? RowSource()
     self.row = row
     self.counts = counts
     readInboxBadge = inboxBadge

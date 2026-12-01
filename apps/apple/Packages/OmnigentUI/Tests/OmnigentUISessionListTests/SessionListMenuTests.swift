@@ -273,4 +273,30 @@
         UserDefaults.standard.string(forKey: SidebarNavigationOrder.expandedProjectsKey) == "p2")
     }
   }
+  extension SessionListMenuTests {
+    @Test("A visible native row's Pin action follows changes to the pin limit")
+    func livePinLimit() async throws {
+      var state = SidebarFixture.state
+      state.pinLimit = 1
+      let spy = SidebarSpy(state)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320,
+        height: 700)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      let row = SidebarFixture.betaRow
+      let cell = try #require(
+        table.view(atColumn: 0, row: row, makeIfNecessary: true) as? MacSidebarSessionCell)
+      func canPin() -> Bool {
+        cell.face.accessibilityCustomActions()?.contains { $0.name == "Pin" } == true
+      }
+      await screen.settleTasks()
+      #expect(!canPin())
+      spy.state.pinLimit = 2
+      #expect(await screen.waitUntil { canPin() })
+      spy.state.pinLimit = 1
+      #expect(await screen.waitUntil { !canPin() })
+      #expect(table.view(atColumn: 0, row: row, makeIfNecessary: false) === cell)
+    }
+  }
 #endif

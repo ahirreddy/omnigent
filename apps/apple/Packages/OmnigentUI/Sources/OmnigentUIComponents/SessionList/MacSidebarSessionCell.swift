@@ -3,19 +3,11 @@
   import SwiftUI
   import UniformTypeIdentifiers
 
-  struct MacSidebarSessionSource {
-    var selected: Bool
-    var drag: SidebarRowDrag
-    var box: SidebarBoxPart?
-    var snapshot: @MainActor () -> SessionRow
-    var read: @MainActor () -> SessionRow
-    var drop: @MainActor (SidebarDragItem, SidebarRowDropZone) -> Bool
-  }
-
   /// The table mounts the session's native face until editing or interaction calls for its full controls.
   final class MacSidebarSessionCell: NSTableCellView {
     private var creatorLookup: MacSidebarCreatorTooltip?
     private let observation = MacSidebarCellObservation()
+    private let feed = MacSidebarSessionFeed()
     let face = MacSidebarSessionFace()
     private(set) var hosted: MacSidebarCell?
     private var source: MacSidebarSessionSource?
@@ -44,16 +36,21 @@
       self.environment = environment
       if reusing || current == nil {
         face.dropTarget = nil
-        current = source.snapshot()
+        current = source.row(source.snapshot)
+        refresh()
       }
-      refresh()
-      observation.observe(source.read) { [weak self] row in
+      feed.follow(source)
+      let feed = feed
+      observation.observe {
+        source.row(feed.latest ?? source.snapshot)
+      } apply: { [weak self] row in
         self?.current = row
         self?.refresh()
       }
     }
 
     override func viewWillDraw() {
+      feed.startIfNeeded()
       observation.startIfNeeded()
       super.viewWillDraw()
     }
@@ -61,6 +58,7 @@
     override func prepareForReuse() {
       super.prepareForReuse()
       observation.cancel()
+      feed.cancel()
       clearCreatorTooltip()
       face.editing.closeField(in: face)
       face.dropTarget = nil

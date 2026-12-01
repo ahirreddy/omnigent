@@ -100,6 +100,34 @@
       return id
     }
 
+    @Test("Inbox updates leave session readers idle and selection rereads only the two draft marks")
+    func nativeRowSubscriptions() async throws {
+      let spy = SidebarSpy(SidebarFixture.state)
+      var reads: [String: Bool] = [:]
+      var actions = spy.actions
+      actions.live = SidebarLive(
+        row: { id, showsDraft in
+          reads[id] = showsDraft
+          return nil
+        }, counts: { .init() })
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        width: 320, height: 640)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      await screen.settleTasks()
+      spy.selection = .session("beta")
+      #expect(await screen.waitUntil { reads["beta"] == false })
+      reads.removeAll()
+      spy.state.inboxCount += 1
+      await screen.settleTasks()
+      #expect(reads.isEmpty)
+      spy.selection = .session("gamma")
+      #expect(await screen.waitUntil { table.selectedRow == SidebarFixture.gammaRow })
+      await screen.settleTasks()
+      #expect(reads == ["beta": true, "gamma": false])
+    }
+
     @Test("Live titles and large family folds preserve the session at the top of the viewport")
     func largeNativeFamily() async throws {
       let head = FamilyFixture.coordinator

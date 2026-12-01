@@ -59,12 +59,9 @@
       let drag = rowDrag(summary, family: place.family)
       return MacSidebarSessionSource(
         selected: selected, drag: drag, box: box,
-        snapshot: {
-          sessionRow(snapshot.current(live: nil, showsDraft: !selected), place: place)
-        },
-        read: {
-          let row = snapshot.current(live: actions.live, showsDraft: !selected)
-          return sessionRow(row, place: place)
+        snapshot: snapshot, live: actions.live,
+        row: { content in
+          sessionRow(content.current(live: nil, showsDraft: !selected), place: place)
         },
         drop: { item, zone in
           !isBulkSelecting

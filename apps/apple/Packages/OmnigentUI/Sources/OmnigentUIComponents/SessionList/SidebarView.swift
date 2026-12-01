@@ -1,11 +1,10 @@
 public import SwiftUI
 
-/// The sidebar, structured like the web's: the wordmark with a server switcher, New session,
-/// Inbox and Canvas, the native quick filters (Running, Needs you), then Pinned, Projects,
-/// Shared and Sessions with the web's filter and display menu. Native list selection, keyboard
-/// navigation, context menus, hover pin, swipe actions and Delete-to-archive.
+/// The sidebar's navigation, filters, projects and sessions, with native selection, keyboard,
+/// context menu, pin, swipe and archive actions.
 public struct SidebarView: View {
   let state: SidebarViewState
+  private let pinLimitReached: Bool
   @Binding var selection: SidebarDestination?
   @Binding var searchText: String
   let actions: SidebarActions
@@ -53,6 +52,7 @@ public struct SidebarView: View {
     searchText: Binding<String>, actions: SidebarActions
   ) {
     self.state = state
+    pinLimitReached = state.pinnedCount >= state.pinLimit
     _selection = selection
     _searchText = searchText
     self.actions = actions
@@ -350,7 +350,7 @@ extension SidebarView {
     }
     let menu = SessionRowMenu(
       session: session, isUnread: row.isUnread, isShared: row.info.isShared,
-      pinLimitReached: state.pinnedCount >= state.pinLimit,
+      pinLimitReached: pinLimitReached,
       projects: state.filingProjects, actions: sessionActions,
       rename: {
         renameText = session.title

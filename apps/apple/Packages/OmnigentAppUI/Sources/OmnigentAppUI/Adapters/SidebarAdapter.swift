@@ -131,6 +131,7 @@ enum SidebarAdapter {
     _ list: SessionListStore, pages: PagesStore? = nil
   ) -> SidebarLive {
     SidebarLive(
+      rowSource: list,
       row: { id, showsDraft in
         row(id, list: list, showsDraft: showsDraft)
       },

@@ -72,7 +72,10 @@
     {
       MacSidebarSessionSource(
         selected: false, drag: .init(id: id, payload: nil, joinsNest: false),
-        snapshot: { row(id, title: id) }, read: read, drop: { _, _ in false })
+        snapshot: SidebarRowContent(session: row(id, title: id).session),
+        live: SidebarLive(
+          row: { _, _ in SidebarRowContent(session: read().session) }, counts: { .init() }),
+        row: { row(id, title: $0.session.title) }, drop: { _, _ in false })
     }
 
     @Test("Session row reads stay local and the first draw after reuse sees the latest title")
@@ -96,6 +99,38 @@
       cell.viewWillDraw()
       #expect(parent.invalidations == 0)
       #expect(cell.face.accessibilityLabel()?.contains("Retitled") == true)
+    }
+
+    @Test("A retained cell observes a replacement store and a replacement reader")
+    func replaceRowStore() async {
+      let cell = MacSidebarSessionCell()
+      let old = Live()
+      let current = Live()
+      var source = sessionSource("session") { row("session", title: "Snapshot") }
+      func bind(_ store: Live) -> SidebarLive {
+        SidebarLive(
+          rowSource: store,
+          row: { _, _ in SidebarRowContent(session: row("session", title: store.title).session) },
+          counts: { .init() })
+      }
+      func show() {
+        cell.show(
+          source, rich: .init(id: .session("session"), content: { AnyView(EmptyView()) }),
+          environment: .init())
+        cell.viewWillDraw()
+      }
+      source.live = bind(old)
+      show()
+      current.title = "Current"
+      source.live = bind(current)
+      show()
+      #expect(cell.face.labels.drawnText == "Current")
+      old.title = "Stale"
+      for _ in 0..<4 { await Task.yield() }
+      #expect(cell.face.labels.drawnText == "Current")
+      source.live?.row = { _, _ in nil }
+      show()
+      #expect(cell.face.labels.drawnText == "session")
     }
 
     @Test("Mounted sidebar cells update their live values without reconfiguring the table")
