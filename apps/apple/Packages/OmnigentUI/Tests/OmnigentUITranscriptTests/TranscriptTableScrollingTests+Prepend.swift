@@ -79,6 +79,30 @@
     }
 
     @Test(
+      "An offscreen history control keeps the reader still and measures on returning to the top")
+    func historyHeaderMeasuresOnApproach() async throws {
+      let conversation = session(turns: 48, hasMore: true)
+      let (driver, controller) = try await screen(
+        conversation, actions: pagingActions, renderer: .textKit)
+      let window = driver.screen
+      defer { window.close() }
+      try scroll(window, driver, to: driver.maximumOffset / 2)
+      let anchor = try #require(controller.readingAnchor())
+      let height = controller.model.height(at: 0)
+      conversation.state.isLoadingHistory = true
+      #expect(await window.waitUntil { controller.state?.isLoadingHistory == true })
+      #expect(controller.model.height(at: 0) == height)
+      #expect(controller.model.needsMeasure(at: 0))
+      #expect(isReading(anchor, controller))
+
+      try scroll(window, driver, to: 0)
+      #expect(await window.waitUntil { !controller.model.needsMeasure(at: 0) })
+      let cell = try #require(controller.realizedCell(at: 0) as? TranscriptTableHistoryCell)
+      #expect(controller.model.height(at: 0) == cell.idealHeight)
+      #expect(cell.subviews.contains { $0 is NSProgressIndicator && !$0.isHidden })
+    }
+
+    @Test(
       "Restoring a measured page defers offscreen sizing, and an unmeasured page sizes its landing",
       arguments: [false, true])
     func restoringHistoryViewport(hasStaleVisibleRow: Bool) async throws {

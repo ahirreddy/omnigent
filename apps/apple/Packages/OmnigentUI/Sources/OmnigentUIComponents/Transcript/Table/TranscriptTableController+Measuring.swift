@@ -127,8 +127,7 @@
       var reloaded = IndexSet()
       for index in indexes {
         guard let cell = realizedCell(at: index) else {
-          // The history button and spinner can change height above every visible row.
-          if index == 0, measureKeeping(index) { noted.insert(index) }
+          if index == 0, shouldMeasureHeaderNow, measureKeeping(index) { noted.insert(index) }
           continue
         }
         if index == 0 || model.rows[index].kind == .tools || model.rows[index].kind == .answer
@@ -147,6 +146,14 @@
         }
       }
       noteHeights(noted)
+    }
+
+    /// A distant history spinner can keep its last height until lookahead reaches it.
+    private var shouldMeasureHeaderNow: Bool {
+      guard cellStyle == .native, !isReadByAssistiveClient, visibleHeight > 0,
+        case .header(let header) = model.rows[0].content, header.historyControl != nil
+      else { return true }
+      return clipView.bounds.minY + insets.top <= model.height(at: 0) + visibleHeight
     }
 
     /// Measures the next row from its runs when possible. A table keeps the cell used to
