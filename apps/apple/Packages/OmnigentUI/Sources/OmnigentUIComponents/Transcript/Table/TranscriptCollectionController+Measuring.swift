@@ -284,7 +284,7 @@
         MainActor.assumeIsolated {
           guard let self else { return }
           self.awaitsVisibleReport = false
-          self.visibleRowsChanged(self.model.ids, Set(self.visibleRowIDs))
+          self.visibleRowsChanged(self.model.rowIndex, self.visibleRange)
         }
       }
     }

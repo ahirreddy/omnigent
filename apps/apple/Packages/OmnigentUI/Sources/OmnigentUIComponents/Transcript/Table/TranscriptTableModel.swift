@@ -244,7 +244,7 @@ nonisolated enum TranscriptRowEstimate: Sendable {
 /// kept apart from AppKit so tests can drive it.
 nonisolated struct TranscriptTableModel: Sendable {
   private(set) var rows = TranscriptTableRows()
-  private var rowIndex = TranscriptRowIndex()
+  private(set) var rowIndex = TranscriptRowIndex()
   var ids: [String] { rowIndex.ids }
   /// Each row's content version, raised when the content under its id changes.
   private var versions: [String: Int] = [:]

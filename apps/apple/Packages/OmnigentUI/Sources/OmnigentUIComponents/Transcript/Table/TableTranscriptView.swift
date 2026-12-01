@@ -153,9 +153,9 @@
       controller.holdRows = { [pacer] in pacer.hold() }
       controller.releaseRows = { [pacer] in pacer.release() }
       controller.showPill = { [pill] in if pill.pill != $0 { pill.pill = $0 } }
-      controller.visibleRowsChanged = { [rail] order, visible in
+      controller.visibleRowsChanged = { [rail] rows, visible in
         guard rail.turns.count >= 2 else { return }
-        rail.setActive(order: order, visible: visible)
+        rail.setActive(in: rows, visible: visible)
       }
     }
   }

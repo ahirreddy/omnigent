@@ -4,6 +4,36 @@ import Testing
 @testable import OmnigentUIComponents
 
 extension TranscriptTableModelTests {
+  @Test("Native viewport positions match the active turn across history edits and duplicate IDs")
+  @MainActor
+  func visibleTurnAfterHistoryEdit() {
+    let rail = TurnRailModel()
+    var rows = TranscriptRowIndex()
+    let turns = ["early", "first", "later"]
+    rail.setTurns(turns.map { TranscriptTurn(id: $0, text: $0) })
+    rows.replace(
+      0..<0, with: ["header", "first"] + (0..<80).map { "tool-\($0)" } + ["later", "footer"])
+    func check(_ visible: Range<Int>) {
+      rail.setActive(in: rows, visible: visible)
+      let shown = Set(rows.ids[visible.clamped(to: rows.ids.indices)])
+      #expect(
+        rail.activeID
+          == TurnRailModel.activeTurn(order: rows.ids, turns: Set(turns), visible: shown))
+    }
+    check(0..<1)
+    check(1..<5)
+    check(45..<49)
+    check(81..<85)
+    rows.replace(1..<1, with: ["early", "reply"])
+    check(1..<4)
+    check(45..<50)
+    rows.replace(5..<6, with: ["footer"])
+    check(4..<6)
+    check(85..<90)
+    check(100..<105)
+    check(0..<0)
+  }
+
   @Test("Row lookup survives prepends, edits at either end, and reused IDs")
   func shiftingRowPositions() {
     var index = TranscriptRowIndex()

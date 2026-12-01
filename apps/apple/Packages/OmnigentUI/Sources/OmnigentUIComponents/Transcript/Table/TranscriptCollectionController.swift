@@ -87,7 +87,7 @@
     var showPill: (TranscriptFollow.Pill) -> Void = { _ in }
     /// The row ids in order and those on screen, when the rows on screen change; called back
     /// at the run loop.
-    var visibleRowsChanged: ([String], Set<String>) -> Void = { _, _ in }
+    var visibleRowsChanged: (TranscriptRowIndex, Range<Int>) -> Void = { _, _ in }
     var awaitsPill = false
     var awaitsVisibleReport = false
 

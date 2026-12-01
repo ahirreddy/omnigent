@@ -43,6 +43,26 @@ final class TurnRailModel {
     setActive(places?.activeTurn(visible: visible))
   }
 
+  /// Native lists already know the visible row positions. Resolve a nearby user turn directly
+  /// so appending messages or prepending a page need not rebuild the whole transcript index.
+  func setActive(in rows: TranscriptRowIndex, visible: Range<Int>) {
+    let shown = visible.clamped(to: rows.ids.indices)
+    guard !shown.isEmpty else {
+      setActive(nil)
+      return
+    }
+    if !rows.hasRepeatedIDs {
+      let middle = shown.lowerBound + shown.count / 2
+      let start = max(0, middle - max(1, shown.count))
+      if let owner = rows.ids[start...middle].last(where: { indices[$0] != nil }) {
+        setActive(owner)
+        return
+      }
+    }
+    // Long tool runs use the cached index. Repeated IDs retain the visibility-by-ID behavior.
+    setActive(order: rows.ids, visible: Set(rows.ids[shown]))
+  }
+
   /// The turn owning the middle of the visible rows: the nearest user turn at or above it, or
   /// the first turn when every visible row sits above them all (the web's `activeTurnId`).
   /// - Parameters:
