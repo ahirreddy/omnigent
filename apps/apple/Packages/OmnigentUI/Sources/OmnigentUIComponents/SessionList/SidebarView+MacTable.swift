@@ -73,7 +73,7 @@
       guard !state.projects.isEmpty else {
         return [.init(id: .noProjects) { AnyView(Text("No projects").foregroundStyle(.secondary)) }]
       }
-      let index = SidebarFamilies.Index(state.list.sessions)
+      let index = projectSections.projectIndex
       let expanded = expandedProjects
       return state.projects.flatMap { project in
         // Closed, offscreen folders need neither their sessions nor their family layout.

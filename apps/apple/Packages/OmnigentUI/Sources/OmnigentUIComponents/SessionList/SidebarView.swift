@@ -9,7 +9,11 @@ public struct SidebarView: View {
   @Binding var searchText: String
   let actions: SidebarActions
   #if os(macOS)
-    @Environment(\.usesAppKitSidebarRows) private var usesAppKitSidebarRows
+    @Environment(\.usesAppKitSidebarRows) var usesAppKitSidebarRows
+    @State private var defaultSections = MacSidebarDefaultSections()
+    var projectSections: MacSidebarDefaultSections.Snapshot {
+      defaultSections.snapshot(state, behavior: behavior)
+    }
     @Environment(\.openGadgets) var openGadgets
     @Environment(\.openCommandPalette) var openCommandPalette
     @State private var showsGrids = true
@@ -40,7 +44,6 @@ public struct SidebarView: View {
   @AppStorage(InterfacePreferences.projectBoardKey) private var boardsEnabled = true
   @State private var behavior = SidebarBehavior()
   @State private var drawnGroups = SidebarDrawnGroups()
-
   /// Creates the sidebar.
   /// - Parameters:
   ///   - state: Sessions, projects, counts and servers.
@@ -60,7 +63,7 @@ public struct SidebarView: View {
 
   /// The sidebar.
   public var body: some View {
-    let sections = SidebarSections.sections(behavior.holding(state))
+    let sections = displayedSections(holding: behavior)
     let groups = drawnGroups.shown(sections, projects: state.projects, selection: selection)
     sidebarList(sections, listed: listSelection(in: groups.selected))
       .onHover { behavior.pointer(inside: $0, sessions: state.list.sessions) }
@@ -123,13 +126,6 @@ public struct SidebarView: View {
       state: state, searchText: searchText, autoLoads: autoLoads,
       hasOpenSection: sections.contains { !$0.isProjects && !collapsedTitles.contains($0.title) },
       load: actions.loadMoreSessions)
-  }
-
-  func deleteSelection() {
-    guard !bulk.isActive, let id = selection?.sessionID, let session = current(id),
-      session.canArchive, let setArchived = actions.sessions.setArchived
-    else { return }
-    setArchived(session, !session.isArchived)
   }
 
   func cancelSelection() {

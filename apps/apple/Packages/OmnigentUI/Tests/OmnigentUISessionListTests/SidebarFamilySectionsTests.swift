@@ -315,3 +315,47 @@ extension SidebarFamilySectionsTests {
 final class FamilyCallLog {
   var calls: [String] = []
 }
+
+#if os(macOS)
+  extension SidebarFamilySectionsTests {
+    @Test(
+      "Default sections reuse their ordering across disclosures and follow current group inputs")
+    func retainedDefaultSections() {
+      var state = FamilyFixture.state()
+      let cache = MacSidebarDefaultSections()
+      let behavior = SidebarBehavior()
+      func snapshot() -> MacSidebarDefaultSections.Snapshot {
+        let current = cache.snapshot(state, behavior: behavior)
+        #expect(current.sections == SidebarSections.sections(behavior.holding(state)))
+        return current
+      }
+      let original = snapshot()
+      state.collapsedFamilies.insert(SidebarFamilyScope.section("Sessions").key(family: "coord"))
+      state.inboxCount += 1
+      #expect(snapshot() === original)
+
+      state.projects = [work]
+      let filed = snapshot()
+      #expect(filed !== original)
+      state.projects = []
+      state.rowInfo["solo", default: .init()].isShared = true
+      let shared = snapshot()
+      #expect(
+        shared.sections.first(where: { $0.title == "Shared" })?.sessions == [FamilyFixture.solo])
+
+      state = FamilyFixture.pinnedState
+      let pinned = snapshot()
+      #expect(pinned.projectIndex.pinnedIDs == Set(["coord", "impl", "review"]))
+      state.display.sortBy = .created
+      state.groupSorts.chosen[SessionGroup.pinned.key] = .name
+      #expect(snapshot() !== pinned)
+
+      behavior.pointer(inside: true, sessions: state.list.sessions)
+      state.list.sessions.reverse()
+      let held = snapshot()
+      #expect(snapshot() === held)
+      behavior.pointer(inside: false, sessions: state.list.sessions)
+      #expect(snapshot() !== held)
+    }
+  }
+#endif
