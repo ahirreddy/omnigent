@@ -265,6 +265,18 @@ extension SidebarView {
 
   var allowsProjectBoards: Bool { state.projectBoards && boardsEnabled }
 
+  func projectExpansion(_ id: String) -> Binding<Bool> {
+    Binding(
+      get: { expandedProjects.contains(id) },
+      set: { expanded in
+        var ids = expandedProjects
+        if expanded { ids.insert(id) } else { ids.remove(id) }
+        setExpandedProjects(ids)
+        // Each expansion starts at one page.
+        if !expanded { shownInProject[id] = nil }
+      })
+  }
+
   func projectGroup(_ project: SessionProject, index: SidebarFamilies.Index) -> ProjectFolder<
     some View
   > {
@@ -281,15 +293,7 @@ extension SidebarView {
       expanded ? sessions : [], listedCount: pages.visibleCount, scope: .project(project.id))
     return ProjectFolder(
       project: project, sessions: sessions,
-      isExpanded: Binding(
-        get: { expandedProjects.contains(project.id) },
-        set: { expanded in
-          var ids = expandedProjects
-          if expanded { ids.insert(project.id) } else { ids.remove(project.id) }
-          setExpandedProjects(ids)
-          // Each expansion starts at one page, as the web's.
-          if !expanded { shownInProject[project.id] = nil }
-        }),
+      isExpanded: projectExpansion(project.id),
       pages: pages,
       menu: paletteControls.projectMenu(project),
       drop: { item in drop(item, on: .project(project)) },
@@ -300,7 +304,9 @@ extension SidebarView {
       folderMarker: expanded ? nil : marker(sessions[...]),
       moreMarker: expanded && pages.visibleCount < sessions.count
         ? marker(sessions.dropFirst(pages.visibleCount)) : nil, layout: layout,
-      isComposing: composing(in: project), boardsEnabled: opensBoard(project))
+      isComposing: composing(in: project), boardsEnabled: opensBoard(project)
+    )
+    .countsRenders("project folder model")
   }
   /// A session's row; a nested member drags only between nests, its family moving with its head.
   func row(

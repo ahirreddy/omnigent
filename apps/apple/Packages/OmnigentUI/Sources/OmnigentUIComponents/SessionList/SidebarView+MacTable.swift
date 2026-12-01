@@ -87,9 +87,7 @@
           var row = entry.tableRow(
             project: project, opensBoard: opensBoard(project), destination: state.destination(of:)
           ) {
-            var visible = folder ?? projectGroup(project, index: index)
-            visible.entry = entry
-            return AnyView(visible)
+            AnyView((folder ?? projectGroup(project, index: index)).showing(entry))
           }
           if case .folder = entry {
             row.projectFolder = { (folder ?? projectGroup(project, index: index)).nativeHeader }

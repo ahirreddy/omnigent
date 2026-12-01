@@ -29,9 +29,16 @@ extension SidebarView {
     Section(isExpanded: expansion(of: section.title)) {
       if section.isProjects {
         let index = SidebarFamilies.Index(state.list.sessions)
-        ForEach(state.projects) { project in
-          projectGroup(project, index: index)
-        }
+        #if os(iOS)
+          let expanded = expandedProjects
+          ForEach(state.projects) { project in
+            mobileProjectRows(project, index: index, expanded: expanded.contains(project.id))
+          }
+        #else
+          ForEach(state.projects) { project in
+            projectGroup(project, index: index)
+          }
+        #endif
         if state.projects.isEmpty {
           Text("No projects").foregroundStyle(.secondary)
         }

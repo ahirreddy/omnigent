@@ -38,6 +38,12 @@ struct ProjectFolder<Row: View>: View {
     }
   }
 
+  func showing(_ entry: ProjectFolderEntry) -> Self {
+    var folder = self
+    folder.entry = entry
+    return folder
+  }
+
   var entries: [ProjectFolderEntry] {
     var result = ProjectFolderEntry.collapsed(isComposing: isComposing)
     guard isExpanded else { return result }
@@ -73,6 +79,16 @@ struct ProjectFolder<Row: View>: View {
 
   /// The folder's own row: its name, its hover buttons or hidden marker, and its expand button.
   private var folderRow: some View {
+    folderLabel(
+      hovered: $isHovered,
+      placement: ProjectFolderClick(
+        project: project, opensBoard: boardsEnabled, isBoardShown: pages.isBoardShown,
+        box: isExpanded || isComposing ? .top : .single, toggle: toggle))
+  }
+
+  func folderLabel(
+    hovered: Binding<Bool>, placement: some ViewModifier
+  ) -> some View {
     HStack(spacing: Theme.Spacing.tiny) {
       HStack(spacing: Theme.Spacing.small) {
         folderIcon.frame(width: SessionFamilyMetrics.markWidth)
@@ -83,7 +99,7 @@ struct ProjectFolder<Row: View>: View {
         }
       }
       Spacer(minLength: 4)
-      if isHovered, !project.isPlaceholder {
+      if hovered.wrappedValue, !project.isPlaceholder {
         hoverButtons
       } else {
         folderMarker
@@ -92,13 +108,8 @@ struct ProjectFolder<Row: View>: View {
     }
     // Flush left, where a family's chevron starts, so a folder reads apart from its sessions.
     .contentShape(Rectangle())
-    .modifier(
-      ProjectFolderClick(
-        project: project, opensBoard: boardsEnabled,
-        isBoardShown: pages.isBoardShown, box: isExpanded || isComposing ? .top : .single,
-        toggle: toggle)
-    )
-    .onHover { isHovered = $0 }
+    .modifier(placement)
+    .onHover { hovered.wrappedValue = $0 }
     .modifier(ProjectFolderChrome(project: project, menu: folderMenu, drop: drop))
     // One element for the folder, around its name, hover buttons and expand button.
     .accessibilityElement(children: .contain)
@@ -253,7 +264,7 @@ private struct ProjectFolderChrome: ViewModifier {
 /// What a click on a folder's row does: without boards it shows or hides the folder's sessions,
 /// as the web's project header; with them the row is the list's selection for the project's
 /// board, drawn selected while the board shows.
-private struct ProjectFolderClick: ViewModifier {
+struct ProjectFolderClick: ViewModifier {
   let project: SessionProject
   let opensBoard: Bool
   let isBoardShown: Bool
