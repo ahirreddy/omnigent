@@ -98,3 +98,46 @@ extension ComposerCompletionsTests {
     }
   }
 #endif
+
+#if os(iOS)
+  import UIKit
+
+  extension ComposerCompletionsTests {
+    @Test func mountedTouchPicker() throws {
+      let commands = (0..<1_000).map { SlashCommand(name: "action-\($0)") }
+      let items = ComposerCompletions(draft: "/", commands: commands, mentions: []).items
+      let list = MobileCompletionTable()
+      let screen = try InProcessWindow(view: list.table, height: 320)
+      defer { screen.close() }
+      var events: [String] = []
+      func show(_ items: [ComposerCompletions.Item], _ highlight: Int) {
+        list.update(
+          .init(
+            items: items, highlighted: highlight, titleSize: 16, detailSize: 12,
+            attachFolder: { events.append("attach \($0.title)") },
+            pick: { events.append("pick \($0.title)") }))
+        list.table.layoutIfNeeded()
+      }
+      show(items, 0)
+      #expect(list.table.numberOfRows(inSection: 0) == items.count)
+      #expect((1..<32).contains(list.table.visibleCells.count))
+      let first = try #require(list.table.cellForRow(at: IndexPath(row: 0, section: 0)))
+      show(items, 1)
+      #expect(list.table.cellForRow(at: IndexPath(row: 0, section: 0)) === first)
+      show(items, 999)
+      #expect(
+        list.table.indexPathsForVisibleRows?.contains(IndexPath(row: 999, section: 0)) == true)
+      func tap(_ id: String) throws {
+        let button = try #require(
+          screen.views(UIButton.self).first { $0.accessibilityIdentifier == id })
+        button.sendActions(for: .touchUpInside)
+      }
+      try tap("composer-completion-\(items[999].id)")
+      let folders = ComposerCompletions(draft: "@", commands: [], mentions: ["folder/"]).items
+      show(folders, 0)
+      try tap("composer-completion-attach-\(folders[0].id)")
+      try tap("composer-completion-\(folders[0].id)")
+      #expect(events == ["pick \(items[999].title)", "attach folder/", "pick folder/"])
+    }
+  }
+#endif
