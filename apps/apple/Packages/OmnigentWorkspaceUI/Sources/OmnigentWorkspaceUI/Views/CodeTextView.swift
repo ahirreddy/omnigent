@@ -17,7 +17,7 @@ struct CodeTextView: View {
   @Environment(\.colorScheme) private var scheme
 
   /// Split on `\n` scalars, so CRLF lines (one `Character` each) split too.
-  private var lines: [Substring] {
+  var lines: [Substring] {
     var lines = preview.text.unicodeScalars
       .split(separator: "\n", omittingEmptySubsequences: false).map(Substring.init)
     if preview.text.unicodeScalars.last == "\n" { lines.removeLast() }
@@ -25,6 +25,17 @@ struct CodeTextView: View {
   }
 
   var body: some View {
+    #if os(macOS)
+      MacSourceText(
+        viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
+        gutterFont: CodeTypography.shared.nativeFont(size: 11),
+        lineHeight: WorkspaceTheme.lineHeight)
+    #else
+      lineRows
+    #endif
+  }
+
+  @ViewBuilder private var lineRows: some View {
     let lines = lines
     let digits = max(String(lines.count).count, 2)
     let highlighter =
@@ -65,7 +76,7 @@ struct CodeTextView: View {
     }
   }
 
-  @ViewBuilder private func lineMenu(_ line: UInt64, comments: [FileCommentLine]) -> some View {
+  @ViewBuilder func lineMenu(_ line: UInt64, comments: [FileCommentLine]) -> some View {
     if comments.count > 1 {
       Menu("Show Comment") {
         ForEach(comments) { item in Button(item.body) { showComment(item.id) } }

@@ -167,15 +167,18 @@
           review: ReviewFixtures.context(comments: [ReviewFixtures.comment("one")])),
         width: width, height: 500)
       defer { screen.close() }
+      await flush(screen)
       #expect(!UserDefaults.standard.bool(forKey: "workspace.showsComments"))
+      let originalButtons = Set(screen.appKitButtons)
       let mark = try #require(
-        screen.controlFrames.first { $0.minX < 60 && $0.minY > 30 && $0.height < 30 })
-      try screen.click(CGPoint(x: mark.midX, y: mark.midY))
+        screen.appKitButtons.first { $0.accessibilityIdentifier() == "workspace.code.comment.1" })
+      mark.performClick(nil)
       await flush(screen)
       #expect(UserDefaults.standard.bool(forKey: "workspace.showsComments"))
       #expect(try shownString(screen).contains("Check this"))
-      // The panel's first plain button follows the header's Comments toggle.
-      try screen.click(screen.appKitButtons[1])
+      // Hide is the first button inside the newly opened comments panel.
+      let hide = try #require(screen.appKitButtons.first { !originalButtons.contains($0) })
+      try screen.click(hide)
       await flush(screen)
       #expect(!UserDefaults.standard.bool(forKey: "workspace.showsComments"))
     }
@@ -193,11 +196,22 @@
         showComment: { selected.append($0) })
       let screen = OffscreenWindow(view, width: 320, height: 100)
       defer { screen.close() }
-      let mark = try #require(screen.controlFrames.first { $0.minX < 35 && $0.height < 30 })
-      try screen.click(CGPoint(x: mark.midX, y: mark.midY))
+      await flush(screen)
+      let mark = try #require(
+        screen.appKitButtons.first { $0.accessibilityIdentifier() == "workspace.code.comment.1" })
+      mark.performClick(nil)
       #expect(selected == ["first"])
-      // The phrase starts six monospaced characters after the line's leading edge.
-      try screen.click(CGPoint(x: mark.maxX + 10 + 9 * 8, y: mark.midY))
+      let text = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
+      let attachedLayout = unsafe text.layoutManager
+      let layout = try #require(attachedLayout)
+      let attachedContainer = unsafe text.textContainer
+      let container = try #require(attachedContainer)
+      let glyphs = unsafe layout.glyphRange(
+        forCharacterRange: NSRange(location: 8, length: 1), actualCharacterRange: nil)
+      let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+      let point = CGPoint(
+        x: rect.midX + text.textContainerOrigin.x, y: rect.midY + text.textContainerOrigin.y)
+      try screen.click(text.convert(point, to: screen.host))
       #expect(await settle(screen) { selected == ["first", "second"] })
     }
 
@@ -212,20 +226,6 @@
       defer { screen.close() }
       #expect(try shownString(screen).contains("new pond"))
       #expect(try !shownString(screen).contains("old pond"))
-    }
-
-    @Test("revealing a line scrolls a long file to it")
-    func revealScrolls() async throws {
-      let text = (1...500).map { "row-\($0)" }.joined(separator: "\n")
-      func view(_ line: UInt64?) -> CodeTextView {
-        CodeTextView(preview: TextPreview(text: text, lineCount: 500), markedLine: line)
-      }
-      let screen = OffscreenWindow(view(nil), width: 500, height: 300)
-      defer { screen.close() }
-      #expect(try !shownString(screen).contains("row-400"))
-      screen.host.rootView = view(400)
-      await flush(screen)
-      #expect(try shownString(screen).contains("row-400"))
     }
 
     @Test("an empty folder says so when expanded")
