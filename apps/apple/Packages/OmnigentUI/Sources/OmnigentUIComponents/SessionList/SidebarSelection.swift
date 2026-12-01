@@ -43,6 +43,7 @@ private struct SidebarSelectionModifier: ViewModifier {
 
   #if os(macOS)
     @Environment(\.isAppKitSidebarList) private var isAppKitSidebarList
+    @Environment(\.appKitSessionHovered) private var tableSessionHover
   #endif
 
   @ViewBuilder func body(content: Content) -> some View {
@@ -64,13 +65,21 @@ private struct SidebarSelectionModifier: ViewModifier {
     #endif
   }
 
+  private var showHover: Bool {
+    #if os(macOS)
+      isHovered || (isAppKitSidebarList && tableSessionHover)
+    #else
+      isHovered
+    #endif
+  }
+
   private var fill: some View {
     ZStack {
       if let box { SidebarProjectBox(part: box) }
-      SidebarSelectionBackground(isSelected: isSelected, isHovered: isHovered, box: box)
+      SidebarSelectionBackground(isSelected: isSelected, isHovered: showHover, box: box)
         .padding(.leading, indent)
     }
-    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isHovered)
+    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: showHover)
   }
 }
 

@@ -7,6 +7,7 @@
   struct MacSidebarSessionSource {
     var selected: Bool
     var drag: SidebarRowDrag
+    var box: SidebarBoxPart?
     var read: @MainActor () -> SessionRow
     var drop: @MainActor (SidebarDragItem) -> Bool
   }
@@ -67,6 +68,7 @@
           registerForDraggedTypes([.string])
           mount(face)
         }
+        face.projectBox = source.box
         face.show(row, in: environment)
       } else {
         let host = hosted ?? MacSidebarCell()

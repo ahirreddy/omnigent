@@ -35,7 +35,7 @@ struct SessionRowMenu {
   /// Why Share is unavailable; it then shows disabled with the reason.
   var shareUnavailableReason: String?
   /// Its place among its group's rows (Pinned, or a project); `nil` hides Reorder.
-  var move: SessionRowMove?
+  var move: @MainActor () -> SessionRowMove? = { nil }
   /// The other nests it can join, one session of each, read when the menu shows.
   var nests: @MainActor () -> [SessionSummary] = { [] }
 
@@ -245,7 +245,7 @@ struct SessionRowMenu {
         projectItems
       }
     }
-    if let move {
+    if let move = move() {
       MoveMenu(title: "Reorder", items: move.rows, id: session.id, save: move.save)
     }
     // Stop, Archive and Delete end the session's life, below a divider.

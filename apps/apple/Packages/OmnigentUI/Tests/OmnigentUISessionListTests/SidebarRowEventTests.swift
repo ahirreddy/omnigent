@@ -65,7 +65,9 @@
         menu: ProjectMenu(
           project: home, projects: [home], sort: .recent, actions: spy.actions, rename: {},
           confirmDelete: {}),
-        drop: { _ in false }, row: { _, _ in EmptyView() }, listed: [])
+        drop: { _ in false }, row: { _, _ in EmptyView() },
+        layout: SidebarFamilyLayout(
+          rows: [], scope: .project(home.id), state: spy.state, setCollapsed: nil))
       let screen = OffscreenWindow(folder.frame(width: 280), width: 300, height: 80)
       defer { screen.close() }
       try screen.withAccessibilityTree {

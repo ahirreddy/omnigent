@@ -10,6 +10,9 @@
     private let marker = NSImageView()
     private let age = NSTextField(labelWithString: "")
     private var height = Theme.Control.sidebarRow
+    var projectBox: SidebarBoxPart? {
+      didSet { if projectBox != oldValue { needsDisplay = true } }
+    }
     private struct Display: Equatable {
       var content: SidebarRowContent
       var details: Set<SessionRowDetail>
@@ -166,6 +169,40 @@
         marker.contentTintColor = color ?? .secondaryLabelColor
         marker.isHidden = false
       }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      if projectBox != nil { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      super.draw(dirtyRect)
+      guard let part = projectBox, let context = NSGraphicsContext.current?.cgContext else {
+        return
+      }
+      let inset = Theme.Spacing.medium + SidebarBoxMetrics.inset
+      let top = part.opens ? SidebarBoxMetrics.gap : 0
+      let bottom = part.closes ? SidebarBoxMetrics.gap : 0
+      let fill = CGRect(
+        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bottom)
+      guard !fill.isEmpty else { return }
+      context.saveGState()
+      defer { context.restoreGState() }
+      context.clip(to: fill)
+      context.setFillColor(NSColor(SidebarBoxMetrics.fill).cgColor)
+      context.addPath(part.shape.path(in: fill).cgPath)
+      context.fillPath()
+      guard let edge = SidebarBoxMetrics.edge else { return }
+      let reach = SidebarBoxMetrics.radius
+      let start = part.opens ? 0 : reach
+      let end = part.closes ? 0 : reach
+      let border = CGRect(
+        x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
+      context.setStrokeColor(NSColor(edge).cgColor)
+      context.setLineWidth(1)
+      context.addPath(part.shape.inset(by: 0.5).path(in: border).cgPath)
+      context.strokePath()
     }
 
     override func layout() {

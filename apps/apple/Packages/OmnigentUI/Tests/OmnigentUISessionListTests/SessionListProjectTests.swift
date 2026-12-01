@@ -327,4 +327,42 @@
       #expect(label(in: folder) == nil)
     }
   }
+
+  extension SessionListProjectTests {
+    @Test("Expanded AppKit project rows keep their box through paging, selection and collapse")
+    func nativeProjectSessions() throws {
+      let spy = spy()
+      spy.state.projects[0].sessionIds = ["beta", "gamma"]
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+      )
+      defer { screen.close() }
+      func cell(_ id: String) -> MacSidebarSessionCell? {
+        screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first {
+          $0.face.accessibilityIdentifier() == "session-row-\(id)" && $0.superview != nil
+        }
+      }
+      #expect(cell("beta") == nil && cell("gamma") == nil)
+      try screen.clickListElement("sidebar-project-toggle-p1")
+      #expect(MainLoop.settle(until: { cell("gamma") != nil }))
+      let beta = try #require(cell("beta"))
+      let gamma = try #require(cell("gamma"))
+      #expect(beta.hosted == nil && beta.face.projectBox == .middle)
+      #expect(gamma.hosted == nil && gamma.face.projectBox == .bottom)
+      #expect(gamma.face.labels.drawnText == "Gamma")
+      #expect(
+        gamma.dragWriter()?.string(forType: .string) == SidebarDragItem.session("gamma").payload)
+      #expect(spy.calls == ["load project p1"])
+
+      spy.state.paging.projectsWithMore.insert("p1")
+      #expect(MainLoop.settle(until: { gamma.face.projectBox == .middle }))
+      spy.selection = .session("gamma")
+      #expect(MainLoop.settle(until: { gamma.hosted != nil }))
+      spy.selection = .inbox
+      spy.state.paging.projectsWithMore.remove("p1")
+      #expect(MainLoop.settle(until: { gamma.hosted == nil && gamma.face.projectBox == .bottom }))
+      try screen.clickListElement("sidebar-project-toggle-p1")
+      #expect(MainLoop.settle(until: { cell("beta") == nil && cell("gamma") == nil }))
+    }
+  }
 #endif

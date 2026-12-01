@@ -14,6 +14,14 @@ enum SidebarBoxPart: Hashable {
   case bottom
   case single
 
+  var shape: UnevenRoundedRectangle {
+    let top = opens ? SidebarBoxMetrics.radius : 0
+    let bottom = closes ? SidebarBoxMetrics.radius : 0
+    return UnevenRoundedRectangle(
+      topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
+      topTrailingRadius: top, style: .continuous)
+  }
+
   /// The box starts at this row's top.
   var opens: Bool { self == .top || self == .single }
   /// The box ends at this row's bottom.
@@ -52,11 +60,7 @@ struct SidebarProjectBox: View {
   let part: SidebarBoxPart
 
   var body: some View {
-    let top = part.opens ? SidebarBoxMetrics.radius : 0
-    let bottom = part.closes ? SidebarBoxMetrics.radius : 0
-    let shape = UnevenRoundedRectangle(
-      topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
-      topTrailingRadius: top, style: .continuous)
+    let shape = part.shape
     // The hairline's open ends reach past the row, so rows above and below continue its sides.
     let reach = SidebarBoxMetrics.radius
     shape.fill(SidebarBoxMetrics.fill)

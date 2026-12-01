@@ -50,16 +50,18 @@
         cancel: cancelSelection)
     }
 
-    private func tableSession(_ summary: SessionSummary, place: SidebarRowPlace)
+    private func tableSession(
+      _ summary: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil
+    )
       -> MacSidebarSessionSource
     {
       let selected =
         selection == state.destination(of: summary) || state.gridSessions.contains(summary.id)
       let snapshot = state.rowContent(summary)
       let drag = rowDrag(summary, family: place.family)
-      return MacSidebarSessionSource(selected: selected, drag: drag) {
+      return MacSidebarSessionSource(selected: selected, drag: drag, box: box) {
         let row = snapshot.current(live: actions.live, showsDraft: !selected)
-        return sessionRow(row, reorder: dropHandler.move(in: place.target?.group), place: place)
+        return sessionRow(row, place: place)
       } drop: { item in
         !isBulkSelecting && dropHandler.rowDrop(item, on: summary, zone: .row, target: place.target)
       }
@@ -76,13 +78,22 @@
         let entries =
           folder?.entries ?? ProjectFolderEntry.collapsed(isComposing: composing(in: project))
         return entries.map { entry in
-          entry.tableRow(
+          var row = entry.tableRow(
             project: project, opensBoard: opensBoard(project), destination: state.destination(of:)
           ) {
             var visible = folder ?? projectGroup(project)
             visible.entry = entry
             return AnyView(visible)
           }
+          if case .session(let session) = entry, let folder,
+            case .standalone = folder.layout.family(of: session)
+          {
+            row.session = {
+              let place = rowPlace(session, in: project, layout: folder.layout)
+              return tableSession(session, place: place, box: folder.boxPart(for: session))
+            }
+          }
+          return row
         }
       }
     }

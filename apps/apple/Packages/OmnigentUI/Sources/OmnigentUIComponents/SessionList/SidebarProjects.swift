@@ -17,7 +17,8 @@ struct ProjectFolder<Row: View>: View {
   /// The strongest state of the sessions under Show more.
   var moreMarker: SidebarHiddenMarker?
   /// The rows its page lists, without the members of collapsed families.
-  let listed: [SessionSummary]
+  let layout: SidebarFamilyLayout
+  private var listed: [SessionSummary] { layout.visible }
   /// Its New session page is open: a "New session" row leads it, collapsed or not.
   var isComposing = false
 
@@ -46,6 +47,10 @@ struct ProjectFolder<Row: View>: View {
     return result
   }
 
+  func boxPart(for session: SessionSummary) -> SidebarBoxPart {
+    session.id == listed.last?.id && !showsMore ? .bottom : .middle
+  }
+
   @ViewBuilder private func content(_ entry: ProjectFolderEntry) -> some View {
     switch entry {
     case .folder: folderRow
@@ -61,7 +66,7 @@ struct ProjectFolder<Row: View>: View {
       .padding(.leading, SessionFamilyMetrics.folderNoteIndent)
       .sidebarProjectBackground(.bottom)
     case .session(let session):
-      row(session, session.id == listed.last?.id && !showsMore ? .bottom : .middle)
+      row(session, boxPart(for: session))
     case .more: showMore.sidebarProjectBackground(.bottom)
     }
   }

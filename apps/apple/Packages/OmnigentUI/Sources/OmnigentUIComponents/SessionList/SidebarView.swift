@@ -305,7 +305,7 @@ extension SidebarView {
       },
       folderMarker: expanded ? nil : marker(sessions[...]),
       moreMarker: pages.visibleCount < sessions.count
-        ? marker(sessions.dropFirst(pages.visibleCount)) : nil, listed: layout.visible,
+        ? marker(sessions.dropFirst(pages.visibleCount)) : nil, layout: layout,
       isComposing: composing(in: project), boardsEnabled: opensBoard(project))
   }
   /// A session's row; a nested member drags only between nests, its family moving with its head.
@@ -314,11 +314,11 @@ extension SidebarView {
   ) -> some View {
     let destination = state.destination(of: session)
     let isOpen = selection == destination || state.gridSessions.contains(session.id)
-    let (family, target) = (place.family, place.target)
+    let family = place.family
     return SidebarLiveRow(
       snapshot: state.rowContent(session), live: actions.live, showsDraft: !isOpen
     ) { row in
-      let view = sessionRow(row, reorder: dropHandler.move(in: target?.group), place: place)
+      let view = sessionRow(row, place: place)
       #if os(iOS)
         view.modifier(
           SessionSwipeActions(session: row.session, isUnread: row.isUnread, menu: view.menu))
@@ -331,13 +331,13 @@ extension SidebarView {
       bulk.isActive ? bulk.ids.contains(session.id) : isOpen, indent: family.indent, box: box
     )
     .sidebarRowDragDrop(rowDrag(session, family: family)) { item, zone in
-      !bulk.isActive && dropHandler.rowDrop(item, on: session, zone: zone, target: target)
+      !bulk.isActive && dropHandler.rowDrop(item, on: session, zone: zone, target: place.target)
     }
   }
 
   /// A row and its menu for the session as it is now.
   func sessionRow(
-    _ row: SidebarRowContent, reorder: SessionRowMove?, place: SidebarRowPlace
+    _ row: SidebarRowContent, place: SidebarRowPlace
   ) -> SessionRow {
     let session = row.session
     var sessionActions = state.rowActions(session, actions.sessions)
@@ -359,13 +359,15 @@ extension SidebarView {
       confirmDelete: { confirmingDelete = session },
       confirmLeave: { confirmingLeave = session },
       confirmStop: { confirmingStop = session },
-      project: state.projects.first { $0.sessionIds.contains(session.id) },
+      project: place.enclosingProject
+        ?? state.projects.first { $0.sessionIds.contains(session.id) },
       newProject: actions.createProject.map { _ in
         {
           projectName = ""
           projectPrompt = .create(moving: session)
         }
-      }, shareUnavailableReason: sessionActions.shareUnavailableReason, move: reorder,
+      }, shareUnavailableReason: sessionActions.shareUnavailableReason,
+      move: { dropHandler.move(in: place.target?.group) },
       nests: nestDestinations(for: session))
     return SessionRow(
       session: session, info: row.info, isUnread: row.isUnread, attention: row.requests ?? 0,
