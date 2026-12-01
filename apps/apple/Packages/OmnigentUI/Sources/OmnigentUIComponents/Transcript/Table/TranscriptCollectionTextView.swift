@@ -121,7 +121,9 @@
         return MessageTextCodeControls(
           code: code, language: language, palette: palette, unwrap: style.unwrapCode)
       case .table(let table):
-        return MessageTextTableControls.make(table: table, environment: style.environment.values)
+        guard let palette = style.palette else { return nil }
+        return MessageTextTableControls(
+          table: table, environment: style.environment, palette: palette)
       }
     }
 

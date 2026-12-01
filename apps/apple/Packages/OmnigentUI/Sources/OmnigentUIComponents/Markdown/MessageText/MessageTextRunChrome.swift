@@ -2,6 +2,7 @@
   import OmnigentPlatform
   import SwiftUI
   import UIKit
+  import UniformTypeIdentifiers
 
   /// A drawn code header: unwrapping hands the row to the horizontally scrollable code view.
   /// Download exports the original code, and Copy shows a brief confirmation.
@@ -94,37 +95,7 @@
 
     @objc private func download() {
       let name = "snippet.\(CodeFileExtension.for(language))"
-      do {
-        let folder = FileManager.default.temporaryDirectory
-          .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent(name)
-        try Data(code.utf8).write(to: file)
-        presentFromFront(UIDocumentPickerViewController(forExporting: [file], asCopy: true))
-      } catch {
-        let alert = UIAlertController(
-          title: "Could Not Save", message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
-        presentFromFront(alert)
-      }
-    }
-  }
-
-  /// A table's controls row under it in a drawn run: the SwiftUI table's own row
-  /// (``MarkdownTableControlsRow``), Copy and Download menus and Expand, hosted.
-  enum MessageTextTableControls {
-    static func make(table: MarkdownTable, environment: EnvironmentValues?) -> UIView {
-      let view = UIHostingConfiguration {
-        MarkdownTableControlsRow(table: table)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .transformEnvironment(\.self) { own in
-            if let environment { own = environment }
-          }
-      }
-      .margins(.all, 0)
-      .makeContentView()
-      view.backgroundColor = .clear
-      return view
+      presentTextExport(TextExport(text: code, name: name, type: .plainText))
     }
   }
 

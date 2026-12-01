@@ -30,6 +30,7 @@ nonisolated enum MessageTextMetrics {
   static let codePadding = large
   /// Under a table, its controls' row.
   static let tableControlsHeight = controlTarget
+  static let tableControlsWidth = max(120, 3 * controlTarget + 2 * extraSmall)
   static let quoteBarWidth: CGFloat = 3
 }
 
@@ -180,7 +181,8 @@ nonisolated struct MessageTextLayerCollector {
       tables[mark.block] = CGRect(x: mark.indent, y: start, width: span, height: below - start)
       guard !isLast else {
         let controls = CGRect(
-          x: mark.indent, y: below, width: min(span, max(tableWidth, 120)),
+          x: mark.indent, y: below,
+          width: min(span, max(tableWidth, MessageTextMetrics.tableControlsWidth)),
           height: MessageTextMetrics.tableControlsHeight)
         chromeFrames[mark.block] = controls
         return controls.maxY

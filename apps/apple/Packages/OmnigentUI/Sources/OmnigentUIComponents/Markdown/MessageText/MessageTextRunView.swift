@@ -9,7 +9,7 @@
   /// shows through, for selecting and copying until a tap ends it; a tap on a link opens it from
   /// the raster's link rectangles. A block's controls (``makeChrome``) sit over the drawing, and
   /// VoiceOver reads the text as SwiftUI's markdown exposes it (``MessageTextAccessibilityItem``).
-  final class MessageTextRunView: UIView, UITextViewDelegate {
+  final class MessageTextRunView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     let run: MessageTextRun
     private(set) var raster: MessageTextRaster
     let image = MessageTextRunImageView()
@@ -43,9 +43,12 @@
       addSubview(image)
       show(raster)
       isAccessibilityElement = false
-      addGestureRecognizer(
-        UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:))))
-      addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+      let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+      let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+      for gesture in [press, tap] {
+        gesture.delegate = self
+        addGestureRecognizer(gesture)
+      }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -114,6 +117,17 @@
     }
 
     // MARK: Taps and presses
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch)
+      -> Bool
+    {
+      acceptsTextGesture(on: touch.view)
+    }
+
+    func acceptsTextGesture(on view: UIView?) -> Bool {
+      guard let view else { return true }
+      return !chromeViews.values.contains { view.isDescendant(of: $0) }
+    }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
       tap(at: gesture.location(in: self))
