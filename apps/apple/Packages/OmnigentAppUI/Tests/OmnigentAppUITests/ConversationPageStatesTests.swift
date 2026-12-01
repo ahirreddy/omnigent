@@ -74,7 +74,7 @@ extension ConversationWiringTests {
     defer { screen.close() }
     let composer = wired.store.composer
     try await settle(screen, until: "the idle capability read") {
-      !server.requests("GET", path).isEmpty
+      composer.nativeSubmissionModes != nil
     }
     #expect(!composer.supportsBusyQueue)
     let idleReads = server.requests("GET", path).count
@@ -91,6 +91,34 @@ extension ConversationWiringTests {
     try await settle(screen, until: "the native queue changed", timeout: .seconds(10)) {
       composer.supportsBusyQueue && !composer.supportsSteering
     }
+  }
+
+  @Test("An idle chat recovers its queued input when the connection returns")
+  func idleQueueAfterReconnect() async throws {
+    let server = threeSessionServer()
+    let path = "/v1/sessions/conv_a/native_queue"
+    server.route(path, .json("{}", status: 503))
+    let wired = try await wired(
+      server, settings: ConversationFixtures.settings(harness: "claude-native"))
+    let health = ConnectionHealth()
+    var chat = wired.container
+    chat.connectionHealth = health
+    let screen = OffscreenWindow(chat, width: 520, height: 650)
+    defer { screen.close() }
+    try await settle(screen, until: "the failed queue read") {
+      wired.store.composer.nativeQueueIsStale
+    }
+    _ = health.observe(server: "https://example.com", signal: .disrupted(.offline))
+    server.route(
+      path,
+      .json(
+        #"{"acknowledged_by":"harness","scope":"all","items":[{"id":"one","text":"follow up"}]}"#))
+    _ = health.observe(server: "https://example.com", signal: .reachable)
+    try await settle(screen, until: "the recovered queue", timeout: .seconds(3)) {
+      wired.store.composer.nativeQueue?.items.first?.id == "one"
+    }
+    #expect(!wired.store.isRunning)
+    #expect(try screen.shows("follow up"))
   }
 
   @Test("The agent's name, tools and policies reach the page once read")

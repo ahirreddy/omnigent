@@ -56,16 +56,17 @@ final class ClaudeQueuePresentation {
 }
 
 struct NativeQueueWatch: Equatable {
-  let session: String
+  let owner: ObjectIdentifier
   let enabled: Bool
   let running: Bool
+  let reconnections: Int
 }
 
 extension ConversationContainer {
   var nativeQueueWatch: NativeQueueWatch {
     NativeQueueWatch(
-      session: conversation.sessionID, enabled: conversation.composer.tracksNativeQueue,
-      running: conversation.isRunning)
+      owner: ObjectIdentifier(conversation), enabled: conversation.composer.tracksNativeQueue,
+      running: conversation.isRunning, reconnections: connectionHealth?.reconnections ?? 0)
   }
 
   func watchNativeQueue(_ presentation: ClaudeQueuePresentation) async {
