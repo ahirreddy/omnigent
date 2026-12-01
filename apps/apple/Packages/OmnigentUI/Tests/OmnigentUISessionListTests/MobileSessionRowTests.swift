@@ -280,7 +280,7 @@
       }
     }
 
-    @MainActor @Observable private final class LiveRow {
+    @MainActor @Observable final class LiveRow {
       var row: SidebarRowContent?
       var selection: SidebarDestination?
     }
