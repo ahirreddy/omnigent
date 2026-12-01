@@ -141,25 +141,30 @@ public struct RecentSessionsSwitcherView: View {
       Text("Recent Sessions")
         .font(.headline)
         .accessibilityAddTraits(.isHeader)
-      ScrollViewReader { scroll in
-        ScrollView {
-          LazyVStack(spacing: Theme.Spacing.tiny) {
-            ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
-              Button {
-                select(index)
-                commit()
-              } label: {
-                rowView(row, selected: index == state.selected)
+      #if os(macOS)
+        MacRecentSessionsList(source: self).frame(height: listHeight)
+      #else
+        ScrollViewReader { scroll in
+          ScrollView {
+            LazyVStack(spacing: Theme.Spacing.tiny) {
+              ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
+                Button {
+                  select(index)
+                  commit()
+                } label: {
+                  rowView(row, selected: index == state.selected)
+                }
+                .buttonStyle(.plain).id(row.id)
+                .onHover { if $0 { select(index) } }
               }
-              .buttonStyle(.plain).id(row.id)
-              .onHover { if $0 { select(index) } }
             }
           }
+          .frame(height: listHeight)
+          .onChange(of: state.selectedID, initial: true) { _, id in
+            if let id { scroll.scrollTo(id) }
+          }
         }
-        .frame(height: min(CGFloat(state.rows.count) * 34, 250))
-        .onChange(of: state.selectedID, initial: true) { _, id in if let id { scroll.scrollTo(id) }
-        }
-      }
+      #endif
       Text("Press Tab to cycle \u{00B7} Release Control to switch \u{00B7} Esc to cancel")
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -175,23 +180,29 @@ public struct RecentSessionsSwitcherView: View {
     .accessibilityIdentifier("recent-sessions-switcher")
   }
 
-  private func rowView(_ row: RecentSessionRow, selected: Bool) -> some View {
-    HStack(spacing: Theme.Spacing.medium) {
-      Text(row.title).lineLimit(1)
-      Spacer(minLength: Theme.Spacing.medium)
-      Text(row.agent)
-        .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary))
-        .lineLimit(1)
+  private var listHeight: CGFloat { min(CGFloat(state.rows.count) * 34, 250) }
+
+  #if !os(macOS)
+    private func rowView(_ row: RecentSessionRow, selected: Bool) -> some View {
+      HStack(spacing: Theme.Spacing.medium) {
+        Text(row.title).lineLimit(1)
+        Spacer(minLength: Theme.Spacing.medium)
+        Text(row.agent)
+          .foregroundStyle(
+            selected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)
+          )
+          .lineLimit(1)
+      }
+      .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+      .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.extraSmall)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear))
+      )
+      .contentShape(Rectangle())
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityIdentifier("recent-session-\(row.id)")
     }
-    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-    .padding(.horizontal, Theme.Spacing.small).padding(.vertical, Theme.Spacing.extraSmall)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      RoundedRectangle(cornerRadius: 6, style: .continuous)
-        .fill(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear))
-    )
-    .contentShape(Rectangle())
-    .accessibilityAddTraits(selected ? .isSelected : [])
-    .accessibilityIdentifier("recent-session-\(row.id)")
-  }
+  #endif
 }
