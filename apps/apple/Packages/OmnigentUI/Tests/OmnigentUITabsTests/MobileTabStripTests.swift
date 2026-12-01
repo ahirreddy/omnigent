@@ -125,6 +125,78 @@
           == nil)
     }
 
+    @Test("RTL tab controls mirror the pinned marks and actions follow a recycled cell")
+    func mirroredFaces() async throws {
+      let model = StripState(count: 160)
+      model.tabs.tabs[0].status = .needsYou
+      model.tabs.tabs[0].profileColor = .purple
+      model.tabs.tabs[0].agentControl = .active
+      model.tabs.tabs[2].viewMode = .chat
+      let spy = TabSpy()
+      let screen = try InProcessWindow(
+        StripUnderTest(model: model, actions: spy.actions).environment(
+          \.layoutDirection, .rightToLeft),
+        width: 1024, horizontalSizeClass: .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let lists = screen.views(MobileTabStripList.self)
+      let pinned = try #require(lists.first { !$0.isScrollEnabled })
+      let list = try #require(lists.first { $0.isScrollEnabled })
+      let icon = try #require(
+        (pinned.cellForItem(at: IndexPath(item: 0, section: 0)) as? MobileTabStripCell)?.contentView
+          .subviews.compactMap { $0 as? MobileTabIcon }.first)
+      let dots = icon.subviews.filter { !($0 is UIImageView) }.sorted {
+        $0.frame.midY < $1.frame.midY
+      }
+      let badge = try #require(
+        icon.subviews.compactMap { $0 as? UIImageView }.first { $0.layer.cornerRadius > 0 })
+      try #require(dots.count == 2)
+      #expect(dots.allSatisfy { !$0.isHidden && $0.frame.midX < icon.bounds.midX })
+      #expect(!badge.isHidden && badge.image != nil && badge.frame.midX > icon.bounds.midX)
+      let close = try #require(screen.element("tab-close-item-2") as? UIButton)
+      let mode = try #require(screen.element("tab-view-mode-chat") as? UIButton)
+      #expect(
+        close.convert(close.bounds, to: screen.window).midX
+          < mode.convert(mode.bounds, to: screen.window).midX)
+      model.tabs.tabs[0].status = .none
+      model.tabs.tabs[0].agentControl = nil
+      model.tabs.tabs[0].profileColor = nil
+      await screen.settle()
+      #expect(dots.allSatisfy(\.isHidden) && badge.isHidden)
+      try await checkReusedAction(in: list, screen: screen, spy: spy)
+    }
+
+    private func checkReusedAction(
+      in list: MobileTabStripList, screen: InProcessWindow, spy: TabSpy
+    ) async throws {
+      var original: [ObjectIdentifier: (String, UIAccessibilityCustomAction)] = [:]
+      for cell in list.visibleCells {
+        guard let face = cell.accessibilityElements?.first as? UIButton,
+          let id = face.accessibilityIdentifier,
+          let action = face.accessibilityCustomActions?.first(where: { $0.name == "Pin Tab" })
+        else { continue }
+        original[ObjectIdentifier(cell)] = (id, action)
+      }
+      try #require(!original.isEmpty)
+      for index in [22, 45, 80, 110] {
+        list.scrollToItem(
+          at: IndexPath(item: index, section: 0), at: .centeredHorizontally, animated: false)
+        await screen.settle()
+        for cell in list.visibleCells {
+          guard let held = original[ObjectIdentifier(cell)],
+            let face = cell.accessibilityElements?.first as? UIButton,
+            let id = face.accessibilityIdentifier, id != held.0
+          else { continue }
+          let stale = try #require(held.1.actionHandler)
+          #expect(!stale(held.1))
+          #expect(face.accessibilityActivate())
+          #expect(spy.calls == ["select " + id.replacingOccurrences(of: "tab-terminal-", with: "")])
+          return
+        }
+      }
+      Issue.record("The collection did not recycle one of the original visible tabs")
+    }
+
     private struct StripUnderTest: View {
       let model: StripState
       let actions: TabActions
