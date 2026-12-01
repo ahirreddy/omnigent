@@ -82,3 +82,13 @@ public final class CodeTypography {
     return .custom(family, size: points).weight(weight)
   }
 }
+
+extension CodeTypography {
+  /// The same settings in a platform text control.
+  func nativeFont(size base: CGFloat) -> PlatformFont {
+    let points = (base * scale).rounded()
+    let weight: PlatformFont.Weight = isHeavier ? .medium : .regular
+    if !family.isEmpty, let custom = PlatformFont(name: family, size: points) { return custom }
+    return .monospacedSystemFont(ofSize: points, weight: weight)
+  }
+}

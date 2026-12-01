@@ -38,6 +38,15 @@ public enum WorkspaceTheme {
       : Color(red: 1.0, green: 0.90, blue: 0.90)
   }
 
+  static func lineBackground(_ kind: DiffLineKind?, _ scheme: ColorScheme) -> Color {
+    switch kind {
+    case .added: addedBackground(scheme)
+    case .removed: removedBackground(scheme)
+    case .context: .clear
+    case nil: Color.secondary.opacity(0.06)
+    }
+  }
+
   /// The stronger tint marking the changed span of a paired line.
   /// - Parameters:
   ///   - kind: Added or removed.

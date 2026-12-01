@@ -113,7 +113,7 @@ struct UnifiedLineRow: View {
       Spacer(minLength: 16)
     }
     .frame(maxWidth: .infinity, minHeight: WorkspaceTheme.lineHeight, alignment: .leading)
-    .background(background)
+    .background(WorkspaceTheme.lineBackground(line.kind, scheme))
   }
 
   private func gutter(_ number: UInt64?) -> some View {
@@ -144,13 +144,6 @@ struct UnifiedLineRow: View {
     }
   }
 
-  private var background: Color {
-    switch line.kind {
-    case .added: WorkspaceTheme.addedBackground(scheme)
-    case .removed: WorkspaceTheme.removedBackground(scheme)
-    case .context: .clear
-    }
-  }
 }
 
 struct SplitDiffBody: View {
@@ -204,7 +197,7 @@ struct SplitCellView: View {
       Spacer(minLength: 0)
     }
     .frame(maxWidth: .infinity, minHeight: WorkspaceTheme.lineHeight, alignment: .leading)
-    .background(background)
+    .background(WorkspaceTheme.lineBackground(cell?.kind, scheme))
   }
 
   private func text(for cell: SplitCell) -> AttributedString {
@@ -212,24 +205,11 @@ struct SplitCellView: View {
     if highlight != nil {
       return DiffText.marked(cell.text, highlight: highlight, scheme: scheme)
     }
-    guard let changed = cell.changed, cell.kind != .context else {
-      return AttributedString(display)
-    }
-    let span = TextRange(
-      start: min(changed.start, display.utf8.count), end: min(changed.end, display.utf8.count))
     return Highlighting.marked(
-      display, range: span.utf8Range(in: display),
+      display, range: cell.changedRange(in: display),
       background: WorkspaceTheme.spanBackground(cell.kind, scheme))
   }
 
-  private var background: Color {
-    switch cell?.kind {
-    case .added: WorkspaceTheme.addedBackground(scheme)
-    case .removed: WorkspaceTheme.removedBackground(scheme)
-    case .context: .clear
-    case nil: Color.secondary.opacity(0.06)
-    }
-  }
 }
 
 /// Display text for a diff line: a trailing carriage return is not drawn.
@@ -238,17 +218,28 @@ nonisolated enum DiffText {
     text.hasSuffix("\r") ? String(text.dropLast()) : text
   }
 
+  static func match(_ offsets: Range<Int>, in display: String) -> Range<String.Index>? {
+    TextRange(start: offsets.lowerBound, end: offsets.upperBound).utf16Range(in: display)
+  }
+
   /// The drawn text with `highlight` (UTF-16 offsets) marked as the active find match.
   @MainActor
   static func marked(_ text: String, highlight: Range<Int>?, scheme: ColorScheme)
     -> AttributedString
   {
     let display = display(text)
-    let range = highlight.flatMap {
-      TextRange(start: $0.lowerBound, end: $0.upperBound).utf16Range(in: display)
-    }
+    let range = highlight.flatMap { match($0, in: display) }
     guard let range else { return AttributedString(display) }
     return Highlighting.marked(
       display, range: range, background: WorkspaceTheme.matchBackground(scheme))
+  }
+}
+
+extension SplitCell {
+  func changedRange(in display: String) -> Range<String.Index>? {
+    guard let changed, kind != .context else { return nil }
+    let limit = display.utf8.count
+    return TextRange(start: min(changed.start, limit), end: min(changed.end, limit))
+      .utf8Range(in: display)
   }
 }

@@ -29,6 +29,10 @@
       OffscreenWindow(StackedDiffList(content: content, actions: actions), width: 900, height: 600)
     }
 
+    private func displayedLines(in shown: OffscreenWindow<StackedDiffList>) -> [String] {
+      shown.allViews.compactMap { ($0 as? MacPatchLineView)?.code.stringValue }
+    }
+
     @Test("Side by side, a changed line pairs its old and new text on one row")
     func sideBySide() throws {
       var content = StackedDiffContent(files: [StackedDiffFile(diff: twoHunks)])
@@ -36,8 +40,83 @@
       let shown = screen(content)
       defer { shown.close() }
       for text in ["three", "THREE", "old 21", "new 21"] {
-        #expect(try shown.shows(text), "\(text)")
+        #expect(displayedLines(in: shown).contains(text), "\(text)")
       }
+    }
+
+    @Test("Native patch lines retain full selectable text, Unicode matches and review gutters")
+    func nativePatchLines() throws {
+      let path = "Sources/Worker.swift"
+      let text = "return 😀newValue"
+      let long = String(repeating: "value ", count: 60)
+      let diff = SampleDiffs.diff(
+        path: path,
+        hunks: [
+          .init(
+            old: 1, new: 1,
+            lines: [.removed("return previous"), .added(text + "\r"), .context(long)])
+        ])
+      let target = DiffFindTarget(path: path, kind: .line, side: .new, line: 1, text: text)
+      let found = NSRange(try #require(text.range(of: "new")), in: text)
+      var content = StackedDiffContent(files: [.init(diff: diff)])
+      content.highlight = DiffFindMatch(
+        target: target, range: found.location..<(found.location + found.length))
+      var chosen: [DiffLineSelection] = []
+      content.annotations.select = { chosen.append($0) }
+      let shown = OffscreenWindow(StackedDiffList(content: content), width: 430, height: 250)
+      defer { shown.close() }
+      func face(_ value: String) throws -> MacPatchLineView {
+        try #require(
+          shown.allViews.compactMap { $0 as? MacPatchLineView }.first {
+            $0.code.stringValue == value
+          })
+      }
+      let added = try face(text)
+      try checkHorizontalScroll(face(long), in: shown)
+      #expect(added.bounds.width >= shown.host.bounds.width - 1)
+      #expect(added.code.isSelectable && added.code.frame.minX == 52)
+      #expect(isHighlighted(added, at: found.location))
+      #expect(!isHighlighted(added, at: 0))
+      try shown.click(added.convert(CGPoint(x: 8, y: added.bounds.midY), to: shown.host))
+      #expect(chosen == [.init(path: path, side: .new, start: 1, end: 1, hunk: 0)])
+
+      added.code.selectText(nil)
+      let editor = try #require(added.code.currentEditor() as? NSTextView)
+      editor.setSelectedRange(found)
+      #expect(editor.selectedRange() == found)
+      let selected = try #require(Range(editor.selectedRange(), in: editor.string))
+      #expect(editor.string[selected] == "new")
+
+      content.layout = .split
+      content.highlight = nil
+      shown.host.rootView = StackedDiffList(content: content)
+      shown.settle()
+      let right = try face(text)
+      #expect(right.code.frame.width < shown.host.bounds.width / 2)
+      #expect(isHighlighted(right, at: found.location))
+      try shown.click(right.convert(CGPoint(x: 8, y: right.bounds.midY), to: shown.host))
+      #expect(chosen.count == 2 && chosen.last?.side == .new)
+    }
+
+    private func isHighlighted(_ face: MacPatchLineView, at offset: Int) -> Bool {
+      // The range out-parameter is unused.
+      unsafe face.code.attributedStringValue.attribute(
+        .backgroundColor, at: offset, effectiveRange: nil) != nil
+    }
+
+    private func checkHorizontalScroll(
+      _ line: MacPatchLineView, in screen: OffscreenWindow<StackedDiffList>
+    ) throws {
+      #expect(line.naturalWidth > screen.host.bounds.width)
+      let scroll = try #require(line.enclosingScrollView)
+      scroll.contentView.scroll(to: CGPoint(x: 800, y: 0))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      screen.host.layoutSubtreeIfNeeded()
+      #expect(scroll.contentView.bounds.minX >= 800)
+      #expect(line.code.bounds.width > 800)
+      scroll.contentView.scroll(to: .zero)
+      scroll.reflectScrolledClipView(scroll.contentView)
+      screen.host.layoutSubtreeIfNeeded()
     }
 
     @Test("A gap says how many lines it hides, and expanding shows them")
@@ -57,7 +136,7 @@
       expanded.context["src/a.txt"] = DiffContextState(lines: lines).expanding(gap, .below)
       let more = screen(expanded, actions: actions)
       defer { more.close() }
-      #expect(try more.shows("line 5"))
+      #expect(displayedLines(in: more).contains("line 5"))
       #expect(try more.shows("5 unchanged lines"))
       #expect(try !more.shows("15 unchanged lines"))
       #expect(try more.shows("3 unchanged lines"), "the last gap's length is known")

@@ -1,5 +1,24 @@
 import SwiftUI
 
+/// Width changes in the same display mode share one projection of the current patch.
+final class StackedDiffProjection {
+  private let content: StackedDiffContent
+  private let expands: Bool
+  private var latest: (split: Bool, layout: StackedDiffLayout)?
+
+  init(_ content: StackedDiffContent, expands: Bool) {
+    self.content = content
+    self.expands = expands
+  }
+
+  func layout(split: Bool) -> StackedDiffLayout {
+    if let latest, latest.split == split { return latest.layout }
+    let layout = StackedDiffLayout(content, split: split, expands: expands)
+    latest = (split, layout)
+    return layout
+  }
+}
+
 /// One row of a stacked diff. Every row has an id that stays put while the content around it
 /// changes, so scrolling and recycling find it.
 enum StackedDiffRow {

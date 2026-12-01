@@ -51,13 +51,7 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
 
   /// The editor's font: the code typography at the source view's size.
   static var codeFont: PlatformFont {
-    let typography = CodeTypography.shared
-    let size = (12 * typography.scale).rounded()
-    let weight: PlatformFont.Weight = typography.isHeavier ? .medium : .regular
-    if !typography.family.isEmpty, let custom = PlatformFont(name: typography.family, size: size) {
-      return custom
-    }
-    return .monospacedSystemFont(ofSize: size, weight: weight)
+    CodeTypography.shared.nativeFont(size: 12)
   }
 
   /// The attributes of uncolored text.

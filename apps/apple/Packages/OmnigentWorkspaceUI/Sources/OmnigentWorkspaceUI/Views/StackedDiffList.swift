@@ -23,9 +23,10 @@ public struct StackedDiffList: View {
 
   /// The view.
   public var body: some View {
-    GeometryReader { geometry in
+    let projection = StackedDiffProjection(content, expands: actions.expand != nil)
+    return GeometryReader { geometry in
       let split = content.layout.resolved(width: geometry.size.width) == .split
-      let layout = StackedDiffLayout(content, split: split, expands: actions.expand != nil)
+      let layout = projection.layout(split: split)
       ScrollViewReader { proxy in
         scroll(layout, split: split, width: geometry.size.width)
           .onChange(of: content.scroll) { _, request in
@@ -168,7 +169,12 @@ private struct StackedDiffRowView: View {
     -> some View
   {
     let compact = DiffGutter.isCompact(width)
-    let row = UnifiedLineRow(line: line, compactGutter: compact, highlight: highlight)
+    #if os(macOS)
+      let row = MacDiffLineFace(.unified(line, compact: compact), highlight: highlight)
+        .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
+    #else
+      let row = UnifiedLineRow(line: line, compactGutter: compact, highlight: highlight)
+    #endif
     let gutter = (compact ? DiffGutter.compactWidth : DiffGutter.width * 2) + 8
     if let hunk, let anchor = DiffLineAnchor.of(line, path: path) {
       LineChooser(
@@ -184,8 +190,12 @@ private struct StackedDiffRowView: View {
     _ cell: SplitCell?, side: DiffLineAnchor.Side, path: String, hunk: Int?,
     highlight: SplitHighlight?
   ) -> some View {
-    let view = SplitCellView(
-      cell: cell, highlight: highlight?.side == side ? highlight?.range : nil)
+    let mark = highlight?.side == side ? highlight?.range : nil
+    #if os(macOS)
+      let view = MacDiffLineFace(.side(cell), highlight: mark).frame(maxWidth: .infinity)
+    #else
+      let view = SplitCellView(cell: cell, highlight: mark)
+    #endif
     if let hunk, let cell {
       LineChooser(
         anchor: DiffLineAnchor(path: path, side: side, line: cell.number), hunk: hunk,
