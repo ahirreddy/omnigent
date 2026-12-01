@@ -77,6 +77,7 @@ import SwiftUI
       else {
         return
       }
+      let wasVisible = content != nil
       content = next
       self.originX = originX
       self.width = max(0, width)
@@ -88,7 +89,7 @@ import SwiftUI
         setAccessibleTitle(nil, identifier: nil)
         return
       }
-      if caption.superview == nil {
+      if !wasVisible {
         addSubview(caption)
         addSubview(indicator)
       }
