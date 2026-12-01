@@ -60,8 +60,13 @@
     var itemCount = 0
     /// Whether the collection view has asked for its items since it was last reloaded.
     var hasLoadedItems = false
+    // CLI documents retain their layout independently, so another message can reuse the text
+    // view as soon as it leaves the screen.
     var pool = TranscriptTableCellPool<any TranscriptCollectionRowView>(
-      shownID: { $0.shownID }, kind: { $0.kind })
+      shownID: { host in
+        if case .cliText? = host.kind { return nil }
+        return host.shownID
+      }, kind: { $0.kind })
     /// One host per kind measures rows away from the viewport, whose hosts are not kept.
     var measuringHosts: [TranscriptTableCellKind: any TranscriptCollectionRowView] = [:]
     /// The style the text rows draw in.
@@ -173,7 +178,10 @@
       isCLI: Bool, environment values: EnvironmentValues
     ) {
       _ = collectionView
-      if sessionID != state.header.id { disclosures.reset() }
+      if sessionID != state.header.id {
+        disclosures.reset()
+        textStyle.cliMessages = BoundedCache(limit: 256)
+      }
       if environment.values == nil || sessionID != state.header.id || self.isCLI != isCLI {
         environment.values = quoteEnvironment(
           environment.values ?? values, session: state.header.id, isCLI: isCLI)

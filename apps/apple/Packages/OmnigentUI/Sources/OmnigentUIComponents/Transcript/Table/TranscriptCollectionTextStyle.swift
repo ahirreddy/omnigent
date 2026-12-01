@@ -10,7 +10,7 @@
     let streaming = TranscriptTableStreamingText()
     let environment: TranscriptTableEnvironment
     private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
-    private(set) var cliFooter: TranscriptCollectionCLIFooter.Style?
+    private(set) var cli: TranscriptCollectionCLIStyle?
     private(set) var style: MessageTextStyle?
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.compact
@@ -38,6 +38,9 @@
     /// What each row was worked out to show, by id: its content version and the message a text
     /// row draws, `nil` for a row SwiftUI keeps.
     private var messages: [String: (version: Int, message: TranscriptTableTextMessage?)] = [:]
+
+    var cliMessages = BoundedCache<TranscriptCollectionCLIStyle.Version, TranscriptTableCLIText?>(
+      limit: 256)
 
     /// A drawing taller than this many pixels is more than a layer shows: its row stays SwiftUI's.
     static let tallestDrawing: CGFloat = 16_384
@@ -70,12 +73,12 @@
       let isEnabled =
         values.messageTextRenderer == .textKit && !appearance.isCLI
         && appearance.outputRendering == .rich
-      let cliFooter = TranscriptCollectionCLIFooter.Style(values, bodyScale: percent / 100)
+      let cli = TranscriptCollectionCLIStyle(values, bodyScale: percent / 100)
       let maxWidth = appearance.contentWidth.maxWidth
       let bubbleColor = ThemeColor.userBubble.resolve(in: values).resolve(in: values)
       let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       guard
-        style != self.style || cliFooter != self.cliFooter || isEnabled != self.isEnabled
+        style != self.style || cli != self.cli || isEnabled != self.isEnabled
           || wrapsCode != self.wrapsCode
           || values.layoutWidth != layoutWidth || maxWidth != self.maxWidth
           || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
@@ -90,7 +93,8 @@
           quoteBar: palette.tertiary.cgColor, link: palette.link.cgColor,
           codeRadius: Theme.Radius.large)
       }
-      self.cliFooter = cliFooter
+      self.cli = cli
+      cliMessages = BoundedCache(limit: 256)
       self.style = style
       self.ramp = style.ramp
       self.isEnabled = isEnabled

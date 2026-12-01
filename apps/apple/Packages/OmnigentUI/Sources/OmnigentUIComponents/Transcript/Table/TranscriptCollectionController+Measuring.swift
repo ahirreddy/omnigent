@@ -14,6 +14,7 @@
 
     private func makeRowView(_ kind: TranscriptTableCellKind) -> any TranscriptCollectionRowView {
       switch kind {
+      case .cliText: return TranscriptCollectionCLIMessage(style: textStyle)
       case .native(.cliFooter): return TranscriptCollectionCLIFooter(style: textStyle)
       case .native(.header):
         return TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
@@ -83,9 +84,7 @@
         if !isConfiguring { reconfigureRealized(index) }
         return measureAway(index)
       }
-      let height = host.idealHeight(at: model.width)
-      measurements += 1
-      return model.record(height, at: index)
+      return record(host.idealHeight(at: model.width), at: index)
     }
 
     /// Measures row `index` in a view a cell can then show it in: its own, or one parked under
@@ -97,6 +96,7 @@
       if let host = realizedHost(at: index), host.kind == cellKind(at: index) {
         return measure(index, with: host)
       }
+      if let height = cliMessageHeight(at: index) { return record(height, at: index) }
       if let message = textMessage(at: index), !message.usesProseEditor {
         let id = model.rows[index].id
         let measuredWidth = model.heights.measurement(of: id)?.width
@@ -118,6 +118,7 @@
     /// Measures row `index`, far from view: a settled message drawn as text from its run's
     /// size, another row in its kind's measuring host.
     func measureAway(_ index: Int) -> Bool {
+      if let height = cliMessageHeight(at: index) { return record(height, at: index) }
       if let message = textMessage(at: index), !message.usesProseEditor {
         return measureText(index, message, draws: false)
       }
@@ -125,6 +126,19 @@
       let host = measuringHosts[kind] ?? makeRowView(kind)
       measuringHosts[kind] = host
       return measure(index, with: host)
+    }
+
+    /// A CLI message can take its document’s height without installing a text view or menus.
+    private func cliMessageHeight(at index: Int) -> CGFloat? {
+      guard let block = textStyle.cliMessage(model.rows[index], version: model.version(at: index)),
+        let layout = textStyle.cliLayout(for: block, width: model.width)
+      else { return nil }
+      return layout.height
+    }
+
+    private func record(_ height: CGFloat, at index: Int) -> Bool {
+      measurements += 1
+      return model.record(height, at: index)
     }
 
     /// Measures the rows whose cells are on screen, at the current width and metrics.

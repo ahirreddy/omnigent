@@ -3,20 +3,6 @@
   import UIKit
 
   final class TranscriptCollectionCLIFooter: UIView, TranscriptCollectionFlashRow {
-    struct Style: Equatable {
-      let text: CLITextStyle
-      let rtl: Bool
-
-      init?(_ values: EnvironmentValues, bodyScale: CGFloat) {
-        let appearance = values.transcriptAppearance
-        guard appearance.isCLI, values.messageTextRenderer == .textKit else { return nil }
-        text = CLITextStyle(
-          points: CGFloat(appearance.fontSize) * bodyScale,
-          scale: max(1, values.displayScale), palette: values.cliPalette)
-        rtl = values.layoutDirection == .rightToLeft
-      }
-    }
-
     let style: TranscriptCollectionTextStyle
     private let label = UILabel()
     private var styleSerial = -1
@@ -42,7 +28,7 @@
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       guard case .block(let entry) = row.content, case .footer(_, let text) = entry.block,
-        let cli = style.cliFooter
+        let cli = style.cli
       else { return }
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || style.serial != styleSerial else { return }

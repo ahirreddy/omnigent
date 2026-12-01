@@ -288,4 +288,93 @@
       #expect(screen.window.views(UICollectionView.self).contains { $0 === list })
     }
   }
+  extension TranscriptCollectionSizesTests {
+    @Test(
+      "Historical CLI messages preserve text selections, links and renderer changes",
+      arguments: [LayoutWidth.compact, .regular])
+    func cliMessageCells(layout: LayoutWidth) async throws {
+      let conversation = collectionSession(turns: 8)
+      conversation.state.rows[1].text = "Read **this** [note](https://example.com/note)."
+      conversation.state.rows[3].text = "Before\n\n```swift\nlet count = 3\n```"
+      conversation.state.rows[4].awaitingAgentSince = Date()
+      conversation.state.rows[5].isStreaming = true
+      let width: CGFloat = layout == .compact ? 393 : 1024
+      var replies = [String]()
+      var actions = ConversationActions()
+      actions.replyWithSelection = { replies.append($0) }
+      let screen = try await collectionScreen(
+        conversation, actions: actions,
+        size: CGSize(width: width, height: 852), layoutWidth: layout, renderer: .textKit)
+      defer { screen.window.close() }
+      screen.surroundings.appearance = TranscriptAppearance(style: .cli, outputRendering: .styled)
+      await screen.settle()
+      let controller = screen.controller
+      let prompt = try #require(controller.model.index(of: "u10"))
+      let answer = try #require(controller.model.index(of: "a10"))
+      controller.show("a10", at: .top)
+      await screen.settle()
+      #expect(controller.cellKind(at: prompt) == .cliText(.userMessage))
+      #expect(controller.cellKind(at: answer) == .cliText(.answer))
+      for id in ["a11", "u12", "a12", "a-last"] {
+        let index = try #require(controller.model.index(of: id))
+        #expect(controller.cellKind(at: index) == .hosted(controller.model.rows[index].kind))
+      }
+      try checkSelectionAndReply(controller, answer: answer, width: width)
+      #expect(replies == ["note", conversation.state.rows[1].text])
+      screen.surroundings.appearance.outputRendering = .rich
+      await screen.settle()
+      #expect(controller.cellKind(at: answer) == .hosted(.answer))
+      #expect(controller.cellKind(at: prompt) == .cliText(.userMessage))
+      screen.surroundings.renderer = .swiftUI
+      await screen.settle()
+      #expect(controller.cellKind(at: prompt) == .hosted(.userMessage))
+    }
+
+    private func checkSelectionAndReply(
+      _ controller: TranscriptCollectionController, answer: Int, width: CGFloat
+    ) throws {
+      let cell = try #require(
+        controller.realizedHost(at: answer) as? TranscriptCollectionCLIMessage)
+      var pool = controller.pool
+      pool.keep { _ in false }
+      pool.spareLimit += 1
+      pool.park(cell)
+      #expect(pool.take(id: "another-answer", kind: .cliText(.answer)) === cell)
+      let measurements = controller.measurements
+      _ = controller.measureAway(answer)
+      #expect(controller.measurements == measurements + 1)
+      #expect(controller.measuringHosts[.cliText(.answer)] == nil)
+      let stored = try #require(controller.model.heights.measurement(of: "a10"))
+      #expect(stored.height == cell.idealHeight(at: width))
+      let text = try #require(cell.textView.attributedText)
+      #expect(text.string == "Read this note (https://example.com/note).")
+      let word = try #require(text.string.range(of: "note"))
+      let note = NSRange(word, in: text.string)
+      let url = unsafe text.attribute(.link, at: note.location, effectiveRange: nil) as? URL
+      #expect(url?.absoluteString == "https://example.com/note")
+      cell.textView.selectedRange = note
+      let row = controller.model.rows[answer]
+      cell.show(row, version: controller.model.version(at: answer), width: width - 30)
+      #expect(cell.textView.copiedText == "note")
+      #expect(cell.textView.accessibilityIdentifier == "message-text-a10")
+      let menu = try #require(
+        cell.textView(cell.textView, editMenuForTextIn: note, suggestedActions: []))
+      let group = try #require(menu.children.first as? UIMenu)
+      let reply = try #require(
+        group.children.compactMap { $0 as? UIAction }.first { $0.title == "Reply" })
+      UIButton().sendAction(reply)
+      let accessible = try #require(
+        cell.textView.accessibilityCustomActions?.first { $0.name == "Reply" })
+      #expect(accessible.actionHandler?(accessible) == true)
+      let interaction = try #require(
+        cell.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+      #expect(
+        cell.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero) != nil)
+      #expect(
+        cell.contextMenuInteraction(
+          interaction,
+          configurationForMenuAtLocation:
+            CGPoint(x: cell.textView.frame.midX, y: cell.textView.frame.midY)) == nil)
+    }
+  }
 #endif

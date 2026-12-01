@@ -33,24 +33,33 @@ nonisolated struct TranscriptTableCLIText: Sendable {
       guard !text.isEmpty else { return nil }
       return Self(kind: .footer, spec: .footer(text))
     case .segment(.item(.message(let message))):
-      // A message from another session folds, which the hosted band draws.
-      let decoration = entry.decorations[message.id] ?? MessageDecoration()
-      // The hosted prompt preserves links across CLI quote and command runs.
-      guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
-        !message.text.isEmpty, message.attachments.isEmpty, message.awaitingAgentSince == nil,
-        message.activity == nil, !message.interrupted, message.startupDelivery == nil,
-        message.originSessionId == nil,
-        let spec = spec(of: message, rendering: rendering, linked: decoration.linkedText)
-      else { return nil }
-      return Self(
-        kind: message.role == .user ? .prompt : .answer, spec: spec, message: message,
-        decoration: decoration)
+      return settledMessage(
+        message, decoration: entry.decorations[message.id] ?? MessageDecoration(),
+        rendering: rendering)
     case .segment(.worked(let id, _, let items, let isLive)):
       guard !isLive else { return nil }
       return work(items, group: id, palette: palette, expansions: expansions)
     case .segment(.item(let item)):
       return work([item], group: nil, palette: palette, expansions: expansions)
     }
+  }
+
+  @MainActor
+  static func settledMessage(
+    _ message: Row, decoration: MessageDecoration, rendering: OutputRendering
+  )
+    -> Self?
+  {
+    // The hosted prompt preserves links across CLI quote and command runs.
+    guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
+      !message.text.isEmpty, message.attachments.isEmpty, message.awaitingAgentSince == nil,
+      message.activity == nil, !message.interrupted, message.startupDelivery == nil,
+      message.originSessionId == nil,
+      let spec = spec(of: message, rendering: rendering, linked: decoration.linkedText)
+    else { return nil }
+    return Self(
+      kind: message.role == .user ? .prompt : .answer, spec: spec, message: message,
+      decoration: decoration)
   }
 
   @MainActor

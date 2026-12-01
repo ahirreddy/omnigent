@@ -5,7 +5,7 @@
 
   /// A text row's links: workspace paths its message cites link once their folders'
   /// listings show them, and links open as in the row's SwiftUI markdown.
-  extension TranscriptCollectionTextView {
+  extension TranscriptCollectionMessageActions {
     // MARK: Links
 
     /// Opens a link as the row's SwiftUI markdown would: a workspace file in the app when the
@@ -17,6 +17,9 @@
       action(url)
     }
 
+  }
+
+  extension TranscriptCollectionTextView {
     /// The URLs of the paths `message` cites, in order; empty while none is known to exist,
     /// so the text is the one built ahead. Reading the listings here shows the row again once
     /// one changes.
