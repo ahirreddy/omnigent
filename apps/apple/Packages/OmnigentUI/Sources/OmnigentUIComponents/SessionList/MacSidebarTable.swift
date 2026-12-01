@@ -103,6 +103,10 @@
             self.configureSession(cell, at: index, in: table)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarMoreCell,
+            let more = self.rows[index].more
+          {
+            cell.show(more, environment: self.environment, fontSize: self.navigationFonts.body)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNavigationCell {
             self.configureNavigation(cell, at: index, in: table)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarCell {
@@ -178,6 +182,11 @@
             ?? MacSidebarProjectCell()
           cell.identifier = id
           configureProject(cell, at: row)
+          return cell
+        }
+        if let more = rows[row].more {
+          let cell = MacSidebarMoreCell.reusing(in: tableView)
+          cell.show(more, environment: environment, fontSize: navigationFonts.body)
           return cell
         }
         if rows[row].navigation != nil {
@@ -293,6 +302,7 @@
       var heading: (@MainActor () -> MacSidebarHeadingSource)?
       var navigation: MacSidebarNavigationSource?
       var projectFolder: (@MainActor () -> MacSidebarProjectSource)?
+      var more: MacSidebarMoreSource?
       var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView
     }
@@ -310,7 +320,10 @@
       {
         return true
       }
-      if let button = responder as? NSButton, unsafe button.superview is MacSidebarSessionControls {
+      if let button = responder as? NSButton,
+        unsafe button.superview is MacSidebarSessionControls
+          || button.superview is MacSidebarMoreCell
+      {
         return true
       }
       return super.validateProposedFirstResponder(responder, for: event)

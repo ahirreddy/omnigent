@@ -89,6 +89,7 @@
           if case .folder = entry {
             row.projectFolder = { (folder ?? projectGroup(project, index: index)).nativeHeader }
           }
+          if case .more = entry, let folder { row.more = folder.nativeMore }
           if case .session(let session) = entry, let folder {
             row.session = {
               let place = rowPlace(session, in: project, layout: folder.layout)

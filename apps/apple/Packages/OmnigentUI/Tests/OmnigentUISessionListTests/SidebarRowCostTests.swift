@@ -137,6 +137,73 @@
       #expect(!showsAge(beta) && showsAge(gamma))
     }
 
+    @Test("A closed project tracks changed hidden members and Show more pages their native rows")
+    func nativeHiddenSessions() async throws {
+      let head = FamilyFixture.coordinator
+      let children = (0..<32).map {
+        FamilyFixture.member("c\($0)", "Child \($0)", updatedAt: Int64(50_000 - $0))
+      }
+      let family = [head] + children
+      var state = FamilyFixture.state(family + sessions(40))
+      state.projects = [SessionProject(id: "p", name: "Project", sessionIds: family.map(\.id))]
+      let spy = SidebarSpy(state)
+      let feeds = Dictionary(uniqueKeysWithValues: family.map { ($0.id, LiveSession($0)) })
+      var reads: [String: Int] = [:]
+      var actions = spy.actions
+      actions.live = SidebarLive(
+        row: { id, _ in
+          reads[id, default: 0] += 1
+          return feeds[id]?.row
+        }, counts: { .init() })
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        width: 340, height: 850)
+      defer { screen.close() }
+      let header = try #require(screen.allViews.compactMap { $0 as? MacSidebarProjectCell }.first)
+      let overflow = SidebarSections.sessions(of: state.projects[0], in: state).dropFirst(
+        ProjectFolderPaging.pageSize)
+      let id = try #require(overflow.last?.id)
+      let feed = try #require(feeds[id])
+      await screen.settleTasks()
+      reads.removeAll()
+      feed.row.session.attention = .needsYou
+      feed.row.requests = 5
+      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 5) })
+      #expect(reads == [id: 1])
+      spy.state.inboxCount += 1
+      await screen.settleTasks()
+      #expect(reads == [id: 1])
+      let secondID = try #require(overflow.first?.id)
+      let second = try #require(feeds[secondID])
+      second.row.session.attention = .needsYou
+      second.row.requests = 2
+      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 7) })
+      second.row.session.attention = .working
+      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 5) })
+
+      try await pageHiddenSessions(in: screen, header: header)
+    }
+
+    private func pageHiddenSessions(
+      in screen: OffscreenWindow<some View>, header: MacSidebarProjectCell
+    ) async throws {
+      let toggle = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sidebar-project-toggle-p"
+        })
+      toggle.performClick(nil)
+      #expect(await screen.waitUntil { screen.allViews.contains { $0 is MacSidebarMoreCell } })
+      let more = try #require(screen.allViews.compactMap { $0 as? MacSidebarMoreCell }.first)
+      #expect(
+        await screen.waitUntil { more.button.accessibilityLabel()?.contains("5 requests") == true })
+      let table = try #require(screen.list)
+      let count = table.numberOfRows
+      more.button.performClick(nil)
+      #expect(await screen.waitUntil { table.numberOfRows == count + ProjectFolderPaging.pageSize })
+      toggle.performClick(nil)
+      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 5) })
+    }
+
     @Test("Live titles and large family folds preserve the session at the top of the viewport")
     func largeNativeFamily() async throws {
       let head = FamilyFixture.coordinator

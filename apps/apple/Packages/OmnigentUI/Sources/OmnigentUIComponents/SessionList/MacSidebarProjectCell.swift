@@ -19,7 +19,7 @@
     private var hovered = false
     private var targeted = false
     private var marker: SidebarMarker?
-    private let observation = MacSidebarCellObservation()
+    private let observation = MacSidebarHiddenActivity()
     private let pager = MacSidebarProjectSource.Pager()
 
     override var isFlipped: Bool { true }
@@ -75,15 +75,12 @@
       self.environment = environment
       self.openBoard = openBoard
       if source.project.id != previous?.project.id {
+        observation.cancel()
         marker = nil
         targeted = false
       }
       if previous?.project.isPlaceholder != source.project.isPlaceholder {
-        if source.project.isPlaceholder {
-          unregisterDraggedTypes()
-        } else {
-          registerForDraggedTypes([.string])
-        }
+        updateDragTypes(placeholder: source.project.isPlaceholder)
       }
       if name.stringValue != source.project.name { name.stringValue = source.project.name }
       let font = NSFont.systemFont(
@@ -122,6 +119,10 @@
       }
     }
 
+    private func updateDragTypes(placeholder: Bool) {
+      if placeholder { unregisterDraggedTypes() } else { registerForDraggedTypes([.string]) }
+    }
+
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if unsafe window == nil {
@@ -136,18 +137,7 @@
 
     /// Read live hidden sessions outside the enclosing SwiftUI table update.
     private func observeMarker() {
-      guard let hidden = source?.marker, !hidden.sessions.isEmpty else {
-        observation.cancel()
-        setMarker(nil)
-        return
-      }
-      if hidden.live == nil {
-        observation.cancel()
-        setMarker(hidden.marker)
-      } else {
-        observation.observe(
-          { hidden.marker }, apply: { [weak self] value in self?.setMarker(value) })
-      }
+      observation.show(source?.marker) { [weak self] in self?.setMarker($0) }
     }
 
     private func setMarker(_ value: SidebarMarker?) {

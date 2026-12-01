@@ -1,4 +1,6 @@
 #if os(macOS)
+  import AppKit
+  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
@@ -8,6 +10,60 @@
   struct SessionListProjectPagingTests {
     private let work = SessionProject(
       id: "p1", name: "Work", sessionIds: ["beta"], icon: "\u{1F680}")
+
+    @Test("The reused Show more button disables while waiting and targets the current project")
+    func nativeMoreState() {
+      _ = NSApplication.shared
+      let cell = MacSidebarMoreCell()
+      var calls: [String] = []
+      func show(_ id: String, waiting: Bool) {
+        cell.show(
+          MacSidebarMoreSource(
+            projectID: id, title: waiting ? "Loading" : "Show more", isWaiting: waiting,
+            marker: nil, more: { calls.append(id) }),
+          environment: .init(), fontSize: 13)
+      }
+      show("first", waiting: false)
+      cell.button.performClick(nil)
+      show("second", waiting: true)
+      #expect(!cell.button.isEnabled && cell.button.accessibilityLabel() == "Loading")
+      cell.button.performClick(nil)
+      show("second", waiting: false)
+      #expect(cell.button.accessibilityIdentifier() == "project-show-more-second")
+      cell.button.performClick(nil)
+      #expect(calls == ["first", "second"])
+    }
+
+    @Test("Overlapping folder memberships share one read and retain their aggregate request counts")
+    func overlappingMarkers() {
+      let first = SessionSummary(id: "one", title: "First")
+      let second = SessionSummary(id: "two", title: "Second")
+      let state = SidebarViewState(list: SessionListViewState(sessions: [first, second]))
+      var reads = 0
+      let live = SidebarLive(
+        row: { id, _ in
+          reads += 1
+          var session = id == first.id ? first : second
+          session.attention = .needsYou
+          return SidebarRowContent(session: session, requests: id == first.id ? 3 : 1)
+        }, counts: { .init() })
+      let activity = MacSidebarHiddenActivity()
+      var displayed: SidebarMarker?
+      func show(_ sessions: [SessionSummary]) {
+        activity.show(SidebarHiddenMarker(sessions: sessions, state: state, live: live)) {
+          displayed = $0
+        }
+        activity.startIfNeeded()
+      }
+      show([first, second, first])
+      #expect(displayed == .needsYou(requests: 7) && reads == 2)
+      show([second, first])
+      #expect(displayed == .needsYou(requests: 4) && reads == 2)
+      show([second])
+      #expect(displayed == .needsYou(requests: 1) && reads == 2)
+      show([])
+      #expect(displayed == nil)
+    }
 
     @Test("Only the current visible folder request survives collapse and cell reuse")
     func nativePaging() async {

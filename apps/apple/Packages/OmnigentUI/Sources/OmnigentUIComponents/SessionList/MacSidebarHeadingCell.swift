@@ -9,7 +9,7 @@
     private var controls: [MacSidebarHeadingButton] = []
     private var source: MacSidebarHeadingSource?
     private var environment = EnvironmentValues()
-    private let observation = MacSidebarCellObservation()
+    private let observation = MacSidebarHiddenActivity()
     private var targeted = false
 
     override var intrinsicContentSize: NSSize {
@@ -36,7 +36,10 @@
       if (source?.drop == nil) != (next.drop == nil) {
         if next.drop != nil { registerForDraggedTypes([.string]) } else { unregisterDraggedTypes() }
       }
-      if source?.title != next.title { showMarker(nil) }
+      if source?.title != next.title {
+        observation.cancel()
+        showMarker(nil)
+      }
       if source?.title != next.title || next.drop == nil { setTargeted(false) }
       source = next
       self.environment = environment
@@ -61,13 +64,22 @@
       disclosure.show(next.disclosure, environment: environment)
       disclosure.setAccessibilityExpanded(next.expanded)
       setAccessibilityChildren(controls + [disclosure])
-      if let hidden = next.marker, hidden.live != nil {
-        observation.observe({ hidden.marker }, apply: { [weak self] in self?.showMarker($0) })
-      } else {
-        observation.cancel()
-        showMarker(next.marker?.marker)
-      }
+      updateMarker()
       needsLayout = true
+    }
+
+    private func updateMarker() {
+      if !activity.isHidden { showMarker(activity.marker) }
+      if unsafe window != nil { observeMarker() }
+    }
+
+    private func observeMarker() {
+      observation.show(source?.marker) { [weak self] in self?.showMarker($0) }
+    }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if unsafe window == nil { observation.cancel() } else { observeMarker() }
     }
 
     override func prepareForReuse() {

@@ -178,16 +178,15 @@ struct ProjectFolder<Row: View>: View {
     }
   }
 
+  var isWaitingForMore: Bool { pages.isLoading && pages.visibleCount >= sessions.count }
+  var moreTitle: String { isWaitingForMore ? "Loading\u{2026}" : "Show more" }
+
   private var showMore: some View {
-    // Waiting on the next server page, with no loaded rows left to reveal.
-    let isWaiting = pages.isLoading && pages.visibleCount >= sessions.count
-    let title = isWaiting ? "Loading\u{2026}" : "Show more"
-    // The click area reaches the row's edges above and below the text; the rows beside it
-    // clip what reaches past.
+    // Keep the whole row clickable.
     let reach = rowHeight / 2
     return Button(action: pages.showMore) {
       HStack {
-        Text(title)
+        Text(moreTitle)
         Spacer(minLength: 4)
         // Drawn only: the button takes its clicks and says its state.
         moreMarker?.inButton()
@@ -200,9 +199,9 @@ struct ProjectFolder<Row: View>: View {
     .help(moreMarker?.help ?? "")
     .buttonStyle(.borderless)
     .foregroundStyle(.secondary)
-    .disabled(isWaiting)
+    .disabled(isWaitingForMore)
     .accessibilityLabel(
-      [title, moreMarker?.accessibilityText].compactMap(\.self).joined(separator: ", ")
+      [moreTitle, moreMarker?.accessibilityText].compactMap(\.self).joined(separator: ", ")
     )
     .accessibilityIdentifier("project-show-more-\(project.id)")
   }

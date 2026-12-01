@@ -85,25 +85,9 @@ nonisolated enum SidebarMarker: Hashable {
 
   /// The marker for `rows`, or `nil` when none has anything to show.
   static func strongest(_ rows: some Sequence<SidebarRowContent>) -> Self? {
-    var requests = 0
-    var found: Set<Self> = []
-    for row in rows {
-      let marker = activity(
-        row.session.attention, backgroundOnly: row.info.backgroundOnly, unread: row.isUnread,
-        requests: row.requests ?? 1)
-      switch marker {
-      case .needsYou(let count): requests += max(1, count)
-      case let marker?: found.insert(marker)
-      case nil:
-        if row.info.isDisconnected {
-          found.insert(.disconnected)
-        } else if row.session.attention == .unread || row.isUnread {
-          found.insert(.unread)
-        }
-      }
-    }
-    if requests > 0 { return .needsYou(requests: requests) }
-    return [Self.working, .background, .failed, .disconnected, .unread].first(where: found.contains)
+    var totals = SidebarMarkerTotals()
+    for row in rows { totals.add(hidden(row), count: 1) }
+    return totals.strongest
   }
 
   /// What the marker says to VoiceOver.
