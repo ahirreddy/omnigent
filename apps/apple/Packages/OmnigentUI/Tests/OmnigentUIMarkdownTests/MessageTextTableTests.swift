@@ -82,20 +82,29 @@
       let cell = scroll.contentView.convert(CGPoint(x: offset + 16, y: 15), to: nil)
       try screen.click(cell)
       #expect(scroll.documentView === grid && scroll.contentView.bounds.origin.x == offset)
-      // The SwiftUI table's controls: Copy, Download and Expand, under the table.
-      let frames = screen.controlFrames
-      #expect(frames.count == 3, "Copy, Download and Expand: \(frames)")
+      let toolbar = try #require(
+        screen.allViews.compactMap { $0 as? MessageTableControlsView }.first)
+      let buttons = toolbar.subviews.compactMap { $0 as? NSButton }
+      #expect(
+        buttons.map { $0.accessibilityIdentifier() }
+          == MarkdownTableControl.allCases.map(\.identifier))
+      let root = try #require(screen.window.contentView)
+      let downloadButton = try #require(
+        buttons.first { $0.accessibilityIdentifier() == MarkdownTableControl.download.identifier })
+      let expand = try #require(
+        buttons.first { $0.accessibilityIdentifier() == MarkdownTableControl.expand.identifier })
       let folder = FileManager.default.temporaryDirectory
         .appendingPathComponent("message-text-\(UUID().uuidString)", isDirectory: true)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       let csv = folder.appendingPathComponent("table.csv")
       SystemSideEffects.answer(panel: .OK, panelURL: csv)
-      let download = CGPoint(x: frames[1].midX, y: frames[1].midY)
+      let frame = downloadButton.convert(downloadButton.bounds, to: root)
+      let download = CGPoint(x: frame.midX, y: frame.midY)
       try screen.choose("Download CSV", in: try screen.openMenu(download))
       #expect(await screen.waitUntil { FileManager.default.fileExists(atPath: csv.path) })
       #expect(try String(contentsOf: csv, encoding: .utf8).hasPrefix("Step,Owner,Status"))
       await screen.settleTasks()
-      try screen.clickControl(at: 2)
+      try screen.click(expand)
       _ = MainLoop.settle(until: { screen.window.attachedSheet != nil })
       #expect(screen.window.attachedSheet != nil)
       #expect(try screen.shows("team-2"))

@@ -50,55 +50,61 @@ struct MarkdownTableControlsRow: View {
 private struct MarkdownTableControls: View {
   let table: MarkdownTable
   @Binding var isExpanded: Bool
-  @State private var export: TextExport?
+  #if os(macOS)
+    var body: some View {
+      MacMarkdownTableControls(table: table, showsExpand: !isExpanded) { isExpanded = true }
+    }
+  #else
+    @State private var export: TextExport?
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      ForEach(MarkdownTableControl.allCases, id: \.self) { control in
-        if control != .expand || !isExpanded {
-          button(for: control)
-            .help(Text(LocalizedStringKey(control.label)))
-            .accessibilityLabel(Text(LocalizedStringKey(control.label)))
-            .accessibilityIdentifier(control.identifier)
+    var body: some View {
+      HStack(spacing: Theme.Spacing.extraSmall) {
+        ForEach(MarkdownTableControl.allCases, id: \.self) { control in
+          if control != .expand || !isExpanded {
+            button(for: control)
+              .help(Text(LocalizedStringKey(control.label)))
+              .accessibilityLabel(Text(LocalizedStringKey(control.label)))
+              .accessibilityIdentifier(control.identifier)
+          }
+        }
+      }
+      .menuStyle(.button)
+      .menuIndicator(.hidden)
+      .buttonStyle(.borderless)
+      .foregroundStyle(.secondary)
+      .tint(.secondary)
+      .fixedSize()
+      .textExporter($export)
+    }
+
+    @ViewBuilder private func button(for control: MarkdownTableControl) -> some View {
+      if control == .expand {
+        Button {
+          isExpanded = true
+        } label: {
+          icon(control)
+        }
+      } else {
+        Menu {
+          items(control.actions)
+        } label: {
+          icon(control)
         }
       }
     }
-    .menuStyle(.button)
-    .menuIndicator(.hidden)
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    .tint(.secondary)
-    .fixedSize()
-    .textExporter($export)
-  }
 
-  @ViewBuilder private func button(for control: MarkdownTableControl) -> some View {
-    if control == .expand {
-      Button {
-        isExpanded = true
-      } label: {
-        icon(control)
-      }
-    } else {
-      Menu {
-        items(control.actions)
-      } label: {
-        icon(control)
+    private func icon(_ control: MarkdownTableControl) -> some View {
+      Image(systemName: control.systemImage)
+        .accessibilityHidden(true)
+        .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
+    }
+
+    private func items(_ actions: [MarkdownTableAction]) -> some View {
+      ForEach(actions, id: \.self) { action in
+        Button(action.rawValue) { action.run(on: table) { export = $0 } }
       }
     }
-  }
-
-  private func icon(_ control: MarkdownTableControl) -> some View {
-    Image(systemName: control.systemImage)
-      .accessibilityHidden(true)
-      .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-  }
-
-  private func items(_ actions: [MarkdownTableAction]) -> some View {
-    ForEach(actions, id: \.self) { action in
-      Button(action.rawValue) { action.run(on: table) { export = $0 } }
-    }
-  }
+  #endif
 }
 
 enum MarkdownTableAction: String {

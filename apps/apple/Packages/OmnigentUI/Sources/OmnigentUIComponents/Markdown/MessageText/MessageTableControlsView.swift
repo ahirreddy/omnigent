@@ -5,6 +5,11 @@
   /// The same native action row for selectable transcript grids and drawn TextKit tables.
   final class MessageTableControlsView: NSView {
     var table: MarkdownTable?
+    var onExpand: (() -> Void)?
+    var direction: LayoutDirection? { didSet { if oldValue != direction { needsLayout = true } } }
+    var showsExpand = true {
+      didSet { if showsExpand != oldValue { subviews.last?.isHidden = !showsExpand } }
+    }
     private let environment: TranscriptTableEnvironment
 
     init(environment: TranscriptTableEnvironment) {
@@ -40,9 +45,12 @@
 
     override func layout() {
       super.layout()
+      let rightToLeft =
+        direction.map { $0 == .rightToLeft }
+        ?? (userInterfaceLayoutDirection == .rightToLeft)
       for (control, button) in zip(MarkdownTableControl.allCases, subviews) {
         let frame = control.frame(
-          in: bounds, rightToLeft: userInterfaceLayoutDirection == .rightToLeft)
+          in: bounds, rightToLeft: rightToLeft)
         if button.frame != frame { button.frame = frame }
       }
     }
@@ -88,6 +96,10 @@
     }
 
     @objc private func openTable() {
+      if let onExpand {
+        onExpand()
+        return
+      }
       guard let table, let parent = unsafe window else { return }
       let sheet = NSWindow()
       let content = ExpandedTable(table: table) { [weak parent, weak sheet] in
