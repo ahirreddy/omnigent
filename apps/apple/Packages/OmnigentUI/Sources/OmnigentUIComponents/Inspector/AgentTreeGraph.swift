@@ -22,7 +22,7 @@ struct AgentTreeGraph: View {
       let layout = AgentTreeLayout.layout(state.nodes)
       let size = CGSize(
         width: layout.size.width + Self.padding * 2, height: layout.size.height + Self.padding * 2)
-      ScrollView([.horizontal, .vertical]) {
+      return ScrollView([.horizontal, .vertical]) {
         ZStack(alignment: .topLeading) {
           edges(layout.centers)
           ForEach(state.nodes) { node in
