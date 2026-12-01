@@ -22,6 +22,7 @@
     private var rich: MacSidebarTable.Row?
     private var environment = EnvironmentValues()
     private var current: SessionRow?
+    var quickActions = true
     private var hovered = false
     private var area: NSTrackingArea?
 
@@ -60,7 +61,7 @@
         }
       }
       current = row
-      if !hovered, !source.selected, !source.drag.joinsNest, face.supports(row, in: environment) {
+      if !source.drag.joinsNest, face.supports(row, in: environment) {
         if let hosted {
           hosted.removeFromSuperview()
           self.hosted = nil
@@ -69,6 +70,7 @@
         }
         face.projectBox = source.box
         face.show(row, in: environment)
+        updateFaceInteraction()
       } else {
         let host = hosted ?? MacSidebarCell()
         if hosted == nil {
@@ -108,7 +110,7 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      if let area { removeTrackingArea(area) }
+      guard area == nil else { return }
       let area = NSTrackingArea(
         rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
         owner: self)
@@ -119,19 +121,37 @@
     override func mouseEntered(with event: NSEvent) {
       guard !hovered else { return }
       hovered = true
-      refresh()
+      updateHover()
     }
 
     override func mouseExited(with event: NSEvent) {
       guard hovered else { return }
       hovered = false
+      if hosted == nil {
+        updateFaceInteraction()
+        return
+      }
       // Keep the menu's owner alive through AppKit's tracking loop.
       RunLoop.main.perform(inModes: [.default]) { [weak self] in
         MainActor.assumeIsolated {
           guard let self, !self.hovered else { return }
-          self.refresh()
+          self.updateHover()
         }
       }
+    }
+
+    private func updateHover() {
+      if let hosted, let rich {
+        hosted.show(rich, environment: environment, hovered: hovered)
+      } else {
+        updateFaceInteraction()
+      }
+    }
+
+    private func updateFaceInteraction() {
+      face.updateInteraction(
+        selected: source?.selected == true, hovered: hovered,
+        quickActions: quickActions, in: environment)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

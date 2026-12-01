@@ -2,7 +2,7 @@
   import AppKit
   import SwiftUI
 
-  /// AppKit draws unselected standalone sessions without a hosting view.
+  /// The reusable AppKit face for a standalone session.
   final class MacSidebarSessionFace: NSView {
     private static var marks: [String: NSImage] = [:]
     let labels = MacSessionRowTextView(frame: .zero)
@@ -28,6 +28,8 @@
     }
     private var display: Display?
     private var sessionMenu: SessionRowMenu?
+    private(set) var controls: MacSidebarSessionControls?
+    private var highlight: MacSidebarRowHighlight?
     private var hasAge = false
     private var markKey: String?
     private var tail: Tail?
@@ -196,6 +198,7 @@
 
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
+      defer { highlight?.draw(in: bounds, box: projectBox) }
       guard let part = projectBox, let context = NSGraphicsContext.current?.cgContext else {
         return
       }
@@ -235,7 +238,10 @@
         left += width + Theme.Spacing.small
       }
       let tailWidth: CGFloat
-      if let activity {
+      if let controls, !controls.isHidden {
+        tailWidth = min(controls.width, max(0, right - left))
+        controls.frame = CGRect(x: right - tailWidth, y: 0, width: tailWidth, height: bounds.height)
+      } else if let activity {
         let size = activity.idealSize
         tailWidth = min(size.width, right - left)
         activity.frame = CGRect(
@@ -255,6 +261,41 @@
       labels.frame = CGRect(
         x: left, y: mid - labels.idealSize.height / 2,
         width: max(0, right - left - tailWidth - 4), height: labels.idealSize.height)
+    }
+  }
+
+  extension MacSidebarSessionFace {
+    func updateInteraction(
+      selected: Bool, hovered: Bool, quickActions: Bool, in environment: EnvironmentValues
+    ) {
+      let paint = MacSidebarRowHighlight(selected: selected, hovered: hovered, in: environment)
+      if paint != highlight {
+        highlight = paint
+        setAccessibilitySelected(selected)
+        needsDisplay = true
+      }
+      let showsControls = hovered && sessionMenu?.showsHoverActions == true
+      if showsControls, let sessionMenu {
+        let view = controls ?? MacSidebarSessionControls(frame: .zero)
+        if controls == nil {
+          controls = view
+          addSubview(view)
+        }
+        let wasHidden = view.isHidden
+        let oldWidth = view.width
+        view.show(sessionMenu, quickActions: quickActions, in: environment)
+        if wasHidden { view.isHidden = false }
+        if wasHidden || oldWidth != view.width || view.frame.isEmpty { needsLayout = true }
+      } else if let controls, !controls.isHidden {
+        controls.isHidden = true
+        needsLayout = true
+      }
+      activity?.isHidden = showsControls
+      age.isHidden = showsControls || !hasAge
+      switch tail {
+      case .some(.unread), .some(.symbol): marker.isHidden = showsControls
+      default: marker.isHidden = true
+      }
     }
   }
 #endif

@@ -36,6 +36,7 @@
     @ScaledMetric(relativeTo: .caption) var badgeFontSize = NSFont.preferredFont(
       forTextStyle: .caption1
     ).pointSize
+    @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var quickActions = true
     let rows: [Row]
     @Binding var selection: SidebarDestination?
     let rename: (Set<SidebarDestination>) -> Void
@@ -90,6 +91,7 @@
       private var navigationFonts = MacSidebarNavigationCell.Fonts()
       private var select: (SidebarDestination?) -> Void = { _ in }
       private var rename: (Set<SidebarDestination>) -> Void = { _ in }
+      private var quickActions = true
       private var applying = false
       var ageTimer: Timer?
 
@@ -97,6 +99,7 @@
         applying = true
         defer { applying = false }
         self.environment = environment
+        quickActions = list.quickActions
         navigationFonts = .init(body: list.navigationFontSize, badge: list.badgeFontSize)
         select = { list.selection = $0 }
         rename = list.rename
@@ -200,6 +203,7 @@
       ) {
         let row = rows[index]
         guard let source = row.session?() else { return }
+        cell.quickActions = quickActions
         cell.show(source, rich: row, environment: environment)
         guard ageTimer == nil else { return }
         ageTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak table] _ in
@@ -237,6 +241,15 @@
   final class MacSidebarListView: NSTableView {
     var deleteSelection: () -> Void = {}
     var cancelSelection: () -> Void = {}
+
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
+      -> Bool
+    {
+      if let button = responder as? NSButton, button.superview is MacSidebarSessionControls {
+        return true
+      }
+      return super.validateProposedFirstResponder(responder, for: event)
+    }
 
     override func keyDown(with event: NSEvent) {
       let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])

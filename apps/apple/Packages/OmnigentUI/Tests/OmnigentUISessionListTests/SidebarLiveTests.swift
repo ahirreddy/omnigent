@@ -369,9 +369,17 @@ struct SidebarArrangementTests {
       screen.settle()
       #expect(cell.hosted == nil && cell.face.labels === labels && labels.drawnText == "Beta")
 
+      try checkNativeHover(cell, in: screen, spy: spy)
+
       spy.selection = .session(beta.id)
       screen.settle()
-      #expect(cell.hosted != nil)
+      #expect(cell.hosted == nil && cell.face.labels === labels)
+      #expect(cell.face.isAccessibilitySelected())
+      cell.mouseEntered(with: NSEvent())
+      let controls = try #require(cell.face.controls)
+      #expect(cell.hosted == nil && !controls.isHidden && cell.face.labels === labels)
+      cell.mouseExited(with: NSEvent())
+      #expect(controls.isHidden && cell.face.isAccessibilitySelected())
       spy.selection = .session("gamma")
       screen.settle()
       #expect(cell.hosted == nil && cell.face.labels === labels)

@@ -154,7 +154,7 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      if let tracking { removeTrackingArea(tracking) }
+      guard tracking == nil else { return }
       let area = NSTrackingArea(
         rect: .zero, options: [.activeInActiveApp, .inVisibleRect, .mouseEnteredAndExited],
         owner: self)
