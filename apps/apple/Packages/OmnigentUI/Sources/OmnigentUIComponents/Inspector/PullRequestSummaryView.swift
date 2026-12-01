@@ -78,29 +78,39 @@ struct PullRequestChecksSection: View {
   let note: String?
   let open: (@MainActor (URL) -> Void)?
 
+  #if os(macOS)
+    @State private var expanded: Set<PullRequestCheckGroup.Bucket> = []
+  #endif
+
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       PullRequestSectionHeading(title: "Checks") { EmptyView() }
       if let note {
         Text(note).font(.callout).foregroundStyle(.secondary)
       }
-      ForEach(groups) { group in
-        DisclosureGroup {
-          ForEach(group.runs, id: \.self) { run in
-            Button {
-              if let url = run.url { open?(url) }
-            } label: {
-              Text(run.name).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .disabled(run.url == nil)
-            .help(run.url?.absoluteString ?? run.name)
-          }
-        } label: {
-          Label("\(group.count) \(group.bucket.rawValue)", systemImage: Self.symbol(group.bucket))
-            .foregroundStyle(Self.color(group.bucket))
+      #if os(macOS)
+        if !groups.isEmpty {
+          PullRequestCheckOutline(groups: groups, expanded: $expanded, open: open)
         }
-      }
+      #else
+        ForEach(groups) { group in
+          DisclosureGroup {
+            ForEach(group.runs, id: \.self) { run in
+              Button {
+                if let url = run.url { open?(url) }
+              } label: {
+                Text(run.name).frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .buttonStyle(.plain)
+              .disabled(run.url == nil)
+              .help(run.url?.absoluteString ?? run.name)
+            }
+          } label: {
+            Label("\(group.count) \(group.bucket.rawValue)", systemImage: Self.symbol(group.bucket))
+              .foregroundStyle(Self.color(group.bucket))
+          }
+        }
+      #endif
     }
   }
 

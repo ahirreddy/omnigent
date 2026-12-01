@@ -73,16 +73,19 @@
           ]
         }, spy: spy)
       defer { screen.close() }
-      #expect(try screen.shows("2 passed"))
-      #expect(try !screen.shows("lint"))
-      try screen.clickControl(at: 0)
-      #expect(try MainLoop.settle(until: { try screen.shows("lint") }))
-      #expect(try screen.shows("test"))
-      // The chevron and lint: test has no link, so it can't be chosen.
-      #expect(screen.controlFrames.count == 2)
-      // The name is what takes the click: the row's blank width has no content to hit.
-      let lint = screen.controlFrames[1]
-      try screen.click(CGPoint(x: lint.minX + 4, y: lint.midY))
+      let outline = try #require(screen.allViews.compactMap { $0 as? PullRequestOutlineView }.first)
+      #expect(outline.numberOfRows == 1)
+      let disclosure = outline.frameOfOutlineCell(atRow: 0)
+      try screen.click(
+        outline.convert(CGPoint(x: disclosure.midX, y: disclosure.midY), to: screen.host))
+      #expect(outline.numberOfRows == 3)
+      let lint = try #require(
+        outline.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CheckOutlineCell)
+      let unavailable = try #require(
+        outline.view(atColumn: 0, row: 2, makeIfNecessary: true) as? CheckOutlineCell)
+      #expect(lint.accessibilityLabel() == "lint" && unavailable.accessibilityLabel() == "test")
+      #expect(!unavailable.isAccessibilityEnabled() && !unavailable.accessibilityPerformPress())
+      try screen.click(lint.convert(CGPoint(x: 4, y: lint.bounds.midY), to: screen.host))
       #expect(spy.opened == [run])
     }
 

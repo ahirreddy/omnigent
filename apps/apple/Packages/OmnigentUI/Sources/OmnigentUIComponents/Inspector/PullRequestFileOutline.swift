@@ -216,7 +216,7 @@
     }
   }
 
-  final class PullRequestOutlineView: NSOutlineView {
+  class PullRequestOutlineView: NSOutlineView {
     var activate: ((Int) -> Void)?
 
     override func keyDown(with event: NSEvent) {
