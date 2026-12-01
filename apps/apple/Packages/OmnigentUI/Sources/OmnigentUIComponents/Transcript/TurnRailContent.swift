@@ -37,15 +37,16 @@ struct TurnRailFollow {
     }
     let changed = content.activeID != activeID || index != activeIndex
     if changed { LoopProbe.record("turn rail active", content.activeID ?? "none") }
+    let prepended =
+      firstID == content.turns.first?.id ? nil : firstID.flatMap { content.indices[$0] }
     let next: CGFloat
     if let index, changed,
-      content.hoveredID == nil, !scrolling
+      content.hoveredID == nil, !scrolling, content.activeID != activeID || prepended == nil
     {
       let center = TurnRail.fade + (CGFloat(index) + 0.5) * TurnRail.pitch
       next = center - height / 2
-    } else if let firstID, firstID != content.turns.first?.id, let added = content.indices[firstID]
-    {
-      next = offset + CGFloat(added) * TurnRail.pitch
+    } else if let prepended {
+      next = offset + CGFloat(prepended) * TurnRail.pitch
     } else {
       return nil
     }

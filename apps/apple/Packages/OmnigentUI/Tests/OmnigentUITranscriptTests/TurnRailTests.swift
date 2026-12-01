@@ -152,6 +152,19 @@ extension TurnRailTests {
       follow.target(for: rail(0..<100, active: 0), offset: 560, height: 288, scrolling: false) == 0)
   }
 
+  @Test(
+    "A page arriving after a gesture preserves the reader's offset until the active turn changes")
+  func pageAfterScrolling() {
+    var follow = TurnRailFollow()
+    let initial = rail(0..<150, active: 80)
+    _ = follow.target(for: initial, offset: 0, height: 288, scrolling: false)
+    let paged = rail(-40..<150, active: 80)
+    #expect(follow.target(for: paged, offset: 22, height: 288, scrolling: false) == 342)
+    #expect(follow.target(for: paged, offset: 342, height: 288, scrolling: false) == nil)
+    let jumped = rail(-40..<150, active: 81)
+    #expect(follow.target(for: jumped, offset: 342, height: 288, scrolling: false) == 852)
+  }
+
   @Test("Paging holds the visible turns while the reader scrolls or previews another turn")
   func nativePageAnchor() {
     var follow = TurnRailFollow()
