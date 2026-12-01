@@ -187,10 +187,40 @@ struct MessageActionRowTests {
       Row(id: "a1", role: .assistant, text: "Looking.", responseId: "resp_1"),
       Row(id: "a2", role: .assistant, text: "Fixed.", responseId: "resp_1"),
     ]
-    let segments = TurnLayout.segments(TranscriptLayout.items(for: rows), isRunning: false)
-    #expect(TranscriptFocus.entryID(forMessage: "u1", in: segments) == "u1")
-    #expect(TranscriptFocus.entryID(forMessage: "resp_1", in: segments) == "a2")
-    #expect(TranscriptFocus.entryID(forMessage: "missing", in: segments) == nil)
+    let entries = TranscriptLayoutMemo().entries(
+      for: TranscriptMemoTests.conversation(rows: rows, status: .idle))
+    #expect(TranscriptFocus.entryID(forMessage: "u1", in: entries) == "u1")
+    #expect(TranscriptFocus.entryID(forMessage: "resp_1", in: entries) == "a2")
+    #expect(TranscriptFocus.entryID(forMessage: "missing", in: entries) == nil)
+  }
+
+  @Test("Native chat and CLI find the same linked messages across a history prepend")
+  func nativeMessageLinks() {
+    let memo = TranscriptLayoutMemo()
+    var state = TranscriptMemoTests.conversation(rows: TranscriptMemoTests.rows)
+    state.turnDurations = ["r1": 1]
+    for isCLI in [false, true] {
+      var model = TranscriptTableModel()
+      let current = memo.tableRows(for: state, isCLI: isCLI, offersOlder: true)
+      _ = model.replaceRows(current)
+      var older = state
+      older.rows.insert(Row(id: "earlier", role: .user, text: "Earlier"), at: 0)
+      older.revision += 1
+      let extended = memo.tableRows(for: older, isCLI: isCLI, offersOlder: true)
+      let entries = memo.entries(for: older)
+      for (message, target) in [
+        ("u1", "u1"), ("earlier", "earlier"), ("a2", "a2"),
+        ("r1", "a1"), ("r2", "a2"), ("absent", nil),
+        ("footer:a1", nil), (TranscriptTableRow.headerID, nil),
+        (TranscriptTableRow.footerID, nil),
+      ] {
+        let oldIndex = model.directMessageID(message, in: extended)
+        #expect((oldIndex ?? TranscriptFocus.entryID(forMessage: message, in: entries)) == target)
+      }
+      _ = model.replaceRows(extended)
+      #expect(model.directMessageID("earlier", in: extended) == "earlier")
+      #expect(model.directMessageID("footer:a1", in: extended) == nil)
+    }
   }
 
   @Test(
@@ -229,7 +259,8 @@ struct MessageActionRowTests {
     let group = TurnSegment.worked(
       id: "group", responseID: nil,
       items: [.tools(id: "c", entries: [.init(call: rows[2])])], isLive: false)
-    #expect(TranscriptFocus.entryID(forMessage: "c", in: [group]) == group.id)
+    let entry = SegmentEntry(segment: group, decorations: [:], duration: nil)
+    #expect(TranscriptFocus.entryID(forMessage: "c", in: [entry]) == group.id)
   }
 
   @Test("A focused message waits per session until the transcript shows it")

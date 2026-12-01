@@ -229,7 +229,7 @@
       pacer.warmup.warm(state.rows)
       let isCLI = appearance.isCLI
       let rows = layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
-      let focus = messageFocus(state)
+      let focus = messageFocus(state, rows: rows)
       controller.locateMessage = focus.locate
       return TranscriptTableList(
         rows: rows, state: state, actions: actions, isCLI: isCLI, controller: controller
@@ -259,11 +259,14 @@
 
     /// Lands a `?message=` link on its row, found among the rows this list shows; a row the
     /// table does not have yet is shown once it does.
-    private func messageFocus(_ state: ConversationViewState) -> TranscriptMessageFocus {
+    private func messageFocus(_ state: ConversationViewState, rows: TranscriptTableRows)
+      -> TranscriptMessageFocus
+    {
       TranscriptMessageFocus(
         state: state, pages: actions.loadOlder != nil,
-        locate: { [layout] in
-          TranscriptFocus.entryID(forMessage: $0, in: layout.entries(for: state).map(\.segment))
+        locate: { [weak controller, layout] messageID in
+          controller?.model.directMessageID(messageID, in: rows)
+            ?? TranscriptFocus.entryID(forMessage: messageID, in: layout.entries(for: state))
         },
         readRows: { [liveRows] in
           liveRows?.read() ?? (rows: state.rows, revision: state.revision)

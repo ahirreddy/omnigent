@@ -41,19 +41,20 @@ nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
 }
 
 extension TranscriptTableModel {
+  /// During a history update the controller can still index the previous page.
+  func directMessageID(_ messageID: String, in displayed: TranscriptTableRows) -> String? {
+    guard let position = index(of: messageID), displayed.indices.contains(position) else {
+      return nil
+    }
+    let row = displayed[position]
+    return row.id == messageID && row.segment != nil ? messageID : nil
+  }
+
   /// Read the displayed turn without materializing historical segments to find its start.
   func responsePreview(after turnID: String) -> String {
     let start = rowIndex.hasRepeatedIDs ? rows.firstIndex { $0.id == turnID } : index(of: turnID)
     guard let start else { return "" }
-    let segments = rows[(start + 1)...].lazy.compactMap { row -> TurnSegment? in
-      switch row.content {
-      case .segment(let entry): return entry.segment
-      case .block(let entry):
-        if case .segment(let segment) = entry.block { return segment }
-        return nil
-      case .header, .footer: return nil
-      }
-    }
+    let segments = rows[(start + 1)...].lazy.compactMap(\.segment)
     return TurnRailModel.responsePreview(in: segments)
   }
 }

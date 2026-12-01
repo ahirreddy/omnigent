@@ -127,7 +127,7 @@ struct TranscriptRowsContent<Header: View>: View {
     TranscriptMessageFocus(
       state: state, pages: actions.loadOlder != nil,
       locate: { [layout] in
-        TranscriptFocus.entryID(forMessage: $0, in: layout.entries(for: state).map(\.segment))
+        TranscriptFocus.entryID(forMessage: $0, in: layout.entries(for: state))
       },
       readRows: { [liveRows] in
         liveRows?.read() ?? (rows: state.rows, revision: state.revision)

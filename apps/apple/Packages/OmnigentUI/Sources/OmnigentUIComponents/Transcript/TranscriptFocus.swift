@@ -52,23 +52,26 @@ public final class TranscriptFocus {
 
   /// The transcript row (segment) that shows `messageID`: the user message with that item id,
   /// else the last answer of that response, else its Worked fold.
-  nonisolated static func entryID(forMessage messageID: String, in segments: [TurnSegment])
+  nonisolated static func entryID(forMessage messageID: String, in entries: [SegmentEntry])
     -> String?
   {
-    if let segment = segments.first(where: { $0.id == messageID }) { return segment.id }
-    let answer = segments.last { segment in
-      guard case .item(.message(let row)) = segment else { return false }
-      return row.role == .assistant && row.responseId == messageID
+    if entries.contains(where: { $0.id == messageID }) { return messageID }
+    var workID: String?
+    for entry in entries.reversed() {
+      switch entry.segment {
+      case .item(.message(let row)) where row.role == .assistant && row.responseId == messageID:
+        return entry.id
+      case .worked(_, let responseID, _, _) where workID == nil && responseID == messageID:
+        workID = entry.id
+      default: continue
+      }
     }
-    if let answer { return answer.id }
-    if let work = segments.last(where: { segment in
-      guard case .worked(_, let responseID, _, _) = segment else { return false }
-      return responseID == messageID
-    }) {
-      return work.id
-    }
-    return segments.first { segment in
-      segment.items.contains { $0.rowIDs.contains(messageID) }
+    if let workID { return workID }
+    return entries.first { entry in
+      switch entry.segment {
+      case .item(.message), .item(.activity): return false
+      default: return entry.segment.items.contains { $0.rowIDs.contains(messageID) }
+      }
     }?.id
   }
 }

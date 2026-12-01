@@ -243,7 +243,7 @@ public struct TranscriptView: View {
     let previous =
       scroll.isAtTop
       ? previousTop.flatMap { row in
-        TranscriptFocus.entryID(forMessage: row, in: layout.entries(for: shown).map(\.segment))
+        TranscriptFocus.entryID(forMessage: row, in: layout.entries(for: shown))
       } : nil
     guard position.awaitsPage || previous != nil else { return }
     position.awaitsPage = false

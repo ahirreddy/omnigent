@@ -54,6 +54,16 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
       }
   }
 
+  var segment: TurnSegment? {
+    switch content {
+    case .segment(let entry): return entry.segment
+    case .block(let entry):
+      if case .segment(let segment) = entry.block { return segment }
+      return nil
+    case .header, .footer: return nil
+    }
+  }
+
   var kind: TranscriptTableRowKind {
     switch content {
     case .header: .header
