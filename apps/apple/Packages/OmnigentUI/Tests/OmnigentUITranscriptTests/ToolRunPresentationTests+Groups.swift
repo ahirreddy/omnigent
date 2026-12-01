@@ -1,6 +1,8 @@
 #if os(macOS) || os(iOS)
   #if os(macOS)
     import AppKit
+    import OmnigentViewTesting
+    import SwiftUI
   #else
     import UIKit
   #endif
@@ -56,6 +58,12 @@
       let disclosures = TranscriptDisclosures()
       let cell = TranscriptToolSummaryCell(
         style: .init(environment: .init()), disclosures: disclosures)
+      #if os(macOS)
+        let screen = OffscreenWindow(Color.clear, width: 280, height: 320)
+        defer { screen.close() }
+        cell.frame = screen.host.bounds
+        screen.host.addSubview(cell)
+      #endif
       cell.show(row, version: 0, width: 280)
       let closed = cell.idealHeight
       let toggle = cell.header.toggle
@@ -63,6 +71,10 @@
       #if os(macOS)
         #expect(toggle.accessibilityIdentifier() == "tool-group-toggle-read")
         #expect(cell.header.elapsed.stringValue.isEmpty)
+        screen.settle()
+        let center = CGPoint(x: toggle.bounds.midX, y: toggle.bounds.midY)
+        let point = screen.host.convert(center, from: toggle)
+        #expect(cell.hitTest(point) === toggle)
         toggle.performClick(nil)
       #else
         #expect(toggle.accessibilityIdentifier == "tool-group-toggle-read")
@@ -74,6 +86,10 @@
       other.show(row, version: 0, width: 280)
       #expect(other.idealHeight > closed)
       #if os(macOS)
+        cell.removeFromSuperview()
+        other.frame = screen.host.bounds
+        screen.host.addSubview(other)
+        screen.settle()
         other.header.toggle.performClick(nil)
       #else
         other.header.toggle.sendActions(for: .primaryActionTriggered)
