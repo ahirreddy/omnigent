@@ -24,29 +24,13 @@ struct PullRequestChangesSidebar: View {
         PullRequestPathFilterField(value: state.pathFilter, set: actions.setPathFilter)
           .padding(Theme.Spacing.small)
       }
-      #if os(macOS)
-        if !state.treeLoading, state.treeMessage == nil {
-          PullRequestFileOutline(
-            files: state.treeFiles, activePath: state.activePath, viewedPaths: state.viewedPaths,
-            collapsed: $collapsedFolders, jump: actions.jumpToFile)
-        } else {
-          ScrollView { treeStatus }
-        }
-      #else
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            if state.treeLoading || state.treeMessage != nil {
-              treeStatus
-            } else {
-              ForEach(PullRequestFileTree.build(state.treeFiles), id: \.id) { node in
-                PullRequestTreeRow(
-                  node: node, depth: 0, state: state, collapsed: $collapsedFolders,
-                  jump: actions.jumpToFile)
-              }
-            }
-          }
-        }
-      #endif
+      if !state.treeLoading, state.treeMessage == nil {
+        PullRequestFileOutline(
+          files: state.treeFiles, activePath: state.activePath, viewedPaths: state.viewedPaths,
+          collapsed: $collapsedFolders, jump: actions.jumpToFile)
+      } else {
+        ScrollView { treeStatus }
+      }
     }
     .frame(width: width)
     .overlay(alignment: .trailing) { resizeHandle }
@@ -84,92 +68,6 @@ struct PullRequestChangesSidebar: View {
         }
       #endif
       .accessibilityLabel("Resize file list")
-  }
-}
-
-/// A folder that folds, or a file that jumps the diff to it.
-private struct PullRequestTreeRow: View {
-  let node: PullRequestFileTree
-  let depth: Int
-  let state: PullRequestChangesState
-  @Binding var collapsed: Set<String>
-  let jump: (@MainActor (String) -> Void)?
-
-  /// VS Code's tree indentation, tuned for the narrow list.
-  private var indent: CGFloat { CGFloat(depth) * 10 + 8 }
-
-  var body: some View {
-    switch node {
-    case .file(let name, let file):
-      fileRow(name, file)
-    case .folder(let name, let path, let children):
-      let open = !collapsed.contains(path)
-      Button {
-        if open { collapsed.insert(path) } else { collapsed.remove(path) }
-      } label: {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          Image(systemName: "chevron.right")
-            .font(.caption2.weight(.semibold))
-            .rotationEffect(.degrees(open ? 90 : 0))
-            .foregroundStyle(.secondary)
-            .frame(width: 12)
-            .accessibilityHidden(true)
-          Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
-          Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.head)
-          Spacer(minLength: 0)
-        }
-        .padding(.leading, indent)
-        .padding(.trailing, Theme.Spacing.small)
-        .padding(.vertical, Theme.Spacing.tiny)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .font(.callout)
-      .help(path)
-      .accessibilityValue(open ? "Expanded" : "Collapsed")
-      if open {
-        ForEach(children, id: \.id) { child in
-          Self(node: child, depth: depth + 1, state: state, collapsed: $collapsed, jump: jump)
-        }
-      }
-    }
-  }
-
-  private func fileRow(_ name: String, _ file: PullRequestTreeFile) -> some View {
-    let viewed = state.viewedPaths.contains(file.path)
-    return Button {
-      jump?(file.path)
-    } label: {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        // The chevron column checks viewed files, so icons line up under a folder's.
-        Image(systemName: "checkmark")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .opacity(viewed ? 1 : 0)
-          .frame(width: 12)
-          .accessibilityHidden(true)
-        Image(systemName: PullRequestFileGlyph.symbol(file.kind))
-          .foregroundStyle(PullRequestFileGlyph.color(file.kind))
-          .accessibilityHidden(true)
-        Text(name)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .foregroundStyle(viewed ? .secondary : .primary)
-        Spacer(minLength: 0)
-        PullRequestDiffStat(added: file.added, removed: file.removed)
-      }
-      .padding(.leading, indent)
-      .padding(.trailing, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.tiny)
-      // The file in view reads as the list's selection.
-      .selectionFill(state.activePath == file.path, cornerRadius: Theme.Radius.small / 2)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .font(.callout)
-    .help(file.path)
-    .accessibilityLabel("\(viewed ? "Viewed, " : "")\(file.path)")
-    .accessibilityIdentifier("pr-tree-file-\(file.path)")
   }
 }
 
