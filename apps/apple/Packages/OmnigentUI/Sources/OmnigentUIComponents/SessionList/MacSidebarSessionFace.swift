@@ -14,6 +14,7 @@
     }
     private let harness = NSImageView()
     private let marker = NSImageView()
+    private(set) var sharingMark: NSImageView?
     private(set) var activity: MacSidebarSessionActivity?
     private let age = NSTextField(labelWithString: "")
     private var height = Theme.Control.sidebarRow
@@ -68,14 +69,6 @@
       NSSize(width: NSView.noIntrinsicMetric, height: height)
     }
 
-    func supports(_ row: SessionRow, in environment: EnvironmentValues) -> Bool {
-      guard !row.info.isShared,
-        environment.layoutDirection == .leftToRight, environment.dynamicTypeSize == .large,
-        environment.legibilityWeight != .bold, !environment.accessibilityVoiceOverEnabled
-      else { return false }
-      return true
-    }
-
     func show(_ row: SessionRow, in environment: EnvironmentValues) {
       editing.update(row, in: self)
       sessionMenu = row.menu
@@ -92,6 +85,7 @@
         unread: Theme.unread.resolve(in: environment), appearance: appearance)
       guard next != display else { return }
       display = next
+      showSharingMark(row.info.isShared)
       labels.show(row.nativeText(row.visibleDetails))
       let nextHeight = max(Theme.Control.sidebarRow, labels.idealSize.height)
       if height != nextHeight {
@@ -120,21 +114,7 @@
       needsLayout = true
     }
 
-    func updateAge(_ row: SessionRow) {
-      let now = row.now ?? Date()
-      if hasAge {
-        let next = RelativeTime.short(row.session.updatedDate, now: now)
-        if age.stringValue != next {
-          age.stringValue = next
-          needsLayout = true
-        }
-      }
-      let help = SessionRowTooltip.text(
-        row.session, info: row.info, now: now, family: row.familyDetail)
-      if toolTip != help { toolTip = help }
-      let label = row.accessibilityText(for: row.visibleDetails)
-      if accessibilityLabel() != label { setAccessibilityLabel(label) }
-    }
+    var creatorTitle: String?
 
     // AppKit declares the collection optional.
     // swiftlint:disable:next discouraged_optional_collection
@@ -239,7 +219,7 @@
         harness.frame = CGRect(x: left, y: mid - width / 2, width: width, height: width)
         left += width + Theme.Spacing.small
       }
-      let tailWidth: CGFloat
+      var tailWidth: CGFloat
       if let controls, !controls.isHidden {
         tailWidth = min(controls.width, max(0, right - left))
         controls.frame = CGRect(x: right - tailWidth, y: 0, width: tailWidth, height: bounds.height)
@@ -260,6 +240,15 @@
       } else {
         tailWidth = 0
       }
+      if let sharingMark, !sharingMark.isHidden {
+        let gap = tailWidth > 0 ? Theme.Spacing.extraSmall : 0
+        let size = min(
+          NSFont.preferredFont(forTextStyle: .caption2).pointSize,
+          max(0, right - left - tailWidth - gap))
+        tailWidth += size + gap
+        sharingMark.frame = CGRect(
+          x: right - tailWidth, y: mid - size / 2, width: size, height: size)
+      }
       labels.frame = CGRect(
         x: left, y: mid - labels.idealSize.height / 2,
         width: max(0, right - left - tailWidth - 4), height: labels.idealSize.height)
@@ -268,6 +257,40 @@
   }
 
   extension MacSidebarSessionFace {
+    func supports(_ environment: EnvironmentValues) -> Bool {
+      environment.layoutDirection == .leftToRight && environment.dynamicTypeSize == .large
+        && environment.legibilityWeight != .bold && !environment.accessibilityVoiceOverEnabled
+    }
+
+    func updateAge(_ row: SessionRow) {
+      let now = row.now ?? Date()
+      if hasAge {
+        let next = RelativeTime.short(row.session.updatedDate, now: now)
+        if age.stringValue != next {
+          age.stringValue = next
+          needsLayout = true
+        }
+      }
+      let help = SessionRowTooltip.text(
+        row.session, info: row.info, now: now, family: row.familyDetail, creatorTitle: creatorTitle)
+      if toolTip != help { toolTip = help }
+      let label = row.accessibilityText(for: row.visibleDetails)
+      if accessibilityLabel() != label { setAccessibilityLabel(label) }
+    }
+
+    private func showSharingMark(_ shared: Bool) {
+      if shared, sharingMark == nil {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "person.2", accessibilityDescription: nil)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.imageScaling = .scaleProportionallyDown
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
+        sharingMark = icon
+      }
+      sharingMark?.isHidden = !shared
+    }
+
     func updateInteraction(
       selected: Bool, hovered: Bool, quickActions: Bool, in environment: EnvironmentValues
     ) {
@@ -294,6 +317,7 @@
         controls.isHidden = true
         needsLayout = true
       }
+      sharingMark?.isHidden = showsControls || display?.content.info.isShared != true
       activity?.isHidden = showsControls
       age.isHidden = showsControls || !hasAge
       switch tail {

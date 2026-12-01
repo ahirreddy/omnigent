@@ -67,6 +67,88 @@
       source.rows[sessionID]?.isUnread = false
     }
 
+    @Test("A shared row keeps its native face, permissions and selection through live updates")
+    func nativeSharedSession() async throws {
+      let session = SessionSummary(
+        id: "shared", title: "Shared run", canRename: false, canArchive: false)
+      var state = SidebarViewState(list: .init(sessions: [session]))
+      state.rowInfo[session.id] = SessionRowInfo(isShared: true)
+      let spy = SidebarSpy(state)
+      let source = SidebarLiveSource()
+      source.rows[session.id] = state.rowContent(session)
+      var actions = spy.actions
+      actions.live = source.live
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        width: 320, height: 600)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.list)
+      let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
+      let index = table.row(for: cell)
+      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+      #expect(await screen.waitUntil { spy.selection == .session(session.id) })
+      let badge = try #require(cell.face.sharingMark)
+      #expect(cell.hosted == nil && badge.image != nil && !badge.isHidden)
+      let menu = try #require(cell.menu(for: NSEvent()))
+      menu.update()
+      #expect(menu.item(named: "Leave session…") != nil)
+      #expect(menu.item(named: "Share") == nil && menu.item(named: "Archive") == nil)
+      source.rows[session.id]?.session.title = "Progress"
+      source.rows[session.id]?.session.attention = .working
+      #expect(await screen.waitUntil { cell.face.labels.drawnText.contains("Progress") })
+      #expect(cell.face.activity?.marker == .working && cell.face.sharingMark === badge)
+      #expect(cell.face.accessibilityLabel()?.contains("Shared") == true)
+      #expect(
+        table.selectedRow == index
+          && table.view(atColumn: 0, row: index, makeIfNecessary: false) === cell)
+      cell.mouseEntered(with: NSEvent())
+      let controls = try #require(cell.face.controls)
+      #expect(badge.isHidden && !controls.pin.isHidden && controls.archive.isHidden)
+      controls.pin.performClick(nil)
+      #expect(spy.calls.contains("pin shared true"))
+      cell.mouseExited(with: NSEvent())
+      #expect(!badge.isHidden && cell.hosted == nil)
+    }
+
+    @Test("A native creator tooltip follows the current row and cancels when hover ends")
+    func nativeCreatorTooltip() async throws {
+      let session = SessionSummary(id: "shared", title: "Shared")
+      var info = SessionRowInfo(isShared: true)
+      info.creatorSessionID = "first"
+      var state = SidebarViewState(list: .init(sessions: [session]))
+      state.rowInfo[session.id] = info
+      let spy = SidebarSpy(state)
+      let source = SidebarLiveSource()
+      source.rows[session.id] = state.rowContent(session)
+      var reads: [String] = []
+      var actions = spy.actions
+      actions.live = source.live
+      actions.creatorLookup = SessionCreatorLookup(owner: spy) { id in
+        reads.append(id)
+        return "Creator " + id
+      }
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions).environment(\.usesAppKitSidebarRows, true),
+        width: 320, height: 600)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarSessionCell }.first)
+      #expect(reads.isEmpty && cell.face.toolTip?.contains("Another session") == true)
+      cell.mouseEntered(with: NSEvent())
+      #expect(cell.face.toolTip?.contains("Created by: …") == true)
+      cell.mouseExited(with: NSEvent())
+      source.rows[session.id]?.info.creatorSessionID = "second"
+      await screen.settleTasks()
+      cell.mouseEntered(with: NSEvent())
+      #expect(
+        await screen.waitUntil { cell.face.toolTip?.contains("Created by: Creator second") == true }
+      )
+      #expect(reads == ["second"])
+      cell.mouseExited(with: NSEvent())
+      #expect(cell.face.toolTip?.contains("Another session") == true)
+    }
+
     @Test("A mounted session’s native hover control pins its row on click")
     func nativeHoverClick() throws {
       let state = SidebarViewState(

@@ -14,6 +14,7 @@
 
   /// The table mounts the session's native face until editing or interaction calls for its full controls.
   final class MacSidebarSessionCell: NSTableCellView {
+    private var creatorLookup: MacSidebarCreatorTooltip?
     private let observation = MacSidebarCellObservation()
     let face = MacSidebarSessionFace()
     private(set) var hosted: MacSidebarCell?
@@ -60,6 +61,7 @@
     override func prepareForReuse() {
       super.prepareForReuse()
       observation.cancel()
+      clearCreatorTooltip()
       face.editing.closeField(in: face)
       face.dropTarget = nil
       current = nil
@@ -70,7 +72,7 @@
 
     private func refresh() {
       guard let source, let rich, let row = current else { return }
-      if face.supports(row, in: environment) {
+      if face.supports(environment) {
         if let hosted {
           hosted.removeFromSuperview()
           self.hosted = nil
@@ -84,6 +86,7 @@
       } else {
         let host = hosted ?? MacSidebarCell()
         if hosted == nil {
+          clearCreatorTooltip()
           face.editing.closeField(in: face)
           face.dropTarget = nil
           face.removeFromSuperview()
@@ -151,9 +154,37 @@
     }
 
     private func updateFaceInteraction() {
+      updateCreatorTooltip()
       face.updateInteraction(
         selected: source?.selected == true, hovered: hovered,
         quickActions: quickActions, in: environment)
+    }
+
+    private func updateCreatorTooltip() {
+      guard let row = current, let lookup = row.creatorLookup,
+        let request = lookup.request(
+          for: row.session.id, creator: row.info.creatorSessionID, hovered: hovered)
+      else {
+        clearCreatorTooltip()
+        return
+      }
+      if creatorLookup?.request == request { return }
+      face.creatorTitle = "…"
+      face.updateAge(row)
+      creatorLookup = MacSidebarCreatorTooltip(request, lookup: lookup) { [weak self] title in
+        guard let self, self.creatorLookup?.request == request, let current = self.current else {
+          return
+        }
+        self.face.creatorTitle = title
+        self.face.updateAge(current)
+      }
+    }
+
+    private func clearCreatorTooltip() {
+      guard creatorLookup != nil else { return }
+      creatorLookup = nil
+      face.creatorTitle = nil
+      if let current { face.updateAge(current) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
