@@ -282,6 +282,43 @@
   }
 
   extension DecisionPayloadTests {
+    @Test("File rows keep their accessible identity and lay out long counts at narrow widths")
+    func fileRows() throws {
+      let view = DecisionFilesView(frame: .zero)
+      let created = DecisionFileChange(path: "Sources/New.swift", added: 111, kind: .create)
+      let renamed = DecisionFileChange(path: "Sources/Old.swift", removed: 33, kind: .write)
+      var environment = EnvironmentValues()
+      let code = MessageCodeFont()
+      let style = DecisionFileStyle(environment, code: code)
+      view.update([created, renamed], style: style)
+      let initial = try #require(view.accessibilityChildren() as? [NSView])
+      #expect(
+        initial.map { $0.accessibilityLabel() } == [
+          "Sources/New.swift, new file, 111 lines added",
+          "Sources/Old.swift, rewritten, 33 removed",
+        ])
+      #expect(initial.allSatisfy { $0.accessibilityRole() == .staticText })
+      let regular = view.size(at: 400)
+      let compact = view.size(at: 120)
+      #expect(compact.height > regular.height)
+      #expect(view.size(at: nil).width > 0)
+      environment.layoutDirection = .rightToLeft
+      view.update([renamed, created], style: DecisionFileStyle(environment, code: code))
+      view.frame.size = compact
+      view.layoutSubtreeIfNeeded()
+      let reordered = try #require(view.accessibilityChildren() as? [NSView])
+      #expect(reordered[0] === initial[1])
+      #expect(reordered[1] === initial[0])
+      #expect(reordered[0].frame.maxY == reordered[1].frame.minY)
+      #expect(reordered[1].frame.maxY == compact.height)
+      view.update([created, created], style: style)
+      let duplicates = try #require(view.accessibilityChildren() as? [NSView])
+      #expect(duplicates.count == 2)
+      #expect(duplicates[0] === initial[0])
+      #expect(duplicates[0] !== duplicates[1])
+      #expect(initial[1].superview == nil)
+    }
+
     @Test("A mirrored receipt opens the requesting child even before its name arrives")
     func requesterLinks() throws {
       var opened: [String] = []

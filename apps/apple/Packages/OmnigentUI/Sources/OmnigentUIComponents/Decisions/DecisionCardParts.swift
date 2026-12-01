@@ -144,7 +144,6 @@ struct CommandPayload: View {
 /// it ("new file", "deleted", "rewritten") and "+N −M" when known, leaving zero counts out.
 struct FileChangeList: View {
   let files: [DecisionFileChange]
-  @Environment(\.layoutWidth) private var layoutWidth
 
   static func symbol(_ kind: DecisionFileChange.Kind?) -> String {
     switch kind {
@@ -164,52 +163,8 @@ struct FileChangeList: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
-        if index > 0 { Divider() }
-        let path = DecisionPath(file.path)
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-          Image(systemName: Self.symbol(file.kind))
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text(verbatim: path.name)
-              .font(DecisionCode.font(layoutWidth))
-              .foregroundStyle(.primary)
-              .lineLimit(1)
-              .truncationMode(.middle)
-            if let directory = path.directory {
-              Text(verbatim: directory)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.head)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .help(file.path)
-          if let kind = Self.kindLabel(file.kind) {
-            Text(kind).foregroundStyle(.secondary)
-          }
-          if let added = file.shownAdded {
-            Text(verbatim: "+\(added)").foregroundStyle(ThemeColor.diffAdded)
-          }
-          if let removed = file.shownRemoved {
-            Text(verbatim: "\u{2212}\(removed)").foregroundStyle(ThemeColor.diffRemoved)
-          }
-        }
-        .font(.caption.monospacedDigit())
-        .padding(.horizontal, Theme.Spacing.medium)
-        .padding(.vertical, Theme.Spacing.small)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-          [
-            file.path, Self.kindLabel(file.kind), file.shownAdded.map { "\($0) lines added" },
-            file.shownRemoved.map { "\($0) removed" },
-          ]
-          .compactMap(\.self).joined(separator: ", "))
-      }
-    }
-    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
+    DecisionFileRows(files: files, code: MessageCodeFont())
+      .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
   }
 }
 

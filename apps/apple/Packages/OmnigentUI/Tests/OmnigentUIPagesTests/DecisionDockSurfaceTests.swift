@@ -70,13 +70,14 @@
     @Test("A card scrolled into view reports itself, and the dock leaves it to the transcript")
     func reporterDrivesDock() throws {
       let surfaces = DecisionSurfaces()
-      let card = request("one")
+      let file = DecisionFileChange(path: "Sources/Reviewed.swift", added: 2, kind: .modify)
+      let card = DecisionCard.sample(id: "one", permissions: PermissionOptions(files: [file]))
+      let state = ConversationViewState.requests([card])
       let root = VStack(spacing: 0) {
-        ScrollView {
-          Color.clear.frame(height: 200).reportsInlineDecision("one", showsApprove: true)
-        }
-        DecisionDock(state: .requests([card]), actions: log.actions)
+        ScrollView { TranscriptTableFooterView(footer: TranscriptTableFooter(decisions: state)) }
+        DecisionDock(state: state, actions: log.actions)
       }
+      .environment(\.conversationActions, log.actions)
       .environment(surfaces)
       .frame(width: 800, height: 600)
       let screen = OffscreenWindow(root)
@@ -85,6 +86,9 @@
       #expect(surfaces.visibility.onScreen == ["one"])
       #expect(surfaces.visibility.approvable == ["one"])
       #expect(try screen.shows("Answer it above"))
+      #expect(try screen.shownText().filter { $0 == "Reviewed.swift" }.count == 1)
+      try screen.tapButton(0)
+      #expect(log.responses == ["one:Approved"])
     }
 
     @Test("Without a tracker a card just draws, and leaving the screen clears its report")
