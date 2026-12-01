@@ -158,13 +158,15 @@ struct PatchLineMeasure {
         PatchLineFace.unified(line, compact: false)
         .attributedSource(highlight: highlight, font: font, scheme: .light).size().width
     } else {
-      let text = DiffText.display(line.text)
-      if let advance, text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
-        width = CGFloat(text.utf8.count) * advance
-      } else {
-        width = text.size(withAttributes: [.font: font]).width
-      }
+      width = self.width(of: DiffText.display(line.text))
     }
     return ceil(width) + (line.missingNewline ? 16 : 0)
   }
+  func width(of text: String) -> CGFloat {
+    if let advance, text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
+      return CGFloat(text.utf8.count) * advance
+    }
+    return text.size(withAttributes: [.font: font]).width
+  }
+
 }

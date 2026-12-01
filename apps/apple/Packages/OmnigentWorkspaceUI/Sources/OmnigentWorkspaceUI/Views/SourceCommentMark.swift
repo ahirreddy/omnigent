@@ -37,6 +37,8 @@ struct SourceCommentMark: Equatable {
 
   private static let scheme = "workspace-comment"
 
+  static func link(at index: Int) -> URL? { URL(string: "\(scheme):\(index)") }
+
   /// Resolves only links assigned to this line's own comment ranges.
   static func comment(for url: URL, in marks: [Self]) -> String? {
     guard url.scheme == scheme, let index = Int(url.path()), marks.indices.contains(index) else {
@@ -54,7 +56,7 @@ struct SourceCommentMark: Equatable {
           scalars.startIndex, offsetBy: mark.columns.lowerBound, limitedBy: scalars.endIndex),
         let end = scalars.index(start, offsetBy: mark.columns.count, limitedBy: scalars.endIndex)
       else { continue }
-      text[start..<end].link = URL(string: "\(scheme):\(index)")
+      text[start..<end].link = link(at: index)
       text[start..<end].backgroundColor = Color.yellow.opacity(mark.id == selected ? 0.35 : 0.16)
     }
   }

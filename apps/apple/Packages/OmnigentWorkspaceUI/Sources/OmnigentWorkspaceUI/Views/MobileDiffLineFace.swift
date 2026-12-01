@@ -181,16 +181,8 @@
     fileprivate func beginSelection() -> UITextView {
       if let editor { return editor }
       selection?.focus(self)
-      let view = UITextView(frame: codeFrame)
-      view.backgroundColor = .clear
-      view.isEditable = false
-      view.isScrollEnabled = false
-      view.isSelectable = true
-      view.textContainerInset = .zero
-      view.textContainer.lineFragmentPadding = 0
-      view.textContainer.maximumNumberOfLines = 1
-      view.textContainer.lineBreakMode = .byTruncatingTail
-      view.attributedText = source
+      let view = MobileCodeSelection.editor(
+        in: codeFrame, source: source, lineBreakMode: .byTruncatingTail)
       addSubview(view)
       editor = view
       setNeedsLayout()

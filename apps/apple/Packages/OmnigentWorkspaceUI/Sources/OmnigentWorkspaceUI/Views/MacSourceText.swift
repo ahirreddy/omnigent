@@ -22,7 +22,7 @@
       size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
     private let sourceView: SourceView
     private var viewer: CodeTextView?
-    private var lines = MacSourceLines()
+    private var lines = SourceLines()
     private var colors: [SyntaxToken: NSColor] = [:]
     private var highlighter: SyntaxHighlighter?
     private var styled = IndexSet()
@@ -97,7 +97,7 @@
       if newText {
         visibleLines = 0..<0
         rowElements.removeAll()
-        lines = MacSourceLines(viewer.lines)
+        lines = SourceLines(viewer.lines)
       }
       if styleChanged {
         applyStyle(next, scheme: scheme, newText: newText)

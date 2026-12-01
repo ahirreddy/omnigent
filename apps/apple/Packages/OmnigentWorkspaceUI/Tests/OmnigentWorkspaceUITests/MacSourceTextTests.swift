@@ -11,7 +11,7 @@
     @Test("Scalar comment columns, native selection and line positions agree across CRLF and emoji")
     func lineOffsets() {
       let preview = TextPreview(text: "🧩a\r\n\nlet café = 1\r\n", lineCount: 3)
-      let lines = MacSourceLines(CodeTextView(preview: preview, markedLine: nil).lines)
+      let lines = SourceLines(CodeTextView(preview: preview, markedLine: nil).lines)
       #expect(lines.offsets == [0, 5, 6])
       #expect(lines.range(of: 0) == NSRange(location: 0, length: 3))
       #expect(lines.index(at: 4) == 0)
