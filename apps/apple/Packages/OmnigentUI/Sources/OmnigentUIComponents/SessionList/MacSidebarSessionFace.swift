@@ -8,6 +8,7 @@
     let labels = MacSessionRowTextView(frame: .zero)
     private let harness = NSImageView()
     private let marker = NSImageView()
+    private(set) var activity: MacSidebarSessionActivity?
     private let age = NSTextField(labelWithString: "")
     private var height = Theme.Control.sidebarRow
     var projectBox: SidebarBoxPart? {
@@ -23,6 +24,7 @@
       var dark: Bool
       var scale: CGFloat
       var unread: Color
+      var appearance: MacSidebarSessionActivity.Appearance?
     }
     private var display: Display?
     private var sessionMenu: SessionRowMenu?
@@ -64,17 +66,21 @@
         environment.layoutDirection == .leftToRight, environment.dynamicTypeSize == .large,
         environment.legibilityWeight != .bold, !environment.accessibilityVoiceOverEnabled
       else { return false }
-      return row.session.attention == .idle || row.session.attention == .unread
+      return true
     }
 
     func show(_ row: SessionRow, in environment: EnvironmentValues) {
       sessionMenu = row.menu
+      let appearance = row.activityMarker.map {
+        MacSidebarSessionActivity.Appearance($0, in: environment)
+      }
       let next = Display(
-        content: SidebarRowContent(session: row.session, info: row.info, isUnread: row.isUnread),
+        content: SidebarRowContent(
+          session: row.session, info: row.info, isUnread: row.isUnread, requests: row.attention),
         details: row.details, project: row.project, family: row.familyDetail, now: row.now,
         harness: row.harnessIcon, dark: environment.colorScheme == .dark,
         scale: environment.displayScale,
-        unread: Theme.unread.resolve(in: environment))
+        unread: Theme.unread.resolve(in: environment), appearance: appearance)
       guard next != display else { return }
       display = next
       labels.show(row.nativeText(row.visibleDetails))
@@ -84,7 +90,22 @@
         invalidateIntrinsicContentSize()
       }
       updateHarness(row, in: environment)
-      updateTail(row, in: environment)
+      if let status = row.activityMarker, let appearance {
+        let mark = activity ?? MacSidebarSessionActivity(frame: .zero)
+        if activity == nil {
+          activity = mark
+          addSubview(mark)
+        }
+        mark.show(status, appearance: appearance, help: row.help(for: status))
+        marker.isHidden = true
+        age.isHidden = true
+        hasAge = false
+        tail = nil
+      } else {
+        activity?.removeFromSuperview()
+        activity = nil
+        updateTail(row, in: environment)
+      }
       setAccessibilityIdentifier("session-row-\(row.session.id)")
       updateAge(row)
       needsLayout = true
@@ -143,18 +164,15 @@
     }
 
     private func updateTail(_ row: SessionRow, in environment: EnvironmentValues) {
-      let next: Tail
-      if row.info.isDisconnected {
-        next = .symbol("bolt.horizontal.circle")
-      } else if row.session.attention == .unread {
-        next = .unread
-      } else if row.info.hasDraft {
-        next = .symbol("pencil")
-      } else if row.session.isMuted {
-        next = .symbol("bell.slash")
-      } else {
-        next = row.details.contains(.updated) ? .time : .none
-      }
+      let next: Tail =
+        switch row.quietIndicator {
+        case .disconnected: .symbol("bolt.horizontal.circle")
+        case .unread: .unread
+        case .draft: .symbol("pencil")
+        case .muted: .symbol("bell.slash")
+        case .age: .time
+        case .none: .none
+        }
       let color: NSColor? = next == .unread ? NSColor(Theme.unread.resolve(in: environment)) : nil
       guard next != tail || unreadColor != color else { return }
       tail = next
@@ -217,7 +235,12 @@
         left += width + Theme.Spacing.small
       }
       let tailWidth: CGFloat
-      if hasAge {
+      if let activity {
+        let size = activity.idealSize
+        tailWidth = min(size.width, right - left)
+        activity.frame = CGRect(
+          x: right - tailWidth, y: mid - size.height / 2, width: tailWidth, height: size.height)
+      } else if hasAge {
         tailWidth = ceil(age.intrinsicContentSize.width)
         let height = age.intrinsicContentSize.height
         age.frame = CGRect(

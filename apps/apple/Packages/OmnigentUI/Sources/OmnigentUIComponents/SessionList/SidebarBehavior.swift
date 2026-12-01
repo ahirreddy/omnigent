@@ -72,17 +72,29 @@ nonisolated enum SidebarMarker: Hashable {
     return unread ? .unread : .background
   }
 
+  static func activity(
+    _ state: SessionAttentionState, backgroundOnly: Bool, unread: Bool, requests: Int
+  ) -> Self? {
+    switch state {
+    case .needsYou: .needsYou(requests: requests)
+    case .failed: .failed
+    case .working: .work(backgroundOnly: backgroundOnly, unread: unread)
+    case .idle, .unread: nil
+    }
+  }
+
   /// The marker for `rows`, or `nil` when none has anything to show.
   static func strongest(_ rows: some Sequence<SidebarRowContent>) -> Self? {
     var requests = 0
     var found: Set<Self> = []
     for row in rows {
-      switch row.session.attention {
-      case .needsYou: requests += max(1, row.requests ?? 1)
-      case .working:
-        found.insert(.work(backgroundOnly: row.info.backgroundOnly, unread: row.isUnread))
-      case .failed: found.insert(.failed)
-      case .unread, .idle:
+      let marker = activity(
+        row.session.attention, backgroundOnly: row.info.backgroundOnly, unread: row.isUnread,
+        requests: row.requests ?? 1)
+      switch marker {
+      case .needsYou(let count): requests += max(1, count)
+      case let marker?: found.insert(marker)
+      case nil:
         if row.info.isDisconnected {
           found.insert(.disconnected)
         } else if row.session.attention == .unread || row.isUnread {

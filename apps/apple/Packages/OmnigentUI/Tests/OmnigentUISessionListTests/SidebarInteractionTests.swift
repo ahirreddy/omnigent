@@ -186,6 +186,25 @@ struct SidebarInteractionTests {
     #expect(!SidebarBehavior.addsPin(["p", "a"], ["a"]))
   }
 
+  @Test(
+    "Session activity indicators distinguish foreground work, unread background work and request counts"
+  )
+  func activityIndicators() {
+    func marker(
+      _ state: SessionAttentionState, background: Bool = false, unread: Bool = false,
+      requests: Int = 0
+    ) -> SidebarMarker? {
+      SidebarMarker.activity(state, backgroundOnly: background, unread: unread, requests: requests)
+    }
+    #expect(marker(.idle) == nil && marker(.unread) == nil)
+    #expect(marker(.working, unread: true) == .working)
+    #expect(marker(.working, background: true) == .background)
+    #expect(marker(.working, background: true, unread: true) == .unread)
+    #expect(marker(.needsYou, requests: 1)?.accessibilityText == "Needs you")
+    #expect(marker(.needsYou, requests: 3)?.accessibilityText == "Needs you, 3 requests")
+    #expect(marker(.failed, background: true, unread: true) == .failed)
+  }
+
   @Test("A collapsed header shows its rows' strongest state, as the web's projectMarkerState")
   func hiddenMarker() {
     let state = SidebarViewState(list: PreviewData.sessionList, rowInfo: PreviewData.rowInfo)

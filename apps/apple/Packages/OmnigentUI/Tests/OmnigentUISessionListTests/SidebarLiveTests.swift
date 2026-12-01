@@ -301,6 +301,37 @@ struct SidebarArrangementTests {
   }
 
   extension SidebarLiveTests {
+    private func checkActivities(
+      _ cell: MacSidebarSessionCell, source: SidebarLiveSource, sessionID: String,
+      settle: () -> Void
+    ) throws {
+      source.rows[sessionID]?.session.attention = .working
+      settle()
+      let mark = try #require(cell.face.activity)
+      #expect(cell.hosted == nil && mark.marker == .working)
+      #expect(cell.face.accessibilityLabel()?.contains("Running") == true)
+      source.rows[sessionID]?.info.backgroundOnly = true
+      settle()
+      #expect(mark.marker == .background)
+      source.rows[sessionID]?.isUnread = true
+      settle()
+      #expect(mark.marker == .unread)
+      source.rows[sessionID]?.session.attention = .needsYou
+      source.rows[sessionID]?.requests = 1
+      settle()
+      #expect(cell.hosted == nil && cell.face.activity === mark)
+      let one = mark.idealSize
+      source.rows[sessionID]?.requests = 3
+      settle()
+      #expect(mark.marker == .needsYou(requests: 3) && mark.idealSize.width > one.width)
+      #expect(cell.face.accessibilityLabel()?.contains("Needs you, 3 requests") == true)
+      #expect(cell.face.labels.drawnText.contains("Finish the index"))
+      source.rows[sessionID]?.session.attention = .failed
+      settle()
+      #expect(cell.face.activity === mark && mark.marker == .failed)
+      source.rows[sessionID]?.isUnread = false
+    }
+
     @Test("The AppKit table reuses its drawn cell across live goal, status and selection changes")
     func nativeSessionCellUpdates() throws {
       let spy = SidebarSpy(Self.state)
@@ -332,9 +363,7 @@ struct SidebarArrangementTests {
       #expect(labels.drawnText.contains("Active · Finish the index"))
       #expect(cell.hosted == nil && cell.face.intrinsicContentSize.height >= initialHeight)
       #expect(cell.face.accessibilityLabel()?.contains("Finish the index") == true)
-      source.rows[beta.id]?.session.attention = .needsYou
-      screen.settle()
-      #expect(cell.hosted != nil)
+      try checkActivities(cell, source: source, sessionID: beta.id) { screen.settle() }
       source.rows[beta.id]?.session.attention = .idle
       source.rows[beta.id]?.info.goal = nil
       screen.settle()

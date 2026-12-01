@@ -24,16 +24,22 @@ extension SessionRow {
     return parts.joined(separator: ", ")
   }
 
-  var workMarker: SidebarMarker {
-    .work(backgroundOnly: info.backgroundOnly, unread: isUnread)
+  var activityMarker: SidebarMarker? {
+    SidebarMarker.activity(
+      session.attention, backgroundOnly: info.backgroundOnly, unread: isUnread, requests: attention)
+  }
+
+  func help(for marker: SidebarMarker) -> String {
+    switch marker {
+    case .needsYou(let count): NeedsYouCapsule.help(requests: count)
+    case .failed: session.failureMessage.map { "Failed: \($0)" } ?? marker.accessibilityText
+    default: marker.accessibilityText
+    }
   }
 
   private var accessibilityStatus: String? {
-    switch session.attention {
-    case .needsYou: attention > 1 ? "Needs you, \(attention) requests" : "Needs you"
-    case .failed, .unread: session.attention.label
-    case .working: workMarker.accessibilityText
-    case .idle: info.hasDraft && !info.isDisconnected ? "Draft" : nil
-    }
+    if let marker = activityMarker { return marker.accessibilityText }
+    if session.attention == .unread { return SessionAttentionState.unread.label }
+    return info.hasDraft && !info.isDisconnected ? "Draft" : nil
   }
 }

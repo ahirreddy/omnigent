@@ -244,18 +244,10 @@ struct SessionRow: View {
           .foregroundStyle(.secondary)
           .accessibilityLabel("Shared")
       }
-      switch session.attention {
-      case .needsYou:
-        NeedsYouCapsule(requests: attention)
-      case .failed:
-        Image(systemName: "exclamationmark.circle")
-          .foregroundStyle(Theme.failure)
-          .help(session.failureMessage.map { "Failed: \($0)" } ?? "Failed")
-          .accessibilityLabel("Failed")
-      case .working:
-        SidebarMarkerView(marker: workMarker)
-          .help(workMarker.accessibilityText)
-      case .unread, .idle:
+      if let marker = activityMarker {
+        SidebarMarkerView(marker: marker)
+          .help(help(for: marker))
+      } else {
         quietTrailing
       }
     }
@@ -331,6 +323,8 @@ private struct InlineTitleField: View {
 
 /// The pink "Needs you" capsule, with the request count when there is more than one.
 struct NeedsYouCapsule: View {
+  static let title: LocalizedStringResource = "Needs you"
+  static let verticalPadding: CGFloat = 1.5
   let requests: Int
   /// Shows its own tooltip. Inside a button, the button shows ``help(requests:)`` instead: on the
   /// Mac a tooltip takes the clicks on what it covers.
@@ -343,7 +337,7 @@ struct NeedsYouCapsule: View {
 
   var body: some View {
     let capsule = HStack(spacing: Theme.Spacing.tiny) {
-      Text("Needs you")
+      Text(Self.title)
       if requests > 1 {
         Text("\(requests)").monospacedDigit()
       }
@@ -351,7 +345,7 @@ struct NeedsYouCapsule: View {
     .font(.caption2.weight(.semibold))
     .foregroundStyle(Theme.attention)
     .padding(.horizontal, Theme.Spacing.small)
-    .padding(.vertical, 1.5)
+    .padding(.vertical, Self.verticalPadding)
     // An opaque base, so a selected row's tint never lowers the text's contrast.
     .background(ThemeColor.attentionFill, in: Capsule())
     .background(ThemeColor.surface, in: Capsule())

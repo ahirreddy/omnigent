@@ -12,8 +12,7 @@
     var drop: @MainActor (SidebarDragItem) -> Bool
   }
 
-  /// The table mounts a native face for a quiet session. A row being edited or interacted
-  /// with uses the full session controls, including the same hover actions and drag gestures.
+  /// The table mounts the session's native face until editing or interaction calls for its full controls.
   final class MacSidebarSessionCell: NSTableCellView {
     @Observable fileprivate final class Watch { var generation = 0 }
     private let watch = Watch()
