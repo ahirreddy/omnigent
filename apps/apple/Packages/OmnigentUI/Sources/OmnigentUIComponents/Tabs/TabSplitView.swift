@@ -189,8 +189,7 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
   /// Focuses the pane a click or tap at `position` landed in, when the other has focus.
   private func focusPane(at position: CGPoint) {
     if let tree = visibleLayout {
-      if let pane = tree.geometry(in: CGRect(origin: .zero, size: measured.size)).panes.first(
-        where: { $0.frame.contains(position) }),
+      if let pane = tree.pane(at: position, in: CGRect(origin: .zero, size: measured.size)),
         pane.key != shownID as? String
       {
         actions.select(pane.key)

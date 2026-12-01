@@ -2,6 +2,8 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 /// Reports where the panes are clicked or tapped, without taking the click from their content,
@@ -9,35 +11,34 @@ import SwiftUI
 /// terminals (AppKit views) focus their pane too.
 struct PaneFocusOnClick: ViewModifier {
   let isActive: Bool
-  /// Called with the click's horizontal position in the content.
+  @Environment(\.isTabContentHidden) private var isHidden
+  /// Called with the pointer position in the split content.
   let focus: @MainActor (CGPoint) -> Void
 
   func body(content: Content) -> some View {
     #if os(macOS)
-      content.background { PaneClickMonitor(isActive: isActive, onClick: focus) }
+      content.background {
+        if isActive && !isHidden { PaneClickMonitor(onClick: focus) }
+      }
     #else
-      content.simultaneousGesture(
-        SpatialTapGesture().onEnded { if isActive { focus($0.location) } })
+      content.gesture(PaneFocusTap(enabled: isActive && !isHidden, focus: focus))
     #endif
   }
 }
 
 #if os(macOS)
-  /// Calls `onClick` for a mouse-down inside its frame while `isActive`.
+  /// Calls `onClick` for a mouse-down inside its frame.
   private struct PaneClickMonitor: NSViewRepresentable {
-    let isActive: Bool
     let onClick: @MainActor (CGPoint) -> Void
 
     func makeNSView(context: Context) -> MonitorView {
       let view = MonitorView()
       view.onClick = onClick
-      view.isActive = isActive
       return view
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
       view.onClick = onClick
-      view.isActive = isActive
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -46,7 +47,6 @@ struct PaneFocusOnClick: ViewModifier {
 
     final class MonitorView: NSView {
       var onClick: (@MainActor (CGPoint) -> Void)?
-      var isActive = false
       private var monitor: Any?
 
       override func viewDidMoveToWindow() {
@@ -72,10 +72,46 @@ struct PaneFocusOnClick: ViewModifier {
       }
 
       private func handle(_ event: NSEvent) {
-        guard isActive, let window = unsafe window, event.window === window else { return }
+        guard let window = unsafe window, event.window === window else { return }
         let point = convert(event.locationInWindow, from: nil)
         if bounds.contains(point) { onClick?(point) }
       }
     }
+  }
+#else
+  private struct PaneFocusTap: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let focus: @MainActor (CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> PaneTapRecognizer {
+      let tap = PaneTapRecognizer()
+      tap.isEnabled = enabled
+      return tap
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: PaneTapRecognizer, context: Context) {
+      if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: PaneTapRecognizer, context: Context) {
+      guard enabled, recognizer.state == .ended else { return }
+      focus(context.converter.location(in: .local))
+    }
+  }
+
+  /// Observe taps alongside the button, text selection or scroll view in the pane.
+  final class PaneTapRecognizer: UITapGestureRecognizer, UIGestureRecognizerDelegate {
+    init() {
+      super.init(target: nil, action: nil)
+      cancelsTouchesInView = false
+      delaysTouchesBegan = false
+      delaysTouchesEnded = false
+      delegate = self
+    }
+
+    func gestureRecognizer(
+      _ recognizer: UIGestureRecognizer,
+      shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool { true }
   }
 #endif

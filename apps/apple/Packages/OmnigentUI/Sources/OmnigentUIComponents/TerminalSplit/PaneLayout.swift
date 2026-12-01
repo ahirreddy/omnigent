@@ -120,6 +120,27 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     }
   }
 
+  /// The pane under a point, following just its branch of the split.
+  func pane(at point: CGPoint, in area: CGRect) -> PaneGeometry<Key>.Pane? {
+    guard area.contains(point) else { return nil }
+    switch self {
+    case .pane(let key):
+      return .init(key: key, frame: area)
+    case .split(let axis, let ratio, let first, let second):
+      let (firstArea, secondArea) = Self.childAreas(in: area, axis: axis, ratio: ratio)
+      if firstArea.contains(point) { return first.pane(at: point, in: firstArea) }
+      return second.pane(at: point, in: secondArea)
+    }
+  }
+
+  private static func childAreas(in area: CGRect, axis: TerminalSplitAxis, ratio: Double)
+    -> (CGRect, CGRect)
+  {
+    axis == .columns
+      ? area.divided(atDistance: area.width * ratio, from: .minXEdge)
+      : area.divided(atDistance: area.height * ratio, from: .minYEdge)
+  }
+
   /// The panes' and dividers' rectangles in `area`.
   public func geometry(in area: CGRect) -> PaneGeometry<Key> {
     var geometry = PaneGeometry<Key>()
@@ -132,10 +153,7 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     case .pane(let key):
       geometry.panes.append(PaneGeometry<Key>.Pane(key: key, frame: area))
     case .split(let axis, let ratio, let first, let second):
-      let (firstArea, secondArea) =
-        axis == .columns
-        ? area.divided(atDistance: area.width * ratio, from: .minXEdge)
-        : area.divided(atDistance: area.height * ratio, from: .minYEdge)
+      let (firstArea, secondArea) = Self.childAreas(in: area, axis: axis, ratio: ratio)
       geometry.dividers.append(
         PaneDivider(path: path, axis: axis, ratio: ratio, area: area))
       first.place(in: firstArea, path: path + [0], into: &geometry)

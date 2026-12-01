@@ -4,6 +4,10 @@ import Testing
 
 @testable import OmnigentUIComponents
 
+#if os(iOS)
+  import UIKit
+#endif
+
 @Suite("Tab split view")
 struct TabSplitTests {
   @Test("Drop previews use the nearest edge of the pane under the pointer")
@@ -259,4 +263,41 @@ struct TabSplitTests {
     ]
     #expect(TabsState(tabs: tabs).busyIDs == ["r", "l", "t"])
   }
+}
+
+@Suite("Split pane hit testing")
+struct PaneFocusTests {
+  @Test("A direct tile hit matches the drawn pane, including shared and outside edges")
+  func paneHit() {
+    let tree = PaneLayout.pane("left").splitting("left", with: "top", axis: .columns)
+      .splitting("top", with: "bottom", axis: .rows)
+    let bounds = CGRect(x: 17, y: 35, width: 809, height: 611)
+    let panes = tree.geometry(in: bounds).panes
+    for pane in panes {
+      for horizontal in [pane.frame.minX - 1, pane.frame.minX, pane.frame.midX, pane.frame.maxX] {
+        for vertical in [pane.frame.minY - 1, pane.frame.minY, pane.frame.midY, pane.frame.maxY] {
+          let point = CGPoint(x: horizontal, y: vertical)
+          #expect(tree.pane(at: point, in: bounds) == panes.first { $0.frame.contains(point) })
+        }
+      }
+    }
+    #expect(tree.pane(at: .zero, in: .zero) == nil)
+  }
+
+  #if os(iOS)
+    @MainActor
+    @Test("The pane tap lets controls, drags and native text selection keep their touches")
+    func cooperativeTap() {
+      let tap = PaneTapRecognizer()
+      #expect(!tap.cancelsTouchesInView && !tap.delaysTouchesBegan && !tap.delaysTouchesEnded)
+      #expect(tap.numberOfTouchesRequired == 1 && tap.numberOfTapsRequired == 1)
+      for other in [UIPanGestureRecognizer(), UILongPressGestureRecognizer()]
+        as [UIGestureRecognizer]
+      {
+        #expect(
+          tap.delegate?.gestureRecognizer?(tap, shouldRecognizeSimultaneouslyWith: other) == true)
+      }
+    }
+  #endif
+
 }

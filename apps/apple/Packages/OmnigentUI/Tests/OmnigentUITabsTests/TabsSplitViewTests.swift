@@ -103,6 +103,28 @@
       #expect(spy.calls == ["focus trailing"])
     }
 
+    @Test("A retained hidden workspace drops its mouse monitor and resumes on return")
+    func focusAfterReturn() throws {
+      let spy = TabSpy()
+      func workspace(hidden: Bool) -> AnyView {
+        AnyView(
+          TabSplitView(split: split, actions: spy.actions) { PaneProbe(pane: $0) }
+            .environment(\.isTabContentHidden, hidden)
+            .frame(width: 900, height: 400))
+      }
+      let screen = OffscreenWindow(workspace(hidden: false), width: 900, height: 400)
+      defer { screen.close() }
+      let trailing = CGPoint(x: 700, y: 200)
+      try sendThroughApp(screen, at: trailing)
+      screen.host.rootView = workspace(hidden: true)
+      screen.settle()
+      try sendThroughApp(screen, at: trailing)
+      screen.host.rootView = workspace(hidden: false)
+      screen.settle()
+      try sendThroughApp(screen, at: trailing)
+      #expect(spy.calls == ["focus trailing", "focus trailing"])
+    }
+
     @Test("A right click in the other pane focuses it too, and one in the focused pane does not")
     func rightClickFocuses() throws {
       let spy = TabSpy()
