@@ -20,6 +20,7 @@
     private var targeted = false
     private var marker: SidebarMarker?
     private let observation = MacSidebarCellObservation()
+    private var pageTask: Task<Void, Never>?
     private var pageRequest: MacSidebarProjectSource.PageRequest?
 
     override var isFlipped: Bool { true }
@@ -129,6 +130,7 @@
       super.viewDidMoveToWindow()
       if unsafe window == nil {
         observation.cancel()
+        pageTask?.cancel()
         pageRequest = nil
         hovered = false
       } else {
@@ -140,12 +142,12 @@
     private func requestPage() {
       let next = source?.pageRequest
       guard next != pageRequest else { return }
+      pageTask?.cancel()
       pageRequest = next
-      guard let next else { return }
-      Task { @MainActor [weak self] in
-        guard let self, unsafe window != nil, pageRequest == next, source?.pageRequest == next
-        else { return }
-        source?.pages.load?()
+      guard next != nil else { return }
+      pageTask = Task { @MainActor [weak self] in
+        guard !Task.isCancelled else { return }
+        self?.source?.pages.load?()
       }
     }
 
@@ -254,12 +256,6 @@
       return item
     }
 
-    private func dragItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {
-      guard source?.project.isPlaceholder == false else { return nil }
-      return sender.draggingPasteboard.string(forType: .string).flatMap(
-        SidebarDragItem.init(payload:))
-    }
-
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard dragItem(sender) != nil else { return [] }
       let mask = sender.draggingSourceOperationMask
@@ -283,6 +279,12 @@
   }
 
   extension MacSidebarProjectCell {
+    private func dragItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {
+      guard source?.project.isPlaceholder == false else { return nil }
+      return sender.draggingPasteboard.string(forType: .string).flatMap(
+        SidebarDragItem.init(payload:))
+    }
+
     private func setProjectLabels(_ project: SessionProject) {
       disclosure.setAccessibilityIdentifier("sidebar-project-toggle-\(project.id)")
       create.setAccessibilityLabel("New session in \(project.name)")

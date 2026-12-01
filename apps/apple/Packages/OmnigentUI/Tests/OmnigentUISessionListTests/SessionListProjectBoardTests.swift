@@ -57,6 +57,42 @@
       #expect(MainLoop.settle(until: { expanded()?.isEmpty == true }))
     }
 
+    @Test("Only the current visible folder request survives collapse and cell reuse")
+    func nativePaging() {
+      let screen = OffscreenWindow(Color.clear, width: 300, height: 100)
+      defer { screen.close() }
+      let row = MacSidebarProjectCell(frame: screen.host.bounds)
+      screen.host.addSubview(row)
+      let project = SessionProject(id: "folder", name: "Work", sessionIds: [])
+      let menu = ProjectMenu(
+        project: project, projects: [project], sort: .recent,
+        actions: SidebarActions(sessions: SessionListActions()), rename: {}, confirmDelete: {})
+      var calls = 0
+      func show(expanded: Bool = true, loaded: Bool = false, more: Bool = false, count: Int = 0) {
+        let pages = ProjectFolderPages(
+          visibleCount: count, hasMore: more, isLoading: false, isLoaded: loaded, showMore: {},
+          load: { calls += 1 }, showsAll: true)
+        let header = MacSidebarProjectSource(
+          project: project, expanded: expanded, composing: false, opensBoard: true,
+          memberCount: count, pages: pages, marker: nil, menu: menu, toggle: {},
+          drop: { _ in false })
+        row.show(header, environment: .init(), fontSize: 13, openBoard: {})
+      }
+      show()
+      show(expanded: false)
+      show()
+      screen.settle()
+      #expect(calls == 1)
+      show(loaded: true, more: true, count: 10)
+      show(loaded: true, more: true, count: 10)
+      screen.settle()
+      #expect(calls == 2)
+      show(loaded: true, more: true, count: 20)
+      show(loaded: true, count: 30)
+      screen.settle()
+      #expect(calls == 2)
+    }
+
     @Test("Placeholder folders keep disclosure and omit the project menu, drag and create actions")
     func placeholder() throws {
       let spy = spy(boards: true)
