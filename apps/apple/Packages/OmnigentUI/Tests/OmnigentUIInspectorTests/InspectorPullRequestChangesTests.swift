@@ -142,8 +142,21 @@
       let calls = Calls()
       let shown = screen(state(), calls: calls)
       defer { shown.close() }
-      #expect(try shown.shows("main.rs"))
-      #expect(try shown.shows("+\(WorkspaceSamples.mainDiff.added)"))
+      let outline = try #require(shown.allViews.compactMap { $0 as? PullRequestOutlineView }.first)
+      let file = WorkspaceSamples.mainDiff
+      let button = try #require(
+        shown.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "pr-tree-file-\(file.path)"
+        })
+      #expect(button.accessibilityLabel() == file.path)
+      #expect((button.accessibilityValue() as? String)?.contains("+\(file.added)") == true)
+      try shown.click(button)
+      #expect(calls.log == ["jump \(file.path)"])
+      let folder = try #require(outline.item(atRow: 0))
+      outline.collapseItem(folder)
+      #expect(outline.numberOfRows == 1)
+      outline.expandItem(folder)
+      #expect(outline.numberOfRows == 3)
     }
 
     @Test("The commit list searches by id, title and author, and opens a commit")
@@ -232,6 +245,46 @@
       let single = ComposerReviewComment.make(
         id: "c2", path: "a.rs", old: true, lines: 9...9, body: "y")
       #expect(single.label == "a.rs:9 (old)")
+    }
+  }
+
+  extension InspectorPullRequestChangesTests {
+    @Test("A diff scroll or viewed change keeps the outline items and the reader’s folder choices")
+    func outlineUpdates() throws {
+      let controller = PullRequestFileOutlineController()
+      _ = controller.scrollView
+      let calls = Calls()
+      var collapsed: Set<String> = []
+      var value = PullRequestFileOutline(
+        files: state().treeFiles, activePath: nil, viewedPaths: [],
+        collapsed: Binding(get: { collapsed }, set: { collapsed = $0 }),
+        jump: { calls.log.append($0) })
+      controller.update(value)
+      let outline = controller.outline
+      let root = try #require(outline.item(atRow: 0) as AnyObject?)
+      let row = try #require(outline.item(atRow: 1) as AnyObject?)
+      let file = value.files[0]
+      value.viewedPaths = [file.path]
+      value.activePath = file.path
+      controller.update(value)
+      #expect((outline.item(atRow: 1) as AnyObject?) === row)
+      let cell = try #require(controller.outlineView(outline, viewFor: nil, item: row))
+      let button = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(button.accessibilityLabel() == "Viewed, \(file.path)")
+      #expect(button.isAccessibilitySelected())
+      outline.collapseItem(root)
+      #expect(collapsed == ["src"])
+      value.files = []
+      controller.update(value)
+      value.files = [file]
+      controller.update(value)
+      #expect(outline.numberOfRows == 1)
+      let restoredRoot = try #require(outline.item(atRow: 0))
+      outline.expandItem(restoredRoot)
+      #expect(collapsed.isEmpty)
+      #expect(outline.numberOfRows == 2)
+      outline.activate?(1)
+      #expect(calls.log == [file.path])
     }
   }
 #endif

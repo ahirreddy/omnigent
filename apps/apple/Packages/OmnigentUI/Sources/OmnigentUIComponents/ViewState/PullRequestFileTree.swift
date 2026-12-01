@@ -21,40 +21,35 @@ nonisolated public indirect enum PullRequestFileTree: Hashable, Sendable {
   /// - Parameter files: The files, in list order.
   /// - Returns: The top-level nodes.
   public static func build(_ files: [PullRequestTreeFile]) -> [Self] {
-    var root = Folder(name: "", path: "")
+    let root = Folder(name: "", path: "")
     for file in files {
       let parts = file.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-      root.insert(file, parts: parts[...], prefix: [])
+      var folder = root
+      for (offset, component) in parts.dropLast().enumerated() {
+        folder = folder.child(named: component, atRoot: offset == 0)
+      }
+      if let name = parts.last { folder.children.append(.file(name: name, file: file)) }
     }
     return root.children.map { $0.compacted() }.foldersFirst()
   }
 
-  /// A folder being built.
-  private struct Folder {
-    var name: String
-    var path: String
+  private final class Folder {
+    let name: String
+    let path: String
     var children: [Node] = []
+    private var folders: [String: Folder] = [:]
 
-    mutating func insert(_ file: PullRequestTreeFile, parts: ArraySlice<String>, prefix: [String]) {
-      guard let first = parts.first else { return }
-      if parts.count == 1 {
-        children.append(.file(name: first, file: file))
-        return
-      }
-      let path = (prefix + [first]).joined(separator: "/")
-      let existing = children.firstIndex {
-        if case .folder(let folder) = $0 { folder.name == first } else { false }
-      }
-      let index: Int
-      if let existing {
-        index = existing
-      } else {
-        children.append(.folder(Self(name: first, path: path)))
-        index = children.count - 1
-      }
-      guard case .folder(var folder) = children[index] else { return }
-      folder.insert(file, parts: parts.dropFirst(), prefix: prefix + [first])
-      children[index] = .folder(folder)
+    init(name: String, path: String) {
+      self.name = name
+      self.path = path
+    }
+
+    func child(named name: String, atRoot: Bool) -> Folder {
+      if let existing = folders[name] { return existing }
+      let child = Folder(name: name, path: atRoot ? name : "\(path)/\(name)")
+      folders[name] = child
+      children.append(.folder(child))
+      return child
     }
   }
 

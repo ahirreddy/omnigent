@@ -24,28 +24,44 @@ struct PullRequestChangesSidebar: View {
         PullRequestPathFilterField(value: state.pathFilter, set: actions.setPathFilter)
           .padding(Theme.Spacing.small)
       }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0) {
-          if state.treeLoading {
-            ProgressView().frame(maxWidth: .infinity).padding(Theme.Spacing.medium)
-          } else if let message = state.treeMessage {
-            Text(message)
-              .font(.callout)
-              .foregroundStyle(.secondary)
-              .padding(Theme.Spacing.small)
-          } else {
-            ForEach(PullRequestFileTree.build(state.treeFiles), id: \.id) { node in
-              PullRequestTreeRow(
-                node: node, depth: 0, state: state, collapsed: $collapsedFolders,
-                jump: actions.jumpToFile)
+      #if os(macOS)
+        if !state.treeLoading, state.treeMessage == nil {
+          PullRequestFileOutline(
+            files: state.treeFiles, activePath: state.activePath, viewedPaths: state.viewedPaths,
+            collapsed: $collapsedFolders, jump: actions.jumpToFile)
+        } else {
+          ScrollView { treeStatus }
+        }
+      #else
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            if state.treeLoading || state.treeMessage != nil {
+              treeStatus
+            } else {
+              ForEach(PullRequestFileTree.build(state.treeFiles), id: \.id) { node in
+                PullRequestTreeRow(
+                  node: node, depth: 0, state: state, collapsed: $collapsedFolders,
+                  jump: actions.jumpToFile)
+              }
             }
           }
         }
-      }
+      #endif
     }
     .frame(width: width)
     .overlay(alignment: .trailing) { resizeHandle }
     .accessibilityIdentifier("pr-file-tree")
+  }
+
+  @ViewBuilder private var treeStatus: some View {
+    if state.treeLoading {
+      ProgressView().frame(maxWidth: .infinity).padding(Theme.Spacing.medium)
+    } else if let message = state.treeMessage {
+      Text(message)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(Theme.Spacing.small)
+    }
   }
 
   private var resizeHandle: some View {
