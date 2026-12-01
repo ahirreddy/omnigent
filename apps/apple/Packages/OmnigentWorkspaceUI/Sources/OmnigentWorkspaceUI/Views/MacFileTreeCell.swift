@@ -11,6 +11,10 @@
     var open: ((WorkspaceEntry) -> Void)?
     var toggle: ((String) -> Void)?
     private var download: ((String) -> Void)?
+    private var iconSymbol: String?
+    private var showsMatchStyle = false
+    private var expandedFolder = false
+    private var disclosureTitle: String?
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -22,6 +26,8 @@
         addSubview(button)
       }
       disclosure.action = #selector(toggleFolder)
+      disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+      disclosure.isHidden = true
       downloadButton.action = #selector(downloadFile)
       downloadButton.image = NSImage(
         systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
@@ -46,52 +52,90 @@
       self.download = download
       let hidesDownload = download == nil || entry.kind.isDirectory
       guard self.row != row || downloadButton.isHidden != hidesDownload else { return }
+      let oldRow = self.row
       self.row = row
-      downloadButton.isHidden = hidesDownload
-      let isExpanded: Bool
+      let downloadChanged = oldRow == nil || downloadButton.isHidden != hidesDownload
+      if downloadChanged { downloadButton.isHidden = hidesDownload }
       let isMatch: Bool
-      if case .entry(_, let expanded) = row.content {
-        isExpanded = expanded
+      let expanded: Bool
+      if case .entry(_, let isExpanded) = row.content {
         isMatch = false
+        expanded = isExpanded
       } else {
-        isExpanded = false
         isMatch = true
+        expanded = false
+      }
+      let styleChanged = oldRow == nil || showsMatchStyle != isMatch
+      if styleChanged {
+        updateTextStyle(isMatch: isMatch)
       }
       name.stringValue = entry.name
+      if isMatch {
+        detail.stringValue = row.directory
+      } else if oldRow?.entry?.size != entry.size || oldRow?.entry?.kind != entry.kind
+        || styleChanged
+      {
+        detail.stringValue = row.sizeLabel ?? ""
+      }
+      updateIcon(entry, expanded: expanded)
+      updateDisclosure(
+        entry, isMatch: isMatch, expanded: expanded, downloadChanged: downloadChanged)
+      if !hidesDownload {
+        downloadButton.toolTip = "Download " + entry.name
+        downloadButton.setAccessibilityLabel("Download " + entry.name)
+        downloadButton.setAccessibilityIdentifier("workspace.row.download." + entry.path)
+      }
+      setAccessibilityIdentifier("workspace.tree.row." + entry.path)
+      setAccessibilityLabel(entry.name)
+      let value = [
+        detail.stringValue, disclosure.isHidden ? "" : (expanded ? "Expanded" : "Collapsed"),
+      ]
+      .filter { !$0.isEmpty }.joined(separator: ", ")
+      setAccessibilityValue(value)
+      needsLayout = true
+    }
+
+    private func updateIcon(_ entry: WorkspaceEntry, expanded: Bool) {
+      let symbol = entry.treeSymbol(expanded: expanded)
+      guard symbol != iconSymbol else { return }
+      iconSymbol = symbol
+      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      icon.contentTintColor = entry.kind.isDirectory ? .controlAccentColor : .secondaryLabelColor
+    }
+
+    private func updateDisclosure(
+      _ entry: WorkspaceEntry, isMatch: Bool, expanded: Bool, downloadChanged: Bool
+    ) {
+      let showsFolder = entry.kind.isDirectory && !isMatch
+      let wasHidden = disclosure.isHidden
+      if wasHidden == showsFolder { disclosure.isHidden = !showsFolder }
+      if showsFolder, wasHidden || expandedFolder != expanded {
+        expandedFolder = expanded
+        disclosure.image = NSImage(
+          systemSymbolName: expanded ? "chevron.down" : "chevron.forward",
+          accessibilityDescription: nil)
+      }
+      let title = showsFolder ? (expanded ? "Collapse " : "Expand ") + entry.name : nil
+      if title != disclosureTitle || downloadChanged {
+        disclosureTitle = title
+        disclosure.setAccessibilityLabel(title)
+        setActions(disclosureTitle: title)
+      }
+    }
+
+    private func updateTextStyle(isMatch: Bool) {
+      showsMatchStyle = isMatch
       name.lineBreakMode = isMatch ? .byTruncatingTail : .byTruncatingMiddle
-      detail.stringValue = isMatch ? row.directory : row.sizeLabel ?? ""
       detail.font =
         isMatch ? .systemFont(ofSize: 10) : .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
       detail.textColor = isMatch ? .secondaryLabelColor : .tertiaryLabelColor
       detail.alignment = isMatch ? .natural : .right
       detail.lineBreakMode = isMatch ? .byTruncatingHead : .byClipping
-      icon.image = NSImage(
-        systemSymbolName: entry.treeSymbol(expanded: isExpanded), accessibilityDescription: nil)
-      icon.contentTintColor = entry.kind.isDirectory ? .controlAccentColor : .secondaryLabelColor
-      disclosure.isHidden = !entry.kind.isDirectory || isMatch
-      let disclosureTitle = (isExpanded ? "Collapse " : "Expand ") + entry.name
-      disclosure.image = NSImage(
-        systemSymbolName: isExpanded ? "chevron.down" : "chevron.forward",
-        accessibilityDescription: nil)
-      disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-      disclosure.setAccessibilityLabel(disclosureTitle)
-      downloadButton.toolTip = "Download " + entry.name
-      downloadButton.setAccessibilityLabel("Download " + entry.name)
-      downloadButton.setAccessibilityIdentifier("workspace.row.download." + entry.path)
-      setAccessibilityIdentifier("workspace.tree.row." + entry.path)
-      setAccessibilityLabel(entry.name)
-      let value = [
-        detail.stringValue, disclosure.isHidden ? "" : (isExpanded ? "Expanded" : "Collapsed"),
-      ]
-      .filter { !$0.isEmpty }.joined(separator: ", ")
-      setAccessibilityValue(value)
-      setActions(disclosureTitle: disclosureTitle)
-      needsLayout = true
     }
 
-    private func setActions(disclosureTitle: String) {
+    private func setActions(disclosureTitle: String?) {
       var actions: [NSAccessibilityCustomAction] = []
-      if !disclosure.isHidden {
+      if let disclosureTitle {
         actions.append(
           NSAccessibilityCustomAction(name: disclosureTitle) { [weak self] in
             guard let self else { return false }

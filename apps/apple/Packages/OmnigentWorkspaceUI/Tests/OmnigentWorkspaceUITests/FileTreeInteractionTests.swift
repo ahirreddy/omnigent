@@ -274,6 +274,34 @@
     }
   }
   extension FileTreeInteractionTests {
+    @Test("a reused file row switches its size, folder and accessible actions")
+    func reusedPresentation() {
+      let cell = MacFileTreeCell()
+      let folder = WorkspaceEntry(path: "Source", kind: .directory)
+      let file = WorkspaceEntry(path: "Source/Main.swift", kind: .file, size: 4096)
+      let listing = FileTreeModel.Row(
+        id: file.path, directory: "Source", depth: 1, content: .entry(file, isExpanded: false))
+      var row = listing
+      cell.show(file, row: row, download: { _ in })
+      #expect(cell.accessibilityValue() as? String == listing.sizeLabel)
+      #expect(cell.accessibilityCustomActions()?.map(\.name) == ["Download"])
+      row.content = .match(file)
+      cell.show(file, row: row, download: nil)
+      #expect(cell.accessibilityValue() as? String == "Source")
+      #expect(cell.accessibilityCustomActions()?.isEmpty == true)
+      cell.show(
+        folder,
+        row: .init(
+          id: folder.path, directory: "", depth: 0,
+          content: .entry(folder, isExpanded: true)), download: nil)
+      #expect(cell.accessibilityValue() as? String == "Expanded")
+      #expect(cell.accessibilityCustomActions()?.map(\.name) == ["Collapse Source"])
+      cell.show(file, row: listing, download: { _ in })
+      #expect(cell.accessibilityValue() as? String == listing.sizeLabel)
+      #expect(cell.disclosure.isHidden)
+      #expect(cell.downloadButton.accessibilityLabel() == "Download Main.swift")
+    }
+
     @Test("reused rows open their current file by click and accessibility press")
     func reusedEntry() async throws {
       let source = ListedSource(["": Self.files])
