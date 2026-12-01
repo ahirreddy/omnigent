@@ -6,11 +6,31 @@ nonisolated final class TranscriptTableHistory: Sendable {
     let oldStart: Int
     let newStart: Int
   }
+  enum Rows: RandomAccessCollection, Sendable {
+    case segments([SegmentEntry])
+    case blocks([CLIBlockEntry])
+
+    var startIndex: Int { 0 }
+    var endIndex: Int {
+      switch self {
+      case .segments(let entries): entries.count
+      case .blocks(let blocks): blocks.count
+      }
+    }
+
+    subscript(index: Int) -> TranscriptTableRow {
+      switch self {
+      case .segments(let entries): TranscriptTableRow(.segment(entries[index]))
+      case .blocks(let blocks): TranscriptTableRow(.block(blocks[index]))
+      }
+    }
+  }
+
   let identity = Identity()
-  let rows: [TranscriptTableRow]
+  let rows: Rows
   let retained: Retained?
 
-  init(_ rows: [TranscriptTableRow], retained: Retained? = nil) {
+  init(_ rows: Rows, retained: Retained? = nil) {
     self.rows = rows
     self.retained = retained
   }

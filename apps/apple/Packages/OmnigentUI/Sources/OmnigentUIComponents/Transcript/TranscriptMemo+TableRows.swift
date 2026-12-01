@@ -9,12 +9,23 @@ nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
 }
 
 extension TranscriptLayoutMemo {
+  /// Settled CLI timestamp labels use the reader's local day and date formatting.
+  struct CLIFooterFormat: Equatable {
+    let calendar = Calendar.current
+    let locale = Locale.current
+    let day: Date
+
+    init(at date: Date) {
+      day = calendar.startOfDay(for: date)
+    }
+  }
+
   /// The native list's rows. A token arriving in the open turn can reuse the exact settled
   /// rows the list last displayed, including their decorations and content versions.
   func tableRows(for state: ConversationViewState, isCLI: Bool, offersOlder: Bool)
     -> TranscriptTableRows
   {
-    func build<Entry>(_ settled: [Entry], _ open: [Entry], row: (Entry) -> TranscriptTableRow)
+    func build(_ settled: TranscriptTableHistory.Rows, _ open: [TranscriptTableRow])
       -> TranscriptTableRows
     {
       var history: TranscriptTableHistory?
@@ -22,14 +33,14 @@ extension TranscriptLayoutMemo {
         if let cached = prefix?.tableHistory, cached.isCLI == isCLI {
           history = cached.history
         } else {
-          let made = TranscriptTableHistory(settled.map(row))
+          let made = TranscriptTableHistory(settled)
           prefix?.tableHistory = (isCLI, made)
           history = made
         }
       }
       let header = TranscriptTableRow.header(
         for: state, isCLI: isCLI, isEmpty: settled.isEmpty && open.isEmpty, offersOlder)
-      var tail = open.map(row)
+      var tail = open
       tail.append(TranscriptTableRow(.footer(TranscriptTableRow.footer(for: state, isCLI: isCLI))))
       return TranscriptTableRows(
         header: TranscriptTableRow(.header(header)), history: history, tail: tail)
@@ -37,10 +48,23 @@ extension TranscriptLayoutMemo {
 
     refresh(state)
     if isCLI {
-      let open = openBlocks(for: state)
-      return build(prefix?.blocks ?? [], open) { TranscriptTableRow(.block($0)) }
+      let open = openBlocks(for: state).map { TranscriptTableRow(.block($0)) }
+      return build(.blocks(prefix?.blocks ?? []), open)
     }
-    return build(prefix?.entries ?? [], tailEntries) { TranscriptTableRow(.segment($0)) }
+    return build(
+      .segments(prefix?.entries ?? []), tailEntries.map { TranscriptTableRow(.segment($0)) })
+  }
+
+  /// Compare the retained messages in place. Iterating array slices copies each complete row.
+  nonisolated static func sameRows(_ currentRows: ArraySlice<Row>, _ previousRows: ArraySlice<Row>)
+    -> Bool
+  {
+    let current = currentRows.span
+    let previous = previousRows.span
+    guard current.count == previous.count else { return false }
+    if current.isIdentical(to: previous) { return true }
+    for index in current.indices where current[index] != previous[index] { return false }
+    return true
   }
 
   /// An older page can complete the previously partial first turn. Fold through its boundary,
@@ -52,7 +76,7 @@ extension TranscriptLayoutMemo {
     guard let previous = prefix, previous.decorations == decorations else { return false }
     let added = split - previous.rows.count
     guard added > 0, state.rows[added..<split].first?.id == previous.rows.first?.id,
-      state.rows[added..<split] == previous.rows,
+      Self.sameRows(state.rows[added..<split], previous.rows),
       let firstUser = previous.rows.firstIndex(where: { $0.role == .user && !$0.isActivityOnly }),
       let firstEntry = previous.entries.firstIndex(where: { $0.id == previous.rows[firstUser].id })
     else { return false }
@@ -78,15 +102,50 @@ extension TranscriptLayoutMemo {
       responseIDs: responses, callIDs: retainedCalls.union(earlierCalls),
       entries: leading + previous.entries[firstEntry...],
       turns: Self.turns(leading[...]) + previous.turns)
-    if let known = previous.tableHistory, !known.isCLI {
-      let earlierRows = leading.map { TranscriptTableRow(.segment($0)) }
-      let history = TranscriptTableHistory(
-        earlierRows + known.history.rows[firstEntry...],
-        retained: .init(
-          identity: known.history.identity, oldStart: firstEntry, newStart: earlierRows.count))
-      extended.tableHistory = (false, history)
+    if let known = previous.tableHistory {
+      if known.isCLI {
+        if let history = Self.prependCLIBlocks(
+          leading, before: previous.rows[firstUser].id, in: previous, state: state,
+          extended: &extended)
+        {
+          extended.tableHistory = (true, history)
+        }
+      } else {
+        extended.tableHistory = (
+          false,
+          TranscriptTableHistory(
+            .segments(extended.entries),
+            retained: .init(
+              identity: known.history.identity, oldStart: firstEntry, newStart: leading.count))
+        )
+      }
     }
     prefix = extended
     return true
+  }
+
+  /// Join CLI blocks at a user turn so the preceding turn keeps its own elapsed-time footer.
+  private static func prependCLIBlocks(
+    _ leading: [SegmentEntry], before firstUserID: String, in previous: Prefix,
+    state: ConversationViewState, extended: inout Prefix
+  ) -> TranscriptTableHistory? {
+    let now = Date()
+    let format = CLIFooterFormat(at: now)
+    guard let history = previous.tableHistory?.history, previous.footerFormat == format,
+      let first = previous.blocks.firstIndex(where: {
+        if case .segment(let segment) = $0.block {
+          return segment.isUserMessage && segment.id == firstUserID
+        }
+        return false
+      })
+    else { return nil }
+    let added = cliBlocks(
+      leading[...], state: state, lastAnswerID: extended.decorations.lastAnswerID,
+      closesLastTurn: true, now: now)
+    extended.blocks = added + previous.blocks[first...]
+    extended.footerFormat = format
+    return TranscriptTableHistory(
+      .blocks(extended.blocks),
+      retained: .init(identity: history.identity, oldStart: first, newStart: added.count))
   }
 }

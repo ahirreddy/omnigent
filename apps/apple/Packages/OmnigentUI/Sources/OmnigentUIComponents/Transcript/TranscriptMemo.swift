@@ -71,6 +71,7 @@ final class TranscriptLayoutMemo {
     /// The CLI blocks of ``entries``, made the first time the CLI style asks (never empty
     /// once made: the prefix holds at least one turn).
     var blocks: [CLIBlockEntry] = []
+    var footerFormat: CLIFooterFormat?
     var tableHistory: (isCLI: Bool, history: TranscriptTableHistory)?
   }
 
@@ -122,8 +123,10 @@ final class TranscriptLayoutMemo {
     let lastAnswerID =
       state.header.status == .running ? nil : TranscriptView.lastAnswerID(state.rows)
     if let entries = prefix?.entries, prefix?.blocks.isEmpty == true {
+      let now = Date()
       prefix?.blocks = Self.cliBlocks(
-        entries[...], state: state, lastAnswerID: lastAnswerID, closesLastTurn: true)
+        entries[...], state: state, lastAnswerID: lastAnswerID, closesLastTurn: true, now: now)
+      prefix?.footerFormat = CLIFooterFormat(at: now)
     }
     let tail = Self.cliBlocks(tailEntries[...], state: state, lastAnswerID: lastAnswerID)
     tailBlocks = tail
@@ -140,13 +143,13 @@ final class TranscriptLayoutMemo {
     return ids
   }
 
-  private static func cliBlocks(
+  static func cliBlocks(
     _ entries: ArraySlice<SegmentEntry>, state: ConversationViewState, lastAnswerID: String?,
-    closesLastTurn: Bool = false
+    closesLastTurn: Bool = false, now: Date = Date()
   ) -> [CLIBlockEntry] {
     CLILayout.blocks(
       entries.map(\.segment), durations: state.turnDurations, timestamps: state.timestamps,
-      isRunning: state.header.status == .running, closesLastTurn: closesLastTurn
+      isRunning: state.header.status == .running, closesLastTurn: closesLastTurn, now: now
     )
     .map { block in
       CLIBlockEntry(
@@ -197,7 +200,7 @@ final class TranscriptLayoutMemo {
     let tailResponses = Set(tailRows.compactMap(\.responseId))
     if let prefix, prefix.decorations == decorations, prefix.rows.count == split,
       prefix.responseIDs.isDisjoint(with: tailResponses),
-      state.rows[..<split] == prefix.rows
+      Self.sameRows(state.rows[..<split], prefix.rows)
     {
       prefixReuses += 1
       tailEntries = Self.entries(tail, state, decorations)

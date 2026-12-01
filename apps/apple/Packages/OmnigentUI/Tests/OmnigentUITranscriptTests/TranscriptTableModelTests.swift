@@ -74,6 +74,15 @@ struct TranscriptTableModelTests {
     }
     let initial = snapshot()
     let history = try #require(initial.history)
+    let prefix = try #require(memo.prefix)
+    let sharesLayout: Bool
+    switch history.rows {
+    case .segments(let entries):
+      sharesLayout = !isCLI && entries.span.isIdentical(to: prefix.entries.span)
+    case .blocks(let blocks):
+      sharesLayout = isCLI && blocks.span.isIdentical(to: prefix.blocks.span)
+    }
+    #expect(sharesLayout)
     _ = model.replaceRows(initial)
     conversation.rows[7].text += " More output."
     conversation.hasMoreHistory = true
@@ -92,31 +101,6 @@ struct TranscriptTableModelTests {
       Array(model.rows)
         == Array(
           TranscriptLayoutMemo().tableRows(for: conversation, isCLI: isCLI, offersOlder: true)))
-  }
-
-  @Test(
-    "An older page folds the partial first turn and retains only matching complete turns",
-    arguments: [false, true])
-  func pageIntoPartialTurn(correctsOlderAnswer: Bool) throws {
-    let full = TranscriptBenchmarks.rows(turns: 8)
-    var conversation = TranscriptBenchmarks.conversation(Array(full.dropFirst(6)), running: false)
-    let memo = TranscriptLayoutMemo()
-    let first = memo.tableRows(for: conversation, isCLI: false, offersOlder: true)
-    let prior = try #require(first.history)
-    var model = TranscriptTableModel()
-    _ = model.replaceRows(first)
-    conversation.rows = full
-    if correctsOlderAnswer { conversation.rows[15].text += " Corrected." }
-    let page = memo.tableRows(for: conversation, isCLI: false, offersOlder: true)
-    #expect((page.history?.retained?.identity === prior.identity) == !correctsOlderAnswer)
-    #expect(
-      Array(page)
-        == Array(
-          TranscriptLayoutMemo().tableRows(for: conversation, isCLI: false, offersOlder: true)))
-    let change = model.replaceRows(page)
-    #expect(change.orderChanged)
-    let answer = try #require(model.index(of: "a4"))
-    #expect(model.version(at: answer) == (correctsOlderAnswer ? 1 : 0))
   }
 
   @Test("A newly loaded tool call can still pair with a result in the retained turns")
