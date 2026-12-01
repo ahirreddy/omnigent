@@ -212,3 +212,120 @@
     }
   }
 #endif
+
+#if os(iOS)
+  import SwiftUI
+  import Testing
+  import UIKit
+  @testable import OmnigentUIComponents
+
+  @Suite("Workspace touch dividers")
+  @MainActor
+  struct TabsGapsSplitTests {
+    @Test("Touch grips pass pane hits through, keep their identity and cancel uncommitted tracking")
+    func mobileGripTracking() throws {
+      let overlay = MobileDividerOverlay(frame: CGRect(x: 0, y: 0, width: 900, height: 400))
+      let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
+        .splitting("top", with: "bottom", axis: .rows)
+      var previews: [Double] = []
+      var commits: [Double] = []
+      var paths: [[Int]] = []
+      var cancelled = 0
+      func update(_ layout: WorkspaceDividerLayout, source: WorkspaceDividerLayout? = nil) {
+        overlay.update(
+          .init(
+            layout: layout, source: source ?? layout,
+            drag: { _, ratio in previews.append(ratio) },
+            commit: { path, ratio in
+              paths.append(path)
+              commits.append(ratio)
+            },
+            cancel: { cancelled += 1 }), color: .black)
+      }
+      update(.tiled(tree))
+      let start = CGPoint(x: 710, y: 200)
+      let grip = try #require(overlay.hitTest(start, with: nil) as? MobileDividerGrip)
+      #expect(overlay.hitTest(CGPoint(x: 650, y: 70), with: nil) == nil)
+      #expect(grip.frame.height == 44 && grip.accessibilityIdentifier == "tab-tiles-divider")
+      #expect(grip.begin(at: start))
+      grip.move(to: CGPoint(x: 710, y: 240))
+      update(.tiled(tree.resizing(at: [1], to: 0.6)), source: .tiled(tree))
+      #expect(overlay.hitTest(CGPoint(x: 710, y: 240), with: nil) === grip)
+      grip.cancelDrag()
+      grip.end(at: start)
+      #expect(previews == [0.6] && cancelled == 1 && commits.isEmpty)
+      update(.tiled(tree))
+      #expect(grip.begin(at: start))
+      grip.move(to: CGPoint(x: 710, y: 240))
+      grip.end(at: CGPoint(x: 710, y: 260))
+      #expect(paths == [[1]] && commits == [0.65])
+      grip.accessibilityDecrement()
+      #expect(commits.last == 0.45)
+      #expect(grip.begin(at: start))
+      grip.move(to: CGPoint(x: 710, y: 230))
+      update(.tiled(tree.resizing(at: [1], to: 0.7)))
+      grip.end(at: start)
+      #expect(commits.count == 2)
+      overlay.frame.size = CGSize(width: 1000, height: 600)
+      overlay.layoutIfNeeded()
+      #expect(overlay.hitTest(CGPoint(x: 800, y: 420), with: nil) === grip)
+    }
+
+    @Test("A hinge locks the classic hairline and removes the adjustable accessibility element")
+    func mobileLockedHinge() throws {
+      let overlay = MobileDividerOverlay(frame: CGRect(x: 0, y: 0, width: 1000, height: 400))
+      var committed = 0.0
+      func update(_ hinge: CGRect?) {
+        let layout = WorkspaceDividerLayout.classic(0.5, hinge: hinge)
+        overlay.update(
+          .init(
+            layout: layout, source: layout, drag: { _, _ in },
+            commit: { _, ratio in committed = ratio }, cancel: {}), color: .lightGray)
+      }
+      update(nil)
+      let grip = try #require(
+        overlay.hitTest(CGPoint(x: 500, y: 200), with: nil) as? MobileDividerGrip)
+      #expect(
+        grip.accessibilityIdentifier == "tab-split-divider"
+          && grip.accessibilityTraits.contains(.adjustable))
+      grip.accessibilityIncrement()
+      #expect(committed == 0.55)
+      update(CGRect(x: 435, y: 0, width: 14, height: 400))
+      #expect(overlay.hitTest(CGPoint(x: 442, y: 200), with: nil) == nil)
+      #expect(!grip.isAccessibilityElement && grip.frame.midX == 442)
+      grip.accessibilityDecrement()
+      #expect(committed == 0.55)
+      update(nil)
+      #expect(overlay.hitTest(CGPoint(x: 500, y: 200), with: nil) === grip)
+    }
+  }
+#endif
+
+#if os(macOS) || os(iOS)
+  extension TabsGapsSplitTests {
+    @Test("Workspace drags resolve in the enclosing split's coordinates and a hinge stays locked")
+    func touchDividerGeometry() throws {
+      let area = CGRect(x: 60, y: 50, width: 1000, height: 600)
+      let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .rows)
+        .splitting("top", with: "bottom", axis: .columns)
+      let nested = try #require(
+        WorkspaceDividerLayout.tiled(tree).grips(in: area).first { $0.divider.path == [1] })
+      #expect(nested.frame.minY == 350 && nested.frame.midX == 560)
+      let start = CGPoint(x: 560, y: 380)
+      var touch = WorkspaceDividerTouchDrag(start: start)
+      #expect(touch.move(to: CGPoint(x: 560.2, y: 380), in: nested) == nil)
+      #expect(touch.finish(at: start, in: nested) == nil)
+      #expect(touch.move(to: CGPoint(x: 660, y: 380), in: nested) == 0.6)
+      #expect(touch.move(to: CGPoint(x: 660, y: 380), in: nested) == nil)
+      #expect(touch.finish(at: CGPoint(x: 760, y: 380), in: nested) == 0.7)
+      let classic = try #require(WorkspaceDividerLayout.classic(0.5).grips(in: area).first)
+      #expect(classic.ratio(at: CGPoint(x: 660, y: 380)) == 0.6)
+      let hinge = CGRect(x: 430, y: 0, width: 20, height: 600)
+      let locked = try #require(
+        WorkspaceDividerLayout.classic(0.5, hinge: hinge).grips(in: area).first)
+      #expect(locked.isLocked && locked.frame.midX == 500 && locked.frame.width == 1)
+      #expect(
+        touch.move(to: start, in: locked) == nil && touch.finish(at: start, in: locked) == nil)
+    }
+  }
+#endif

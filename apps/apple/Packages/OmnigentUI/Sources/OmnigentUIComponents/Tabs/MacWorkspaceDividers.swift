@@ -2,26 +2,6 @@
   import AppKit
   import SwiftUI
 
-  /// The workspace's dividers share a flipped coordinate space with the pane layout.
-  enum WorkspaceDividerLayout: Equatable {
-    case classic(Double)
-    case tiled(PaneLayout<String>)
-
-    func dividers(in area: CGRect) -> [PaneDivider] {
-      switch self {
-      case .classic(let fraction):
-        [PaneDivider(path: [], axis: .columns, ratio: fraction, area: area)]
-      case .tiled(let tree):
-        tree.geometry(in: area).dividers
-      }
-    }
-
-    var isClassic: Bool {
-      if case .classic = self { return true }
-      return false
-    }
-  }
-
   struct MacWorkspaceDividers: NSViewRepresentable {
     let layout: WorkspaceDividerLayout
     let drag: ([Int], Double) -> Void
@@ -72,12 +52,13 @@
 
     private func placeGrips() {
       guard let model else { return }
-      let dividers = model.dividers(in: bounds)
-      let paths = Set(dividers.map(\.path))
+      let placements = model.grips(in: bounds)
+      let paths = Set(placements.map(\.divider.path))
       for path in grips.keys where !paths.contains(path) {
         grips.removeValue(forKey: path)?.removeFromSuperview()
       }
-      for divider in dividers {
+      for placement in placements {
+        let divider = placement.divider
         let grip: WorkspaceDividerGrip
         if let existing = grips[divider.path] {
           grip = existing
@@ -86,13 +67,13 @@
           grips[divider.path] = grip
           addSubview(grip)
         }
-        grip.show(divider, classic: model.isClassic, color: color)
+        grip.show(placement, color: color)
       }
     }
 
     fileprivate func focusNeighbor(of path: [Int], backwards: Bool) -> Bool {
       guard let model else { return false }
-      let paths = model.dividers(in: bounds).map(\.path)
+      let paths = model.grips(in: bounds).map(\.divider.path)
       guard let index = paths.firstIndex(of: path) else { return false }
       let neighbor = index + (backwards ? -1 : 1)
       guard paths.indices.contains(neighbor), let grip = grips[paths[neighbor]],
@@ -103,8 +84,8 @@
   }
 
   final class WorkspaceDividerGrip: NSView {
-    private var divider: PaneDivider?
-    private var classic = false
+    private var placement: WorkspaceDividerGeometry?
+    private var divider: PaneDivider? { placement?.divider }
     private var color = NSColor.separatorColor
     private var lastDrag: Double?
     private var owner: WorkspaceDividerOverlay? { unsafe superview as? WorkspaceDividerOverlay }
@@ -114,45 +95,26 @@
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { bounds.fill() }
 
-    func show(_ divider: PaneDivider, classic: Bool, color: NSColor) {
-      guard self.divider != divider || self.classic != classic || self.color != color else {
-        return
-      }
-      let previous = self.divider
-      let modeChanged = previous == nil || self.classic != classic
-      self.divider = divider
-      self.classic = classic
+    func show(_ next: WorkspaceDividerGeometry, color: NSColor) {
+      guard placement != next || self.color != color else { return }
+      let previous = placement
+      placement = next
       self.color = color
-      let columns = divider.axis == .columns
-      let center: CGFloat
-      if classic {
-        let layout = TabSplitLayout(width: divider.area.width, fraction: divider.ratio)
-        center = divider.area.minX + layout.leading + layout.gap / 2
-      } else {
-        center = divider.offset
-      }
-      let half = TabSplitMetrics.handle / 2
-      frame =
-        columns
-        ? NSRect(
-          x: center - half, y: divider.area.minY, width: 2 * half, height: divider.area.height)
-        : NSRect(
-          x: divider.area.minX, y: center - half, width: divider.area.width, height: 2 * half)
+      frame = next.frame
       if previous == nil {
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
       }
-      if previous?.axis != divider.axis {
-        setAccessibilityOrientation(columns ? .vertical : .horizontal)
+      if previous?.divider.axis != next.divider.axis {
+        setAccessibilityOrientation(next.divider.axis == .columns ? .vertical : .horizontal)
         unsafe window?.invalidateCursorRects(for: self)
       }
-      if modeChanged {
-        setAccessibilityIdentifier(classic ? "tab-split-divider" : "tab-tiles-divider")
-        setAccessibilityLabel(classic ? "Split divider" : "Resize tab panes")
+      if previous?.isClassic != next.isClassic {
+        setAccessibilityIdentifier(next.identifier)
+        setAccessibilityLabel(next.label)
       }
-      if previous?.ratio != divider.ratio || modeChanged {
-        let percent = divider.ratio * 100
-        setAccessibilityValue("\(Int(classic ? percent : percent.rounded())) percent")
+      if previous?.divider.ratio != next.divider.ratio || previous?.isClassic != next.isClassic {
+        setAccessibilityValue(next.value)
       }
       needsDisplay = true
     }
@@ -177,15 +139,13 @@
       lastDrag = nil
     }
 
-    private func ratio(for event: NSEvent, divider: PaneDivider) -> Double? {
+    private func ratio(for event: NSEvent) -> Double? {
       guard let point = owner?.convert(event.locationInWindow, from: nil) else { return nil }
-      return classic
-        ? TabSplitLayout.fraction(at: point.x, width: divider.area.width)
-        : divider.ratio(at: point)
+      return placement?.ratio(at: point)
     }
 
     override func mouseDragged(with event: NSEvent) {
-      guard let divider, let ratio = ratio(for: event, divider: divider), ratio != lastDrag else {
+      guard let divider, let ratio = ratio(for: event), ratio != lastDrag else {
         return
       }
       lastDrag = ratio
@@ -193,7 +153,7 @@
     }
 
     override func mouseUp(with event: NSEvent) {
-      guard lastDrag != nil, let divider, let ratio = ratio(for: event, divider: divider) else {
+      guard lastDrag != nil, let divider, let ratio = ratio(for: event) else {
         return
       }
       lastDrag = nil
@@ -233,10 +193,8 @@
     override func accessibilityPerformDecrement() -> Bool { adjust(.decrement) }
 
     private func adjust(_ direction: AccessibilityAdjustmentDirection) -> Bool {
-      guard let divider, let commit = owner?.commit else { return false }
-      let ratio = TabSplitLayout.adjusted(
-        divider.ratio, direction: direction, width: classic ? divider.area.width : nil)
-      commit(divider.path, classic ? ratio : TerminalSplitLayout.clamped(ratio))
+      guard let placement, let commit = owner?.commit else { return false }
+      commit(placement.divider.path, placement.adjusted(direction))
       return true
     }
   }

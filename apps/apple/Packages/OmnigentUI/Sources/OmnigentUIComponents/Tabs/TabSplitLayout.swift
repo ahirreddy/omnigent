@@ -3,8 +3,6 @@ import SwiftUI
 /// Where the panes and the divider go for a width: the share, kept so both panes stay at least
 /// ``TabSplitState/minimumPaneWidth``, or either side of a hinge that leaves both that wide.
 nonisolated struct TabSplitLayout: Equatable {
-  /// The coordinate space the divider is dragged in.
-  static let space = "tab-split"
   /// How far a keyboard or accessibility adjustment moves the divider.
   static let adjustStep = 0.05
 
