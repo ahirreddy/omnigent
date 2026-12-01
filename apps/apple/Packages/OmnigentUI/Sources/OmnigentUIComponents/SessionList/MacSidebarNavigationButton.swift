@@ -1,0 +1,204 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  /// The table selects destinations; quick filters are independent buttons and keep that selection.
+  final class MacSidebarNavigationButton: NSButton {
+    private let glyph = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let count = NSTextField(labelWithString: "")
+    private var source: MacSidebarNavigationSource?
+    private struct Style: Equatable {
+      let item: SidebarNavigationItem
+      let selected: Bool
+      let fonts: MacSidebarNavigationCell.Fonts
+      let bold: Bool
+      let enabled: Bool
+      let direction: LayoutDirection
+      let selection: Color
+      let hover: Color
+      let outline: Color?
+      let badge: Color
+    }
+    private var style: Style?
+    private var press: @MainActor () -> Void = {}
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+    private var symbol: String?
+    private var symbolSize: CGFloat = 0
+    private var symbolWeight = NSFont.Weight.regular
+
+    @objc var drawnText: String { name.stringValue + "\t" + count.stringValue }
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      title = ""
+      isBordered = false
+      setButtonType(.momentaryPushIn)
+      focusRingType = .exterior
+      target = self
+      action = #selector(activate)
+      glyph.imageScaling = .scaleProportionallyDown
+      name.lineBreakMode = .byTruncatingTail
+      count.alignment = .center
+      for view in [glyph, name, count] as [NSView] {
+        view.setAccessibilityElement(false)
+        addSubview(view)
+      }
+      setAccessibilityElement(true)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    @objc private func activate() { press() }
+
+    func show(
+      _ source: MacSidebarNavigationSource, environment: EnvironmentValues,
+      fonts: MacSidebarNavigationCell.Fonts, press: @escaping @MainActor () -> Void
+    ) {
+      self.press = press
+      self.source = source
+      let selection = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
+      let style = Style(
+        item: source.item, selected: source.selected, fonts: fonts,
+        bold: environment.legibilityWeight == .bold, enabled: environment.isEnabled,
+        direction: environment.layoutDirection, selection: selection.resolve(in: environment),
+        hover: ThemeColor.hover.resolve(in: environment),
+        outline: environment.colorSchemeContrast == .increased
+          ? ThemeColor.border.resolve(in: environment) : nil,
+        badge: (source.item == .filter(.needsResponse) ? Theme.attention : Theme.secondary).resolve(
+          in: environment))
+      guard self.style != style else { return }
+      self.style = style
+      let weight: NSFont.Weight
+      if environment.legibilityWeight == .bold || (source.toggle != nil && source.selected) {
+        weight = .semibold
+      } else {
+        weight = source.item == .newSession ? .medium : .regular
+      }
+      let font = NSFont.systemFont(ofSize: fonts.body, weight: weight)
+      if name.font != font {
+        name.font = font
+        invalidateIntrinsicContentSize()
+      }
+      if symbol != source.label.symbol || symbolSize != fonts.body || symbolWeight != weight {
+        symbol = source.label.symbol
+        symbolSize = fonts.body
+        symbolWeight = weight
+        glyph.image = NSImage(systemSymbolName: source.label.symbol, accessibilityDescription: nil)?
+          .withSymbolConfiguration(.init(pointSize: fonts.body, weight: weight))
+      }
+      name.stringValue = source.label.title
+      isEnabled = environment.isEnabled
+      let ink = isEnabled ? NSColor.labelColor : .disabledControlTextColor
+      name.textColor = ink
+      glyph.contentTintColor = ink
+      count.font = .monospacedDigitSystemFont(
+        ofSize: fonts.badge, weight: source.toggle == nil ? .regular : .semibold)
+      count.textColor = source.toggle == nil ? .labelColor : NSColor(style.badge)
+      toolTip = source.help
+      setAccessibilityIdentifier(source.label.identifier)
+      setAccessibilityLabel(source.label.title)
+      setAccessibilityHelp(source.hint)
+      setAccessibilitySelected(source.selected)
+      needsLayout = true
+      needsDisplay = true
+    }
+
+    func showBadge(_ text: String?) {
+      let value = text ?? ""
+      if count.stringValue != value {
+        count.stringValue = value
+        setAccessibilityValue(text)
+        needsLayout = true
+        needsDisplay = true
+      }
+    }
+
+    override var intrinsicContentSize: NSSize {
+      NSSize(
+        width: NSView.noIntrinsicMetric,
+        height: max(Theme.Control.sidebarRow, name.intrinsicContentSize.height + 4))
+    }
+
+    override func layout() {
+      super.layout()
+      let content = bounds.insetBy(dx: Theme.Spacing.medium, dy: 0)
+      let iconWidth = ceil(symbolSize * 1.4)
+      let badgeWidth =
+        count.stringValue.isEmpty
+        ? 0
+        : min(
+          content.width / 2,
+          count.intrinsicContentSize.width + (source?.toggle == nil ? 0 : 2 * Theme.Spacing.small))
+      let spacing = Theme.Spacing.small
+      let reverse = style?.direction == .rightToLeft
+      func rect(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSRect {
+        NSRect(
+          x: reverse ? content.maxX - leading - width : content.minX + leading,
+          y: floor(content.midY - height / 2), width: width, height: height)
+      }
+      glyph.frame = rect(0, iconWidth, iconWidth)
+      name.alignment = reverse ? .right : .left
+      name.frame = rect(
+        iconWidth + spacing,
+        max(0, content.width - iconWidth - spacing - badgeWidth - (badgeWidth > 0 ? spacing : 0)),
+        name.intrinsicContentSize.height)
+      count.frame = rect(content.width - badgeWidth, badgeWidth, count.intrinsicContentSize.height)
+    }
+
+    override func updateTrackingAreas() {
+      super.updateTrackingAreas()
+      if let tracking { removeTrackingArea(tracking) }
+      let area = NSTrackingArea(
+        rect: .zero, options: [.activeInActiveApp, .inVisibleRect, .mouseEnteredAndExited],
+        owner: self)
+      addTrackingArea(area)
+      tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+      hovered = true
+      needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+      hovered = false
+      needsDisplay = true
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: Theme.Spacing.medium, dy: 1) }
+
+    override func drawFocusRingMask() {
+      NSBezierPath(
+        roundedRect: focusRingMaskBounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
+      ).fill()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      guard let source, let style else { return }
+      let rect = bounds.insetBy(dx: 2 * Theme.Spacing.medium, dy: 1)
+      let radius = Theme.Radius.small
+      let fill = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+      if source.selected {
+        NSColor(style.selection).setFill()
+        fill.fill()
+      }
+      let hover = NSColor(style.hover)
+      if hovered || isHighlighted {
+        hover.setFill()
+        fill.fill()
+      }
+      if source.selected, let outline = style.outline {
+        NSColor(outline).setStroke()
+        fill.stroke()
+      }
+      if source.toggle != nil, !count.stringValue.isEmpty {
+        let capsule = count.frame.insetBy(dx: 0, dy: -Theme.Spacing.tiny)
+        hover.setFill()
+        NSBezierPath(roundedRect: capsule, xRadius: capsule.height / 2, yRadius: capsule.height / 2)
+          .fill()
+      }
+    }
+  }
+#endif

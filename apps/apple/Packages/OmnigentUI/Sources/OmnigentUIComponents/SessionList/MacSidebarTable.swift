@@ -25,10 +25,17 @@
       let id: RowID
       var destination: SidebarDestination?
       var title: String?
+      var navigation: MacSidebarNavigationSource?
       var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView
     }
 
+    @ScaledMetric(relativeTo: .body) var navigationFontSize = NSFont.preferredFont(
+      forTextStyle: .body
+    ).pointSize
+    @ScaledMetric(relativeTo: .caption) var badgeFontSize = NSFont.preferredFont(
+      forTextStyle: .caption1
+    ).pointSize
     let rows: [Row]
     @Binding var selection: SidebarDestination?
     let rename: (Set<SidebarDestination>) -> Void
@@ -80,6 +87,7 @@
       private var rows: [Row] = []
       private var ids: [RowID] = []
       private var environment = EnvironmentValues()
+      private var navigationFonts = MacSidebarNavigationCell.Fonts()
       private var select: (SidebarDestination?) -> Void = { _ in }
       private var rename: (Set<SidebarDestination>) -> Void = { _ in }
       private var applying = false
@@ -89,6 +97,7 @@
         applying = true
         defer { applying = false }
         self.environment = environment
+        navigationFonts = .init(body: list.navigationFontSize, badge: list.badgeFontSize)
         select = { list.selection = $0 }
         rename = list.rename
         let next = list.rows.map(\.id)
@@ -115,6 +124,8 @@
           guard self.rows.indices.contains(index) else { return }
           if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
             self.configureSession(cell, at: index, in: table)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNavigationCell {
+            self.configureNavigation(cell, at: index, in: table)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarCell {
             cell.show(self.rows[index], environment: self.environment)
           }
@@ -153,6 +164,15 @@
           configureSession(cell, at: row, in: tableView)
           return cell
         }
+        if rows[row].navigation != nil {
+          let id = NSUserInterfaceItemIdentifier("sidebar-navigation")
+          let cell =
+            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarNavigationCell
+            ?? MacSidebarNavigationCell()
+          cell.identifier = id
+          configureNavigation(cell, at: row, in: tableView)
+          return cell
+        }
         let identifier = NSUserInterfaceItemIdentifier("sidebar-row")
         let cell =
           tableView.makeView(withIdentifier: identifier, owner: nil) as? MacSidebarCell
@@ -160,6 +180,19 @@
         cell.identifier = identifier
         cell.show(rows[row], environment: environment)
         return cell
+      }
+
+      private func configureNavigation(
+        _ cell: MacSidebarNavigationCell, at index: Int, in table: NSTableView
+      ) {
+        guard let source = rows[index].navigation else { return }
+        let select = { [weak table, weak cell] in
+          guard let table, let cell else { return }
+          let row = table.row(for: cell)
+          guard row >= 0 else { return }
+          table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        cell.show(source, environment: environment, fonts: navigationFonts, select: select)
       }
 
       private func configureSession(

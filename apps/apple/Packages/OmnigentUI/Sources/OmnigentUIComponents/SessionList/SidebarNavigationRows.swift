@@ -19,65 +19,17 @@ struct SidebarNavigationRows: View {
   }
 }
 
-enum SidebarNavigationItem: Hashable {
-  case newSession, automations, workflows, pagesFailure, inbox, gadgets, canvas, usage
-  case extensionPage(SidebarExtensionEntry)
-  case filter(SessionFilter)
-
-  static func rows(_ state: SidebarViewState, gadgets: Bool, filters: Bool) -> [Self] {
-    var rows: [Self] = [.newSession]
-    if state.showsAutomations { rows.append(.automations) }
-    if state.showsWorkflows { rows.append(.workflows) }
-    if state.pagesFailure != nil { rows.append(.pagesFailure) }
-    rows.append(.inbox)
-    if gadgets { rows.append(.gadgets) }
-    if state.showsCanvas { rows.append(.canvas) }
-    rows += state.extensionEntries.map(Self.extensionPage)
-    if state.showsUsage { rows.append(.usage) }
-    if filters { rows += [.filter(.running), .filter(.needsResponse)] }
-    return rows
-  }
-
-  var title: String? {
-    switch self {
-    case .newSession: "New session"
-    case .inbox: "Inbox"
-    case .automations: "Automations"
-    case .workflows: "Workflows"
-    case .canvas: "Canvas"
-    case .usage: "Usage"
-    case .extensionPage(let entry): entry.label
-    case .pagesFailure, .gadgets, .filter: nil
-    }
-  }
-
-  var destination: SidebarDestination? {
-    switch self {
-    case .newSession: .newSession
-    case .inbox: .inbox
-    case .automations: .automations
-    case .workflows: .workflows
-    case .canvas: .canvas
-    case .usage: .usage
-    case .extensionPage(let entry): entry.destination
-    case .pagesFailure, .gadgets, .filter: nil
-    }
-  }
-}
-
 struct SidebarNavigationRow: View {
   let item: SidebarNavigationItem
   let state: SidebarViewState
   let selection: SidebarDestination?
   let actions: SidebarActions
-  var inAppKitTable = false
   @Environment(\.openGadgets) private var openGadgets
 
   @ViewBuilder var body: some View {
     if let destination = item.destination {
       label.tag(destination)
-        .sidebarSelection(
-          selection == destination && !(item == .newSession && state.composesInFolder))
+        .sidebarSelection(item.isSelected(in: state, selection: selection))
     } else {
       label
     }
@@ -85,34 +37,22 @@ struct SidebarNavigationRow: View {
 
   @ViewBuilder private var label: some View {
     switch item {
-    case .newSession:
-      Label("New session", systemImage: "plus.bubble").neutralSidebarIcon().fontWeight(.medium)
-        .accessibilityIdentifier("sidebar-new-session")
-    case .automations:
-      Label("Automations", systemImage: "clock").neutralSidebarIcon()
-        .accessibilityIdentifier("sidebar-automations")
-    case .workflows:
-      Label("Workflows", systemImage: "flowchart").neutralSidebarIcon()
-        .accessibilityIdentifier("sidebar-workflows")
     case .pagesFailure:
       if let failure = state.pagesFailure {
         SidebarPagesFailureRow(failure: failure, retry: actions.retryPages)
       }
     case .inbox:
-      SidebarInboxLabel(
-        fallback: state.counts.inboxBadge, live: actions.live, inAppKitTable: inAppKitTable
-      )
-      .accessibilityIdentifier("sidebar-inbox")
+      if let info = item.labelInfo {
+        SidebarInboxLabel(info: info, fallback: state.counts.inboxBadge, live: actions.live)
+          .accessibilityIdentifier(info.identifier)
+      }
     case .gadgets: openGadgets?.sidebarRows()
-    case .canvas:
-      Label("Canvas", systemImage: "square.grid.2x2").neutralSidebarIcon()
-        .accessibilityIdentifier("sidebar-canvas")
-    case .extensionPage(let entry):
-      Label(entry.label, systemImage: entry.systemImage).neutralSidebarIcon()
-        .accessibilityIdentifier("sidebar-extension-\(entry.id)")
-    case .usage:
-      Label("Usage", systemImage: "creditcard").neutralSidebarIcon()
-        .accessibilityIdentifier("sidebar-usage")
+    case .newSession, .automations, .workflows, .canvas, .extensionPage, .usage:
+      if let info = item.labelInfo {
+        Label(info.title, systemImage: info.symbol).neutralSidebarIcon()
+          .fontWeight(item == .newSession ? .medium : nil)
+          .accessibilityIdentifier(info.identifier)
+      }
     case .filter(let filter):
       if let set = actions.setQuickFilter { quickFilter(filter, set: set) }
     }
@@ -132,26 +72,15 @@ struct SidebarNavigationRow: View {
 }
 
 private struct SidebarInboxLabel: View {
+  let info: SidebarNavigationItem.LabelInfo
   let fallback: String?
   let live: SidebarLive?
 
-  let inAppKitTable: Bool
-
   var body: some View {
     let badge = if let live { live.inboxBadge() } else { fallback }
-    let label = Label("Inbox", systemImage: "tray").neutralSidebarIcon()
-    Group {
-      if inAppKitTable, let badge {
-        HStack {
-          label
-          Spacer()
-          Text(badge).font(.caption.monospacedDigit())
-        }
-      } else {
-        label.badge(badge.map { Text($0) })
-      }
-    }
-    .countsRenders("sidebar-inbox-count")
+    Label(info.title, systemImage: info.symbol).neutralSidebarIcon()
+      .badge(badge.map { Text($0) })
+      .countsRenders("sidebar-inbox-count")
   }
 }
 

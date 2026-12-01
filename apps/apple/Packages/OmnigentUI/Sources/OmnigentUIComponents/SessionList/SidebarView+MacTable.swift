@@ -125,12 +125,13 @@
       let items = SidebarNavigationItem.rows(
         state, gadgets: openGadgets != nil, filters: actions.setQuickFilter != nil)
       return items.map { item in
-        MacSidebarTable.Row(id: .navigation(item), destination: item.destination, title: item.title)
-        {
+        MacSidebarTable.Row(
+          id: .navigation(item), destination: item.destination, title: item.title,
+          navigation: MacSidebarNavigationSource(
+            item, state: state, selection: selection, actions: actions)
+        ) {
           AnyView(
-            SidebarNavigationRow(
-              item: item, state: state, selection: selection, actions: actions, inAppKitTable: true)
-          )
+            SidebarNavigationRow(item: item, state: state, selection: selection, actions: actions))
         }
       }
     }

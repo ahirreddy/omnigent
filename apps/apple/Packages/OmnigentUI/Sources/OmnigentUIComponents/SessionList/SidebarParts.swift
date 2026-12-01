@@ -188,8 +188,8 @@ struct QuickFilterRow: View {
     .buttonStyle(.plain)
     .sidebarSelection(isActive)
     .accessibilityAddTraits(isActive ? [.isSelected] : [])
-    .help(isActive ? "Show all sessions" : "Show only: \(filter.title)")
-    .accessibilityHint(isActive ? "Shows all sessions" : "Shows only these sessions")
+    .help(filter.sidebarHelp(active: isActive))
+    .accessibilityHint(filter.sidebarHint(active: isActive))
     .accessibilityIdentifier("quick-filter-\(filter.rawValue)")
   }
 }
