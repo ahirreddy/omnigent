@@ -2,6 +2,19 @@ import Foundation
 import OmnigentUIComponents
 
 extension SessionTabGroups {
+  /// A tab of any session, with its session.
+  /// - Parameter id: The tab.
+  /// - Returns: The session and the tab.
+  public func tab(_ id: String) -> (sessionID: String, tab: AppTab)? {
+    // A titlebar status reader for the shown group need only observe that group's tabs.
+    let shownID = recentSessions.first
+    if let shownID, let tab = groups[shownID]?.tab(id) { return (shownID, tab) }
+    for (sessionID, group) in groups where sessionID != shownID {
+      if let tab = group.tab(id) { return (sessionID, tab) }
+    }
+    return nil
+  }
+
   func readingPlace(for tab: AppTab) -> TranscriptReadingPlace? {
     guard tab.content.conversationID != nil, let owner = tab.content.sessionID else { return nil }
     if let place = readingPlaces[owner]?[tab.id] { return place }

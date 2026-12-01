@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
@@ -7,6 +8,42 @@ import Testing
 
 @Suite("Tab unread marks")
 struct TabUnreadTests {
+  @Test("A shown tab's status reader observes its group and still finds tabs owned elsewhere")
+  func shownOwner() throws {
+    let groups = SessionTabGroups()
+    for id in ["one", "two", "three"] { _ = groups.group(id) }
+    // Choose the last dictionary entry so the global search would read the other group first.
+    let ids = Array(groups.groups.keys)
+    let shownID = try #require(ids.last)
+    let otherID = try #require(ids.first)
+    groups.show(.session(shownID))
+    let shown = try #require(groups.current)
+    let other = groups.group(otherID)
+    let tab = try #require(shown.selected)
+    let otherTab = try #require(other.selected)
+    let read = { _ = groups.tab(tab.id) }
+    #expect(groups.tab(tab.id)?.sessionID == shownID)
+    #expect(!observationNotifies(read) { _ = other.open(.newTab) })
+    #expect(observationNotifies(read) { _ = shown.open(.newTab) })
+    #expect(groups.tab(otherTab.id)?.sessionID == otherID)
+    #expect(groups.tab("missing") == nil)
+  }
+
+  @Test(
+    "Tab context uses the session's workspace name, including relative paths and missing folders")
+  func contextFolder() throws {
+    var summary = try #require(SidebarBenchmarks.sessions(1).first)
+    summary.agentName = "codex"
+    for path in ["", "/", "////"] {
+      summary.workspace = path
+      #expect(TabAdapter.context(summary) == "Codex")
+    }
+    for path in ["/work/a b/", "~/projects/a b", "relative/a b", "a b"] {
+      summary.workspace = path
+      #expect(TabAdapter.context(summary) == "Codex · a b")
+    }
+  }
+
   @Test("The busy-tab observer tracks work independently of tab and pane focus")
   func busyObservation() throws {
     let session = try ServerSession.demo()

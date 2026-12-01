@@ -127,16 +127,6 @@ public final class SessionTabGroups {
     return live.union(agentHeldSessions).union(currentGrid?.sessions ?? [])
   }
 
-  /// A tab of any session, with its session.
-  /// - Parameter id: The tab.
-  /// - Returns: The session and the tab.
-  public func tab(_ id: String) -> (sessionID: String, tab: AppTab)? {
-    for (sessionID, group) in groups {
-      if let tab = group.tab(id) { return (sessionID, tab) }
-    }
-    return nil
-  }
-
   // MARK: Showing
 
   /// Shows a page: a session's tabs (made on first show) or a session-less page.

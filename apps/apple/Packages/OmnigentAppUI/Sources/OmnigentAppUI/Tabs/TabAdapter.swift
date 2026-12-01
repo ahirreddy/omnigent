@@ -261,11 +261,9 @@ enum TabAdapter {
   /// A session tab's context line: the agent's display name and the project folder, for
   /// example `Claude Code · omnigent`; never the raw agent id.
   static func context(_ summary: OmnigentCoreFFI.SessionSummary) -> String? {
-    let parts = [
-      agentDisplayName(summary.agentName),
-      URL(filePath: summary.workspace).lastPathComponent,
-    ]
-    let shown = parts.filter { !$0.isEmpty && $0 != "/" }
+    // The workspace belongs to the session's host. Building its label must not resolve a local URL.
+    let folder = String(summary.workspace.split(separator: "/").last ?? "")
+    let shown = [agentDisplayName(summary.agentName), folder].filter { !$0.isEmpty && $0 != "/" }
     return shown.isEmpty ? nil : shown.joined(separator: " \u{00B7} ")
   }
 
