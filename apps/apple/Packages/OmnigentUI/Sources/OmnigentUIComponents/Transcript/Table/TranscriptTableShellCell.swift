@@ -21,6 +21,7 @@
     }
     let style: TranscriptTableTextStyle
     private let folds: TranscriptTableFolds
+    private let grouped: Bool
     private var entry: ToolEntry?
     private var presentation: TranscriptShellPresentation?
     private var diff: (summary: DiffSummary, isInput: Bool)?
@@ -28,8 +29,9 @@
     private var details: TranscriptTablePieceView<TranscriptShellDetails>?
     private var ticking: Task<Void, Never>?
 
-    init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
+    init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds, grouped: Bool = false) {
       self.style = style
+      self.grouped = grouped
       self.folds = folds
       super.init(frame: .zero)
       setAccessibilityRole(.group)
@@ -54,13 +56,18 @@
     override var isFlipped: Bool { true }
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard let entry = row.toolExecution else { return }
+      show(entry, as: .init(id: row.id, version: version, width: width))
+    }
+
+    func show(_ entry: ToolEntry, as next: TranscriptTableShown) {
       let expanded = folds.isExpanded(entry.disclosureKey, isLive: false)
       guard shown != next || styleSerial != style.serial || expanded != header.expanded else {
         return
       }
-      if shown?.version != version || shown?.id != row.id {
+      if shown?.id != next.id
+        || (shown?.version != next.version && (!grouped || self.entry != entry))
+      {
         diff = entry.cardDiff
         presentation = TranscriptShellPresentation(entry, diff: diff?.summary)
       }
@@ -78,7 +85,7 @@
         tooltip: entry.primary?.activity?.title)
       updateTime()
       updateDetails()
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
       updateClock()
     }
 
@@ -106,7 +113,8 @@
       guard let entry, let shown else { return }
       if header.expanded {
         let root = TranscriptShellDetails(
-          entry: entry, diff: diff, width: style.metrics(width: shown.width).columnWidth,
+          entry: entry, diff: diff,
+          width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
           environment: style.environment, disclosures: folds.disclosures)
         let view = details ?? TranscriptTablePieceView(rootView: root)
         if details == nil {
@@ -131,7 +139,7 @@
 
     private func placeContent() {
       guard let shown else { return }
-      let metrics = style.metrics(width: shown.width)
+      let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
       header.frame = CGRect(
         x: metrics.columnX, y: 0, width: metrics.columnWidth, height: header.idealHeight)
       var bottom = header.frame.maxY
@@ -140,7 +148,7 @@
           x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: details.idealHeight)
         bottom = details.frame.maxY
       }
-      idealHeight = ceil(bottom + Theme.Spacing.row)
+      idealHeight = ceil(bottom + (grouped ? 0 : Theme.Spacing.row))
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 

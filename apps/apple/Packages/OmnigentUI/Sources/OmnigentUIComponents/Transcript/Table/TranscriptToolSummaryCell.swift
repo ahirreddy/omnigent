@@ -13,6 +13,7 @@
     var kind: TranscriptTableCellKind? { .toolSummary }
     let style: TranscriptNativeTextStyle
     private let disclosures: TranscriptDisclosures
+    private var details: TranscriptToolGroupChildren?
     private var entries: [ToolEntry] = []
     private var presentation: TranscriptShellPresentation?
     private var timing: ToolGroupTiming?
@@ -26,12 +27,10 @@
     var flashFading: Task<Void, Never>?
     #if os(macOS)
       let header = TranscriptTableShellHeader()
-      private var content: TranscriptTablePieceView<TranscriptToolSummaryDetails>?
       var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
       override var isFlipped: Bool { true }
     #else
       let header = TranscriptCollectionShellHeader()
-      private let content = TranscriptCollectionDisclosureContent()
       var sizeChanged: ((any TranscriptCollectionRowView) -> Void)?
     #endif
 
@@ -76,7 +75,10 @@
         #endif
       }
       let open = disclosures.madeChoice(key) ?? (presentation?.status == .running)
-      guard next != shown || styleSerial != style.serial || expanded != open else { return }
+      guard next != shown || styleSerial != style.serial || expanded != open else {
+        details?.refreshDisclosures()
+        return
+      }
       shown = next
       styleSerial = style.serial
       expanded = open
@@ -114,35 +116,20 @@
       header.frame = CGRect(
         x: metrics.columnX, y: 0, width: metrics.columnWidth, height: headerHeight)
       if expanded {
-        showDetails(width: metrics.columnWidth)
+        let children =
+          details ?? TranscriptToolGroupChildren(style: style, disclosures: disclosures)
+        if details == nil {
+          details = children
+          addSubview(children)
+          children.sizeChanged = { [weak self] in self?.detailsResized() }
+        }
+        children.show(entries, group: shown, width: metrics.columnWidth)
       } else {
-        #if os(macOS)
-          content?.sizeChanged = nil
-          content?.removeFromSuperview()
-          content = nil
-        #else
-          content.close()
-        #endif
+        details?.sizeChanged = nil
+        details?.removeFromSuperview()
+        details = nil
       }
       placeDetails()
-    }
-
-    private func showDetails(width: CGFloat) {
-      let root = TranscriptToolSummaryDetails(
-        entries: entries, width: width,
-        environment: style.environment, disclosures: disclosures)
-      #if os(macOS)
-        let host = content ?? TranscriptTablePieceView(rootView: root)
-        if content == nil {
-          content = host
-          host.configure()
-          addSubview(host)
-          host.sizeChanged = { [weak self] in self?.detailsResized() }
-        }
-        host.present(root)
-      #else
-        content.show(root, in: self, width: width) { [weak self] in self?.detailsResized() }
-      #endif
     }
 
     private func detailsResized() {
@@ -153,14 +140,9 @@
 
     private func placeDetails() {
       let origin = CGPoint(x: header.frame.minX, y: header.frame.maxY)
-      #if os(macOS)
-        let detailsHeight = content?.idealHeight ?? 0
-        content?.frame = CGRect(
-          origin: origin, size: CGSize(width: header.frame.width, height: detailsHeight))
-      #else
-        let detailsHeight = content.height
-        content.place(at: origin, width: header.frame.width)
-      #endif
+      let detailsHeight = details?.idealHeight ?? 0
+      details?.frame = CGRect(
+        origin: origin, size: CGSize(width: header.frame.width, height: detailsHeight))
       idealHeight = ceil(origin.y + detailsHeight + Theme.Spacing.row)
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }

@@ -20,7 +20,7 @@
     private let chevron = UIImageView()
     private let subtitle = UILabel()
     private var stateLabel = ""
-    private var expanded = false
+    private(set) var expanded = false
 
     init() {
       super.init(frame: .zero)

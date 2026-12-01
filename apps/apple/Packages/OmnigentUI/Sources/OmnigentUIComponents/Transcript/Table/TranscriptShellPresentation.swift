@@ -16,6 +16,17 @@
     }
   }
 
+  extension TranscriptNativeTextStyle {
+    func toolCardMetrics(width: CGFloat, grouped: Bool) -> TranscriptTableTextMetrics {
+      var result = metrics(width: width)
+      if grouped {
+        result.columnX = 0
+        result.columnWidth = width
+      }
+      return result
+    }
+  }
+
   struct TranscriptShellPresentation {
     let title: ToolTitle
     let symbol: String

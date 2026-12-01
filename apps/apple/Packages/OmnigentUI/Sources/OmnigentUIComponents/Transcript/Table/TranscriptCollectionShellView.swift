@@ -8,6 +8,7 @@
     let style: TranscriptCollectionTextStyle
     private let disclosures: TranscriptDisclosures
     let header = TranscriptCollectionShellHeader()
+    private let grouped: Bool
     private var entry: ToolEntry?
     private var presentation: TranscriptShellPresentation?
     private var diff: (summary: DiffSummary, isInput: Bool)?
@@ -30,8 +31,12 @@
       ).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
 
-    init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
+    init(
+      style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures,
+      grouped: Bool = false
+    ) {
       self.style = style
+      self.grouped = grouped
       self.disclosures = disclosures
       super.init(frame: .zero)
       header.toggle.addTarget(self, action: #selector(toggleDetails), for: .primaryActionTriggered)
@@ -43,10 +48,15 @@
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       guard let entry = row.toolExecution else { return }
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
+      show(entry, as: .init(id: row.id, version: version, width: width))
+    }
+
+    func show(_ entry: ToolEntry, as next: TranscriptTableShown) {
       let open = disclosures.madeChoice(entry.disclosureKey) ?? false
       guard shown != next || expanded != open || styleSerial != style.serial else { return }
-      if shown?.id != row.id || shown?.version != version {
+      if shown?.id != next.id
+        || (shown?.version != next.version && (!grouped || self.entry != entry))
+      {
         self.entry = entry
         diff = entry.cardDiff
         presentation = TranscriptShellPresentation(entry, diff: diff?.summary)
@@ -59,7 +69,7 @@
       header.fileButton.accessibilityIdentifier = "tool-file-\(entry.id)"
       header.toggle.accessibilityIdentifier = "tool-toggle-\(entry.id)"
       render()
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
       updateClock()
     }
 
@@ -73,7 +83,7 @@
 
     private func render() {
       guard let entry, let presentation, let shown else { return }
-      let metrics = style.metrics(width: shown.width)
+      let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
       header.show(presentation, style: style, expanded: expanded)
       header.setDuration(entry.executionTime(at: Date()))
       header.frame = CGRect(
@@ -97,7 +107,7 @@
     private func placeDetails() {
       details.place(
         at: CGPoint(x: header.frame.minX, y: header.frame.maxY), width: header.frame.width)
-      height = ceil(header.frame.maxY + details.height + Theme.Spacing.row)
+      height = ceil(header.frame.maxY + details.height + (grouped ? 0 : Theme.Spacing.row))
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 
