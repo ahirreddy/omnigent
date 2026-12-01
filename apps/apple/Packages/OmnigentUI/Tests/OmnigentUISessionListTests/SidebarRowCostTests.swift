@@ -102,7 +102,9 @@
 
     @Test("Inbox updates leave session readers idle and selection rereads only the two draft marks")
     func nativeRowSubscriptions() async throws {
-      let spy = SidebarSpy(SidebarFixture.state)
+      var state = SidebarFixture.state
+      state.rowInfo = ["beta": .init(hasDraft: true), "gamma": .init(hasDraft: true)]
+      let spy = SidebarSpy(state)
       var reads: [String: Bool] = [:]
       var actions = spy.actions
       actions.live = SidebarLive(
@@ -116,8 +118,14 @@
       defer { screen.close() }
       let table = try #require(screen.list as? MacSidebarListView)
       await screen.settleTasks()
+      let beta = try sessionCell(at: SidebarFixture.betaRow, in: table)
+      let gamma = try sessionCell(at: SidebarFixture.gammaRow, in: table)
+      func showsAge(_ cell: MacSidebarSessionCell) -> Bool {
+        cell.face.subviews.contains { $0 is NSTextField && !$0.isHidden }
+      }
       spy.selection = .session("beta")
-      #expect(await screen.waitUntil { reads["beta"] == false })
+      #expect(await screen.waitUntil { showsAge(beta) && !showsAge(gamma) })
+      #expect(reads["beta"] == false)
       reads.removeAll()
       spy.state.inboxCount += 1
       await screen.settleTasks()
@@ -126,6 +134,7 @@
       #expect(await screen.waitUntil { table.selectedRow == SidebarFixture.gammaRow })
       await screen.settleTasks()
       #expect(reads == ["beta": true, "gamma": false])
+      #expect(!showsAge(beta) && showsAge(gamma))
     }
 
     @Test("Live titles and large family folds preserve the session at the top of the viewport")

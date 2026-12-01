@@ -294,6 +294,10 @@
       #expect(!canPin())
       spy.state.pinLimit = 2
       #expect(await screen.waitUntil { canPin() })
+      cell.mouseEntered(with: NSEvent())
+      let pin = try #require(cell.face.controls?.pin)
+      pin.performClick(nil)
+      #expect(spy.calls == ["pin beta true"])
       spy.state.pinLimit = 1
       #expect(await screen.waitUntil { !canPin() })
       #expect(table.view(atColumn: 0, row: row, makeIfNecessary: false) === cell)
