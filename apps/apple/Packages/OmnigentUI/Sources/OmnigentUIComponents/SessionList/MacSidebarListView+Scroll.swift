@@ -9,18 +9,25 @@
       }
       let changes = MacTableRowChanges(from: old, to: new)
       let anchor = scrollAnchor(in: old, changes: changes)
-      changes.apply(to: self)
       guard let anchor, let index = new.firstIndex(of: anchor.id),
         let scrollView = enclosingScrollView
-      else { return }
+      else {
+        changes.apply(to: self)
+        return
+      }
       let clip = scrollView.contentView
-      var target = clip.bounds
-      target.origin.y = rect(ofRow: index).minY + anchor.offset
-      let origin = clip.constrainBoundsRect(target).origin
+      func targetBounds() -> NSRect {
+        var target = clip.bounds
+        target.origin.y = rect(ofRow: index).minY + anchor.offset
+        return target
+      }
+      // AppKit prepares cells at the clip's current offset when it finishes the batch.
+      changes.apply(to: self) { clip.scroll(to: targetBounds().origin) }
+      let origin = clip.constrainBoundsRect(targetBounds()).origin
       if origin != clip.bounds.origin {
         clip.scroll(to: origin)
-        scrollView.reflectScrolledClipView(clip)
       }
+      scrollView.reflectScrolledClipView(clip)
     }
 
     private struct Anchor {

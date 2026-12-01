@@ -228,7 +228,10 @@
       let table = try #require(screen.list as? MacSidebarListView)
       await screen.settleTasks()
       let count = table.numberOfRows
-      try scroll(to: 340, offset: 9, in: table)
+      let coordinator = try #require(table.delegate as? MacSidebarTable.Coordinator)
+      let nearEnd = coordinator.rows.suffix(28)
+      let destinations = Set(nearEnd.compactMap(\.destination))
+      try scroll(to: nearEnd.startIndex, offset: 9, in: table)
       await screen.settleTasks()
       let anchor = try position(in: table)
       #expect(anchor.offset == 9)
@@ -238,12 +241,18 @@
       #expect(try position(in: table) == anchor)
 
       let key = SidebarFamilyScope.section("Sessions").key(family: head.id)
+      reads.removeAll()
       spy.state.collapsedFamilies.insert(key)
       #expect(await screen.waitUntil { table.numberOfRows == count - members.count })
       #expect(try position(in: table) == anchor)
+      await screen.settleTasks()
+      #expect(reads.isEmpty)
       spy.state.collapsedFamilies.remove(key)
       #expect(await screen.waitUntil { table.numberOfRows == count })
       #expect(try position(in: table) == anchor)
+      await screen.settleTasks()
+      // AppKit can measure the last rows when reopening a section near the document's end.
+      #expect(reads.keys.allSatisfy { destinations.contains(.session($0)) })
 
       try scroll(to: 80, offset: 9, in: table)
       await screen.settleTasks()

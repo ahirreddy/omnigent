@@ -92,11 +92,12 @@
       return true
     }
 
-    @MainActor func apply(to table: NSTableView) {
+    @MainActor func apply(to table: NSTableView, beforeFinishing: () -> Void = {}) {
       guard !removed.isEmpty || !inserted.isEmpty else { return }
       table.beginUpdates()
       if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
       if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
+      beforeFinishing()
       table.endUpdates()
     }
   }
