@@ -187,7 +187,7 @@ struct GrowingTextEditor: View {
       minHeight: lineHeight * CGFloat(minLines) + verticalInsets,
       maxHeight: lineHeight * CGFloat(maxLines) + verticalInsets
     ) {
-      Text(verbatim: text.isEmpty ? " " : text + (text.hasSuffix("\n") ? " " : ""))
+      Text(verbatim: EditorHeightLayout.measurementText(for: text))
         .proseStyle()
         .lineLimit(maxLines + 1)
         .padding(inset)
@@ -274,6 +274,12 @@ struct DropTargetTracking: ViewModifier {
 struct EditorHeightLayout: Layout {
   let minHeight: CGFloat
   let maxHeight: CGFloat
+
+  /// A trailing empty line needs a glyph in the measuring copy to reserve room for the caret.
+  static func measurementText(for draft: String) -> String {
+    guard let last = draft.last else { return " " }
+    return last.isNewline ? draft + " " : draft
+  }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let width = proposal.width ?? 320

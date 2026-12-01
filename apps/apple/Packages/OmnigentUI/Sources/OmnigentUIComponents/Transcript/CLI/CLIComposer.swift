@@ -230,7 +230,7 @@ public struct CLIComposer: View {
       minHeight: size.line + inset.top + inset.bottom,
       maxHeight: size.line * CGFloat(lines) + inset.top + inset.bottom
     ) {
-      Text(verbatim: draft.isEmpty ? " " : draft + (draft.hasSuffix("\n") ? " " : ""))
+      Text(verbatim: EditorHeightLayout.measurementText(for: draft))
         .cliFont()
         .lineLimit(lines + 1)
         .padding(inset)

@@ -176,6 +176,12 @@
         let one = height()
         model.draft = "1\n2\n3"
         #expect(MainLoop.settle(until: { height() > one * 2 }))
+        for ending in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
+          model.draft = "1"
+          #expect(MainLoop.settle(until: { height() == one }))
+          model.draft = "1\(ending)2\(ending)"
+          #expect(MainLoop.settle(until: { height() > one * 2 }))
+        }
         model.draft = String(repeating: "line\n", count: 100)
         #expect(MainLoop.settle(until: { editor.string == model.draft }))
         let capped = height()
