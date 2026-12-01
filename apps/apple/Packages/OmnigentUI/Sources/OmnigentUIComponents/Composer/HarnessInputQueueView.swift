@@ -58,6 +58,7 @@ import SwiftUI
       autohidesScrollers = true
       drawsBackground = false
       borderType = .noBorder
+      table.autoresizingMask = [.width]
       table.headerView = nil
       table.style = .plain
       table.backgroundColor = .clear
@@ -65,6 +66,7 @@ import SwiftUI
       table.selectionHighlightStyle = .none
       table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
       let column = NSTableColumn(identifier: rowID)
+      column.resizingMask = .autoresizingMask
       column.minWidth = 0
       table.addTableColumn(column)
       table.delegate = self

@@ -1,11 +1,12 @@
+import SwiftUI
+import Testing
+
+@testable import OmnigentUIComponents
+
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import SwiftUI
-  import Testing
-
-  @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   /// The queue over the composer. Each row's buttons, left to right: Edit, Send now or Retry,
@@ -264,98 +265,133 @@
 
     private func center(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
   }
-  @Suite("Harness input status")
-  @MainActor
-  struct HarnessInputStatusTests {
-    @Test("Receipt order, membership, promotion scope and editing gates")
-    func nativeReceiptActions() {
-      var state = ComposerViewState()
-      state.activePrompt = ""
-      let first = HarnessQueuedPrompt(id: "first", text: "One", action: "advance")
-      let second = HarnessQueuedPrompt(id: "second", text: "Two", action: nil, isQueued: false)
-      state.harnessQueue = [first, second]
-      state.harnessQueueScope = "first"
-      func rows(_ hasStart: Bool = true) -> HarnessInputRows {
-        HarnessInputRows(state, hasStart: hasStart)
-      }
-      #expect(rows().active?.status == .active)
-      #expect(rows().queue.map(\.id) == ["first", "second"])
-      #expect(
-        rows().row(for: first).promotion
-          == .init(token: "advance", startsAll: false, interrupts: true, enabled: true))
-      #expect(rows().row(for: second).status == .submitted)
-      #expect(rows().row(for: second).promotion == nil)
-      state.harnessQueueScope = "all"
-      #expect(rows().row(for: first).promotion?.startsAll == true)
-      state.harnessQueue = [first]
-      #expect(rows().row(for: first).promotion?.startsAll == false)
-      state.startingHarnessQueue = true
-      #expect(rows().row(for: first).promotion?.enabled == false)
-      state.startingHarnessQueue = false
-      state.availability = .unavailable(reason: "Reconnecting")
-      #expect(rows().row(for: first).promotion?.enabled == false)
-      #expect(rows(false).row(for: first).promotion == nil)
-      state.isReadOnly = true
-      #expect(rows().row(for: first).promotion == nil)
-      state.harnessQueue.append(contentsOf: [
-        second, .init(id: "third", text: "Three", action: nil),
-      ])
-      #expect(!rows().scrollsQueue)
-      state.harnessQueue.append(.init(id: "fourth", text: "Four", action: nil))
-      #expect(rows().scrollsQueue)
-    }
-
-    @Test("The action fits split widths and mirrors with the prompt")
-    func receiptRowGeometry() {
-      func layout(_ width: CGFloat, rtl: Bool = false) -> HarnessInputLayout {
-        HarnessInputLayout(
-          width: width, symbolSize: 12, titleSize: CGSize(width: 40, height: 15), previewHeight: 30,
-          buttonSize: CGSize(width: 70, height: 18), rtl: rtl)
-      }
-      let narrow = layout(110)
-      #expect(narrow.button.minY >= narrow.title.maxY)
-      #expect(narrow.preview.minY > narrow.button.maxY)
-      #expect(narrow.preview.width == 110)
-      let med = layout(160)
-      #expect(med.button.minX > med.title.maxX)
-      #expect(med.preview.minY > med.button.maxY)
-      let wide = layout(480)
-      let mirrored = layout(480, rtl: true)
-      #expect(wide.button.minX > wide.preview.maxX)
-      #expect(wide.preview.midY == wide.button.midY)
-      #expect(mirrored.button.minX == 0)
-      #expect(mirrored.preview.minX == 480 - wide.preview.maxX)
-    }
-
-    @Test("A retained native button uses the latest callback and receipt")
-    func reusedReceiptAction() {
-      var state = ComposerViewState()
-      let first = HarnessQueuedPrompt(id: "first", text: "One", action: "advance")
-      state.harnessQueue = [first]
-      let content = HarnessInputQueueContent()
-      let native = HarnessInputRowView(frame: .zero)
-      let style = HarnessInputStyle(EnvironmentValues())
-      var calls: [String] = []
-      func update(_ handler: @escaping @MainActor (String) -> Void) -> CollectionDifference<String>?
-      {
-        content.update(HarnessInputRows(state, hasStart: true), style: style, start: handler)
-      }
-      #expect(update { _ in calls.append("previous") } != nil)
-      content.configure(native, at: 0)
-      #expect(update { calls.append($0) } == nil)
-      native.button.performClick(nil)
-      #expect(calls == ["advance"])
-      state.harnessQueue = [.init(id: "first", text: "Edited", action: "new-token")]
-      #expect(update { calls.append($0) }?.isEmpty == true)
-      content.configure(native, at: 0)
-      native.button.performClick(nil)
-      #expect(calls.last == "new-token")
-      #expect(native.preview.stringValue == "Edited")
-      state.startingHarnessQueue = true
-      _ = update { calls.append($0) }
-      content.configure(native, at: 0)
-      native.button.performClick(nil)
-      #expect(calls == ["advance", "new-token"])
-    }
-  }
+#else
+  import UIKit
 #endif
+
+@Suite("Harness input status")
+@MainActor
+struct HarnessInputStatusTests {
+  @Test("Receipt order, membership, promotion scope and editing gates")
+  func nativeReceiptActions() {
+    var state = ComposerViewState()
+    state.activePrompt = ""
+    let first = HarnessQueuedPrompt(id: "first", text: "One", action: "advance")
+    let second = HarnessQueuedPrompt(id: "second", text: "Two", action: nil, isQueued: false)
+    state.harnessQueue = [first, second]
+    state.harnessQueueScope = "first"
+    func rows(_ hasStart: Bool = true) -> HarnessInputRows {
+      HarnessInputRows(state, hasStart: hasStart)
+    }
+    #expect(rows().active?.status == .active)
+    #expect(rows().queue.map(\.id) == ["first", "second"])
+    #expect(
+      rows().row(for: first).promotion
+        == .init(token: "advance", startsAll: false, interrupts: true, enabled: true))
+    #expect(rows().row(for: second).status == .submitted)
+    #expect(rows().row(for: second).promotion == nil)
+    state.harnessQueueScope = "all"
+    #expect(rows().row(for: first).promotion?.startsAll == true)
+    state.harnessQueue = [first]
+    #expect(rows().row(for: first).promotion?.startsAll == false)
+    state.startingHarnessQueue = true
+    #expect(rows().row(for: first).promotion?.enabled == false)
+    state.startingHarnessQueue = false
+    state.availability = .unavailable(reason: "Reconnecting")
+    #expect(rows().row(for: first).promotion?.enabled == false)
+    #expect(rows(false).row(for: first).promotion == nil)
+    state.isReadOnly = true
+    #expect(rows().row(for: first).promotion == nil)
+    state.harnessQueue.append(contentsOf: [
+      second, .init(id: "third", text: "Three", action: nil),
+    ])
+    #expect(!rows().scrollsQueue)
+    state.harnessQueue.append(.init(id: "fourth", text: "Four", action: nil))
+    #expect(rows().scrollsQueue)
+  }
+
+  @Test("The action fits split widths and mirrors with the prompt")
+  func receiptRowGeometry() {
+    func layout(_ width: CGFloat, rtl: Bool = false) -> HarnessInputLayout {
+      HarnessInputLayout(
+        width: width, symbolSize: 12, titleSize: CGSize(width: 40, height: 15), previewHeight: 30,
+        buttonSize: CGSize(width: 70, height: 18), rtl: rtl)
+    }
+    let narrow = layout(110)
+    #expect(narrow.button.minY >= narrow.title.maxY)
+    #expect(narrow.preview.minY > narrow.button.maxY)
+    #expect(narrow.preview.width == 110)
+    let med = layout(160)
+    #expect(med.button.minX > med.title.maxX)
+    #expect(med.preview.minY > med.button.maxY)
+    let wide = layout(480)
+    let mirrored = layout(480, rtl: true)
+    #expect(wide.button.minX > wide.preview.maxX)
+    #expect(wide.preview.midY == wide.button.midY)
+    #expect(mirrored.button.minX == 0)
+    #expect(mirrored.preview.minX == 480 - wide.preview.maxX)
+  }
+
+  @Test("A retained native button uses the latest callback and receipt")
+  func reusedReceiptAction() {
+    var state = ComposerViewState()
+    let first = HarnessQueuedPrompt(id: "first", text: "One", action: "advance")
+    state.harnessQueue = [first]
+    let content = HarnessInputQueueContent()
+    let native = HarnessInputRowView(frame: .zero)
+    let style = HarnessInputStyle(EnvironmentValues())
+    var calls: [String] = []
+    func press() {
+      #if os(macOS)
+        native.button.performClick(nil)
+      #else
+        native.button.sendActions(for: .primaryActionTriggered)
+      #endif
+    }
+    func update(_ handler: @escaping @MainActor (String) -> Void) -> CollectionDifference<String>? {
+      content.update(HarnessInputRows(state, hasStart: true), style: style, start: handler)
+    }
+    #expect(update { _ in calls.append("previous") } != nil)
+    content.configure(native, at: 0)
+    #expect(update { calls.append($0) } == nil)
+    press()
+    #expect(calls == ["advance"])
+    state.harnessQueue = [.init(id: "first", text: "Edited", action: "new-token")]
+    #expect(update { calls.append($0) }?.isEmpty == true)
+    content.configure(native, at: 0)
+    press()
+    #expect(calls.last == "new-token")
+    #if os(macOS)
+      #expect(native.preview.stringValue == "Edited")
+    #else
+      #expect(native.preview.text == "Edited")
+    #endif
+    state.startingHarnessQueue = true
+    _ = update { calls.append($0) }
+    content.configure(native, at: 0)
+    press()
+    #expect(calls == ["advance", "new-token"])
+  }
+  @Test("The overflow table mounts, appends and removes receipts in order")
+  func receiptOverflowUpdates() {
+    let view = HarnessInputQueueView(frame: CGRect(x: 0, y: 0, width: 240, height: 100))
+    let style = HarnessInputStyle(EnvironmentValues())
+    var state = ComposerViewState()
+    state.harnessQueue = (0..<4).map {
+      .init(id: String($0), text: "Message " + String($0), action: nil)
+    }
+    func updateCount() -> Int {
+      view.apply(HarnessInputRows(state, hasStart: false), style: style, start: nil)
+      #if os(macOS)
+        return view.table.numberOfRows
+      #else
+        return view.numberOfRows(inSection: 0)
+      #endif
+    }
+    #expect(updateCount() == 4)
+    state.harnessQueue.append(.init(id: "new", text: "Next message", action: nil))
+    #expect(updateCount() == 5)
+    state.harnessQueue.removeFirst()
+    #expect(updateCount() == 4)
+  }
+}
