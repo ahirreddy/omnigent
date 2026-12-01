@@ -70,6 +70,7 @@ struct TabItemView: View {
         .equatable()
         .frame(width: tab.isPinned ? Theme.Control.icon : nil, height: TabMetrics.height)
         .frame(maxWidth: tab.isPinned ? nil : .infinity)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
       #else
         if !showsModeSwitch { TabIcon(tab: tab, isSelected: isSelected) }
