@@ -250,7 +250,7 @@
         show(pendingShow.id, at: pendingShow.placement)
       }
       checkOlderHistory()
-      reportVisibleRows()
+      reportVisibleRows(force: change.orderChanged)
       reportFooterViewport()
       if !change.inserted.isEmpty || !change.removed.isEmpty {
         schedulePrefetch()

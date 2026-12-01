@@ -72,13 +72,13 @@
 
     // MARK: Rows on screen
 
-    func reportVisibleRows() {
+    func reportVisibleRows(force: Bool = false) {
       guard !model.rows.isEmpty, tableView.numberOfRows == model.rows.count else { return }
       let visible = NSRect(
         x: 0, y: clipView.bounds.minY + insets.top, width: model.width, height: visibleHeight)
       let rows = tableView.rows(in: visible)
       let range = rows.location..<(rows.location + rows.length)
-      guard range != visibleRange else { return }
+      guard force || range != visibleRange else { return }
       visibleRange = range
       guard !awaitsVisibleReport else { return }
       awaitsVisibleReport = true

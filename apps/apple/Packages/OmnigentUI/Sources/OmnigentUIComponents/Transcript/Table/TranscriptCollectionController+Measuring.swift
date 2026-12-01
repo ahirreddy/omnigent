@@ -272,11 +272,11 @@
 
     // MARK: Rows on screen
 
-    func reportVisibleRows() {
+    func reportVisibleRows(force: Bool = false) {
       guard !offsets.isEmpty, offsets.count == model.rows.count else { return }
       let top = collectionView.contentOffset.y + insets.top
       let range = offsets.rows(from: top, to: top + visibleHeight)
-      guard range != visibleRange else { return }
+      guard force || range != visibleRange else { return }
       visibleRange = range
       guard !awaitsVisibleReport else { return }
       awaitsVisibleReport = true

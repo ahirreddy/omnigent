@@ -209,7 +209,7 @@
         show(pendingShow.id, at: pendingShow.placement)
       }
       checkOlderHistory()
-      reportVisibleRows()
+      reportVisibleRows(force: change.orderChanged)
       if !change.inserted.isEmpty || !change.removed.isEmpty { schedulePrefetch() }
     }
 

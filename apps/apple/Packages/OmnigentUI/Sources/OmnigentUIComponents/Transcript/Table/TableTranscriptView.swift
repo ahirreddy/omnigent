@@ -16,11 +16,7 @@
     typealias TranscriptListController = TranscriptCollectionController
   #endif
 
-  /// The transcript as a list of reused cells (the default `omnigent:transcript-list`): an
-  /// `NSTableView` on the Mac (``TranscriptTableController``), a `UICollectionView` on iPhone and
-  /// iPad (``TranscriptCollectionController``). Cells host the stack's row views, with heights
-  /// measured once per row, content version and width. It keeps the stack's follow rules,
-  /// paging, Jump to latest, linked messages, the turn rail and the selection popup.
+  /// The reusable AppKit and UIKit transcript, including navigation, paging and scroll overlays.
   struct TableTranscriptView: View {
     let state: ConversationViewState
     let liveRows: LiveTranscriptRows?
@@ -233,7 +229,10 @@
       .background {
         TranscriptTableEnvironmentFeed(controller: controller).frame(width: 0, height: 0)
       }
-      .onChange(of: layout.turns(for: state), initial: true) { _, turns in rail.setTurns(turns) }
+      .onChange(of: layout.turns(for: state), initial: true) { _, turns in
+        rail.setTurns(turns)
+        controller.reportVisibleRows(force: true)
+      }
       #if os(macOS)
         .onChange(of: isReadByAssistiveClient, initial: true) { _, isRead in
           controller.setReadByAssistiveClient(isRead)
