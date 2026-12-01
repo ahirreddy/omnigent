@@ -9,6 +9,58 @@
 
   @MainActor
   extension TranscriptTableTextCellTests {
+    @Test("Streaming formats a closed paragraph once and rebuilds it after a rewrite")
+    func streamingFormattedPrefix() throws {
+      let palette = MessageTextPalette(
+        MessageTextStyle(environment: EnvironmentValues(), code: MessageCodeFont()))
+      let renderer = MessageTextStreamBuilder(palette: palette)
+      let intro = "# Heading\n\nRead [this](https://example.org).\n\n"
+      let samples = [
+        intro + "The first line",
+        intro + "The first line grows\n\n```swift\nlet x = 1",
+        intro + "The first line grows\n\n```swift\nlet x = 1\n```\n\nAfter",
+        "# Edited\n\nRead [that](https://example.com).\n\nShorter",
+        "One line", "",
+      ]
+      var first: MessageTextDocument?
+      for (index, source) in samples.enumerated() {
+        let blocks = MarkdownParser.parse(source)
+        let result = renderer.document(blocks)
+        var full = MessageTextBuilder(palette: palette)
+        full.lastBlockIsOpen = true
+        let expected = full.document(blocks)
+        #expect(result.text.string == expected.text.string)
+        #expect(result.tailStart == expected.tailStart)
+        #expect(result.topInset == expected.topInset)
+        #expect(result.hasWideBlocks == expected.hasWideBlocks)
+        #expect(Set(result.chrome.keys) == Set(expected.chrome.keys))
+        #expect(result.links.map(\.url) == expected.links.map(\.url))
+        #expect(result.links.map(\.range) == expected.links.map(\.range))
+        for position in 0..<expected.text.length {
+          for key in [NSAttributedString.Key.font, .foregroundColor, .paragraphStyle] {
+            let actual =
+              unsafe result.text.attribute(key, at: position, effectiveRange: nil) as? NSObject
+            let wanted =
+              unsafe expected.text.attribute(key, at: position, effectiveRange: nil) as? NSObject
+            #expect(actual == wanted)
+          }
+        }
+        if index == 0 {
+          first = result
+        } else if index <= 3 {
+          let original = try #require(first)
+          let old = try #require(
+            unsafe original.text.attribute(.messageAccessibility, at: 0, effectiveRange: nil)
+              as? MessageAccessibilityMark)
+          let current = try #require(
+            unsafe result.text.attribute(.messageAccessibility, at: 0, effectiveRange: nil)
+              as? MessageAccessibilityMark)
+          #expect((old === current) == (index < 3))
+          #expect(original.text.string.hasSuffix("The first line"))
+        }
+      }
+    }
+
     @Test("Streaming appends and rewrites keep selection and settle into the same editor")
     func streamingTextEdits() throws {
       let environment = textCellEnvironment()

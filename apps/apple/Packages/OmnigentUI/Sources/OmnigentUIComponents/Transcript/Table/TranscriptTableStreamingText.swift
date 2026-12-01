@@ -10,6 +10,7 @@
       var source: String?
       var serial = -1
       var split: MessageTextSplit?
+      var builder: MessageTextStreamBuilder?
       var document: MessageTextDocument?
     }
     private var streams: [String: Stream] = [:]
@@ -52,6 +53,7 @@
         } else {
           stream.split = nil
         }
+        if stream.serial != style.serial || stream.split == nil { stream.builder = nil }
         stream.source = text
         stream.serial = style.serial
         stream.document = nil
@@ -67,8 +69,8 @@
     {
       let stream = streams[message.row.id]
       if let document = stream?.document { return document }
-      var builder = MessageTextBuilder(palette: palette)
-      builder.lastBlockIsOpen = true
+      let builder = stream?.builder ?? MessageTextStreamBuilder(palette: palette)
+      stream?.builder = builder
       let made = builder.document(message.runs[0].blocks)
       stream?.document = made
       return made
