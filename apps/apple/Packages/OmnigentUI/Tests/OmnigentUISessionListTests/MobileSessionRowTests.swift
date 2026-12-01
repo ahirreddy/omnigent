@@ -255,12 +255,7 @@
         screen.views(UIScrollView.self).first { $0.contentSize.height > 1500 })
       scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height / 2), animated: false)
       await screen.settle()
-      let original = try #require(
-        screen.views(MobileSessionFaceView.self).first {
-          let frame = $0.convert($0.bounds, to: scroll)
-          return frame.midY > scroll.bounds.midY
-            && scroll.bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
-        })
+      let original = try #require(visibleFace(in: scroll, screen: screen))
       let session = try #require(sessions.first { $0.title == original.title.text })
       live.selection = .session(session.id)
       await screen.settle()
@@ -270,14 +265,30 @@
       for attention in [SessionAttentionState.working, .idle] {
         live.row?.session.attention = attention
         await screen.settle()
-        #expect(
-          screen.views(MobileSessionFaceView.self).first { $0.title.text == session.title }
-            === original)
+        #expect(visibleFace(in: scroll, screen: screen) === original)
         #expect(original.indicator.ageLabel.isHidden == (attention == .working))
         #expect(live.selection == .session(session.id))
         #expect(abs(scroll.contentOffset.y - offset) < 1)
         #expect(abs(original.convert(CGPoint.zero, to: screen.window).y - point.y) < 1)
       }
+    }
+
+    private func visibleFace(in scroll: UIScrollView, screen: InProcessWindow)
+      -> MobileSessionFaceView?
+    {
+      let center = CGPoint(x: scroll.bounds.midX, y: scroll.bounds.midY)
+      let cell: UIView?
+      if let table = scroll as? UITableView, let path = table.indexPathForRow(at: center) {
+        cell = table.cellForRow(at: path)
+      } else if let list = scroll as? UICollectionView,
+        let path = list.indexPathForItem(at: center)
+      {
+        cell = list.cellForItem(at: path)
+      } else {
+        return nil
+      }
+      guard let cell else { return nil }
+      return screen.views(MobileSessionFaceView.self).first { $0.isDescendant(of: cell) }
     }
 
     @MainActor @Observable final class LiveRow {
