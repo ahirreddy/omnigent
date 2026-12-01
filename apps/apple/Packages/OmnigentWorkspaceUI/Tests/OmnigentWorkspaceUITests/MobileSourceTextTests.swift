@@ -90,8 +90,9 @@
       editor.selectedRange = NSRange(range, in: editor.text)
       let selected = try #require(editor.selectedTextRange)
       #expect(editor.text(in: selected) == "🧩")
+      // Read the attributed link without requesting its effective range.
       let url = try #require(
-        editor.attributedText.attribute(
+        unsafe editor.attributedText.attribute(
           .link, at: editor.selectedRange.location, effectiveRange: nil) as? URL)
       cell.openLink?(url)
       #expect(shown == ["one", "one"])
