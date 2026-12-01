@@ -17,6 +17,7 @@
         if window != nil { owner?.syncFocus(self) }
       }
 
+      @discardableResult
       override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned { handled.removeAll() }
