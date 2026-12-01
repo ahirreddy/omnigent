@@ -17,6 +17,8 @@ use crate::http::HttpTransport;
 /// The grantee that means anyone with the link.
 pub const PUBLIC_GRANTEE: &str = "__public__";
 
+const MAX_GRANTEE_ID_CHARS: usize = 128;
+
 /// The most grants read from one session.
 const MAX_GRANT_PAGES: usize = 10;
 
@@ -115,11 +117,12 @@ impl SessionGrant {
     }
 }
 
-/// `value` can be sent as a grantee: non-blank, no path or query characters.
-pub(super) fn validate_grantee(value: &str) -> Result<(), SessionError> {
+/// Trims a recipient for the wire. Public access requires the exact reserved ID.
+pub(super) fn grantee_id(value: &str) -> Result<&str, SessionError> {
     let trimmed = value.trim();
     if trimmed.is_empty()
-        || trimmed.len() > 320
+        || trimmed.chars().count() > MAX_GRANTEE_ID_CHARS
+        || (trimmed == PUBLIC_GRANTEE && trimmed != value)
         || trimmed.contains(['/', '?', '#', '%', '\\'])
         || trimmed.chars().any(char::is_whitespace)
         || trimmed == "."
@@ -129,7 +132,7 @@ pub(super) fn validate_grantee(value: &str) -> Result<(), SessionError> {
             value: value.to_owned(),
         });
     }
-    Ok(())
+    Ok(trimmed)
 }
 
 /// The first permissions page's `managed_by_automation`: `{id, name}` or `null`.
@@ -304,14 +307,14 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<SessionGrant, SessionError> {
         let result = async {
             validate_identifier(session_id)?;
-            validate_grantee(user_id)?;
+            let user_id = grantee_id(user_id)?;
             if !(1..=3).contains(&level) {
                 return Err(SessionError::InvalidIdentifier {
                     value: level.to_string(),
                 });
             }
             let path = format!("/v1/sessions/{session_id}/permissions");
-            let body = json!({"user_id": user_id.trim(), "level": level});
+            let body = json!({"user_id": user_id, "level": level});
             let value = self.write_json("PUT", &path, &body).await?;
             decode_grant(&value).map_err(|detail| SessionError::DeliveryUncertain {
                 detail: format!("unreadable acknowledgement from {path}: {detail}"),
@@ -338,8 +341,8 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<(), SessionError> {
         let result = async {
             validate_identifier(session_id)?;
-            validate_grantee(user_id)?;
-            let path = format!("/v1/sessions/{session_id}/permissions/{}", user_id.trim());
+            let user_id = grantee_id(user_id)?;
+            let path = format!("/v1/sessions/{session_id}/permissions/{user_id}");
             self.write(self.prepare("DELETE", &path, &[], None)?)
                 .await
                 .map(|_| ())
@@ -493,9 +496,30 @@ mod tests {
     }
 
     #[test]
+    fn recipient_length_counts_unicode_scalars_and_preserves_identity() {
+        let name = "界".repeat(128);
+        let padded = format!(" {name} ");
+        assert_eq!(grantee_id(&padded).unwrap(), name);
+        assert!(grantee_id(&format!("{name}a")).is_err());
+        assert_eq!(grantee_id(PUBLIC_GRANTEE).unwrap(), PUBLIC_GRANTEE);
+        assert_eq!(grantee_id(" Alice ").unwrap(), "Alice");
+        assert_eq!(grantee_id("__PUBLIC__").unwrap(), "__PUBLIC__");
+    }
+
+    #[test]
     fn bad_grantees_and_levels_send_nothing() {
         let core = connected(RouteTransport::local());
-        for (user, level) in [("", 1), ("a/b", 1), ("a b", 1), ("ok", 4), ("ok", 0)] {
+        let too_long = "a".repeat(129);
+        for (user, level) in [
+            ("", 1),
+            ("a/b", 1),
+            ("a b", 1),
+            ("ok", 4),
+            ("ok", 0),
+            (&too_long, 1),
+            (" __public__", 1),
+            ("__public__\u{a0}", 2),
+        ] {
             assert!(matches!(
                 block_on(core.grant_session_access("conv_a", user, level)),
                 Err(SessionError::InvalidIdentifier { .. })

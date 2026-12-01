@@ -121,7 +121,7 @@ public struct AutomationShareSheet: View {
               .onSubmit(submit)
               .accessibilityIdentifier("automation-share-add-person")
             Button("Add", action: submit)
-              .disabled(newPerson.trimmingCharacters(in: .whitespaces).isEmpty)
+              .disabled(newPerson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               .accessibilityIdentifier("automation-share-add")
           }
           .disabled(state.isSaving)
@@ -160,9 +160,8 @@ public struct AutomationShareSheet: View {
   }
 
   private func submit() {
-    let person = newPerson.trimmingCharacters(in: .whitespaces)
-    guard !person.isEmpty else { return }
-    add(person)
+    guard !newPerson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    add(newPerson)
     newPerson = ""
   }
 }

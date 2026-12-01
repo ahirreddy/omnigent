@@ -111,7 +111,7 @@ public struct ShareSheet: View {
             .fixedSize()
             .accessibilityIdentifier("share-add-role")
             Button("Add", action: add)
-              .disabled(newPrincipal.trimmingCharacters(in: .whitespaces).isEmpty)
+              .disabled(newPrincipal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               .accessibilityIdentifier("share-add")
           }
           .disabled(actions.addGrant == nil || state.blockedReason != nil)
@@ -189,9 +189,10 @@ public struct ShareSheet: View {
   }
 
   private func add() {
-    let principal = newPrincipal.trimmingCharacters(in: .whitespaces)
-    guard !principal.isEmpty, let addGrant = actions.addGrant else { return }
-    addGrant(principal, newRole)
+    guard !newPrincipal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let addGrant = actions.addGrant
+    else { return }
+    addGrant(newPrincipal, newRole)
     newPrincipal = ""
   }
 }

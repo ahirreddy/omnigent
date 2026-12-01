@@ -1827,8 +1827,8 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
         user_id: &str,
     ) -> Result<(), SessionError> {
-        super::share::validate_grantee(user_id)?;
-        let body = json!({"user_id": user_id.trim(), "level": LEVEL_READ});
+        let user_id = super::share::grantee_id(user_id)?;
+        let body = json!({"user_id": user_id, "level": LEVEL_READ});
         self.write_json("PUT", path, &body).await.map(|_| ())
     }
 
@@ -1866,8 +1866,8 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
         user_id: &str,
     ) -> Result<(), SessionError> {
-        super::share::validate_grantee(user_id)?;
-        let path = format!("{path}/{}", user_id.trim());
+        let user_id = super::share::grantee_id(user_id)?;
+        let path = format!("{path}/{user_id}");
         self.write(self.prepare("DELETE", &path, &[], None)?)
             .await
             .map(|_| ())
