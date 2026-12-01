@@ -1,11 +1,15 @@
-#if os(macOS)
-  import AppKit
+#if os(macOS) || os(iOS)
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
 
-  enum MacComposerTint {
+  enum ComposerTextTint {
     /// Changes only mismatched color runs, preserving text, selection and typing attributes.
     static func apply(
       _ tokens: [ComposerTokens.Token], to storage: NSMutableAttributedString,
-      accent: NSColor, base: NSColor = .textColor
+      accent: PlatformColor, base: PlatformColor
     ) {
       let draft = storage.string
       var cursor = draft.startIndex
@@ -26,15 +30,15 @@
     }
 
     private static func color(
-      _ storage: NSMutableAttributedString, _ range: NSRange, _ foreground: NSColor,
-      _ background: NSColor?
+      _ storage: NSMutableAttributedString, _ range: NSRange, _ foreground: PlatformColor,
+      _ background: PlatformColor?
     ) {
       guard range.length > 0 else { return }
       unsafe storage.enumerateAttributes(in: range) { attributes, run, _ in
-        if attributes[.foregroundColor] as? NSColor != foreground {
+        if attributes[.foregroundColor] as? PlatformColor != foreground {
           storage.addAttribute(.foregroundColor, value: foreground, range: run)
         }
-        if attributes[.backgroundColor] as? NSColor != background {
+        if attributes[.backgroundColor] as? PlatformColor != background {
           if let background {
             storage.addAttribute(.backgroundColor, value: background, range: run)
           } else {

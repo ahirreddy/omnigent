@@ -22,28 +22,43 @@ struct ComposerDraftInput: View {
         MacComposerTextEditor(
           text: $draft, source: source, style: style, placeholder: placeholder,
           minLines: minLines, maxLines: maxLines,
-          focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 })
-        ) { key, modifiers, atBoundary, undoManager in
-          switch key {
-          case .return: keyboard().handleReturn(modifiers)
-          case .tab: keyboard().handleTab(key, modifiers: modifiers)
-          case .upArrow, .downArrow:
-            keyboard().handleArrow(
-              key, modifiers: modifiers, atBoundary: atBoundary, editor: pasted)
-          case .escape: keyboard().handleEscape()
-          case .delete:
-            actions.deleteLastMention(
-              draft: draft, state: state, modifiers: modifiers, undoManager: undoManager)
-          default: .ignored
-          }
-        }
+          focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 }),
+          shortcut: shortcut
+        )
         .frame(maxWidth: .infinity)
       } else {
         growingInput
       }
+    #elseif os(iOS)
+      GrowingTextEditor(
+        text: draft, style: style, placeholder: placeholder, minLines: minLines, maxLines: maxLines
+      ) {
+        TouchComposerTextEditor(
+          text: $draft, source: source, style: style,
+          focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 }),
+          shortcut: shortcut)
+      }
     #else
       growingInput
     #endif
+  }
+
+  private func shortcut(
+    _ key: KeyEquivalent, _ modifiers: EventModifiers,
+    _ atBoundary: Bool, _ undoManager: UndoManager?
+  ) -> KeyPress.Result {
+    switch key {
+    case .return: keyboard().handleReturn(modifiers)
+    case .tab: keyboard().handleTab(key, modifiers: modifiers)
+    case .upArrow, .downArrow:
+      keyboard().handleArrow(
+        key, modifiers: modifiers, atBoundary: atBoundary, editor: pasted)
+    case .escape: keyboard().handleEscape()
+    case .delete:
+      actions.deleteLastMention(
+        draft: draft, state: state, modifiers: modifiers, undoManager: undoManager)
+    default: .ignored
+    }
   }
 
   private var growingInput: some View {

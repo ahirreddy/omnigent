@@ -170,14 +170,14 @@
       let accent = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.9, alpha: 1)
       let base = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1)
       let tokens = ComposerTokens(draft: draft, source: source).tokens
-      MacComposerTint.apply(tokens, to: storage, accent: accent, base: base)
+      ComposerTextTint.apply(tokens, to: storage, accent: accent, base: base)
       #expect(attribute(.backgroundColor, at: 0) == nil)
       #expect(attribute(.foregroundColor, at: range.location) as? NSColor == accent)
       #expect(
         attribute(.backgroundColor, at: NSMaxRange(range) - 1) as? NSColor
           == accent.withAlphaComponent(0.12))
       #expect(attribute(.backgroundColor, at: NSMaxRange(range)) == nil)
-      MacComposerTint.apply([], to: storage, accent: accent, base: base)
+      ComposerTextTint.apply([], to: storage, accent: accent, base: base)
       #expect(attribute(.backgroundColor, at: range.location) == nil)
       #expect(attribute(.foregroundColor, at: range.location) as? NSColor == base)
       #expect(attribute(.kern, at: range.location) as? Int == 2)

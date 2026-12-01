@@ -208,7 +208,7 @@
         }
         let tokens = ComposerTokens(draft: storage.string, source: parent.source).tokens
         if hadTokens || !tokens.isEmpty || styleChanged {
-          MacComposerTint.apply(
+          ComposerTextTint.apply(
             tokens, to: storage, accent: NSColor(parent.accent), base: baseColor ?? .textColor)
         }
         hadTokens = !tokens.isEmpty
