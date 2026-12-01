@@ -178,9 +178,9 @@
       #expect(try shownString(screen).contains("Check this"))
       // Hide is the first button inside the newly opened comments panel.
       let hide = try #require(screen.appKitButtons.first { !originalButtons.contains($0) })
-      try screen.click(hide)
-      await flush(screen)
-      #expect(!UserDefaults.standard.bool(forKey: "workspace.showsComments"))
+      _ = hide.accessibilityPerformPress()
+      #expect(
+        await settle(screen) { !UserDefaults.standard.bool(forKey: "workspace.showsComments") })
     }
 
     @Test("clicking a marked phrase selects its own comment while the gutter selects the first")

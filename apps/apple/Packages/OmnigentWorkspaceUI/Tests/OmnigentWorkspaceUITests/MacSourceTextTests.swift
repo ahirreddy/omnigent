@@ -84,6 +84,21 @@
         abs(rect.midY + source.textContainerOrigin.y - scroll.documentVisibleRect.midY)
           < WorkspaceTheme.lineHeight)
       #expect(source.string == text)
+
+      // VoiceOver may ask for children before the replacement document's layout pass.
+      let next = CodeTextView(preview: TextPreview(text: "short", lineCount: 1), markedLine: 1)
+      scroll.show(
+        MacSourceText(
+          viewer: next, font: CodeTypography.shared.nativeFont(size: 12),
+          gutterFont: CodeTypography.shared.nativeFont(size: 11),
+          lineHeight: WorkspaceTheme.lineHeight), scheme: .dark)
+      let oldRows =
+        source.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement } ?? []
+      #expect(!oldRows.contains { $0.accessibilityIdentifier() == "workspace.code.line.400" })
+      await flush(screen)
+      let newRows =
+        source.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement } ?? []
+      #expect(newRows.contains { $0.accessibilityIdentifier() == "workspace.code.line.1" })
     }
 
   }

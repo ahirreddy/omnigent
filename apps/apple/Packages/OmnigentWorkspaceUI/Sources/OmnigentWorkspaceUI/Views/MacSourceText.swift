@@ -95,8 +95,9 @@
         || previous?.preview.language != viewer.preview.language
         || previous?.preview.skipHighlighting != viewer.preview.skipHighlighting
       if newText {
-        lines = MacSourceLines(viewer.lines)
+        visibleLines = 0..<0
         rowElements.removeAll()
+        lines = MacSourceLines(viewer.lines)
       }
       if styleChanged {
         applyStyle(next, scheme: scheme, newText: newText)
