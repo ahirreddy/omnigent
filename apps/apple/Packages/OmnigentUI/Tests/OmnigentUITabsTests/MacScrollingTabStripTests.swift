@@ -49,15 +49,17 @@
         mode.subviews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityIdentifier() == TabViewModeSwitch.identifier(.terminal)
         })
-      retained.needsLayout = false
+      // AppKit may re-layout every child when the strip changes width.
+      // A native label override lets this test detect a reconfigured button directly.
+      retained.setAccessibilityLabel("Retained label")
       update("two", actions: current.actions)
-      #expect(!retained.needsLayout)
+      #expect(retained.accessibilityLabel() == "Retained label")
       terminal.performClick(nil)
       #expect(current.calls == ["view other terminal"])
       #expect(previous.calls.isEmpty)
       environment.colorScheme = environment.colorScheme == .dark ? .light : .dark
       update("two", actions: current.actions)
-      #expect(retained.needsLayout)
+      #expect(retained.accessibilityLabel() == "Other")
       var withoutMode = current.actions
       withoutMode.setViewMode = nil
       update("two", actions: withoutMode)
