@@ -22,6 +22,34 @@
       return (controls, window)
     }
 
+    @Test("An expanded table keeps its two export controls and updates the copied content")
+    func expandedExportControls() throws {
+      let (controls, window) = try inlineTable()
+      defer { window.close() }
+      let copy = try #require(controls.buttons[.copy])
+      let expand = try #require(controls.buttons[.expand])
+      var expanded = false
+      controls.onExpand = { expanded = true }
+      expand.sendActions(for: .primaryActionTriggered)
+      #expect(expanded)
+      controls.showsExpand = false
+      let exposed = try #require(controls.accessibilityElements as? [UIButton])
+      #expect(
+        exposed.map(\.accessibilityIdentifier) == [
+          "markdown.table.copy", "markdown.table.download",
+        ])
+      #expect(expand.isHidden)
+      controls.table = MarkdownTable(
+        header: [AttributedString("Updated")], rows: [], alignments: [.leading])
+      let actions = try #require(copy.menu?.children as? [UIAction])
+      let tsv = try #require(actions.first { $0.title == "Copy as TSV" })
+      copy.sendAction(tsv)
+      #expect(UIPasteboard.general.string == "Updated\n")
+      controls.showsExpand = true
+      #expect(!expand.isHidden)
+      #expect(controls.buttons[.copy] === copy)
+    }
+
     @Test(
       "Narrow inline tables keep three full touch targets in reading order",
       arguments: [false, true])

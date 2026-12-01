@@ -4,22 +4,30 @@
 
   /// The drawn table's toolbar. Its expanded grid is created when the reader opens it.
   final class MessageTextTableControls: UIView {
-    private let table: MarkdownTable
+    var table: MarkdownTable
+    var onExpand: (() -> Void)?
+    private var symbolSize: CGFloat?
+    private var symbolColor: UIColor?
+    var showsExpand = true {
+      didSet {
+        guard oldValue != showsExpand else { return }
+        buttons[.expand]?.isHidden = !showsExpand
+        setReadingOrder()
+        setNeedsLayout()
+      }
+    }
     private let environment: TranscriptTableEnvironment
     private var overflow: UIScrollView?
     private(set) var buttons: [MarkdownTableControl: UIButton] = [:]
 
-    init(table: MarkdownTable, environment: TranscriptTableEnvironment, palette: MessageTextPalette)
-    {
+    init(
+      table: MarkdownTable, environment: TranscriptTableEnvironment, size: CGFloat, tint: UIColor
+    ) {
       self.table = table
       self.environment = environment
       super.init(frame: .zero)
-      let symbol = UIImage.SymbolConfiguration(pointSize: palette.style.ramp.body)
       for control in MarkdownTableControl.allCases {
         let button = UIButton(type: .system)
-        button.setImage(
-          UIImage(systemName: control.systemImage, withConfiguration: symbol), for: .normal)
-        button.tintColor = palette.secondary
         button.accessibilityLabel = control.label
         button.accessibilityIdentifier = control.identifier
         button.addInteraction(UIToolTipInteraction(defaultToolTip: control.label))
@@ -39,7 +47,36 @@
         buttons[control] = button
         addSubview(button)
       }
-      accessibilityElements = MarkdownTableControl.allCases.compactMap { buttons[$0] }
+      setReadingOrder()
+      updateSymbols(size: size, tint: tint)
+    }
+
+    convenience init(
+      table: MarkdownTable, environment: TranscriptTableEnvironment, palette: MessageTextPalette
+    ) {
+      self.init(
+        table: table, environment: environment, size: palette.style.ramp.body,
+        tint: palette.secondary)
+    }
+
+    func updateSymbols(size: CGFloat, tint: UIColor) {
+      guard size != symbolSize || symbolColor != tint else { return }
+      symbolSize = size
+      symbolColor = tint
+      let symbol = UIImage.SymbolConfiguration(pointSize: size)
+      for (control, button) in buttons {
+        button.setImage(
+          UIImage(systemName: control.systemImage, withConfiguration: symbol), for: .normal)
+        button.tintColor = tint
+      }
+    }
+
+    private func setReadingOrder() {
+      accessibilityElements =
+        MarkdownTableControl.allCases.compactMap { control in
+          guard let button = buttons[control], !button.isHidden else { return nil }
+          return button
+        } as [UIButton]
     }
 
     required init?(coder: NSCoder) { nil }
@@ -51,7 +88,12 @@
         ?? (effectiveUserInterfaceLayoutDirection == .rightToLeft)
       guard bounds.width > 0 else { return }
       let canvas = CGRect(
-        x: 0, y: 0, width: max(bounds.width, MessageTextMetrics.tableControlsWidth),
+        x: 0, y: 0,
+        width: max(
+          bounds.width,
+          (showsExpand ? MarkdownTableControl.expand : .download).frame(
+            in: .zero, rightToLeft: false
+          ).maxX),
         height: bounds.height)
       if canvas.width > bounds.width {
         let scroll = overflow ?? makeScroll()
@@ -89,6 +131,10 @@
     }
 
     private func expand() {
+      if let onExpand {
+        onExpand()
+        return
+      }
       weak var presented: UIViewController?
       let content = ExpandedTable(table: table) { presented?.dismiss(animated: true) }
         .transformEnvironment(\.self) { [values = environment.values] own in
