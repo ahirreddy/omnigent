@@ -91,6 +91,7 @@
       private var ids: [RowID] = []
       private var environment = EnvironmentValues()
       private var navigationFonts = MacSidebarNavigationCell.Fonts()
+      private var committedRow = -1
       private var select: (SidebarDestination?) -> Void = { _ in }
       private var rename: (Set<SidebarDestination>) -> Void = { _ in }
       private var quickActions = true
@@ -107,24 +108,17 @@
         rename = list.rename
         let next = list.rows.map(\.id)
         rows = list.rows
-        if ids.isEmpty {
+        let previousRow = table.selectedRow
+        if ids != next {
+          let previous = ids
           ids = next
-          table.reloadData()
-        } else {
-          let changes = MacTableRowChanges(from: ids, to: next)
-          ids = next
-          changes.apply(to: table)
+          if previous.isEmpty {
+            table.reloadData()
+          } else {
+            MacTableRowChanges(from: previous, to: next).apply(to: table)
+          }
         }
-        let selected = list.selection.flatMap { value in
-          // A folder's active new-session page follows the global New session command.
-          if value == .newSession { return rows.lastIndex { $0.destination == value } }
-          return rows.firstIndex { $0.destination == value }
-        }
-        if table.selectedRow != (selected ?? -1) {
-          table.selectRowIndexes(
-            selected.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
-          if let selected { table.scrollRowToVisible(selected) }
-        }
+        syncSelection(list.selection, in: table, shifted: table.selectedRow != previousRow)
         table.enumerateAvailableRowViews { rowView, index in
           guard self.rows.indices.contains(index) else { return }
           if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
@@ -139,6 +133,25 @@
         }
       }
 
+      // AppKit selects inside mouse tracking, before notifying the binding. A redraw with
+      // the same destination must leave that pending click alone.
+      private func syncSelection(
+        _ destination: SidebarDestination?, in table: NSTableView, shifted: Bool
+      ) {
+        let selected = destination.flatMap { value in
+          // A folder's active new-session page follows the global New session command.
+          if value == .newSession { return rows.lastIndex { $0.destination == value } }
+          return rows.firstIndex { $0.destination == value }
+        }
+        let row = selected ?? -1
+        guard shifted || committedRow != row else { return }
+        committedRow = row
+        guard table.selectedRow != row else { return }
+        table.selectRowIndexes(
+          selected.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
+        if let selected { table.scrollRowToVisible(selected) }
+      }
+
       func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
       func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -146,11 +159,11 @@
       }
 
       func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !applying, let table = notification.object as? NSTableView,
-          rows.indices.contains(table.selectedRow),
-          let destination = rows[table.selectedRow].destination
-        else { return }
-        select(destination)
+        guard !applying, let table = notification.object as? NSTableView else { return }
+        committedRow = table.selectedRow
+        if rows.indices.contains(committedRow), let destination = rows[committedRow].destination {
+          select(destination)
+        }
       }
 
       func tableView(

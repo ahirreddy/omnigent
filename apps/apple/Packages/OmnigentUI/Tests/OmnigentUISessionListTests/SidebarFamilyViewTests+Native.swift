@@ -89,6 +89,8 @@
       collapsed.performClick(nil)
       #expect(await screen.waitUntil { cell("impl") != nil && cell("review") != nil })
       #expect(spy.selection == .session("coord"))
+      spy.selection = .session("solo")
+      #expect(await screen.waitUntil { table.selectedRow == table.row(for: solo) })
     }
   }
 #endif
