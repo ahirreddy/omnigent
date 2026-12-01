@@ -68,9 +68,10 @@ struct CLIBlocks: View {
   private(set) var size = CLIFontSize()
 
   var body: some View {
+    let cursorIndex = cursor ? blocks.lastSourceIndex : nil
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-        CLIMarkdownBlockView(block: block, cursor: cursor && index == blocks.count - 1)
+        CLIMarkdownBlockView(block: block, cursor: index == cursorIndex)
           .padding(.top, index == 0 ? 0 : gap(before: block))
       }
       if cursor, blocks.isEmpty { CLIMarkdownBlockView(block: .paragraph(""), cursor: true) }
@@ -114,7 +115,7 @@ private struct CLIMarkdownBlockView: View {
     case .html(let raw):
       Text(withCursor(AttributedString(raw)))
         .fixedSize(horizontal: false, vertical: true)
-    case .image, .video:
+    case .image, .videos:
       Text(withCursor(colored(block.mediaLabel(namingSource: true), palette.dim)))
         .fixedSize(horizontal: false, vertical: true)
     case .math(let tex):

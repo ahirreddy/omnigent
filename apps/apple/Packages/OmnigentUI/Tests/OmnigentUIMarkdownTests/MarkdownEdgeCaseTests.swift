@@ -1,5 +1,6 @@
 #if os(macOS)
   import Foundation
+  import OmnigentWorkspaceUI
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -73,6 +74,41 @@
         MathBlockView(tex: "x^2").environment(\.markdownBlockIsOpen, true))
       defer { screen.close() }
       #expect(try screen.shows("x\u{00B2}"))
+    }
+
+    @Test(
+      "A recording link opens the file from its sentence above the scrollable previews",
+      arguments: [MessageTextRenderer.swiftUI, .textKit])
+    func recordingLinkInSentence(renderer: MessageTextRenderer) async throws {
+      let source = "[Before](a.webm) and [after](b.mov) work."
+      let blocks = MarkdownParser.parse(source)
+      guard case .paragraph(let text) = blocks.first else {
+        Issue.record("Expected the original linked sentence before the players")
+        return
+      }
+      #expect(String(text.characters) == "Before and after work.")
+      var opened: [WorkspaceFileTarget] = []
+      let links = WorkspaceFileLinks(
+        root: { "/work" }, home: { nil },
+        listFolder: { _ in WorkspaceFolderListing(files: ["a.webm", "b.mov"]) },
+        videoSource: SampleWorkspaceDataSource(), open: { opened.append($0) })
+      let screen = transcriptScreen(
+        MessageMarkdown(text: source)
+          .environment(\.messageTextRenderer, renderer)
+          .environment(\.workspaceFileLinks, links),
+        width: 320, height: 400)
+      defer { screen.close() }
+      try await letTasksRun(screen)
+      try screen.click(CGPoint(x: 12, y: 10))
+      #expect(opened == [WorkspaceFileTarget(path: "a.webm")])
+      let scroll = try #require(
+        screen.allViews.compactMap { $0 as? NSScrollView }.first {
+          if let document = $0.documentView {
+            return document.frame.width > $0.contentSize.width + 100
+          }
+          return false
+        })
+      #expect(scroll.contentSize.width <= 320)
     }
 
     @Test("A cited workspace file opens in the app, once its folder's listing shows it")

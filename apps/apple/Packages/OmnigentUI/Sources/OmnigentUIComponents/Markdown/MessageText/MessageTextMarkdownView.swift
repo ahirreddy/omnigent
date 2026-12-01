@@ -32,7 +32,10 @@
           split.cited.map { links.link(for: $0) }
         } ?? []
       let code = MessageCodeFont()
-      let last = split.pieces.last?.id
+      let last = split.pieces.last { piece in
+        if case .block(.videos) = piece.content { return false }
+        return true
+      }?.id
       // The open block's math typesets once it closes.
       let math = split.pieces.flatMap { mathTypeset(in: $0, isOpen: $0.id == last) }
       VStack(alignment: .leading, spacing: 0) {

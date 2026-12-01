@@ -56,7 +56,7 @@ nonisolated struct MessageTextSplit {
     #else
       case .table(let table): MessageTableColumns.fits(table, ramp: ramp)
     #endif
-    case .image, .math, .video: false
+    case .image, .math, .videos: false
     }
   }
 }
@@ -112,7 +112,7 @@ nonisolated extension MarkdownBlock {
           }
         case .quote(let inner): visit(inner)
         case .list(_, _, let items): for item in items { visit(item.blocks) }
-        case .heading, .code, .table, .rule, .html, .image, .math, .video: break
+        case .heading, .code, .table, .rule, .html, .image, .math, .videos: break
         }
       }
     }
@@ -140,7 +140,7 @@ extension MarkdownBlock {
       table.header = table.header.map { links.linking($0) }
       table.rows = table.rows.map { $0.map { links.linking($0) } }
       return .table(table)
-    case .code, .rule, .html, .image, .math, .video:
+    case .code, .rule, .html, .image, .math, .videos:
       return self
     }
   }

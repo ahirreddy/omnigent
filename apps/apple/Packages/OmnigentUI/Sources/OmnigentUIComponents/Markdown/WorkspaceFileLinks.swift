@@ -375,20 +375,22 @@ nonisolated extension MarkdownBlock {
         if seen.insert(path).inserted { result.append(path) }
       }
     }
-    func visit(_ blocks: [MarkdownBlock]) {
-      for block in blocks {
-        switch block {
-        case .paragraph(let text), .heading(_, let text): add(text)
-        case .quote(let inner): visit(inner)
-        case .list(_, _, let items):
-          for item in items { visit(item.blocks) }
-        case .table(let table):
-          for cell in table.header + table.rows.flatMap(\.self) { add(cell) }
-        case .code, .rule, .html, .image, .math, .video: break
-        }
+    visitInlineText(in: blocks, add)
+    return result
+  }
+
+  /// Visits all rendered inline text in document order, including nested containers and tables.
+  static func visitInlineText(in blocks: [MarkdownBlock], _ visit: (AttributedString) -> Void) {
+    for block in blocks {
+      switch block {
+      case .paragraph(let text), .heading(_, let text): visit(text)
+      case .quote(let inner): visitInlineText(in: inner, visit)
+      case .list(_, _, let items): for item in items { visitInlineText(in: item.blocks, visit) }
+      case .table(let table):
+        for cell in table.header { visit(cell) }
+        for row in table.rows { for cell in row { visit(cell) } }
+      case .code, .rule, .html, .image, .math, .videos: break
       }
     }
-    visit(blocks)
-    return result
   }
 }

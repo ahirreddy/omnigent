@@ -43,9 +43,8 @@ nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
   case html(String)
   /// A workspace, embedded, or host-readable PR image.
   case image(source: String, alt: String)
-  /// A link alone in its paragraph to a recording: a workspace video or a direct `http(s)` video
-  /// file, drawn as a compact player.
-  case video(source: String, title: String)
+  /// The message’s linked recordings in first-mention order.
+  case videos([MarkdownVideoLink])
   /// Display math, as TeX.
   case math(String)
 }
@@ -58,8 +57,7 @@ nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
 /// link once the file is known to exist; anything else renders as plain text. Remote images are
 /// never fetched; they render as their alt text, linked when the source is `http(s)`. An image
 /// alone in its paragraph from the workspace or a `data:` URL becomes an ``MarkdownBlock/image``
-/// block, and a link alone in its paragraph to a video a ``MarkdownBlock/video`` block. Raw HTML
-/// is shown verbatim.
+/// block. Linked recordings get a separate preview row after the text. Raw HTML is shown verbatim.
 nonisolated enum MarkdownParser {
   static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
   /// Quotes and lists deeper than this draw as text: each level costs layout and width.
@@ -70,7 +68,7 @@ nonisolated enum MarkdownParser {
     let replies = QuestionReplyMarkdown.replies(in: text)
     if !replies.isEmpty { return QuestionReplyMarkdown.blocks(replies) }
     let document = Document(parsing: MarkdownMath.delimited(text), options: [.disableSmartOpts])
-    return blocks(document.children)
+    return MarkdownVideoLink.appendingRow(to: blocks(document.children), source: text)
   }
 
   static func safeURL(_ destination: String?) -> URL? {
@@ -93,7 +91,7 @@ nonisolated enum MarkdownParser {
   static func block(_ markup: any Markup) -> MarkdownBlock? {
     switch markup {
     case let paragraph as Paragraph:
-      return soleImage(paragraph) ?? soleVideo(paragraph) ?? .paragraph(inline(paragraph.children))
+      return soleImage(paragraph) ?? .paragraph(inline(paragraph.children))
     case let heading as Heading:
       return .heading(level: heading.level, text: inline(heading.children))
     case let code as CodeBlock:
@@ -140,15 +138,6 @@ nonisolated enum MarkdownParser {
       let source = image.source, MarkdownImageSource(source) != nil
     else { return nil }
     return .image(source: source, alt: String(inline(image.children).characters))
-  }
-
-  /// A video block for a paragraph holding only one link to a recording (the web's chat
-  /// `VideoPlayer`).
-  private static func soleVideo(_ paragraph: Paragraph) -> MarkdownBlock? {
-    guard paragraph.childCount == 1, let link = paragraph.child(at: 0) as? Markdown.Link,
-      let destination = link.destination, MarkdownVideoSource(destination) != nil
-    else { return nil }
-    return .video(source: destination, title: String(inline(link.children).characters))
   }
 
   private static func container(_ markup: any Markup) -> MarkdownBlock? {
@@ -244,16 +233,23 @@ nonisolated enum MarkdownParser {
     switch markup {
     case let link as Markdown.Link:
       var span = inline(link.children)
+      span[MarkdownVideoLink.self] = nil
       if link.destination == PromptCommand.destination {
         span[PromptCommandAttribute.self] = true
         return span
       }
       if span.characters.isEmpty { span = AttributedString(link.destination ?? "") }
-      if let url = safeURL(link.destination) {
+      let video = link.destination.flatMap(MarkdownVideoSource.init)
+      if case .remote(let url) = video {
+        span = MarkdownAutolink.link(span, to: url)
+      } else if let url = safeURL(link.destination) {
         span = MarkdownAutolink.link(span, to: url)
       } else if let path = WorkspacePaths.linkedPath(link.destination) {
         span[WorkspacePathAttribute.self] = path
         span[WorkspacePathIsExplicitAttribute.self] = true
+      }
+      if let video {
+        span[MarkdownVideoLink.self] = MarkdownVideoLink(video, title: String(span.characters))
       }
       return span
     case let image as Markdown.Image:
@@ -370,7 +366,8 @@ final class MarkdownRenderMemo {
     if text == self.text { return blocks }
     blocks =
       isStreaming
-      ? stream.elements(for: MarkdownMath.delimited(text))
+      ? MarkdownVideoLink.appendingRow(
+        to: stream.elements(for: MarkdownMath.delimited(text)), source: text)
       : MarkdownCache.shared.blocks(for: text)
     self.text = text
     return blocks

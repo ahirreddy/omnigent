@@ -60,7 +60,7 @@ nonisolated extension CLITextBuilder {
       return unit(plain("\u{2014}\u{2014}\u{2014}", color: context.color), indent: context.indent)
     case .html(let raw):
       return unit(plain(raw, color: context.color), indent: context.indent)
-    case .image, .video:
+    case .image, .videos:
       return unit(
         plain(block.mediaLabel(namingSource: true), color: palette.dim), indent: context.indent)
     case .math(let tex):

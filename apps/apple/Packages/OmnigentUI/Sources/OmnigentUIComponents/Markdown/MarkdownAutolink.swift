@@ -31,7 +31,12 @@ nonisolated enum MarkdownAutolink {
     var rest = text.startIndex
     for address in addresses(in: text) {
       result.append(AttributedString(String(text[rest..<address.range.lowerBound])))
-      result.append(link(AttributedString(String(text[address.range])), to: address.url))
+      let title = String(text[address.range])
+      var linked = link(AttributedString(title), to: address.url)
+      if MarkdownVideoSource.isVideoName(address.url.path()) {
+        linked[MarkdownVideoLink.self] = MarkdownVideoLink(.remote(address.url), title: title)
+      }
+      result.append(linked)
       rest = address.range.upperBound
     }
     result.append(AttributedString(String(text[rest...])))

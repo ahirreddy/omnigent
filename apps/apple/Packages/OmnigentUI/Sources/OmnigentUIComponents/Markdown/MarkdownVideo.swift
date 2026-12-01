@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Where a recording a message links to plays from (the web's `isVideoFile` and
 /// `isRemoteVideoUrl`): a workspace file, or a direct `http(s)` link to a video file.
-nonisolated enum MarkdownVideoSource: Hashable {
+nonisolated enum MarkdownVideoSource: Hashable, Sendable {
   /// A workspace file, as cited.
   case workspace(String)
   /// A video file on the web.
@@ -14,7 +14,8 @@ nonisolated enum MarkdownVideoSource: Hashable {
   static let extensions: Set<String> = ["mp4", "webm", "mov", "m4v", "ogv"]
 
   init?(_ destination: String) {
-    if let url = MarkdownParser.safeURL(destination) {
+    let address = destination.hasPrefix("//") ? "https:" + destination : destination
+    if let url = MarkdownParser.safeURL(address) {
       guard url.scheme?.lowercased() != "mailto", Self.isVideoName(url.path()) else {
         return nil
       }
@@ -29,61 +30,78 @@ nonisolated enum MarkdownVideoSource: Hashable {
 
   /// Whether a path or URL path names a video, read up to a `?` or `#`.
   static func isVideoName(_ path: String) -> Bool {
-    let name = path.split(separator: "/").last.map(String.init) ?? path
-    let base = name.split(separator: "?", maxSplits: 1).first.map(String.init) ?? name
-    let file = base.split(separator: "#", maxSplits: 1).first.map(String.init) ?? base
-    guard let dot = file.lastIndex(of: "."), dot != file.startIndex else { return false }
+    let path = path.prefix { $0 != "?" && $0 != "#" }
+    guard let file = path.split(separator: "/", omittingEmptySubsequences: false).last,
+      let dot = file.lastIndex(of: "."), dot != file.startIndex
+    else { return false }
     return extensions.contains(file[file.index(after: dot)...].lowercased())
   }
 }
 
 nonisolated extension MarkdownBlock {
-  /// How an image or a video block reads as text where it isn't drawn: `[Image: alt]` or
-  /// `[Video: title]`, naming the source instead of empty text when `namingSource`.
+  /// Text-only renderers label images and linked recordings.
   func mediaLabel(namingSource: Bool) -> String {
-    let (kind, text, source) =
-      switch self {
-      case .image(let source, let alt): ("Image", alt, source)
-      case .video(let source, let title): ("Video", title, source)
-      default: ("Media", "", "")
-      }
-    let shown = text.isEmpty && namingSource ? source : text
-    return shown.isEmpty ? "[\(kind)]" : "[\(kind): \(shown)]"
+    switch self {
+    case .image(let source, let alt):
+      let name = alt.isEmpty && namingSource ? source : alt
+      return name.isEmpty ? "[Image]" : "[Image: \(name)]"
+    case .videos(let videos):
+      return videos.map { "[Video: \($0.title)]" }.joined(separator: " ")
+    default: return "[Media]"
+    }
   }
 }
 
-/// A recording a message links to, as the web's compact chat player: a workspace video streams
-/// through the session's workspace and its name opens the file viewer; a remote one plays from
-/// its URL. A link that can't play here shows as its title.
-struct MarkdownVideoView: View {
-  let source: String
-  let title: String
-
+/// Plays recordings side by side beneath the message that linked them.
+struct MarkdownVideoRow: View {
+  let videos: [MarkdownVideoLink]
   @Environment(\.workspaceFileLinks) private var links
 
   var body: some View {
-    switch MarkdownVideoSource(source) {
-    case .remote(let url):
-      RemoteVideoView(url: url, title: title.isEmpty ? "Video recording" : title)
-    case .workspace(let cited):
-      if let links, let videoSource = links.videoSource, let path = links.videoPath(cited) {
-        WorkspaceVideoView(
-          path: path, source: videoSource, download: links.downloadVideo, compact: true,
-          title: title
-        ) {
-          links.open(WorkspaceFileTarget(path: path))
+    let playable = Self.playable(videos, with: links)
+    if !playable.isEmpty {
+      ScrollView(.horizontal) {
+        LazyHStack(alignment: .top, spacing: Theme.Spacing.medium) {
+          ForEach(playable, id: \.source) { video in
+            player(video)
+              .containerRelativeFrame(.horizontal) { width, _ in min(width, 320) }
+          }
         }
-      } else {
-        unplayable
       }
-    case nil:
-      unplayable
+      .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+      .accessibilityIdentifier("markdown.videos")
     }
   }
 
-  private var unplayable: some View {
-    Label(title.isEmpty ? source : title, systemImage: "video")
-      .foregroundStyle(.secondary)
-      .help(source)
+  /// The workspace listing must identify a file. Resolved aliases share its first preview.
+  static func playable(_ videos: [MarkdownVideoLink], with links: WorkspaceFileLinks?)
+    -> [MarkdownVideoLink]
+  {
+    var seen: Set<MarkdownVideoSource> = []
+    return videos.compactMap { video in
+      var source = video.source
+      if case .workspace(let cited) = source {
+        guard let links, links.videoSource != nil,
+          let target = links.target(for: cited, explicit: true), !target.isFolder,
+          links.videoPath(cited) != nil
+        else { return nil }
+        source = .workspace(target.path)
+      }
+      return seen.insert(source).inserted ? MarkdownVideoLink(source, title: video.title) : nil
+    }
+  }
+
+  @ViewBuilder private func player(_ video: MarkdownVideoLink) -> some View {
+    switch video.source {
+    case .remote(let url):
+      RemoteVideoView(url: url, title: video.title.isEmpty ? "Video recording" : video.title)
+    case .workspace(let path):
+      if let links, let source = links.videoSource {
+        WorkspaceVideoView(
+          path: path, source: source, download: links.downloadVideo, compact: true,
+          title: video.title
+        ) { links.open(WorkspaceFileTarget(path: path)) }
+      }
+    }
   }
 }

@@ -150,7 +150,7 @@ nonisolated struct MessageTextBuilder {
       rule(in: context)
     case .html(let raw):
       lines(raw, font: palette.codeFont, color: palette.secondary, in: context)
-    case .image, .video:
+    case .image, .videos:
       // The split keeps images, videos, display math and lists holding them out of the text;
       // this only draws blocks given to the builder directly.
       lines(

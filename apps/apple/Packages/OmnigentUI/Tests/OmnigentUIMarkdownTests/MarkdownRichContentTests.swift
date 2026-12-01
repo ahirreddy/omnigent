@@ -235,42 +235,81 @@ struct MarkdownImagesAndMathTests {
     }
   }
 
-  @Test("a link alone in its paragraph to a recording is a video block, as the web's player")
-  func videos() {
-    #expect(
-      MarkdownParser.parse("[Screen recording](demo.webm)") == [
-        .video(source: "demo.webm", title: "Screen recording")
-      ])
-    let signed = "https://cdn.example.com/run/clip.MP4?sig=abc#t=3"
-    #expect(MarkdownParser.parse("[clip](\(signed))") == [.video(source: signed, title: "clip")])
-    #expect(MarkdownVideoSource("file:///work/out/run.mov") == .workspace("/work/out/run.mov"))
-    for prose in [
-      "[notes](docs/notes.md)", "[image](https://example.com/a.png)",
-      "[mail](mailto:someone@example.com)", "[page](https://example.com/videos/)", "[dot](.mp4)",
-    ] {
-      if case .paragraph? = MarkdownParser.parse(prose).first {
-      } else {
-        Issue.record("\(prose) stays a paragraph")
-      }
-    }
-    #expect(MarkdownVideoSource.isVideoName("recordings/a.ogv"))
-    #expect(MarkdownVideoSource.isVideoName("a.m4v?raw"))
-    #expect(!MarkdownVideoSource.isVideoName("src/player.ts"))
-  }
+  @Test("Only actual recording links get previews after the complete linked message")
+  func videos() throws {
+    let signed = "https://cdn.example.com/clip.MP4?sig=abc#t=3"
+    let remote = try #require(URL(string: signed))
+    let source = """
+      See [the **before** clip](demo.webm) and [after](\(signed)) for details.
 
-  @Test("a recording link inside a sentence draws the player in its place, as the web's chat")
-  func videosInProse() {
-    let blocks = MarkdownParser.parse("See [the recording](demo.webm) for details.")
-    #expect(blocks.count == 3)
-    #expect(blocks.dropFirst().first == .video(source: "demo.webm", title: "the recording"))
-    guard case .paragraph(let before) = blocks.first, case .paragraph(let after) = blocks.last
-    else {
-      Issue.record("the text around the player stays")
+      > Repeat [the same file](demo.webm).
+
+      `[code](other.mp4)` and ![picture](https://example.com/image.mov)
+      """
+    let blocks = MarkdownParser.parse(source)
+    guard case .paragraph(let sentence) = blocks.first else {
+      Issue.record("Expected unbroken prose before the previews")
       return
     }
-    #expect(String(before.characters) == "See ")
-    #expect(String(after.characters) == " for details.")
-    #expect(MarkdownParser.parse("[a](a.mp4) and [b](b.mov)").count == 3)
+    #expect(String(sentence.characters) == "See the before clip and after for details.")
+    #expect(sentence.runs.contains { $0[WorkspacePathAttribute.self] == "demo.webm" })
+    #expect(sentence.runs.contains { $0.link == remote })
+    let row = MarkdownBlock.videos([
+      MarkdownVideoLink(.workspace("demo.webm"), title: "the before clip"),
+      MarkdownVideoLink(.remote(remote), title: "after"),
+    ])
+    #expect(blocks.count == 4 && blocks.last == row)
+    let split = MessageTextSplit(blocks, ramp: TypeRamp(body: 14))
+    #expect(split.pieces.count == 2)
+    if case .block(let last) = split.pieces.last?.content {
+      #expect(last == row)
+    } else {
+      Issue.record("The transcript text cell must host the player row after the prose")
+    }
+    #expect(MarkdownVideoSource("file:///work/out/run.mov") == .workspace("/work/out/run.mov"))
+  }
+
+  @Test("Streamed recording references and bare links keep one ordered row at the end")
+  func videosInProse() throws {
+    let bare = "https://example.com/b.webm"
+    let first = "- [Clip](a.mov)\n"
+    let memo = MarkdownRenderMemo()
+    for text in [first, first + "\nLater: " + bare, first + "\nLater: " + bare + "\n\nEnd"] {
+      let streamed = memo.blocks(for: text, isStreaming: true)
+      #expect(streamed == MarkdownParser.parse(text))
+      #expect(streamed.lastSourceIndex == streamed.count - 2)
+    }
+    let end = first + "\nLater: " + bare + "\n\nEnd"
+    let remote = try #require(URL(string: bare))
+    #expect(
+      MarkdownParser.parse(end).last
+        == .videos([
+          MarkdownVideoLink(.workspace("a.mov"), title: "Clip"),
+          MarkdownVideoLink(.remote(remote), title: bare),
+        ]))
+    for source in [
+      "[notes](docs/notes.md)", "[page](https://example.com/directory.mov/)",
+      "[https://example.com/a.mp4](https://example.com/docs)",
+      "[link](javascript:video.mp4)", "[dot](.mp4)", "`[code](a.mov)`",
+      first + String(repeating: "x", count: 5_001),
+      first + String(repeating: "x ", count: 25_000),
+    ] {
+      #expect(
+        !MarkdownParser.parse(source).contains { if case .videos = $0 { true } else { false } })
+    }
+  }
+
+  @Test("Only existing reachable workspace files can show a video preview")
+  func verifiedVideoFiles() async {
+    let links = WorkspaceFileLinks(
+      root: { "/work" }, home: { nil },
+      listFolder: { _ in WorkspaceFolderListing(files: ["demo.webm"], folders: ["folder.mov"]) },
+      videoSource: SampleWorkspaceDataSource(), open: { _ in })
+    let paths = ["demo.webm", "/work/demo.webm", "folder.mov", "absent.webm", "/elsewhere/a.mov"]
+    let videos = paths.map { MarkdownVideoLink(.workspace($0), title: $0) }
+    #expect(MarkdownVideoRow.playable(videos, with: links).isEmpty)
+    await links.check(paths.map { CitedPath(text: $0, explicit: true) })
+    #expect(MarkdownVideoRow.playable(videos, with: links) == [videos[0]])
   }
 
   @Test("display and inline math, as the web delimits them")

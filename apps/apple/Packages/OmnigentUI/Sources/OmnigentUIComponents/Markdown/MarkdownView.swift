@@ -88,11 +88,12 @@ struct MarkdownBlocksView: View {
   @Environment(\.markdownFillsWidth) private var fillsWidth
 
   var body: some View {
+    let openIndex = lastIsOpen ? blocks.lastSourceIndex : nil
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
         MarkdownBlockView(block: block)
           .transformEnvironment(\.markdownBlockIsOpen) { isOpen in
-            if lastIsOpen, index == blocks.count - 1 { isOpen = true }
+            if index == openIndex { isOpen = true }
           }
           .padding(
             .top,
@@ -166,8 +167,8 @@ struct MarkdownBlockView: View {
         .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
     case .math(let tex):
       MathBlockView(tex: tex)
-    case .video(let source, let title):
-      MarkdownVideoView(source: source, title: title)
+    case .videos(let videos):
+      MarkdownVideoRow(videos: videos)
     }
   }
 

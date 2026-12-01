@@ -219,7 +219,8 @@ extension LookFixtures {
   static var chatVideo: some View {
     let links = WorkspaceFileLinks(
       root: { "/work/app" }, home: { "/home/dev" },
-      listFolder: { _ in WorkspaceFolderListing(files: []) }, videoSource: LookChapteredSource(),
+      listFolder: { _ in WorkspaceFolderListing(files: ["sign-in.mp4"]) },
+      videoSource: LookChapteredSource(),
       downloadVideo: { _ in }, open: { _ in })
     let reply = """
       The sign-in flow passes now. Here is the run:
