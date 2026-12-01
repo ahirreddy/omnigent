@@ -112,9 +112,7 @@
       #expect(face.accessibilityValue?.contains("Unread") == true)
       #expect(face.accessibilityValue?.contains("Playing audio") == true)
       #expect(!screen.identifiers.contains("tab-close-item-3"))
-      cell.setHovered(true)
-      try await screen.activate("tab-close-item-3")
-      cell.setHovered(false)
+      try await checkLateControls(in: list, cell: cell, screen: screen, model: model)
       try await screen.activate("tab-view-mode-terminal")
       try await screen.activate("tab-terminal-item-3")
       let pin = try #require(face.accessibilityCustomActions?.first { $0.name == "Pin Tab" })
@@ -131,6 +129,32 @@
       #expect(
         list.acceptedDrop([TabReorderDrag(scope: scope, tab: "item-0").dragItem()], at: background)
           == nil)
+    }
+
+    private func checkLateControls(
+      in list: MobileTabStripList, cell: MobileTabStripCell, screen: InProcessWindow,
+      model: StripState
+    ) async throws {
+      #expect(
+        !cell.contentView.subviews.contains { $0.accessibilityIdentifier == "tab-close-item-3" })
+      cell.setHovered(true)
+      let close = try #require(screen.element("tab-close-item-3") as? UIButton)
+      try await screen.activate("tab-close-item-3")
+      cell.setHovered(false)
+      #expect(close.isHidden)
+      cell.setHovered(true)
+      #expect(try screen.element("tab-close-item-3") === close)
+      cell.setHovered(false)
+      let plain = try #require(list.cellForItem(at: IndexPath(item: 2, section: 0)))
+      #expect(plain.contentView.subviews.compactMap { $0 as? MobileTabStripMarks }.isEmpty)
+      model.tabs.tabs[4].status = .running
+      await screen.settle()
+      let status = try #require(
+        plain.contentView.subviews.compactMap { $0 as? MobileTabStripMarks }.first)
+      #expect(!status.isHidden)
+      model.tabs.tabs[4].status = .none
+      await screen.settle()
+      #expect(status.isHidden)
     }
 
     @Test("RTL tab controls mirror the pinned marks and actions follow a recycled cell")
