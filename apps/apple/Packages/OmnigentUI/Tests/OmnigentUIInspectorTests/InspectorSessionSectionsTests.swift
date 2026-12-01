@@ -25,13 +25,56 @@
       let screen = inspectorPanel([files])
       defer { screen.close() }
       #expect(try screen.shows("Changed Files"))
-      #expect(try screen.shows("new.swift"))
-      #expect(try screen.shows("src"))
-      #expect(try screen.shows("A"))
-      #expect(try screen.shows("D"))
-      #expect(try screen.shows("R"))
-      #expect(try screen.shows("M"))
+      let table = try #require(screen.allViews.compactMap { $0 as? MacSessionFileTable }.first)
+      let cells = (0..<table.numberOfRows).compactMap {
+        table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? MacSessionFileCell
+      }
+      let labels = cells.map { $0.subviews.compactMap { ($0 as? NSTextField)?.stringValue } }
+      #expect(
+        labels == [
+          ["A", "new.swift", "src"], ["D", "gone.swift", "src"],
+          ["R", "moved.swift", "src"], ["M", "edit.swift", "src"],
+        ])
       #expect(try screen.shows("4 files in repo"))
+    }
+
+    @Test("A long file section scrolls with the rest of Info and reuses visible rows")
+    func longFileSection() async throws {
+      let count = 180
+      let details = (0..<count).map {
+        DetailSection(id: "file-\($0)", title: "Sources/Part\($0).swift", text: "modified")
+      }
+      let section = EventSection(
+        id: "files-many", title: "Files", summary: "A large change", details: details)
+      let screen = inspectorPanel([section])
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.allViews.compactMap { $0 as? MacSessionFileTable }.first)
+      #expect(table.numberOfRows == count)
+      #expect(table.bounds.height >= table.rowHeight * CGFloat(count))
+      let first = try #require(
+        table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? MacSessionFileCell)
+      #expect(first.accessibilityLabel() == "Sources/Part0.swift, modified")
+      #expect(screen.allViews.compactMap { $0 as? MacSessionFileCell }.count < count / 2)
+      table.scrollToVisible(table.rect(ofRow: count - 1))
+      await screen.settleTasks()
+      let end = try #require(
+        table.view(atColumn: 0, row: count - 1, makeIfNecessary: false) as? MacSessionFileCell)
+      #expect(end.toolTip == "Sources/Part179.swift")
+      #expect(end.accessibilityCustomActions()?.map(\.name) == ["Copy Path"])
+      let point = NSPoint(x: 24, y: end.bounds.midY)
+      let menu = try #require(try screen.contextMenu(at: end.convert(point, to: screen.host)))
+      #expect(menu.item(named: "Copy Path")?.representedObject as? String == end.toolTip)
+
+      var update = SectionReading.changedFiles(section)
+      update[count - 1] = .init(path: "Sources/Renamed.swift", status: "renamed")
+      table.show(update)
+      await screen.settleTasks()
+      let renamed = try #require(
+        table.view(atColumn: 0, row: count - 1, makeIfNecessary: false) as? MacSessionFileCell)
+      #expect(renamed.accessibilityLabel() == "Sources/Renamed.swift, renamed")
+      #expect(
+        menu.item(named: "Copy Path")?.representedObject as? String == "Sources/Part179.swift")
     }
 
     @Test("A changed files section with no list shows its summary alone")
@@ -45,17 +88,12 @@
     func copyPath() throws {
       let screen = inspectorPanel([files])
       defer { screen.close() }
-      // The form isn't a table, so the first row with the menu is found by walking down it.
-      var chosen = false
-      for height in stride(from: CGFloat(0), to: 1_100, by: 8) where !chosen {
-        if let menu = try screen.contextMenu(at: CGPoint(x: 60, y: height)),
-          menu.item(named: "Copy Path") != nil
-        {
-          try screen.choose("Copy Path", in: menu)
-          chosen = true
-        }
-      }
-      #expect(chosen)
+      let cell = try #require(
+        screen.allViews.compactMap { $0 as? MacSessionFileCell }.first {
+          $0.toolTip == "src/new.swift"
+        })
+      let menu = try #require(try screen.contextMenu(of: cell))
+      try screen.choose("Copy Path", in: menu)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "src/new.swift")
     }
 

@@ -140,36 +140,21 @@ public struct SessionInspectorView: View {
 
   @ViewBuilder private var changedFilesSections: some View {
     ForEach(state.sections.filter { $0.id.hasPrefix("files-") }) { section in
+      let files = SectionReading.changedFiles(section)
       Section {
-        let files = SectionReading.changedFiles(section)
         if files.isEmpty {
           Text(section.summary).foregroundStyle(.secondary)
-        }
-        ForEach(files) { file in
-          HStack(spacing: Theme.Spacing.small) {
-            Text(file.letter)
-              .font(.caption.monospaced().weight(.bold))
-              .foregroundStyle(letterColor(file.letter))
-              .frame(width: 14)
-            Text(URL(filePath: file.path).lastPathComponent)
-              .lineLimit(1)
-            Text(URL(filePath: file.path).deletingLastPathComponent().relativePath)
-              .font(.caption)
-              .foregroundStyle(.tertiary)
-              .lineLimit(1)
-              .truncationMode(.head)
-          }
-          .help(file.path)
-          .contextMenu {
-            Button("Copy Path", systemImage: "doc.on.doc") { Pasteboard.copy(file.path) }
-          }
-          .accessibilityElement(children: .combine)
-          .accessibilityLabel("\(file.path), \(file.status)")
+        } else {
+          #if os(macOS)
+            MacSessionChangedFiles(files: files)
+          #else
+            changedFileRows(files)
+          #endif
         }
       } header: {
         Text("Changed Files")
       } footer: {
-        if !SectionReading.changedFiles(section).isEmpty { Text(section.summary) }
+        if !files.isEmpty { Text(section.summary) }
       }
     }
   }
@@ -261,15 +246,44 @@ public struct SessionInspectorView: View {
     }
   }
 
-  private func letterColor(_ letter: String) -> Color {
-    switch letter {
-    case "A": .green
-    case "D": .red
-    case "R": .purple
-    default: .orange
+}
+
+#if !os(macOS)
+  extension SessionInspectorView {
+    private func changedFileRows(_ files: [SectionReading.ChangedFile]) -> some View {
+      ForEach(files) { file in
+        HStack(spacing: Theme.Spacing.small) {
+          Text(file.letter)
+            .font(.caption.monospaced().weight(.bold))
+            .foregroundStyle(letterColor(file.letter))
+            .frame(width: 14)
+          Text(URL(filePath: file.path).lastPathComponent)
+            .lineLimit(1)
+          Text(URL(filePath: file.path).deletingLastPathComponent().relativePath)
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .truncationMode(.head)
+        }
+        .help(file.path)
+        .contextMenu {
+          Button("Copy Path", systemImage: "doc.on.doc") { Pasteboard.copy(file.path) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(file.path), \(file.status)")
+      }
+    }
+
+    private func letterColor(_ letter: String) -> Color {
+      switch letter {
+      case "A": .green
+      case "D": .red
+      case "R": .purple
+      default: .orange
+      }
     }
   }
-}
+#endif
 
 private struct StatusDotLabelStyle: LabelStyle {
   let color: ThemeColor
