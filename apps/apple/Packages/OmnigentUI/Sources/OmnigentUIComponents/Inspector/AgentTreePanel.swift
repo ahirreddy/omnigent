@@ -68,121 +68,131 @@ public struct AgentTreePanel: View {
     } else if showsGraph {
       AgentTreeGraph(state: state, open: actions.open)
     } else {
-      list
+      #if os(macOS)
+        MacAgentTreeList(state: state, collapsed: collapsed, open: actions.open, toggle: toggle)
+      #else
+        list
+      #endif
     }
   }
 
-  private var list: some View {
-    List {
-      if let error = state.errorMessage {
-        Label("Couldn't refresh: \(error)", systemImage: "exclamationmark.triangle")
-          .font(.caption)
-          .foregroundStyle(Theme.failure)
+  #if !os(macOS)
+    private var list: some View {
+      List {
+        if let error = state.errorMessage {
+          Label("Couldn't refresh: \(error)", systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(Theme.failure)
+        }
+        ForEach(state.visible(collapsed: collapsed)) { node in
+          AgentTreeRow(
+            node: node, isCurrent: node.id == state.currentID,
+            isCollapsed: collapsed.contains(node.id), open: actions.open,
+            toggle: { toggle(node.id) })
+        }
+        if state.nodes.count == 1 {
+          Text("Sub-agents this session starts appear here.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
-      ForEach(state.visible(collapsed: collapsed)) { node in
-        AgentTreeRow(
-          node: node, isCurrent: node.id == state.currentID,
-          isCollapsed: collapsed.contains(node.id), open: actions.open,
-          toggle: { toggle(node.id) })
-      }
-      if state.nodes.count == 1 {
-        Text("Sub-agents this session starts appear here.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
+      .listStyle(.plain)
     }
-    .listStyle(.plain)
-  }
+
+  #endif
 
   private func toggle(_ id: String) {
     if collapsed.contains(id) { collapsed.remove(id) } else { collapsed.insert(id) }
   }
 }
 
-/// One agent: fold control, status tile, role icon, name, routed model and latest message.
-private struct AgentTreeRow: View {
-  let node: AgentTreeNode
-  let isCurrent: Bool
-  let isCollapsed: Bool
-  let open: (@MainActor (String) -> Void)?
-  let toggle: () -> Void
+#if !os(macOS)
+  /// One agent: fold control, status tile, role icon, name, routed model and latest message.
+  private struct AgentTreeRow: View {
+    let node: AgentTreeNode
+    let isCurrent: Bool
+    let isCollapsed: Bool
+    let open: (@MainActor (String) -> Void)?
+    let toggle: () -> Void
 
-  var body: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
-      disclosure
-      // The chat on screen stays enabled so it reads at full strength; choosing it does nothing.
-      Button {
-        if !isCurrent { open?(node.id) }
-      } label: {
-        label
-      }
-      .buttonStyle(.plain)
-      .disabled(open == nil)
-      .help(isCurrent ? "This chat" : "Open \(node.name)")
-    }
-    .padding(.leading, CGFloat(max(node.depth - 1, 0)) * Theme.Spacing.large)
-    .padding(.vertical, Theme.Spacing.tiny)
-    .listRowBackground(
-      isCurrent ? RoundedRectangle(cornerRadius: Theme.Radius.small).fill(.quaternary) : nil
-    )
-    .opacity(node.isSettled && !isCurrent ? 0.6 : 1)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(node.accessibilityLabel)
-    .accessibilityAddTraits(isCurrent ? .isSelected : [])
-    .accessibilityIdentifier(node.depth == 0 ? "agents.main" : "agents.child-\(node.id)")
-  }
-
-  @ViewBuilder private var disclosure: some View {
-    if node.depth > 0 {
-      if node.childCount > 0 {
-        Button(action: toggle) {
-          Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-            .font(.caption2.weight(.semibold))
-            .frame(width: 14, height: 22)
-            .contentShape(Rectangle())
+    var body: some View {
+      HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
+        disclosure
+        // The chat on screen stays enabled so it reads at full strength; choosing it does nothing.
+        Button {
+          if !isCurrent { open?(node.id) }
+        } label: {
+          label
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .accessibilityLabel(isCollapsed ? "Expand sub-agents" : "Collapse sub-agents")
-      } else {
-        Color.clear.frame(width: 14, height: 22)
+        .disabled(open == nil)
+        .help(isCurrent ? "This chat" : "Open \(node.name)")
       }
+      .padding(.leading, CGFloat(max(node.depth - 1, 0)) * Theme.Spacing.large)
+      .padding(.vertical, Theme.Spacing.tiny)
+      .listRowBackground(
+        isCurrent ? RoundedRectangle(cornerRadius: Theme.Radius.small).fill(.quaternary) : nil
+      )
+      .opacity(node.isSettled && !isCurrent ? 0.6 : 1)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(node.accessibilityLabel)
+      .accessibilityAddTraits(isCurrent ? .isSelected : [])
+      .accessibilityIdentifier(node.depth == 0 ? "agents.main" : "agents.child-\(node.id)")
+    }
+
+    @ViewBuilder private var disclosure: some View {
+      if node.depth > 0 {
+        if node.childCount > 0 {
+          Button(action: toggle) {
+            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+              .font(.caption2.weight(.semibold))
+              .frame(width: 14, height: 22)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .foregroundStyle(.secondary)
+          .accessibilityLabel(isCollapsed ? "Expand sub-agents" : "Collapse sub-agents")
+        } else {
+          Color.clear.frame(width: 14, height: 22)
+        }
+      }
+    }
+
+    private var label: some View {
+      HStack(alignment: .top, spacing: Theme.Spacing.small) {
+        if node.depth > 0 {
+          AgentStatusTile(activity: node.activity).help(node.statusHelp)
+        }
+        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
+          HStack(spacing: Theme.Spacing.extraSmall) {
+            AgentTreeIdentityIcon(node: node)
+            Text(node.name)
+              .font(node.depth == 0 ? .callout.weight(.semibold) : .callout)
+              .lineLimit(1)
+            if node.depth == 0, node.activity == .working {
+              ProgressView().controlSize(.mini)
+            }
+            Spacer(minLength: 0)
+            if let model = node.routedModel {
+              Text(model)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help("Smart routing picked \(model)")
+            }
+            if let cost = node.costLabel { AgentCostTag(label: cost) }
+          }
+          if let line = node.preview {
+            Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
     }
   }
 
-  private var label: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.small) {
-      if node.depth > 0 {
-        AgentStatusTile(activity: node.activity).help(node.statusHelp)
-      }
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          AgentTreeIdentityIcon(node: node)
-          Text(node.name)
-            .font(node.depth == 0 ? .callout.weight(.semibold) : .callout)
-            .lineLimit(1)
-          if node.depth == 0, node.activity == .working {
-            ProgressView().controlSize(.mini)
-          }
-          Spacer(minLength: 0)
-          if let model = node.routedModel {
-            Text(model)
-              .font(.caption2.monospaced())
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .help("Smart routing picked \(model)")
-          }
-          if let cost = node.costLabel { AgentCostTag(label: cost) }
-        }
-        if let line = node.preview {
-          Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .contentShape(Rectangle())
-  }
-}
+#endif
 
 /// The coding harness for a known session, or the agent's functional role.
 struct AgentTreeIdentityIcon: View {
@@ -207,22 +217,25 @@ struct AgentStatusTile: View {
 
   var body: some View {
     ZStack {
-      RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint.opacity(0.15))
+      RoundedRectangle(cornerRadius: 6, style: .continuous).fill(activity.tileTint.opacity(0.15))
       switch activity {
       case .launching, .working:
         ProgressView().controlSize(.mini)
       default:
-        Image(systemName: symbol)
+        Image(systemName: activity.tileSymbol)
           .font(.caption2.weight(.bold))
-          .foregroundStyle(tint)
+          .foregroundStyle(activity.tileTint)
       }
     }
     .frame(width: 22, height: 22)
     .accessibilityHidden(true)
   }
 
-  private var symbol: String {
-    switch activity {
+}
+
+extension AgentTreeActivity {
+  var tileSymbol: String {
+    switch self {
     case .needsYou: "questionmark"
     case .failed: "exclamationmark"
     case .disconnected: "bolt.horizontal"
@@ -232,8 +245,8 @@ struct AgentStatusTile: View {
     }
   }
 
-  private var tint: ThemeColor {
-    switch activity {
+  var tileTint: ThemeColor {
+    switch self {
     case .needsYou: Theme.attention
     case .failed: Theme.failure
     case .done: Theme.success

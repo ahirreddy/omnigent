@@ -44,15 +44,17 @@
         AnyView(AgentTreePanel(state: state, actions: actions)), width: 500, height: 500)
     }
 
-    /// The controls in order: Refresh, the view picker, then Main, Explorer's fold control,
-    /// Explorer, Reader and Tester.
-    private enum Control {
-      static let refresh = 0
-      static let main = 2
-      static let fold = 3
-      static let explorer = 4
-      static let reader = 5
-      static let tester = 6
+    private func button(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> NSButton {
+      try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityIdentifier() == id
+        })
+    }
+
+    private func showsRowText(_ text: String, in screen: OffscreenWindow<AnyView>) -> Bool {
+      screen.allViews.compactMap { $0 as? NSTextField }.contains {
+        !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == text
+      }
     }
 
     @Test("Choosing an agent opens its chat; choosing the one on screen does nothing")
@@ -60,11 +62,11 @@
       let log = Log()
       let screen = panel(tree, log: log)
       defer { screen.close() }
-      try screen.clickControl(at: Control.explorer)
-      try screen.clickControl(at: Control.reader)
-      try screen.clickControl(at: Control.main)
+      try screen.click(button("agents.child-child", in: screen))
+      try screen.click(button("agents.child-grandchild", in: screen))
+      try screen.click(button("agents.main", in: screen))
       #expect(log.opened == ["child", "grandchild", "root"])
-      try screen.clickControl(at: Control.tester)
+      try screen.click(button("agents.child-settled", in: screen))
       #expect(log.opened == ["child", "grandchild", "root"])
     }
 
@@ -73,20 +75,52 @@
       let screen = panel(tree)
       defer { screen.close() }
       for line in ["Main", "Explorer", "reading files", "Reader", "Tester", "fast-model"] {
-        #expect(try screen.shows(line))
+        #expect(showsRowText(line, in: screen))
       }
-      #expect(try !screen.shows("Sub-agents this session starts appear here."))
+      #expect(!showsRowText("Sub-agents this session starts appear here.", in: screen))
     }
 
     @Test("Folding an agent hides what's under it, and unfolding brings it back")
     func folding() throws {
       let screen = panel(tree)
       defer { screen.close() }
-      try screen.clickControl(at: Control.fold)
-      #expect(try !screen.shows("Reader"))
-      #expect(try screen.shows("Tester"))
-      try screen.clickControl(at: Control.fold)
-      #expect(try screen.shows("Reader"))
+      try screen.click(button("agents.fold-child", in: screen))
+      #expect(!showsRowText("Reader", in: screen))
+      #expect(showsRowText("Tester", in: screen))
+      try screen.click(button("agents.fold-child", in: screen))
+      #expect(showsRowText("Reader", in: screen))
+    }
+
+    @Test("Live agent updates reuse the visible control and preserve folder choices and navigation")
+    func updatesVisibleAgent() throws {
+      let log = Log()
+      let screen = panel(tree, log: log)
+      defer { screen.close() }
+      let explorer = try button("agents.child-child", in: screen)
+      try screen.click(button("agents.fold-child", in: screen))
+      var updated = tree
+      updated.currentID = "child"
+      updated.nodes[1].harness = "codex-native"
+      updated.nodes[1].activity = .done
+      updated.nodes[1].statusLabel = "Done"
+      updated.nodes[1].preview = "Review complete"
+      updated.nodes[1].routedModel = "review-model"
+      updated.nodes[1].costLabel = "~$0.02"
+      screen.host.rootView = AnyView(
+        AgentTreePanel(
+          state: updated, actions: AgentTreeActions(open: { log.opened.append($0) })))
+      screen.settle()
+      #expect(try button("agents.child-child", in: screen) === explorer)
+      #expect(explorer.isAccessibilitySelected())
+      #expect(explorer.accessibilityLabel() == "Explorer, Codex, Done")
+      #expect((explorer.accessibilityValue() as? String)?.contains("Estimated cost ~$0.02") == true)
+      for text in ["Review complete", "review-model", "~$0.02"] {
+        #expect(showsRowText(text, in: screen))
+      }
+      #expect(!showsRowText("Reader", in: screen))
+      try screen.click(explorer)
+      try screen.click(button("agents.child-settled", in: screen))
+      #expect(log.opened == ["settled"])
     }
 
     @Test("Refresh reads the tree again, and only shows when the app can")
@@ -94,7 +128,7 @@
       let log = Log()
       let screen = panel(tree, log: log)
       defer { screen.close() }
-      try screen.clickControl(at: Control.refresh)
+      try screen.clickControl(at: 0)
       #expect(log.refreshes == 1)
 
       let without = panel(tree, canRefresh: false)
@@ -106,10 +140,11 @@
     func cannotOpen() throws {
       let screen = panel(tree, canOpen: false, canRefresh: false)
       defer { screen.close() }
-      // The view picker and Explorer's fold control.
-      #expect(screen.controlFrames.count == 2)
-      try screen.clickControl(at: 1)
-      #expect(try !screen.shows("Reader"))
+      #expect(try !button("agents.child-child", in: screen).isEnabled)
+      let fold = try button("agents.fold-child", in: screen)
+      #expect(fold.isEnabled)
+      try screen.click(fold)
+      #expect(!showsRowText("Reader", in: screen))
     }
 
     @Test("Before the first read there's a spinner, and a failed read says why")
@@ -131,15 +166,15 @@
       state.errorMessage = "boom"
       let screen = panel(state)
       defer { screen.close() }
-      #expect(try screen.shows("Couldn't refresh: boom"))
-      #expect(try screen.shows("Explorer"))
+      #expect(showsRowText("Couldn't refresh: boom", in: screen))
+      #expect(showsRowText("Explorer", in: screen))
     }
 
     @Test("A session with no sub-agents says where they'd appear")
     func onlyRoot() throws {
       let screen = panel(AgentTreeState(nodes: [tree.nodes[0]], currentID: "root"))
       defer { screen.close() }
-      #expect(try screen.shows("Sub-agents this session starts appear here."))
+      #expect(showsRowText("Sub-agents this session starts appear here.", in: screen))
     }
 
     @Test("The main agent spins while it works")
