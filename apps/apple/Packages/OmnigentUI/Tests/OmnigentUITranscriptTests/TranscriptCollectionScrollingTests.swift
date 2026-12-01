@@ -242,10 +242,15 @@
       #expect(screen.isAtEnd, "\(screen.offset) of \(screen.controller.maximumOffset)")
     }
 
-    @Test("Older rows landing above keep the reader on the row they were reading")
-    func pagingKeepsPosition() async throws {
+    @Test(
+      "Older rows landing above keep the reader on the row they were reading",
+      arguments: [LayoutWidth.compact, .regular])
+    func pagingKeepsPosition(layoutWidth: LayoutWidth) async throws {
       let conversation = collectionSession(hasMore: true)
-      let screen = try await collectionScreen(conversation, actions: pagingActions)
+      let screen = try await collectionScreen(
+        conversation, actions: pagingActions,
+        size: CGSize(width: layoutWidth == .compact ? 393 : 1024, height: 852),
+        layoutWidth: layoutWidth, renderer: .textKit)
       defer { screen.window.close() }
       await screen.drag(to: 120)
       #expect(log.entries.contains("older"))
