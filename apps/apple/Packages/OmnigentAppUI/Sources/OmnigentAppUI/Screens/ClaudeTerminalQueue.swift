@@ -42,25 +42,33 @@ struct ClaudeTerminalQueue: Equatable {
 
   private static func actionHintStart(in lines: ArraySlice<String>) -> Int? {
     let hint = "ctrl+x ctrl+s to send now"
-    return lines.indices.reversed().first { index in
+    guard let latestPrompt = lines.lastIndex(where: { $0.hasPrefix("❯") }) else { return nil }
+    return lines[(latestPrompt + 1)...].indices.last { index in
       let first = lines[index]
-      if first == hint { return true }
-      guard first.hasPrefix("ctrl+x"), index + 1 < lines.endIndex else { return false }
-      return displays(hint, over: lines[index...(index + 1)])
+      guard !first.isEmpty, hint.hasPrefix(first) else { return false }
+      return displayEnd(of: hint, in: lines[index...].prefix { !$0.isEmpty }) != nil
     }
   }
 
+  private static func displays<Lines: Collection>(_ text: String, over lines: Lines) -> Bool
+  where Lines.Element == String {
+    displayEnd(of: text, in: lines) == lines.endIndex
+  }
+
   /// A terminal row can end at whitespace or partway through a long filename.
-  private static func displays(_ text: String, over lines: some Sequence<String>) -> Bool {
+  private static func displayEnd<Lines: Collection>(
+    of text: String, in lines: Lines
+  ) -> Lines.Index? where Lines.Element == String {
     var remainder = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")[...]
-    guard !remainder.isEmpty else { return false }
-    for line in lines {
-      let fragment = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-      guard remainder.hasPrefix(fragment) else { return false }
+    guard !remainder.isEmpty else { return nil }
+    for index in lines.indices {
+      let fragment = lines[index].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      guard remainder.hasPrefix(fragment) else { return nil }
       remainder = remainder.dropFirst(fragment.count)
       if remainder.first == " " { remainder = remainder.dropFirst() }
+      if remainder.isEmpty { return lines.index(after: index) }
     }
-    return remainder.isEmpty
+    return nil
   }
 
   private static func isRule(_ line: String) -> Bool {

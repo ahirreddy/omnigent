@@ -81,6 +81,13 @@ extension ConversationWiringTests {
     #expect(queue.ids == ["first", "second"] && queue.canSubmit)
     let wrappedHint = screen.replacingOccurrences(of: "to send now", with: "to send\n  now")
     #expect(ClaudeTerminalQueue(screen: wrappedHint, pending: rows) == queue)
+    let threeLines = screen.replacingOccurrences(
+      of: "ctrl+x ctrl+s to send now", with: "ctrl+x\n  ctrl+s to\n  send now\n\n✶ Working…")
+    #expect(ClaudeTerminalQueue(screen: threeLines, pending: rows) == queue)
+    let stale = screen.replacingOccurrences(
+      of: "send now", with: "send now\n❯ a later prompt")
+    let staleQueue = ClaudeTerminalQueue(screen: stale, pending: rows)
+    #expect(staleQueue.ids.isEmpty && !staleQueue.canSubmit)
     let clippedEditor = wrappedHint.replacingOccurrences(
       of: "queued\n  messages", with: "queu…")
     let clipped = ClaudeTerminalQueue(screen: clippedEditor, pending: rows)

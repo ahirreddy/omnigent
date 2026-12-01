@@ -80,8 +80,14 @@ def _offers_send_now(capture: str, keys: tuple[str, ...]) -> bool:
     opening, closing = bridge._composer_frame_rule_indices(lines)[-2:]
     chord = [key.lower().replace("c-", "ctrl+") for key in keys]
     hint = r"\s+".join(re.escape(word) for word in [*chord, "to", "send", "now"])
+    # A shortcut above a more recent prompt belongs to the transcript.
+    after_prompt = next(
+        (i + 1 for i in range(opening - 1, -1, -1) if lines[i].lstrip().startswith("❯")), 0
+    )
     if not re.search(
-        rf"^[ \t]*{hint}[ \t]*$", "\n".join(lines[:opening]), re.IGNORECASE | re.MULTILINE
+        rf"^[ \t]*{hint}[ \t]*$",
+        "\n".join(lines[after_prompt:opening]),
+        re.IGNORECASE | re.MULTILINE,
     ):
         return False
     prompt = rendered[bridge._first_non_blank(lines, opening + 1, closing)]

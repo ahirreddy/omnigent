@@ -604,6 +604,8 @@ def test_native_queue_consumes_duplicates_once_and_waits_for_complete_records(
         ("❯ Press up to edit queu…", "ctrl+x ctrl+s to send\n  now", False),
         ("❯ Press up to edit queued messages", "ctrl+x ctrl+s to send now", False),
         ("❯ \x1b[2mPress up to edit queu…\x1b[0m\n  my draft", "ctrl+x ctrl+s to send now", False),
+        ("❯", "ctrl+x\n  ctrl+s to\n  send now\n\n✶ Working…", True),
+        ("❯", "ctrl+x ctrl+s to send now\n❯ a later prompt", False),
         ("❯", "ctrl+g to send now", False),
     ],
 )
