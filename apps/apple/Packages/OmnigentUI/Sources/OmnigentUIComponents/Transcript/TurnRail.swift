@@ -17,7 +17,7 @@ final class TurnRailModel {
   private(set) var activeID: String?
   @ObservationIgnored private(set) var indices: [String: Int] = [:]
   /// The rows' and turns' places in the last order the active turn was found in.
-  @ObservationIgnored private var places: TurnPlaces?
+  @ObservationIgnored private(set) var places: TurnPlaces?
 
   func setTurns(_ turns: [TranscriptTurn]) {
     guard turns != self.turns else { return }
@@ -53,7 +53,8 @@ final class TurnRailModel {
     }
     if !rows.hasRepeatedIDs {
       let middle = shown.lowerBound + shown.count / 2
-      let start = max(0, middle - max(1, shown.count))
+      // A tall answer can fill the viewport while several tool rows separate it from its prompt.
+      let start = max(0, middle - max(32, shown.count))
       if let owner = rows.ids[start...middle].last(where: { indices[$0] != nil }) {
         setActive(owner)
         return

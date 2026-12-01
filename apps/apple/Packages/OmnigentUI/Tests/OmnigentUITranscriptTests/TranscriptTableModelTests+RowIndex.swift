@@ -20,6 +20,13 @@ extension TranscriptTableModelTests {
         rail.activeID
           == TurnRailModel.activeTurn(order: rows.ids, turns: Set(turns), visible: shown))
     }
+    // One tall row is visible with the nearest prompt behind its tool output.
+    check(5..<6)
+    #expect(rail.places == nil)
+    rows.replace(1..<1, with: ["early", "reply"])
+    check(7..<8)
+    #expect(rail.places == nil)
+    rows.replace(1..<3, with: [])
     check(0..<1)
     check(1..<5)
     check(45..<49)
