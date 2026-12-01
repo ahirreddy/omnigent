@@ -17,26 +17,11 @@ final class StackedDiffProjection {
     func unifiedWidth(in layout: StackedDiffLayout, viewport: CGFloat) -> CGFloat {
       let font = CodeTypography.shared.nativeFont(size: 12)
       if measuredWidth?.font != font {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let monospaced = font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
-        let advance = "0".size(withAttributes: attributes).width
+        let measure = PatchLineMeasure(font: font)
         var widest: CGFloat = 0
         for entry in layout.rows {
           guard case .line(_, _, let line, let highlight) = entry.row else { continue }
-          let textWidth: CGFloat
-          if let highlight {
-            let face = PatchLineFace.unified(line, compact: false)
-            textWidth =
-              face.attributedSource(highlight: highlight, font: font, scheme: .light).size().width
-          } else {
-            let text = DiffText.display(line.text)
-            if monospaced, text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
-              textWidth = CGFloat(text.utf8.count) * advance
-            } else {
-              textWidth = text.size(withAttributes: attributes).width
-            }
-          }
-          widest = max(widest, ceil(textWidth) + (line.missingNewline ? 16 : 0))
+          widest = max(widest, measure.width(of: line, highlight: highlight))
         }
         measuredWidth = (font, widest)
       }

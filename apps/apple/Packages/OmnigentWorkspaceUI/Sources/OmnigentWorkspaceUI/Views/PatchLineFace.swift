@@ -135,3 +135,36 @@ enum PatchLineFace: Equatable {
     }
   }
 }
+
+/// The horizontal scroll extent follows the selected code font, including tabs and composed text.
+struct PatchLineMeasure {
+  let font: PlatformFont
+  private let advance: CGFloat?
+
+  init(font: PlatformFont) {
+    self.font = font
+    #if os(macOS)
+      let monospaced = font.isFixedPitch
+    #else
+      let monospaced = font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+    #endif
+    advance = monospaced ? "0".size(withAttributes: [.font: font]).width : nil
+  }
+
+  func width(of line: DiffLine, highlight: Range<Int>? = nil) -> CGFloat {
+    let width: CGFloat
+    if let highlight {
+      width =
+        PatchLineFace.unified(line, compact: false)
+        .attributedSource(highlight: highlight, font: font, scheme: .light).size().width
+    } else {
+      let text = DiffText.display(line.text)
+      if let advance, text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
+        width = CGFloat(text.utf8.count) * advance
+      } else {
+        width = text.size(withAttributes: [.font: font]).width
+      }
+    }
+    return ceil(width) + (line.missingNewline ? 16 : 0)
+  }
+}

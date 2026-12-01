@@ -83,6 +83,9 @@ public struct DiffViewerView: View {
   private let actions: WorkspaceActions
   @State private var mode: DiffLayoutMode
   @State private var navigator: HunkNavigator
+  #if os(macOS)
+    @State private var navigation = 0
+  #endif
   @FocusState private var focused: Bool
 
   /// A diff viewer.
@@ -196,10 +199,18 @@ public struct DiffViewerView: View {
       ContentUnavailableView(
         "No Differences", systemImage: "equal.circle",
         description: Text("The file matches its state at the start of the session."))
-    } else if layout == .split {
-      SplitDiffBody(rows: diff.splitRows, current: navigator.current)
     } else {
-      UnifiedDiffBody(hunks: diff.hunks, current: navigator.current, width: width)
+      #if os(macOS)
+        MacFileDiffBody(
+          diff: diff, split: layout == .split, width: width, current: navigator.current,
+          navigation: navigation)
+      #else
+        if layout == .split {
+          SplitDiffBody(rows: diff.splitRows, current: navigator.current)
+        } else {
+          UnifiedDiffBody(hunks: diff.hunks, current: navigator.current, width: width)
+        }
+      #endif
     }
   }
 
@@ -224,10 +235,14 @@ public struct DiffViewerView: View {
 
   private func move(forward: Bool, proxy: ScrollViewProxy) {
     let target = forward ? navigator.next() : navigator.previous()
-    guard let target else { return }
-    withAnimation(WorkspaceTheme.motion(.easeInOut(duration: 0.15))) {
-      proxy.scrollTo(DiffIDs.hunk(target), anchor: .top)
-    }
+    #if os(macOS)
+      if target != nil { navigation &+= 1 }
+    #else
+      guard let target else { return }
+      withAnimation(WorkspaceTheme.motion(.easeInOut(duration: 0.15))) {
+        proxy.scrollTo(DiffIDs.hunk(target), anchor: .top)
+      }
+    #endif
   }
 }
 
