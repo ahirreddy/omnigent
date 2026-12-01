@@ -32,7 +32,11 @@
     func cellKind(at index: Int) -> TranscriptTableCellKind {
       let row = model.rows[index]
       if cliText(at: index) != nil { return .cliText(row.kind) }
-      if textMessage(at: index) != nil { return .text(row.kind) }
+      if textMessage(at: index) != nil
+        || textStyle.streaming.message(for: row, style: textStyle) != nil
+      {
+        return .text(row.kind)
+      }
       // Other text sizes and right-to-left tool headers use SwiftUI's adaptive layout.
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)
@@ -112,7 +116,8 @@
           if index == 0, measureKeeping(index) { noted.insert(index) }
           continue
         }
-        if index == 0 || model.rows[index].kind == .tools || cell.kind?.isHosted == false,
+        if index == 0 || model.rows[index].kind == .tools || model.rows[index].kind == .answer
+          || cell.kind?.isHosted == false,
           cell.kind != cellKind(at: index)
         {
           if measureKeeping(index) { noted.insert(index) }
@@ -147,6 +152,11 @@
         return model.record(height, at: index)
       }
       let kind = cellKind(at: index)
+      if case .text = kind,
+        textStyle.streaming.message(for: model.rows[index], style: textStyle) != nil
+      {
+        return measureKeeping(index)
+      }
       if case .text = kind, let message = textMessage(at: index) {
         if message.split.pieces.contains(where: {
           if case .block(.table) = $0.content { return true }

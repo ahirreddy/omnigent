@@ -32,15 +32,18 @@
     ///   - workedHeight: The "Worked for" line's height, when an answer has one.
     ///   - belowBubbleSize: The size of what shows under a prompt's bubble, if anything does.
     ///   - hasAvatar: A prompt shows its author's avatar beside its bubble.
+    ///   - hasFooter: A settled answer reserves space for its actions.
     init(
       role: TranscriptTableTextMessage.Role, gaps: [CGFloat], sizes: [CGSize],
       metrics: TranscriptTableTextMetrics, workedHeight: CGFloat?,
-      belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false
+      belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false, hasFooter: Bool = true
     ) {
       actionsTrailing = metrics.columnX + metrics.columnWidth
       switch role {
       case .answer:
-        stackAnswer(gaps: gaps, sizes: sizes, metrics: metrics, workedHeight: workedHeight)
+        stackAnswer(
+          gaps: gaps, sizes: sizes, metrics: metrics, workedHeight: workedHeight,
+          hasFooter: hasFooter)
       case .user:
         if hasAvatar {
           let size = TranscriptTableAvatarView.size
@@ -57,7 +60,7 @@
     /// An answer's entries down the column, then its footer.
     private mutating func stackAnswer(
       gaps: [CGFloat], sizes: [CGSize], metrics: TranscriptTableTextMetrics,
-      workedHeight: CGFloat?
+      workedHeight: CGFloat?, hasFooter: Bool
     ) {
       var bottom: CGFloat = 0
       for (index, size) in sizes.enumerated() {
@@ -68,7 +71,7 @@
       }
       // The footer follows the stack's spacing; without "Worked for" it takes no height and
       // the actions hang into the gap below the text.
-      bottom += Theme.Spacing.small
+      if hasFooter { bottom += Theme.Spacing.small }
       if let workedHeight {
         worked = CGRect(
           x: metrics.columnX, y: bottom, width: metrics.columnWidth / 2, height: workedHeight)

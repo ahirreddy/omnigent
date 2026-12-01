@@ -18,7 +18,7 @@
     private var styleSerial = -1
     private(set) var message: TranscriptTableTextMessage?
     /// One view per run of text blocks, top to bottom.
-    private(set) var runs: [TranscriptTableTextRun] = []
+    var runs: [TranscriptTableTextRun] = []
     /// One hosting view per part beside the text, top to bottom.
     private(set) var accessoryViews: [any TranscriptTableAccessorySurface] = []
     /// The runs shown as live text views.
@@ -89,27 +89,31 @@
       // The same content in a new style may take another height, which the table then asks.
       let isRestyle = next == shown
       guard
-        let message = TranscriptTableTextMessage.make(
-          row, ramp: style.ramp, expandsPrompt: folds.isExpanded(row.id, isLive: false),
-          expandsOrigin: folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false),
-          commands: style.promptCommands),
+        let message = style.streaming.message(for: row, style: style)
+          ?? TranscriptTableTextMessage.make(
+            row, ramp: style.ramp, expandsPrompt: folds.isExpanded(row.id, isLive: false),
+            expandsOrigin: folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false),
+            commands: style.promptCommands),
         let textStyle = style.style
       else {
         releaseContent()
         return
       }
       let isNewRow = next.id != shown?.id || next.version != shown?.version
+      let previousMessage = self.message
+      let sameStyle = styleSerial == style.serial
       shown = next
       shownRow = row
       kind = .text(row.kind)
       styleSerial = style.serial
       self.message = message
       if isNewRow { restartLinkCheck() }
-      let documents = documents(for: message, in: textStyle, shown: next)
       let metrics = style.metrics(width: width)
       let textWidth = message.textWidth(metrics, layoutWidth: style.layoutWidth)
       laidOut = (metrics, textWidth)
-      adopt(message.split.pieces, documents: documents, width: textWidth)
+      showRuns(
+        for: message, previous: previousMessage, sameStyle: sameStyle, in: textStyle,
+        width: textWidth)
       adoptAccessories(message.accessories, rowID: message.row.id, width: textWidth)
       let openURL = style.environment.values.map(Self.openURL(in:))
       let copy = style.environment.values?.copyFileCitation
@@ -131,7 +135,7 @@
 
     /// Each text run's document, with its cited paths linked as far as they are known and the
     /// inline math typeset so far; the rest of the math typesets for `shown` now.
-    private func documents(
+    func documents(
       for message: TranscriptTableTextMessage, in textStyle: MessageTextStyle,
       shown: TranscriptTableShown
     ) -> [Int: MessageTextDocument] {
@@ -154,7 +158,7 @@
     /// surface draws runs ahead and one is kept, else as a live view borrowed from
     /// ``MessageTextViews`` (and drawn ahead for next time); a block is hosted. Views that
     /// already show a piece stay.
-    private func adopt(
+    func adopt(
       _ pieces: [MessageTextPiece], documents: [Int: MessageTextDocument], width: CGFloat
     ) {
       var kept: [UInt64: TranscriptTableTextRun] = [:]
@@ -294,7 +298,7 @@
     /// Whether a run shows live while runs draw ahead: its drawing may have arrived since.
     /// A drawn run that let its bitmap go off screen takes it back too.
     private var awaitsRasters: Bool {
-      style.drawsAhead
+      message?.row.isStreaming != true && style.drawsAhead
         && runs.contains {
           switch $0 {
           case .live: true

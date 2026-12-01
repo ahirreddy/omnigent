@@ -13,6 +13,9 @@
     case designSubject(DesignRequest)
     /// "Interrupted": under an answer's text, or under a prompt's bubble.
     case interrupted
+    #if os(macOS)
+      case responding
+    #endif
     /// The server could not deliver the prompt.
     case startupDelivery(StartupDelivery)
     /// A content part this app can't show: one quiet line that opens to any safe text.
@@ -57,6 +60,7 @@
           UserPromptToggle(title: title, collapses: collapses) { action?() }
         case .designSubject(let request): DesignRequestSubject(request: request)
         case .interrupted: InterruptedLabel(rowID: rowID)
+        case .responding: RespondingLabel()
         case .startupDelivery(let outcome): StartupDeliveryLabel(outcome: outcome, rowID: rowID)
         case .unsupported(let activity): UnsupportedContentView(activity: activity, rowID: rowID)
         case .origin(let sessionID):

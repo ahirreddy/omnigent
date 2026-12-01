@@ -6,6 +6,7 @@
     /// Puts a change into the table without animation; kept rows on screen show their new
     /// content and are measured now, in this pass.
     func apply(_ change: TranscriptTableChange) {
+      textStyle.streaming.removeFinished(in: model)
       if change.orderChanged {
         // AppKit constrains a provisional viewport during insertion. Measure only where the
         // reader actually lands after their anchor is restored.

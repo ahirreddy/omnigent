@@ -49,7 +49,8 @@
     /// Lists the folders of the paths the shown message cites, as a SwiftUI row's task does
     /// while it is on screen; a listing already made or under way isn't asked again.
     private func startLinkCheck() {
-      guard linkCheck == nil, unsafe window != nil, let message, !message.split.cited.isEmpty,
+      guard linkCheck == nil, unsafe window != nil, let message, !message.row.isStreaming,
+        !message.split.cited.isEmpty,
         let links = style.environment.values?.workspaceFileLinks
       else { return }
       let cited = message.split.cited

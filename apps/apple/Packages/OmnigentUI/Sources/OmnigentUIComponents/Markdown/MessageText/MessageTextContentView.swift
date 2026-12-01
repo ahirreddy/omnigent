@@ -285,17 +285,23 @@
     /// Shows `next`, the same answer further on, without making a new view: while it streams,
     /// only the text from the last block on changes, as the parser leaves closed blocks alone;
     /// once it settles, its links and math may change anywhere, so all of it is set again.
-    func show(_ next: MessageTextDocument, isStreaming streaming: Bool) {
+    func show(
+      _ next: MessageTextDocument, isStreaming streaming: Bool, continuesStream: Bool = true
+    ) {
       guard next !== document, let storage = textView.textContentStorage?.textStorage else {
         return
       }
       // A run that didn't change keeps its layout.
-      if streaming, next.endsOpen == document.endsOpen, next.text.string == document.text.string {
+      if streaming, continuesStream, next.endsOpen == document.endsOpen,
+        next.text.length == document.text.length,
+        next.text.isEqual(to: document.text)
+      {
         document = next
         return
       }
       let start =
-        streaming ? Self.unchangedPrefix(of: document, and: next, upTo: storage.length) : 0
+        streaming && continuesStream
+        ? Self.unchangedPrefix(of: document, and: next, upTo: storage.length) : 0
       let changed = Set(
         spans.compactMap { block, span in NSMaxRange(span.range) > start ? block : nil })
       for block in changed {

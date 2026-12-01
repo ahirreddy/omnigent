@@ -8,6 +8,7 @@
   @MainActor
   final class TranscriptTableTextStyle {
     let environment: TranscriptTableEnvironment
+    let streaming = TranscriptTableStreamingText()
     private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
     private(set) var style: MessageTextStyle?
     private(set) var palette: MessageTextPalette?
@@ -205,6 +206,7 @@
           && view.raster.scale == style.scale
       case .live(let view):
         return unsafe raster == nil || view.window?.firstResponder === view.textView
+          || view.textView.selectedRange().length > 0
       case .block:
         return true
       }
@@ -231,7 +233,8 @@
     func release() {
       view.removeFromSuperview()
       switch self {
-      case .live(let view): MessageTextViews.shared.checkIn(view)
+      case .live(let view):
+        if !view.isStreaming { MessageTextViews.shared.checkIn(view) }
       case .raster(let view): view.deactivate()
       case .block(let view): view.sizeChanged = nil
       }

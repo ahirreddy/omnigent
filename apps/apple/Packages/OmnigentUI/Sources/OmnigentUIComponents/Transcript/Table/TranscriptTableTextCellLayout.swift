@@ -21,7 +21,9 @@
     ) -> CGFloat {
       bubbleView.isHidden = true
       avatarView?.isHidden = true
-      if let palette = style.palette, textWidth >= MessageTextContentView.minimumWidth {
+      if !message.row.isStreaming, let palette = style.palette,
+        textWidth >= MessageTextContentView.minimumWidth
+      {
         // The answers after this one lay out (and draw) ahead at this width.
         MessageTextPrewarm.shared.note(
           palette: palette, width: textWidth, scale: style.drawsAhead ? style.scale : 0,
@@ -30,7 +32,9 @@
       let frames = TranscriptTableTextFrames(
         role: .answer, gaps: message.gaps,
         sizes: entrySizes(of: message, textWidth: textWidth, fillsWidth: true), metrics: metrics,
-        workedHeight: message.decoration.workedFor.map { _ in Self.workedLabelHeight })
+        workedHeight: message.row.isStreaming
+          ? nil : message.decoration.workedFor.map { _ in Self.workedLabelHeight },
+        hasFooter: !message.row.isStreaming)
       place(frames, message: message)
       if let workedFor = message.decoration.workedFor, let frame = frames.worked {
         let label = workedLabel ?? makeWorkedLabel()

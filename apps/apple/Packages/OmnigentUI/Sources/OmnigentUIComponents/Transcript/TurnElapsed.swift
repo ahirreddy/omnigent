@@ -103,3 +103,13 @@ struct StartupDeliveryLabel: View {
     .accessibilityIdentifier(identifier)
   }
 }
+
+struct RespondingLabel: View {
+  var body: some View {
+    TurnStatusRow {
+      LiveIndicator()
+    } label: {
+      Text("Responding")
+    }
+  }
+}

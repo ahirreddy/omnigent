@@ -145,7 +145,7 @@
           == (bubble.frame.height + Theme.Spacing.extraSmall + Theme.Spacing.row).rounded(.up))
     }
 
-    @Test("Settled messages take text cells, a diagram hosted between their runs; others hosted")
+    @Test("Settled text, a settled diagram and a streaming answer take text cells")
     func cellKinds() async throws {
       var streaming = TranscriptFixture.answer("a-live", "Streaming", responseID: "r-live")
       streaming.isStreaming = true
@@ -166,7 +166,7 @@
       let controller = try #require(table.delegate as? TranscriptTableController)
       let expected: [String: TranscriptTableCellKind] = [
         "u1": .text(.userMessage), "a1": .text(.answer),
-        "a-diagram": .text(.answer), "a-live": .hosted(.answer),
+        "a-diagram": .text(.answer), "a-live": .text(.answer),
         TranscriptTableRow.footerID: .native(.footer),
       ]
       for (id, kind) in expected {

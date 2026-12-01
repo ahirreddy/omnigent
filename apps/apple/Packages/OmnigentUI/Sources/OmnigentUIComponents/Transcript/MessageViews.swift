@@ -114,11 +114,7 @@ struct MessageRowView: View, Equatable {
       if let activity = row.activity { UnsupportedContentView(activity: activity, rowID: row.id) }
       if row.interrupted { InterruptedLabel(rowID: row.id) }
       if row.isStreaming, !row.text.isEmpty {
-        TurnStatusRow {
-          LiveIndicator()
-        } label: {
-          Text("Responding")
-        }
+        RespondingLabel()
       }
       if !row.isStreaming {
         if let workedFor = decoration.workedFor {

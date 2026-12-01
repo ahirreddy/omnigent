@@ -18,7 +18,9 @@
     /// in or out, as SwiftUI's row does when hover or focus reveals it.
     func refreshActions(animated: Bool = false) {
       let fades = animated && !(style.environment.values?.accessibilityReduceMotion ?? false)
-      guard let message, revealsActions, let values = style.environment.values else {
+      guard let message, !message.row.isStreaming, revealsActions,
+        let values = style.environment.values
+      else {
         actionsView?.setShown(false, animated: fades)
         return
       }
