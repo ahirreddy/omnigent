@@ -1,114 +1,118 @@
 import SwiftUI
 
-struct DraftAttachmentStrip: View {
+struct DraftAttachmentStrip {
   let attachments: [DraftAttachment]
   let remove: ((DraftAttachment) -> Void)?
   var retry: ((DraftAttachment) -> Void)?
-  @State private var maximumChipWidth: CGFloat?
+}
 
-  var body: some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: Theme.Spacing.small) {
-        ForEach(attachments) { attachment in
-          DraftAttachmentChip(attachment: attachment, remove: remove, retry: retry)
-            .frame(maxWidth: maximumChipWidth, alignment: .leading)
-        }
-      }
-      .padding(Theme.Spacing.tiny)
+extension DraftAttachment {
+  var canRetry: Bool {
+    if case .failed = state { return true }
+    return false
+  }
+
+  var removalLabel: String {
+    if case .uploading = state { return "Cancel upload of \(title)" }
+    return "Remove \(title)"
+  }
+
+  func statusText(locale: Locale) -> String {
+    switch state {
+    case .failed(let message), .uncertain(let message): return message
+    case .uploading(let progress):
+      guard let progress else { return "Uploading" }
+      return
+        "Uploading \(progress.formatted(.percent.precision(.fractionLength(0)).locale(locale)))"
+    case .uploaded: return "Uploaded"
+    case .ready:
+      return byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        ?? "Ready"
     }
-    .scrollIndicators(.never)
-    .onGeometryChange(for: CGFloat.self) { proxy in
-      proxy.size.width
-    } action: { width in
-      maximumChipWidth = max(0, width - 2 * Theme.Spacing.tiny)
-    }
+  }
+
+  /// A progress tick doesn't change the space the longest percentage needs.
+  func hasSameWidth(as other: Self) -> Bool {
+    guard title == other.title, canRetry == other.canRetry else { return false }
+    if case .uploading = state, case .uploading = other.state { return true }
+    return state == other.state && byteCount == other.byteCount
   }
 }
 
-private struct DraftAttachmentChip: View {
-  let attachment: DraftAttachment
-  let remove: ((DraftAttachment) -> Void)?
-  var retry: ((DraftAttachment) -> Void)?
+/// Both native collections update visible faces in place and resolve presses against the latest draft.
+@MainActor
+final class DraftAttachmentItems: NSObject {
+  private(set) var strip: DraftAttachmentStrip
+  private(set) var style: DraftAttachmentStyle
+  private(set) var ids: [String] = []
+  private var files: [String: DraftAttachment] = [:]
+  private var widths: [String: CGFloat] = [:]
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.small) {
-      icon
-      VStack(alignment: .leading, spacing: 0) {
-        Text(attachment.title).font(.caption).lineLimit(1)
-        Text(detail)
-          .font(.caption2)
-          .foregroundStyle(isFailed ? Theme.failure : .secondary)
-          .lineLimit(2)
-      }
-      .frame(maxWidth: 200, alignment: .leading)
-      if case .failed = attachment.state, let retry {
-        Button("Retry \(attachment.title)", systemImage: "arrow.clockwise") {
-          retry(attachment)
+  init(_ strip: DraftAttachmentStrip, environment: EnvironmentValues) {
+    self.strip = strip
+    style = DraftAttachmentStyle(environment)
+  }
+
+  func update(_ next: DraftAttachmentStrip, environment: EnvironmentValues) -> Bool {
+    let nextStyle = DraftAttachmentStyle(environment)
+    let metricsChanged =
+      style.textSize != nextStyle.textSize || style.bold != nextStyle.bold
+      || style.locale != nextStyle.locale || (strip.retry == nil) != (next.retry == nil)
+      || (strip.remove == nil) != (next.remove == nil)
+    if metricsChanged { widths.removeAll(keepingCapacity: true) }
+    let filesChanged = ids.isEmpty || strip.attachments != next.attachments
+    strip = next
+    style = nextStyle
+    guard filesChanged else { return metricsChanged }
+    var ids: [String] = []
+    var layoutChanged = metricsChanged
+    for file in next.attachments {
+      ids.append(file.id)
+      if let previous = files[file.id] {
+        if previous == file { continue }
+        if !file.hasSameWidth(as: previous) {
+          widths[file.id] = nil
+          layoutChanged = true
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help("Retry \(attachment.title)")
-        .accessibilityIdentifier("draft-attachment-retry-\(attachment.id)")
       }
-      if let remove {
-        Button(removeLabel, systemImage: "xmark.circle.fill") {
-          remove(attachment)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help(removeLabel)
-        .accessibilityIdentifier("draft-attachment-remove-\(attachment.id)")
-      }
+      files[file.id] = file
     }
-    .padding(.horizontal, Theme.Spacing.small)
-    .padding(.vertical, Theme.Spacing.extraSmall)
-    .cardSurface(
-      cornerRadius: Theme.Radius.medium, tint: isFailed ? Theme.failure : nil,
-      stroke: isFailed ? Theme.failure.opacity(0.4) : nil
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("draft-attachment-\(attachment.id)")
+    if self.ids != ids {
+      let removed = Set(self.ids).subtracting(ids)
+      for id in removed {
+        files[id] = nil
+        widths[id] = nil
+      }
+      self.ids = ids
+      layoutChanged = true
+    }
+    return layoutChanged
   }
 
-  private var isFailed: Bool {
-    attachment.state.failureMessage != nil
-  }
-
-  private var removeLabel: String {
-    if case .uploading = attachment.state { return "Cancel upload of \(attachment.title)" }
-    return "Remove \(attachment.title)"
-  }
-
-  @ViewBuilder private var icon: some View {
-    switch attachment.state {
-    case .uploading(let progress):
-      if let progress {
-        ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
+  func configure(_ chip: DraftAttachmentChip, id: String) {
+    guard let file = files[id] else { return }
+    chip.apply(
+      file, style: style, retry: strip.retry != nil && file.canRetry, remove: strip.remove != nil)
+    chip.invoke = { [weak self] retry in
+      guard let self, style.enabled, let live = files[id] else { return }
+      if retry {
+        if live.canRetry { strip.retry?(live) }
       } else {
-        ProgressView().controlSize(.small)
+        strip.remove?(live)
       }
-    case .failed, .uncertain:
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.failure)
-        .accessibilityLabel("Failed")
-    case .ready, .uploaded:
-      Image(systemName: attachment.kind == .image ? "photo" : "doc")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
     }
   }
 
-  private var detail: String {
-    switch attachment.state {
-    case .failed(let message), .uncertain(let message): return message
-    case .uploading(let fraction):
-      guard let fraction else { return "Uploading" }
-      return "Uploading \(fraction.formatted(.percent.precision(.fractionLength(0))))"
-    case .uploaded: return "Uploaded"
-    case .ready:
-      return attachment.byteCount.map {
-        ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
-      } ?? "Ready"
+  func width(at index: Int, viewport: CGFloat) -> CGFloat {
+    guard ids.indices.contains(index), let file = files[ids[index]] else { return 1 }
+    let width: CGFloat
+    if let measured = widths[file.id] {
+      width = measured
+    } else {
+      width = style.width(
+        of: file, retry: strip.retry != nil && file.canRetry, remove: strip.remove != nil)
+      widths[file.id] = width
     }
+    return max(1, min(width, viewport - 2 * Theme.Spacing.tiny))
   }
 }

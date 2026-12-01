@@ -37,13 +37,24 @@
       ]
       let screen = open { $0.attachments = attachments }
       defer { screen.close() }
-      #expect(try screen.shows("Ready"))
-      #expect(try screen.shows("2 KB"))
-      #expect(try screen.shows("Uploading"))
-      #expect(try screen.shows("Uploading 50%"))
-      #expect(try screen.shows("Uploaded"))
-      #expect(try screen.shows("Too big"))
-      try screen.tapButton(0)
+      let collection = try #require(
+        screen.allViews.compactMap { $0 as? MacDraftAttachmentScroll }.first?.collection)
+      for (index, text) in ["Ready", "2 KB", "Uploading 50%", "Uploading", "Uploaded", "Too big"]
+        .enumerated()
+      {
+        let path = IndexPath(item: index, section: 0)
+        collection.scrollToItems(at: [path], scrollPosition: .centeredHorizontally)
+        screen.settle()
+        let chip = try #require((collection.item(at: path) as? MacDraftAttachmentItem)?.chip)
+        let labels = chip.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+        #expect(labels.contains(text))
+      }
+      collection.scrollToItems(at: [IndexPath(item: 0, section: 0)], scrollPosition: .left)
+      screen.settle()
+      let frame = try screen.withAccessibilityTree {
+        try screen.accessibilityFrame("draft-attachment-remove-ready")
+      }
+      try screen.click(CGPoint(x: frame.midX, y: frame.midY))
       #expect(log.events == ["removeAttachment:ready"])
     }
 
@@ -56,8 +67,10 @@
         ]
       }
       defer { screen.close() }
-      try screen.tapButton(0)
-      try screen.tapButton(1)
+      for id in ["draft-attachment-remove-up", "draft-attachment-retry-bad"] {
+        let frame = try screen.withAccessibilityTree { try screen.accessibilityFrame(id) }
+        try screen.click(CGPoint(x: frame.midX, y: frame.midY))
+      }
       #expect(log.events == ["removeAttachment:up", "retryAttachment:bad"])
     }
 
