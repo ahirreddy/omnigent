@@ -41,8 +41,17 @@ extension ConversationWiringTests {
   func legacyQueueHint() {
     let rows = [HarnessQueueItem(id: "receipt", text: "follow up", action: nil)]
     let pending =
-      "❯ first\n\n❯ follow up\n  ctrl+x ctrl+s to send now\n\n───\n❯ Press up to edit queued messages\n───\n"
+      "❯ first\n\n❯ follow up\n  ctrl+x ctrl+s to send now\n\n───\n❯ \u{1b}[2mPress up to edit queued messages\u{1b}[0m\n───\n"
     #expect(ClaudeTerminalQueue(screen: pending, pending: rows).canSubmit)
+    for input in [
+      "Press up to edit queued messages", "Press up …",
+      "\u{1b}[38;2;1;2;3mPress up …", "\u{1b}[2mPress up\u{1b}[22m …",
+    ] {
+      let draft = pending.replacingOccurrences(
+        of: "\u{1b}[2mPress up to edit queued messages", with: input)
+      let queue = ClaudeTerminalQueue(screen: draft, pending: rows)
+      #expect(queue.ids == ["receipt"] && !queue.canSubmit)
+    }
     #expect(
       !ClaudeTerminalQueue(
         screen: pending.replacingOccurrences(
@@ -73,8 +82,8 @@ extension ConversationWiringTests {
         ctrl+x ctrl+s to send now
 
       ────────────────────────────
-      ❯ Press up to edit queued
-        messages
+      ❯ \u{1b}[7mP\u{1b}[0m\u{1b}[2mress up to edit queued
+        messages\u{1b}[0m
       ────────────────────────────
       """
     let queue = ClaudeTerminalQueue(screen: screen, pending: rows)
@@ -91,7 +100,7 @@ extension ConversationWiringTests {
     let clippedEditor = wrappedHint.replacingOccurrences(
       of: "queued\n  messages", with: "queu…")
     let clipped = ClaudeTerminalQueue(screen: clippedEditor, pending: rows)
-    #expect(clipped.ids == queue.ids && !clipped.canSubmit)
+    #expect(clipped == queue)
     for other in ["Review.swift before reviews", "Review.swift beforereview"] {
       let different = screen.replacingOccurrences(of: "Review.swift before review", with: other)
       #expect(!ClaudeTerminalQueue(screen: different, pending: rows).canSubmit)

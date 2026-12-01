@@ -135,6 +135,17 @@ extension TerminalSurfaceController {
 
   // MARK: Testing and diagnostics
 
+  /// Rendered text and cell styles from the live screen, even when the viewport is in history.
+  public func styledScreenTail() -> String? {
+    guard let surface = unsafe surface, let gridSize else { return nil }
+    var text = unsafe ghostty_text_s()
+    guard unsafe ghostty_surface_read_screen_tail_vt(surface, UInt(gridSize.rows), 65_536, &text)
+    else { return nil }
+    defer { unsafe ghostty_surface_free_text(surface, &text) }
+    guard let pointer = unsafe text.text else { return nil }
+    return unsafe lossyUTF8(UnsafeRawBufferPointer(start: pointer, count: Int(text.text_len)))
+  }
+
   /// The visible screen as plain text, one line per row with trailing spaces trimmed.
   public func visibleText() -> String {
     guard let surface = unsafe surface else { return "" }

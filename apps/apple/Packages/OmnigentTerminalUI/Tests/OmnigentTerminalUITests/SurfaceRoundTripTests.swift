@@ -71,6 +71,11 @@ struct SurfaceRoundTripTests {
     let sent = lossyUTF8(connection.received)
     #expect(sent == "echo round-trip\r")
     try host.snapshot(named: "echo-roundtrip")
+    connection.emit(Array("\r\n\u{1b}[0;2mqueued hint\u{1b}[0m typed".utf8))
+    #expect(
+      await eventually {
+        controller.styledScreenTail()?.contains("\u{1b}[2mqueued hint\u{1b}[0m typed") == true
+      })
   }
 
   @Test("arrow keys follow the program's cursor-key mode")

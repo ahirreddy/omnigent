@@ -12,9 +12,10 @@ struct ClaudeTerminalQueue: Equatable {
   let canSubmit: Bool
 
   init(screen: String, pending: [HarnessQueueItem]) {
-    let lines = screen.components(separatedBy: .newlines).map {
-      $0.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    var faint = false
+    let rendered = screen.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .map { ScreenLine($0, faint: &faint) }
+    let lines = rendered.map(\.text)
     guard let frame = lines.lastIndex(where: Self.isRule),
       let top = lines[..<frame].lastIndex(where: Self.isRule),
       let hint = Self.actionHintStart(in: lines[..<top])
@@ -24,7 +25,7 @@ struct ClaudeTerminalQueue: Equatable {
       return
     }
     let prompt = lines[(top + 1)..<frame].filter { !$0.isEmpty }
-    let empty = prompt == ["❯"] || Self.displays("❯ Press up to edit queued messages", over: prompt)
+    let empty = prompt == ["❯"] || Self.isPlaceholder(prompt, in: rendered[(top + 1)..<frame])
     var remaining = lines[..<hint]
     var matches: [String] = []
     // Walk backward from the actual action hint so earlier transcript echoes do not match.
@@ -38,6 +39,44 @@ struct ClaudeTerminalQueue: Equatable {
     }
     ids = Array(matches.reversed())
     canSubmit = empty && !ids.isEmpty && ids == pending.map(\.id)
+  }
+
+  /// Ghostty emits a reset and separate SGR attributes for each rendered style.
+  private struct ScreenLine {
+    var text = ""
+    var regular = ""
+
+    init(_ line: Substring, faint: inout Bool) {
+      var start = line.startIndex
+      for control in line.matches(
+        of: #/\u{1B}\[([0-9;:]*)m|\u{1B}\]8;[^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\)/#)
+      {
+        let span = line[start..<control.range.lowerBound]
+        text.append(contentsOf: span)
+        if !faint { regular.append(contentsOf: span) }
+        switch control.1 {
+        case "2": faint = true
+        case "", "0", "22": faint = false
+        default: break
+        }
+        start = control.range.upperBound
+      }
+      text.append(contentsOf: line[start...])
+      if !faint { regular.append(contentsOf: line[start...]) }
+      text = text.trimmingCharacters(in: .whitespaces)
+    }
+  }
+
+  private static func isPlaceholder(_ prompt: [String], in rows: ArraySlice<ScreenLine>) -> Bool {
+    let placeholder = "❯ Press up to edit queued messages"
+    let line = prompt.first?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+    let clipped =
+      prompt.count == 1 && line.hasPrefix("❯ Press up") && line.hasSuffix("…")
+      && placeholder.hasPrefix(line.dropLast())
+    guard clipped || displays(placeholder, over: prompt) else { return false }
+    // Claude can invert the first letter for its cursor. The rest of its placeholder is faint.
+    let regular = rows.map(\.regular).joined().filter { !$0.isWhitespace }
+    return ["", "❯", "P", "❯P"].contains(regular)
   }
 
   private static func actionHintStart(in lines: ArraySlice<String>) -> Int? {
@@ -159,7 +198,8 @@ extension ConversationContainer {
         || conversation.composer.configuration?.harness == "claude-native",
       let surface = harnessSurface, case .attached = surface.connection?.state
     else { return nil }
-    return ClaudeTerminalQueue(screen: surface.visibleText(), pending: queue.items)
+    guard let screen = surface.styledScreenTail() else { return nil }
+    return ClaudeTerminalQueue(screen: screen, pending: queue.items)
   }
 
   func applyTerminalQueue(

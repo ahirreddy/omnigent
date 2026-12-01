@@ -33,6 +33,7 @@ GHOSTTY_SHA256="7a32351b3662a197669051c4d18fdce34e92a646875c6eba0d416ed988da0cf2
 ZIG_VERSION="0.16.0"
 # The fork-only embedding API OmnigentTerminalUI depends on.
 REQUIRED_SYMBOLS=(
+  ghostty_surface_read_screen_tail_vt
   ghostty_surface_process_output
   GHOSTTY_SURFACE_IO_MANUAL_MIRROR
   io_write_cb
