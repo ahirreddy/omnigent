@@ -62,6 +62,42 @@
       #expect(style.drawnNow == 0)
     }
 
+    @Test(
+      "A streaming status reuses its native glyph, adapts to reading settings and gives way to actions"
+    )
+    func nativeResponding() throws {
+      let style = textRowStyle()
+      let cell = TranscriptCollectionTextView(style: style)
+      var row = TranscriptFixture.answer("answer", "First")
+      row.isStreaming = true
+      cell.show(textRow(row), version: 0, width: textRowWidth)
+      let status = try #require(
+        cell.prose?.subviews.compactMap { $0 as? TranscriptRespondingView }.first)
+      let label = try #require(status.subviews.compactMap { $0 as? UILabel }.first)
+      let glyph = try #require(status.subviews.first { $0 is LoopingLayerHost })
+      let originalHeight = status.frame.height
+      #expect(status.isAccessibilityElement && status.accessibilityLabel == "Responding")
+      #expect(glyph.frame.minX < label.frame.minX)
+      row.text += " words"
+      cell.show(textRow(row), version: 1, width: textRowWidth)
+      #expect(status.superview === cell.prose && glyph.superview === status)
+
+      var values = try #require(style.environment.values)
+      values.dynamicTypeSize = .accessibility2
+      values.layoutDirection = .rightToLeft
+      style.environment.values = values
+      style.refresh()
+      cell.show(textRow(row), version: 1, width: textRowWidth)
+      #expect(status.frame.height > originalHeight)
+      #expect(glyph.frame.minX > label.frame.minX)
+
+      row.isStreaming = false
+      cell.show(
+        textRow(row, decoration: .init(showsActions: true)), version: 2, width: textRowWidth)
+      #expect(status.superview == nil)
+      #expect(cell.prose?.subviews.contains { $0 is any UIContentView } == true)
+    }
+
     @Test("Reusing a live answer for another message clears selection")
     func streamingReuse() throws {
       let width = textRowWidth

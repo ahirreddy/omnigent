@@ -4,9 +4,13 @@
 
   /// The visible row and its offscreen measurement choose the same control at the offered width.
   enum TranscriptTableAccessoryRenderer: Hashable {
-    case hosted, promptToggle, status
+    case hosted, promptToggle, status, responding
 
     init(_ accessory: TranscriptTableAccessory, style: TranscriptTableTextStyle, width: CGFloat) {
+      if accessory == .responding {
+        self = .responding
+        return
+      }
       guard style.usesNativeTableGrid, style.environment.values?.legibilityWeight != .bold else {
         self = .hosted
         return
@@ -28,6 +32,7 @@
       case .hosted: view is TranscriptTableAccessoryView
       case .promptToggle: view is TranscriptTablePromptToggle
       case .status: view is TranscriptTableStatusLabel
+      case .responding: view is TranscriptRespondingView
       }
     }
 
@@ -36,6 +41,7 @@
       case .hosted: TranscriptTableAccessoryView.make(environment: style.environment)
       case .promptToggle: TranscriptTablePromptToggle()
       case .status: TranscriptTableStatusLabel(environment: style.environment)
+      case .responding: TranscriptRespondingView(style: style)
       }
     }
   }

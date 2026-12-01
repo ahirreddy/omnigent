@@ -7,6 +7,28 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
+  extension TranscriptTableModelTests {
+    @Test("Working and responding share a leading glyph column and fit narrow or mirrored rows")
+    func turnStatusColumns() {
+      for width: CGFloat in [0, 3, 7, 26, 32, 320] {
+        for glyphWidth: CGFloat in [7, 26] {
+          let left = TranscriptTurnStatusColumn(
+            originX: 8, width: width, glyphWidth: glyphWidth, rightToLeft: false)
+          let right = TranscriptTurnStatusColumn(
+            originX: 8, width: width, glyphWidth: glyphWidth, rightToLeft: true)
+          #expect(left.glyphX == 8 && right.captionX == 8)
+          #expect(right.glyphX + right.glyphWidth == 8 + width)
+          #expect(left.captionX + left.captionWidth == 8 + width)
+          #expect(right.captionWidth == left.captionWidth)
+          #expect(left.glyphWidth == min(glyphWidth, width))
+          #expect(left.glyphX + left.glyphWidth <= left.captionX)
+          #expect(right.captionX + right.captionWidth <= right.glyphX)
+        }
+      }
+    }
+
+  }
+
   @MainActor
   extension TranscriptTableTextCellTests {
     @Test("Streaming formats a closed paragraph once and rebuilds it after a rewrite")
@@ -104,7 +126,13 @@
       let message = streamingAnswer(source)
       cell.show(textCellRow(message), version: 0, width: textCellWidth)
       let view = try #require(cell.texts.first)
-      let status = try #require(cell.accessoryViews.first)
+      let status = try #require(cell.accessoryViews.first as? TranscriptRespondingView)
+      #expect(status.isAccessibilityElement())
+      #expect(status.accessibilityLabel() == "Responding")
+      let glyph = try #require(status.subviews.first { $0 is LoopingLayerHost })
+      let label = try #require(status.subviews.compactMap { $0 as? NSTextField }.first)
+      #expect(glyph.frame.minX < label.frame.minX)
+      #expect(status.idealSize.height == status.frame.height)
       view.textView.setSelectedRange(selected)
       for (version, text) in [source + " grows.", "**Changed** paragraph.\n\nReplacement"]
         .enumerated()

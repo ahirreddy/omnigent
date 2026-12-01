@@ -27,10 +27,8 @@
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
     private weak var owner: TranscriptCollectionTextView?
     private var document: MessageTextDocument?
-    private var footer: (any UIView & UIContentView)?
-    private var footerHeight: CGFloat = 0
-    private var responding = false
-    private var previousStyle = -1
+    private var actionFooter: (any UIView & UIContentView)?
+    private var responding: TranscriptRespondingView?
 
     init(owner: TranscriptCollectionTextView) {
       self.owner = owner
@@ -79,17 +77,36 @@
       let textHeight = ceil(
         textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
       textView.frame = CGRect(x: 0, y: 0, width: width, height: textHeight)
-      // The responding indicator keeps its view as the next text chunk arrives.
-      if !message.row.isStreaming || !responding || previousStyle != owner.style.serial
-        || bounds.width != width
-      {
-        setFooter(message, width: width, environment: owner.style.environment)
-        previousStyle = owner.style.serial
+      layoutFooter(message, style: owner.style, width: width, textHeight: textHeight)
+    }
+
+    private func layoutFooter(
+      _ message: TranscriptTableTextMessage, style: TranscriptCollectionTextStyle, width: CGFloat,
+      textHeight: CGFloat
+    ) {
+      let footer: UIView?
+      let height: CGFloat
+      if message.row.isStreaming {
+        actionFooter?.removeFromSuperview()
+        actionFooter = nil
+        let status = responding ?? TranscriptRespondingView(style: style)
+        if responding == nil {
+          responding = status
+          addSubview(status)
+          status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+        }
+        status.show(width: width)
+        footer = status
+        height = status.lineHeight
+      } else {
+        responding?.removeFromSuperview()
+        responding = nil
+        height = setActionFooter(message, width: width, environment: style.environment)
+        footer = actionFooter
       }
-      responding = message.row.isStreaming
-      let footerY = textHeight + (footerHeight > 0 ? Theme.Spacing.small : 0)
-      footer?.frame = CGRect(x: 0, y: footerY, width: width, height: footerHeight)
-      frame.size = CGSize(width: width, height: footerY + footerHeight)
+      let footerY = textHeight + (height > 0 ? Theme.Spacing.small : 0)
+      footer?.frame = CGRect(x: 0, y: footerY, width: width, height: height)
+      frame.size = CGSize(width: width, height: footerY + height)
     }
 
     func endSelecting() {
@@ -97,17 +114,14 @@
       if textView.isFirstResponder { textView.resignFirstResponder() }
     }
 
-    private func setFooter(
+    private func setActionFooter(
       _ message: TranscriptTableTextMessage, width: CGFloat,
       environment: TranscriptTableEnvironment
-    ) {
-      guard
-        message.row.isStreaming || message.decoration.showsActions
-          || message.decoration.workedFor != nil
-      else {
-        footer?.isHidden = true
-        footerHeight = 0
-        return
+    ) -> CGFloat {
+      guard message.decoration.showsActions || message.decoration.workedFor != nil else {
+        actionFooter?.removeFromSuperview()
+        actionFooter = nil
+        return 0
       }
       let configuration = UIHostingConfiguration {
         TranscriptCollectionAnswerFooter(message: message)
@@ -118,17 +132,16 @@
           }
       }.margins(.all, 0).minSize(width: 0, height: 0)
       let content: any UIView & UIContentView
-      if let footer {
-        content = footer
+      if let actionFooter {
+        content = actionFooter
         content.configuration = configuration
       } else {
         content = configuration.makeContentView()
         content.backgroundColor = .clear
-        footer = content
+        actionFooter = content
         addSubview(content)
       }
-      content.isHidden = false
-      footerHeight = ceil(
+      return ceil(
         content.systemLayoutSizeFitting(
           CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
           verticalFittingPriority: .fittingSizeLevel

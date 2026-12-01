@@ -105,11 +105,13 @@ struct StartupDeliveryLabel: View {
 }
 
 struct RespondingLabel: View {
+  static let title: LocalizedStringResource = "Responding"
+
   var body: some View {
     TurnStatusRow {
       LiveIndicator()
     } label: {
-      Text("Responding")
+      Text(Self.title)
     }
   }
 }

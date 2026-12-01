@@ -330,15 +330,16 @@ struct Pill: View {
 
 /// A pulsing dot that marks live, streaming content. Static under Reduce Motion.
 struct LiveIndicator: View {
+  static let size = CGSize(width: 7, height: 7)
+  static let shape = LoopingShape.dot(diameter: size.width)
+  static let motion = LoopingMotion.fade(low: 0.3, duration: 0.7)
   var color: ThemeColor = Theme.running
 
   var body: some View {
-    LoopingIndicator(
-      shape: .dot(diameter: 7), motion: .fade(low: 0.3, duration: 0.7), color: color
-    )
-    .frame(width: 7, height: 7)
-    .accessibilityElement()
-    .accessibilityLabel("Live")
+    LoopingIndicator(shape: Self.shape, motion: Self.motion, color: color)
+      .frame(width: Self.size.width, height: Self.size.height)
+      .accessibilityElement()
+      .accessibilityLabel("Live")
   }
 }
 
