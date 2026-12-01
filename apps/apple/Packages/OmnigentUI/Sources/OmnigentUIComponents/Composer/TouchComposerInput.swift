@@ -5,12 +5,61 @@
   extension TouchComposerTextEditor {
     final class Input: UITextView {
       weak var owner: Coordinator?
-      let composerUndo = UndoManager()
+      let measurement = ComposerDraftMeasurement()
+      private let placeholderLabel = UILabel()
+      private var placeholderStyle: ComposerDraftStyle?
       private var marking = false
       private var handled: Set<UIKeyboardHIDUsage> = []
 
-      override var undoManager: UndoManager? { composerUndo }
       var composing: Bool { marking || markedTextRange != nil }
+
+      func installPlaceholder() {
+        placeholderLabel.numberOfLines = 0
+        placeholderLabel.isAccessibilityElement = false
+        placeholderLabel.isUserInteractionEnabled = false
+        addSubview(placeholderLabel)
+      }
+
+      func setPlaceholder(_ text: String, style: ComposerDraftStyle) {
+        if placeholderLabel.text != text || placeholderStyle != style {
+          placeholderStyle = style
+          let paragraph = NSMutableParagraphStyle()
+          paragraph.lineSpacing = style.leading
+          placeholderLabel.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+              .font: style.nativeFont,
+              .foregroundColor: style.cli?.placeholder.platformColor ?? UIColor.secondaryLabel,
+              .paragraphStyle: paragraph,
+            ])
+          setNeedsLayout()
+        }
+        updatePlaceholderVisibility()
+      }
+
+      func updatePlaceholderVisibility() {
+        let hidden = textStorage.length > 0
+        guard placeholderLabel.isHidden != hidden else { return }
+        placeholderLabel.isHidden = hidden
+        if !hidden { setNeedsLayout() }
+      }
+
+      override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !placeholderLabel.isHidden else { return }
+        let inset = textContainerInset
+        let margin = textContainer.lineFragmentPadding
+        let width = max(0, bounds.width - inset.left - inset.right - 2 * margin)
+        let alignment: NSTextAlignment =
+          effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+        if placeholderLabel.textAlignment != alignment {
+          placeholderLabel.textAlignment = alignment
+        }
+        let size = placeholderLabel.sizeThatFits(
+          CGSize(width: width, height: .greatestFiniteMagnitude))
+        placeholderLabel.frame = CGRect(
+          x: inset.left + margin, y: inset.top, width: width, height: size.height)
+      }
 
       override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -28,6 +77,8 @@
         marking = true
         super.setMarkedText(markedText, selectedRange: selectedRange)
         marking = false
+        updatePlaceholderVisibility()
+        invalidateIntrinsicContentSize()
         if !composing { owner?.textViewDidChange(self) }
       }
 

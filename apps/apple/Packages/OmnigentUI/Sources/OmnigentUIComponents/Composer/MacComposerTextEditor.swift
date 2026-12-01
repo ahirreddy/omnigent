@@ -2,6 +2,11 @@
   import AppKit
   import SwiftUI
 
+  extension EnvironmentValues {
+    @Entry var usesAppKitComposer =
+      UserDefaults.standard.string(forKey: "omnigent:composer-layout") == "appkit"
+  }
+
   struct MacComposerTextEditor: NSViewRepresentable {
     @Binding var text: String
     let source: ComposerTokenSource

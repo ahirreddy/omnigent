@@ -98,7 +98,7 @@
 
     @Test("Sizing tracks CLI font changes, available width, bounds and the final caret line")
     func cliSizing() {
-      let sizing = MacComposerMeasurement()
+      let sizing = ComposerDraftMeasurement()
       let prose = ComposerDraftStyle(fontSize: 16, leading: 3, lineHeight: 23)
       var cli = prose
       cli.cli = .init(text: .white, placeholder: .black)

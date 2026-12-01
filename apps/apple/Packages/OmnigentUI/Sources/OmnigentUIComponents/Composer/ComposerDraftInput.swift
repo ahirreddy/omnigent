@@ -14,6 +14,8 @@ struct ComposerDraftInput: View {
   let style: ComposerDraftStyle
   #if os(macOS)
     @Environment(\.usesAppKitComposer) private var usesAppKitComposer
+  #elseif os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
   #endif
 
   @ViewBuilder var body: some View {
@@ -30,14 +32,16 @@ struct ComposerDraftInput: View {
         growingInput
       }
     #elseif os(iOS)
-      GrowingTextEditor(
-        text: draft, style: style, placeholder: placeholder, minLines: minLines, maxLines: maxLines
-      ) {
-        TouchComposerTextEditor(
-          text: $draft, source: source, style: style,
-          focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 }),
-          shortcut: shortcut)
-      }
+      TouchComposerTextEditor(
+        text: $draft, source: source, style: style, placeholder: placeholder,
+        minLines: minLines, maxLines: maxLines,
+        focus: Binding(get: { focus.wrappedValue }, set: { focus.wrappedValue = $0 }),
+        shortcut: shortcut
+      )
+      .frame(maxWidth: .infinity)
+      .animation(
+        reduceMotion ? nil : Theme.Motion.feedback,
+        value: reduceMotion || style.cli != nil ? 0 : Theme.lineCount(draft, upTo: maxLines))
     #else
       growingInput
     #endif

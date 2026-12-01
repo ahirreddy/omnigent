@@ -1,17 +1,16 @@
-#if os(macOS)
-  import AppKit
+#if os(macOS) || os(iOS)
   import CoreText
-  import SwiftUI
+  import Foundation
+  #if os(macOS)
+    import AppKit
+  #else
+    import UIKit
+  #endif
 
-  extension EnvironmentValues {
-    @Entry var usesAppKitComposer =
-      UserDefaults.standard.string(forKey: "omnigent:composer-layout") == "appkit"
-  }
-
-  final class MacComposerMeasurement {
+  final class ComposerDraftMeasurement {
     private var framesetter: CTFramesetter?
     private var length = 0
-    private var previousFont: NSFont?
+    private var previousFont: PlatformFont?
     private var leading: CGFloat = 0
     private var previousDraft: String?
 
@@ -29,7 +28,7 @@
     }
 
     func height(
-      of draft: String, width: CGFloat, limit: CGFloat, font: NSFont, leading: CGFloat
+      of draft: String, width: CGFloat, limit: CGFloat, font: PlatformFont, leading: CGFloat
     ) -> CGFloat {
       let request = Request(draft: draft, font: font, leading: leading, width: width, limit: limit)
       if lastRequest == request { return lastHeight }
@@ -41,7 +40,7 @@
 
     private struct Request: Equatable {
       let draft: String
-      let font: NSFont
+      let font: PlatformFont
       let leading: CGFloat
       let width: CGFloat
       let limit: CGFloat

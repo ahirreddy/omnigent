@@ -107,7 +107,12 @@
       defer { window.isHidden = true }
       #expect(input.accessibilityIdentifier == "composer-input")
       #expect(!input.allowsEditingTextAttributes)
-      if width >= 600 { #expect(try #require(input.font).pointSize > Theme.Typography.proseSize) }
+      let category: UIContentSizeCategory = width < 600 ? .large : .accessibilityMedium
+      let traits = UITraitCollection(preferredContentSizeCategory: category)
+      let fontSize = UIFontMetrics(forTextStyle: .body).scaledValue(
+        for: Theme.Typography.proseSize, compatibleWith: traits)
+      #expect(input.traitCollection.preferredContentSizeCategory == category)
+      #expect(abs(try #require(input.font).pointSize - fontSize) <= 1)
       input.becomeFirstResponder()
       input.selectedRange = NSRange(location: 1, length: 2)
       input.insertText("β")
@@ -148,6 +153,63 @@
       input.owner?.update(input, enabled: true)
       #expect(input.handle(.keyboardUpArrow, flags: []))
       #expect(model.value == "first prompt")
+    }
+
+    @Test(
+      "The touch draft grows, stops at its line cap and shrinks back to its placeholder",
+      arguments: [390, 820])
+    @MainActor
+    func nativeDraftHeight(width: Int) async throws {
+      let model = Draft()
+      model.value = ""
+      let (window, input) = try editor(model, width: width)
+      defer { window.isHidden = true }
+      let placeholder = try #require(
+        input.subviews.compactMap { $0 as? UILabel }.first {
+          $0.text == input.owner?.parent.placeholder
+        })
+      #expect(!placeholder.isHidden && !placeholder.isAccessibilityElement)
+      #expect(
+        placeholder.frame.minX == input.textContainerInset.left
+          + input.textContainer.lineFragmentPadding)
+      let emptyHeight = input.bounds.height
+      #expect(emptyHeight > 0)
+
+      func height(after text: String, until ready: (CGFloat) -> Bool) async throws -> CGFloat {
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+          await Task.yield()
+          window.rootViewController?.view.setNeedsLayout()
+          window.rootViewController?.view.layoutIfNeeded()
+          if input.text == text, ready(input.bounds.height) { break }
+          try await Task.sleep(for: .milliseconds(5))
+        } while ContinuousClock.now < deadline
+        #expect(input.text == text)
+        return input.bounds.height
+      }
+      let editor = try #require(input.owner?.parent)
+      input.becomeFirstResponder()
+      input.insertText("line\n")
+      let twoLines = try await height(after: "line\n") {
+        $0 >= emptyHeight + editor.style.lineHeight - 1
+      }
+      #expect(model.value == "line\n" && twoLines > emptyHeight)
+      #expect(placeholder.isHidden)
+      let cap =
+        CGFloat(editor.maxLines) * editor.style.lineHeight
+        + input.textContainerInset.top + input.textContainerInset.bottom
+      model.value = String(repeating: "pasted line\n", count: 200)
+      let capped = try await height(after: model.value) { abs($0 - cap) <= 1 }
+      #expect(abs(capped - cap) <= 1 && capped > twoLines)
+      model.value += model.value
+      let longer = try await height(after: model.value) { abs($0 - cap) <= 1 }
+      #expect(abs(capped - longer) <= 1)
+      model.value = ""
+      let shrunk = try await height(after: "") { $0 == emptyHeight }
+      #expect(shrunk == emptyHeight)
+      #expect(!placeholder.isHidden)
+      let mounted: TouchComposerTextEditor.Input? = control(in: window, id: "composer-input")
+      #expect(input === mounted)
     }
 
     @Test("Marked text survives a refresh and owns Return until the IME commits")

@@ -2,6 +2,8 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
+#elseif os(iOS)
+  import UIKit
 #endif
 
 /// The editor, placeholder and wrapping measurement use the same type and line metrics.
@@ -22,11 +24,11 @@ struct ComposerDraftStyle: Equatable {
     .system(size: fontSize, design: cli == nil ? .default : .monospaced)
   }
 
-  #if os(macOS)
-    var nativeFont: NSFont {
+  #if os(macOS) || os(iOS)
+    var nativeFont: PlatformFont {
       cli == nil
-        ? NSFont.systemFont(ofSize: fontSize)
-        : NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        ? PlatformFont.systemFont(ofSize: fontSize)
+        : PlatformFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
     }
   #endif
 }

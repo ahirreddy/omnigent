@@ -3,7 +3,7 @@
 
   extension MacComposerTextEditor {
     final class Input: NSTextView {
-      let measurement = MacComposerMeasurement()
+      let measurement = ComposerDraftMeasurement()
       var placeholder: NSAttributedString?
       weak var owner: Coordinator?
 

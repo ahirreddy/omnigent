@@ -6,6 +6,9 @@
     @Binding var text: String
     let source: ComposerTokenSource
     let style: ComposerDraftStyle
+    let placeholder: String
+    let minLines: Int
+    let maxLines: Int
     @Binding var focus: Bool
     let shortcut: (KeyEquivalent, EventModifiers, Bool, UndoManager?) -> KeyPress.Result
     @Environment(\.controlAccent) private var accent
@@ -20,9 +23,22 @@
       input.allowsEditingTextAttributes = false
       input.accessibilityIdentifier = "composer-input"
       input.accessibilityLabel = String(localized: "Message")
+      input.installPlaceholder()
       input.delegate = context.coordinator
       input.owner = context.coordinator
       return input
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView input: Input, context: Context)
+      -> CGSize?
+    {
+      let draft = input.composing ? input.text ?? text : text
+      let size = input.measurement.size(
+        of: draft, proposedWidth: proposal.width, style: style, minLines: minLines,
+        maxLines: maxLines)
+      return CGSize(
+        width: size.width,
+        height: size.height + input.textContainerInset.top + input.textContainerInset.bottom)
     }
 
     func updateUIView(_ input: Input, context: Context) {
@@ -52,6 +68,7 @@
         if input.isEditable != enabled { input.isEditable = enabled }
         syncDraft(input)
         applyStyle(input)
+        input.setPlaceholder(parent.placeholder, style: parent.style)
         syncFocus(input)
       }
 
@@ -63,14 +80,17 @@
         updating = true
         input.text = draft
         input.selectedRange = NSRange(location: draft.utf16.count, length: 0)
-        input.composerUndo.removeAllActions()
+        input.undoManager?.removeAllActions()
+        input.invalidateIntrinsicContentSize()
         lastStyle = nil
         styledText = nil
         updating = false
       }
 
       func textViewDidChange(_ textView: UITextView) {
-        guard let input = textView as? Input, !updating, !input.composing else { return }
+        guard let input = textView as? Input else { return }
+        input.updatePlaceholderVisibility()
+        guard !updating, !input.composing else { return }
         if let lastModel, parent.text != lastModel {
           // A send, recall or completion changed the model during composition.
           syncDraft(input)
@@ -81,6 +101,7 @@
         if draft != parent.text {
           lastModel = draft
           parent.text = draft
+          input.invalidateIntrinsicContentSize()
         }
         applyStyle(input)
       }
@@ -122,10 +143,7 @@
         defer { updating = false }
         let base = style.cli?.text.platformColor ?? UIColor.label
         if typographyChanged {
-          let font =
-            style.cli == nil
-            ? UIFont.systemFont(ofSize: style.fontSize)
-            : UIFont.monospacedSystemFont(ofSize: style.fontSize, weight: .regular)
+          let font = style.nativeFont
           let paragraph = NSMutableParagraphStyle()
           paragraph.lineSpacing = style.leading
           input.font = font
