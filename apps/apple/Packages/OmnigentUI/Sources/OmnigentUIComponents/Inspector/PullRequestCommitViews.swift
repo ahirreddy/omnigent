@@ -1,9 +1,5 @@
 import SwiftUI
 
-#if os(macOS)
-  import AppKit
-#endif
-
 /// The Commits view: the PR's commits, oldest first, with a search; one opens its patch.
 struct PullRequestCommitsList: View {
   let state: PullRequestCommitsState
@@ -65,64 +61,16 @@ struct PullRequestCommitsList: View {
         let among = state.hasMore ? " among the first \(state.limit)" : ""
         message("No commits match \"\(state.query.trimmingCharacters(in: .whitespaces))\"\(among)")
       } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(visible) { commit in
-              row(commit)
-            }
-          }
-        }
+        let history = PullRequestCommitHistory(
+          rows: visible, open: actions.openCommit, openInTab: actions.openCommitInTab)
+        #if os(macOS)
+          MacPullRequestCommitList(history: history)
+        #else
+          MobilePullRequestCommitList(history: history)
+        #endif
       }
     }
     .accessibilityIdentifier("pr-commits")
-  }
-
-  private func row(_ commit: PullRequestCommitRow) -> some View {
-    Button {
-      #if os(macOS)
-        if NSApp.currentEvent?.modifierFlags.contains(.command) == true,
-          let openInTab = actions.openCommitInTab
-        {
-          openInTab(commit.sha)
-          return
-        }
-      #endif
-      actions.openCommit?(commit.sha)
-    } label: {
-      HStack(spacing: Theme.Spacing.small) {
-        Rectangle().fill(.quaternary).frame(width: 1)
-          .overlay { Circle().fill(.secondary).frame(width: 7, height: 7) }
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-          Text(commit.title.isEmpty ? commit.sha : commit.title).lineLimit(1)
-          HStack(spacing: Theme.Spacing.small) {
-            Text(commit.shortSha).font(.caption.monospaced())
-            if let author = commit.author { Text(author).lineLimit(1) }
-            if let date = commit.date {
-              Text(Theme.relativeDate(date, now: .now))
-                .help(date.formatted(date: .abbreviated, time: .shortened))
-            }
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.Spacing.small)
-        .cardSurface(cornerRadius: Theme.Radius.small)
-      }
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.small)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .font(.callout)
-    .disabled(actions.openCommit == nil)
-    .contextMenu {
-      if let openInTab = actions.openCommitInTab {
-        Button("Open Commit in New Tab") { openInTab(commit.sha) }
-      }
-    }
-    .accessibilityIdentifier("pr-commit-\(commit.shortSha)")
   }
 
   private func message(_ text: String, failure: Bool = false) -> some View {

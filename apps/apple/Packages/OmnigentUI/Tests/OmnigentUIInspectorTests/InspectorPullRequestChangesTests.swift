@@ -179,9 +179,16 @@
       let calls = Calls()
       let shown = screen(listed, calls: calls)
       defer { shown.close() }
-      for text in ["2 commits", "History limited to 250 commits", "Add parser", "aaaa111"] {
+      for text in ["2 commits", "History limited to 250 commits"] {
         #expect(try shown.shows(text), "\(text)")
       }
+      let row = try #require(
+        shown.allViews.compactMap { $0 as? MacCommitHistoryCell }.first {
+          $0.accessibilityIdentifier() == "pr-commit-aaaa111"
+        })
+      #expect(row.accessibilityLabel() == "Add parser, aaaa111, Ann")
+      #expect(row.accessibilityPerformPress())
+      #expect(calls.log.last == "open aaaa1111bbbb")
     }
 
     @Test("A file's header copies its path and opens it on the provider, or says why not")
