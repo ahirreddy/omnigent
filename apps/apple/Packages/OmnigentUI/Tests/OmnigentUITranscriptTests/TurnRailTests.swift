@@ -171,6 +171,23 @@ extension TurnRailTests {
     #expect(follow.target(for: jumped, offset: 342, height: 288, scrolling: false) == 852)
   }
 
+  @Test("Scroll callbacks between pointer events use the latest native offset")
+  @MainActor func pointerTracksNativeViewport() async {
+    let pointer = TurnRailPointer()
+    pointer.scrolled(to: TurnRail.pitch)
+    #expect(pointer.hit == nil)
+    pointer.move(to: TurnRail.fade + TurnRail.pitch / 2)
+    #expect(pointer.hit?.index == 1)
+    pointer.scrolled(to: 2 * TurnRail.pitch)
+    pointer.scrolled(to: 3 * TurnRail.pitch)
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    #expect(pointer.hit == .init(index: 3, centerY: TurnRail.fade + TurnRail.pitch / 2))
+    pointer.scrolled(to: 4 * TurnRail.pitch)
+    pointer.move(to: nil)
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    #expect(pointer.hit == nil)
+  }
+
   @Test("Paging holds the visible turns while the reader scrolls or previews another turn")
   func nativePageAnchor() {
     var follow = TurnRailFollow()

@@ -1,3 +1,4 @@
+import Observation
 import QuartzCore
 import SwiftUI
 
@@ -75,5 +76,46 @@ final class TurnRailFade {
     layer.frame = bounds
     layer.locations = [0, .init(value: fraction), .init(value: 1 - fraction), 1]
     CATransaction.commit()
+  }
+}
+
+/// Keeps the preview under a stationary pointer as the native viewport scrolls.
+@MainActor
+@Observable
+final class TurnRailPointer {
+  struct Hit: Equatable {
+    let index: Int
+    let centerY: CGFloat
+  }
+
+  private(set) var hit: Hit?
+  @ObservationIgnored private var pointerY: CGFloat?
+  @ObservationIgnored private var offset: CGFloat = 0
+  @ObservationIgnored private var pending = false
+
+  func move(to locationY: CGFloat?) {
+    pointerY = locationY
+    updateHit()
+  }
+
+  func scrolled(to offset: CGFloat) {
+    self.offset = offset
+    guard pointerY != nil, !pending else { return }
+    pending = true
+    // Native scrolling can also happen inside layout. Publish once after that pass.
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      pending = false
+      updateHit()
+    }
+  }
+
+  private func updateHit() {
+    let next = pointerY.map { locationY in
+      let index = Int(floor((locationY + offset - TurnRail.fade) / TurnRail.pitch))
+      return Hit(
+        index: index, centerY: TurnRail.fade + (CGFloat(index) + 0.5) * TurnRail.pitch - offset)
+    }
+    if hit != next { hit = next }
   }
 }

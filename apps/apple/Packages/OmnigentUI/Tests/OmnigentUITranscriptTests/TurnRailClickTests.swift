@@ -2,6 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
+  import OmnigentViewTextReading
   import SwiftUI
   import Testing
 
@@ -26,7 +27,7 @@
     var body: some View {
       let name = target.name
       TurnRail(
-        model: model, jump: { target.jumps.append("\(name) \($0)") }, preview: { _ in "" },
+        model: model, jump: { target.jumps.append("\(name) \($0)") }, preview: { "Reply to " + $0 },
         loadOlder: { target.olderLoads += 1 }
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -262,6 +263,27 @@
       }
       let top = try #require(drawn.first, "nothing drawn beside the rail")
       return CGFloat(top) / scale...CGFloat(drawn.last ?? top) / scale
+    }
+
+    @Test("Scrolling the native rail updates the answer beneath a stationary pointer")
+    func scrollingUnderPointer() async throws {
+      let model = TurnRailModel()
+      model.setTurns((0..<100).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") })
+      let screen = OffscreenWindow(
+        RailHost(target: RailJumpTarget(), model: model), width: 400, height: 320)
+      defer { screen.close() }
+      let rail = try #require(screen.allViews.compactMap { $0 as? TurnRailMacScroll }.first)
+      try screen.hover(tick(5))
+      #expect(try screen.shows("Reply to u5"))
+      rail.contentView.scroll(to: CGPoint(x: 0, y: 10 * TurnRail.pitch))
+      rail.reflectScrolledClipView(rail.contentView)
+      #expect(rail.contentView.bounds.minY == 10 * TurnRail.pitch)
+      #expect(await screen.waitUntil { (try? screen.shows("Reply to u15")) == true })
+      #expect(try !screen.shows("Reply to u5"))
+      try screen.endHover()
+      rail.contentView.scroll(to: .zero)
+      screen.settle()
+      #expect(try !screen.shows("Reply to u5"))
     }
 
     @Test("a tick's preview is centered on the tick, beside the rail, and follows the pointer")

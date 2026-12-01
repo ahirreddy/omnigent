@@ -164,9 +164,12 @@ struct TurnRail: View {
   let preview: (String) -> String
   let loadOlder: () -> Void
 
-  @State private var hoveredID: String?
-  @State private var previewY: CGFloat = 0
-  @State private var tracker = TurnRailScroll()
+  @State private var pointer = TurnRailPointer()
+
+  private var hoveredTurn: TranscriptTurn? {
+    guard let hit = pointer.hit, model.turns.indices.contains(hit.index) else { return nil }
+    return model.turns[hit.index]
+  }
 
   /// Each tick's band, the whole of it clickable.
   static let pitch: CGFloat = 8
@@ -194,51 +197,34 @@ struct TurnRail: View {
 
   private var rail: some View {
     let content = TurnRailContent(
-      turns: model.turns, indices: model.indices, activeID: model.activeID, hoveredID: hoveredID,
-      jump: jump, offsetChanged: { tracker.offset = $0 }, loadOlder: loadOlder)
+      turns: model.turns, indices: model.indices, activeID: model.activeID,
+      hoveredID: hoveredTurn?.id,
+      jump: jump, offsetChanged: pointer.scrolled, loadOlder: loadOlder)
     return TurnRailNativeViewport(content: content)
       .frame(width: Self.width, height: min(Self.maxHeight, content.documentHeight))
-      .onContinuousHover { phase in hover(phase) }
+      .onContinuousHover { phase in
+        switch phase {
+        case .active(let point): pointer.move(to: point.y)
+        case .ended: pointer.move(to: nil)
+        }
+      }
+      .onDisappear { pointer.move(to: nil) }
   }
 
   /// The preview beside the hovered tick. The guides sit on the stack, not on the preview: an
   /// overlay ignores the guides of a view inside an `if`.
   private var previewBox: some View {
-    ZStack(alignment: .topLeading) {
-      if let hoveredID, let index = model.indices[hoveredID] {
-        let turn = model.turns[index]
+    let centerY = pointer.hit?.centerY ?? 0
+    return ZStack(alignment: .topLeading) {
+      if let turn = hoveredTurn {
         TurnPreview(text: turn.text, response: preview(turn.id))
           .allowsHitTesting(false)
           .transition(.opacity)
       }
     }
-    .alignmentGuide(.top) { $0[VerticalAlignment.center] - previewY }
+    .alignmentGuide(.top) { $0[VerticalAlignment.center] - centerY }
     .alignmentGuide(.leading) { _ in -32 }
   }
-
-  /// Picks the tick under the pointer from its height in the rail and the rail's scroll.
-  private func hover(_ phase: HoverPhase) {
-    guard case .active(let location) = phase else {
-      if hoveredID != nil { hoveredID = nil }
-      return
-    }
-    let index = Int(((location.y + tracker.offset - Self.fade) / Self.pitch).rounded(.down))
-    guard model.turns.indices.contains(index) else {
-      if hoveredID != nil { hoveredID = nil }
-      return
-    }
-    let id = model.turns[index].id
-    if id != hoveredID {
-      hoveredID = id
-      previewY = Self.fade + (CGFloat(index) + 0.5) * Self.pitch - tracker.offset
-    }
-  }
-}
-
-/// The pointer reads the native scroll offset without invalidating the overlay as it scrolls.
-@MainActor
-private final class TurnRailScroll {
-  var offset: CGFloat = 0
 }
 
 /// The hover preview: the user's message, then the start of the reply.
