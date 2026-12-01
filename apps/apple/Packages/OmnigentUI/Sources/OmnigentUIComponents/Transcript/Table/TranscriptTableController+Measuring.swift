@@ -33,7 +33,7 @@
       let row = model.rows[index]
       if cliText(at: index) != nil { return .cliText(row.kind) }
       if textMessage(at: index) != nil { return .text(row.kind) }
-      return cellStyle.drawsNatively(row, isCLI: isCLI) ? .native(row.kind) : .hosted(row.kind)
+      return cellStyle.drawsNatively(row) ? .native(row.kind) : .hosted(row.kind)
     }
 
     /// A cell for row `index` that the table keeps: from the pool, else a new one.
@@ -53,6 +53,8 @@
       case .hosted: TranscriptTableHostingCell.make(environment: environment)
       case .text: TranscriptTableTextCell(style: textStyle, folds: folds)
       case .cliText: TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
+      case .native(.header):
+        TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()
       }
@@ -95,9 +97,7 @@
       return changed
     }
 
-    /// Kept rows on screen whose content changed show it and are measured now. A spacer can't
-    /// show what an empty header or footer gained (older history, a request): its row is
-    /// measured in a cell of the new kind, which a reload then shows.
+    /// Remeasure visible rows and replace their cells when content needs a different renderer.
     func showChanged(_ indexes: [Int]) {
       var noted = IndexSet()
       var reloaded = IndexSet()
@@ -107,7 +107,7 @@
           if index == 0, measureKeeping(index) { noted.insert(index) }
           continue
         }
-        if case .native? = cell.kind, cell.kind != cellKind(at: index) {
+        if index == 0 || cell.kind?.isHosted == false, cell.kind != cellKind(at: index) {
           if measureKeeping(index) { noted.insert(index) }
           reloaded.insert(index)
         } else if measure(index, with: cell) {

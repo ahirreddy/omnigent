@@ -71,6 +71,72 @@
       return cell.idealHeight
     }
 
+    @Test("History controls use native cells in both chat styles until a banner needs the header")
+    func historyEligibility() {
+      let conversation = ConversationViewState(header: TranscriptFixture.header)
+      for isCLI in [false, true] {
+        for history in [TranscriptTableHeader.History.none, .offersOlder, .loading] {
+          var header = TranscriptTableHeader(isCLI: isCLI, history: history)
+          let row = TranscriptTableRow(.header(header))
+          #expect(TranscriptTableCellStyle.native.drawsNatively(row))
+          #expect(!TranscriptTableCellStyle.hosted.drawsNatively(row))
+          header.empty = conversation
+          #expect(
+            !TranscriptTableCellStyle.native.drawsNatively(TranscriptTableRow(.header(header))))
+        }
+        let section = EventSection(id: "todos", title: "Plan", summary: "")
+        let plan = TranscriptTableHeader(isCLI: isCLI, plan: section)
+        let superseded = TranscriptTableHeader(isCLI: isCLI, superseded: section)
+        #expect(!TranscriptTableCellStyle.native.drawsNatively(TranscriptTableRow(.header(plan))))
+        #expect(
+          !TranscriptTableCellStyle.native.drawsNatively(TranscriptTableRow(.header(superseded))))
+        let header = TranscriptTableRow.header(
+          for: conversation, isCLI: isCLI, isEmpty: false, false)
+        #expect(header.isCLI == isCLI)
+      }
+    }
+
+    @Test("The reused history cell dispatches only the visible action and clears the loading state")
+    func historyControls() throws {
+      var requests = 0
+      let textStyle = TranscriptTableTextStyle(environment: TranscriptTableEnvironment())
+      let cell = TranscriptTableHistoryCell(style: textStyle) { requests += 1 }
+      var version = 0
+      func show(_ history: TranscriptTableHeader.History, _ isCLI: Bool, width: CGFloat) {
+        version += 1
+        cell.show(
+          TranscriptTableRow(.header(.init(isCLI: isCLI, history: history))),
+          version: version, width: width)
+      }
+      for isCLI in [false, true] {
+        let top = TranscriptTableHeaderView.topPadding(isCLI: isCLI)
+        show(.none, isCLI, width: 320)
+        #expect(cell.idealHeight == top)
+        show(.offersOlder, isCLI, width: 320)
+        let button = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+        #expect(!button.isHidden && button.accessibilityIdentifier() == "load-older-messages")
+        #expect(button.frame.minY == top && abs(button.frame.midX - 160) <= 0.5)
+        let initial = requests
+        button.performClick(nil)
+        #expect(requests == initial + 1)
+        show(.loading, isCLI, width: 110)
+        #expect(button.isHidden)
+        _ = button.sendAction(button.action, to: button.target)
+        #expect(requests == initial + 1)
+        let spinner = try #require(cell.subviews.compactMap { $0 as? NSProgressIndicator }.first)
+        let caption = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(!spinner.isHidden && spinner.accessibilityIdentifier() == "history-loading")
+        #expect(spinner.frame.height > 0 && caption.frame.minY > spinner.frame.maxY)
+        #expect(caption.frame.width <= 110 && caption.frame.height > 0)
+        #expect(cell.idealHeight > caption.frame.maxY)
+        show(.none, isCLI, width: 110)
+        #expect(button.isHidden && spinner.isHidden && caption.isHidden)
+        #expect(cell.idealHeight == top)
+        show(.offersOlder, isCLI, width: 320)
+        #expect(!button.isHidden && spinner.isHidden)
+      }
+    }
+
     @Test("A closed fold is as tall as SwiftUI's at each label size, an open one as well")
     func sizing() {
       for size in [TypeRamp.defaultBody, 20] {

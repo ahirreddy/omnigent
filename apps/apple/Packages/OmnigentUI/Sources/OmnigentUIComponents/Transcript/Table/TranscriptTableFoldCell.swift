@@ -3,8 +3,8 @@
   import SwiftUI
 
   /// Which rows the table transcript draws in AppKit beyond settled messages:
-  /// `omnigent:transcript-cells`. `native` (the default) draws Worked folds and an empty header
-  /// or footer in AppKit cells; `hosted` keeps them SwiftUI's, as the stack draws them.
+  /// `omnigent:transcript-cells`. `native` (the default) draws Worked folds, the history header
+  /// and an empty footer in AppKit cells; `hosted` keeps them SwiftUI's, as the stack draws them.
   nonisolated enum TranscriptTableCellStyle: String, Sendable {
     case native
     case hosted
@@ -18,16 +18,15 @@
       self = defaults.string(forKey: Self.key).flatMap(Self.init(rawValue:)) ?? .native
     }
 
-    /// Whether `row` draws in an AppKit cell of its own (a fold, an empty header or footer).
-    func drawsNatively(_ row: TranscriptTableRow, isCLI: Bool) -> Bool {
+    /// Whether a row can be drawn entirely by a native fold, history or spacer cell.
+    func drawsNatively(_ row: TranscriptTableRow) -> Bool {
       guard self == .native else { return false }
       switch row.content {
       case .segment(let entry):
         if case .worked = entry.segment { return true }
         return false
       case .header(let header):
-        // The header doesn't say which style it is in; the chat's is drawn here.
-        return header == TranscriptTableHeader() && !isCLI
+        return header.plan == nil && header.superseded == nil && header.empty == nil
       case .footer(let footer):
         return footer == TranscriptTableFooter(isCLI: footer.isCLI)
       case .block:

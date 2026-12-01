@@ -276,6 +276,34 @@ struct TranscriptTableModelTests {
 
 extension TranscriptTableModelTests {
   @Test(
+    "The history row invalidates its cached height when the action, progress or chat style changes")
+  func historyChanges() {
+    var conversation = state(turns: 1)
+    let memo = TranscriptLayoutMemo()
+    var model = TranscriptTableModel()
+    _ = model.setWidth(600)
+    for (isCLI, history) in [
+      (false, TranscriptTableHeader.History.offersOlder), (false, .loading), (false, .none),
+      (true, .none), (true, .offersOlder), (true, .loading),
+    ] {
+      conversation.hasMoreHistory = history != .none
+      conversation.isLoadingHistory = history == .loading
+      let rows = memo.tableRows(for: conversation, isCLI: isCLI, offersOlder: true)
+      let previous = model.rows.isEmpty ? nil : model.version(at: 0)
+      _ = model.replaceRows(rows)
+      guard case .header(let header) = model.rows[0].content else {
+        Issue.record("Missing history header")
+        return
+      }
+      #expect(header.history == history && header.isCLI == isCLI)
+      if let previous { #expect(model.version(at: 0) != previous) }
+      #expect(model.needsMeasure(at: 0))
+      _ = model.record(64, at: 0)
+      #expect(!model.needsMeasure(at: 0))
+    }
+  }
+
+  @Test(
     "Resizing an unmeasured message preserves grapheme and blank-line heights and reflects edits",
     arguments: [false, true])
   func resizedEstimates(isCLI: Bool) throws {

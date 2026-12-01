@@ -9,6 +9,7 @@ nonisolated struct TranscriptTableHeader: Hashable, Sendable {
     case loading
   }
 
+  var isCLI = false
   var history: History = .none
   /// The newer session this one was superseded by.
   var superseded: EventSection?
@@ -102,7 +103,7 @@ extension TranscriptTableRow {
   static func header(
     for state: ConversationViewState, isCLI: Bool, isEmpty: Bool, _ offersOlder: Bool
   ) -> TranscriptTableHeader {
-    var header = TranscriptTableHeader()
+    var header = TranscriptTableHeader(isCLI: isCLI)
     if state.isLoadingHistory {
       header.history = .loading
     } else if state.hasMoreHistory, offersOlder {
@@ -226,15 +227,15 @@ nonisolated enum TranscriptRowEstimate: Sendable {
 
   private static func paragraphLengths(_ text: String) -> [Int] {
     let bytes = text.utf8
-    let lf = UInt8(ascii: "\n")
-    let cr = UInt8(ascii: "\r")
+    let lineFeed = UInt8(ascii: "\n")
+    let carriageReturn = UInt8(ascii: "\r")
     var start = bytes.startIndex
     var lengths: [Int] = []
-    while let end = bytes[start...].firstIndex(where: { $0 == lf || $0 == cr }) {
+    while let end = bytes[start...].firstIndex(where: { $0 == lineFeed || $0 == carriageReturn }) {
       lengths.append(start == end ? 0 : text[start..<end].count)
       start = bytes.index(after: end)
       // CRLF is one break. Both ends of each slice are grapheme boundaries.
-      if bytes[end] == cr, start < bytes.endIndex, bytes[start] == lf {
+      if bytes[end] == carriageReturn, start < bytes.endIndex, bytes[start] == lineFeed {
         start = bytes.index(after: start)
       }
     }

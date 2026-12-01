@@ -203,7 +203,7 @@
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 
-  /// A header or footer with nothing in it: only the space the stack keeps at its end.
+  /// The space below a transcript with an empty footer.
   final class TranscriptTableSpacerCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -215,11 +215,10 @@
       shown = TranscriptTableShown(id: row.id, version: version, width: width)
       kind = .native(row.kind)
       switch row.content {
-      case .header: idealHeight = TranscriptTableHeaderView.topPadding(isCLI: false)
       case .footer(let footer):
         idealHeight = TranscriptTableFooterView.bottomPadding(
           isCLI: footer.isCLI, hasContent: false)
-      case .segment, .block: idealHeight = 0
+      case .segment, .block, .header: idealHeight = 0
       }
     }
 
