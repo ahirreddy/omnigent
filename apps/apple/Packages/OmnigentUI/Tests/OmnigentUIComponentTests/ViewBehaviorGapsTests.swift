@@ -97,7 +97,7 @@
       host.frame = CGRect(x: 0, y: 0, width: 40, height: 20)
       window.contentView = host
       defer { window.contentView = nil }
-      let colors = LoopingColors(.secondary, in: EnvironmentValues())
+      let colors = LoopingColors(.secondary, for: .dot(diameter: 8), in: EnvironmentValues())
       let fade = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0)
       host.configure(shape: .dot(diameter: 8), motion: fade, colors: colors, isAnimating: true)
       let part = try #require(host.layer?.sublayers?.first?.sublayers?.first)

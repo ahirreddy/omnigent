@@ -9,7 +9,9 @@
   @Suite("Looping indicator layers")
   @MainActor
   struct DesignSystemLoopingTests {
-    private let colors = LoopingColors(.secondary, in: EnvironmentValues())
+    private func colors(for shape: LoopingShape) -> LoopingColors {
+      LoopingColors(.secondary, for: shape, in: EnvironmentValues())
+    }
     private let fade = LoopingMotion.fade(low: 0.25, duration: 0.5, stagger: 0.15)
 
     private func host(
@@ -18,7 +20,7 @@
       let host = LoopingLayerHost()
       host.frame = CGRect(x: 0, y: 0, width: 40, height: 20)
       host.configure(
-        shape: shape, motion: motion ?? fade, colors: colors, isAnimating: isAnimating)
+        shape: shape, motion: motion ?? fade, colors: colors(for: shape), isAnimating: isAnimating)
       host.layout()
       return host
     }
@@ -29,6 +31,17 @@
 
     private func parts(_ host: LoopingLayerHost) throws -> [CALayer] {
       try content(host).sublayers ?? []
+    }
+
+    @Test("Live indicator updates only resolve the colors their layers draw")
+    func indicatorPalette() {
+      let shapes: [LoopingShape] = [
+        .dot(diameter: 7), .dots(count: 3, diameter: 6, spacing: 4), .glyph("●", size: 12),
+      ]
+      for shape in shapes {
+        #expect(colors(for: shape).otto.isEmpty)
+      }
+      #expect(colors(for: .otto).otto.count == OttoArt.parts.count)
     }
 
     @Test("one dot is centered at its diameter")
@@ -62,6 +75,7 @@
 
     @Test("Otto draws every part inside the view, in its own colors")
     func otto() throws {
+      let colors = colors(for: .otto)
       let parts = try parts(host(.otto))
       #expect(parts.count == OttoArt.parts.count)
       for (index, part) in parts.enumerated() {
@@ -76,7 +90,7 @@
     func reconfigure() throws {
       let host = host(.dot(diameter: 8))
       let part = try #require(try parts(host).first as? CAShapeLayer)
-      let changed = LoopingColors(.accent, in: EnvironmentValues())
+      let changed = LoopingColors(.accent, for: .dot(diameter: 8), in: EnvironmentValues())
       host.configure(shape: .dot(diameter: 8), motion: fade, colors: changed, isAnimating: false)
       #expect(try parts(host).first === part)
       #expect(part.fillColor == changed.tint)
@@ -118,11 +132,12 @@
 
     @Test("off screen or asked to stop, every loop is removed")
     func stops() throws {
-      let host = host(.dots(count: 2, diameter: 6, spacing: 4), isAnimating: true)
+      let shape = LoopingShape.dots(count: 2, diameter: 6, spacing: 4)
+      let host = host(shape, isAnimating: true)
       #expect(!host.isAnimating, "no window")
       host.runLoop(fade, restart: true)
       host.configure(
-        shape: .dots(count: 2, diameter: 6, spacing: 4), motion: fade, colors: colors,
+        shape: shape, motion: fade, colors: colors(for: shape),
         isAnimating: true)
       #expect(try parts(host).allSatisfy { $0.animation(forKey: "loop") == nil })
     }

@@ -58,7 +58,8 @@ struct LoopingIndicator: View {
 
     func updateNSView(_ view: LoopingLayerHost, context: Context) {
       view.configure(
-        shape: shape, motion: motion, colors: LoopingColors(color, in: context.environment),
+        shape: shape, motion: motion,
+        colors: LoopingColors(color, for: shape, in: context.environment),
         isAnimating: isAnimating)
     }
   }
@@ -73,7 +74,8 @@ struct LoopingIndicator: View {
 
     func updateUIView(_ view: LoopingLayerHost, context: Context) {
       view.configure(
-        shape: shape, motion: motion, colors: LoopingColors(color, in: context.environment),
+        shape: shape, motion: motion,
+        colors: LoopingColors(color, for: shape, in: context.environment),
         isAnimating: isAnimating)
     }
   }
@@ -84,9 +86,9 @@ struct LoopingColors: Equatable {
   var tint: CGColor
   var otto: [CGColor]
 
-  init(_ color: ThemeColor, in environment: EnvironmentValues) {
+  init(_ color: ThemeColor, for shape: LoopingShape, in environment: EnvironmentValues) {
     tint = color.resolve(in: environment).resolve(in: environment).cgColor
-    otto = OttoArt.parts.map { $0.fill.resolve(in: environment).cgColor }
+    otto = shape == .otto ? OttoArt.parts.map { $0.fill.resolve(in: environment).cgColor } : []
   }
 }
 
