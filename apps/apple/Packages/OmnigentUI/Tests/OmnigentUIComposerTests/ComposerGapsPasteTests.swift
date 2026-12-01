@@ -104,7 +104,7 @@
         let storage = NSAttributedString(attributedString: editor.attributedString())
         return unsafe storage.attribute(.backgroundColor, at: 5, effectiveRange: nil) != nil
       }
-      #expect(isReference())
+      #expect(try await screen.eventually { isReference() })
       #expect(
         editor.selectedRange() == NSRange(location: "see @sample (2).txt".utf16.count, length: 0))
       #expect(watcher.backspace?() == true)
