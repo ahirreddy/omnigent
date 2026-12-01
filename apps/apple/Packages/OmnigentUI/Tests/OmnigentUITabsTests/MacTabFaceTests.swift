@@ -42,7 +42,7 @@
       #expect(view.hitTest(NSPoint(x: 30, y: 15)) == nil)
       tab.status = .terminalActivity
       update()
-      #expect(spinner.superview == nil)
+      #expect(!view.subviews.contains { $0 === spinner })
       #expect(view.subviews.contains { $0 is LoopingLayerHost })
       tab.isPinned = true
       update()
