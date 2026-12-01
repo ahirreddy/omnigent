@@ -38,7 +38,7 @@
     private(set) var idealSize = CGSize.zero
     private let image = NSImageView()
     private var spinner: NSProgressIndicator?
-    private var appearance: Appearance?
+    private var markerAppearance: Appearance?
     private var title: NSAttributedString?
     private var count: NSAttributedString?
     private static let fontSize = NSFont.preferredFont(forTextStyle: .caption2).pointSize
@@ -56,9 +56,9 @@
 
     func show(_ next: SidebarMarker, appearance: Appearance, help: String) {
       toolTip = help
-      guard next != marker || self.appearance != appearance else { return }
+      guard next != marker || markerAppearance != appearance else { return }
       marker = next
-      self.appearance = appearance
+      markerAppearance = appearance
       title = nil
       count = nil
       switch next {
@@ -101,14 +101,16 @@
     private func showSymbol(_ name: String, size: CGFloat) {
       image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
       image.contentTintColor =
-        appearance?.tint == .secondary ? .secondaryLabelColor : appearance.map { NSColor($0.tint) }
+        markerAppearance?.tint == .secondary
+        ? .secondaryLabelColor : markerAppearance.map { NSColor($0.tint) }
       image.isHidden = false
       idealSize = CGSize(width: size, height: size)
     }
 
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
-      guard let title, let fill = appearance?.fill, let surface = appearance?.surface else {
+      guard let title, let fill = markerAppearance?.fill, let surface = markerAppearance?.surface
+      else {
         return
       }
       let radius = bounds.height / 2
@@ -156,7 +158,7 @@
 
     @objc private func refreshSpinner() {
       let visible = unsafe window?.occlusionState.contains(.visible) == true
-      if appearance?.animates == true, visible, !isHiddenOrHasHiddenAncestor {
+      if markerAppearance?.animates == true, visible, !isHiddenOrHasHiddenAncestor {
         image.isHidden = true
         guard spinner == nil else { return }
         let indicator = NSProgressIndicator()
