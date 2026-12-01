@@ -85,6 +85,45 @@
       #expect(MessageTextDocument.unchangedPrefix(of: old, and: shorter, upTo: length) <= 6)
     }
 
+    @Test("The retained UTF-16 prefix fits both closed regions and the actual text storage")
+    func closedPrefixBounds() {
+      let origin = MessageTextClosedPrefix.Origin()
+      let old = NSAttributedString(string: "🙂\nOne")
+      let next = NSAttributedString(string: "🙂\nOne grows")
+      func retained(_ first: Int, _ second: Int, _ storage: Int) -> Int {
+        MessageTextClosedPrefix(length: first, origin: origin).unchangedLength(
+          from: old, to: next, with: .init(length: second, origin: origin), upTo: storage)
+      }
+      #expect(retained(3, 6, 8) == 3)
+      #expect(retained(6, 3, 8) == 3)
+      #expect(retained(6, 6, 2) == 2)
+      #expect(retained(.max, .max, .max) == old.length)
+      #expect(retained(6, 6, -1) == 0)
+      #expect(retained(6, 0, 8) == 0)
+      let larger = MessageTextClosedPrefix(length: next.length, origin: origin)
+      #expect(larger.unchangedLength(from: next, to: old, with: larger, upTo: .max) == old.length)
+    }
+
+    @Test(
+      "Independently formatted links with the same visible text retain only unchanged paragraphs")
+    func independentPrefixAttributes() {
+      let original = NSMutableAttributedString(string: "One\nOpen this\nTail")
+      let target = NSRange(location: 9, length: 4)
+      let link = NSAttributedString.Key("link-target")
+      original.addAttribute(link, value: "https://example.org/old", range: target)
+      let updated = NSMutableAttributedString(attributedString: original)
+      updated.addAttribute(link, value: "https://example.org/new", range: target)
+      let prefix = MessageTextClosedPrefix(length: 14, origin: nil)
+      #expect(prefix.unchangedLength(from: original, to: updated, with: prefix, upTo: .max) == 4)
+      #expect(prefix.unchangedLength(from: original, to: original, with: prefix, upTo: .max) == 14)
+      let first = MessageTextClosedPrefix(length: 14, origin: .init())
+      let second = MessageTextClosedPrefix(length: 14, origin: .init())
+      #expect(first.unchangedLength(from: original, to: updated, with: second, upTo: .max) == 4)
+      #expect(first.unchangedLength(from: original, to: original, with: second, upTo: .max) == 14)
+      updated.addAttribute(.init("emphasis"), value: 1, range: NSRange(location: 0, length: 1))
+      #expect(prefix.unchangedLength(from: original, to: updated, with: prefix, upTo: .max) == 0)
+    }
+
     @Test("A run before the streaming block keeps its layout while the answer streams on")
     func earlierRunsKeepTheirLayout() throws {
       let answer = StreamedAnswer("Intro.\n\n$$\nx^2\n$$\n\nAfter")

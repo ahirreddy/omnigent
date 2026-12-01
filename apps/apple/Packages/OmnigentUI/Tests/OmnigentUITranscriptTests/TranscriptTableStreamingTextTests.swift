@@ -61,6 +61,37 @@
       }
     }
 
+    @Test("Closing more blocks preserves their origin and rewriting a closed link replaces it")
+    func formattedPrefixOrigin() {
+      let palette = MessageTextPalette(
+        MessageTextStyle(environment: EnvironmentValues(), code: MessageCodeFont()))
+      let renderer = MessageTextStreamBuilder(palette: palette)
+      let source = "Read [this](https://example.org/first).\n\nSecond"
+      let original = renderer.document(MarkdownParser.parse(source))
+      let extra = source + " paragraph.\n\nLast"
+      let appended = renderer.document(MarkdownParser.parse(extra))
+      #expect(original.closedPrefix.origin != nil)
+      #expect(original.closedPrefix.origin === appended.closedPrefix.origin)
+      #expect(
+        MessageTextDocument.unchangedPrefix(of: original, and: appended, upTo: .max)
+          == original.tailStart)
+
+      let revised = extra.replacingOccurrences(of: "/first", with: "/second")
+      let rewritten = renderer.document(MarkdownParser.parse(revised))
+      #expect(rewritten.text.string == appended.text.string)
+      #expect(rewritten.links.map(\.url) != appended.links.map(\.url))
+      #expect(rewritten.closedPrefix.origin !== appended.closedPrefix.origin)
+      #expect(MessageTextDocument.unchangedPrefix(of: appended, and: rewritten, upTo: .max) == 0)
+      let next = renderer.document(MarkdownParser.parse(revised + " words"))
+      #expect(next.closedPrefix.origin === rewritten.closedPrefix.origin)
+      #expect(
+        MessageTextDocument.unchangedPrefix(of: rewritten, and: next, upTo: .max)
+          == rewritten.tailStart)
+
+      let fresh = MessageTextStreamBuilder(palette: palette).document(MarkdownParser.parse(revised))
+      #expect(fresh.closedPrefix.origin !== next.closedPrefix.origin)
+    }
+
     @Test("Streaming appends and rewrites keep selection and settle into the same editor")
     func streamingTextEdits() throws {
       let environment = textCellEnvironment()

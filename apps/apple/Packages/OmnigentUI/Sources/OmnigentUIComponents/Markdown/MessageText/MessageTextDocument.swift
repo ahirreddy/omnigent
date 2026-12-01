@@ -148,7 +148,8 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
   /// Space above the first line: TextKit drops a first paragraph's spacing, so the view adds it.
   let topInset: CGFloat
   /// Where the last block starts: a streaming answer's next text changes nothing before it.
-  let tailStart: Int
+  var tailStart: Int { closedPrefix.length }
+  let closedPrefix: MessageTextClosedPrefix
   /// Its last block is still streaming, so its code is plain.
   let endsOpen: Bool
 
@@ -161,7 +162,7 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
   init(
     text: NSAttributedString, palette: MessageTextPalette, chrome: [Int: MessageTextChrome],
     hasWideBlocks: Bool, topInset: CGFloat = 0, tailStart: Int = 0,
-    endsOpen: Bool = false
+    endsOpen: Bool = false, prefixOrigin: MessageTextClosedPrefix.Origin? = nil
   ) {
     serial = Self.serials.add(1, ordering: .relaxed).newValue
     self.text = text
@@ -169,7 +170,8 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
     self.chrome = chrome
     self.hasWideBlocks = hasWideBlocks
     self.topInset = topInset
-    self.tailStart = min(tailStart, text.length)
+    closedPrefix = MessageTextClosedPrefix(
+      length: max(0, min(tailStart, text.length)), origin: prefixOrigin)
     self.endsOpen = endsOpen
     links = Self.links(in: text)
     fileCitations = Self.citations(in: text)

@@ -21,20 +21,24 @@ nonisolated extension MessageTextBuilder {
     append(block, in: Context(color: palette.text))
   }
 
-  fileprivate func openDocument(_ tail: MarkdownBlock?, after previous: MarkdownBlock?)
+  fileprivate func openDocument(
+    _ tail: MarkdownBlock?, after previous: MarkdownBlock?, origin: MessageTextClosedPrefix.Origin
+  )
     -> MessageTextDocument
   {
     var draft = self
     draft.output = NSMutableAttributedString(attributedString: output)
     draft.lastBlockIsOpen = true
     if let tail { draft.appendTopLevel(tail, after: previous, isLast: true) }
-    return draft.finish()
+    return draft.finish(origin: origin)
   }
 
-  private func finish() -> MessageTextDocument {
+  private func finish(origin: MessageTextClosedPrefix.Origin? = nil) -> MessageTextDocument {
+    var preserved = tailStart
     // The last paragraph ends the text; an empty one keeps a space so it keeps its style.
     if output.string.hasSuffix("\n") {
       let last = NSRange(location: output.length - 1, length: 1)
+      preserved = min(preserved, last.location)
       if output.length == 1 || output.string.hasSuffix("\n\n") {
         output.replaceCharacters(in: last, with: " ")
       } else {
@@ -43,8 +47,8 @@ nonisolated extension MessageTextBuilder {
     }
     return MessageTextDocument(
       text: NSAttributedString(attributedString: output), palette: palette, chrome: chrome,
-      hasWideBlocks: hasWideBlocks, topInset: topInset, tailStart: tailStart,
-      endsOpen: lastBlockIsOpen)
+      hasWideBlocks: hasWideBlocks, topInset: topInset, tailStart: preserved,
+      endsOpen: lastBlockIsOpen, prefixOrigin: origin)
   }
 }
 
@@ -52,6 +56,7 @@ nonisolated extension MessageTextBuilder {
 nonisolated final class MessageTextStreamBuilder {
   private var prefix: MessageTextBuilder
   private var closed: [MarkdownBlock] = []
+  private var origin = MessageTextClosedPrefix.Origin()
 
   init(palette: MessageTextPalette) {
     prefix = MessageTextBuilder(palette: palette)
@@ -62,28 +67,55 @@ nonisolated final class MessageTextStreamBuilder {
     if !completed.starts(with: closed) {
       prefix = MessageTextBuilder(palette: prefix.palette)
       closed.removeAll(keepingCapacity: true)
+      origin = MessageTextClosedPrefix.Origin()
     }
     for block in completed.dropFirst(closed.count) {
       prefix.appendTopLevel(block, after: closed.last, isLast: false)
       closed.append(block)
     }
-    return prefix.openDocument(blocks.last, after: closed.last)
+    return prefix.openDocument(blocks.last, after: closed.last, origin: origin)
+  }
+}
+
+/// A formatter shares its closed text until a completed block is reparsed.
+nonisolated struct MessageTextClosedPrefix {
+  final class Origin: Sendable {}
+
+  let length: Int
+  let origin: Origin?
+
+  func unchangedLength(
+    from oldText: NSAttributedString, to nextText: NSAttributedString, with next: Self,
+    upTo storageLength: Int
+  ) -> Int {
+    let limit = max(0, min(length, next.length, oldText.length, nextText.length, storageLength))
+    guard limit > 0 else { return 0 }
+    if let origin, origin === next.origin { return limit }
+
+    // Independent formatters may put a different link or style on the same visible characters.
+    var start = 0
+    let units = zip(oldText.string.utf16, nextText.string.utf16)
+    for (index, pair) in units.prefix(limit).enumerated() {
+      guard pair.0 == pair.1 else { return start }
+      let end = index + 1
+      if pair.0 == 0x0A || end == limit {
+        let range = NSRange(location: start, length: end - start)
+        guard
+          oldText.attributedSubstring(from: range).isEqual(
+            to: nextText.attributedSubstring(from: range))
+        else { return start }
+        start = end
+      }
+    }
+    return start
   }
 }
 
 nonisolated extension MessageTextDocument {
-  /// How much of `old`'s text `next` keeps: up to the old last block, or to the start of the
-  /// paragraph where the two first differ, should a parse have changed an earlier block.
   static func unchangedPrefix(
     of old: MessageTextDocument, and next: MessageTextDocument, upTo length: Int
   ) -> Int {
-    let limit = min(old.tailStart, length, old.text.length, next.text.length)
-    let units = zip(old.text.string.utf16, next.text.string.utf16)
-    var paragraphStart = 0
-    for (index, pair) in units.prefix(limit).enumerated() {
-      if pair.0 != pair.1 { return paragraphStart }
-      if pair.0 == 0x0A { paragraphStart = index + 1 }
-    }
-    return limit
+    old.closedPrefix.unchangedLength(
+      from: old.text, to: next.text, with: next.closedPrefix, upTo: length)
   }
 }
