@@ -183,9 +183,11 @@ struct InspectorTasksPanelTests {
       await shown.settleTasks()
       #expect(calls.log.contains("shown"), "the tab took the task to show")
       calls.log.removeAll()
-      // Build's row is the one wide control: the segments share the width, the rest are icons.
-      let row = try #require(shown.controlFrames.first { $0.width > 200 })
-      try shown.click(CGPoint(x: row.midX, y: row.midY))
+      let row = try #require(
+        shown.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "tasks-row-show-build"
+        })
+      try shown.click(row)
       #expect(calls.log == ["chat row_build"])
     }
   #endif

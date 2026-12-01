@@ -2,25 +2,6 @@
   import AppKit
   import SwiftUI
 
-  /// The text and timestamps in a task row. Its enclosing button owns the jump to chat.
-  struct MacTaskRowText: NSViewRepresentable, Equatable {
-    let row: TaskRowState
-    let emphasized: Bool
-
-    func makeNSView(context: Context) -> MacTaskRowTextView { MacTaskRowTextView() }
-
-    func updateNSView(_ view: MacTaskRowTextView, context: Context) {
-      view.show(row, emphasized: emphasized, environment: context.environment, now: .now)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacTaskRowTextView, context: Context)
-      -> CGSize?
-    {
-      guard let width = proposal.width, width.isFinite else { return nil }
-      return CGSize(width: width, height: nsView.textHeight(width: width))
-    }
-  }
-
   final class MacTaskRowTextView: NSView {
     private let title = NSTextField(wrappingLabelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
@@ -57,6 +38,8 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    @objc var drawnText: String { accessibilityLabel() ?? "" }
 
     override func accessibilityLabel() -> String? {
       [title, detail, timestamp].filter { !$0.isHidden }.map(\.stringValue).joined(separator: ", ")

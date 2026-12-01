@@ -7,7 +7,6 @@ public import SwiftUI
 /// scrolls the chat to it.
 public struct TasksPanel: View {
   private let content: TasksPanelContent
-  @State private var flashed: String?
   @State private var runsWorkflow = false
 
   /// The tab.
@@ -56,62 +55,13 @@ public struct TasksPanel: View {
         }
         .accessibilityIdentifier("tasks-empty")
       case .loaded(let list):
-        taskList(list)
+        LoadedTaskList(list: list, content: content)
       }
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("tasks-panel")
   }
 
-  private func taskList(_ list: TaskListState) -> some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-          TasksHeader(list: list, content: content) { jump(to: $0, proxy) }
-          VStack(alignment: .leading, spacing: 0) {
-            ForEach(list.rows) { row in
-              TaskRowView(row: row, isFlashed: flashed == row.id, content: content)
-                .id(row.id)
-            }
-          }
-          .accessibilityElement(children: .contain)
-          .accessibilityLabel("Tasks")
-          // The workflow runs this session started from its run of the plan's workflow.
-          if let run = content.workflowRun, let descendants = run.descendants {
-            Divider()
-            WorkflowDescendantsList(
-              run: run, descendants: descendants, actions: content.workflowRunActions
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Workflow runs")
-            .accessibilityIdentifier("tasks-descendant-runs")
-          }
-        }
-        .padding(Theme.Spacing.medium)
-      }
-      .task(id: content.taskToShow) {
-        guard let step = content.taskToShow else { return }
-        content.shown()
-        jump(to: step, proxy)
-      }
-      // The runs this session started change as its tasks do.
-      .task(id: list.updatedAt) { await content.loadWorkflowRun?() }
-    }
-  }
-
-  /// Scrolls `step`'s row into the middle and flashes it, as a segment or a chat marker asks.
-  private func jump(to step: String, _ proxy: ScrollViewProxy) {
-    withAnimation(Theme.Motion.disclosure) { proxy.scrollTo(step, anchor: .center) }
-    flashed = step
-    Task {
-      do {
-        try await Task.sleep(for: Theme.Timing.pause(.milliseconds(1_400)))
-      } catch {
-        return  // Another jump took over.
-      }
-      if flashed == step { flashed = nil }
-    }
-  }
 }
 
 extension EnvironmentValues {
@@ -120,7 +70,7 @@ extension EnvironmentValues {
 }
 
 /// The tasks' summary: the plan's name, when it changed, its controls, the counts and the strip.
-private struct TasksHeader: View {
+struct TasksHeader: View {
   let list: TaskListState
   let content: TasksPanelContent
   let select: (String) -> Void
@@ -279,116 +229,4 @@ private struct ProgressStrip: View {
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("tasks-progress")
   }
-}
-
-/// A task's row: its glyph, name and line, its time, its menu and, for a plan's task, its
-/// history.
-private struct TaskRowView: View {
-  let row: TaskRowState
-  let isFlashed: Bool
-  let content: TasksPanelContent
-  @State private var showsHistory = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
-        if let marker = row.markerRowID {
-          Button {
-            content.showInChat(marker)
-          } label: {
-            line
-          }
-          .buttonStyle(.plain)
-          .help("Show in the chat")
-          .accessibilityIdentifier("tasks-row-show-\(row.id)")
-        } else {
-          line
-        }
-        if let action = row.action {
-          Menu {
-            Button(action.title, systemImage: TaskStyle.symbol(action.kind)) {
-              content.perform(action.kind, row)
-            }
-            .accessibilityIdentifier("tasks-row-\(action.kind.rawValue)-\(row.id)")
-          } label: {
-            Image(systemName: "ellipsis")
-              .accessibilityLabel("Actions for \(row.name)")
-          }
-          .menuStyle(.button)
-          .buttonStyle(.borderless)
-          .menuIndicator(.hidden)
-          .fixedSize()
-          .accessibilityIdentifier("tasks-row-menu-\(row.id)")
-        }
-        if !row.isNative {
-          Button {
-            showsHistory.toggle()
-          } label: {
-            Image(systemName: "chevron.right")
-              .rotationEffect(.degrees(showsHistory ? 90 : 0))
-              .accessibilityLabel("\(showsHistory ? "Hide" : "Show") \(row.name) history")
-          }
-          .buttonStyle(.borderless)
-          .accessibilityIdentifier("tasks-row-history-\(row.id)")
-        }
-      }
-      .padding(.vertical, Theme.Spacing.extraSmall)
-      .padding(.horizontal, Theme.Spacing.extraSmall)
-      .background(tint, in: RoundedRectangle(cornerRadius: Theme.Radius.small))
-      .animation(Theme.Motion.disclosure, value: isFlashed)
-      if showsHistory {
-        TaskHistoryView(row: row)
-          .padding(.leading, 30)
-          .padding(.bottom, Theme.Spacing.small)
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("tasks-row-\(row.id)")
-    .accessibilityValue(row.stateLabel)
-  }
-
-  private var tint: ThemeColor {
-    if isFlashed { return ThemeColor.controlTint.opacity(0.14) }
-    switch row.state {
-    case .running: return ThemeColor.controlTint.opacity(0.06)
-    case .needsInput: return ThemeColor.system(.pink).opacity(0.06)
-    default: return .system(.clear)
-    }
-  }
-
-  private var line: some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-      TaskGlyph(state: row.state, number: row.number)
-        .padding(.top, 2)
-      #if os(macOS)
-        MacTaskRowText(row: row, emphasized: emphasized)
-          .equatable()
-          .frame(maxWidth: .infinity, alignment: .leading)
-      #else
-        VStack(alignment: .leading, spacing: 1) {
-          Text(row.name)
-            .font(.callout.weight(emphasized ? .medium : .regular))
-            .foregroundStyle(row.state == .waiting ? Theme.secondary : ThemeColor.primary)
-            .fixedSize(horizontal: false, vertical: true)
-          if let detail = row.detail {
-            TaskDetailText(detail: detail)
-              .font(.caption)
-              .foregroundStyle(Theme.secondary)
-              .lineLimit(3)
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        TaskMeta(row: row)
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(
-            row.state == .running
-              ? AnyShapeStyle(ThemeColor.controlTint) : AnyShapeStyle(Theme.secondary)
-          )
-          .padding(.top, 2)
-      #endif
-    }
-    .contentShape(Rectangle())
-  }
-
-  private var emphasized: Bool { [.running, .needsInput, .failed].contains(row.state) }
 }

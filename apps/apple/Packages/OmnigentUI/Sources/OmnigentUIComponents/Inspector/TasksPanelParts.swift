@@ -1,29 +1,6 @@
 import Foundation
 import SwiftUI
 
-/// The line under a task's name, with its lead set off as the web does.
-struct TaskDetailText: View {
-  let detail: TaskDetailLine
-
-  var body: some View {
-    if case .started = detail {
-      TimelineView(.periodic(from: .now, by: 30)) { context in
-        text(at: context.date)
-      }
-    } else {
-      text(at: .now)
-    }
-  }
-
-  private func text(at date: Date) -> Text {
-    let words = detail.words(at: date)
-    guard let lead = words.lead else { return Text(words.rest) }
-    var prefix = Text(lead).fontWeight(.medium)
-    if let tint = words.tint { prefix = prefix.foregroundStyle(tint) }
-    return Text("\(prefix)\(words.rest)")
-  }
-}
-
 extension TaskDetailLine {
   struct Words {
     var lead: String?
@@ -41,23 +18,6 @@ extension TaskDetailLine {
       Words(lead: TaskTimes.waitingForYou, tint: Theme.brandAccent, rest: " · \(text)")
     case .started(let since, let text):
       Words(rest: TaskTimes.started(since, now: date) + (text.map { " · \($0)" } ?? ""))
-    }
-  }
-}
-
-/// A running task's time so far, or when a finished one ended.
-struct TaskMeta: View {
-  let row: TaskRowState
-
-  var body: some View {
-    if let ended = row.endedAt {
-      Text(TaskTimes.stamp(ended, now: .now))
-        .help(ended.formatted(date: .abbreviated, time: .shortened))
-    } else if let since = row.runningSince {
-      TimelineView(.periodic(from: .now, by: 1)) { context in
-        Text(TaskTimes.duration(context.date.timeIntervalSince(since)))
-      }
-      .help("Started \(since.formatted(date: .abbreviated, time: .shortened))")
     }
   }
 }
