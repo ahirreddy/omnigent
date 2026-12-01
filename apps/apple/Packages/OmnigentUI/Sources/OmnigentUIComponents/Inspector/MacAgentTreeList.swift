@@ -181,18 +181,7 @@
         cell.toggle = { [weak self] id in self?.displayed?.toggle(id) }
         view = cell
       } else {
-        let label = NSTextField(wrappingLabelWithString: "")
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let cell = NSTableCellView()
-        cell.addSubview(label)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-          label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
-          label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
-          label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        cell.textField = label
-        view = cell
+        view = AgentTreeNoticeCell()
       }
       view.identifier = identifier
       configure(view, row: item)
@@ -205,11 +194,30 @@
           node, current: displayed.state.currentID == node.id,
           collapsed: displayed.collapsed.contains(node.id), canOpen: displayed.open != nil,
           style: style)
-      } else if let label = (view as? NSTableCellView)?.textField, let message = row.message {
-        label.stringValue = message
-        label.textColor = row == .hint ? .secondaryLabelColor : NSColor(style.failure)
+      } else if let cell = view as? AgentTreeNoticeCell, let message = row.message {
+        cell.label.stringValue = message
+        cell.label.textColor = row == .hint ? .secondaryLabelColor : NSColor(style.failure)
       }
     }
+  }
+
+  private final class AgentTreeNoticeCell: NSTableCellView {
+    let label = NSTextField(wrappingLabelWithString: "")
+
+    init() {
+      super.init(frame: .zero)
+      label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+      addSubview(label)
+      label.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+        label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        label.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
   }
 
   final class AgentTreeTableView: NSTableView {
