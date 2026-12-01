@@ -4,6 +4,7 @@ import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
+import SwiftUI
 
 /// Older hosts expose pending receipts and Claude's live terminal separately.
 struct ClaudeTerminalQueue: Equatable {
@@ -55,23 +56,43 @@ final class ClaudeQueuePresentation {
   var pressedIDs: [String] = []
 }
 
-struct NativeQueueWatch: Equatable {
-  let owner: ObjectIdentifier
-  let enabled: Bool
-  let running: Bool
-  let reconnections: Int
+struct NativeQueueReader: ViewModifier {
+  let chat: ConversationContainer
+  let presentation: ClaudeQueuePresentation
+  let terminalAvailable: Bool
+
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.isTabContentHidden) private var isHidden
+  @Environment(\.offersTerminalView) private var offersTerminalView
+
+  private struct Read: Equatable {
+    let owner: ObjectIdentifier
+    let running: Bool
+    let reconnections: Int
+  }
+
+  private var read: Read? {
+    guard !isHidden, scenePhase != .background,
+      !(terminalAvailable && offersTerminalView && chat.modeRoute.mode == .terminal),
+      chat.conversation.composer.tracksNativeQueue,
+      chat.connectionHealth?.reachability.isDisrupted != true
+    else { return nil }
+    return Read(
+      owner: ObjectIdentifier(chat.conversation), running: chat.conversation.isRunning,
+      reconnections: chat.connectionHealth?.reconnections ?? 0)
+  }
+
+  func body(content: Content) -> some View {
+    let read = read
+    content.task(id: read) {
+      if read != nil { await chat.watchNativeQueue(presentation) }
+    }
+  }
 }
 
 extension ConversationContainer {
-  var nativeQueueWatch: NativeQueueWatch {
-    NativeQueueWatch(
-      owner: ObjectIdentifier(conversation), enabled: conversation.composer.tracksNativeQueue,
-      running: conversation.isRunning, reconnections: connectionHealth?.reconnections ?? 0)
-  }
-
   func watchNativeQueue(_ presentation: ClaudeQueuePresentation) async {
     let composer = conversation.composer
-    guard composer.tracksNativeQueue else { return }
     repeat {
       await composer.refreshNativeQueue()
       guard !Task.isCancelled else { return }

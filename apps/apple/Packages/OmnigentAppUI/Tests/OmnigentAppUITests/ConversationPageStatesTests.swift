@@ -26,9 +26,8 @@ extension ConversationWiringTests {
 
   /// `conv_a`'s page showing its terminal over `store`.
   private func terminalPage(
-    _ store: ConversationStore, terminals: TerminalStore
+    _ store: ConversationStore, terminals: TerminalStore, route: ConversationModeRoute = .init()
   ) -> ConversationContainer {
-    let route = ConversationModeRoute()
     route.mode = .terminal
     return ConversationContainer(
       conversation: store, summary: nil, terminals: terminals, workspace: nil, panel: nil,
@@ -103,7 +102,7 @@ extension ConversationWiringTests {
     let health = ConnectionHealth()
     var chat = wired.container
     chat.connectionHealth = health
-    let screen = OffscreenWindow(chat, width: 520, height: 650)
+    let screen = OffscreenWindow(chat.environment(\.scenePhase, .active), width: 520, height: 650)
     defer { screen.close() }
     try await settle(screen, until: "the failed queue read") {
       wired.store.composer.nativeQueueIsStale
@@ -119,6 +118,49 @@ extension ConversationWiringTests {
     }
     #expect(!wired.store.isRunning)
     #expect(try screen.shows("follow up"))
+  }
+
+  @Test(
+    "Returning to Chat discovers input queued while the chat was hidden", arguments: [false, true])
+  func queueOnReturn(toHiddenTab: Bool) async throws {
+    let server = threeSessionServer()
+    let path = "/v1/sessions/conv_a/native_queue"
+    server.route(path, .json(#"{"acknowledged_by":"harness","scope":"all","items":[]}"#))
+    let wired = try await wired(
+      server, settings: ConversationFixtures.settings(harness: "claude-native"))
+    let terminals = TerminalStore(
+      terminals: SessionTerminalsStore(sessionID: "conv_a", core: wired.store.core))
+    terminals.terminals.apply(terminals: [], harness: .startingUp)
+    let route = ConversationModeRoute()
+    let chat = terminalPage(wired.store, terminals: terminals, route: route)
+    route.mode = .chat
+    func windowContent(hidden: Bool) -> some View {
+      chat.environment(\.isTabContentHidden, hidden).environment(\.scenePhase, .active)
+    }
+    let screen = OffscreenWindow(windowContent(hidden: false), width: 520, height: 650)
+    defer { screen.close() }
+    try await settle(screen, until: "the initial queue read") {
+      wired.store.composer.nativeQueue != nil
+    }
+    let initialReads = server.requests("GET", path).count
+    if toHiddenTab {
+      screen.host.rootView = windowContent(hidden: true)
+    } else {
+      route.mode = .terminal
+    }
+    try await pause(screen)
+    server.route(
+      path,
+      .json(
+        #"{"acknowledged_by":"harness","scope":"all","items":[{"id":"two","text":"from the terminal"}]}"#
+      ))
+    #expect(server.requests("GET", path).count == initialReads)
+    if toHiddenTab {
+      screen.host.rootView = windowContent(hidden: false)
+    } else {
+      route.mode = .chat
+    }
+    try await settle(screen, untilShowing: "from the terminal", timeout: .seconds(2))
   }
 
   @Test("The agent's name, tools and policies reach the page once read")

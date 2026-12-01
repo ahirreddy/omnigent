@@ -169,7 +169,10 @@ struct ConversationContainer: View {
       }
       await composer.loadSkills()
     }
-    .task(id: nativeQueueWatch) { await watchNativeQueue(legacyQueue) }
+    .modifier(
+      NativeQueueReader(
+        chat: self, presentation: legacyQueue, terminalAvailable: screen.terminalAvailable)
+    )
     .modifier(WorkspacePanelReader(chat: windowLoadsPanel ? nil : self))
     .task { if !windowLoadsPanel { await panel?.loadBrowserTarget() } }
     // The composer's chip keeps its PRs' checks and merge state current.
