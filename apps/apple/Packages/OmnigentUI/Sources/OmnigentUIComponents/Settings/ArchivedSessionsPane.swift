@@ -20,30 +20,64 @@ struct ArchivedSessionsPane: View {
   @State private var pendingDelete: DeleteRequest?
 
   var body: some View {
-    Section {
+    #if os(macOS)
+      VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
+          filterControls
+          if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
+          if !shown.isEmpty { bulkBar }
+        }
+        .padding(Theme.Spacing.medium)
+        .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
+        Divider()
+        if shown.isEmpty {
+          emptyMessage.padding(Theme.Spacing.medium)
+          Spacer()
+        } else {
+          MacArchivedSessionsTable(
+            groups: ArchivedGroup.groups(shown, now: .now), selection: selection,
+            allowsUnarchive: actions.unarchive != nil, allowsDelete: actions.delete != nil,
+            protectedIDs: Set(info.compactMap { $0.value.canDelete ? nil : $0.key }),
+            select: { selected($0).wrappedValue.toggle() },
+            restore: unarchive, remove: { pendingDelete = DeleteRequest(ids: [$0]) })
+        }
+        if hasMore, let loadMore = actions.loadMoreArchived {
+          Divider()
+          Button("Load More", action: loadMore).padding(Theme.Spacing.medium)
+        }
+      }
+    #else
+      Section { filterControls }
+        .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
+      if let days = retentionDays, !expired.isEmpty { Section { expiredRow(days) } }
+      if shown.isEmpty {
+        Section { emptyMessage }
+      } else {
+        Section { bulkBar }
+        ForEach(ArchivedGroup.groups(shown, now: .now), id: \.label) { group in
+          Section(group.label) {
+            ForEach(group.sessions) { session in row(session) }
+          }
+        }
+      }
+      if hasMore, let loadMore = actions.loadMoreArchived {
+        Section { Button("Load More", action: loadMore) }
+      }
+    #endif
+  }
+
+  private var emptyMessage: some View {
+    Text(hasMore ? "No archived sessions on this page." : "No archived sessions.")
+      .foregroundStyle(.secondary)
+  }
+
+  private var filterControls: some View {
+    Group {
       filters
       if let projectFailure {
         Text(projectFailure).foregroundStyle(.secondary)
         Button("Retry project list") { retry += 1 }
       }
-    }
-    .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
-    if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
-    if shown.isEmpty {
-      Section {
-        Text(hasMore ? "No archived sessions on this page." : "No archived sessions.")
-          .foregroundStyle(.secondary)
-      }
-    } else {
-      Section { bulkBar }
-      ForEach(ArchivedGroup.groups(shown, now: .now), id: \.label) { group in
-        Section(group.label) {
-          ForEach(group.sessions) { session in row(session) }
-        }
-      }
-    }
-    if hasMore, let loadMore = actions.loadMoreArchived {
-      Section { Button("Load More", action: loadMore) }
     }
   }
 
@@ -101,19 +135,17 @@ struct ArchivedSessionsPane: View {
   }
 
   private func expiredRow(_ days: Int) -> some View {
-    Section {
-      HStack {
-        Label(
-          "\(count(expired.count)) \(hasMore ? "on loaded pages " : "")past the \(days)-day retention",
-          systemImage: "clock.badge.exclamationmark")
-        Spacer()
-        Button("Delete Expired\u{2026}", role: .destructive) {
-          pendingDelete = DeleteRequest(ids: expired)
-        }
-        .settingsRowButton()
-        .disabled(actions.delete == nil)
-        .accessibilityIdentifier("settings.archived.delete-expired")
+    HStack {
+      Label(
+        "\(count(expired.count)) \(hasMore ? "on loaded pages " : "")past the \(days)-day retention",
+        systemImage: "clock.badge.exclamationmark")
+      Spacer()
+      Button("Delete Expired\u{2026}", role: .destructive) {
+        pendingDelete = DeleteRequest(ids: expired)
       }
+      .settingsRowButton()
+      .disabled(actions.delete == nil)
+      .accessibilityIdentifier("settings.archived.delete-expired")
     }
   }
 
@@ -150,48 +182,51 @@ struct ArchivedSessionsPane: View {
     }
   }
 
-  private func row(_ session: SessionSummary) -> some View {
-    HStack {
-      SelectionCheck(isOn: selected(session.id), label: nil)
-        .accessibilityLabel("Select \(session.title)")
-      VStack(alignment: .leading) {
-        Text(session.title)
-        let detail = [session.agentName, session.workspace].filter { !$0.isEmpty }
-        if !detail.isEmpty {
-          Text(detail.joined(separator: " \u{00B7} ")).font(.caption).foregroundStyle(.secondary)
-            .lineLimit(1).truncationMode(.middle)
+  #if !os(macOS)
+    private func row(_ session: SessionSummary) -> some View {
+      HStack {
+        SelectionCheck(isOn: selected(session.id), label: nil)
+          .accessibilityLabel("Select \(session.title)")
+        VStack(alignment: .leading) {
+          Text(session.title)
+          let detail = [session.agentName, session.workspace].filter { !$0.isEmpty }
+          if !detail.isEmpty {
+            Text(detail.joined(separator: " \u{00B7} ")).font(.caption).foregroundStyle(.secondary)
+              .lineLimit(1).truncationMode(.middle)
+          }
+        }
+        Spacer()
+        if actions.unarchive != nil {
+          Button("Unarchive") { unarchive(session) }
+            .settingsRowButton()
+        }
+        if canDelete(session.id), actions.delete != nil {
+          Button(role: .destructive) {
+            pendingDelete = DeleteRequest(ids: [session.id])
+          } label: {
+            Image(systemName: "trash")
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("Delete \(session.title)")
         }
       }
-      Spacer()
-      if actions.unarchive != nil {
-        Button("Unarchive") { unarchive(session) }
-          .settingsRowButton()
-      }
-      if canDelete(session.id), actions.delete != nil {
-        Button(role: .destructive) {
-          pendingDelete = DeleteRequest(ids: [session.id])
-        } label: {
-          Image(systemName: "trash")
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Delete \(session.title)")
-      }
+      .swipeActions(edge: .trailing) { rowActions(session) }
+      .contextMenu { rowActions(session) }
     }
-    .swipeActions(edge: .trailing) { rowActions(session) }
-    .contextMenu { rowActions(session) }
-  }
 
-  /// Unarchive and Delete as a touch row's swipe actions and context menu.
-  @ViewBuilder private func rowActions(_ session: SessionSummary) -> some View {
-    if canDelete(session.id), actions.delete != nil {
-      Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
-        pendingDelete = DeleteRequest(ids: [session.id])
+    /// Unarchive and Delete as a touch row's swipe actions and context menu.
+    @ViewBuilder private func rowActions(_ session: SessionSummary) -> some View {
+      if canDelete(session.id), actions.delete != nil {
+        Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
+          pendingDelete = DeleteRequest(ids: [session.id])
+        }
+      }
+      if actions.unarchive != nil {
+        Button("Unarchive", systemImage: "tray.and.arrow.up") { unarchive(session) }
       }
     }
-    if actions.unarchive != nil {
-      Button("Unarchive", systemImage: "tray.and.arrow.up") { unarchive(session) }
-    }
-  }
+
+  #endif
 
   /// Unarchives `session` and opens it.
   private func unarchive(_ session: SessionSummary) {

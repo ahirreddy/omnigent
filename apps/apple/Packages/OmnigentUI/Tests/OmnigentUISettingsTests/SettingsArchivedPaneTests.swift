@@ -8,6 +8,27 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
+  @MainActor @Observable private final class ArchiveSettingsModel {
+    var state: ServerSettingsViewState
+    init(_ state: ServerSettingsViewState) { self.state = state }
+  }
+
+  private struct ArchiveSettingsScene: View {
+    let model: ArchiveSettingsModel
+    let actions: ServerSettingsActions
+    var body: some View {
+      ServerSettingsView(
+        state: model.state, selectedServer: .constant("one"),
+        selectedPane: .constant(.archived), actions: actions)
+    }
+  }
+
+  extension OffscreenWindow {
+    fileprivate var archiveButtonFrames: [CGRect] {
+      buttonFrames { view in unsafe view is NSButton && view.superview is MacArchiveSessionCell }
+    }
+  }
+
   private enum ArchivedShown {
     case all
     case none
@@ -57,16 +78,21 @@
       let sessions = shownSessions == .all ? self.sessions : []
       let info = info
       let actions = actions ?? self.actions
-      return settingsForm(store: store) {
+      SystemSideEffects.reset()
+      return OffscreenWindow(
         ArchivedSessionsPane(
-          sessions: sessions, info: info, projects: projects, hasMore: hasMore, actions: actions)
-      }
+          sessions: sessions, info: info, projects: projects, hasMore: hasMore, actions: actions
+        )
+        .defaultAppStorage(store), width: 800, height: 800)
     }
 
     /// Reading order with no retention set: Select all, then each row's check, Unarchive and,
     /// for your own session, trash; the bulk buttons join once something is selected.
     private func click<Content>(_ index: Int, _ screen: OffscreenWindow<Content>) throws {
-      try screen.clickButton(at: index)
+      let frames = screen.archiveButtonFrames
+      try #require(frames.indices.contains(index))
+      let frame = frames[index]
+      try screen.click(CGPoint(x: frame.midX, y: frame.midY))
     }
 
     @Test("no sessions says so and offers no selection")
@@ -75,7 +101,7 @@
       defer { screen.close() }
       #expect(try screen.shows("No archived sessions."))
       #expect(try !screen.shows("Select all"))
-      #expect(screen.buttonFrames.isEmpty)
+      #expect(screen.archiveButtonFrames.isEmpty)
     }
 
     @Test("an empty archive page with a cursor offers the next page")
@@ -104,7 +130,7 @@
       let screen = screen()
       defer { screen.close() }
       // Select all; check, Unarchive, trash; check, Unarchive.
-      #expect(screen.buttonFrames.count == 6)
+      #expect(screen.archiveButtonFrames.count == 6)
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try click(3, screen)
       #expect(SystemSideEffects.record.alertMessages == ["Delete 1 session?"])
@@ -119,7 +145,7 @@
       let screen = screen(actions: ServerSettingsActions())
       defer { screen.close() }
       // Select all and each row's check.
-      #expect(screen.buttonFrames.count == 3)
+      #expect(screen.archiveButtonFrames.count == 3)
     }
 
     @Test("selecting all counts them; Unarchive sends them and clears the selection")
@@ -183,7 +209,7 @@
       let screen = screen(hasMore: true)
       defer { screen.close() }
       #expect(try screen.shows("1 session on loaded pages past the 30-day retention"))
-      let load = try #require(screen.buttonFrames.last)
+      let load = try #require(screen.archiveButtonFrames.last)
       try screen.click(CGPoint(x: load.midX, y: load.midY))
       #expect(log.entries == ["more"])
     }
@@ -241,7 +267,15 @@
       let screen = screen()
       defer { screen.close() }
       // The row's title, just past its check.
-      let check = screen.buttonFrames[1]
+      let check = screen.archiveButtonFrames[1]
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      func swipeTitles(_ row: Int, _ edge: NSTableView.RowActionEdge) throws -> [String] {
+        try #require(table.delegate?.tableView?(table, rowActionsForRow: row, edge: edge)).map(
+          \.title)
+      }
+      #expect(try swipeTitles(1, .trailing) == ["Delete…", "Unarchive"])
+      #expect(try swipeTitles(2, .trailing) == ["Unarchive"])
+      #expect(try swipeTitles(1, .leading).isEmpty)
       let menu = try #require(
         try screen.contextMenu(at: CGPoint(x: check.maxX + 20, y: check.midY)))
       #expect(menu.items.map(\.title) == ["Delete\u{2026}", "Unarchive"])
@@ -252,5 +286,81 @@
       #expect(SystemSideEffects.record.alertMessages.count == 1, "asks before deleting")
       #expect(log.entries.count == 2, "declined")
     }
+  }
+  extension SettingsArchivedPaneTests {
+    @Test("Long archive titles follow the available width as the Settings window resizes")
+    func wrapOnResize() throws {
+      let title = Array(repeating: "a longer archived session title", count: 6).joined(
+        separator: " ")
+      var state = ServerSettingsViewState(
+        servers: [ServerChoice(id: "one", name: "One", url: "https://example.test")],
+        panes: [.archived])
+      state.archived = [
+        SessionSummary(id: "long", title: title, updatedAt: now),
+        SessionSummary(id: "short", title: "Short", updatedAt: now),
+      ]
+      let screen = OffscreenWindow(
+        ArchiveSettingsScene(model: ArchiveSettingsModel(state), actions: actions)
+          .defaultAppStorage(store),
+        width: 940, height: 620)
+      defer { screen.close() }
+      let table = try #require(
+        screen.allViews.compactMap { $0 as? NSTableView }.first {
+          $0.accessibilityLabel() == "Archived sessions"
+        })
+      let original = table.rect(ofRow: 1).height
+      screen.window.setContentSize(NSSize(width: 570, height: 620))
+      screen.settle()
+      #expect(table.rect(ofRow: 1).height > original)
+      #expect(table.rect(ofRow: 2).height == 44)
+      screen.window.setContentSize(NSSize(width: 940, height: 620))
+      screen.settle()
+      #expect(table.rect(ofRow: 1).height == original)
+    }
+
+    @Test("The server archive reuses rows and keeps the same session in view after a refresh")
+    func deepArchive() throws {
+      let sessions = (0..<800).map {
+        SessionSummary(id: "id-\($0)", title: "Session \($0)", updatedAt: now)
+      }
+      var state = ServerSettingsViewState(
+        servers: [ServerChoice(id: "one", name: "One", url: "https://example.test")],
+        panes: [.archived])
+      state.archived = sessions
+      let model = ArchiveSettingsModel(state)
+      let screen = OffscreenWindow(
+        ArchiveSettingsScene(model: model, actions: actions).defaultAppStorage(store),
+        width: 900, height: 560)
+      defer { screen.close() }
+      let table = try #require(
+        screen.allViews.compactMap { $0 as? NSTableView }.first {
+          $0.accessibilityLabel() == "Archived sessions"
+        })
+      #expect(table.numberOfRows == 801)
+      let last = table.rect(ofRow: 800)
+      let first = table.rect(ofRow: 1)
+      #expect(abs(last.minY - first.minY - 799 * first.height) < 1)
+      table.scrollRowToVisible(700)
+      screen.settle()
+      let top = table.rows(in: table.visibleRect).location
+      let offset = table.rect(ofRow: top).minY - table.visibleRect.minY
+      #expect(top > 600)
+      let focused = try #require(
+        table.view(atColumn: 0, row: top + 1, makeIfNecessary: false)?.subviews
+          .compactMap { $0 as? NSButton }.first { $0.title == "Unarchive" })
+      #expect(screen.window.makeFirstResponder(focused))
+      model.state.archived.insert(
+        SessionSummary(id: "new", title: "New session", updatedAt: now), at: 0)
+      screen.settle()
+      #expect(screen.window.firstResponder === focused)
+      #expect(abs(table.rect(ofRow: top + 1).minY - table.visibleRect.minY - offset) < 1)
+      #expect(screen.allViews.compactMap { $0 as? MacArchiveSessionCell }.count < 40)
+      let restore = try #require(
+        (table.view(atColumn: 0, row: top + 2, makeIfNecessary: false) as? MacArchiveSessionCell)?
+          .subviews.compactMap { $0 as? NSButton }.first { $0.title == "Unarchive" })
+      try screen.click(restore)
+      #expect(log.entries == ["unarchive [\"id-\(top)\"]", "open id-\(top)"])
+    }
+
   }
 #endif

@@ -176,19 +176,29 @@ public struct ServerSettingsView: View {
   }
 
   @ViewBuilder private func paneBody(_ pane: ServerSettingsPane?) -> some View {
+    let hosted = pane.flatMap(hostedPane)
     #if os(iOS)
       // A hosted pane is a form of its own; inside another it lays out at zero height.
-      if let pane, let hosted = hostedPane(pane) {
+      if let hosted {
         hosted
       } else {
-        builtInForm(pane)
+        builtInForm(pane, hosted: hosted)
       }
     #else
-      builtInForm(pane)
+      if pane == .archived, hosted == nil {
+        VStack(alignment: .leading, spacing: 0) {
+          if let error = state.errorMessage { errorLabel(error) }
+          if state.isLoading { ProgressView().frame(maxWidth: .infinity) }
+          sessionPane(.archived)
+        }
+        .disabled(state.isSaving)
+      } else {
+        builtInForm(pane, hosted: hosted)
+      }
     #endif
   }
 
-  private func builtInForm(_ pane: ServerSettingsPane?) -> some View {
+  private func builtInForm(_ pane: ServerSettingsPane?, hosted: AnyView?) -> some View {
     Form {
       if let error = state.errorMessage {
         Section { errorLabel(error) }
@@ -196,7 +206,7 @@ public struct ServerSettingsView: View {
       if state.isLoading {
         ProgressView().frame(maxWidth: .infinity)
       }
-      if let pane, let hosted = hostedPane(pane) {
+      if let hosted {
         // A hosted pane is a form of its own; only the outer form draws on the page.
         hosted.scrollContentBackground(.hidden)
       } else {

@@ -72,13 +72,16 @@
 
     /// The frames of the plain buttons, in reading order: every control that isn't a field, picker,
     /// switch or stepper. A disabled button isn't a control, so check what clicking one did.
-    var buttonFrames: [CGRect] {
+    var buttonFrames: [CGRect] { buttonFrames(including: { _ in false }) }
+
+    /// Includes native controls in a pane alongside the form's standard buttons.
+    func buttonFrames(including matches: (NSView) -> Bool) -> [CGRect] {
       let root = activeWindow.contentView
       let others: [NSView] =
         switches + textFields + secureFields + searchFields + popUps + segmentedControls
         + allViews.filter { $0 is NSStepper || $0 is NSDatePicker }
       let otherFrames = others.map { $0.convert($0.bounds, to: root) }
-      return controlFrames.filter { frame in
+      return controlFrames(including: matches).filter { frame in
         !otherFrames.contains { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }
       }
     }

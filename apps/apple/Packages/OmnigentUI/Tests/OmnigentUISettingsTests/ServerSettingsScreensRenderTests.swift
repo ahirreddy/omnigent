@@ -120,25 +120,19 @@
           errorMessage: HostileData.unbroken)
       },
       ScreenCase("archived-realistic", realistic: true) {
-        GroupedFormHost {
-          ArchivedSessionsPane(
-            sessions: realisticArchive, info: [:], projects: [], hasMore: true,
-            actions: everyAction)
-        }
+        ArchivedSessionsPane(
+          sessions: realisticArchive, info: [:], projects: [], hasMore: true,
+          actions: everyAction)
       },
       ScreenCase("archived-empty", realistic: true, narrowOnly: true) {
-        GroupedFormHost {
-          ArchivedSessionsPane(
-            sessions: [], info: [:], projects: [], hasMore: false,
-            actions: ServerSettingsActions())
-        }
+        ArchivedSessionsPane(
+          sessions: [], info: [:], projects: [], hasMore: false,
+          actions: ServerSettingsActions())
       },
       ScreenCase("archived-hostile") {
-        GroupedFormHost {
-          ArchivedSessionsPane(
-            sessions: hostileArchive, info: hostileArchiveInfo, projects: hostileChoices,
-            hasMore: true, actions: everyAction)
-        }
+        ArchivedSessionsPane(
+          sessions: hostileArchive, info: hostileArchiveInfo, projects: hostileChoices,
+          hasMore: true, actions: everyAction)
       },
     ]
 
@@ -153,11 +147,9 @@
       defer { UserDefaults.standard.removeObject(forKey: ArchivedRetention.key) }
       try ScreenRenderer.check(
         ScreenCase("archived-past-retention", realistic: true, narrowOnly: true) {
-          GroupedFormHost {
-            ArchivedSessionsPane(
-              sessions: Array(Self.hostileArchive.prefix(6)), info: Self.hostileArchiveInfo,
-              projects: [], hasMore: true, actions: Self.everyAction)
-          }
+          ArchivedSessionsPane(
+            sessions: Array(Self.hostileArchive.prefix(6)), info: Self.hostileArchiveInfo,
+            projects: [], hasMore: true, actions: Self.everyAction)
         })
     }
   }

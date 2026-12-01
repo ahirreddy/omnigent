@@ -51,16 +51,12 @@
         })
     }
 
-    @Test(
-      "800 archived sessions, with no hostile text",
-      .disabled("About 5 s on the main thread; a server's archive only grows"))
+    @Test("800 archived sessions, with no hostile text")
     func archived() throws {
       try renderNormalWidth(
-        GroupedFormHost {
-          ArchivedSessionsPane(
-            sessions: (0..<800).map { SessionSummary(id: "\($0)", title: "Session \($0)") },
-            info: [:], projects: [], hasMore: true, actions: Self.actions)
-        })
+        ArchivedSessionsPane(
+          sessions: (0..<800).map { SessionSummary(id: "\($0)", title: "Session \($0)") },
+          info: [:], projects: [], hasMore: true, actions: Self.actions))
     }
 
     @Test(
