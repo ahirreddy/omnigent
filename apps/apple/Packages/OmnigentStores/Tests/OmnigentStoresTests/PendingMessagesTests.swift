@@ -60,7 +60,10 @@ struct PendingMessagesTests {
     let added = pending.add(text: "hello", attachments: [], transcript: [])
     let rowID = try #require(added)
     pending.acknowledge(rowID, itemID: "item_1")
-    pending.retireEchoes(in: [userRow("item_2", "unrelated"), userRow("item_1", "reworded")])
+    let other = userRow("item_2", "hello")
+    pending.retireEchoes(in: [other])
+    #expect(pending.rows.map(\.id) == [rowID])
+    pending.retireEchoes(in: [other, userRow("item_1", "reworded")])
     #expect(pending.rows.isEmpty)
   }
 
@@ -151,8 +154,10 @@ struct PendingMessagesTests {
     #expect(pending.rows.isEmpty)
   }
 
-  @Test("a blank message shows nothing; files alone show, and any new user row echoes them")
-  func blankAndFileOnlyMessages() throws {
+  @Test(
+    "file-only sends survive unrelated user rows and match legacy or named echoes",
+    arguments: [false, true])
+  func blankAndFileOnlyMessages(legacy: Bool) throws {
     var pending = PendingMessages()
     #expect(pending.add(text: " \n", attachments: [], transcript: []) == nil)
     #expect(pending.generation == 0)
@@ -161,7 +166,16 @@ struct PendingMessagesTests {
     let rowID = try #require(added)
     #expect(pending.rows.first?.attachments == [file])
     #expect(pending.rows.first?.id == rowID)
-    pending.retireEchoes(in: [userRow("item", "")])
+    var different = userRow("different", "")
+    different.attachments = [
+      PendingMessages.attachment(id: "2", name: "b.png", mediaType: nil, isImage: true)
+    ]
+    let earlier = [userRow("other", "new text"), different]
+    pending.retireEchoes(in: earlier)
+    #expect(pending.rows.map(\.id) == [rowID])
+    var echo = userRow("item", "")
+    if !legacy { echo.attachments = [file] }
+    pending.retireEchoes(in: earlier + [echo])
     #expect(pending.rows.isEmpty)
   }
 

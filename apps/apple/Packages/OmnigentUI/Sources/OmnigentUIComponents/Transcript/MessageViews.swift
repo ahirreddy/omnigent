@@ -59,7 +59,8 @@ struct MessageRowView: View, Equatable {
     // copy button outlives its scrolled-away message.
     .messageActionsHost(
       row: row, actions: actions, pinned: decoration.showsActions,
-      showsOnTouch: decoration.showsActions, focus: $actionsFocused)
+      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil, focus: $actionsFocused
+    )
   }
 
   private var userMessage: some View {
@@ -74,6 +75,7 @@ struct MessageRowView: View, Equatable {
             Theme.userBubble,
             in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
           )
+          .opacity(row.awaitingAgentSince == nil ? 1 : 0.7)
           .frame(maxWidth: Theme.userMessageWidth, alignment: .trailing)
           .fixedSize(horizontal: false, vertical: true)
         if decoration.showsAvatar, let author = row.author {

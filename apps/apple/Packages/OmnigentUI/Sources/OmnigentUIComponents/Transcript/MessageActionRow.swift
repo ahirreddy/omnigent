@@ -132,29 +132,45 @@ struct MessageActionRow: View {
   }
 
   var body: some View {
-    #if os(macOS)
-      if overlaysGap {
-        Color.clear
-          .frame(height: 0)
-          .overlay(alignment: .topTrailing) {
-            if revealed {
-              controls
-                .contentShape(Rectangle())
-                .offset(y: -gapLift)
-                .transition(.opacity)
-            }
-          }
-      } else {
-        sizedBody
+    if let sentAt = row.awaitingAgentSince {
+      VStack(alignment: .trailing, spacing: Theme.Spacing.tiny) {
+        Text("The agent will read this after its current step")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.trailing)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("awaiting-agent-\(row.id)")
+        controls(timestamp: timestamp ?? sentAt)
       }
-    #else
-      sizedBody
-    #endif
+      .frame(maxWidth: .infinity, alignment: .trailing)
+      .opacity(revealed ? 1 : 0)
+      .allowsHitTesting(revealed)
+      .accessibilityHidden(!revealed)
+    } else {
+      #if os(macOS)
+        if overlaysGap {
+          Color.clear
+            .frame(height: 0)
+            .overlay(alignment: .topTrailing) {
+              if revealed {
+                controls(timestamp: timestamp)
+                  .contentShape(Rectangle())
+                  .offset(y: -gapLift)
+                  .transition(.opacity)
+              }
+            }
+        } else {
+          sizedBody
+        }
+      #else
+        sizedBody
+      #endif
+    }
   }
 
   @ViewBuilder private var sizedBody: some View {
     if revealed {
-      controls.transition(.opacity)
+      controls(timestamp: timestamp).transition(.opacity)
     } else {
       #if os(macOS)
         // Hover reveals the cluster in place; touch has nothing to reveal, so it keeps no gap.
@@ -165,7 +181,7 @@ struct MessageActionRow: View {
     }
   }
 
-  private var controls: some View {
+  private func controls(timestamp: Date?) -> some View {
     HStack(spacing: Theme.Spacing.medium) {
       ForEach(MessageActionItem.items(for: row, actions: actions, copy: copy)) { item in
         if item.kind == .copy {

@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 public import OmnigentCoreFFI
 
 /// Messages this client sent that the server has not echoed yet, shown as rows until it does.
@@ -9,6 +9,7 @@ public struct PendingMessages: Equatable, Sendable {
     let rowID: String
     let text: String
     let attachments: [Attachment]
+    let awaitingAgentSince: Date?
     /// The user row last shown when this was sent: only a later row can be its echo.
     let precedingUserRowID: String?
     /// The persisted item, once the server acknowledged it.
@@ -30,11 +31,17 @@ public struct PendingMessages: Equatable, Sendable {
 
   /// The rows to show after the transcript, oldest first.
   public var rows: [Row] {
+    mapRows { row, _ in row }
+  }
+
+  /// Projects each pending row with the time it was sent into a running native turn.
+  public func mapRows<T>(_ project: (Row, Date?) -> T) -> [T] {
     entries.map { entry in
-      Row(
+      let row = Row(
         id: entry.rowID, role: .user, text: entry.text, isStreaming: false, activity: nil,
         attachments: entry.attachments, callId: nil, responseId: nil, interrupted: false,
         author: nil, agent: nil, createdAt: nil, isEphemeral: true, isActivityOnly: false)
+      return project(row, entry.awaitingAgentSince)
     }
   }
 
@@ -43,8 +50,11 @@ public struct PendingMessages: Equatable, Sendable {
   ///   - text: The message.
   ///   - attachments: Its files.
   ///   - transcript: The rows on screen now.
+  ///   - awaitingAgentSince: When the prompt was sent into a running native turn.
   /// - Returns: The new row's id, or `nil` for a message with no text or files.
-  mutating func add(text: String, attachments: [Attachment], transcript: [Row]) -> String? {
+  mutating func add(
+    text: String, attachments: [Attachment], transcript: [Row], awaitingAgentSince: Date? = nil
+  ) -> String? {
     let trimmed = Self.comparable(text)
     guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
     nextNumber += 1
@@ -52,6 +62,7 @@ public struct PendingMessages: Equatable, Sendable {
     entries.append(
       Entry(
         rowID: rowID, text: trimmed, attachments: attachments,
+        awaitingAgentSince: awaitingAgentSince,
         precedingUserRowID: transcript.last { $0.role == .user && $0.startupDelivery == nil }?.id))
     generation += 1
     return rowID
@@ -110,7 +121,15 @@ public struct PendingMessages: Equatable, Sendable {
     for (position, row) in users.enumerated() where !claimedRowIDs.contains(row.id) {
       let text = Self.comparable(row.text)
       let echoed = entries.firstIndex { entry in
-        text.hasSuffix(entry.text) && Self.isNewer(position, than: entry, in: users)
+        guard entry.itemID == nil, Self.isNewer(position, than: entry, in: users) else {
+          return false
+        }
+        if !entry.text.isEmpty {
+          return text == entry.text || text.hasSuffix("\n\n" + entry.text)
+        }
+        // Some older transcripts omit file metadata and echo an empty user row.
+        if row.attachments.isEmpty { return text.isEmpty }
+        return row.attachments.elementsEqual(entry.attachments) { $0.title == $1.title }
       }
       if let echoed {
         claimedRowIDs.insert(row.id)

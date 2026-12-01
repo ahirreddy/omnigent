@@ -39,6 +39,36 @@ struct ConversationRowsProjectionTests {
     #expect(converted - history.count == 24)
   }
 
+  @Test(
+    "both projections mark follow-ups unread until the running native harness echoes them",
+    arguments: [
+      ("claude-native", "", true, true), ("codex-native", "", true, true),
+      ("claude-sdk", "native-claude", true, true), ("claude-native", "", false, false),
+      ("claude-sdk", "", true, false),
+    ])
+  func unreadFollowUp(harness: String, wrapper: String, running: Bool, unread: Bool) async throws {
+    let settings = ConversationFixtures.settings(
+      harness: harness, wrapper: wrapper.isEmpty ? nil : wrapper)
+    let header = ConversationFixtures.header(settings: settings, status: running ? .running : .idle)
+    let store = try await ConversationFixtures.store(header: header)
+    let reader = ConversationAdapter.liveRows(store)
+    _ = reader.read()
+    _ = store.showSending("follow up")
+    let initial = try #require(reader.read().rows.last)
+    #expect((initial.awaitingAgentSince != nil) == unread)
+    #expect(ConversationAdapter.state(store, summary: nil).rows == [initial])
+    patch(
+      store,
+      [.insert(index: 0, row: ConversationFixtures.userRow("other", text: "another follow up"))])
+    #expect(reader.read().rows.last == initial)
+    patch(
+      store, [.insert(index: 1, row: ConversationFixtures.userRow("accepted", text: "follow up"))])
+    let settled = reader.read().rows
+    #expect(settled.map(\.id) == ["other", "accepted"])
+    #expect(settled.allSatisfy { $0.awaitingAgentSince == nil })
+    #expect(ConversationAdapter.state(store, summary: nil).rows == settled)
+  }
+
   @Test("a prepend, historical edit, and echo retain their order across skipped revisions")
   func prependAndEcho() async throws {
     let last = ConversationFixtures.userRow("b", text: "before")

@@ -59,8 +59,20 @@ final class ConversationRowsProjection {
   }
 
   private func appendPending(_ source: ConversationStore) {
-    let pending = source.pendingMessages.rows
+    let pending = Self.pendingRows(source.pendingMessages, project: project)
     pendingCount = pending.count
-    rows.append(contentsOf: pending.map(project))
+    rows.append(contentsOf: pending)
+  }
+
+  static func pendingRows(
+    _ pending: PendingMessages, project: (OmnigentCoreFFI.Row) -> ViewRow = ViewRow.init
+  )
+    -> [ViewRow]
+  {
+    pending.mapRows { row, sentAt in
+      var result = project(row)
+      result.awaitingAgentSince = sentAt
+      return result
+    }
   }
 }

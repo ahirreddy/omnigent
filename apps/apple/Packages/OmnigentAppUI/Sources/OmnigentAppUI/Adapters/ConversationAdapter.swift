@@ -18,7 +18,8 @@ enum ConversationAdapter {
     let header = Self.header(store, summary: summary)
     var state = ConversationViewState(
       revision: store.displayRevision, header: header,
-      rows: store.displayRows.map(OmnigentUIComponents.Row.init),
+      rows: store.rows.map(OmnigentUIComponents.Row.init)
+        + ConversationRowsProjection.pendingRows(store.pendingMessages),
       decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
       decisionPhases: decisionPhases(store.decisions),
       sections: store.sections.map(OmnigentUIComponents.EventSection.init),

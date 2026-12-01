@@ -66,6 +66,31 @@ struct CLIUserBand: View, Equatable {
   }
 
   var body: some View {
+    Group {
+      if row.awaitingAgentSince != nil {
+        VStack(alignment: .trailing, spacing: Theme.Spacing.extraSmall) {
+          band.opacity(0.7)
+          actionRow.transcriptColumn()
+        }
+      } else {
+        band
+      }
+    }
+    .messageActionsHost(
+      row: row, actions: actions, pinned: false,
+      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil, focus: $actionsFocused
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(speaker)
+    .accessibilityIdentifier("message-\(row.id)")
+  }
+
+  private var actionRow: some View {
+    MessageActionRow(
+      row: row, actions: actions, timestamp: decoration.timestamp, focus: $actionsFocused)
+  }
+
+  private var band: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       if let origin = row.originSessionId {
         if isCollapsedOrigin {
@@ -93,22 +118,13 @@ struct CLIUserBand: View, Equatable {
     }
     .cliMarker(Text(verbatim: "\u{203A}").foregroundStyle(palette.prompt.color))
     .overlay(alignment: .topTrailing) {
-      CLIActionCluster {
-        MessageActionRow(
-          row: row, actions: actions, timestamp: decoration.timestamp, focus: $actionsFocused)
+      if row.awaitingAgentSince == nil {
+        CLIActionCluster { actionRow }.offset(y: -CLIMetrics.bandPadding)
       }
-      .offset(y: -CLIMetrics.bandPadding)
     }
     .transcriptColumn()
     .padding(.vertical, CLIMetrics.bandPadding)
     .background(palette.band.color)
-    .messageActionsHost(
-      row: row, actions: actions, pinned: false, showsOnTouch: decoration.showsActions,
-      focus: $actionsFocused
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(speaker)
-    .accessibilityIdentifier("message-\(row.id)")
   }
 
   /// Who VoiceOver says sent the message.

@@ -1,3 +1,4 @@
+import Foundation
 import OmnigentCoreFFI
 
 /// What the conversation learns from sends and the stream and tells the transcript or composer.
@@ -27,7 +28,14 @@ extension ConversationStore {
   /// - Returns: Its row's id, or `nil` for a message with nothing to show.
   func showSending(_ text: String, attachments: [Attachment] = []) -> String? {
     sendCount += 1
-    let rowID = pendingMessages.add(text: text, attachments: attachments, transcript: rows)
+    let settings = header?.settings
+    let awaitsRead =
+      isRunning
+      && (isNativeTerminalHarness(settings?.wrapper ?? composer.configuration?.wrapper)
+        || isNativeTerminalHarness(settings?.harness ?? composer.configuration?.harness))
+    let rowID = pendingMessages.add(
+      text: text, attachments: attachments, transcript: rows,
+      awaitingAgentSince: awaitsRead ? Date() : nil)
     if let rowID, !isRunning { sendingListStatus[rowID] = listStatus.expect(.running) }
     digestRows()
     return rowID

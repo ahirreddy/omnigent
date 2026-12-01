@@ -3,6 +3,11 @@ import Testing
 
 @testable import OmnigentUIComponents
 
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+#endif
+
 @Suite("Message actions")
 @MainActor
 struct MessageActionRowTests {
@@ -13,6 +18,56 @@ struct MessageActionRowTests {
   private func kinds(_ row: Row, _ actions: ConversationActions) -> [MessageActionItem.Kind] {
     MessageActionItem.items(for: row, actions: actions).map(\.kind)
   }
+
+  #if os(macOS)
+    private struct PendingActions: View {
+      let row: Row
+      let width: CGFloat
+      let revealed: Bool
+      @FocusState private var focused: Bool
+
+      var body: some View {
+        MessageActionRow(row: row, actions: ConversationActions(), focus: $focused)
+          .environment(\.messageActionsRevealed, revealed)
+          .frame(width: width)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+
+    @Test("both transcript styles host unread prompts and reuse text cells for read prompts")
+    func unreadCellSelection() {
+      var row = Row(id: "prompt", role: .user, text: "Follow up")
+      for pending in [true, false] {
+        row.awaitingAgentSince = pending ? Date() : nil
+        let segment = TurnSegment.item(.message(row))
+        let chat = TranscriptTableRow(
+          .segment(SegmentEntry(segment: segment, decorations: [:], duration: nil)))
+        let cli = TranscriptTableRow(
+          .block(CLIBlockEntry(block: .segment(segment), decorations: [:])))
+        #expect((TranscriptTableTextMessage.make(chat, ramp: TypeRamp(body: 14)) == nil) == pending)
+        #expect(
+          (TranscriptTableCLIText.make(
+            cli, rendering: .styled, palette: .fallback, expansions: CLIWorkExpansions()) == nil)
+            == pending)
+      }
+    }
+
+    @Test("an unread note wraps in a split and hovering preserves its height")
+    func unreadNoteLayout() {
+      var row = Row(id: "pending", role: .user, text: "Follow up")
+      row.awaitingAgentSince = Date()
+      func height(_ width: CGFloat, revealed: Bool) -> CGFloat {
+        NSHostingView(rootView: PendingActions(row: row, width: width, revealed: revealed))
+          .fittingSize.height
+      }
+      let narrow = height(144, revealed: true)
+      let wide = height(450, revealed: true)
+      #expect(narrow > wide)
+      #expect(wide > 0)
+      #expect(height(144, revealed: false) == narrow)
+      #expect(height(450, revealed: false) == wide)
+    }
+  #endif
 
   @Test("A settled answer offers Copy, Fork from here and Copy link, in that order")
   func answer() {

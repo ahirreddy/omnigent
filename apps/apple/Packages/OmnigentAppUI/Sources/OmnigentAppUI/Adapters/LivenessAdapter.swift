@@ -39,11 +39,7 @@ enum LivenessAdapter {
     (settings.hostId ?? "").isEmpty && settings.runnerBound == false
   }
 
-  /// A native terminal harness (`codex-native`, `native-pi`), which runs only on a machine.
-  static func isNative(_ harness: String?) -> Bool {
-    guard let harness else { return false }
-    return harness.hasSuffix("-native") || harness.hasPrefix("native-")
-  }
+  static func isNative(_ harness: String?) -> Bool { isNativeTerminalHarness(harness) }
 
   /// The liveness of a session with `header`.
   /// - Parameters:

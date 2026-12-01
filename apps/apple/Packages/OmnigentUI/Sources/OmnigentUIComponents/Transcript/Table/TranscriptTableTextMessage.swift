@@ -88,7 +88,7 @@
         case .item(.message(let message)) =
           entry.segment
       else { return nil }
-      guard !message.isStreaming else { return nil }
+      guard !message.isStreaming, message.awaitingAgentSince == nil else { return nil }
       let decoration = entry.decorations[message.id] ?? MessageDecoration()
       let attachments: [Entry] =
         message.attachments.isEmpty ? [] : [.accessory(.attachments(message.attachments))]

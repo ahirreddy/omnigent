@@ -253,6 +253,8 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
   public var questionReplies: [QuestionReply]
   /// The disposition of a startup input which has no transcript item.
   public var startupDelivery: StartupDelivery?
+  /// The local send time while a mid-turn native prompt is waiting for its transcript echo.
+  public var awaitingAgentSince: Date?
 
   /// Creates a row.
   /// - Parameters:

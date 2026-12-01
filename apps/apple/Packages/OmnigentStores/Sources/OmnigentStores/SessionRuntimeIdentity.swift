@@ -70,3 +70,9 @@ extension ComposerStore {
     return value
   }
 }
+
+/// A native terminal harness (`codex-native`, `native-pi`), which runs only on a machine.
+nonisolated public func isNativeTerminalHarness(_ harness: String?) -> Bool {
+  guard let harness else { return false }
+  return harness.hasSuffix("-native") || harness.hasPrefix("native-")
+}
