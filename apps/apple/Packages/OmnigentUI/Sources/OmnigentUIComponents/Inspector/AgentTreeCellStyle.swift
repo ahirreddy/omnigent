@@ -37,7 +37,8 @@ struct AgentTreeCellStyle: Equatable {
 }
 
 struct AgentHarnessImageKey: Hashable {
-  let identifier: String
+  let identifier: String?
+  var style: HarnessIconStyle = .color
   let scheme: ColorScheme
   let scale: CGFloat
 
@@ -46,7 +47,7 @@ struct AgentHarnessImageKey: Hashable {
   func image() -> PlatformImage? {
     if let image = Self.images[self] { return image }
     let renderer = ImageRenderer(
-      content: HarnessIcon(harness: identifier)
+      content: HarnessIcon(harness: identifier, style: style)
         .environment(\.colorScheme, scheme))
     renderer.scale = scale
     guard let rendered = renderer.cgImage else { return nil }
@@ -55,6 +56,7 @@ struct AgentHarnessImageKey: Hashable {
     #else
       let image = UIImage(cgImage: rendered, scale: scale, orientation: .up)
     #endif
+    if Self.images.count >= 64 { Self.images.removeAll(keepingCapacity: true) }
     Self.images[self] = image
     return image
   }

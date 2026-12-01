@@ -17,38 +17,11 @@
         .accessibilityHidden(true)
     }
 
-    func nativeText(_ metadata: [Detail]) -> MacSessionRowText.Content {
-      let goal = info.goal.map {
-        MacSessionRowText.Caption(text: "\($0.statusLabel) · \($0.objective)", symbol: $0.symbol)
-      }
-      let detail = metadata.map(\.value).joined(separator: " · ")
-      let projectTitle = project.map { project in
-        project.icon.map { "\($0) \(project.name)" } ?? project.name
-      }
-      let caption = [projectTitle, detail].compactMap { $0 }.filter { !$0.isEmpty }
-        .joined(separator: " · ")
-      return MacSessionRowText.Content(
-        title: session.title, unread: isUnread, muted: session.isMuted, goal: goal,
-        metadata: caption.isEmpty
-          ? nil
-          : .init(
-            text: caption, symbol: project != nil && project?.icon == nil ? "folder" : nil))
-    }
   }
 
   struct MacSessionRowText: NSViewRepresentable {
-    struct Caption: Equatable {
-      var text: String
-      var symbol: String?
-    }
-
-    struct Content: Equatable {
-      var title: String
-      var unread: Bool
-      var muted: Bool
-      var goal: Caption?
-      var metadata: Caption?
-    }
+    typealias Caption = SessionRowLabels.Caption
+    typealias Content = SessionRowLabels
 
     let content: Content
 

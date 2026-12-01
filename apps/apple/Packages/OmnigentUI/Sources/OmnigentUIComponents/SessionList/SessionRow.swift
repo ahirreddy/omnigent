@@ -78,7 +78,46 @@ struct SessionRow: View {
 
   private var content: some View {
     let metadata = visibleDetails
-    return HStack(alignment: .center, spacing: Theme.Spacing.small) {
+    return face(metadata)
+      // Height comes from the list's `defaultMinListRowHeight`, the same for every sidebar row.
+      .contentShape(Rectangle())
+      .countsRenders("session row")
+      .onHover { isHovered = $0 }
+      #if os(iOS)
+        .simultaneousGesture(
+          TapGesture(count: 2).onEnded { beginInlineRename?() },
+          including: beginInlineRename == nil ? .subviews : .all
+        )
+      #endif
+      .modifier(
+        SessionCreatorTooltip(
+          session: session, info: info, family: familyDetail, now: now,
+          lookup: creatorLookup, hovered: effectiveHover)
+      )
+      .contextMenu { SessionRowMenuItems(menu: menu) }
+      // One element for the row, except while its title is edited in place: a combined row
+      // would hide the field from VoiceOver and from keyboard access.
+      .accessibilityElement(children: Self.accessibilityChildren(isRenaming: inlineRename != nil))
+      .accessibilityLabel(accessibilityText(for: metadata))
+      .accessibilityAddTraits(isSelecting && isChecked ? .isSelected : [])
+      .accessibilityActions { menu.accessibilityItems }
+      .accessibilityIdentifier("session-row-\(session.id)")
+  }
+
+  @ViewBuilder private func face(_ metadata: [Detail]) -> some View {
+    #if os(iOS)
+      if usesMobileQuietFace && !(effectiveHover && menu.showsHoverActions) {
+        MobileQuietSessionFace(row: self, labels: nativeText(metadata))
+      } else {
+        standardFace(metadata)
+      }
+    #else
+      standardFace(metadata)
+    #endif
+  }
+
+  private func standardFace(_ metadata: [Detail]) -> some View {
+    HStack(alignment: .center, spacing: Theme.Spacing.small) {
       if isSelecting {
         Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
           .foregroundStyle(isChecked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -94,64 +133,45 @@ struct SessionRow: View {
       labels(metadata)
       Spacer(minLength: 4)
       if effectiveHover, menu.showsHoverActions, !isSelecting, inlineRename == nil {
-        HStack(spacing: Theme.Spacing.tiny) {
-          if quickActions, menu.offersPin {
-            Button(
-              session.isPinned ? "Unpin" : "Pin",
-              systemImage: session.isPinned ? "pin.slash" : "pin"
-            ) {
-              menu.togglePin()
-            }
-            .help(session.isPinned ? "Unpin" : "Pin")
-          }
-          if quickActions, let setArchived = menu.actions.setArchived, session.canArchive {
-            Button(
-              session.isArchived ? "Unarchive" : "Archive",
-              systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox"
-            ) {
-              setArchived(session, !session.isArchived)
-            }
-            .help(session.isArchived ? "Unarchive" : "Archive")
-          }
-          Menu {
-            SessionRowMenuItems(menu: menu)
-          } label: {
-            Label("More", systemImage: "ellipsis")
-          }
-          .menuIndicator(.hidden)
-          .fixedSize()
-          .help("More actions")
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
+        hoverActions
       } else {
         trailing
       }
     }
-    // Height comes from the list's `defaultMinListRowHeight`, the same for every sidebar row.
-    .contentShape(Rectangle())
-    .countsRenders("session row")
-    .onHover { isHovered = $0 }
-    #if os(iOS)
-      .simultaneousGesture(
-        TapGesture(count: 2).onEnded { beginInlineRename?() },
-        including: beginInlineRename == nil ? .subviews : .all
-      )
-    #endif
-    .modifier(
-      SessionCreatorTooltip(
-        session: session, info: info, family: familyDetail, now: now,
-        lookup: creatorLookup, hovered: effectiveHover)
-    )
-    .contextMenu { SessionRowMenuItems(menu: menu) }
-    // One element for the row, except while its title is edited in place: a combined row
-    // would hide the field from VoiceOver and from keyboard access.
-    .accessibilityElement(children: Self.accessibilityChildren(isRenaming: inlineRename != nil))
-    .accessibilityLabel(accessibilityText(for: metadata))
-    .accessibilityAddTraits(isSelecting && isChecked ? .isSelected : [])
-    .accessibilityActions { menu.accessibilityItems }
-    .accessibilityIdentifier("session-row-\(session.id)")
+  }
+
+  private var hoverActions: some View {
+    HStack(spacing: Theme.Spacing.tiny) {
+      if quickActions, menu.offersPin {
+        Button(
+          session.isPinned ? "Unpin" : "Pin",
+          systemImage: session.isPinned ? "pin.slash" : "pin"
+        ) {
+          menu.togglePin()
+        }
+        .help(session.isPinned ? "Unpin" : "Pin")
+      }
+      if quickActions, let setArchived = menu.actions.setArchived, session.canArchive {
+        Button(
+          session.isArchived ? "Unarchive" : "Archive",
+          systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox"
+        ) {
+          setArchived(session, !session.isArchived)
+        }
+        .help(session.isArchived ? "Unarchive" : "Archive")
+      }
+      Menu {
+        SessionRowMenuItems(menu: menu)
+      } label: {
+        Label("More", systemImage: "ellipsis")
+      }
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("More actions")
+    }
+    .labelStyle(.iconOnly)
+    .buttonStyle(.borderless)
+    .foregroundStyle(.secondary)
   }
 
   @ViewBuilder private func labels(_ metadata: [Detail]) -> some View {
@@ -237,41 +257,6 @@ struct SessionRow: View {
           .help(workMarker.accessibilityText)
       case .unread, .idle:
         quietTrailing
-      }
-    }
-  }
-
-  @ViewBuilder private var quietTrailing: some View {
-    if info.isDisconnected {
-      Image(systemName: "bolt.horizontal.circle")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .help(info.disconnectedLabel)
-        .accessibilityLabel(info.disconnectedLabel)
-    } else if session.attention == .unread {
-      Circle().fill(Theme.unread).frame(width: 6, height: 6)
-        .help("Unread")
-        .accessibilityLabel("Unread")
-    } else if info.hasDraft {
-      Image(systemName: "pencil")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .help("Draft")
-        .accessibilityLabel("Draft")
-    } else if session.isMuted {
-      Image(systemName: "bell.slash")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .help("Muted")
-        .accessibilityLabel("Muted")
-        .accessibilityIdentifier("session-row-muted-\(session.id)")
-    } else if details.contains(.updated) {
-      // A quiet row is not drawn again, so its age follows the clock by itself.
-      TimelineView(.periodic(from: .now, by: 60)) { context in
-        Text(RelativeTime.short(session.updatedDate, now: now ?? context.date))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .monospacedDigit()
       }
     }
   }
