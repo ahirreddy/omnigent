@@ -13,12 +13,12 @@
       arguments: [393, 1024])
     func projectListViewport(width: Int) async throws {
       let sessions = (0..<100).map {
-        SessionSummary(id: "session-\\($0)", title: "Session \\($0)", updatedAt: Int64(100 - $0))
+        SessionSummary(id: "session-\($0)", title: "Session \($0)", updatedAt: Int64(100 - $0))
       }
       let projects = sessions.map {
-        SessionProject(id: "project-\\($0.id)", name: $0.title, sessionIds: [$0.id])
+        SessionProject(id: "project-\($0.id)", name: $0.title, sessionIds: [$0.id])
       }
-      let suite = "folders-\\(UUID().uuidString)"
+      let suite = "folders-\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let sidebar = SidebarView(
