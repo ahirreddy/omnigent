@@ -11,11 +11,14 @@
     let navigation: Int
     @Environment(\.colorScheme) private var scheme
     @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeNSView(context: Context) -> MacFileDiffScroll { MacFileDiffScroll() }
 
     func updateNSView(_ scroll: MacFileDiffScroll, context: Context) {
-      scroll.show(self, scheme: scheme, rightToLeft: direction == .rightToLeft)
+      scroll.show(
+        self, scheme: scheme, rightToLeft: direction == .rightToLeft,
+        animateNavigation: WorkspaceTheme.animates && !reduceMotion)
     }
   }
 
@@ -96,7 +99,9 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ body: MacFileDiffBody, scheme: ColorScheme, rightToLeft: Bool) {
+    func show(
+      _ body: MacFileDiffBody, scheme: ColorScheme, rightToLeft: Bool, animateNavigation: Bool
+    ) {
       let font = CodeTypography.shared.nativeFont(size: 12)
       let changed = diff != body.diff
       let layoutChanged = changed || split != body.split
@@ -131,9 +136,9 @@
         }
       }
       if navigation != body.navigation, let current, let row = headers[current] {
-        scrollToRow(row, offset: 0)
+        scrollToRow(row, offset: 0, animated: animateNavigation)
       } else if let top, let row = rows.firstIndex(where: { $0.contains(top.anchor) }) {
-        scrollToRow(row, offset: top.offset)
+        scrollToRow(row, offset: top.offset, animated: false)
       }
       navigation = body.navigation
     }
@@ -160,11 +165,18 @@
       return (anchor, documentVisibleRect.minY - table.rect(ofRow: visible.location).minY)
     }
 
-    private func scrollToRow(_ row: Int, offset: CGFloat) {
+    private func scrollToRow(_ row: Int, offset: CGFloat, animated: Bool) {
       let bounds = contentView.bounds
       let point = CGPoint(x: split ? 0 : bounds.minX, y: table.rect(ofRow: row).minY + offset)
-      contentView.scroll(
-        to: contentView.constrainBoundsRect(CGRect(origin: point, size: bounds.size)).origin)
+      let origin = contentView.constrainBoundsRect(CGRect(origin: point, size: bounds.size)).origin
+      if animated && origin != bounds.origin {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0.15
+          contentView.animator().setBoundsOrigin(origin)
+        }
+      } else {
+        contentView.scroll(to: origin)
+      }
       reflectScrolledClipView(contentView)
     }
 
