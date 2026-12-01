@@ -87,20 +87,10 @@
         if ids.isEmpty {
           ids = next
           table.reloadData()
-        } else if next != ids {
-          // Keep the surviving cells (including their inline editors) and scroll position.
-          let changes = next.difference(from: ids)
+        } else {
+          let changes = MacTableRowChanges(from: ids, to: next)
           ids = next
-          table.beginUpdates()
-          for change in changes {
-            switch change {
-            case .remove(let index, _, _):
-              table.removeRows(at: IndexSet(integer: index), withAnimation: [])
-            case .insert(let index, _, _):
-              table.insertRows(at: IndexSet(integer: index), withAnimation: [])
-            }
-          }
-          table.endUpdates()
+          changes.apply(to: table)
         }
         let selected = list.selection.flatMap { value in rows.firstIndex { $0.destination == value }
         }

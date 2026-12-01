@@ -105,21 +105,8 @@
       }
       let oldIDs = old.map(\.id)
       let nextIDs = next.map(\.id)
-      if nextIDs != oldIDs {
-        let difference = nextIDs.difference(from: oldIDs)
-        var removed = IndexSet()
-        var inserted = IndexSet()
-        for change in difference {
-          switch change {
-          case .remove(let offset, _, _): removed.insert(offset)
-          case .insert(let offset, _, _): inserted.insert(offset)
-          }
-        }
-        table.beginUpdates()
-        table.removeRows(at: removed, withAnimation: [])
-        table.insertRows(at: inserted, withAnimation: [])
-        table.endUpdates()
-      }
+      MacTableRowChanges(from: oldIDs, to: nextIDs).apply(to: table)
+
       let previous = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
       var resized = IndexSet()
       for (index, row) in next.enumerated() {
