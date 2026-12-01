@@ -35,7 +35,7 @@
       #expect(!TranscriptTableCellStyle.hosted.drawsNatively(live))
       let summary = row(.summary([entry]))
       #expect(TranscriptTableCellStyle.native.drawsNatively(summary))
-      #expect(summary.toolExecution == nil && summary.olderToolEntries == [entry])
+      #expect(summary.toolExecution == nil && summary.toolGroup?.entries == [entry])
       #expect(!TranscriptTableCellStyle.hosted.drawsNatively(summary))
       #expect(
         TranscriptTableCellStyle.native.drawsNatively(

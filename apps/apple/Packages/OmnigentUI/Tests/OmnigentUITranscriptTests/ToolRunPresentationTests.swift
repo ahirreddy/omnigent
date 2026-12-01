@@ -286,7 +286,7 @@ struct ToolRunPresentationTests {
       conversation.state.revision += 1
       await screen.settle()
       #expect(button.accessibilityValue?.contains("Expanded") == true)
-      let entries = controller.model.rows[index].olderToolEntries
+      let entries = try #require(controller.model.rows[index].toolGroup).entries
       #expect(entries.map(\.id) == ["first", "second", "third"])
       button.sendActions(for: .primaryActionTriggered)
       await screen.settle()

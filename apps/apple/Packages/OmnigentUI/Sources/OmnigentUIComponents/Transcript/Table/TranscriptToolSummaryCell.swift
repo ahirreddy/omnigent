@@ -7,7 +7,7 @@
 #if os(macOS) || os(iOS)
   import SwiftUI
 
-  /// A native disclosure for the older tools in a watched execution run.
+  /// The native disclosure for a grouped tool row in regular chat.
   final class TranscriptToolSummaryCell: LoopingPlatformView {
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .toolSummary }
@@ -61,13 +61,13 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      let entries = row.olderToolEntries
-      guard let first = entries.first else { return }
+      guard let group = row.toolGroup, let first = group.entries.first else { return }
+      let entries = group.entries
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       if shown?.id != next.id || shown?.version != version {
         self.entries = entries
         presentation = .init(summary: entries, running: entries.contains(where: \.isRunning))
-        timing = .init(entries)
+        timing = group.timing
         key = ToolGroupView.disclosureKey(entries)
         #if os(macOS)
           setAccessibilityIdentifier("tool-group-\(first.id)")

@@ -47,7 +47,7 @@
         return .hosted(row.kind)
       }
       guard cellStyle.drawsNatively(row) else { return .hosted(row.kind) }
-      return row.olderToolEntries.isEmpty ? .native(row.kind) : .toolSummary
+      return row.toolGroup == nil ? .native(row.kind) : .toolSummary
     }
 
     /// A cell for row `index` that the table keeps: from the pool, else a new one.

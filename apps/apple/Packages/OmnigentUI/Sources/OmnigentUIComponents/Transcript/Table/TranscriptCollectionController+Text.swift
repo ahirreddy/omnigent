@@ -25,7 +25,7 @@
       if case .segment(let entry) = row.content, case .worked = entry.segment {
         return .native(.worked)
       }
-      if !row.olderToolEntries.isEmpty { return .toolSummary }
+      if row.toolGroup != nil { return .toolSummary }
       if row.toolExecution != nil { return .native(.tools) }
       return textMessage(at: index) != nil ? .text(row.kind) : .hosted(row.kind)
     }
