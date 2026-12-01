@@ -23,6 +23,28 @@ struct NativePullRequestActivityTests {
       url: providerURL)
   }
 
+  @Test("A mixed feed preserves provider order for ties and puts undated activity last")
+  func feedOrdering() {
+    var state = PullRequestDetailViewState(
+      url: "https://example.test/p/1", title: "Review", numberLabel: "#1", status: .open,
+      context: "project", providerName: "Provider")
+    let dated = event().date
+    state.comments = [
+      .init(id: "undated", author: "Reviewer", date: nil, body: "", url: nil),
+      .init(id: "second", author: "Reviewer", date: dated, body: "", url: nil),
+      .init(id: "first", author: "Reviewer", date: dated, body: "", url: nil),
+    ]
+    #expect(state.feed.map(\.id) == ["comment-undated", "comment-second", "comment-first"])
+    var undated = event()
+    undated.id = "undated"
+    undated.date = nil
+    state.timeline = [undated, event()]
+    #expect(
+      state.feed.map(\.id) == [
+        "comment-second", "comment-first", "event-event", "comment-undated", "event-undated",
+      ])
+  }
+
   @Test("A force push retains the previous and current commit, even without a link")
   func eventParts() {
     let linked = PullRequestActivity(event: event())

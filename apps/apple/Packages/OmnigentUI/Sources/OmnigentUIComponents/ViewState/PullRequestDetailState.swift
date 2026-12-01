@@ -256,12 +256,10 @@ extension PullRequestDetailViewState {
     let entries =
       comments.map(PullRequestFeedEntry.comment) + timeline.map(PullRequestFeedEntry.event)
     guard !timeline.isEmpty else { return entries }
-    return entries.enumerated().sorted { left, right in
-      let leftDate = left.element.date ?? .distantFuture
-      let rightDate = right.element.date ?? .distantFuture
-      return leftDate == rightDate ? left.offset < right.offset : leftDate < rightDate
-    }
-    .map(\.element)
+    let dates = entries.map { $0.date ?? .distantFuture }
+    return entries.indices.sorted { left, right in
+      dates[left] == dates[right] ? left < right : dates[left] < dates[right]
+    }.map { entries[$0] }
   }
 }
 
