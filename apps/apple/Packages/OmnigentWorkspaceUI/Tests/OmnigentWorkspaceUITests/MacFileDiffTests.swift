@@ -30,7 +30,12 @@
       let removed = try #require(
         table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? MacPatchLineView)
       #expect(removed.code.stringValue == "old-0")
-      #expect(removed.code.isSelectable)
+      let point = removed.code.convert(CGPoint(x: 6, y: removed.code.bounds.midY), to: screen.host)
+      try screen.click(point, clickCount: 2)
+      await flush(screen)
+      let editor = try #require(removed.code.currentEditor())
+      let selection = try #require(Range(editor.selectedRange, in: editor.string))
+      #expect(editor.string[selection] == "old")
       let targetHunk = 15
       let oldSideRow = targetHunk * 4 + 1
       scroll.contentView.scroll(to: CGPoint(x: 160, y: table.rect(ofRow: oldSideRow).minY + 3))
