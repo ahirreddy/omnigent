@@ -97,9 +97,12 @@ final class MarkdownWarmup {
     let scanned = isSameList ? rows.suffix(4) : rows[...]
     var texts: [String] = []
     let room = MarkdownCache.shared.limit / 2
-    for row in scanned.reversed() where texts.count < room && Self.rendersMarkdown(row) {
-      if handed.insert(Handed(id: row.id, length: row.text.utf8.count)).inserted {
-        texts.append(row.text)
+    let span = scanned.span
+    for index in span.indices.reversed() where Self.rendersMarkdown(span[index]) {
+      let text = span[index].text
+      if handed.insert(Handed(id: span[index].id, length: text.utf8.count)).inserted {
+        texts.append(text)
+        if texts.count == room { break }
       }
     }
     guard !texts.isEmpty else { return nil }

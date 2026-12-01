@@ -110,4 +110,21 @@ struct MarkdownWarmupTests {
     warmup.warm(page + latest)
     #expect(warmup.handedCount == 7)
   }
+
+  @Test("a large page warms its newest answers first and revisits earlier ones when more arrive")
+  func largePageRespectsCacheBudget() async {
+    let warmup = MarkdownWarmup()
+    let budget = MarkdownCache.shared.limit / 2
+    let rows = (0...budget).map { index in
+      Row(id: "a\(index)", role: .assistant, text: "Budget answer \(index)")
+    }
+    warmup.warm(rows)
+    #expect(warmup.handedCount == budget)
+    #expect(warmup.warm([rows[1]]) == nil)
+
+    warmup.warm([Row(id: "older", role: .user)] + rows)
+    #expect(warmup.handedCount == budget + 1)
+    #expect(warmup.warm([rows[0]]) == nil)
+    await warmup.settle()
+  }
 }
