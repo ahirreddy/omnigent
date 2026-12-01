@@ -41,66 +41,48 @@ public struct InboxView: View {
     VStack(spacing: 0) {
       header
       ScrollViewReader { proxy in
-        List {
-          ForEach(InboxTriage.groups(filtered, now: state.now ?? .now), id: \.title) { group in
-            Section(group.title) {
-              ForEach(group.items) { item in row(item).id(item.id) }
+        feed
+          .accessibilityIdentifier("inbox")
+          .listStyle(.plain)
+          .scrollContentBackground(.hidden)
+          .focusable()
+          .focused($focus, equals: .list)
+          .onKeyPress(characters: CharacterSet(charactersIn: "jk/e")) { press in
+            guard focus == .list, press.modifiers.isEmpty else { return .ignored }
+            switch press.characters {
+            case "j": move(1)
+            case "k": move(-1)
+            case "/": focus = .search
+            case "e": performPrimary()
+            default: return .ignored
             }
+            return .handled
           }
-          if state.isAssembling, !filtered.isEmpty {
-            Label {
-              Text("Checking remaining sessions\u{2026}")
-            } icon: {
-              ProgressView().controlSize(.small)
+          .onKeyPress(.return, phases: .down) { press in
+            guard focus == .list, press.modifiers.isEmpty, let item = selected else {
+              return .ignored
             }
-            .font(.callout).foregroundStyle(.secondary)
-            .listRowSeparator(.hidden)
-            .accessibilityIdentifier("inbox-checking")
+            actions.open?(item)
+            return .handled
           }
-          if state.hasMoreSessions, let loadMore = actions.loadMoreSessions {
-            loadMoreRow(loadMore)
+          .onKeyPress(.downArrow, phases: .down) { press in
+            guard focus == .list, press.modifiers.isEmpty else { return .ignored }
+            move(1)
+            return .handled
           }
-          InboxFeedPaging(state: state, actions: actions, filter: shownFilter)
-        }
-        .accessibilityIdentifier("inbox")
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .focusable()
-        .focused($focus, equals: .list)
-        .onKeyPress(characters: CharacterSet(charactersIn: "jk/e")) { press in
-          guard focus == .list, press.modifiers.isEmpty else { return .ignored }
-          switch press.characters {
-          case "j": move(1)
-          case "k": move(-1)
-          case "/": focus = .search
-          case "e": performPrimary()
-          default: return .ignored
+          .onKeyPress(.upArrow, phases: .down) { press in
+            guard focus == .list, press.modifiers.isEmpty else { return .ignored }
+            move(-1)
+            return .handled
           }
-          return .handled
-        }
-        .onKeyPress(.return, phases: .down) { press in
-          guard focus == .list, press.modifiers.isEmpty, let item = selected else {
-            return .ignored
+          #if !os(iOS)
+            .onChange(of: selection) { _, id in
+              if let id { proxy.scrollTo(id) }
+            }
+          #endif
+          .overlay {
+            if filtered.isEmpty { emptyState }
           }
-          actions.open?(item)
-          return .handled
-        }
-        .onKeyPress(.downArrow, phases: .down) { press in
-          guard focus == .list, press.modifiers.isEmpty else { return .ignored }
-          move(1)
-          return .handled
-        }
-        .onKeyPress(.upArrow, phases: .down) { press in
-          guard focus == .list, press.modifiers.isEmpty else { return .ignored }
-          move(-1)
-          return .handled
-        }
-        .onChange(of: selection) { _, id in
-          if let id { proxy.scrollTo(id) }
-        }
-        .overlay {
-          if filtered.isEmpty { emptyState }
-        }
       }
       #if os(macOS)
         Text(
@@ -123,6 +105,44 @@ public struct InboxView: View {
     .modifier(StoredPreference($filter, stored: AppStorage(wrappedValue: .all, Self.filterKey)))
     .pagePaletteActions { paletteActions }
     .countsRenders("inbox")
+  }
+
+  @ViewBuilder private var feed: some View {
+    let groups = InboxTriage.groups(filtered, now: state.now ?? .now)
+    #if os(iOS)
+      MobileInboxFeed(
+        groups: groups, selection: selection, expanded: expanded, now: state.now, actions: actions,
+        offersPaging: (state.isAssembling && !groups.isEmpty)
+          || (state.hasMoreSessions && actions.loadMoreSessions != nil)
+          || (shownFilter != .awaiting
+            && ((state.hasMoreSuggestions && actions.loadMoreSuggestions != nil)
+              || (state.hasMoreAutomations && actions.loadMoreAutomations != nil))),
+        row: row, paging: AnyView(paging))
+    #else
+      List {
+        ForEach(groups, id: \.title) { group in
+          Section(group.title) {
+            ForEach(group.items) { item in row(item).id(item.id) }
+          }
+        }
+        paging
+      }
+    #endif
+  }
+
+  @ViewBuilder private var paging: some View {
+    if state.isAssembling, !filtered.isEmpty {
+      Label {
+        Text("Checking remaining sessions\u{2026}")
+      } icon: {
+        ProgressView().controlSize(.small)
+      }
+      .font(.callout).foregroundStyle(.secondary)
+      .listRowSeparator(.hidden)
+      .accessibilityIdentifier("inbox-checking")
+    }
+    if state.hasMoreSessions, let loadMore = actions.loadMoreSessions { loadMoreRow(loadMore) }
+    InboxFeedPaging(state: state, actions: actions, filter: shownFilter)
   }
 
   /// Loading until the items are read; the empty state only once nothing is left to read and
@@ -237,7 +257,7 @@ public struct InboxView: View {
     }
   }
 
-  private func row(_ item: InboxItem) -> some View {
+  private func row(_ item: InboxItem) -> InboxRow {
     InboxRow(
       item: item, now: state.now, actions: actions,
       isSelected: selection == item.id,

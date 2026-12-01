@@ -11,7 +11,7 @@ import Testing
 #endif
 
 @MainActor
-@Suite("Inbox native notification summaries")
+@Suite("Inbox native notification summaries", .serialized)
 struct NativeInboxSummaryTests {
   private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -97,3 +97,119 @@ struct NativeInboxSummaryTests {
     #endif
   }
 }
+
+#if os(iOS)
+  extension NativeInboxSummaryTests {
+    @Test(
+      "Inbox disclosure, actions and navigation stay with their item after scroll and reuse",
+      arguments: [393, 1024])
+    func touchFeed(width: Int) async throws {
+      var state = InboxViewState(items: (0..<180).map(item))
+      state.now = now
+      state.items[0].canReply = true
+      let store = try #require(UserDefaults(suiteName: "inbox-mobile-\(UUID())"))
+      var opened = [String]()
+      var marked = [String]()
+      var approved = [String]()
+      var loaded = 0
+      var actions = InboxActions(
+        open: { opened.append($0.id) }, markRead: { marked.append($0.id) },
+        reply: { _, _ in }, respond: { card, _ in approved.append(card.id) })
+      actions.loadMoreSessions = { loaded += 1 }
+      func inbox() -> some View {
+        InboxView(state: state, actions: actions).defaultAppStorage(store)
+      }
+      let host = UIHostingController(rootView: inbox())
+      let screen = try InProcessWindow(
+        controller: host, width: CGFloat(width), height: 852,
+        horizontalSizeClass: width == 393 ? .compact : .regular)
+      defer { screen.close() }
+      await draw(screen)
+      let table = try #require(
+        screen.views(UITableView.self).first { $0.accessibilityIdentifier == "inbox" })
+      let button = try await activateReusedRow(in: table, screen: screen)
+      #expect(marked == ["item-100"] && opened == ["item-100"])
+      let offset = table.contentOffset.y
+      state.items[1].preview = "Unrelated update"
+      host.rootView = inbox()
+      await draw(screen)
+      #expect(table.contentOffset.y == offset)
+      #expect(button.accessibilityIdentifier == "inbox-toggle-item-100")
+
+      state.items[100].kind = .approval
+      state.items[100].decision = DecisionCard(
+        id: "request", carryingSessionId: "session-100", title: "Run?", detail: "Details",
+        kind: .approval)
+      state.hasMoreSessions = true
+      host.rootView = inbox()
+      await draw(screen)
+      let approve = try #require(button.accessibilityCustomActions?.first { $0.name == "Approve" })
+      let approveItem = try #require(approve.actionHandler)
+      #expect(approveItem(approve))
+      #expect(approved == ["request"])
+      state.items[100].isReadOnly = true
+      host.rootView = inbox()
+      await draw(screen)
+      #expect(!approveItem(approve))
+      #expect(!(button.accessibilityCustomActions ?? []).contains { $0.name == "Approve" })
+      try await loadMore(in: table, screen: screen)
+      #expect(loaded == 1)
+    }
+
+    private func draw(_ screen: InProcessWindow) async {
+      screen.controller.view.setNeedsLayout()
+      screen.controller.view.layoutIfNeeded()
+      await screen.settle()
+    }
+
+    private func loadMore(in table: UITableView, screen: InProcessWindow) async throws {
+      table.scrollToRow(
+        at: IndexPath(row: 0, section: table.numberOfSections - 1), at: .bottom, animated: false)
+      await draw(screen)
+      try await screen.activate("inbox-load-more")
+    }
+
+    private func activateReusedRow(in table: UITableView, screen: InProcessWindow) async throws
+      -> UIButton
+    {
+      let first = try #require(
+        screen.views(UIButton.self).first { $0.accessibilityIdentifier == "inbox-toggle-item-0" })
+      #expect(first.accessibilityTraits.contains(.selected))
+      #expect(first.accessibilityValue == "Expanded")
+      #expect(screen.shows("inbox-send-item-0"))
+      first.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(first.accessibilityValue == "Collapsed")
+      #expect(!screen.shows("inbox-send-item-0"))
+      let initial = Set(screen.views(MobileInboxCell.self).map(ObjectIdentifier.init))
+      #expect(!initial.isEmpty && initial.count < 30)
+      for target in [45, 100] {
+        table.scrollToRow(at: IndexPath(row: target, section: 0), at: .top, animated: false)
+        table.layoutIfNeeded()
+      }
+      #expect(
+        !initial.isDisjoint(with: screen.views(MobileInboxCell.self).map(ObjectIdentifier.init)))
+      let button = try #require(
+        screen.views(UIButton.self).first { $0.accessibilityIdentifier == "inbox-toggle-item-100" })
+      #expect(button.accessibilityValue == "Collapsed")
+      let read = try #require(
+        button.accessibilityCustomActions?.first { $0.name == "Mark as read" })
+      let readItem = try #require(read.actionHandler)
+      #expect(readItem(read))
+
+      let path = IndexPath(row: 100, section: 0)
+      let open = try #require(
+        table.delegate?.tableView?(table, leadingSwipeActionsConfigurationForRowAt: path)?.actions
+          .first)
+      #expect(open.title == "Open")
+      open.handler(open, table) { _ in }
+
+      button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(
+        button.accessibilityValue == "Expanded" && button.accessibilityTraits.contains(.selected))
+      #expect(screen.shows("inbox-open-item-100"))
+      return button
+    }
+  }
+#endif

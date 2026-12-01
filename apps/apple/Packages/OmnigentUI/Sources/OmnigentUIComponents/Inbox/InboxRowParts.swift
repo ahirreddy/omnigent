@@ -28,7 +28,7 @@ struct InboxKindTile: View {
     }
   }
 
-  private var tone: ThemeColor {
+  var tone: ThemeColor {
     switch item.kind {
     case .approval, .question: Theme.warning
     case .automationFailure: Theme.failure

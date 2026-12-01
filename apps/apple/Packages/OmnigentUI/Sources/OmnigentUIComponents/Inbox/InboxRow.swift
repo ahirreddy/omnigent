@@ -13,13 +13,26 @@ struct InboxRow: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var commandReturnSends = ComposerPreferences.commandReturnSends
 
+  #if os(iOS)
+    var detailOnly = false
+  #endif
+
   var body: some View {
+    #if os(iOS)
+      if detailOnly {
+        expandedContent
+      } else {
+        fullRow
+      }
+    #else
+      fullRow
+    #endif
+  }
+
+  private var fullRow: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       Button {
-        select()
-        withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { isExpanded.toggle() }
-        // As the web, opening an unread agent item marks it read.
-        if isExpanded, item.kind == .suggestion, item.isUnread { actions.markRead?(item) }
+        withAnimation(reduceMotion ? nil : Theme.Motion.disclosure) { toggle() }
       } label: {
         InboxRowSummary(item: item, now: now)
           .contentShape(Rectangle())
@@ -62,6 +75,20 @@ struct InboxRow: View {
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityIdentifier("inbox-\(item.id)")
   }
+
+  func toggle() {
+    select()
+    isExpanded.toggle()
+    if isExpanded, item.kind == .suggestion, item.isUnread { actions.markRead?(item) }
+  }
+
+  #if os(iOS)
+    var expandedContent: some View {
+      VStack(alignment: .leading, spacing: Theme.Spacing.small) { detail }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .commandReturnPreference($commandReturnSends)
+    }
+  #endif
 
   /// The selected binary approval answers Command-Return (E does the same from the list).
   private var ownsApproveShortcut: Bool {
