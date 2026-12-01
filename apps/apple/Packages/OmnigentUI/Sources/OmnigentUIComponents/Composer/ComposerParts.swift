@@ -180,30 +180,67 @@ struct GrowingTextEditor: View {
 
   private var verticalInsets: CGFloat { inset.top + inset.bottom }
 
+  #if os(macOS)
+    @ScaledMetric(relativeTo: .body) private var fontSize = Theme.Typography.proseSize
+    @ScaledMetric(relativeTo: .body) private var leading = Theme.Typography.leading
+  #endif
+
+  private var editor: some View {
+    TintedTextEditor(text: $text, source: tokens, arrow: arrow)
+      .proseStyle()
+      .scrollContentBackground(.hidden)
+      .accessibilityIdentifier(identifier)
+  }
+
+  private var usesNativeBackdrop: Bool {
+    #if os(macOS)
+      MacComposerBackdrop.enabled
+    #else
+      false
+    #endif
+  }
+
+  private var measuredText: some View {
+    Text(verbatim: EditorHeightLayout.measurementText(for: text))
+      .proseStyle()
+      .lineLimit(maxLines + 1)
+      .padding(inset)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .hidden()
+  }
+
+  @ViewBuilder private var backdrop: some View {
+    #if os(macOS)
+      if usesNativeBackdrop {
+        MacComposerBackdrop(
+          draft: text, placeholder: placeholder, fontSize: fontSize, leading: leading,
+          inset: inset.leading, maxHeight: lineHeight * CGFloat(maxLines)
+        )
+        .zIndex(1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      } else {
+        measuredText
+      }
+    #else
+      measuredText
+    #endif
+  }
+
   var body: some View {
-    // The editor does not size to its text; a hidden copy measures it. A layout (not state)
-    // clamps the height. One extra measured line accounts for leading at the cutoff.
     EditorHeightLayout(
       minHeight: lineHeight * CGFloat(minLines) + verticalInsets,
       maxHeight: lineHeight * CGFloat(maxLines) + verticalInsets
     ) {
-      Text(verbatim: EditorHeightLayout.measurementText(for: text))
-        .proseStyle()
-        .lineLimit(maxLines + 1)
-        .padding(inset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hidden()
-      TintedTextEditor(text: $text, source: tokens, arrow: arrow)
-        .proseStyle()
-        .scrollContentBackground(.hidden)
-        .accessibilityIdentifier(identifier)
+      backdrop
+      editor
     }
     .animation(
       reduceMotion ? nil : Theme.Motion.feedback,
       value: reduceMotion ? 0 : Theme.lineCount(text, upTo: maxLines)
     )
     .overlay(alignment: .topLeading) {
-      if text.isEmpty {
+      if text.isEmpty && !usesNativeBackdrop {
         Text(placeholder)
           .proseStyle()
           .foregroundStyle(.secondary)
@@ -276,7 +313,7 @@ struct EditorHeightLayout: Layout {
   let maxHeight: CGFloat
 
   /// A trailing empty line needs a glyph in the measuring copy to reserve room for the caret.
-  static func measurementText(for draft: String) -> String {
+  nonisolated static func measurementText(for draft: String) -> String {
     guard let last = draft.last else { return " " }
     return last.isNewline ? draft + " " : draft
   }

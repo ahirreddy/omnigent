@@ -168,6 +168,27 @@
       SystemSideEffects.reset()
     }
 
+    @Test("Mac composer sizing follows wrapping, the final caret line, and the height limit")
+    func macEditorHeight() {
+      let measure = MacComposerBackdrop.Measurement()
+      func height(_ draft: String, at width: CGFloat, limit: CGFloat = 160) -> CGFloat {
+        measure.height(of: draft, width: width, limit: limit, fontSize: 15, leading: 5)
+      }
+      let one = height("a", at: 180)
+      #expect(one > 0)
+      #expect(height("", at: 180) == one)
+      let words = "one two three four five six"
+      let narrow = height(words, at: 55)
+      #expect(narrow > height(words, at: 300))
+      #expect(height(words, at: 55) == narrow)
+      for ending in ["\u{0a}", "\r\n", "\u{2029}"] {
+        #expect(height("a" + ending, at: 180) > one)
+      }
+      let pasted = String(repeating: "👩🏽‍💻 long line\n", count: 2_000)
+      #expect(height(pasted, at: 60, limit: 80) == 80)
+      #expect(height("a", at: 60, limit: 80) == one)
+    }
+
     @Test("VoiceOver's Expand Editor gives the editor more room, and Collapse takes it back")
     func expandFromVoiceOver() throws {
       let screen = openComposer(ComposerScreenModel(state: ComposerViewState()), log.actions)
