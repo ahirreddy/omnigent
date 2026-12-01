@@ -45,7 +45,7 @@
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        scroll.contentInsets = NSEdgeInsets(top: 5, left: 0, bottom: 4, right: 0)
         scroll.documentView = table
         return scroll
       }()
