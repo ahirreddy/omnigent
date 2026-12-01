@@ -89,12 +89,10 @@
       return row < 0 ? nil : row
     }
 
-    /// The accessibility element with this identifier in a list's rows. Each row hosts its
-    /// content in a hosting view of its own, which the window's accessibility tree doesn't reach,
-    /// so this searches from every hosting view.
+    /// Native table cells and embedded SwiftUI rows each expose their own accessibility subtree.
     func listElement(_ identifier: String) throws -> NSObject {
       var pending: [Any] = allViews.filter {
-        String(describing: Swift.type(of: $0)).contains("HostingView")
+        $0 is NSTableCellView || String(describing: Swift.type(of: $0)).contains("HostingView")
       }
       var seen = Set<ObjectIdentifier>()
       while let next = pending.popLast() {

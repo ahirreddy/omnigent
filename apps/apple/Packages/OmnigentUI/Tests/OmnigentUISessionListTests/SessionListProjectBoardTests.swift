@@ -57,6 +57,36 @@
       #expect(MainLoop.settle(until: { expanded()?.isEmpty == true }))
     }
 
+    @Test("A mounted expanded folder reads its first page and every remaining Show All page")
+    func mountedPaging() async throws {
+      let spy = spy(boards: true)
+      let project = try #require(spy.state.projects.first)
+      ProjectShowAll.set(project.id, true)
+      defer { ProjectShowAll.set(project.id, false) }
+      UserDefaults.standard.set(project.id, forKey: SidebarNavigationOrder.expandedProjectsKey)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+      )
+      defer { screen.close() }
+      let table = try #require(screen.list)
+      let row = try #require(
+        table.view(atColumn: 0, row: workRow, makeIfNecessary: true) as? MacSidebarProjectCell)
+      #expect(unsafe row.window != nil)
+      await screen.settleTasks()
+      #expect(spy.calls == ["load project p1"])
+      spy.state.paging.loadedProjects = [project.id]
+      spy.state.paging.projectsWithMore = [project.id]
+      await screen.settleTasks()
+      #expect(spy.calls.count == 2)
+      spy.state.list.sessions.append(SessionSummary(id: "other", title: "Another session"))
+      spy.state.projects[0].sessionIds.append("other")
+      await screen.settleTasks()
+      #expect(spy.calls.count == 3)
+      spy.state.paging.projectsWithMore = []
+      await screen.settleTasks()
+      #expect(spy.calls.count == 3)
+    }
+
     @Test("Board, disclosure and create controls use the currently bound project")
     func nativeActivation() throws {
       _ = NSApplication.shared

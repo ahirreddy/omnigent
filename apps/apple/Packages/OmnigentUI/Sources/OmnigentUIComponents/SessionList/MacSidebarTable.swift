@@ -64,6 +64,7 @@
       table.delegate = context.coordinator
       table.dataSource = context.coordinator
       table.target = context.coordinator
+      table.action = #selector(Coordinator.click(_:))
       table.doubleAction = #selector(Coordinator.doubleClick(_:))
       table.setAccessibilityIdentifier("sidebar")
       let scroll = NSScrollView()
@@ -246,6 +247,16 @@
         let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
         if let folder = cell as? MacSidebarProjectCell { return folder.dragWriter() }
         return (cell as? MacSidebarSessionCell)?.dragWriter()
+      }
+
+      @objc func click(_ table: NSTableView) {
+        let index = table.clickedRow
+        guard rows.indices.contains(index), rows[index].destination == nil,
+          rows[index].projectFolder != nil,
+          let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false)
+            as? MacSidebarProjectCell
+        else { return }
+        _ = cell.accessibilityPerformPress()
       }
 
       @objc func doubleClick(_ table: NSTableView) {

@@ -145,14 +145,15 @@
     }
 
     @Test("an empty open folder says it's loading, then that it's empty", arguments: [false, true])
-    func emptyFolder(native: Bool) throws {
+    func emptyFolder(native: Bool) async throws {
       let spy = spy()
       UserDefaults.standard.set("p2", forKey: SidebarNavigationOrder.expandedProjectsKey)
       let screen = OffscreenWindow(
         SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
         height: 800)
       defer { screen.close() }
-      #expect(Set(spy.calls) == ["load project p2"])
+      await screen.settleTasks()
+      #expect(spy.calls == ["load project p2"])
       #expect(screen.allViews.contains { $0 is NSProgressIndicator })
       spy.state.paging.loadedProjects = ["p2"]
       screen.settle()

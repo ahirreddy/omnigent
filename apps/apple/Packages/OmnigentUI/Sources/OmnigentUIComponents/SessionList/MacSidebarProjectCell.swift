@@ -2,7 +2,7 @@
   import AppKit
   import SwiftUI
 
-  final class MacSidebarProjectCell: NSTableCellView, NSGestureRecognizerDelegate {
+  final class MacSidebarProjectCell: NSTableCellView {
     private static let newLabel = "New session in project"
     private let name = NSTextField(labelWithString: "")
     private let emoji = NSTextField(labelWithString: "")
@@ -49,6 +49,7 @@
       ] {
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.title = ""
+        button.setAccessibilityElement(true)
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.contentTintColor = .secondaryLabelColor
@@ -60,10 +61,6 @@
       create.toolTip = Self.newLabel
       actions.toolTip = "Project actions"
       actions.setAccessibilityLabel("Project actions")
-      let click = NSClickGestureRecognizer(target: self, action: #selector(clickFolder))
-      click.delaysPrimaryMouseButtonEvents = false
-      click.delegate = self
-      addGestureRecognizer(click)
     }
 
     @available(*, unavailable)
@@ -176,22 +173,10 @@
 
     @objc private func toggle() { source?.toggle() }
 
-    @objc private func clickFolder() {
-      if source?.opensBoard == false { toggle() }
-    }
-
     override func accessibilityPerformPress() -> Bool {
       guard let source, environment.isEnabled else { return false }
       if source.opensBoard { openBoard() } else { toggle() }
       return true
-    }
-
-    func gestureRecognizer(
-      _ gestureRecognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent
-    ) -> Bool {
-      guard environment.isEnabled, source?.opensBoard == false else { return false }
-      let point = convert(event.locationInWindow, from: nil)
-      return ![disclosure, create, actions].contains { !$0.isHidden && $0.frame.contains(point) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { projectMenu() }
@@ -347,6 +332,7 @@
       let showActions = hovered && !source.project.isPlaceholder
       create.isHidden = !showActions || !canCreate
       actions.isHidden = !showActions
+      setAccessibilityChildren([create, actions, disclosure].filter { !$0.isHidden })
       activity.isHidden = marker == nil || showActions
       if let marker, !activity.isHidden {
         let help: String =
