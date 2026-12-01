@@ -170,6 +170,19 @@ extension TurnRailTests {
   }
 
   #if os(iOS)
+    @Test("A short iPad rail can still be pulled to load earlier turns")
+    func nativeShortHistory() throws {
+      let view = TurnRailMobileScroll()
+      let content = rail(0..<2, active: 0)
+      view.frame.size = CGSize(width: TurnRail.width, height: content.documentHeight)
+      view.show(content, enabled: true, reduceMotion: true)
+      view.layoutIfNeeded()
+      let collection = try #require(view.subviews.compactMap { $0 as? UICollectionView }.first)
+      #expect(collection.numberOfItems(inSection: 0) == 2)
+      #expect(collection.alwaysBounceVertical)
+      #expect(!collection.showsVerticalScrollIndicator)
+    }
+
     @Test("A reused iPad tick keeps its button and updates its VoiceOver state and jump target")
     func nativeTouchTarget() throws {
       let cell = TurnRailMobileCell(frame: CGRect(x: 0, y: 0, width: 16, height: 8))

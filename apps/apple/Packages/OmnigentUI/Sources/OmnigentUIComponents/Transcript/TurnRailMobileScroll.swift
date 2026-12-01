@@ -55,6 +55,7 @@
       collection.showsVerticalScrollIndicator = false
       collection.showsHorizontalScrollIndicator = false
       collection.scrollsToTop = false
+      collection.alwaysBounceVertical = true
       collection.allowsSelection = false
       collection.delegate = self
       addSubview(collection)
