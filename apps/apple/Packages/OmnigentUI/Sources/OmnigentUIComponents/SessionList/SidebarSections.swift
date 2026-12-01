@@ -12,8 +12,10 @@ nonisolated enum SidebarSections {
     var id: String { title }
   }
 
-  static func sections(_ state: SidebarViewState, calendar: Calendar = .current) -> [Section] {
-    let pinnedIDs = SidebarFamilies.pinnedIDs(state.list.sessions)
+  static func sections(
+    _ state: SidebarViewState, calendar: Calendar = .current, index: SidebarFamilies.Index? = nil
+  ) -> [Section] {
+    let pinnedIDs = index?.pinnedIDs ?? SidebarFamilies.pinnedIDs(state.list.sessions)
     let pinned = pinned(state, pinnedIDs: pinnedIDs)
     let rest = sorted(state.list.sessions.filter { !pinnedIDs.contains($0.id) }, state: state)
     guard state.display.groupBy != .default else {
@@ -71,12 +73,17 @@ nonisolated enum SidebarSections {
   static func sessions(of project: SessionProject, in state: SidebarViewState)
     -> [SessionSummary]
   {
-    let pinned = SidebarFamilies.pinnedIDs(state.list.sessions)
-    let members = Set(project.sessionIds).subtracting(pinned)
-    let loaded = Dictionary(
-      state.list.sessions.lazy.filter { members.contains($0.id) }.map { ($0.id, $0) },
-      uniquingKeysWith: { first, _ in first })
-    let sessions = project.sessionIds.compactMap { loaded[$0] }
+    sessions(of: project, in: state, index: SidebarFamilies.Index(state.list.sessions))
+  }
+
+  static func sessions(
+    of project: SessionProject, in state: SidebarViewState, index: SidebarFamilies.Index
+  )
+    -> [SessionSummary]
+  {
+    let sessions = project.sessionIds.compactMap { id in
+      index.pinnedIDs.contains(id) ? nil : index.loaded[id]
+    }
     let group = SessionGroup.project(project.id)
     let sort = state.sort(of: group)
     // A project's sessions arrive most recent first: the list's own order.

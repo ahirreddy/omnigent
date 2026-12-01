@@ -67,7 +67,7 @@ public struct SidebarView: View {
       .onChange(of: searchText.isEmpty) { _, isEmpty in
         if !isEmpty { behavior.searchCollapsed = [] }
       }
-      .onChange(of: SidebarSections.pinned(state).map(\.id)) { old, new in
+      .onChange(of: sections.first(where: \.isPinned)?.sessions.map(\.id) ?? []) { old, new in
         // A new pin opens Pinned, so it can't hide in a collapsed section.
         if SidebarBehavior.addsPin(old, new), !expansion(of: "Pinned").wrappedValue {
           expansion(of: "Pinned").wrappedValue = true
@@ -252,9 +252,7 @@ public struct SidebarView: View {
   @ViewBuilder
   private func hiddenMarker(_ section: SidebarSections.Section) -> some View {
     if collapsedTitles.contains(section.title) {
-      let sessions =
-        section.isProjects
-        ? state.projects.flatMap(\.sessionIds).compactMap(summary) : section.sessions
+      let sessions = section.isProjects ? loadedProjectSessions : section.sessions
       SidebarHiddenMarker(sessions: sessions, state: state, live: actions.live)
     }
   }
@@ -273,8 +271,10 @@ extension SidebarView {
 
   var allowsProjectBoards: Bool { state.projectBoards && boardsEnabled }
 
-  func projectGroup(_ project: SessionProject) -> ProjectFolder<some View> {
-    let sessions = SidebarSections.sessions(of: project, in: state)
+  func projectGroup(_ project: SessionProject, index: SidebarFamilies.Index) -> ProjectFolder<
+    some View
+  > {
+    let sessions = SidebarSections.sessions(of: project, in: state, index: index)
     let marker = { (rows: ArraySlice<SessionSummary>) in
       SidebarHiddenMarker(sessions: Array(rows), state: state, live: actions.live)
     }

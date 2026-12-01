@@ -11,6 +11,25 @@ struct SidebarFamilySectionsTests {
   private let work = SessionProject(
     id: "work", name: "Work", sessionIds: ["impl", "solo", "coord", "review"])
 
+  @Test("Project lookups share the first loaded copy, skip missing ids and follow family pins")
+  func projectLookupSnapshot() {
+    var state = FamilyFixture.pinnedState
+    let original = FamilyFixture.solo
+    var later = original
+    later.title = "Later copy"
+    state.list.sessions.append(later)
+    let first = SessionProject(
+      id: "first", name: "First", sessionIds: ["missing", "impl", original.id])
+    let second = SessionProject(id: "second", name: "Second", sessionIds: [original.id, "coord"])
+    let index = SidebarFamilies.Index(state.list.sessions)
+    for project in [first, second] {
+      #expect(SidebarSections.sessions(of: project, in: state, index: index) == [original])
+    }
+    state.list.sessions.removeAll { $0 == original }
+    #expect(SidebarSections.sessions(of: first, in: state) == [later])
+    #expect(index.loaded[original.id] == original)
+  }
+
   @Test("A pinned family shows whole in Pinned, nested, and leaves its folder and the list")
   func pinnedFamily() {
     var state = FamilyFixture.pinnedState

@@ -71,17 +71,18 @@
       guard !state.projects.isEmpty else {
         return [.init(id: .noProjects) { AnyView(Text("No projects").foregroundStyle(.secondary)) }]
       }
+      let index = SidebarFamilies.Index(state.list.sessions)
       let expanded = expandedProjects
       return state.projects.flatMap { project in
         // Closed, offscreen folders need neither their sessions nor their family layout.
-        let folder = expanded.contains(project.id) ? projectGroup(project) : nil
+        let folder = expanded.contains(project.id) ? projectGroup(project, index: index) : nil
         let entries =
           folder?.entries ?? ProjectFolderEntry.collapsed(isComposing: composing(in: project))
         return entries.map { entry in
           var row = entry.tableRow(
             project: project, opensBoard: opensBoard(project), destination: state.destination(of:)
           ) {
-            var visible = folder ?? projectGroup(project)
+            var visible = folder ?? projectGroup(project, index: index)
             visible.entry = entry
             return AnyView(visible)
           }

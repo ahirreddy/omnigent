@@ -92,12 +92,24 @@ nonisolated enum SidebarFamilies {
     }
   }
 
+  /// One lookup for all the project folders drawn from the same list snapshot.
+  struct Index {
+    let loaded: [String: SessionSummary]
+    let pinnedIDs: Set<String>
+
+    init(_ sessions: [SessionSummary]) {
+      let loaded = Dictionary(
+        sessions.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      self.loaded = loaded
+      pinnedIDs = Set(sessions.lazy.filter { isShownPinned($0, loaded: loaded) }.map(\.id))
+    }
+  }
+
   /// The sessions shown pinned, by the core's `session_shows_pinned`: a nested member follows its
   /// loaded representative, else its family's pin, so a legacy pin of its own never pulls it out
   /// of its family; any other session shows its own pin.
   static func pinnedIDs(_ sessions: [SessionSummary]) -> Set<String> {
-    let loaded = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    return Set(sessions.lazy.filter { isShownPinned($0, loaded: loaded) }.map(\.id))
+    Index(sessions).pinnedIDs
   }
 
   private static func isShownPinned(

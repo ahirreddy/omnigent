@@ -121,10 +121,11 @@ nonisolated public struct SidebarArrangement: Equatable, Sendable {
   /// The arrangement `state` draws.
   /// - Parameter state: The sidebar's state.
   public init(_ state: SidebarViewState) {
-    let sections = SidebarSections.sections(state)
+    let index = SidebarFamilies.Index(state.list.sessions)
+    let sections = SidebarSections.sections(state, index: index)
     titles = sections.map(\.title)
     rows =
       sections.map { $0.sessions.map(\.id) }
-      + state.projects.map { SidebarSections.sessions(of: $0, in: state).map(\.id) }
+      + state.projects.map { SidebarSections.sessions(of: $0, in: state, index: index).map(\.id) }
   }
 }

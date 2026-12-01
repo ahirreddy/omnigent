@@ -92,7 +92,10 @@ public enum SidebarNavigationOrder {
     _ state: SidebarViewState, collapsed: Set<String>, expandedProjects: Set<String>,
     shownInProject: [String: Int] = [:]
   ) -> [String] {
-    let open = SidebarSections.sections(state).filter { !collapsed.contains($0.title) }
+    let index = SidebarFamilies.Index(state.list.sessions)
+    let open = SidebarSections.sections(state, index: index).filter {
+      !collapsed.contains($0.title)
+    }
     // A collapsed family's members are not on screen; its head is.
     return open.flatMap { (section: SidebarSections.Section) -> [String] in
       guard section.isProjects else {
@@ -100,7 +103,7 @@ public enum SidebarNavigationOrder {
           .map(\.id)
       }
       return state.projects.filter { expandedProjects.contains($0.id) }.flatMap { project in
-        let members = SidebarSections.sessions(of: project, in: state)
+        let members = SidebarSections.sessions(of: project, in: state, index: index)
         let count = ProjectFolderPaging.visibleCount(
           count: members.count,
           shown: shownInProject[project.id] ?? ProjectShowAll.shown(project.id), selectedIndex: nil)

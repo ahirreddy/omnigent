@@ -28,8 +28,9 @@ extension SidebarView {
   private func sessionSection(_ section: SidebarSections.Section) -> some View {
     Section(isExpanded: expansion(of: section.title)) {
       if section.isProjects {
+        let index = SidebarFamilies.Index(state.list.sessions)
         ForEach(state.projects) { project in
-          projectGroup(project)
+          projectGroup(project, index: index)
         }
         if state.projects.isEmpty {
           Text("No projects").foregroundStyle(.secondary)

@@ -54,6 +54,11 @@ extension SidebarView {
       detail: layout.detail(of: session), enclosingProject: project)
   }
 
+  var loadedProjectSessions: [SessionSummary] {
+    let index = SidebarFamilies.Index(state.list.sessions)
+    return state.projects.flatMap { $0.sessionIds.compactMap { index.loaded[$0] } }
+  }
+
   func summary(_ id: String) -> SessionSummary? {
     state.list.sessions.first { $0.id == id }
   }
