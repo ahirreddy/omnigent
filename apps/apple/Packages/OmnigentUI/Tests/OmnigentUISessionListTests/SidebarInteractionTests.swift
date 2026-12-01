@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -234,6 +235,17 @@ struct SidebarInlineEditTests {
     #expect(edit.finish()?.title == "New")
     #expect(edit.session == nil)
     #expect(edit.finish() == nil)
+  }
+
+  @MainActor @Test func delayedFieldEventsLeaveTheNextEditAlone() {
+    var edit = SidebarInlineEdit()
+    edit.begin(SessionSummary(id: "first", title: "First"))
+    let first = SidebarInlineEdit.field(Binding(get: { edit }, set: { edit = $0 }), rename: nil)
+    edit.begin(SessionSummary(id: "second", title: "Second"))
+    first.text.wrappedValue = "Late"
+    first.commit()
+    first.cancel()
+    #expect(edit.session?.id == "second" && edit.text == "Second")
   }
 
   @Test func savesNothingForEmptyUnchangedOrOverlongTitles() {

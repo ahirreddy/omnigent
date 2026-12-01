@@ -305,7 +305,11 @@
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
-      if responder is MacSessionFamilyButton || responder is MacSidebarHeadingButton { return true }
+      if responder is MacSessionFamilyButton || responder is MacSidebarHeadingButton
+        || responder is MacSidebarTitleField
+      {
+        return true
+      }
       if let button = responder as? NSButton, unsafe button.superview is MacSidebarSessionControls {
         return true
       }

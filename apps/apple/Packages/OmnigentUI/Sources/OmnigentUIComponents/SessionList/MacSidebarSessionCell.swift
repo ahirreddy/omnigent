@@ -60,6 +60,7 @@
     override func prepareForReuse() {
       super.prepareForReuse()
       observation.cancel()
+      face.editing.closeField(in: face)
       face.dropTarget = nil
       current = nil
       source = nil
@@ -83,6 +84,7 @@
       } else {
         let host = hosted ?? MacSidebarCell()
         if hosted == nil {
+          face.editing.closeField(in: face)
           face.dropTarget = nil
           face.removeFromSuperview()
           unregisterDraggedTypes()

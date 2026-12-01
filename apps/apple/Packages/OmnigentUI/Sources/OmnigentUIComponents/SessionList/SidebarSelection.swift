@@ -229,12 +229,23 @@ struct SidebarInlineEdit {
   static func field(
     _ edit: Binding<Self>, rename: ((SessionSummary, String) -> Void)?
   ) -> InlineRename {
-    InlineRename(
-      text: edit.text,
+    let id = edit.wrappedValue.session?.id
+    let text = Binding(
+      get: { edit.wrappedValue.text },
+      set: { value in
+        if id == edit.wrappedValue.session?.id { edit.wrappedValue.text = value }
+      })
+    return InlineRename(
+      text: text,
       commit: {
-        if let (session, title) = edit.wrappedValue.finish() { rename?(session, title) }
+        guard id == edit.wrappedValue.session?.id,
+          let (session, title) = edit.wrappedValue.finish()
+        else { return }
+        rename?(session, title)
       },
-      cancel: { edit.wrappedValue.session = nil })
+      cancel: {
+        if id == edit.wrappedValue.session?.id { edit.wrappedValue.session = nil }
+      })
   }
 
   /// Ends the edit. Returns the session and its new title, trimmed; `nil` when there's nothing to

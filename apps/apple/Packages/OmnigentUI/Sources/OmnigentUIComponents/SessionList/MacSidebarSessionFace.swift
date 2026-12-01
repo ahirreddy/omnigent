@@ -5,6 +5,7 @@
   /// The reusable AppKit face for a session in the sidebar table.
   final class MacSidebarSessionFace: NSView {
     private static var marks: [String: NSImage] = [:]
+    var editing = MacSidebarSessionEditing()
     let labels = MacSessionRowTextView(frame: .zero)
     private(set) var family = MacSidebarFamilyGutter()
     var hasNestTarget = false
@@ -68,8 +69,7 @@
     }
 
     func supports(_ row: SessionRow, in environment: EnvironmentValues) -> Bool {
-      guard row.inlineRename == nil, !row.isSelecting,
-        !row.info.isShared,
+      guard !row.info.isShared,
         environment.layoutDirection == .leftToRight, environment.dynamicTypeSize == .large,
         environment.legibilityWeight != .bold, !environment.accessibilityVoiceOverEnabled
       else { return false }
@@ -77,6 +77,7 @@
     }
 
     func show(_ row: SessionRow, in environment: EnvironmentValues) {
+      editing.update(row, in: self)
       sessionMenu = row.menu
       family.show(row, in: self, environment: environment)
       let appearance = row.activityMarker.map {
@@ -229,7 +230,8 @@
       super.layout()
       let inset = Theme.Spacing.medium
       family.layout(in: bounds, inset: inset)
-      var left = inset + family.indent + SessionFamilyMetrics.lead
+      var left = editing.placeCheck(
+        at: inset + family.indent + SessionFamilyMetrics.lead, middle: bounds.midY)
       let right = max(left, bounds.maxX - inset)
       let mid = bounds.midY
       if !harness.isHidden {
@@ -261,6 +263,7 @@
       labels.frame = CGRect(
         x: left, y: mid - labels.idealSize.height / 2,
         width: max(0, right - left - tailWidth - 4), height: labels.idealSize.height)
+      editing.placeField(in: labels.frame)
     }
   }
 
@@ -268,13 +271,14 @@
     func updateInteraction(
       selected: Bool, hovered: Bool, quickActions: Bool, in environment: EnvironmentValues
     ) {
+      let selected = editing.isSelecting ? editing.checked : selected
       let paint = MacSidebarRowHighlight(selected: selected, hovered: hovered, in: environment)
       if paint != highlight {
         highlight = paint
         setAccessibilitySelected(selected)
         needsDisplay = true
       }
-      let showsControls = hovered && sessionMenu?.showsHoverActions == true
+      let showsControls = editing.showsControls && hovered && sessionMenu?.showsHoverActions == true
       if showsControls, let sessionMenu {
         let view = controls ?? MacSidebarSessionControls(frame: .zero)
         if controls == nil {

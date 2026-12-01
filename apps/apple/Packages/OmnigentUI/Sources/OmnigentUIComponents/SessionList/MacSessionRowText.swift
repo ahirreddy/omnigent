@@ -58,6 +58,9 @@
     }()
 
     static let titleHeight = lineHeight(titleFont)
+    var isEditingTitle = false {
+      didSet { if isEditingTitle != oldValue { needsDisplay = true } }
+    }
     private var content: MacSessionRowText.Content?
     private var lines: [Line] = []
     private(set) var idealSize = CGSize.zero
@@ -112,7 +115,11 @@
     override func draw(_ dirtyRect: NSRect) {
       var top: CGFloat = 0
       let rightToLeft = userInterfaceLayoutDirection == .rightToLeft
-      for line in lines {
+      for (index, line) in lines.enumerated() {
+        if index == 0 && isEditingTitle {
+          top += line.height + 1
+          continue
+        }
         var frame = CGRect(x: 0, y: top, width: bounds.width, height: line.height)
         if let image = line.symbol {
           let size = image.size
