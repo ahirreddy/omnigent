@@ -230,26 +230,22 @@ public struct ComposerView: View {
   // MARK: Editor
 
   private func editor(rules: ComposerSendRules) -> some View {
-    GrowingTextEditor(
+    let source = tokens(isShell: rules.state.shellHint != nil)
+    return GrowingTextEditor(
       text: $draft, placeholder: rules.placeholder,
       minLines: isExpanded ? 10 : (fillsWindow ? 3 : 1),
-      maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8),
-      identifier: "composer-input", tokens: tokens(isShell: rules.state.shellHint != nil),
-      arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
-    )
+      maxLines: isExpanded ? 28 : (layout == .touch ? ComposerBarMetrics.maxLines : 8)
+    ) {
+      ComposerDraftInput(
+        draft: $draft, source: source, focus: $isFocused, pasted: pasted,
+        state: state, actions: actions, keyboard: { keyboard })
+    }
     .focused($isFocused)
     .locksEditor(unless: isEditable, focus: $isFocused)
     .imagePaste(
       isActive: isFocused, state: state, actions: actions, references: pasted,
       paste: { providers in Task { await loadProviders(providers) } }
     )
-    .deletesLastMention(draft: draft, state: state, actions: actions)
-    .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
-    .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press) }
-    .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) { press in
-      keyboard.handleTab(press)
-    }
-    .onKeyPress(.escape, phases: .down) { _ in keyboard.handleEscape() }
     .onChange(of: draft) {
       if highlightedCompletion != 0 { highlightedCompletion = 0 }
       if recall.offset != nil, !recall.isBrowsing(draft) { recall = PromptRecall() }

@@ -1,0 +1,252 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  struct MacComposerTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    let source: ComposerTokenSource
+    @Binding var focus: Bool
+    let shortcut: (KeyEquivalent, EventModifiers, Bool, UndoManager?) -> KeyPress.Result
+
+    @Environment(\.controlAccent) private var accent
+    @ScaledMetric(relativeTo: .body) private var fontSize = Theme.Typography.proseSize
+    @ScaledMetric(relativeTo: .body) private var leading = Theme.Typography.leading
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+      let scroll = Input.scrollableTextView()
+      guard let input = scroll.documentView as? Input else { return scroll }
+      scroll.drawsBackground = false
+      scroll.borderType = .noBorder
+      scroll.hasHorizontalScroller = false
+      scroll.autohidesScrollers = true
+      input.drawsBackground = false
+      input.isRichText = false
+      input.importsGraphics = false
+      input.allowsUndo = true
+      input.textContainerInset = .zero
+      unsafe input.textContainer?.lineFragmentPadding = 5
+      input.setAccessibilityIdentifier("composer-input")
+      input.setAccessibilityLabel("Message")
+      context.coordinator.attach(input)
+      return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+      context.coordinator.parent = self
+      context.coordinator.update(enabled: context.environment.isEnabled)
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+      coordinator.detach()
+    }
+
+    final class Input: NSTextView {
+      weak var owner: Coordinator?
+
+      override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        owner?.setFocus(true)
+        return true
+      }
+
+      override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        owner?.setFocus(false)
+        return true
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        owner?.scheduleFocus()
+      }
+
+      override func keyDown(with event: NSEvent) {
+        if owner?.handle(event) != true { super.keyDown(with: event) }
+      }
+
+      override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if unsafe window?.firstResponder === self, event.modifierFlags.contains(.command),
+          owner?.handle(event) == true
+        {
+          return true
+        }
+        return super.performKeyEquivalent(with: event)
+      }
+
+      override func unmarkText() {
+        super.unmarkText()
+        owner?.edited()
+      }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+      var parent: MacComposerTextEditor
+      private weak var input: Input?
+      private let undo = UndoManager()
+      private var lastModel: String?
+      private var replacing = false
+      private var focusScheduled = false
+      private var shortcuts = MacComposerShortcuts()
+      private var lastFocus = false
+      private var fontSize: CGFloat = 0
+      private var leading: CGFloat = 0
+      private var source: ComposerTokenSource?
+      private var accent: Color?
+      private var hadTokens = false
+      private var lastStyledText: String?
+
+      init(_ parent: MacComposerTextEditor) { self.parent = parent }
+
+      func attach(_ input: Input) {
+        self.input = input
+        input.delegate = self
+        input.owner = self
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+          NotificationCenter.default.addObserver(
+            self, selector: #selector(undoChanged), name: name, object: undo)
+        }
+      }
+
+      func detach() {
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+          NotificationCenter.default.removeObserver(self, name: name, object: undo)
+        }
+        input?.delegate = nil
+        input?.owner = nil
+        input = nil
+      }
+
+      func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+      @objc private func undoChanged() { edited() }
+
+      func update(enabled: Bool) {
+        guard let input else { return }
+        if input.isEditable != enabled { input.isEditable = enabled }
+        let draft = parent.text
+        if lastModel != draft {
+          lastModel = draft
+          if input.string != draft {
+            replacing = true
+            if input.hasMarkedText() { input.unmarkText() }
+            input.breakUndoCoalescing()
+            input.string = draft
+            undo.removeAllActions()
+            let caret = NSRange(location: draft.utf16.count, length: 0)
+            input.setSelectedRange(caret)
+            input.scrollRangeToVisible(caret)
+            replacing = false
+            lastStyledText = nil
+          }
+        }
+        style(input, draft: draft)
+        if lastFocus != parent.focus {
+          lastFocus = parent.focus
+          scheduleFocus()
+        }
+      }
+
+      func textDidChange(_ notification: Notification) { edited() }
+
+      func textView(
+        _ textView: NSTextView,
+        shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
+        toAttributes newTypingAttributes: [NSAttributedString.Key: Any]
+      ) -> [NSAttributedString.Key: Any] {
+        guard
+          newTypingAttributes[.backgroundColor] != nil
+            || newTypingAttributes[.foregroundColor] as? NSColor != .textColor
+        else { return newTypingAttributes }
+        var attributes = newTypingAttributes
+        attributes[.foregroundColor] = NSColor.textColor
+        attributes.removeValue(forKey: .backgroundColor)
+        return attributes
+      }
+
+      func edited() {
+        guard !replacing, let input, !input.hasMarkedText() else { return }
+        let draft = input.string
+        lastModel = draft
+        if parent.text != draft { parent.text = draft }
+        style(input, draft: draft)
+      }
+
+      func setFocus(_ focused: Bool) {
+        lastFocus = focused
+        if parent.focus != focused { parent.focus = focused }
+      }
+
+      func scheduleFocus() {
+        guard !focusScheduled else { return }
+        focusScheduled = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            self.focusScheduled = false
+            guard let input = self.input, let window = unsafe input.window else { return }
+            if self.parent.focus && input.isEditable {
+              if window.firstResponder !== input { window.makeFirstResponder(input) }
+            } else if window.firstResponder === input {
+              window.makeFirstResponder(nil)
+            }
+          }
+        }
+      }
+
+      private func style(_ input: Input, draft: String) {
+        guard !input.hasMarkedText() else { return }
+        let typographyChanged = fontSize != parent.fontSize || leading != parent.leading
+        let styleChanged = typographyChanged || source != parent.source || accent != parent.accent
+        guard styleChanged || lastStyledText != draft, let storage = unsafe input.textStorage else {
+          return
+        }
+        if typographyChanged {
+          let paragraph = NSMutableParagraphStyle()
+          paragraph.lineSpacing = parent.leading
+          let font = NSFont.systemFont(ofSize: parent.fontSize)
+          input.font = font
+          input.textColor = .textColor
+          input.defaultParagraphStyle = paragraph
+          input.typingAttributes = [
+            .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph,
+          ]
+          if storage.length > 0 {
+            storage.addAttribute(
+              .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length)
+            )
+          }
+          fontSize = parent.fontSize
+          leading = parent.leading
+        }
+        let tokens = ComposerTokens(draft: storage.string, source: parent.source).tokens
+        if hadTokens || !tokens.isEmpty || styleChanged {
+          MacComposerTint.apply(tokens, to: storage, accent: NSColor(parent.accent))
+        }
+        hadTokens = !tokens.isEmpty
+        source = parent.source
+        accent = parent.accent
+        lastStyledText = draft
+      }
+
+      func handle(_ event: NSEvent) -> Bool {
+        guard let input else { return false }
+        return shortcuts.handle(
+          code: event.keyCode, flags: event.modifierFlags, isRepeat: event.isARepeat,
+          acceptsCommands: input.isEditable && !input.hasMarkedText()
+        ) { key, modifiers in
+          let atBoundary: Bool
+          if key == .upArrow || key == .downArrow {
+            let selection = input.selectedRange()
+            let edge = key == .upArrow ? 0 : input.string.utf16.count
+            atBoundary = selection.length == 0 && selection.location == edge
+          } else {
+            atBoundary = false
+          }
+          return parent.shortcut(key, modifiers, atBoundary, undo)
+        }
+      }
+    }
+  }
+#endif

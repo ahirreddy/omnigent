@@ -3,11 +3,13 @@
   import CoreText
   import SwiftUI
 
+  extension EnvironmentValues {
+    @Entry var usesAppKitComposer =
+      UserDefaults.standard.string(forKey: "omnigent:composer-layout") == "appkit"
+  }
+
   /// Draws the Mac composer's placeholder and reports its wrapped draft height.
   struct MacComposerBackdrop: NSViewRepresentable {
-    static let enabled =
-      UserDefaults.standard.string(forKey: "omnigent:composer-layout") == "appkit"
-
     let draft: String
     let placeholder: String
     let fontSize: CGFloat

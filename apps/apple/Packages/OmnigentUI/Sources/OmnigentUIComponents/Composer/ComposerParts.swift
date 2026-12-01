@@ -141,34 +141,17 @@ enum AttachmentLoading {
 
 /// A `TextEditor` that grows with its text between `minLines` and `maxLines`, then scrolls, with
 /// the draft's command, shell `!` and mentions tinted.
-struct GrowingTextEditor: View {
+struct GrowingTextEditor<Editor: View>: View {
+  #if os(macOS)
+    @Environment(\.usesAppKitComposer) private var usesAppKitComposer
+  #endif
   @Binding var text: String
   let placeholder: String
   let minLines: Int
   let maxLines: Int
-  /// The text view's accessibility identifier. Set on the editor alone, so the measuring copy,
-  /// the placeholder and the editor's scroll view never carry it.
-  let identifier: String
-  /// What the draft's tints follow.
-  let tokens: ComposerTokenSource
-  let arrow: (KeyPress, Bool) -> KeyPress.Result
+  @ViewBuilder let editor: () -> Editor
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @ScaledMetric private var lineHeight: CGFloat
-
-  init(
-    text: Binding<String>, placeholder: String, minLines: Int, maxLines: Int, identifier: String,
-    tokens: ComposerTokenSource = ComposerTokenSource(),
-    arrow: @escaping (KeyPress, Bool) -> KeyPress.Result
-  ) {
-    _text = text
-    self.placeholder = placeholder
-    self.minLines = minLines
-    self.maxLines = maxLines
-    self.identifier = identifier
-    self.tokens = tokens
-    self.arrow = arrow
-    _lineHeight = ScaledMetric(wrappedValue: Theme.Typography.editorLineHeight, relativeTo: .body)
-  }
+  @ScaledMetric(relativeTo: .body) private var lineHeight = Theme.Typography.editorLineHeight
 
   private var inset: EdgeInsets {
     #if os(macOS)
@@ -185,16 +168,9 @@ struct GrowingTextEditor: View {
     @ScaledMetric(relativeTo: .body) private var leading = Theme.Typography.leading
   #endif
 
-  private var editor: some View {
-    TintedTextEditor(text: $text, source: tokens, arrow: arrow)
-      .proseStyle()
-      .scrollContentBackground(.hidden)
-      .accessibilityIdentifier(identifier)
-  }
-
   private var usesNativeBackdrop: Bool {
     #if os(macOS)
-      MacComposerBackdrop.enabled
+      usesAppKitComposer
     #else
       false
     #endif
@@ -233,7 +209,7 @@ struct GrowingTextEditor: View {
       maxHeight: lineHeight * CGFloat(maxLines) + verticalInsets
     ) {
       backdrop
-      editor
+      editor()
     }
     .animation(
       reduceMotion ? nil : Theme.Motion.feedback,

@@ -29,9 +29,9 @@ struct ComposerKeyboard {
   let perform: (ComposerSendIntent) -> Void
 
   /// The alternate send chord, including when Command-Return is the primary chord.
-  private func isSendAll(_ press: KeyPress) -> Bool {
+  private func isSendAll(_ modifiers: EventModifiers) -> Bool {
     let chord: EventModifiers = state.submitWithCommandReturn ? [.command, .shift] : .command
-    return press.modifiers == chord
+    return modifiers == chord
   }
 
   /// Applies a completion: a command fills the field; a folder opens (`@folder/`); a file
@@ -54,18 +54,18 @@ struct ComposerKeyboard {
     }
   }
 
-  func handleReturn(_ press: KeyPress) -> KeyPress.Result {
-    if !press.modifiers.contains(.command), let item = completions.item(at: highlighted) {
+  func handleReturn(_ modifiers: EventModifiers) -> KeyPress.Result {
+    if !modifiers.contains(.command), let item = completions.item(at: highlighted) {
       apply(item)
       return .handled
     }
     #if os(iOS)
       // Touch keyboards always insert a newline, as on the web; hardware keyboards use ⌘Return.
-      if !press.modifiers.contains(.command) { return .ignored }
+      if !modifiers.contains(.command) { return .ignored }
     #endif
     // A pending request's Approve owns Command-Return while there is nothing to send.
-    if press.modifiers == .command, commandReturnOwner == .approve { return .ignored }
-    if press.modifiers.contains(.command), press.modifiers.contains(.option) {
+    if modifiers == .command, commandReturnOwner == .approve { return .ignored }
+    if modifiers.contains(.command), modifiers.contains(.option) {
       if let alternative = rules.alternative {
         perform(alternative)
       } else if state.isRunning, rules.intent == .queue {
@@ -75,9 +75,11 @@ struct ComposerKeyboard {
       }
       return .handled
     }
-    if isSendAll(press), state.isRunning, rules.intent != .send { return alternateWhileRunning() }
-    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-    if state.submitWithCommandReturn, !press.modifiers.contains(.command) { return .ignored }
+    if isSendAll(modifiers), state.isRunning, rules.intent != .send {
+      return alternateWhileRunning()
+    }
+    if modifiers.contains(.shift) || modifiers.contains(.option) { return .ignored }
+    if state.submitWithCommandReturn, !modifiers.contains(.command) { return .ignored }
     perform(rules.intent)
     return .handled
   }
@@ -122,8 +124,8 @@ struct ComposerKeyboard {
     return true
   }
 
-  func handleTab(_ press: KeyPress) -> KeyPress.Result {
-    let isShiftTab = press.key == Self.backtab || press.modifiers.contains(.shift)
+  func handleTab(_ key: KeyEquivalent, modifiers: EventModifiers) -> KeyPress.Result {
+    let isShiftTab = key == Self.backtab || modifiers.contains(.shift)
     if isShiftTab, cycleApprovalMode() { return .handled }
     if !isShiftTab, let item = completions.item(at: highlighted) {
       attach(item)
@@ -169,20 +171,23 @@ struct ComposerKeyboard {
     return .handled
   }
 
-  func handleArrow(_ press: KeyPress, atBoundary: Bool, editor: ComposerPasteReferences)
+  func handleArrow(
+    _ key: KeyEquivalent, modifiers: EventModifiers, atBoundary: Bool,
+    editor: ComposerPasteReferences
+  )
     -> KeyPress.Result
   {
     #if os(macOS)
       guard editor.activeEditor?.hasMarkedText() != true else { return .ignored }
     #endif
-    guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
-    let isUp = press.key == .upArrow
+    guard modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+    let isUp = key == .upArrow
     if !completions.items.isEmpty {
       let count = completions.items.count
       highlighted = (highlighted + (isUp ? count - 1 : 1)) % count
       return .handled
     }
-    guard atBoundary, !press.modifiers.contains(.shift),
+    guard atBoundary, !modifiers.contains(.shift),
       state.quotes.isEmpty || recall.isBrowsing(draft)
     else { return .ignored }
     return isUp ? recallOlder() : recallNewer()

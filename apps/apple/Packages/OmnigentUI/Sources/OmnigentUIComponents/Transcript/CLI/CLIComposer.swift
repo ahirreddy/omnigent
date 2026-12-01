@@ -214,7 +214,9 @@ public struct CLIComposer: View {
         mentions: state.mentions
           + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
       textColor: palette.userText.color,
-      arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
+      arrow: {
+        keyboard.handleArrow($0.key, modifiers: $0.modifiers, atBoundary: $1, editor: pasted)
+      }
     )
     .cliFont()
     .foregroundStyle(palette.userText.color)
@@ -262,9 +264,9 @@ public struct CLIComposer: View {
     )
     .deletesLastMention(draft: draft, state: state, actions: actions)
     .shiftTabKey(isActive: isFocused) { keyboard.cycleApprovalMode() }
-    .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press) }
+    .onKeyPress(.return, phases: .down) { press in keyboard.handleReturn(press.modifiers) }
     .onKeyPress(keys: ComposerKeyboard.tabKeys, phases: .down) { press in
-      keyboard.handleTab(press)
+      keyboard.handleTab(press.key, modifiers: press.modifiers)
     }
     .onKeyPress(.escape, phases: .down) { _ in keyboard.handleEscape() }
     .onChange(of: draft) {

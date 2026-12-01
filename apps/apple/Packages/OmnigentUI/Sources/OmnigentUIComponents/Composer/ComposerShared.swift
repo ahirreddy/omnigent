@@ -160,11 +160,20 @@ private struct DeleteLastMention: ViewModifier {
 
   func body(content: Content) -> some View {
     content.onKeyPress(.delete, phases: .down) { key in
-      guard key.modifiers.isEmpty, state.availability.reason == nil, draft.isEmpty,
-        let path = state.mentions.last, let remove = actions.extras.removeMentionWithUndo
-      else { return .ignored }
-      remove(path, undoManager)
-      return .handled
+      actions.deleteLastMention(
+        draft: draft, state: state, modifiers: key.modifiers, undoManager: undoManager)
     }
+  }
+}
+
+extension ComposerActions {
+  func deleteLastMention(
+    draft: String, state: ComposerViewState, modifiers: EventModifiers, undoManager: UndoManager?
+  ) -> KeyPress.Result {
+    guard modifiers.isEmpty, state.availability.reason == nil, draft.isEmpty,
+      let path = state.mentions.last, let remove = extras.removeMentionWithUndo
+    else { return .ignored }
+    remove(path, undoManager)
+    return .handled
   }
 }
