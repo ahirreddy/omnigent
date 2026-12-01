@@ -23,6 +23,12 @@
       let tree = PaneLayout<String>.pane("left").splitting("left", with: "top", axis: .columns)
         .splitting("top", with: "bottom", axis: .rows)
       let overlay = WorkspaceDividerOverlay(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+      let screen = OffscreenWindow(Color.clear, width: 1200, height: 600)
+      defer { screen.close() }
+      screen.host.addSubview(overlay)
+      func hit(_ point: CGPoint) -> NSView? {
+        overlay.hitTest(overlay.convert(point, to: screen.host))
+      }
       var adjustments: [[Int]] = []
       var fractions: [Double] = []
       func update(_ layout: WorkspaceDividerLayout) {
@@ -35,22 +41,22 @@
       }
 
       update(.tiled(tree))
-      let vertical = try #require(overlay.hitTest(CGPoint(x: 450, y: 50)) as? WorkspaceDividerGrip)
+      let vertical = try #require(hit(CGPoint(x: 450, y: 50)) as? WorkspaceDividerGrip)
       let horizontal = try #require(
-        overlay.hitTest(CGPoint(x: 700, y: 200)) as? WorkspaceDividerGrip)
+        hit(CGPoint(x: 700, y: 200)) as? WorkspaceDividerGrip)
       #expect(vertical !== horizontal)
-      #expect(overlay.hitTest(CGPoint(x: 70, y: 50)) == nil)
+      #expect(hit(CGPoint(x: 70, y: 50)) == nil)
       overlay.setFrameSize(NSSize(width: 1200, height: 600))
-      #expect(overlay.hitTest(CGPoint(x: 600, y: 60)) === vertical)
-      #expect(overlay.hitTest(CGPoint(x: 1000, y: 300)) === horizontal)
+      #expect(hit(CGPoint(x: 600, y: 60)) === vertical)
+      #expect(hit(CGPoint(x: 1000, y: 300)) === horizontal)
       update(.tiled(tree.resizing(at: [1], to: 0.75)))
-      #expect(overlay.hitTest(CGPoint(x: 1000, y: 450)) === horizontal)
+      #expect(hit(CGPoint(x: 1000, y: 450)) === horizontal)
       #expect(horizontal.accessibilityPerformIncrement())
       #expect(adjustments == [[1]] && fractions == [0.75])
 
       update(.classic(0.5))
       #expect(overlay.subviews.count == 1)
-      #expect(overlay.hitTest(CGPoint(x: 1000, y: 450)) == nil)
+      #expect(hit(CGPoint(x: 1000, y: 450)) == nil)
       #expect(vertical.accessibilityIdentifier() == "tab-split-divider")
       #expect(vertical.accessibilityPerformDecrement())
       #expect(adjustments == [[1], []] && fractions == [0.75, 0.45])
