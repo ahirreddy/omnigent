@@ -64,20 +64,29 @@ struct WorkedFold: View {
       // A hairline as wide as the column sets the work apart from the answer under it.
       Divider()
       if isExpanded {
-        VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-          ForEach(items) { item in
-            TranscriptItemView(item: item, decorations: decorations)
-          }
-        }
-        .padding(.leading, Theme.Spacing.medium)
-        .overlay(alignment: .leading) {
-          Rectangle().fill(.separator).frame(width: 1)
-        }
-        .transition(.reveal)
+        WorkedFoldItems(items: items, decorations: decorations)
+          .transition(.reveal)
       }
     }
     // A fold the turn opens or closes moves the same way as one that was clicked.
     .animation(reduceMotion ? nil : Theme.Motion.disclosure, value: isExpanded)
+  }
+}
+
+struct WorkedFoldItems: View {
+  let items: [TranscriptItem]
+  let decorations: [String: MessageDecoration]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
+      ForEach(items) { item in
+        TranscriptItemView(item: item, decorations: decorations)
+      }
+    }
+    .padding(.leading, Theme.Spacing.medium)
+    .overlay(alignment: .leading) {
+      Rectangle().fill(.separator).frame(width: 1)
+    }
   }
 }
 

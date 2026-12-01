@@ -22,6 +22,9 @@
       if case .footer(let footer) = row.content, footer.usesNativeWorkingLine {
         return .native(.footer)
       }
+      if case .segment(let entry) = row.content, case .worked = entry.segment {
+        return .native(.worked)
+      }
       if row.shellExecution != nil { return .native(.tools) }
       return textMessage(at: index) != nil ? .text(row.kind) : .hosted(row.kind)
     }

@@ -1,0 +1,131 @@
+#if os(iOS)
+  import SwiftUI
+  import UIKit
+
+  /// A turn’s work in the collection transcript. Only an open fold hosts its step details.
+  final class TranscriptCollectionFoldView: UIView, TranscriptCollectionFlashRow {
+    let style: TranscriptCollectionTextStyle
+    private let disclosures: TranscriptDisclosures
+    let button = UIButton(configuration: .plain())
+    private let tooltip = UIToolTipInteraction()
+    private let rule = UIView()
+    private let details = TranscriptCollectionDisclosureContent()
+    private var items: [TranscriptItem] = []
+    private var decorations: [String: MessageDecoration] = [:]
+    private var title = ""
+    private var expanded = false
+    private var styleSerial = -1
+    private var rtl = false
+    private(set) var shown: TranscriptTableShown?
+    var kind: TranscriptTableCellKind? { .native(.worked) }
+    var rowView: UIView { self }
+    var sizeChanged: ((TranscriptCollectionFoldView) -> Void)?
+    var flashView: UIView?
+    var flashingRowID: String?
+    var flashFading: Task<Void, Never>?
+    var flashFrame: CGRect {
+      CGRect(x: rule.frame.minX, y: 0, width: rule.frame.width, height: contentHeight)
+        .insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    }
+
+    init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
+      self.style = style
+      self.disclosures = disclosures
+      super.init(frame: .zero)
+      button.addInteraction(tooltip)
+      button.addTarget(self, action: #selector(toggle), for: .primaryActionTriggered)
+      button.isPointerInteractionEnabled = true
+      addSubview(button)
+      rule.backgroundColor = .separator
+      addSubview(rule)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+      guard case .segment(let entry) = row.content,
+        case .worked(_, _, let items, let live) = entry.segment
+      else { return }
+      let next = TranscriptTableShown(id: row.id, version: version, width: width)
+      let open = disclosures.madeChoice(WorkedFold.disclosureKey(items: items)) ?? live
+      let rtl = style.environment.values?.layoutDirection == .rightToLeft
+      guard shown != next || styleSerial != style.serial || expanded != open || self.rtl != rtl
+      else { return }
+      if row.id != shown?.id || version != shown?.version {
+        self.items = items
+        decorations = entry.decorations
+        title = WorkedFold.title(items: items)
+        tooltip.defaultToolTip = entry.duration.map(TurnElapsed.worked)
+        button.accessibilityIdentifier = "worked-fold-\(items.first?.id ?? "empty")"
+      }
+      shown = next
+      styleSerial = style.serial
+      self.rtl = rtl
+      expanded = open
+      render()
+      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+    }
+
+    @objc private func toggle() {
+      expanded.toggle()
+      disclosures.choice(WorkedFold.disclosureKey(items: items)).isExpanded = expanded
+      render()
+      sizeChanged?(self)
+    }
+
+    private func render() {
+      guard let shown else { return }
+      let metrics = style.metrics(width: shown.width)
+      let width = metrics.columnWidth
+      button.semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+      var label = AttributedString(title)
+      label.font = UIFont.systemFont(ofSize: style.ramp.body)
+      var config = UIButton.Configuration.plain()
+      config.attributedTitle = label
+      config.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.forward")
+      config.imagePlacement = .trailing
+      config.imagePadding = Theme.Spacing.small
+      config.preferredSymbolConfigurationForImage =
+        UIImage.SymbolConfiguration(pointSize: style.captionFont.pointSize, weight: .semibold)
+      config.contentInsets = .zero
+      config.baseForegroundColor = .secondaryLabel
+      button.configuration = config
+      button.accessibilityLabel = title
+      button.accessibilityValue =
+        expanded ? String(localized: "Expanded") : String(localized: "Collapsed")
+      let size = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+      let buttonWidth = min(width, max(44, ceil(size.width)))
+      button.frame = CGRect(
+        x: metrics.columnX + (rtl ? width - buttonWidth : 0), y: 0, width: buttonWidth,
+        height: max(44, ceil(size.height + 2 * Theme.Spacing.extraSmall)))
+      rule.frame = CGRect(
+        x: metrics.columnX, y: button.frame.maxY + Theme.Spacing.small, width: width,
+        height: 1 / max(1, style.scale))
+      if expanded {
+        let content = TranscriptTableFoldItemsRoot(
+          id: shown.id, items: items, decorations: decorations,
+          width: width, environment: style.environment)
+        details.show(content, in: self, width: width) { [weak self] in
+          guard let self else { return }
+          self.placeDetails()
+          self.sizeChanged?(self)
+        }
+      } else {
+        details.close()
+      }
+      placeDetails()
+    }
+
+    private var detailsTop: CGFloat { rule.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
+    private var contentHeight: CGFloat { detailsTop + details.height }
+
+    private func placeDetails() {
+      details.place(at: CGPoint(x: rule.frame.minX, y: detailsTop), width: rule.frame.width)
+      if flashingRowID != nil { flashView?.frame = flashFrame }
+    }
+
+    func idealHeight(at width: CGFloat) -> CGFloat { ceil(contentHeight + Theme.Spacing.row) }
+    func didLeaveScreen() { endFlash() }
+  }
+#endif

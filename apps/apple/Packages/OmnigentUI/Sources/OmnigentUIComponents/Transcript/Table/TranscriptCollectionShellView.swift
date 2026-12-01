@@ -14,8 +14,7 @@
     private var expanded = false
     private var styleSerial = -1
     private var clock: Task<Void, Never>?
-    private var details: (any UIView & UIContentView)?
-    private var detailsHeight: CGFloat = 0
+    private let details = TranscriptCollectionDisclosureContent()
     private var height: CGFloat = 0
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .native(.tools) }
@@ -83,52 +82,21 @@
         let root = TranscriptShellDetails(
           entry: entry, diff: diff, width: metrics.columnWidth,
           environment: style.environment, disclosures: disclosures)
-        let configuration = UIHostingConfiguration {
-          root.onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: { [weak self] height in
-            self?.detailsChanged(height, for: shown)
-          }
-          .frame(maxHeight: .infinity, alignment: .top)
+        details.show(root, in: self, width: metrics.columnWidth) { [weak self] in
+          guard let self else { return }
+          self.placeDetails()
+          self.sizeChanged?(self)
         }
-        .margins(.all, 0).minSize(width: 0, height: 0)
-        let view: any UIView & UIContentView
-        if let details {
-          view = details
-          view.configuration = configuration
-        } else {
-          view = configuration.makeContentView()
-          details = view
-          view.backgroundColor = .clear
-          addSubview(view)
-        }
-        detailsHeight = ceil(
-          view.systemLayoutSizeFitting(
-            CGSize(width: metrics.columnWidth, height: 0),
-            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-          ).height)
       } else {
-        details?.removeFromSuperview()
-        details = nil
-        detailsHeight = 0
+        details.close()
       }
       placeDetails()
     }
 
-    private func detailsChanged(_ newHeight: CGFloat, for content: TranscriptTableShown) {
-      guard shown == content, expanded, details != nil, newHeight.isFinite,
-        abs(detailsHeight - ceil(newHeight)) >= 0.5
-      else { return }
-      detailsHeight = ceil(newHeight)
-      placeDetails()
-      sizeChanged?(self)
-    }
-
     private func placeDetails() {
-      details?.frame = CGRect(
-        x: header.frame.minX, y: header.frame.maxY,
-        width: header.frame.width, height: detailsHeight)
-      height = ceil(header.frame.maxY + detailsHeight + Theme.Spacing.row)
+      details.place(
+        at: CGPoint(x: header.frame.minX, y: header.frame.maxY), width: header.frame.width)
+      height = ceil(header.frame.maxY + details.height + Theme.Spacing.row)
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 

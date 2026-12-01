@@ -194,35 +194,6 @@
     }
   }
 
-  /// A fold's open content: its items behind a hairline guide, as ``WorkedFold`` shows them.
-  struct TranscriptTableFoldItemsRoot: View {
-    var id: String?
-    var items: [TranscriptItem]
-    var decorations: [String: MessageDecoration]
-    var width: CGFloat
-    let environment: TranscriptTableEnvironment
-
-    var body: some View {
-      let values = environment.values
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        ForEach(items) { item in
-          TranscriptItemView(item: item, decorations: decorations)
-        }
-      }
-      .padding(.leading, Theme.Spacing.medium)
-      .overlay(alignment: .leading) {
-        Rectangle().fill(.separator).frame(width: 1)
-      }
-      // A view reused for another fold starts its items' view state afresh.
-      .id(id)
-      .frame(width: max(0, width), alignment: .leading)
-      .fixedSize(horizontal: false, vertical: true)
-      .transformEnvironment(\.self) { own in
-        if let values { own = values }
-      }
-    }
-  }
-
   /// The hosting view for an open fold's items.
   final class TranscriptTableFoldItemsView: TranscriptTablePieceView<TranscriptTableFoldItemsRoot> {
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableFoldItemsView {
