@@ -39,6 +39,7 @@
   /// Shows a menu for a secondary click inside its visible frame. It takes no clicks itself.
   final class TitlebarMenuClickView: NSView {
     var makeMenu: (@MainActor () -> NSMenu)?
+    var menuAtPoint: ((NSPoint) -> (@MainActor () -> NSMenu)?)?
     /// Shows the menu at a point of this view. Replaced in tests, which have no menu tracking.
     var present: @MainActor (NSMenu, NSPoint, NSView) -> Void = { menu, point, view in
       menu.popUp(positioning: nil, at: point, in: view)
@@ -68,14 +69,14 @@
     /// Shows the menu when `event` is a secondary click on this view.
     /// - Returns: Whether the click was taken, so nothing else answers it.
     func takes(_ event: NSEvent) -> Bool {
-      guard let window = unsafe window, event.window === window, let makeMenu,
+      guard let window = unsafe window, event.window === window,
         !isHiddenOrHasHiddenAncestor
       else { return false }
       let point = convert(event.locationInWindow, from: nil)
       guard
         Self.isMenuClick(
           isRightButton: event.type == .rightMouseDown, modifiers: event.modifierFlags,
-          isInside: visibleRect.contains(point))
+          isInside: visibleRect.contains(point)), let makeMenu = menuAtPoint?(point) ?? makeMenu
       else { return false }
       // After the monitor returns: the menu tracks the mouse in a loop of its own.
       Task { @MainActor [weak self] in

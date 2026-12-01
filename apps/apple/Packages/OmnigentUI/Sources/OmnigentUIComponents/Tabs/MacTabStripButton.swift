@@ -2,13 +2,18 @@
   import AppKit
   import SwiftUI
 
-  final class MacPinnedTabButton: NSButton {
+  final class MacTabStripButton: NSButton {
     let tabID: String
-    private weak var strip: MacPinnedTabStripView?
-    private let icon = MacTabFaceIcon()
+    private weak var strip: MacTabStripGroupView?
+    private let face = MacTabFaceView()
+    private let controls = MacTabInlineControls()
+    private var tab: TabItemState?
+    private var selected = false
+    private var shown = false
+    private var environment = EnvironmentValues()
+    private var isCloseHovered = false
     private let badge = NSTextField(labelWithString: "")
     private var hover: TabHoverCard.Anchor?
-    private var titlebarMenu: TitlebarMenuClickView?
     private var preview: TabHoverDetails?
     private var base = NSColor.clear
     private var border = NSColor.clear
@@ -18,7 +23,7 @@
     private var start: CGPoint?
     private var didDrag = false
 
-    init(id: String, strip: MacPinnedTabStripView) {
+    init(id: String, strip: MacTabStripGroupView) {
       tabID = id
       self.strip = strip
       super.init(frame: .zero)
@@ -33,9 +38,13 @@
       badge.wantsLayer = true
       badge.layer?.cornerRadius = 3
       badge.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-      for child in [icon, badge] {
+      for child in [face, badge] {
         addSubview(child)
         child.setAccessibilityElement(false)
+      }
+      controls.setCloseHovered = { [weak self] hovered in
+        self?.isCloseHovered = hovered
+        self?.updateHover()
       }
       addTrackingArea(
         NSTrackingArea(
@@ -47,15 +56,20 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-      super.hitTest(point) == nil ? nil : self
+      guard super.hitTest(point) != nil else { return nil }
+      let local = convert(point, from: unsafe superview)
+      return controls.hitTest(local) ?? self
     }
 
-    func show(_ tab: TabItemState, strip: MacPinnedTabStrip, environment: EnvironmentValues) {
+    func show(_ tab: TabItemState, strip: MacTabStripGroup, environment: EnvironmentValues) {
       let active = tab.id == strip.activeID
-      let selected = active && strip.isFocused
-      let shown = !selected && (active || tab.paneNumber != nil)
+      selected = active && strip.isFocused
+      shown = !selected && (active || tab.paneNumber != nil)
+      self.tab = tab
+      self.environment = environment
+      controls.update(tab: tab, actions: strip.actions, environment: environment, in: self)
       let status = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
-      icon.show(tab, selected: selected, environment: environment)
+      updateFace()
       badge.isHidden = tab.paneNumber == nil
       badge.stringValue = tab.paneNumber.map(String.init) ?? ""
       setAccessibilityLabel(TabItemView.accessibilityLabel(tab))
@@ -72,35 +86,44 @@
         tab, liveStatus: status, hasSplit: strip.isSplit || strip.numberedPanes.count > 1)
       stripDragging = strip.drag != nil
       updateHover()
-      if strip.isInTitlebar && titlebarMenu == nil {
-        let monitor = TitlebarMenuClickView()
-        monitor.makeMenu = { [weak self] in self?.currentMenu() ?? NSMenu() }
-        addSubview(monitor)
-        titlebarMenu = monitor
-      } else if !strip.isInTitlebar, let titlebarMenu {
-        titlebarMenu.stop()
-        titlebarMenu.removeFromSuperview()
-        self.titlebarMenu = nil
-      }
       needsDisplay = true
       needsLayout = true
     }
 
     override func layout() {
       super.layout()
-      let size = Theme.Control.icon
+      guard let tab else { return }
       let badgeWidth = badge.isHidden ? 0 : max(14, badge.intrinsicContentSize.width + 3)
-      let gap = badge.isHidden ? 0 : Theme.Spacing.small - 2
-      let left = (bounds.width - size - gap - badgeWidth) / 2
+      let spacing = Theme.Spacing.small - 2
       let rtl = userInterfaceLayoutDirection == .rightToLeft
-      icon.frame = NSRect(
-        x: rtl ? left : left + badgeWidth + gap, y: (bounds.height - size) / 2,
-        width: size, height: size)
-      badge.frame = NSRect(
-        x: rtl ? left + size + gap : left, y: (bounds.height - 15) / 2, width: badgeWidth,
-        height: 15)
+      func slot(_ offset: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
+        NSRect(
+          x: rtl ? bounds.width - offset - width : offset,
+          y: (bounds.height - height) / 2, width: width, height: height)
+      }
+      var leading =
+        tab.isPinned
+        ? (bounds.width - Theme.Control.icon - badgeWidth - (badge.isHidden ? 0 : spacing)) / 2
+        : Theme.Spacing.small + 2
+      if !badge.isHidden {
+        badge.frame = slot(leading, width: badgeWidth, height: 15)
+        leading += badgeWidth + spacing
+      }
+      var trailing = bounds.width - Theme.Spacing.small - 2
+      if let mode = controls.mode {
+        let width = TabViewModeSwitch.side.width * 2 + 2
+        mode.frame = slot(leading, width: width, height: TabViewModeSwitch.side.height + 2)
+        leading += width + spacing
+      }
+      if let close = controls.close {
+        trailing -= TabMetrics.closeSize
+        close.frame = slot(trailing, width: TabMetrics.closeSize, height: TabMetrics.closeSize)
+        trailing -= spacing
+      }
+      face.frame = slot(
+        leading, width: tab.isPinned ? Theme.Control.icon : max(0, trailing - leading),
+        height: TabMetrics.height)
       hover?.frame = bounds
-      titlebarMenu?.frame = bounds
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -128,12 +151,26 @@
 
     private func setHovered(_ value: Bool) {
       isHovered = value
+      if !value { isCloseHovered = false }
+      updateFace()
       updateHover()
       needsDisplay = true
     }
 
+    private func updateFace() {
+      guard let tab else { return }
+      let marks = TabFaceMarks(tab: tab, selected: selected, hovered: isHovered)
+      face.show(
+        MacTabFace(
+          tab: tab, selected: selected, shown: shown, showsIcon: controls.mode == nil, marks: marks),
+        environment: environment)
+      controls.showClose(marks.close, in: self)
+      if controls.close == nil { isCloseHovered = false }
+      needsLayout = true
+    }
+
     private func updateHover() {
-      if isHovered && !stripDragging && !didDrag, let preview {
+      if isHovered && !isCloseHovered && !stripDragging && !didDrag, let preview {
         if let hover {
           if hover.details != preview {
             hover.details = preview
@@ -152,7 +189,7 @@
       }
     }
 
-    private func currentMenu() -> NSMenu? {
+    func currentMenu() -> NSMenu? {
       setHovered(false)
       return strip?.menu(for: tabID)
     }

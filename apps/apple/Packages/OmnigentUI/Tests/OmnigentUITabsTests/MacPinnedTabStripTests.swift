@@ -12,20 +12,27 @@
   struct MacPinnedTabStripTests {
     @Test("The rail keeps fixed slots, mirrors visual order, and lifts only a torn tab")
     func slots() {
-      let width = MacPinnedTabStrip.width(count: 3)
+      let width = MacTabStripGroup.width(count: 3)
       let size = CGSize(width: width, height: TabMetrics.height + 4)
       let step = TabMetrics.pinnedWidth + TabMetrics.spacing
-      #expect(MacPinnedTabStrip.width(count: 0) == 0)
+      #expect(MacTabStripGroup.width(count: 0) == 0)
       #expect(width == step * 2 + TabMetrics.pinnedWidth)
-      let first = MacPinnedTabStrip.buttonFrame(at: 0, in: size, rtl: false, drag: nil)
+      let first = MacTabStripGroup.frame(
+        leading: 0, width: TabMetrics.pinnedWidth, size: size, rtl: false, drag: nil)
       #expect(first.origin == CGPoint(x: 0, y: 2))
-      #expect(MacPinnedTabStrip.buttonFrame(at: 0, in: size, rtl: true, drag: nil).maxX == width)
+      #expect(
+        MacTabStripGroup.frame(
+          leading: 0, width: TabMetrics.pinnedWidth, size: size, rtl: true, drag: nil
+        ).maxX == width)
       var drag = TabDrag(id: "second", offset: 9, lift: 60)
-      let moved = MacPinnedTabStrip.buttonFrame(at: 1, in: size, rtl: true, drag: drag)
+      let moved = MacTabStripGroup.frame(
+        leading: step, width: TabMetrics.pinnedWidth, size: size, rtl: true, drag: drag)
       #expect(moved.origin == CGPoint(x: step - 9, y: 2))
       drag.isTearing = true
       #expect(
-        MacPinnedTabStrip.buttonFrame(at: 1, in: size, rtl: false, drag: drag).origin
+        MacTabStripGroup.frame(
+          leading: step, width: TabMetrics.pinnedWidth, size: size, rtl: false, drag: drag
+        ).origin
           == CGPoint(x: step + 9, y: 62))
     }
 
@@ -38,7 +45,7 @@
       let strip = TabStrip(state: state, actions: spy.actions).frame(width: 700, height: 38)
       let screen = OffscreenWindow(strip, width: 700, height: 38)
       defer { screen.close() }
-      let button = try #require(screen.allViews.compactMap { $0 as? MacPinnedTabButton }.first)
+      let button = try #require(screen.allViews.compactMap { $0 as? MacTabStripButton }.first)
       #expect(button.accessibilityLabel() == "Pinned")
       try screen.click(CGPoint(x: Theme.Spacing.small + TabMetrics.pinnedWidth / 2, y: 19))
       #expect(spy.calls == ["select pinned"])
@@ -48,15 +55,15 @@
     func updateButtons() throws {
       var first = TabFixture.tab("a", isPinned: true)
       let second = TabFixture.tab("b", .terminal, isPinned: true)
-      let rail = MacPinnedTabStripView(frame: .zero)
+      let rail = MacTabStripGroupView(frame: .zero)
       let old = TabSpy()
       let new = TabSpy()
       func update(_ tabs: [TabItemState], focused: String, spy: TabSpy) {
         rail.update(
-          MacPinnedTabStrip(
+          MacTabStripGroup(
             tabs: tabs, activeID: focused, isFocused: true, isSplit: true, isInTitlebar: false,
             numberedPanes: [], actions: spy.actions, drag: nil, origin: .zero,
-            dragChanged: { _, _, _ in },
+            dragChanged: { _, _, _, _ in },
             dragEnded: { _, _ in }), environment: EnvironmentValues())
       }
       update([first, second], focused: "b", spy: old)

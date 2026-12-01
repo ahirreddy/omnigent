@@ -149,22 +149,8 @@ struct TabItemView: View {
   }
 
   private var closeButton: some View {
-    Button {
-      actions.close(tab.id)
-    } label: {
-      Image(systemName: "xmark")
-        .font(.system(size: 10, weight: .bold))
-        .frame(width: TabMetrics.closeSize, height: TabMetrics.closeSize)
-        .contentShape(Circle())
-        .touchTarget(width: TabMetrics.closeSize, height: TabMetrics.closeSize)
-    }
-    .buttonStyle(.plain)
-    .foregroundStyle(.secondary)
-    .hoverHighlight(cornerRadius: TabMetrics.closeSize / 2)
-    .onHover { isCloseHovered = $0 }
-    .help("Close tab (Command-W)")
-    .accessibilityLabel("Close \(tab.displayTitle)")
-    .accessibilityIdentifier("tab-close-\(tab.id)")
+    TabCloseButton(
+      id: tab.id, title: tab.displayTitle, close: actions.close, hover: { isCloseHovered = $0 })
   }
 
   @ViewBuilder private var background: some View {

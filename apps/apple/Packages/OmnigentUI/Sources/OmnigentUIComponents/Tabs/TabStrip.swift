@@ -94,12 +94,11 @@ public struct TabStrip: View {
       tabs: tabs, numberedPanes: state.numberedPanes, activeID: active, isFocused: isFocused,
       isSplit: split != nil,
       isInTitlebar: isInTitlebar, actions: actions, drag: drag,
-      dragPinned: { pointer, tab, group in
-        dragChanged(pointer, tab: tab, group: group) { _ in TabMetrics.pinnedWidth }
+      dragChanged: { pointer, tab, group, widthOf in
+        dragChanged(pointer, tab: tab, group: group, widthOf: widthOf)
       },
-      releasePinned: { dragEnded(at: $0, tab: $1) },
-      moveDroppedTab: { state.reorder($0, onto: $1, using: actions) },
-      reorder: { reorderGesture($0, group: $1, widthOf: $2) }
+      dragEnded: { dragEnded(at: $0, tab: $1) },
+      moveDroppedTab: { state.reorder($0, onto: $1, using: actions) }
     )
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
@@ -172,23 +171,6 @@ public struct TabStrip: View {
       return true
     }
     return neighbour.groupID != group
-  }
-
-  private func reorderGesture(
-    _ tab: TabItemState, group: [TabItemState], widthOf: @escaping (TabItemState) -> CGFloat
-  ) -> some Gesture {
-    #if os(macOS)
-      DragGesture(minimumDistance: 5, coordinateSpace: .global)
-        .onChanged { value in
-          dragChanged(
-            .init(translation: value.translation, location: value.location), tab: tab,
-            group: group, widthOf: widthOf)
-        }
-        .onEnded { value in dragEnded(at: value.location, tab: tab) }
-    #else
-      // iPad uses a long-press drag, leaving a normal swipe free to scroll.
-      DragGesture(minimumDistance: .infinity)
-    #endif
   }
 
   /// Live reorder and, below the strip, a preview of the content's drop targets.
