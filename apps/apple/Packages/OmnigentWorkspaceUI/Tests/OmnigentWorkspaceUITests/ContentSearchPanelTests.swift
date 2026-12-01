@@ -220,6 +220,20 @@
       let menu = try #require(try screen.contextMenuUnder(point))
       try screen.choose("Copy Path", in: menu)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == groups[20].path)
+      let origin = scroll.contentView.bounds.minY
+      var updated = groups
+      updated[0].matches[0].text = "renamed"
+      model.restore(.init(files: updated))
+      await flush(screen)
+      #expect(abs(scroll.contentView.bounds.minY - origin) < 1)
+      let added = ContentMatch(
+        path: "More.swift", line: 1, column: 1, text: "type",
+        match: .init(start: 0, end: 4))
+      updated.append(.init(path: added.path, matches: [added]))
+      model.restore(.init(files: updated))
+      await flush(screen)
+      #expect(abs(scroll.contentView.bounds.minY - origin) < 1)
+
     }
 
     @Test("a refreshed match keeps its Unicode highlight, click and accessible action")
@@ -255,8 +269,10 @@
       let invalid = unsafe current.preview.attribute(.backgroundColor, at: 3, effectiveRange: nil)
       #expect(invalid == nil)
       #expect(current.accessibilityLabel() == "Line 12: refreshed")
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(opened.count == 2 && opened.last == match)
       #expect(current.accessibilityPerformPress())
-      #expect(opened.last == match)
+      #expect(opened.count == 3 && opened.last == match)
     }
   }
 #endif

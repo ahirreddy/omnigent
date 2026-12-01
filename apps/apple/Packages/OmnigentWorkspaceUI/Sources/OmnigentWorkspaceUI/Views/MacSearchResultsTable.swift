@@ -67,41 +67,73 @@
           self.fonts != fonts || self.environment.colorScheme != environment.colorScheme
         self.environment = environment
         self.fonts = fonts
-        if files != browser.result.files {
-          files = browser.result.files
-          rows.removeAll(keepingCapacity: true)
-          indices.removeAll(keepingCapacity: true)
-          for (section, file) in files.enumerated() {
-            rows.append(.file(section))
-            for (index, match) in file.matches.enumerated() {
-              if indices[match.id] == nil { indices[match.id] = rows.count }
-              rows.append(.match(section, index))
-            }
-          }
+        let selected = match(at: table.selectedRow)?.id
+        let origin = scroll.contentView.bounds.origin
+        let changed = files != browser.result.files
+        let reshaped = changed && replaceFiles(browser.result.files)
+        if reshaped {
           table.reloadData()
-        } else if styleChanged {
-          table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: rows.indices))
-          table.enumerateAvailableRowViews { view, index in
-            if let cell = view.view(atColumn: 0) as? MacSearchMatchCell,
-              let match = self.match(at: index)
-            {
-              self.configure(cell, match: match)
-            }
+        } else if changed || styleChanged {
+          if styleChanged {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: rows.indices))
+          }
+          refreshVisibleRows()
+        }
+        let selection = browser.model.selection
+        if let target = selection.flatMap({ indices[$0] }) {
+          if table.selectedRow != target {
+            table.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
+          }
+          if selected != selection { table.scrollRowToVisible(target) }
+        } else if table.selectedRow >= 0 {
+          table.deselectAll(nil)
+        }
+        if reshaped, selected == selection, scroll.contentView.bounds.origin != origin {
+          scroll.contentView.scroll(to: origin)
+          scroll.reflectScrolledClipView(scroll.contentView)
+        }
+      }
+
+      private func replaceFiles(_ next: [ContentSearchFile]) -> Bool {
+        let reshaped =
+          files.count != next.count
+          || zip(files, next).contains { $0.matches.count != $1.matches.count }
+        files = next
+        if reshaped { rows.removeAll(keepingCapacity: true) }
+        indices.removeAll(keepingCapacity: true)
+        var row = 0
+        for (section, file) in files.enumerated() {
+          if reshaped { rows.append(.file(section)) }
+          row += 1
+          for (index, match) in file.matches.enumerated() {
+            if indices[match.id] == nil { indices[match.id] = row }
+            if reshaped { rows.append(.match(section, index)) }
+            row += 1
           }
         }
-        let target = browser.model.selection.flatMap { indices[$0] }
-        if let target, table.selectedRow != target {
-          table.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
-          table.scrollRowToVisible(target)
-        } else if target == nil, table.selectedRow >= 0 {
-          table.deselectAll(nil)
+        return reshaped
+      }
+
+      private func refreshVisibleRows() {
+        table.enumerateAvailableRowViews { rowView, index in
+          guard self.rows.indices.contains(index), let cell = rowView.view(atColumn: 0) else {
+            return
+          }
+          switch self.rows[index] {
+          case .file(let section):
+            (cell as? MacSearchFileCell)?.show(self.files[section])
+          case .match(let section, let line):
+            if let cell = cell as? MacSearchMatchCell {
+              self.configure(cell, match: self.files[section].matches[line])
+            }
+          }
         }
       }
 
       func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
       func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
-        if case .file = rows[row] { return true }
+        if rows.indices.contains(row), case .file = rows[row] { return true }
         return false
       }
 
@@ -110,13 +142,14 @@
       }
 
       func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .file = rows[row] { return 24 }
+        if rows.indices.contains(row), case .file = rows[row] { return 24 }
         return fonts.rowHeight
       }
 
       func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
         -> NSView?
       {
+        guard rows.indices.contains(row) else { return nil }
         switch rows[row] {
         case .file(let section):
           let cell =
