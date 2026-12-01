@@ -93,11 +93,12 @@ public struct ComposerView: View {
     if layout == .touch, state.isReadOnly {
       ReadOnlyComposerBar(reason: state.availability.reason, fork: actions.extras.forkToContinue)
     } else {
-      composer(rules: rules)
+      composer
     }
   }
 
-  private func composer(rules: ComposerSendRules) -> some View {
+  private var composer: some View {
+    let rules = self.rules
     let isCollapsed = collapsed(using: rules)
     let parts = controls(rules: rules)
     return VStack(alignment: .leading, spacing: Theme.Spacing.small) {

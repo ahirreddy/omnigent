@@ -206,6 +206,23 @@ public struct CLIComposer: View {
     private static let inset = EdgeInsets(top: 8, leading: 5, bottom: 8, trailing: 5)
   #endif
 
+  private func textEditor(isShell: Bool) -> some View {
+    TintedTextEditor(
+      text: $draft,
+      source: ComposerTokenSource(
+        commands: state.slashCommands, isShell: isShell,
+        mentions: state.mentions
+          + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
+      textColor: palette.userText.color,
+      arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
+    )
+    .cliFont()
+    .foregroundStyle(palette.userText.color)
+    .scrollContentBackground(.hidden)
+    .textEditorStyle(.plain)
+    .accessibilityIdentifier("composer-input")
+  }
+
   private func editor(rules: ComposerSendRules) -> some View {
     let inset = Self.inset
     let lines = layout == .touch ? ComposerBarMetrics.maxLines : 8
@@ -219,20 +236,7 @@ public struct CLIComposer: View {
         .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hidden()
-      TintedTextEditor(
-        text: $draft,
-        source: ComposerTokenSource(
-          commands: state.slashCommands, isShell: rules.state.shellHint != nil,
-          mentions: state.mentions
-            + pasted.names(in: state.attachments, target: actions.extras.pasteTarget)),
-        textColor: palette.userText.color,
-        arrow: { keyboard.handleArrow($0, atBoundary: $1, editor: pasted) }
-      )
-      .cliFont()
-      .foregroundStyle(palette.userText.color)
-      .scrollContentBackground(.hidden)
-      .textEditorStyle(.plain)
-      .accessibilityIdentifier("composer-input")
+      textEditor(isShell: rules.state.shellHint != nil)
     }
     .overlay(alignment: .topLeading) {
       if draft.isEmpty {
