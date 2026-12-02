@@ -98,8 +98,10 @@ public struct RewindPickerActions {
 public struct RewindPickerSheet: View {
   private let state: RewindPickerState
   private let actions: RewindPickerActions
-  @State private var query = ""
-  @State private var searchFocused = false
+  #if os(macOS)
+    @State private var query = ""
+    @State private var searchFocused = false
+  #endif
 
   /// Creates the sheet.
   /// - Parameters:
@@ -108,10 +110,6 @@ public struct RewindPickerSheet: View {
   public init(state: RewindPickerState, actions: RewindPickerActions) {
     self.state = state
     self.actions = actions
-  }
-
-  private var shown: [RewindPickerState.Prompt] {
-    RewindPickerState.matching(state.prompts, query: query)
   }
 
   /// The sheet.
@@ -126,11 +124,15 @@ public struct RewindPickerSheet: View {
       .accessibilityIdentifier("rewind-picker")
   }
 
-  private func chooseFirst() {
-    if let first = shown.first { actions.choose(first.id) }
-  }
-
   #if os(macOS)
+    private var shown: [RewindPickerState.Prompt] {
+      RewindPickerState.matching(state.prompts, query: query)
+    }
+
+    private func chooseFirst() {
+      if let first = shown.first { actions.choose(first.id) }
+    }
+
     /// A Mac sheet: the search field, the list in its bordered box, and Cancel at the bottom.
     private var sheet: some View {
       VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
@@ -157,39 +159,10 @@ public struct RewindPickerSheet: View {
       .frame(minWidth: 460)
       .onAppear { searchFocused = true }
     }
-  #else
-    /// An iOS sheet: the list under a navigation bar with the search field and Cancel.
-    private var sheet: some View {
-      NavigationStack {
-        content
-          .searchable(
-            text: $query, placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Rewind to a prompt\u{2026}"
-          )
-          .onSubmit(of: .search, chooseFirst)
-          .navigationTitle("Rewind conversation")
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-              Button("Cancel", role: .cancel, action: actions.dismiss)
-            }
-          }
-      }
-    }
-  #endif
-
-  @ViewBuilder private var content: some View {
-    switch state.phase {
-    case .loading:
-      notice("Loading prompts\u{2026}")
-    case .failed(let message):
-      notice(message, failure: true)
-    case .loaded:
-      #if os(iOS)
-        MobileRewindList(
-          prompts: state.prompts, query: query, olderTitle: olderTitle,
-          loadingOlder: state.older == .loading, actions: actions)
-      #else
+    @ViewBuilder private var content: some View {
+      switch state.phase {
+      case .loading, .failed: RewindPickerNotice(phase: state.phase)
+      case .loaded:
         List {
           if shown.isEmpty {
             Text("No prompts to rewind to").foregroundStyle(.secondary)
@@ -226,9 +199,14 @@ public struct RewindPickerSheet: View {
           }
         }
         .listStyle(.plain)
-      #endif
+      }
     }
-  }
+
+  #else
+    private var sheet: some View {
+      MobileRewindList(state: state, olderTitle: olderTitle, actions: actions)
+    }
+  #endif
 
   private var olderTitle: String? {
     switch state.older {
@@ -250,8 +228,25 @@ public struct RewindPickerSheet: View {
     prompt.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  /// Loading shows a spinner beside its words; a failure, the warning symbol.
-  private func notice(_ text: String, failure: Bool = false) -> some View {
+}
+
+struct RewindPickerNotice: View {
+  let text: String
+  private let failure: Bool
+
+  init?(phase: RewindPickerState.Phase) {
+    switch phase {
+    case .loading:
+      text = "Loading prompts\u{2026}"
+      failure = false
+    case .failed(let message):
+      text = message
+      failure = true
+    case .loaded: return nil
+    }
+  }
+
+  var body: some View {
     Group {
       if failure {
         Label(text, systemImage: "exclamationmark.triangle.fill")

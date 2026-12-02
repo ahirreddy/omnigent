@@ -56,21 +56,69 @@
       #expect(model.events == ["file", "older"])
 
       _ = search.searchTextField.becomeFirstResponder()
-      search.text = "missing"
-      search.delegate?.searchBar?(search, textDidChange: "missing")
+      search.searchTextField.insertText("missing")
       model.state.older = .failed("Offline")
       await screen.settle()
       #expect(screen.shows("No prompts to rewind to"))
       #expect(try screen.element("rewind-load-older").accessibilityLabel == "Offline — try again")
       #expect(search.searchTextField.isFirstResponder)
       try await screen.activate("rewind-load-older")
-      search.text = "PARSER fix"
-      search.delegate?.searchBar?(search, textDidChange: "PARSER fix")
+      search.searchTextField.selectAll(nil)
+      search.searchTextField.insertText("PARSER fix")
       await screen.settle()
       #expect(list.numberOfRows(inSection: 0) == 1)
       search.searchTextField.insertText("\n")
       await screen.settle()
       #expect(model.events == ["file", "older", "older", "recent"])
+    }
+
+    @Test(
+      "Search survives the initial load, and cancelling a search leaves the picker open",
+      arguments: [393, 930])
+    func searchPresentation(width: Int) async throws {
+      let model = Model()
+      model.state.phase = .loading
+      let screen = try InProcessWindow(
+        Screen(model: model), width: CGFloat(width), height: 780,
+        horizontalSizeClass: width < 600 ? .compact : .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let item = try #require(
+        screen.views(UINavigationBar.self).compactMap(\.topItem).first {
+          $0.searchController != nil
+        })
+      let controller = try #require(item.searchController)
+      let field = controller.searchBar.searchTextField
+      let table = try #require(screen.views(UITableView.self).first)
+      #expect(item.title == "Rewind conversation")
+      #expect(screen.shows("Loading prompts\u{2026}"))
+      #expect(controller.searchBar.placeholder == "Rewind to a prompt\u{2026}")
+      _ = field.becomeFirstResponder()
+      await screen.settle()
+      field.insertText("par")
+      field.setMarkedText("ser", selectedRange: NSRange(location: 3, length: 0))
+      let marked = try #require(field.markedTextRange)
+      #expect(field.text(in: marked) == "ser")
+      model.state.phase = .failed("Offline")
+      await screen.settle()
+      #expect(screen.shows("Offline"))
+      #expect(table.numberOfSections == 0)
+      model.state.phase = .loaded
+      await screen.settle()
+      #expect(field.isFirstResponder)
+      #expect(field.text == "parser")
+      #expect(field.text(in: try #require(field.markedTextRange)) == "ser")
+      field.unmarkText()
+      #expect(table.numberOfRows(inSection: 0) == 1)
+      #expect(screen.shows("rewind-prompt-recent"))
+      controller.isActive = false
+      await screen.settle(.milliseconds(400))
+      #expect(!controller.isActive)
+      #expect(!field.isFirstResponder)
+      #expect(table.numberOfRows(inSection: 0) == 2)
+      #expect(model.events.isEmpty)
+      try await screen.activate("Cancel")
+      #expect(model.events == ["dismiss"])
     }
 
     @Test("Paging keeps the parked row and reused controls open their current prompt")

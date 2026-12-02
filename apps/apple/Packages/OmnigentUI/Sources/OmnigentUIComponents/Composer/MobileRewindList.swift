@@ -3,27 +3,29 @@
   import UIKit
 
   struct MobileRewindList: UIViewControllerRepresentable {
-    let prompts: [RewindPickerState.Prompt]
-    let query: String
+    let state: RewindPickerState
     let olderTitle: String?
-    let loadingOlder: Bool
     let actions: RewindPickerActions
 
-    func makeUIViewController(context: Context) -> Controller { Controller(style: .plain) }
+    func makeUIViewController(context: Context) -> UINavigationController {
+      UINavigationController(rootViewController: Controller(style: .plain))
+    }
 
-    func updateUIViewController(_ controller: Controller, context: Context) {
-      controller.show(
-        self, locale: context.environment.locale, enabled: context.environment.isEnabled)
+    func updateUIViewController(_ navigation: UINavigationController, context: Context) {
+      guard let controller = navigation.viewControllers.first as? Controller else { return }
+      controller.show(self, environment: context.environment)
     }
 
     final class Controller: UITableViewController {
       private var source: MobileRewindList?
       private var matches: [RewindPickerState.Prompt] = []
+      private var query = ""
       private var locale = Locale.current
       private var enabled = true
 
       override func viewDidLoad() {
         super.viewDidLoad()
+        installNavigation()
         tableView.register(Cell.self, forCellReuseIdentifier: "rewind-row")
         tableView.allowsFocus = true
         tableView.selectionFollowsFocus = false
@@ -39,20 +41,64 @@
         tableView.rowHeight = max(52, ceil(line) + 2 * Theme.Spacing.medium)
       }
 
-      func show(_ next: MobileRewindList, locale: Locale, enabled: Bool) {
+      func show(_ next: MobileRewindList, environment: EnvironmentValues) {
         loadViewIfNeeded()
         let previous = source
-        let styleChanged = self.locale != locale || self.enabled != enabled
-        self.locale = locale
-        self.enabled = enabled
+        let styleChanged = locale != environment.locale || enabled != environment.isEnabled
+        locale = environment.locale
+        enabled = environment.isEnabled
         source = next
-        let queryChanged = previous?.query != next.query
-        let rowsChanged = queryChanged || previous?.prompts != next.prompts
-        let olderChanged =
-          previous?.olderTitle != next.olderTitle || previous?.loadingOlder != next.loadingOlder
+        if previous == nil || styleChanged { updateNavigation(locale: locale, enabled: enabled) }
+        let phaseChanged = previous?.state.phase != next.state.phase
+        if let notice = RewindPickerNotice(phase: next.state.phase) {
+          if phaseChanged {
+            matches.removeAll()
+            tableView.reloadData()
+          }
+          let background = UIHostingConfiguration {
+            notice.environment(\.self, environment)
+          }.margins(.all, 0).makeContentView()
+          background.isAccessibilityElement = true
+          background.accessibilityLabel = notice.text
+          background.accessibilityTraits = .staticText
+          tableView.backgroundView = background
+          tableView.accessibilityElements = [background]
+          return
+        }
+        if phaseChanged {
+          tableView.backgroundView = nil
+          tableView.accessibilityElements = nil
+        }
+        updateRows(
+          next, previous: previous, queryChanged: false, styleChanged: styleChanged || phaseChanged)
+      }
+
+      func search(_ text: String) {
+        guard text != query else { return }
+        query = text
+        guard let source, source.state.phase == .loaded else { return }
+        updateRows(source, previous: source, queryChanged: true, styleChanged: false)
+      }
+
+      func submitSearch() {
+        if enabled, let first = matches.first { source?.actions.choose(first.id) }
+      }
+
+      func cancel() {
+        if enabled { source?.actions.dismiss() }
+      }
+
+      private func updateRows(
+        _ next: MobileRewindList, previous: MobileRewindList?, queryChanged: Bool,
+        styleChanged: Bool
+      ) {
+        let rowsChanged =
+          queryChanged || previous?.state.phase != next.state.phase
+          || previous?.state.prompts != next.state.prompts
+        let olderChanged = previous?.state.older != next.state.older
         guard rowsChanged || olderChanged || styleChanged else { return }
         let oldRows = matches
-        if rowsChanged { matches = RewindPickerState.matching(next.prompts, query: next.query) }
+        if rowsChanged { matches = RewindPickerState.matching(next.state.prompts, query: query) }
         if !styleChanged, !olderChanged, oldRows == matches, previous != nil { return }
         guard !styleChanged, !queryChanged, !oldRows.isEmpty, matches.starts(with: oldRows),
           (previous?.olderTitle == nil) == (next.olderTitle == nil)
@@ -72,7 +118,8 @@
       }
 
       override func numberOfSections(in tableView: UITableView) -> Int {
-        source?.olderTitle == nil ? 1 : 2
+        guard source?.state.phase == .loaded else { return 0 }
+        return source?.olderTitle == nil ? 1 : 2
       }
 
       override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -110,8 +157,8 @@
         if path.section == 1, let source {
           content.text = source.olderTitle
           content.image = UIImage(systemName: "clock.arrow.circlepath")
-          canChoose = enabled && !source.loadingOlder
-          content.textProperties.color = canChoose ? tableView.tintColor : .tertiaryLabel
+          canChoose = enabled && source.state.older != .loading
+          content.textProperties.color = canChoose ? .tintColor : .tertiaryLabel
           content.imageProperties.tintColor = content.textProperties.color
           cell.accessibilityIdentifier = "rewind-load-older"
         } else if matches.indices.contains(path.row) {
@@ -139,7 +186,7 @@
       private func canChoose(at path: IndexPath) -> Bool {
         guard enabled, let source else { return false }
         if path.section == 0 { return matches.indices.contains(path.row) }
-        return path.section == 1 && source.olderTitle != nil && !source.loadingOlder
+        return path.section == 1 && source.olderTitle != nil && source.state.older != .loading
       }
 
       @discardableResult private func choose(at path: IndexPath) -> Bool {
