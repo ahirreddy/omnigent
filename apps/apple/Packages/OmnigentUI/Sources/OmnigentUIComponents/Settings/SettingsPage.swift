@@ -144,33 +144,6 @@ import OmnigentPlatform
     let pick: @MainActor (SettingsSearchEntry) -> Void
   }
 
-  /// The results while there is a query, as two-line rows, or the system's no-results view.
-  private struct SettingsSearchResultsList: View {
-    let search: SettingsSidebarSearch
-
-    var body: some View {
-      if search.results.isEmpty {
-        ContentUnavailableView.search(text: search.query.wrappedValue)
-      } else {
-        List {
-          ForEach(search.results) { entry in
-            Button {
-              search.pick(entry)
-            } label: {
-              SettingsSearchResultRow(entry: entry)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("settings-search-result-\(entry.id)")
-          }
-        }
-        .listStyle(.sidebar)
-        .accessibilityIdentifier("settings-search-results")
-      }
-    }
-  }
-
   /// The Settings page's sizes.
   enum SettingsPageMetrics {
     /// The widest a form pane's column gets, so its rows stay readable in a wide window.
@@ -198,16 +171,20 @@ import OmnigentPlatform
       // the search field keeps the keyboard.
       VStack(spacing: 0) {
         header
-        Group {
-          if let search, isSearching {
-            SettingsSearchResultsList(search: search)
-          } else {
-            categoryList
+        let query = search?.query.wrappedValue ?? ""
+        let rows: [MacSettingsNavigation.Row] =
+          query.isEmpty
+          ? categories.map { .category($0.id, symbol: $0.systemImage) }
+          : (search?.results.map(MacSettingsNavigation.Row.result) ?? [])
+        MacSettingsNavigation(rows: rows, query: query, shownCategory: shownID) { row in
+          switch row {
+          case .category(let id, _): select(id)
+          case .result(let entry): search?.pick(entry)
           }
         }
-        .font(.callout)
-        .environment(\.defaultMinListRowHeight, Theme.Control.sidebarRow)
-        .scrollContentBackground(.hidden)
+        .overlay {
+          if !query.isEmpty, rows.isEmpty { ContentUnavailableView.search(text: query) }
+        }
       }
       .task(id: search?.focusRequest.wrappedValue) {
         // After the page appears, so the keyboard lands in the field and stays there.
@@ -225,31 +202,6 @@ import OmnigentPlatform
           .ignoresSafeArea(.container, edges: .top)
       }
       .padding([.horizontal, .bottom], Theme.Spacing.small)
-    }
-
-    private var categoryList: some View {
-      List(selection: listSelection) {
-        ForEach(categories) { category in
-          Button {
-            select(category.id)
-          } label: {
-            Label(category.title, systemImage: category.systemImage)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .tag(category.id)
-          .sidebarSelection(category.id == shownID)
-          .accessibilityAddTraits(category.id == shownID ? .isSelected : [])
-          .accessibilityIdentifier("settings-category-\(category.id)")
-        }
-      }
-      .listStyle(.sidebar)
-    }
-
-    /// The arrow keys move the list's selection; a click runs the row's button.
-    private var listSelection: Binding<String?> {
-      Binding(get: { shownID }, set: { id in if let id { select(id) } })
     }
 
     private var header: some View {

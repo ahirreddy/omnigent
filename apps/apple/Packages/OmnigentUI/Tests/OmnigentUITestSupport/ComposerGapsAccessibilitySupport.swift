@@ -17,13 +17,25 @@
     /// The accessibility element with this identifier.
     func accessibilityElement(_ identifier: String) throws -> NSObject {
       var pending: [Any] = [host]
+      var seen = Set<ObjectIdentifier>()
       while let next = pending.popLast() {
-        guard let element = next as? NSObject else { continue }
+        guard let element = next as? NSObject, seen.insert(ObjectIdentifier(element)).inserted
+        else { continue }
         if Self.attribute("accessibilityIdentifier", of: element) as? String == identifier {
           return element
         }
-        pending.append(
-          contentsOf: Self.attribute("accessibilityChildren", of: element) as? [Any] ?? [])
+        if let children = Self.attribute("accessibilityChildren", of: element) as? [Any] {
+          pending.append(contentsOf: children)
+        } else {
+          // AppKit's table row and cell proxies expose children through the attribute API.
+          let selector = NSSelectorFromString("accessibilityAttributeValue:")
+          if element.responds(to: selector),
+            let children = unsafe element.perform(selector, with: "AXChildren")?
+              .takeUnretainedValue() as? [Any]
+          {
+            pending.append(contentsOf: children)
+          }
+        }
       }
       throw OffscreenWindowError.notFound(identifier)
     }
