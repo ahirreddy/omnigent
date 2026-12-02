@@ -44,6 +44,10 @@ struct PullRequestParityLogicTests {
     // Sorted by reversed name, the two "-bot" authors sit next to each other.
     #expect(abs((hues["ann-bot"] ?? 0) - (hues["sam-bot"] ?? 0)) == 120)
     #expect(hues["zed"] != nil)
+    #expect(
+      PullRequestAuthorAvatar.hues(["BOT", "Zoë", "bot", "Zoe\u{308}"]) == [
+        "bot": 0, "zoë": 180,
+      ])
   }
 
   @Test func attachmentsLandAtTheCursorOnLinesOfTheirOwn() {

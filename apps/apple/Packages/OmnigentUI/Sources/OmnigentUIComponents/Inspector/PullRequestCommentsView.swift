@@ -122,12 +122,12 @@ enum PullRequestAuthorAvatar {
   /// Each author's hue in degrees, by lowercased name: evenly spaced, authors sorted by their
   /// reversed names so shared suffixes sit together, as the web's `pullRequestAuthorHues`.
   static func hues(_ authors: [String]) -> [String: Double] {
-    let unique = Set(authors.map { $0.lowercased() }).sorted {
-      String($0.reversed()) < String($1.reversed())
-    }
+    let names = Set(authors.lazy.map { $0.lowercased() })
+    let sorted = names.map { (author: $0, reversed: String($0.reversed())) }
+      .sorted { $0.reversed < $1.reversed }
     return Dictionary(
-      uniqueKeysWithValues: unique.enumerated().map { index, author in
-        (author, Double(index) * 360 / Double(unique.count))
+      uniqueKeysWithValues: sorted.enumerated().map { index, entry in
+        (entry.author, Double(index) * 360 / Double(sorted.count))
       })
   }
 }
