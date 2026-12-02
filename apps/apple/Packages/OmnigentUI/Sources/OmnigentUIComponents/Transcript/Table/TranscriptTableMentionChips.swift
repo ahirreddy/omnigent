@@ -49,6 +49,7 @@
       styleSerial = style.serial
       shownWidth = width
       while chips.count > mentions.count { chips.removeLast().removeFromSuperview() }
+      let background = NSColor(Color(Color(nsColor: .quaternaryLabelColor).resolve(in: values)))
       let foreground = NSColor(Color(Color.primary.resolve(in: values)))
       var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.extraSmall)
       for (index, mention) in mentions.enumerated() {
@@ -60,7 +61,7 @@
         let chip = chips[index]
         let layout = MentionChip.layout(mention, width: width)
         let frame = CGRect(origin: cursor.place(layout.size), size: layout.size)
-        chip.show(mention, line: layout.line, foreground: foreground)
+        chip.show(mention, line: layout.line, foreground: foreground, background: background)
         if chip.frame != frame { chip.frame = frame }
       }
       idealSize = cursor.size
@@ -79,6 +80,7 @@
     private static var symbols: [String: NSImage] = [:]
     private static var lines = BoundedCache<String, CTLine>(limit: 256)
     private var mention: UserPrompt.Mention?
+    private var background = NSColor.quaternaryLabelColor
     private var foreground = NSColor.labelColor
     private var line: CTLine?
     private var glyph: NSImage?
@@ -126,7 +128,8 @@
       return symbol
     }
 
-    func show(_ next: UserPrompt.Mention, line: CTLine?, foreground: NSColor) {
+    func show(_ next: UserPrompt.Mention, line: CTLine?, foreground: NSColor, background: NSColor) {
+      self.background = background
       if mention != next || self.foreground != foreground {
         self.foreground = foreground
         mention = next
@@ -139,7 +142,7 @@
 
     override func draw(_ dirtyRect: NSRect) {
       let radius = bounds.height / 2
-      NSColor.quaternaryLabelColor.setFill()
+      background.setFill()
       NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
       if let glyph {
         let rect = CGRect(
