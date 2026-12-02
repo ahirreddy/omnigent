@@ -36,18 +36,11 @@ struct CodeTextView: View {
     #endif
   }
 
-  @ViewBuilder func lineMenu(_ line: UInt64, comments: [FileCommentLine]) -> some View {
-    if comments.count > 1 {
-      Menu("Show Comment") {
-        ForEach(comments) { item in Button(item.body) { showComment(item.id) } }
-      }
-      Divider()
+  func reviewCommands(for line: UInt64) -> (actions: [FileSpanCommand], span: FileTextSpan)? {
+    guard let review, let span = FileTextSpan.line(line, in: preview.text, path: path) else {
+      return nil
     }
-    if let review, let span = FileTextSpan.line(line, in: preview.text, path: path) {
-      FileSpanActions(span: span, review: review, comment: comment)
-      Divider()
-      Button("Copy Line", systemImage: "doc.on.doc") { WorkspacePlatform.copy(span.text) }
-    }
+    return (FileSpanCommand.available(for: span, review: review, comment: comment), span)
   }
 }
 

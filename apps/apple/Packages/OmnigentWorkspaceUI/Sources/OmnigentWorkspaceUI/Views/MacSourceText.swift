@@ -11,11 +11,13 @@
     func makeNSView(context: Context) -> MacSourceScrollView { MacSourceScrollView() }
 
     func updateNSView(_ scroll: MacSourceScrollView, context: Context) {
+      scroll.locale = context.environment.locale
       scroll.show(self, scheme: context.environment.colorScheme)
     }
   }
 
   final class MacSourceScrollView: NSScrollView, NSTextViewDelegate {
+    var locale = Locale.current
     private let storage = NSTextStorage()
     private let layoutEngine = NSLayoutManager()
     private let container = NSTextContainer(
@@ -316,7 +318,35 @@
       let rect = lineRect(index)
       guard point.y >= rect.minY, point.y < rect.maxY else { return nil }
       let number = UInt64(index + 1)
-      return NSHostingMenu(rootView: viewer.lineMenu(number, comments: comments[number] ?? []))
+      guard let commands = viewer.reviewCommands(for: number) else { return nil }
+      let menu = NSMenu()
+      if let messages = comments[number], messages.count > 1 {
+        let title = String(localized: "Show Comment", locale: locale)
+        let choices = NSMenu(title: title)
+        for message in messages {
+          choices.addItem(WorkspaceMenuItem(title: message.body) { viewer.showComment(message.id) })
+        }
+        let group = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        group.submenu = choices
+        menu.addItem(group)
+        menu.addItem(.separator())
+      }
+      for command in commands.actions {
+        let item = WorkspaceMenuItem(
+          title: String(localized: command.title, locale: locale),
+          symbol: command.symbol, identifier: command.id, perform: command.perform)
+        let help = String(localized: command.help, locale: locale)
+        item.toolTip = help
+        item.setAccessibilityHelp(help)
+        menu.addItem(item)
+      }
+      if !commands.actions.isEmpty { menu.addItem(.separator()) }
+      menu.addItem(
+        WorkspaceMenuItem(
+          title: String(localized: "Copy Line", locale: locale),
+          symbol: "doc.on.doc"
+        ) { WorkspacePlatform.copy(commands.span.text) })
+      return menu
     }
 
     func showComment(_ id: String) { viewer?.showComment(id) }

@@ -72,24 +72,58 @@ struct FileSpanActions: View {
   var commentDisabled = false
   let comment: (FileTextSpan) -> Void
 
+  @Environment(\.locale) private var locale
+
   var body: some View {
-    if review.canComment {
-      Button("Comment", systemImage: "text.bubble") { comment(span) }
-        .disabled(commentDisabled)
-        .help(commentDisabled ? "Save your changes to comment on a selection." : "Add a comment")
-        .accessibilityIdentifier("workspace.review.comment")
-    }
-    if let attach = review.attach {
-      Button("Attach to Agent", systemImage: "paperclip") { attach(span) }
-        .help("Attach \(span.linesTitle) to your next message")
-        .accessibilityIdentifier("workspace.review.attach")
-    }
-    if let ask = review.ask {
-      Button("Ask About This", systemImage: "questionmark.bubble") { ask(span) }
-        .help("Quote this in the message box")
-        .accessibilityIdentifier("workspace.review.ask")
+    ForEach(
+      FileSpanCommand.available(
+        for: span, review: review, commentDisabled: commentDisabled, comment: comment)
+    ) { action in
+      Button(
+        String(localized: action.title, locale: locale), systemImage: action.symbol,
+        action: action.perform
+      )
+      .disabled(!action.enabled)
+      .help(String(localized: action.help, locale: locale))
+      .accessibilityIdentifier(action.id)
     }
   }
+}
+
+struct FileSpanCommand: Identifiable {
+  let id: String
+  let title: String.LocalizationValue
+  let symbol: String
+  let help: String.LocalizationValue
+  var enabled = true
+  let perform: @MainActor () -> Void
+  static func available(
+    for span: FileTextSpan, review: FileReviewContext, commentDisabled: Bool = false,
+    comment: @escaping (FileTextSpan) -> Void
+  ) -> [Self] {
+    var result: [Self] = []
+    if review.canComment {
+      result.append(
+        Self(
+          id: "workspace.review.comment", title: "Comment", symbol: "text.bubble",
+          help: commentDisabled ? "Save your changes to comment on a selection." : "Add a comment",
+          enabled: !commentDisabled, perform: { comment(span) }))
+    }
+    if let attach = review.attach {
+      result.append(
+        Self(
+          id: "workspace.review.attach", title: "Attach to Agent", symbol: "paperclip",
+          help: "Attach \(span.linesTitle) to your next message", perform: { attach(span) }))
+    }
+    if let ask = review.ask {
+      result.append(
+        Self(
+          id: "workspace.review.ask", title: "Ask About This", symbol: "questionmark.bubble",
+          help: "Quote this in the message box", perform: { ask(span) }))
+    }
+    return result
+  }
+
 }
 
 /// Writes a comment on a span.

@@ -181,33 +181,16 @@
               UIAction(title: message.body) { _ in viewer.showComment(message.id) }
             }))
       }
-      guard let review = viewer.review,
-        let span = FileTextSpan.line(line, in: viewer.preview.text, path: viewer.path)
-      else { return actions }
-      if review.canComment {
-        actions.append(
-          UIAction(
-            title: "Comment", image: UIImage(systemName: "text.bubble"),
-            identifier: .init("workspace.review.comment")
-          ) { _ in viewer.comment(span) })
-      }
-      if let attach = review.attach {
-        actions.append(
-          UIAction(
-            title: "Attach to Agent", image: UIImage(systemName: "paperclip"),
-            identifier: .init("workspace.review.attach")
-          ) { _ in attach(span) })
-      }
-      if let ask = review.ask {
-        actions.append(
-          UIAction(
-            title: "Ask About This", image: UIImage(systemName: "questionmark.bubble"),
-            identifier: .init("workspace.review.ask")
-          ) { _ in ask(span) })
+      guard let commands = viewer.reviewCommands(for: line) else { return actions }
+      actions += commands.actions.map { command in
+        UIAction(
+          title: String(localized: command.title), image: UIImage(systemName: command.symbol),
+          identifier: .init(command.id)
+        ) { _ in command.perform() }
       }
       actions.append(
         UIAction(title: "Copy Line", image: UIImage(systemName: "doc.on.doc")) { _ in
-          WorkspacePlatform.copy(span.text)
+          WorkspacePlatform.copy(commands.span.text)
         })
       return actions
     }

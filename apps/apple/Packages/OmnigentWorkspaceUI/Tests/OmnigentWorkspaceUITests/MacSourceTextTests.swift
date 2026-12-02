@@ -54,6 +54,67 @@
       #expect(text.selectedRange() == range)
       #expect(text.isSelectable && !text.isEditable)
     }
+    @Test("Source review menus preserve native selection, comment identity and current permissions")
+    func reviewMenuCommands() async throws {
+      SystemSideEffects.install()
+      SystemSideEffects.reset()
+      let spy = ReviewSpy()
+      let file = TextPreview(text: "🧩\r\n\r\nfin 🐈\r\n", lineCount: 3)
+      var review = ReviewFixtures.context(
+        comments: [
+          ReviewFixtures.comment("first", line: 3, body: "Same title"),
+          ReviewFixtures.comment("second", line: 3, body: "Same title"),
+        ], spy: spy)
+      var chosen = ""
+      var requested: FileTextSpan?
+      let view = CodeTextView(
+        preview: file, markedLine: nil, path: "Samples/Source.swift", review: review,
+        comment: { requested = $0 }, showComment: { chosen = $0 })
+      let screen = OffscreenWindow(view, width: 300, height: 180)
+      defer { screen.close() }
+      await flush(screen)
+      let text = try #require(screen.allViews.compactMap { $0 as? NSTextView }.first)
+      let selection = NSRange(location: 0, length: 8)
+      text.setSelectedRange(selection)
+      let menu = try sourceMenu(3, in: text, screen: screen)
+      let group = try #require(menu.item(withTitle: "Show Comment")?.submenu)
+      #expect(group.items.map(\.title) == ["Same title", "Same title"])
+      group.performActionForItem(at: 1)
+      #expect(chosen == "second")
+      try screen.choose("Comment", in: menu)
+      try screen.choose("Attach to Agent", in: menu)
+      try screen.choose("Ask About This", in: menu)
+      try screen.choose("Copy Line", in: menu)
+      let span = try #require(FileTextSpan.line(3, in: file.text, path: view.path))
+      #expect(requested == span && spy.attached == [span] && spy.asked == [span])
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == span.text)
+      #expect(text.selectedRange() == selection)
+      let attach = try #require(menu.item(withTitle: "Attach to Agent"))
+      #expect(attach.accessibilityIdentifier() == "workspace.review.attach")
+      review.canComment = false
+      review.attach = nil
+      review.ask = nil
+      screen.host.rootView = CodeTextView(
+        preview: file, markedLine: nil, path: view.path, review: review)
+      await flush(screen)
+      let blank = try sourceMenu(2, in: text, screen: screen)
+      #expect(blank.items.map(\.title) == ["Copy Line"])
+      try screen.choose("Copy Line", in: blank)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string)?.isEmpty == true)
+    }
+
+    private func sourceMenu(_ line: Int, in text: NSTextView, screen: OffscreenWindow<CodeTextView>)
+      throws -> NSMenu
+    {
+      let element = try #require(
+        text.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }.first {
+          $0.accessibilityIdentifier() == "workspace.code.line.\(line)"
+        })
+      let frame = screen.host.convert(
+        screen.window.convertFromScreen(element.accessibilityFrame()), from: nil)
+      return try #require(try screen.contextMenu(at: CGPoint(x: frame.midX, y: frame.midY)))
+    }
+
     @Test("revealing a line scrolls a long file to it")
     func revealScrolls() async throws {
       let text = (1...500).map { $0 == 1 ? String(repeating: "wide ", count: 70) : "row-\($0)" }
