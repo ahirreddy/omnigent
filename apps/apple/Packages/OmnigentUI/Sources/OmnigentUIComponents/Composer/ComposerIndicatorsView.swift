@@ -229,7 +229,11 @@ private struct SubagentsButton: View {
     .accessibilityHint("Lists them; choosing one opens it")
     .accessibilityIdentifier("composer-subagents")
     .popover(isPresented: $isShown, arrowEdge: .top) {
-      IndicatorList(label: summary) { SubagentRows(children: indicators.subagents, open: choose) }
+      #if os(macOS)
+        MacComposerSubagentList(children: indicators.subagents, label: summary, open: choose)
+      #else
+        IndicatorList(label: summary) { SubagentRows(children: indicators.subagents, open: choose) }
+      #endif
     }
   }
 

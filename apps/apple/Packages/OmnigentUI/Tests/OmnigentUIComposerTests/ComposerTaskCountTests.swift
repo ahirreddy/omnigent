@@ -17,7 +17,8 @@
   extension OffscreenWindow {
     /// The enabled buttons in the open popover, top to bottom, in its window.
     fileprivate func popoverButtonFrames() -> [CGRect] {
-      popoverViews.filter { String(describing: Swift.type(of: $0)) == "KeyViewProxy" }
+      popoverViews.compactMap { ($0 as? MacSubagentRow)?.button }
+        .filter(\.isEnabled)
         .map { $0.convert($0.bounds, to: nil) }
         .sorted { $0.midY > $1.midY }
     }
@@ -95,6 +96,53 @@
       model.state.tray?.indicators.subagents = []
       #expect(MainLoop.settle(until: { screen.popoverWindow == nil }))
       #expect(screen.chips.isEmpty)
+    }
+
+    @Test(
+      "The scrolled sub-agent list keeps row identity and routes the current child action",
+      arguments: [false, true])
+    func scrolledSubagents(keyboard: Bool) throws {
+      var tray = subagentTray
+      tray.indicators.subagents = (0..<100).map { child(String($0), .working, agent: "Tool") }
+      let model = ComposerScreenModel(state: ComposerViewState(tray: tray))
+      let screen = openComposer(model, log.actions)
+      defer { screen.close() }
+      _ = try openList(screen)
+      let table = try #require(screen.popoverViews.compactMap { $0 as? NSTableView }.first)
+      #expect(table.numberOfRows == 100 && screen.popoverButtonFrames().count < 20)
+      table.scrollRowToVisible(99)
+      table.selectRowIndexes(IndexSet(integer: 99), byExtendingSelection: false)
+      let row = try #require(
+        table.view(atColumn: 0, row: 99, makeIfNecessary: true) as? MacSubagentRow)
+      #expect(row.button.accessibilityIdentifier() == "composer-subagent-99")
+      model.state.tray?.indicators.subagents[99].status = .needsYou
+      model.state.tray?.indicators.subagents[99].statusLabel = "Waiting for review"
+      #expect(
+        MainLoop.settle(until: { row.button.accessibilityLabel() == "Agent 99, Waiting for review" }
+        ))
+      #expect(
+        table.view(atColumn: 0, row: 99, makeIfNecessary: false) === row && table.selectedRow == 99)
+      model.state.tray?.indicators.subagents.removeFirst()
+      #expect(MainLoop.settle(until: { table.numberOfRows == 99 && table.selectedRow == 98 }))
+      let shifted = try #require(
+        table.view(atColumn: 0, row: 98, makeIfNecessary: true) as? MacSubagentRow)
+      #expect(shifted.button.accessibilityIdentifier() == "composer-subagent-99")
+      if keyboard {
+        let window = try #require(screen.popoverWindow)
+        try #require(window.makeFirstResponder(table))
+        let event = try #require(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36))
+        screen.send(event, to: window)
+      } else {
+        #expect(shifted.button.accessibilityPerformPress())
+      }
+      #expect(log.events == ["subagent:99"])
+      #expect(MainLoop.settle(until: { screen.popoverWindow == nil }))
     }
 
     @Test("a failure, a request and plain work each tint the count their own way")
