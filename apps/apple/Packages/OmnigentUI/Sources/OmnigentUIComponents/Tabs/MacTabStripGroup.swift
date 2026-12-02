@@ -191,12 +191,11 @@
 
     func menu(for id: String) -> NSMenu? {
       guard let strip, let tab = strip.tabs.first(where: { $0.id == id }) else { return nil }
-      let items = TabContextMenu(
+      return TabContextMenu(
         tab: tab, actions: strip.actions,
         canCloseToRight: !tab.isPinned && tab.id != strip.tabs.last?.id, isSplit: strip.isSplit,
-        numberedPanes: strip.numberedPanes)
-      return NSHostingMenu(
-        rootView: items.environment(\.copyWithConfirmation, environment.copyWithConfirmation))
+        numberedPanes: strip.numberedPanes
+      ).macMenu(copy: environment.copyWithConfirmation)
     }
 
     func globalLocation(_ event: NSEvent) -> CGPoint {

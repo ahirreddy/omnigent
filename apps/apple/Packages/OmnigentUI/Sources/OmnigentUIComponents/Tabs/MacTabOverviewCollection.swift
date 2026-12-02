@@ -98,13 +98,12 @@
         }
         item.card.tabMenu = { [weak self] in
           guard let self, case .tab(let tab) = self.byID[id] else { return nil }
-          return NSHostingMenu(
-            rootView: TabContextMenu(
-              tab: tab, actions: self.parent.actions,
-              canCloseToRight: self.parent.state.unpinned.last?.id != tab.id,
-              isSplit: self.parent.state.split != nil,
-              numberedPanes: self.parent.state.numberedPanes
-            ).environment(\.self, self.environment))
+          return TabContextMenu(
+            tab: tab, actions: self.parent.actions,
+            canCloseToRight: self.parent.state.unpinned.last?.id != tab.id,
+            isSplit: self.parent.state.split != nil,
+            numberedPanes: self.parent.state.numberedPanes
+          ).macMenu(copy: self.environment.copyWithConfirmation)
         }
       }
 

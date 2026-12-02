@@ -48,8 +48,9 @@
     func scrollReuse() throws {
       let tabs = (0..<300).map { TabFixture.tab("page\($0)") }
       let state = TabsState(tabs: tabs, selectedID: "page299")
+      let spy = TabSpy()
       let screen = OffscreenWindow(
-        TabOverviewSheet(state: state, actions: TabSpy().actions) {}, width: 550, height: 440)
+        TabOverviewSheet(state: state, actions: spy.actions) {}, width: 550, height: 440)
       defer { screen.close() }
       let collection = try #require(screen.allViews.compactMap { $0 as? NSCollectionView }.first)
       #expect(collection.numberOfItems(inSection: 0) == tabs.count + 1)
@@ -60,6 +61,10 @@
       let item = try #require(collection.item(at: path) as? MacOverviewItem)
       #expect(item.card.accessibilityIdentifier() == "tab-overview-row-page299")
       #expect(item.card.isAccessibilitySelected())
+      let menu = try #require(try screen.contextMenu(of: item.card))
+      #expect(menu.item(withTitle: "Close Tabs to the Right")?.isEnabled == false)
+      try screen.choose("Pin Tab", in: menu)
+      #expect(spy.calls == ["pin page299 true"])
     }
   }
 #endif

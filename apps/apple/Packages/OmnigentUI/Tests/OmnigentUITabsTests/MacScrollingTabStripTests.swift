@@ -33,6 +33,36 @@
       #expect(icon.subviews.count == 4 && marks.filter { !$0.isHidden }.count == 1)
     }
 
+    @Test("The tab menu dispatches numbered pane commands and respects unavailable actions")
+    func paneCommands() throws {
+      var chat = TabFixture.tab("chat", isClosable: false)
+      chat.viewMode = .chat
+      var target = TabFixture.tab("target")
+      target.paneNumber = 2
+      let spy = TabSpy()
+      var actions = spy.actions
+      actions.showTabInPane = { spy.calls.append("show \($0) in \($1)") }
+      let rail = MacTabStripGroupView(frame: .zero)
+      rail.update(
+        MacTabStripGroup(
+          tabs: [target, chat], activeID: chat.id, isFocused: true, isSplit: true,
+          isInTitlebar: false, numberedPanes: [target], actions: actions, drag: nil, origin: .zero,
+          dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in }, pinned: false),
+        environment: EnvironmentValues())
+      let menu = try #require(rail.buttons.last?.currentMenu())
+      menu.update()
+      #expect(menu.item(withTitle: "Close Tab")?.isEnabled == false)
+      #expect(menu.item(withTitle: "Close Tabs to the Right")?.isEnabled == false)
+      let mode = try #require(menu.item(withTitle: "Show Terminal"))
+      #expect(mode.accessibilityIdentifier() == "tab-menu-view-mode")
+      #expect(mode.image != nil)
+      let panes = try #require(menu.item(withTitle: "Show in Pane")?.submenu)
+      #expect(panes.items.map(\.title) == ["Pane 2 · Target"])
+      panes.performActionForItem(at: 0)
+      menu.performActionForItem(at: menu.index(of: mode))
+      #expect(spy.calls == ["show chat in target", "view chat terminal"])
+    }
+
     @Test("Reveal moves only far enough to show the tab and clamps both ends")
     func revealTab() {
       func origin(_ current: CGFloat, _ start: CGFloat?, width: CGFloat = 140) -> CGFloat {
