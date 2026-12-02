@@ -41,7 +41,12 @@ struct SourceCommentMark: Equatable {
 
   /// Resolves only links assigned to this line's own comment ranges.
   static func comment(for url: URL, in marks: [Self]) -> String? {
-    guard url.scheme == scheme, let index = Int(url.path()), marks.indices.contains(index) else {
+    // These links have an opaque resource identifier; URL.path() can be empty.
+    let prefix = scheme + ":"
+    let reference = url.absoluteString
+    guard reference.hasPrefix(prefix), let index = Int(reference.dropFirst(prefix.count)),
+      marks.indices.contains(index), reference == "\(prefix)\(index)"
+    else {
       return nil
     }
     return marks[index].id

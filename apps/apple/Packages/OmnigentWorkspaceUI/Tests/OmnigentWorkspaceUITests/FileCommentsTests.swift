@@ -94,6 +94,13 @@ struct FileCommentsTests {
       SourceCommentMark.comment(for: $0, in: row)
     }
     #expect(links == ["first", "second"])
+    for invalid in [
+      "other:0", "workspace-comment://0", "workspace-comment:+0", "workspace-comment:2",
+      "workspace-comment:0?line=2",
+    ] {
+      let url = try #require(URL(string: invalid))
+      #expect(SourceCommentMark.comment(for: url, in: row) == nil)
+    }
     let addressed = SourceCommentMark.lines(lines, comments: [sent], selected: sent.id)
     #expect(addressed[1] == [.init(id: "sent", columns: 0..<3)])
   }

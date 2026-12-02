@@ -157,11 +157,8 @@
         self?.selection?.endSelection()
         self?.selection = selected
       }
-      cell.openLink = { [weak self] url in
-        if let id = SourceCommentMark.comment(for: url, in: rowMarks) {
-          self?.state?.viewer.showComment(id)
-        }
-      }
+      cell.commentMarks = rowMarks
+      cell.showComment = { [weak self] id in self?.state?.viewer.showComment(id) }
       cell.openComment = { [weak self] in
         guard let self, let first = self.comments[number]?.first else { return }
         self.state?.viewer.showComment(first.id)

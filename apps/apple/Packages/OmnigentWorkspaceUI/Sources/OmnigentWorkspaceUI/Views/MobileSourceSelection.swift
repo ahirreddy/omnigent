@@ -27,7 +27,8 @@
     private(set) var editor: UITextView?
     private var gutter: CGFloat = 0
     private var number: UInt64?
-    var openLink: ((URL) -> Void)?
+    var commentMarks: [SourceCommentMark] = []
+    var showComment: ((String) -> Void)?
     var openComment: (() -> Void)?
     var reviewActions: (() -> [UIMenuElement])?
     var focus: ((MobileSourceCell) -> Void)?
@@ -144,7 +145,26 @@
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
     ) -> UIAction? {
       guard case .link(let url) = textItem.content else { return defaultAction }
-      return UIAction { [weak self] _ in self?.openLink?(url) }
+      return linkAction(url, range: textItem.range, in: textView)
+    }
+
+    func linkAction(_ url: URL, range: NSRange, in sender: UITextView) -> UIAction? {
+      guard let id = comment(for: url, range: range, in: sender) else { return nil }
+      return UIAction { [weak self, weak sender] _ in
+        guard let self, let sender, comment(for: url, range: range, in: sender) == id else {
+          return
+        }
+        showComment?(id)
+      }
+    }
+
+    private func comment(for url: URL, range: NSRange, in sender: UITextView) -> String? {
+      guard editor === sender, let source = sender.attributedText,
+        range.location >= 0, range.location < source.length, range.length > 0,
+        range.length <= source.length - range.location,
+        unsafe source.attribute(.link, at: range.location, effectiveRange: nil) as? URL == url
+      else { return nil }
+      return SourceCommentMark.comment(for: url, in: commentMarks)
     }
 
     func textView(
