@@ -1,0 +1,69 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  /// The form owns scrolling. Resource changes update the affected header and keep its button.
+  final class MacInspectorResourceColumn: NSView {
+    private var headers: [MacInspectorResourceHeader] = []
+    private var cells: [MacInspectorResourceCell] = []
+    private var direction: LayoutDirection = .leftToRight
+    private var toggle: ((String) -> Void)?
+    private var measured: [CGFloat: Layout] = [:]
+    private struct Layout {
+      let rows: [MacInspectorResourceGeometry]
+      let height: CGFloat
+    }
+    override var isFlipped: Bool { true }
+
+    func show(
+      _ next: [MacInspectorResourceHeader], direction: LayoutDirection,
+      toggle: @escaping (String) -> Void
+    ) {
+      self.toggle = toggle
+      guard headers != next || self.direction != direction else { return }
+      self.direction = direction
+      var previous = Dictionary(
+        zip(headers.map(\.id), cells), uniquingKeysWith: { first, _ in first })
+      headers = next
+      let rows = next.enumerated().map { index, header in
+        let existing = previous.removeValue(forKey: header.id)
+        let cell = existing ?? MacInspectorResourceCell()
+        cell.showsSeparator = index + 1 < next.count
+        cell.show(header, rtl: direction == .rightToLeft) { [weak self] id in self?.toggle?(id) }
+        if existing == nil { addSubview(cell) }
+        return cell
+      }
+      for cell in previous.values { cell.removeFromSuperview() }
+      cells = rows
+      let accessible: [NSView] = cells.map { $0.button.isEnabled ? $0.button : $0 }
+      setAccessibilityChildren(accessible)
+      setAccessibilityChildrenInNavigationOrder(accessible)
+      measured.removeAll(keepingCapacity: true)
+      needsLayout = true
+    }
+
+    func height(at width: CGFloat) -> CGFloat { layout(at: width).height }
+
+    private func layout(at width: CGFloat) -> Layout {
+      if let cached = measured[width] { return cached }
+      let rows = headers.map {
+        MacInspectorResourceGeometry($0, width: width, rtl: direction == .rightToLeft)
+      }
+      let result = Layout(rows: rows, height: rows.reduce(0) { $0 + $1.height })
+      if measured.count >= 3 { measured.removeAll(keepingCapacity: true) }
+      measured[width] = result
+      return result
+    }
+
+    override func layout() {
+      super.layout()
+      let layout = layout(at: bounds.width)
+      var top: CGFloat = 0
+      for (cell, row) in zip(cells, layout.rows) {
+        cell.frame = CGRect(x: 0, y: top, width: bounds.width, height: row.height)
+        cell.geometry = row
+        top += row.height
+      }
+    }
+  }
+#endif

@@ -187,9 +187,7 @@ public struct SessionInspectorView: View {
     }
     if !environment.isEmpty {
       Section("Environment") {
-        ForEach(environment) { section in
-          SectionDisclosure(section: section)
-        }
+        sectionRows(environment)
       }
     }
   }
@@ -201,9 +199,17 @@ public struct SessionInspectorView: View {
     }
     if !others.isEmpty {
       Section("Other") {
-        ForEach(others) { SectionDisclosure(section: $0) }
+        sectionRows(others)
       }
     }
+  }
+
+  @ViewBuilder private func sectionRows(_ sections: [EventSection]) -> some View {
+    #if os(macOS)
+      MacInspectorResourceList(sections: sections)
+    #else
+      ForEach(sections) { SectionDisclosure(section: $0) }
+    #endif
   }
 
   @ViewBuilder private var lifecycleSection: some View {
@@ -297,15 +303,16 @@ private struct StatusDotLabelStyle: LabelStyle {
 }
 
 /// A section the inspector has no dedicated view for: title, summary and details.
-private struct SectionDisclosure: View {
+struct SectionDisclosure: View {
   let section: EventSection
+  var expansion: Binding<Bool>?
   @State private var isExpanded = false
 
   var body: some View {
     if section.details.isEmpty {
       LabeledContent(section.title, value: section.summary)
     } else {
-      DisclosureGroup(isExpanded: $isExpanded) {
+      DisclosureGroup(isExpanded: expansion ?? $isExpanded) {
         DetailSectionsView(sections: section.details, rowID: section.id)
       } label: {
         LabeledContent(section.title, value: section.summary)

@@ -150,10 +150,11 @@
       ])
       defer { screen.close() }
       #expect(try screen.shows("Environment"))
-      #expect(try screen.shows("Read only"))
-      #expect(try screen.shows("2 servers"))
-      #expect(try screen.shows("Waiting"))
-      #expect(try screen.shows("1 file"))
+      let cells = screen.allViews.compactMap { $0 as? MacInspectorResourceCell }
+      #expect(
+        Set(cells.compactMap { $0.accessibilityLabel() }) == [
+          "Sandbox, Read only", "MCP, 2 servers", "Terminal, Waiting", "Data, 1 file",
+        ])
       #expect(try !screen.shows("Other"))
     }
 
@@ -167,10 +168,12 @@
       ])
       defer { screen.close() }
       #expect(try screen.shows("Other"))
-      #expect(try screen.shows("Custom"))
-      #expect(try screen.shows("More"))
+      let cells = screen.allViews.compactMap { $0 as? MacInspectorResourceCell }
+      #expect(cells.contains { $0.accessibilityLabel() == "Custom, Value" })
+      let button = try #require(
+        cells.map(\.button).first { $0.accessibilityLabel() == "Detailed, More" })
       #expect(try !screen.shows("Inner text"))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.click(button)
       screen.settle(0.1)
       #expect(try screen.shows("Inner text"))
     }
