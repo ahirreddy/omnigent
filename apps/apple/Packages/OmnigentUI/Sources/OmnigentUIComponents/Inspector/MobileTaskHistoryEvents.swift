@@ -22,7 +22,8 @@
 
   final class MobileTaskHistoryDocument: UIView {
     let content = TaskHistoryEventLayout()
-    private let canvas = TaskHistoryCanvas()
+    private var canvases: [Int: TaskHistoryCanvas] = [:]
+    private let pageHeight: CGFloat = 384
     private weak var scroll: UIScrollView?
     private var observation: NSKeyValueObservation?
     private var accessible = BoundedCache<Int, TaskHistoryEventElement>(limit: 64)
@@ -31,11 +32,6 @@
     override init(frame: CGRect) {
       super.init(frame: frame)
       clipsToBounds = true
-      canvas.document = self
-      canvas.isOpaque = false
-      canvas.isUserInteractionEnabled = false
-      canvas.isAccessibilityElement = false
-      addSubview(canvas)
     }
 
     @available(*, unavailable)
@@ -48,7 +44,7 @@
       rtl = direction
       invalidateIntrinsicContentSize()
       setNeedsLayout()
-      canvas.setNeedsDisplay()
+      for canvas in canvases.values { canvas.setNeedsDisplay() }
     }
 
     override func didMoveToWindow() {
@@ -78,22 +74,35 @@
       let viewport =
         scroll.map { convert($0.bounds, from: $0) } ?? convert(window.bounds, from: window)
       let visible = viewport.intersection(bounds)
-      // Scroll within the painted band without redrawing the document for every drag increment.
-      if !visible.isNull, canvas.frame.width == bounds.width, canvas.frame.contains(visible) {
-        return
+      guard !visible.isEmpty, !visible.isNull else { return }
+      let first = Int(floor(visible.minY / pageHeight))
+      let last = max(first, Int(ceil(visible.maxY / pageHeight)) - 1)
+      // Retain adjacent painted pages so reversing a drag can reuse them.
+      for (index, canvas) in canvases where index < first - 1 || index > last + 1 {
+        canvas.removeFromSuperview()
+        canvases.removeValue(forKey: index)
       }
-      let region =
-        visible.isNull
-        ? .null : viewport.insetBy(dx: 0, dy: -viewport.height / 3).intersection(bounds)
-      let next =
-        region.isNull
-        ? CGRect.zero
-        : CGRect(
-          x: 0, y: floor(region.minY),
-          width: bounds.width, height: ceil(region.maxY) - floor(region.minY))
-      if canvas.frame != next {
-        canvas.frame = next
-        canvas.setNeedsDisplay()
+      for index in first...last {
+        let canvas: TaskHistoryCanvas
+        if let existing = canvases[index] {
+          canvas = existing
+        } else {
+          canvas = TaskHistoryCanvas()
+          canvas.document = self
+          canvas.isOpaque = false
+          canvas.isUserInteractionEnabled = false
+          canvas.isAccessibilityElement = false
+          canvases[index] = canvas
+          addSubview(canvas)
+        }
+        let origin = CGFloat(index) * pageHeight
+        let next = CGRect(
+          x: 0, y: origin, width: bounds.width,
+          height: min(pageHeight, max(0, bounds.height - origin)))
+        if canvas.frame != next {
+          canvas.frame = next
+          canvas.setNeedsDisplay()
+        }
       }
     }
 

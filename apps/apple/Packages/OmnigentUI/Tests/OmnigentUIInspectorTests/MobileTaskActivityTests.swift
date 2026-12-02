@@ -46,9 +46,7 @@
       await screen.settle()
       let before = document.convert(item.accessibilityFrameInContainerSpace, to: screen.window)
       #expect(screen.window.bounds.intersects(before))
-      let canvas = try #require(document.subviews.first)
-      #expect(canvas.bounds.height <= 2 * table.bounds.height + 2)
-      #expect(document.bounds.height > canvas.bounds.height * 3)
+      try checkPageReuse(document, in: table)
       plan.task.history[70].text = "Updated on stream"
       plan.task.history.append(
         TaskHistoryLine(
@@ -68,6 +66,25 @@
       close.sendActions(for: .touchUpInside)
       await screen.settle()
       #expect(table.numberOfRows(inSection: 0) == 2)
+    }
+
+    private func checkPageReuse(_ document: MobileTaskHistoryDocument, in table: UITableView) throws
+    {
+      let origin = table.contentOffset
+      let visible = document.convert(table.bounds, from: table)
+      let page = try #require(
+        document.subviews.first { $0.frame.contains(CGPoint(x: 2, y: visible.midY)) })
+      let pageHeight = page.bounds.height
+      #expect(pageHeight > 0 && pageHeight < table.bounds.height)
+      #expect(document.bounds.height > pageHeight * 6)
+      let limit = Int(ceil(table.bounds.height / max(1, pageHeight))) + 3
+      for (index, delta) in [pageHeight, 0, 3 * pageHeight, 6 * pageHeight, 0].enumerated() {
+        let offset = min(origin.y + delta, table.contentSize.height - table.bounds.height)
+        table.setContentOffset(CGPoint(x: origin.x, y: offset), animated: false)
+        table.layoutIfNeeded()
+        #expect(document.subviews.count <= limit)
+        if index < 2 { #expect(document.subviews.contains(page)) }
+      }
     }
 
     private struct Reader: View {
