@@ -91,20 +91,10 @@ public struct ChangedFilesList: View {
       MacChangedFilesTable(
         files: files, selection: $model.selection, source: source, actions: actions)
     #else
-      List(files, selection: $model.selection) { file in
-        ChangedFileRow(file: file)
-          .modifier(
-            WorkspaceRowDownload(
-              path: file.status == .deleted ? nil : file.path, download: actions.download)
-          )
-          .tag(file.path)
-          .contextMenu {
-            PathMenu(
-              path: file.path, source: source, actions: actions, isFile: file.status != .deleted
-            )
-          }
-      }
-      .listStyle(.plain)
+      MobileChangedFilesTable(
+        files: files, selection: model.selection, select: { model.selection = $0 },
+        move: model.moveSelection(by:),
+        source: source, actions: actions)
     #endif
   }
 
@@ -128,35 +118,6 @@ private struct ChangeSummary: View {
     .foregroundStyle(.secondary)
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
-  }
-}
-
-private struct ChangedFileRow: View {
-  let file: ChangedFile
-
-  var body: some View {
-    HStack(spacing: 8) {
-      ChangeBadge(status: file.status)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(WorkspacePaths.name(of: file.path))
-          .font(.system(size: 12))
-          .strikethrough(file.status == .deleted)
-          .lineLimit(1)
-        let directory = WorkspacePaths.directory(of: file.path)
-        if !directory.isEmpty {
-          Text(directory)
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.head)
-        }
-      }
-      Spacer(minLength: 4)
-      LineCounts(added: file.linesAdded, removed: file.linesRemoved)
-    }
-    .padding(.vertical, 2)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(file.status.label) \(file.path)")
   }
 }
 

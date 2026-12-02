@@ -25,11 +25,9 @@
     }
   }
 
-  final class MobileSearchController: UITableViewController {
+  final class MobileSearchController: MobileWorkspaceTableController {
     private var page: MobileSearchResultsTable?
     private var scheme: ColorScheme = .light
-    private var viewportHeight: CGFloat = 0
-    private var pendingReveal = false
     private var locations: [String: IndexPath] = [:]
     private var files: [ContentSearchFile] { page?.result.files ?? [] }
 
@@ -111,41 +109,9 @@
         if tableView.indexPathForSelectedRow != index {
           tableView.selectRow(at: index, animated: false, scrollPosition: .none)
         }
-        if reveal {
-          if viewportHeight > 0 {
-            scrollIntoView(index)
-          } else {
-            pendingReveal = true
-            view.setNeedsLayout()
-          }
-        }
+        if reveal { revealSelection(at: index) }
       } else if let old = tableView.indexPathForSelectedRow {
         tableView.deselectRow(at: old, animated: false)
-      }
-    }
-
-    override func viewDidLayoutSubviews() {
-      super.viewDidLayoutSubviews()
-      let viewport = tableView.bounds.inset(by: tableView.adjustedContentInset)
-      let previousHeight = viewportHeight
-      viewportHeight = viewport.height
-      guard viewport.height > 0, let index = tableView.indexPathForSelectedRow else { return }
-      // A newly presented keyboard can shrink the table after selection was already revealed.
-      let row = tableView.rectForRow(at: index)
-      let wasVisible = row.minY < viewport.minY + previousHeight && row.maxY > viewport.minY
-      if pendingReveal || (viewport.height < previousHeight && wasVisible) {
-        pendingReveal = false
-        scrollIntoView(index)
-      }
-    }
-
-    private func scrollIntoView(_ index: IndexPath) {
-      let viewport = tableView.bounds.inset(by: tableView.adjustedContentInset)
-      let row = tableView.rectForRow(at: index)
-      if row.minY < viewport.minY + tableView.sectionHeaderHeight {
-        tableView.scrollToRow(at: index, at: .top, animated: false)
-      } else if row.maxY > viewport.maxY {
-        tableView.scrollToRow(at: index, at: .bottom, animated: false)
       }
     }
 
