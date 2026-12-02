@@ -56,6 +56,11 @@
       #expect(host.tab == .changes)
       #expect(host.selectedDocument == nil)
       #expect(changes.isAccessibilitySelected())
+      #expect(requests.accessibilityPerformPress())
+      screen.settle()
+      #expect(host.tab == .pullRequests)
+      #expect(requests.isAccessibilitySelected())
+      #expect(!changes.isAccessibilitySelected())
     }
 
     @Test(

@@ -73,7 +73,7 @@
       defer { screen.close() }
       try screen.clickFullScreen()
       // The cover's own Files tab is at the window's left, over the conversation.
-      #expect(screen.controlFrames.first?.minX == 10)
+      #expect(screen.inspectorControlFrames.first?.minX == 10)
       #expect(screen.sideColumnCollapsed)
       // Reading asks the new cover for its labels; they're there by the next read.
       _ = try screen.shownText()
@@ -147,8 +147,8 @@
 
     /// Clicks the panel's full screen button: the last control of its tab row.
     fileprivate func clickFullScreen() throws {
-      let lastInRow = controlFrames.lastIndex { $0.minY < 40 }
-      try clickControl(at: #require(lastInRow))
+      let lastInRow = inspectorControlFrames.lastIndex { $0.minY < 40 }
+      try clickInspectorControl(at: #require(lastInRow))
     }
   }
 #endif

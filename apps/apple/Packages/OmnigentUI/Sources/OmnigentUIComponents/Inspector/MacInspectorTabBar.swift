@@ -55,7 +55,7 @@
       })
 
     private var tabs: [InspectorTab] = []
-    private var buttons: [InspectorTab: NSButton] = [:]
+    private var buttons: [InspectorTab: MacInspectorTabButton] = [:]
     private var selection: InspectorTab?
     private var select: ((InspectorTab) -> Void)?
     private var palette: Palette?
@@ -103,10 +103,7 @@
         if changedTabs || styleChanged || (previous == tab) != (selected == tab) {
           let active = selected == tab
           let color = NSColor(active ? colors.primary : colors.secondary)
-          button.attributedTitle = NSAttributedString(
-            string: tab.shortTitle,
-            attributes: [.font: active ? Self.selectedFont : Self.font, .foregroundColor: color])
-          button.contentTintColor = color
+          button.updateFace(font: active ? Self.selectedFont : Self.font, color: color)
           button.setAccessibilitySelected(active)
         }
       }
@@ -140,9 +137,10 @@
     }
 
     private func makeButton(for tab: InspectorTab) -> NSButton {
-      let button = NSButton(title: tab.shortTitle, target: self, action: #selector(activate(_:)))
+      let button = MacInspectorTabButton(
+        title: tab.shortTitle, target: self, action: #selector(activate(_:)))
       button.isBordered = false
-      button.image = NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil)
+      if !showsTitles { button.showSymbol(tab.systemImage) }
       button.imagePosition = showsTitles ? .noImage : .imageOnly
       button.setAccessibilityIdentifier("inspector-tab-\(tab.rawValue)")
       buttons[tab] = button
@@ -162,7 +160,10 @@
       var start = spacing
       for (index, tab) in tabs.enumerated() {
         guard let button = buttons[tab] else { continue }
-        if titles != showsTitles { button.imagePosition = titles ? .noImage : .imageOnly }
+        if titles != showsTitles {
+          if !titles { button.showSymbol(tab.systemImage) }
+          button.imagePosition = titles ? .noImage : .imageOnly
+        }
         let end =
           titles
           ? start + (Self.widths[tab] ?? 0)
@@ -194,6 +195,46 @@
         NSBezierPath(roundedRect: button.frame, xRadius: radius, yRadius: radius).fill()
         NSGraphicsContext.restoreGraphicsState()
       }
+    }
+  }
+
+  /// Draw wide labels without constructing AppKit’s image and title subviews for every tab.
+  private final class MacInspectorTabButton: NSButton {
+    private var face: NSAttributedString?
+    private var textSize = NSSize.zero
+
+    func updateFace(font: NSFont, color: NSColor) {
+      let label = NSAttributedString(
+        string: title, attributes: [.font: font, .foregroundColor: color])
+      face = label
+      textSize = label.size()
+      contentTintColor = color
+      needsDisplay = true
+    }
+
+    func showSymbol(_ name: String) {
+      if image == nil { image = NSImage(systemSymbolName: name, accessibilityDescription: nil) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      guard imagePosition == .noImage, let face else {
+        super.draw(dirtyRect)
+        return
+      }
+      if isHighlighted {
+        NSColor.labelColor.withAlphaComponent(0.08).setFill()
+        drawFocusRingMask()
+      }
+      face.draw(
+        at: NSPoint(
+          x: (bounds.width - textSize.width) * 0.5, y: (bounds.height - textSize.height) * 0.5))
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() {
+      NSBezierPath(
+        roundedRect: bounds, xRadius: Theme.Radius.small - 2, yRadius: Theme.Radius.small - 2
+      ).fill()
     }
   }
 #endif
