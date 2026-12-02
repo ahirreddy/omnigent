@@ -9,6 +9,44 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptTableScrollingTests {
+    @Test("Warming older rows preserves the same text under the viewport")
+    func warmingKeepsViewport() async throws {
+      func turns(_ range: Range<Int>) -> [Row] {
+        range.flatMap { turn in
+          [
+            TranscriptFixture.user("u\(turn)", "Please check step \(turn)"),
+            TranscriptFixture.answer(
+              "a\(turn)",
+              "## Update \(turn)\n\nThe answer has a paragraph of ordinary scrolling text.",
+              responseID: "r\(turn)"),
+          ]
+        }
+      }
+      let source = LiveRowsSource(turns(100..<125))
+      let conversation = LiveConversation.rowless(hasMore: true)
+      let (driver, controller) = try await screen(conversation, rows: source, renderer: .textKit)
+      source.prepend(turns(0..<100))
+      try #require(await driver.screen.waitUntil { controller.model.index(of: "u0") != nil })
+      controller.jumpToLatest()
+      defer { driver.screen.close() }
+      let table = controller.tableView
+      let clip = controller.clipView
+      let start = driver.offset
+      for _ in 0..<100 {
+        controller.isAdjusting = true
+        clip.scroll(to: NSPoint(x: 0, y: max(controller.minimumOffset, clip.bounds.minY - 160)))
+        controller.isAdjusting = false
+        let center = NSPoint(x: 1, y: clip.bounds.midY)
+        let row = table.row(at: center)
+        guard row >= 0 else { continue }
+        let before = center.y - table.rect(ofRow: row).minY
+        controller.prewarmFromViewport()
+        let after = clip.bounds.midY - table.rect(ofRow: row).minY
+        try #require(abs(before - after) < 1, "Prewarming moved row \(row) by \(after - before) pt")
+      }
+      #expect(start - driver.offset > 2_000)
+    }
+
     @Test("Replacing and detaching the native list routes only its current session's updates")
     func nativeUpdatesSwitchAndDetach() async throws {
       let source = LiveRowsSource([TranscriptFixture.user("first")])

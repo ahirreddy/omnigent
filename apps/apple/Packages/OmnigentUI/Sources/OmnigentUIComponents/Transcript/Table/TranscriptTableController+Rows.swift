@@ -27,6 +27,11 @@
             tableView.insertRows(at: IndexSet(integersIn: change.inserted), withAnimation: [])
           }
           tableView.endUpdates()
+          // Cache the model's inexpensive height estimates before restoring the reader. An
+          // offscreen rect query during a scroll can otherwise shift already visible rows.
+          if tableView.defersPrependViewport {
+            for row in change.inserted { _ = tableView.rect(ofRow: row) }
+          }
         }
         if !change.removed.isEmpty { pool.keep { model.index(of: $0) != nil } }
         prefetchCursor = nil
