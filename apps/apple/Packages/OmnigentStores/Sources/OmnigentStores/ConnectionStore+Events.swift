@@ -59,7 +59,7 @@ extension ConnectionStore {
 
   /// Returns once every event the core has sent by now is applied. The core changes a row
   /// before it answers a call, and the answer can overtake that event on its way here.
-  func eventsSentSoFarApplied() async {
+  public func eventsSentSoFarApplied() async {
     let target = relay.eventsSent
     guard eventsApplied < target else { return }
     await withCheckedContinuation { eventWaiters.append((target, $0)) }

@@ -13,6 +13,8 @@ public import OmnigentStores
 /// listener, the sheet, a refused start) become the sign-in screen's banner.
 @Observable
 public final class SignInController {
+  private var pendingConnection: (id: UUID, server: String)?
+
   /// The store this controller signs in.
   public let store: ConnectionStore
   /// The servers the picker offers.
@@ -107,7 +109,12 @@ public final class SignInController {
 
   private var phase: SignInPhase {
     let phase = SignInPhase(store.phase, method: method)
-    guard let flowError else { return phase }
+    guard let flowError else {
+      if case .disconnected = phase, let pendingConnection {
+        return .discovering(serverUrl: pendingConnection.server)
+      }
+      return phase
+    }
     switch phase {
     case .signInRequired(let baseUrl, let serverName, let mode, let methods, let reason):
       return .signInRequired(
@@ -159,13 +166,20 @@ public final class SignInController {
       flowError = store.issues.last.map { SignInError($0.error) }
       return
     }
+    let attempt = UUID()
+    pendingConnection = (attempt, serverURL)
+    defer { if pendingConnection?.id == attempt { pendingConnection = nil } }
     lastServerUrl = serverURL
     SidebarLoadSignposts.mark("connect")
     do {
       let phase = try await core.connect(
         serverUrl: serverURL, expectedUserId: accounts.user(for: serverURL))
+      guard pendingConnection?.id == attempt else { return }
       resolved(phase)
+      // The result can precede the store's phase. Keep the picker closed until the UI has it.
+      await store.eventsSentSoFarApplied()
     } catch {
+      guard pendingConnection?.id == attempt else { return }
       let failure = thrownByCore(error)
       // A newer connect replaced this one; its own outcome is what the user sees.
       if case .InvalidState = failure, store.phase != .disconnected { return }
@@ -253,6 +267,7 @@ public final class SignInController {
 
   /// Stops the work in flight, or leaves a sign-in form for the server picker.
   private func cancel() {
+    pendingConnection = nil
     let wasSigningIn = browserTask != nil
     stopBrowserSignIn()
     flowError = nil

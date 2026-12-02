@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OmnigentAuthUI
 import OmnigentCoreFFI
 import OmnigentServices
@@ -59,11 +60,19 @@ struct SignInControllerTests {
     let secureStore = InMemorySecureStore()
 
     let first = try launch(secureStore: secureStore, defaults: defaults)
+    #expect(first.state.screen == .serverPicker(banner: nil))
+    var firstScreen: AuthScreen?
+    // Sample the first screen synchronously, before connect can receive any core events.
+    withObservationTracking {
+      _ = first.lastServerUrl
+    } onChange: {
+      MainActor.assumeIsolated { firstScreen = first.state.screen }
+    }
     await first.connectNow(serverURL)
-    // The store's phase follows the core's events, which can land after the call returns.
-    try await waitUntil("the password form") {
-      if case .signInRequired = first.store.phase { return true }
-      return false
+    #expect(firstScreen == .discovering(serverUrl: serverURL))
+    guard case .password = first.state.screen else {
+      Issue.record("A completed discovery must present its password form.")
+      return
     }
     first.actions.submitCredentials(AccountCredentials(username: "ada", password: "pw"))
     try await waitUntil("the sign-in to finish") {
