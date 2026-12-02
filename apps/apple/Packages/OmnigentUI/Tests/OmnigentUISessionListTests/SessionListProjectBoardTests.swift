@@ -245,7 +245,7 @@
 
   extension SessionListProjectBoardTests {
     @Test("Quiet folders expose disclosure and acquire their current actions on hover")
-    func retainedHoverControls() throws {
+    func retainedHoverControls() async throws {
       let spy = spy(boards: true)
       let screen = OffscreenWindow(
         SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
@@ -272,6 +272,19 @@
       cell.mouseEntered(with: NSEvent())
       #expect(!create.isHidden)
       #expect(cell.subviews.compactMap { $0 as? NSButton }.count == 3)
+      cell.mouseExited(with: NSEvent())
+      spy.state.projects[0].icon = "📁"
+      spy.state.projects[0].isMuted = true
+      #expect(await screen.waitUntil { cell.accessibilityValue() as? String == "Muted project" })
+      let emoji = try #require(
+        cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "📁" })
+      #expect(!emoji.isHidden)
+      spy.state.projects[0].icon = nil
+      spy.state.projects[0].isMuted = false
+      #expect(
+        await screen.waitUntil {
+          emoji.isHidden && (cell.accessibilityValue() as? String)?.isEmpty == true
+        })
     }
   }
 #endif
