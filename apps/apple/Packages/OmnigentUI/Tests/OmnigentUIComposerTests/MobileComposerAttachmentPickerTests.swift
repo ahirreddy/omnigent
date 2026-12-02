@@ -54,6 +54,10 @@
       }
       let first = try await picker()
       #expect(first.allowsMultipleSelection)
+      let frame = screen.window.frame
+      screen.window.frame.size = CGSize(width: frame.height, height: frame.width)
+      await screen.settle()
+      #expect(screen.controller.presentedViewController === first)
       first.delegate?.documentPickerWasCancelled?(first)
       #expect(
         await wait(screen) { !model.files && screen.controller.presentedViewController == nil })
