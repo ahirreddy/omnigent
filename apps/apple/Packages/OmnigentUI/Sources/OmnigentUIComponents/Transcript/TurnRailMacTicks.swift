@@ -7,6 +7,7 @@
   enum TurnRailMacTicks {
     final class Document: NSView {
       private var turns: [TranscriptTurn] = []
+      private var firstTickY: CGFloat = 0
       private var indices: [String: Int] = [:]
       private var activeID: String?
       private var hoveredID: String?
@@ -32,6 +33,16 @@
             || buttonsEnabled != enabled
         else { return }
         if changed {
+          if content.turns.first?.id != turns.first?.id {
+            // Keep retained buttons at their local coordinates as older turns arrive.
+            if content.turns.count > turns.count, let first = turns.first,
+              let nextIndex = content.indices[first.id]
+            {
+              firstTickY -= CGFloat(nextIndex) * TurnRail.pitch
+            } else {
+              firstTickY = 0
+            }
+          }
           turns = content.turns
           indices = content.indices
           accessibleOrder = []
@@ -51,6 +62,11 @@
             }
           }
         }
+      }
+
+      func fit(to rect: NSRect) {
+        if frame != rect { frame = rect }
+        if bounds.origin.y != firstTickY { setBoundsOrigin(NSPoint(x: 0, y: firstTickY)) }
       }
 
       override func viewDidMoveToWindow() {
@@ -86,7 +102,7 @@
 
       private func tile() {
         guard let clip else { return }
-        let viewport = convert(clip.bounds, from: clip)
+        let viewport = convert(clip.bounds, from: clip).offsetBy(dx: 0, dy: -bounds.minY)
         let range = TurnRailContent.visibleRange(
           in: viewport, count: turns.count, overscan: Self.overscan)
         guard drawnRange != range else { return }
@@ -135,7 +151,7 @@
 
       private func frame(at index: Int) -> NSRect {
         NSRect(
-          x: 0, y: CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
+          x: 0, y: bounds.minY + CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
           height: TurnRail.pitch)
       }
 

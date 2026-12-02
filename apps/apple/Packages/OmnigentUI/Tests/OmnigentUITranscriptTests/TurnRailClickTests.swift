@@ -132,6 +132,9 @@
       #expect(target.jumps == ["first u-23", "updated newest"])
     }
 
+  }
+
+  extension TurnRailClickTests {
     @Test("Paging retains a focused turn and creates buttons near the viewport")
     func pagingKeepsKeyboardTarget() throws {
       let target = RailJumpTarget()
@@ -149,10 +152,18 @@
       let old = try #require(
         buttons().first { $0.accessibilityIdentifier() == "turn-rail-tick-u256" })
       #expect(screen.window.makeFirstResponder(old))
+      let localFrame = old.frame
       model.setTurns(
         (-50..<0).map { TranscriptTurn(id: "u\($0)", text: "Turn \($0)") } + model.turns)
       screen.settle()
       #expect(buttons().count < 150)
+      #expect(old.frame == localFrame)
+      try screen.withAccessibilityTree {
+        let target = try #require(
+          screen.accessibilityElement("turn-rail-tick-u256") as? any NSAccessibilityProtocol)
+        let tickFrame = screen.window.convertToScreen(old.convert(old.bounds, to: nil))
+        #expect(target.accessibilityFrame() == tickFrame)
+      }
       try screen.press(keyCode: 49, characters: " ")
       #expect(target.jumps == ["first u256"])
       model.setActive("u411")

@@ -79,7 +79,7 @@
       let frame = NSRect(
         x: rtl ? 0 : Theme.Spacing.small, y: TurnRail.fade, width: TurnRail.tickWidth,
         height: CGFloat(content.turns.count) * TurnRail.pitch)
-      if ticks.frame != frame { ticks.frame = frame }
+      ticks.fit(to: frame)
       if let target = follow.target(
         for: content, offset: viewport.minY, height: viewport.height, scrolling: live || wheel)
       {
