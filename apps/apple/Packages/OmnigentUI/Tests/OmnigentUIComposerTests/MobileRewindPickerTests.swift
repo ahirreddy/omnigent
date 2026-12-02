@@ -90,6 +90,7 @@
       let controller = try #require(item.searchController)
       let field = controller.searchBar.searchTextField
       let table = try #require(screen.views(UITableView.self).first)
+      let notice = try #require(table.backgroundView)
       #expect(item.title == "Rewind conversation")
       #expect(screen.shows("Loading prompts\u{2026}"))
       #expect(controller.searchBar.placeholder == "Rewind to a prompt\u{2026}")
@@ -102,10 +103,12 @@
       model.state.phase = .failed("Offline")
       await screen.settle()
       #expect(screen.shows("Offline"))
+      #expect(table.backgroundView === notice && notice.accessibilityLabel == "Offline")
       #expect(table.numberOfSections == 0)
       model.state.phase = .loaded
       await screen.settle()
       #expect(field.isFirstResponder)
+      #expect(table.backgroundView == nil)
       #expect(field.text == "parser")
       #expect(field.text(in: try #require(field.markedTextRange)) == "ser")
       field.unmarkText()

@@ -230,9 +230,9 @@ public struct RewindPickerSheet: View {
 
 }
 
-struct RewindPickerNotice: View {
+struct RewindPickerNotice {
   let text: String
-  private let failure: Bool
+  let failure: Bool
 
   init?(phase: RewindPickerState.Phase) {
     switch phase {
@@ -246,20 +246,25 @@ struct RewindPickerNotice: View {
     }
   }
 
-  var body: some View {
-    Group {
-      if failure {
-        Label(text, systemImage: "exclamationmark.triangle.fill")
-          .foregroundStyle(Theme.failure)
-      } else {
-        HStack(spacing: Theme.Spacing.small) {
-          ProgressView().controlSize(.small)
-          Text(text).foregroundStyle(.secondary)
+}
+
+#if os(macOS)
+  extension RewindPickerNotice: View {
+    var body: some View {
+      Group {
+        if failure {
+          Label(text, systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(Theme.failure)
+        } else {
+          HStack(spacing: Theme.Spacing.small) {
+            ProgressView().controlSize(.small)
+            Text(text).foregroundStyle(.secondary)
+          }
         }
       }
+      .font(.callout)
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, Theme.Spacing.extraLarge)
     }
-    .font(.callout)
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, Theme.Spacing.extraLarge)
   }
-}
+#endif

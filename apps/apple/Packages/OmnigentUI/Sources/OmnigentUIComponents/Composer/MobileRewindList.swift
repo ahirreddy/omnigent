@@ -55,14 +55,12 @@
             matches.removeAll()
             tableView.reloadData()
           }
-          let background = UIHostingConfiguration {
-            notice.environment(\.self, environment)
-          }.margins(.all, 0).makeContentView()
-          background.isAccessibilityElement = true
-          background.accessibilityLabel = notice.text
-          background.accessibilityTraits = .staticText
-          tableView.backgroundView = background
-          tableView.accessibilityElements = [background]
+          let background = tableView.backgroundView as? MobileRewindNotice ?? MobileRewindNotice()
+          background.show(notice, environment: environment)
+          if tableView.backgroundView !== background {
+            tableView.backgroundView = background
+            tableView.accessibilityElements = [background]
+          }
           return
         }
         if phaseChanged {
