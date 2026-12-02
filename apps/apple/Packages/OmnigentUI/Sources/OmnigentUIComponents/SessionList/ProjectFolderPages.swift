@@ -14,6 +14,7 @@ struct ProjectFolderPages {
   let showMore: () -> Void
   /// Read the folder's first page, or its next.
   let load: (() -> Void)?
+  var waitsForSessions: Bool { isLoading || (load != nil && !isLoaded) }
   /// Its board is shown.
   var isBoardShown = false
   /// Show All Sessions is on: every member is listed and every page read.

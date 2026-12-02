@@ -89,7 +89,7 @@
 
     private var projectTableRows: [MacSidebarTable.Row] {
       guard !state.projects.isEmpty else {
-        return [.init(id: .noProjects) { AnyView(Text("No projects").foregroundStyle(.secondary)) }]
+        return [.init(id: .noProjects, notice: .noProjects) { AnyView(EmptyView()) }]
       }
       let index = projectSections.projectIndex
       let expanded = expandedProjects
@@ -115,6 +115,9 @@
             row.projectFolder = .init(closed: closed) {
               (folder ?? projectGroup(project, index: index)).nativeHeader
             }
+          }
+          if case .notice = entry, let folder {
+            row.notice = folder.pages.waitsForSessions ? .loadingSessions : .noSessions
           }
           if case .more = entry, let folder { row.more = folder.nativeMore }
           if case .session(let session) = entry, let folder {

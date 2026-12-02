@@ -109,6 +109,10 @@
             self.configureSession(cell, at: index, in: table, affected: affected)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNoticeCell,
+            let notice = self.outline[index].notice
+          {
+            cell.show(notice, environment: self.environment, fontSize: self.navigationFonts.body)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarPagingCell,
             let paging = self.outline[index].paging
           {
@@ -207,6 +211,11 @@
           configureNavigation(cell, at: row, in: tableView)
           return cell
         }
+        if let notice = item.notice {
+          let cell = MacSidebarNoticeCell.reusing(in: tableView)
+          cell.show(notice, environment: environment, fontSize: navigationFonts.body)
+          return cell
+        }
         let identifier = NSUserInterfaceItemIdentifier("sidebar-row")
         let cell =
           tableView.makeView(withIdentifier: identifier, owner: nil) as? MacSidebarCell
@@ -291,6 +300,7 @@
       var heading: (@MainActor () -> MacSidebarHeadingSource)?
       var navigation: MacSidebarNavigationSource?
       var projectFolder: MacSidebarProjectRow?
+      var notice: MacSidebarNoticeCell.Notice?
       var more: SidebarProjectMore?
       var paging: SidebarPagingCommands?
       var session: (@MainActor () -> MacSidebarSessionSource)?

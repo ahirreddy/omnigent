@@ -63,7 +63,7 @@ struct ProjectFolder<Row: View>: View {
     case .composing: composingRow
     case .notice:
       Group {
-        if pages.isLoading || (pages.load != nil && !pages.isLoaded) {
+        if pages.waitsForSessions {
           ProgressView().controlSize(.small)
         } else {
           Text("No sessions").foregroundStyle(.secondary)

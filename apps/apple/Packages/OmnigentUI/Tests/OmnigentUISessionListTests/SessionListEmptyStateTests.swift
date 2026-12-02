@@ -26,6 +26,49 @@
       return state
     }
 
+    @Test(
+      "Project notices retain the selected session while their native accessibility content changes",
+      arguments: [false, true])
+    func nativeProjectNotices(rightToLeft: Bool) async throws {
+      let spy = SidebarSpy(state(sessions: [SidebarFixture.beta]))
+      spy.selection = .session(SidebarFixture.beta.id)
+      UserDefaults.standard.set(project.id, forKey: SidebarNavigationOrder.expandedProjectsKey)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
+          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight),
+        width: 320, height: 600)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.list as? MacSidebarListView)
+      let coordinator = try #require(table.delegate as? MacSidebarTable.Coordinator)
+      func notice(_ id: MacSidebarTable.RowID) -> MacSidebarNoticeCell? {
+        guard let row = coordinator.outline.ids.firstIndex(of: id) else { return nil }
+        return table.view(atColumn: 0, row: row, makeIfNecessary: false) as? MacSidebarNoticeCell
+      }
+      let first = try #require(notice(.noProjects))
+      let text = try #require(first.accessibilityChildren()?.first as? NSTextField)
+      #expect(text.stringValue == "No projects")
+      #expect(first.subviews.count == 1)
+      spy.state.projects = [project]
+      let id = MacSidebarTable.RowID.projectEntry(project.id, .notice)
+      #expect(await screen.waitUntil { notice(id) != nil })
+      let cell = try #require(notice(id))
+      let indicator = try #require(cell.accessibilityChildren()?.first as? NSProgressIndicator)
+      #expect(indicator.accessibilityLabel() == "Loading sessions")
+      let loadingX = indicator.frame.midX
+      #expect((loadingX > cell.bounds.midX) == rightToLeft)
+      spy.state.paging.loadedProjects = [project.id]
+      #expect(await screen.waitUntil { cell.accessibilityChildren()?.first is NSTextField })
+      let label = try #require(cell.accessibilityChildren()?.first as? NSTextField)
+      #expect(notice(id) === cell && label.stringValue == "No sessions" && indicator.isHidden)
+      #expect(label.alignment == (rightToLeft ? .right : .left))
+      #expect(
+        table.selectedRow
+          == coordinator.outline.destinations.firstIndex(of: .session(SidebarFixture.beta.id)))
+      let row = try #require(coordinator.outline.ids.firstIndex(of: id))
+      #expect(coordinator.tableView(table, shouldSelectRow: row) == false)
+    }
+
     @Test("a list with sessions never explains itself")
     func sessionsShowNothing() {
       let list = state(sessions: [SidebarFixture.beta], filter: .running)
