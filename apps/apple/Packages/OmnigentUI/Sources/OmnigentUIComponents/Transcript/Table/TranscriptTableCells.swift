@@ -8,7 +8,25 @@
   @MainActor
   @Observable
   final class TranscriptTableEnvironment {
-    var values: EnvironmentValues?
+    #if os(iOS)
+      @ObservationIgnored private(set) var unobservedValues: EnvironmentValues?
+      @ObservationIgnored private(set) var version: UInt64 = 0
+
+      var values: EnvironmentValues? {
+        get {
+          access(keyPath: \.values)
+          return unobservedValues
+        }
+        set {
+          withMutation(keyPath: \.values) {
+            unobservedValues = newValue
+            version &+= 1
+          }
+        }
+      }
+    #else
+      var values: EnvironmentValues?
+    #endif
   }
 
   /// What one cell renders: a row at the table's width, at its ideal height, in the transcript's

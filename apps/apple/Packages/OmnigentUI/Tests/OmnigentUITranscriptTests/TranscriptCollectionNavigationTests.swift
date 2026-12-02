@@ -1,4 +1,5 @@
 #if os(iOS)
+  import Observation
   import OmnigentViewTesting
   import SwiftUI
   import Testing
@@ -8,6 +9,59 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionScrollingTests {
+    @Test("A cached hosted row refreshes its environment on measurement and scrollback")
+    func cachedRowEnvironment() throws {
+      let source = TranscriptTableEnvironment()
+      var values = EnvironmentValues()
+      source.values = values
+      let row = TranscriptCollectionRowEnvironment(source)
+      let events = HostLog()
+      func observe(_ name: String) {
+        withObservationTracking {
+          _ = row.values
+        } onChange: {
+          MainActor.assumeIsolated { events.add(name) }
+        }
+      }
+
+      row.setMounted(true)
+      observe("visible")
+      row.setMounted(false)
+      row.setMounted(true)
+      #expect(events.entries.isEmpty)
+      row.setMounted(false)
+      values.layoutWidth = .regular
+      source.values = values
+      #expect(events.entries == ["visible"])
+
+      observe("cached")
+      let opened = HostLog()
+      values.openURL = OpenURLAction { url in
+        opened.add(url.absoluteString)
+        return .handled
+      }
+      source.values = values
+      #expect(events.entries == ["visible"])
+      row.prepare()
+      #expect(events.entries == ["visible", "cached"])
+      #expect(row.values?.layoutWidth == .regular)
+
+      observe("measured")
+      values.locale = Locale(identifier: "ja")
+      source.values = values
+      row.setMounted(true)
+      #expect(events.entries == ["visible", "cached", "measured"])
+      let current = try #require(row.values)
+      #expect(current.locale == values.locale)
+      let url = try #require(URL(string: "sample-link:selection"))
+      current.openURL(url)
+      #expect(opened.entries == [url.absoluteString])
+      observe("returned")
+      values.dynamicTypeSize = .accessibility4
+      source.values = values
+      #expect(events.entries == ["visible", "cached", "measured", "returned"])
+    }
+
     @Test("An isolated locale change reaches the already mounted transcript cells")
     func cellLocale() async throws {
       let screen = try await collectionScreen(collectionSession(), renderer: .textKit)

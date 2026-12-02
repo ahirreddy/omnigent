@@ -1,7 +1,40 @@
 #if os(iOS)
   import OmnigentPlatform
+  import Observation
   import SwiftUI
   import UIKit
+
+  /// Parked rows read the full environment without subscribing to updates. A row returning
+  /// to the screen resumes live updates when its cached content next renders.
+  @MainActor
+  @Observable
+  final class TranscriptCollectionRowEnvironment {
+    private let source: TranscriptTableEnvironment
+    @ObservationIgnored private var isMounted = false
+    @ObservationIgnored private var readWhileMounted = false
+    @ObservationIgnored private var version: UInt64?
+
+    init(_ source: TranscriptTableEnvironment) { self.source = source }
+
+    var values: EnvironmentValues? {
+      access(keyPath: \.values)
+      version = source.version
+      readWhileMounted = isMounted
+      return isMounted ? source.values : source.unobservedValues
+    }
+
+    func setMounted(_ mounted: Bool) {
+      guard isMounted != mounted else { return }
+      isMounted = mounted
+      if mounted && !readWhileMounted { withMutation(keyPath: \.values) {} }
+    }
+
+    func prepare() {
+      guard !isMounted, version != source.version else { return }
+      version = source.version
+      withMutation(keyPath: \.values) {}
+    }
+  }
 
   /// One row in a collection cell: the table's row content at the list's width, at the top of a
   /// cell that may still have its last height, in the transcript's environment. It reports the
@@ -10,7 +43,7 @@
   struct TranscriptCollectionRowRoot: View {
     var row: TranscriptTableRow?
     var width: CGFloat
-    let environment: TranscriptTableEnvironment
+    let environment: TranscriptCollectionRowEnvironment
     let heightChanged: (CGFloat) -> Void
 
     var body: some View {
@@ -67,16 +100,17 @@
     var heightChanged: ((TranscriptCollectionRowHost, CGFloat) -> Void)?
     /// Times the row was measured again for what SwiftUI laid it out at, since it was shown.
     var remeasures = 0
-    private let environment: TranscriptTableEnvironment
+    fileprivate let environment: TranscriptCollectionRowEnvironment
     private let relay: HeightRelay
 
     var rowView: UIView { view }
 
     init(environment: TranscriptTableEnvironment) {
-      self.environment = environment
+      let rowEnvironment = TranscriptCollectionRowEnvironment(environment)
+      self.environment = rowEnvironment
       let relay = HeightRelay()
       self.relay = relay
-      view = Self.configuration(row: nil, width: 0, environment: environment, relay: relay)
+      view = Self.configuration(row: nil, width: 0, environment: rowEnvironment, relay: relay)
         .makeContentView()
       view.backgroundColor = .clear
       relay.host = self
@@ -84,6 +118,7 @@
 
     /// Shows `row`, unless the host shows that version of it at `width` already.
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+      environment.prepare()
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown else { return }
       shown = next
@@ -95,6 +130,7 @@
 
     /// The row's height at `width`, laid out now if it has to be.
     func idealHeight(at width: CGFloat) -> CGFloat {
+      environment.prepare()
       #if DEBUG
         FrameMonitor.count("row laid out here")
       #endif
@@ -108,7 +144,7 @@
     func didLeaveScreen() {}
 
     private static func configuration(
-      row: TranscriptTableRow?, width: CGFloat, environment: TranscriptTableEnvironment,
+      row: TranscriptTableRow?, width: CGFloat, environment: TranscriptCollectionRowEnvironment,
       relay: HeightRelay
     ) -> Configuration {
       UIHostingConfiguration {
@@ -150,6 +186,7 @@
       guard host !== self.host else { return }
       _ = detach()
       self.host = host
+      (host as? TranscriptCollectionRowHost)?.environment.setMounted(true)
       host.rowView.frame = contentView.bounds
       host.rowView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       contentView.addSubview(host.rowView)
@@ -159,6 +196,7 @@
     /// - Returns: The host it held.
     func detach() -> (any TranscriptCollectionRowView)? {
       guard let host else { return nil }
+      (host as? TranscriptCollectionRowHost)?.environment.setMounted(false)
       if host.rowView.superview === contentView { host.rowView.removeFromSuperview() }
       self.host = nil
       return host
