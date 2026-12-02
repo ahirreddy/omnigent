@@ -26,7 +26,7 @@
   final class MacTabFaceView: NSView {
     private let title = NSTextField(labelWithString: "")
     private let icon = MacTabFaceIcon()
-    private let audio = NSImageView()
+    private var audio: NSImageView?
     private let mark = MacTabStatusViews()
     private var statusWidth: CGFloat { mark.width }
 
@@ -36,9 +36,7 @@
       title.lineBreakMode = .byTruncatingTail
       title.usesSingleLineMode = true
       title.maximumNumberOfLines = 1
-      audio.image = Self.symbol("speaker.wave.2.fill", size: 10)
-      audio.contentTintColor = .secondaryLabelColor
-      for child in [icon, title, audio, mark.image] {
+      for child in [icon, title, mark.image] {
         addSubview(child)
         child.setAccessibilityElement(false)
       }
@@ -62,7 +60,15 @@
         if title.font != font { title.font = font }
         title.textColor = face.selected ? .labelColor : .secondaryLabelColor
       }
-      audio.isHidden = !face.marks.audio
+      if audio == nil, face.marks.audio {
+        let speaker = NSImageView()
+        speaker.image = Self.symbol("speaker.wave.2.fill", size: 10)
+        speaker.contentTintColor = .secondaryLabelColor
+        speaker.setAccessibilityElement(false)
+        addSubview(speaker)
+        audio = speaker
+      }
+      audio?.isHidden = !face.marks.audio
       mark.show(face.marks.status, in: self, environment: environment)
       needsLayout = true
     }
@@ -89,13 +95,13 @@
         let statusSlot = slot(trailing, width: statusWidth, height: statusWidth)
         mark.layout(in: statusSlot)
       }
-      if !audio.isHidden {
+      if let audio, !audio.isHidden {
         if statusWidth > 0 { trailing -= Theme.Spacing.extraSmall }
         trailing -= 13
         audio.frame = slot(trailing, width: 13, height: 13)
       }
       if !title.isHidden {
-        if statusWidth > 0 || !audio.isHidden { trailing -= spacing }
+        if statusWidth > 0 || audio?.isHidden == false { trailing -= spacing }
         title.frame = slot(
           leading, width: max(0, trailing - leading),
           height: title.intrinsicContentSize.height)

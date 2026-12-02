@@ -68,18 +68,24 @@
       }
       update([first, second], focused: "b", spy: old)
       let original = try #require(rail.buttons.first)
+      #expect(original.subviews.compactMap { $0 as? NSTextField }.isEmpty)
       first.paneNumber = 2
       first.title = "Build"
       first.status = .failed
       update([second, first], focused: "a", spy: new)
       let button = try #require(rail.buttons.last)
       #expect(button === original)
+      let badge = try #require(button.subviews.compactMap { $0 as? NSTextField }.first)
+      #expect(!badge.isHidden && badge.stringValue == "2")
       #expect(button.isAccessibilitySelected())
       #expect(button.accessibilityLabel() == "Pane 2, Build")
       #expect((button.accessibilityValue() as? String)?.contains("Failed") == true)
       #expect(button.accessibilityPerformPress())
       #expect(new.calls == ["select a"])
       #expect(old.calls.isEmpty)
+      first.paneNumber = nil
+      update([first, second], focused: "b", spy: new)
+      #expect(badge.isHidden)
       update([second], focused: "b", spy: new)
       #expect(rail.buttons.map(\.tabID) == ["b"])
       #expect(!rail.subviews.contains(button))

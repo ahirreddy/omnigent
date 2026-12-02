@@ -9,6 +9,30 @@
   @MainActor
   @Suite("Scrolling Mac tab strip")
   struct MacScrollingTabStripTests {
+    @Test("Reused tab icons add their optional marks on demand and update their visibility")
+    func iconMarks() {
+      let icon = MacTabFaceIcon(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+      var tab = TabFixture.tab("tools", .terminal, isPinned: true)
+      let environment = EnvironmentValues()
+      icon.show(tab, selected: true, environment: environment)
+      #expect(icon.subviews.count == 1)
+      tab.status = .needsYou
+      tab.agentControl = .active
+      tab.profileColor = .purple
+      icon.show(tab, selected: false, environment: environment)
+      let marks = Array(icon.subviews.dropFirst())
+      #expect(marks.count == 3 && marks.allSatisfy { !$0.isHidden })
+      tab.status = .none
+      tab.agentControl = nil
+      tab.profileColor = nil
+      icon.show(tab, selected: false, environment: environment)
+      let allHidden = marks.allSatisfy { $0.isHidden }
+      #expect(allHidden)
+      tab.profileColor = .green
+      icon.show(tab, selected: false, environment: environment)
+      #expect(icon.subviews.count == 4 && marks.filter { !$0.isHidden }.count == 1)
+    }
+
     @Test("Reveal moves only far enough to show the tab and clamps both ends")
     func revealTab() {
       func origin(_ current: CGFloat, _ start: CGFloat?, width: CGFloat = 140) -> CGFloat {

@@ -14,7 +14,7 @@
     private var shown = false
     private var environment = EnvironmentValues()
     private var isCloseHovered = false
-    private let badge = NSTextField(labelWithString: "")
+    private var badge: NSTextField?
     private var hover: TabHoverCard.Anchor?
     private var preview: TabHoverDetails?
     private var base = NSColor.clear
@@ -35,16 +35,8 @@
       wantsLayer = true
       target = self
       action = #selector(selectTab)
-      badge.alignment = .center
-      badge.font = .monospacedDigitSystemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
-      badge.wantsLayer = true
-      badge.layer?.cornerRadius = 3
-      badge.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-      for child in [face, badge] {
-        addSubview(child)
-        child.setAccessibilityElement(false)
-      }
+      addSubview(face)
+      face.setAccessibilityElement(false)
       controls.setCloseHovered = { [weak self] hovered in
         self?.isCloseHovered = hovered
         self?.updateHover()
@@ -84,8 +76,7 @@
       profileColor = color
       controls.update(tab: tab, environment: environment, in: self)
       updateFace()
-      badge.isHidden = tab.paneNumber == nil
-      badge.stringValue = tab.paneNumber.map(String.init) ?? ""
+      showPaneNumber(tab.paneNumber)
       setAccessibilityLabel(TabItemView.accessibilityLabel(tab))
       setAccessibilityValue(TabItemView.accessibilityValue(tab, isVisibleInOtherPane: shown))
       setAccessibilitySelected(selected)
@@ -104,10 +95,39 @@
       needsLayout = true
     }
 
+    private func showPaneNumber(_ number: Int?) {
+      guard let number else {
+        badge?.isHidden = true
+        return
+      }
+      let label: NSTextField
+      if let badge {
+        label = badge
+      } else {
+        label = NSTextField(labelWithString: "")
+        label.alignment = .center
+        label.font = .monospacedDigitSystemFont(
+          ofSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
+        label.wantsLayer = true
+        label.layer?.cornerRadius = 3
+        label.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        label.setAccessibilityElement(false)
+        addSubview(label)
+        badge = label
+      }
+      label.stringValue = String(number)
+      label.isHidden = false
+    }
+
     override func layout() {
       super.layout()
       guard let tab else { return }
-      let badgeWidth = badge.isHidden ? 0 : max(14, badge.intrinsicContentSize.width + 3)
+      let badgeWidth: CGFloat =
+        if let badge, !badge.isHidden {
+          max(14, badge.intrinsicContentSize.width + 3)
+        } else {
+          0
+        }
       let spacing = Theme.Spacing.small - 2
       let rtl = userInterfaceLayoutDirection == .rightToLeft
       func slot(_ offset: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
@@ -117,9 +137,9 @@
       }
       var leading =
         tab.isPinned
-        ? (bounds.width - Theme.Control.icon - badgeWidth - (badge.isHidden ? 0 : spacing)) / 2
+        ? (bounds.width - Theme.Control.icon - badgeWidth - (badgeWidth == 0 ? 0 : spacing)) / 2
         : Theme.Spacing.small + 2
-      if !badge.isHidden {
+      if let badge, badgeWidth > 0 {
         badge.frame = slot(leading, width: badgeWidth, height: 15)
         leading += badgeWidth + spacing
       }
