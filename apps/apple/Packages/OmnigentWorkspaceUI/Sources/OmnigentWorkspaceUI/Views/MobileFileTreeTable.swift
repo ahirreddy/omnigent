@@ -13,6 +13,11 @@
     }
 
     func updateUIViewController(_ controller: MobileFileTreeController, context: Context) {
+      let direction: UISemanticContentAttribute =
+        context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      if controller.view.semanticContentAttribute != direction {
+        controller.view.semanticContentAttribute = direction
+      }
       controller.update(self)
     }
   }
@@ -46,8 +51,9 @@
     }
 
     @objc private func updateHeight() {
-      let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
-      tableView.rowHeight = max(32, ceil(font.lineHeight) + 10)
+      tableView.rowHeight = ceil(
+        UIFontMetrics(forTextStyle: .caption1).scaledValue(
+          for: 22, compatibleWith: traitCollection))
     }
 
     func update(_ next: MobileFileTreeTable) {

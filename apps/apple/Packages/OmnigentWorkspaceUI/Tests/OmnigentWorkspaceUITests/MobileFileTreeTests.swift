@@ -65,6 +65,35 @@
       #expect(!model.expanded.contains(folder.path))
     }
 
+    @Test("Retry and Load more act on the expanded directory")
+    func folderStatus() async throws {
+      let source = ListedSource(["": [WorkspaceEntry(path: "src", kind: .directory)]])
+      let model = FileTreeModel(source: source)
+      await model.loadRoot()
+      source.failure = WorkspaceFailure(.forbidden, message: "Access denied")
+      await model.expand("src")
+      let screen = try InProcessWindow(FileTreeView(model: model, source: source, actions: .none))
+      defer { screen.close() }
+      await screen.settle()
+      let table = try #require(screen.views(UITableView.self).first)
+      let retry = try #require(
+        table.visibleCells.first { $0.accessibilityLabel?.contains("Retry") == true })
+      source.failure = nil
+      source.nextCursors["src"] = "next"
+      source.entries["src"] = [WorkspaceEntry(path: "src/one", kind: .file)]
+      source.requests = []
+      #expect(retry.accessibilityActivate())
+      await screen.settle()
+      let more = try #require(table.visibleCells.first { $0.accessibilityLabel == "Load more" })
+      #expect(more.accessibilityTraits.contains(.button))
+      source.entries["src"] = [WorkspaceEntry(path: "src/two", kind: .file)]
+      #expect(more.accessibilityActivate())
+      await screen.settle()
+      #expect(source.requests == ["list src", "list src"])
+      #expect(
+        table.visibleCells.contains { $0.accessibilityIdentifier == "workspace.tree.row.src/two" })
+    }
+
     @Test(
       "scrolling retains a file when earlier rows are inserted and honors an external selection",
       arguments: [393, 930])

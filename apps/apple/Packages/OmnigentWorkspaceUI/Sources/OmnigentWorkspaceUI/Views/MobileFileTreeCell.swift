@@ -25,9 +25,10 @@
       }
       chevron.addTarget(self, action: #selector(toggleFolder), for: .touchUpInside)
       icon.contentMode = .scaleAspectFit
-      name.font = .preferredFont(forTextStyle: .subheadline)
+      name.font = .preferredFont(forTextStyle: .caption1)
       name.adjustsFontForContentSizeCategory = true
-      detail.font = .preferredFont(forTextStyle: .caption2)
+      detail.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
+        for: .monospacedDigitSystemFont(ofSize: 10, weight: .regular))
       detail.adjustsFontForContentSizeCategory = true
     }
 
