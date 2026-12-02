@@ -46,19 +46,28 @@ struct AgentHarnessImageKey: Hashable {
 
   func image() -> PlatformImage? {
     if let image = Self.images[self] { return image }
+    #if os(macOS)
+      let image = MacHarnessMarkBitmap.image(for: self) ?? renderedImage()
+    #else
+      let image = renderedImage()
+    #endif
+    guard let image else { return nil }
+    if Self.images.count >= 64 { Self.images.removeAll(keepingCapacity: true) }
+    Self.images[self] = image
+    return image
+  }
+
+  private func renderedImage() -> PlatformImage? {
     let renderer = ImageRenderer(
       content: HarnessIcon(harness: identifier, style: style)
         .environment(\.colorScheme, scheme))
     renderer.scale = scale
     guard let rendered = renderer.cgImage else { return nil }
     #if os(macOS)
-      let image = NSImage(cgImage: rendered, size: NSSize(width: 16, height: 16))
+      return NSImage(cgImage: rendered, size: NSSize(width: 16, height: 16))
     #else
-      let image = UIImage(cgImage: rendered, scale: scale, orientation: .up)
+      return UIImage(cgImage: rendered, scale: scale, orientation: .up)
     #endif
-    if Self.images.count >= 64 { Self.images.removeAll(keepingCapacity: true) }
-    Self.images[self] = image
-    return image
   }
 }
 

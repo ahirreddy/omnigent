@@ -4,7 +4,6 @@
 
   /// The reusable AppKit face for a session in the sidebar table.
   final class MacSidebarSessionFace: NSView {
-    private static var marks: [String: NSImage] = [:]
     var editing = MacSidebarSessionEditing()
     let labels = MacSessionRowTextView(frame: .zero)
     private(set) var family = MacSidebarFamilyGutter()
@@ -28,7 +27,7 @@
     private(set) var controls: MacSidebarSessionControls?
     private var highlight: MacSidebarRowHighlight?
     private var hasAge = false
-    private var markKey: String?
+    private var markKey: AgentHarnessImageKey?
     private var tail: Tail?
     private var unreadColor: NSColor?
     private enum Tail: Equatable {
@@ -143,21 +142,12 @@
         markKey = nil
         return
       }
-      let key =
-        "\(style.rawValue):\(environment.colorScheme == .dark):\(environment.displayScale):\(row.info.harness ?? "")"
+      let key = AgentHarnessImageKey(
+        identifier: row.info.harness, style: style, scheme: environment.colorScheme,
+        scale: environment.displayScale)
       guard key != markKey else { return }
       markKey = key
-      if let image = Self.marks[key] {
-        harness.image = image
-      } else {
-        let renderer = ImageRenderer(
-          content: HarnessIcon(harness: row.info.harness, style: style)
-            .environment(\.colorScheme, environment.colorScheme))
-        renderer.scale = environment.displayScale
-        harness.image = renderer.nsImage
-        if Self.marks.count >= 64 { Self.marks.removeAll(keepingCapacity: true) }
-        Self.marks[key] = harness.image
-      }
+      harness.image = key.image()
     }
 
     private func updateTail(_ row: SessionRow, in environment: EnvironmentValues) {
