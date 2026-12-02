@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentViewTesting
   import Testing
 
   @testable import OmnigentWorkspaceUI
@@ -7,10 +8,16 @@
   extension FileTreeInteractionTests {
     @Test("reusing a tree status cell changes its retry target and clears its previous controls")
     func statusReuse() async throws {
-      let source = ListedSource([:])
-      let model = FileTreeModel(source: source)
-      let cell = FileTreeStatusCell(frame: CGRect(x: 0, y: 0, width: 126, height: 22))
+      let source = ListedSource(["": [WorkspaceEntry(path: "first", kind: .directory)]])
+      let model = await tree(source)
       let failure = WorkspaceFailure(.forbidden, message: "Access denied")
+      source.failure = failure
+      await model.expand("first")
+      let screen = hosted(model, source)
+      defer { screen.close() }
+      let cell = try #require(screen.allViews.compactMap { $0 as? FileTreeStatusCell }.first)
+      source.failure = nil
+      source.requests = []
       func row(_ path: String, _ content: FileTreeModel.RowContent) -> FileTreeModel.Row {
         .init(id: path, directory: path, depth: 2, content: content)
       }
@@ -21,9 +28,9 @@
       let label = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
       #expect(button.title == "Retry" && !button.isHidden)
       #expect(button.frame.minX >= label.frame.maxX)
-      button.performClick(nil)
-      for _ in 0..<100 where source.requests.isEmpty { await Task.yield() }
-      #expect(source.requests == ["list second"])
+      try screen.click(button)
+      #expect(await settle(screen) { source.requests.contains("list second") })
+      #expect(!source.requests.contains("list first"))
       cell.show(row("third", .loading), model: model)
       let spinner = try #require(cell.subviews.compactMap { $0 as? NSProgressIndicator }.first)
       #expect(button.isHidden && !spinner.isHidden)
