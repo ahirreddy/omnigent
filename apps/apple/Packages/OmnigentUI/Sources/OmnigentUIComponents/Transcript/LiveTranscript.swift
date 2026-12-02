@@ -12,19 +12,16 @@ struct LiveTranscript: View {
   let scrollToLatestRequest: Int
 
   var body: some View {
+    let displayed = liveRows?.applyingHistory(to: state) ?? state
     if TranscriptListKind.current == .table {
       TableTranscriptView(
-        state: state, liveRows: liveRows, actions: actions,
+        state: displayed, liveRows: liveRows, actions: actions,
         scrollToLatestRequest: scrollToLatestRequest)
     } else {
-      stack
+      TranscriptView(
+        state: displayed, liveRows: liveRows, actions: actions,
+        scrollToLatestRequest: scrollToLatestRequest)
     }
-  }
-
-  private var stack: some View {
-    TranscriptView(
-      state: state, liveRows: liveRows, actions: actions,
-      scrollToLatestRequest: scrollToLatestRequest)
   }
 }
 

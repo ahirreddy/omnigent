@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentTestSupport
 import OmnigentUIComponents
 import Testing
 
@@ -130,6 +131,34 @@ struct ConversationRowsProjectionTests {
       withExtendedLifetime(source) { #expect(store.rowChangeReaders.allObjects.count == 1) }
     }
     #expect(store.rowChangeReaders.allObjects.isEmpty)
+  }
+
+  @Test(
+    "Loading and completing history updates the transcript while the conversation shell stays still"
+  )
+  func liveHistoryPaging() async throws {
+    let store = try await ConversationFixtures.store(rows: [
+      ConversationFixtures.userRow("latest", text: "latest message")
+    ])
+    let reader = ConversationAdapter.liveRows(store)
+    let screen = ConversationAdapter.screenState(store, summary: nil)
+    let shellChanged = observationNotifies(
+      { _ = ConversationAdapter.screenState(store, summary: nil) },
+      when: { store.historyPagingChanged(hasOlder: true, isLoading: true) })
+    #expect(!shellChanged)
+    let loading = reader.applyingHistory(to: screen)
+    #expect(loading.hasMoreHistory && loading.isLoadingHistory)
+    let transcriptChanged = observationNotifies(
+      { _ = reader.applyingHistory(to: screen) },
+      when: { store.historyPagingChanged(hasOlder: false, isLoading: false) })
+    #expect(transcriptChanged)
+    let completed = reader.applyingHistory(to: screen)
+    #expect(!completed.hasMoreHistory && !completed.isLoadingHistory)
+    #expect(completed.historyReads == loading.historyReads + 1)
+    #expect(completed.historyReads == ConversationAdapter.state(store, summary: nil).historyReads)
+
+    let snapshot = LiveTranscriptRows(read: reader.read)
+    #expect(snapshot.applyingHistory(to: loading) == loading)
   }
 
   private func patch(_ store: ConversationStore, _ operations: [RowOp]) {

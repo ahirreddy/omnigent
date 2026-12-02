@@ -35,9 +35,45 @@ public struct LiveTranscriptRows {
   /// Returns the current rows and the revision that counts their changes.
   public let read: @MainActor () -> (rows: [Row], revision: UInt64)
 
-  /// Creates a reader.
-  /// - Parameter read: Returns the current rows and revision.
-  public init(read: @escaping @MainActor () -> (rows: [Row], revision: UInt64)) {
+  /// Whether another older page is available, in flight, or has finished.
+  public struct History: Sendable {
+    /// Another older page is available.
+    public let hasMore: Bool
+    /// The reader is waiting for a page.
+    public let isLoading: Bool
+    /// Reads that finished, including a start and finish between renders.
+    public let completedReads: Int
+
+    /// Creates the current paging state.
+    public init(hasMore: Bool, isLoading: Bool, completedReads: Int) {
+      self.hasMore = hasMore
+      self.isLoading = isLoading
+      self.completedReads = completedReads
+    }
+  }
+
+  private let history: (@MainActor () -> History)?
+
+  /// Creates a reader. When paging is supplied, the transcript observes it alongside its rows.
+  /// - Parameters:
+  ///   - history: Returns the current paging state. Without it the supplied view state applies.
+  ///   - read: Returns the current rows and revision.
+  public init(
+    history: (@MainActor () -> History)? = nil,
+    read: @escaping @MainActor () -> (rows: [Row], revision: UInt64)
+  ) {
+    self.history = history
     self.read = read
+  }
+
+  /// Fills in paging at the transcript boundary, preserving snapshots supplied by other callers.
+  @MainActor
+  public func applyingHistory(to state: ConversationViewState) -> ConversationViewState {
+    guard let history = history?() else { return state }
+    var state = state
+    state.hasMoreHistory = history.hasMore
+    state.isLoadingHistory = history.isLoading
+    state.historyReads = history.completedReads
+    return state
   }
 }

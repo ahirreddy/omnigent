@@ -16,6 +16,7 @@ enum ConversationAdapter {
     _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
   ) -> ConversationViewState {
     let header = Self.header(store, summary: summary)
+    let paging = history(store)
     var state = ConversationViewState(
       revision: store.displayRevision, header: header,
       rows: store.rows.map(OmnigentUIComponents.Row.init)
@@ -23,15 +24,14 @@ enum ConversationAdapter {
       decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
       decisionPhases: decisionPhases(store.decisions),
       sections: store.sections.map(OmnigentUIComponents.EventSection.init),
-      hasMoreHistory: store.hasOlderHistory && !store.isOffline,
-      isLoadingHistory: isLoadingHistory(store),
+      hasMoreHistory: paging.hasMore, isLoadingHistory: paging.isLoading,
       errorMessage: errorMessage(store),
       connectionStatus: connectionStatus(store),
       turnDurations: store.turnTimer.durations,
       summary: summary.map(OmnigentUIComponents.SessionSummary.init),
       turnStartedAt: store.turnTimer.startedAt)
     state.isHydrating = isHydrating(store)
-    state.historyReads = store.olderHistoryReads
+    state.historyReads = paging.completedReads
     state.sendCount = store.sendCount
     state.approvalModeTitle = approvalModeTitle(store)
     state.effortTitle =
@@ -65,9 +65,8 @@ enum ConversationAdapter {
     return summary?.owner.map { $0 == viewer } ?? true
   }
 
-  /// The conversation's state without its rows, for the screen around the transcript. It reads
-  /// no rows or revision, so streamed deltas don't re-render the header, composer or panels;
-  /// the transcript reads them through ``liveRows(_:)``.
+  /// State for the screen around the transcript. Its rows and older-page reads are observed
+  /// inside the transcript, so they leave the header, composer and panels in place.
   /// - Parameters:
   ///   - store: The conversation.
   ///   - summary: Its session-list row, for the title before the header arrives.
@@ -81,8 +80,6 @@ enum ConversationAdapter {
       decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
       decisionPhases: decisionPhases(store.decisions),
       sections: store.sections.map(OmnigentUIComponents.EventSection.init),
-      hasMoreHistory: store.hasOlderHistory && !store.isOffline,
-      isLoadingHistory: isLoadingHistory(store),
       errorMessage: errorMessage(store),
       connectionStatus: connectionStatus(store),
       turnDurations: store.turnTimer.durations,
@@ -93,7 +90,6 @@ enum ConversationAdapter {
       isEmpty: digest.isEmpty, lastInterrupted: digest.lastInterrupted,
       activityTitle: digest.activityTitle)
     state.isHydrating = isHydrating(store)
-    state.historyReads = store.olderHistoryReads
     state.sendCount = store.sendCount
     state.approvalModeTitle = approvalModeTitle(store)
     state.effortTitle =
@@ -161,9 +157,10 @@ enum ConversationAdapter {
     return OmnigentUIComponents.SessionHeader(header)
   }
 
-  /// A page of older history is in flight.
-  static func isLoadingHistory(_ store: ConversationStore) -> Bool {
-    store.isLoadingOlderHistory
+  private static func history(_ store: ConversationStore) -> LiveTranscriptRows.History {
+    LiveTranscriptRows.History(
+      hasMore: store.hasOlderHistory && !store.isOffline,
+      isLoading: store.isLoadingOlderHistory, completedReads: store.olderHistoryReads)
   }
 
   /// The first read is in flight and no row has arrived: the transcript says it is loading
@@ -185,7 +182,7 @@ enum ConversationAdapter {
   static func liveRows(
     _ store: ConversationStore, projection: ConversationRowsProjection = .init()
   ) -> LiveTranscriptRows {
-    LiveTranscriptRows { projection.read(store) }
+    LiveTranscriptRows(history: { history(store) }, read: { projection.read(store) })
   }
 
   /// The newest failure to show. Stream and transport failures describe a connection problem,
