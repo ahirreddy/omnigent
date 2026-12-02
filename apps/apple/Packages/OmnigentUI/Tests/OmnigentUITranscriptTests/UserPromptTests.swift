@@ -23,6 +23,15 @@ struct UserPromptTests {
         UserPrompt.Mention(path: "docs", isFolder: true),
       ])
     #expect(UserPrompt.parse("No markers [here]").text == "No markers [here]")
+    for literal in ["plain text  ", "[Attached notes]  ", "[Attached: unfinished\n"] {
+      let parsed = UserPrompt.parse(literal)
+      #expect(parsed.text == literal && parsed.mentions.isEmpty)
+    }
+    let upload = UserPrompt.parse("Send this\n[Attached file: /tmp/upload.png]")
+    #expect(upload.text == "Send this" && upload.mentions.isEmpty)
+    let inline = UserPrompt.parse("See [Attached: docs/]\nand [Attached file: note.md] then reply.")
+    #expect(inline.text == "See and then reply.")
+    #expect(inline.mentions.map(\.path) == ["docs", "note.md"])
   }
 
   @Test("a prompt over 12,000 characters starts collapsed")

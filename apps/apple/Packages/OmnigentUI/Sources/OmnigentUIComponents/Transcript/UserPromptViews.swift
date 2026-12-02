@@ -21,17 +21,23 @@ nonisolated enum UserPrompt {
   /// `text` without its attachment markers, and the workspace paths they name. Absolute paths
   /// are uploads, already shown as attachments, so they are dropped without a chip.
   static func parse(_ text: String) -> (text: String, mentions: [Mention]) {
+    guard text.contains("[Attached") else { return (text, []) }
     // Both wordings the native executors emit: "[Attached: …]" and "[Attached file: …]".
     let marker = /\[Attached(?: file)?:\s*([^\]]*)\][ \t]*(?:\r?\n)*/
+    let matches = text.matches(of: marker)
+    guard !matches.isEmpty else { return (text, []) }
     var mentions: [Mention] = []
-    for match in text.matches(of: marker) {
+    var stripped = ""
+    var previousEnd = text.startIndex
+    for match in matches {
+      stripped.append(contentsOf: text[previousEnd..<match.range.lowerBound])
+      previousEnd = match.range.upperBound
       let raw = match.1.trimmingCharacters(in: .whitespaces)
       guard !raw.isEmpty, !isAbsolute(raw) else { continue }
       let isFolder = raw.hasSuffix("/")
       mentions.append(Mention(path: isFolder ? String(raw.dropLast()) : raw, isFolder: isFolder))
     }
-    guard !mentions.isEmpty || text.contains(marker) else { return (text, []) }
-    let stripped = text.replacing(marker, with: "")
+    stripped.append(contentsOf: text[previousEnd...])
     let trimmed = String(stripped.reversed().drop(while: \.isWhitespace).reversed())
     return (trimmed, mentions)
   }
