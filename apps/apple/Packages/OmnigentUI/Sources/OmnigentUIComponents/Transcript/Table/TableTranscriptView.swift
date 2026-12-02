@@ -286,12 +286,16 @@
     let controller: TranscriptListController
     @Environment(\.layoutWidth) private var layoutWidth
     #if os(iOS)
+      @Environment(\.locale) private var locale
       @AppStorage(codeBlockWordWrapKey) private var wrapsCode = true
     #endif
 
     func cellEnvironment(_ source: EnvironmentValues) -> EnvironmentValues {
       var values = source
       values.layoutWidth = layoutWidth
+      #if os(iOS)
+        values.locale = locale
+      #endif
       return values
     }
   }

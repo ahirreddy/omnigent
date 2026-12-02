@@ -13,6 +13,7 @@
   @MainActor
   @Observable
   final class CollectionSurroundings {
+    var locale = Locale.current
     var dock: CGFloat = 80
     var typeSize = DynamicTypeSize.large
     var layoutWidth = LayoutWidth.compact
@@ -35,6 +36,7 @@
       .safeAreaInset(edge: .bottom, spacing: 0) {
         Color.clear.frame(height: surroundings.dock)
       }
+      .environment(\.locale, surroundings.locale)
       .environment(\.dynamicTypeSize, surroundings.typeSize)
       .environment(\.transcriptFocus, surroundings.focus)
       .environment(\.layoutWidth, surroundings.layoutWidth)

@@ -8,6 +8,18 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionScrollingTests {
+    @Test("An isolated locale change reaches the already mounted transcript cells")
+    func cellLocale() async throws {
+      let screen = try await collectionScreen(collectionSession(), renderer: .textKit)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let current = screen.surroundings.locale
+      let locale = Locale(identifier: current.identifier == "fr" ? "ja" : "fr")
+      screen.surroundings.locale = locale
+      await screen.settle()
+      #expect(controller.environment.values?.locale == locale)
+    }
+
     @Test("The kept collection reveals held rows immediately and updates its message navigation")
     func keptCollectionNavigation() async throws {
       let source = collectionSession(turns: 0)
