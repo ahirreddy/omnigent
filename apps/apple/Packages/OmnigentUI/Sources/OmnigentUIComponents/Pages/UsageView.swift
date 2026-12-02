@@ -15,6 +15,9 @@ public struct UsageView: View {
     /// iPhone width: the header, breakdowns and sessions stack instead of sitting side by side.
     private var isCompact: Bool { sizeClass == .compact }
   #else
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.legibilityWeight) private var legibility
     private let isCompact = false
   #endif
 
@@ -163,7 +166,14 @@ public struct UsageView: View {
           sessionTable
         }
       #else
-        sessionTable
+        if direction == .leftToRight, typeSize == .large, legibility != .bold {
+          MacUsageSessionsTable(
+            sessions: state.sessions, order: $sortOrder, open: actions.openSession
+          )
+          .frame(minHeight: 240, idealHeight: CGFloat(state.sessions.count) * 28 + 40)
+        } else {
+          sessionTable
+        }
       #endif
     }
   }
