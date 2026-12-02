@@ -230,6 +230,11 @@
           x: (bounds.width - textSize.width) * 0.5, y: (bounds.height - textSize.height) * 0.5))
     }
 
+    override func accessibilityPerformPress() -> Bool {
+      guard isEnabled else { return false }
+      return sendAction(action, to: target)
+    }
+
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
       NSBezierPath(
