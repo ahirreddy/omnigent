@@ -134,7 +134,7 @@ class Frames:
     frames: int
     period_ms: float
     long: list[float]
-    # The time the frame counts cover (whole 250 ms windows).
+    # Elapsed time between the complete frame reports included in this sample.
     counted_seconds: float = 0.0
 
     @property
@@ -164,21 +164,23 @@ class Frames:
 
 def parse_frames(text: str, start_ms: float, end_ms: float) -> Frames:
     """The frames in ``text`` (driver.m lines) inside [start, end)."""
-    frames, windows, period, long = 0, 0, 0.0, []
+    frames, counted_ms, period, long = 0, 0.0, 0.0, []
+    previous_stamp = None
     for line in current(text):
         parts = line.split()
         if line.startswith("# frames"):
             stamp = float(parts[2])
-            # Each line counts the 250 ms before it.
-            if start_ms + 250 <= stamp <= end_ms:
+            # Reports arrive on the next display tick after the timer interval.
+            if previous_stamp is not None and start_ms <= previous_stamp < stamp <= end_ms:
                 frames += int(parts[3])
-                windows += 1
+                counted_ms += stamp - previous_stamp
                 period = float(parts[4])
+            previous_stamp = stamp
         elif not line.startswith("#"):
             stamp, interval = float(parts[0]), float(parts[1])
             if start_ms <= stamp < end_ms:
                 long.append(interval)
-    return Frames((end_ms - start_ms) / 1000, frames, period, long, windows * 0.25)
+    return Frames((end_ms - start_ms) / 1000, frames, period, long, counted_ms / 1000)
 
 
 @dataclass

@@ -54,6 +54,7 @@ class LogTests(unittest.TestCase):
 
 
 FRAMES = """# start 900
+# frames 1000 0 16.67
 # frames 1250 15 16.67
 1300 50.0
 # frames 1500 12 16.67
@@ -72,6 +73,19 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(numbers["dropped"], 2)
         self.assertAlmostEqual(numbers["hitch_ms_per_s"], 50 + 25 - 2 * 16.67)
         self.assertEqual(numbers["worst_frame_ms"], 50.0)
+
+    def test_fps_uses_elapsed_time_between_complete_reports(self):
+        reports = """# start 900
+# frames 920 0 8.33
+# frames 1220 36 8.33
+# frames 1520 36 8.33
+# frames 1795 33 8.33
+# frames 2095 36 8.33
+"""
+        frames = perf.parse_frames(reports, 1000, 2000)
+        self.assertEqual(frames.frames, 69)
+        self.assertAlmostEqual(frames.counted_seconds, 0.575)
+        self.assertAlmostEqual(frames.numbers["fps"], 120)
 
     def test_driver_steps_take_their_frames(self):
         self.assertAlmostEqual(perf.step_seconds("scroll 0.5 0.5 -60 59"), 1.0)
