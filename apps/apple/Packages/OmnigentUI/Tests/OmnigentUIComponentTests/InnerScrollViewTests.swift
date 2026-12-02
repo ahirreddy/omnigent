@@ -191,3 +191,41 @@
     }
   }
 #endif
+
+#if os(iOS)
+  import OmnigentViewTesting
+  import SwiftUI
+  import Testing
+  import UIKit
+
+  @testable import OmnigentUIComponents
+
+  @Suite("Bounded iOS scroll views", .serialized)
+  @MainActor
+  struct TouchInnerScrollViewTests {
+    @Test(
+      "Initial fitting sizes the viewport and allows reaching the end of overflowing content",
+      arguments: [30, 500])
+    func boundedHeight(contentHeight: Int) async throws {
+      let height = CGFloat(contentHeight)
+      let content = UIHostingConfiguration {
+        BoundedScrollView(maxHeight: 100) { Color.red.frame(height: height) }
+      }.margins(.all, 0).minSize(width: 0, height: 0).makeContentView()
+      let measured = content.systemLayoutSizeFitting(
+        CGSize(width: 200, height: 0),
+        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+      ).height
+      #expect(measured == min(100, height))
+      let window = try InProcessWindow(view: UIView(), width: 320, height: 640)
+      defer { window.close() }
+      window.controller.view.addSubview(content)
+      content.frame = CGRect(x: 0, y: 100, width: 200, height: measured)
+      await window.settle()
+      let scroll = try #require(window.views(UIScrollView.self).first)
+      #expect(scroll.bounds.height == min(100, height))
+      #expect(scroll.contentSize.height == height)
+      scroll.scrollRectToVisible(CGRect(x: 0, y: height - 1, width: 1, height: 1), animated: false)
+      #expect(abs(scroll.bounds.maxY - height) < 1)
+    }
+  }
+#endif

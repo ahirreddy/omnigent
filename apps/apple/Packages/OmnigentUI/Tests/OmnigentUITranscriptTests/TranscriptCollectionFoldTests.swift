@@ -56,13 +56,7 @@
       arguments: [393, 834])
     func nestedToolGroup(width: Int) async throws {
       let session = collectionSession(turns: 0)
-      session.state.rows = [
-        TranscriptFixture.user("question"), TranscriptFixture.toolCall("first", title: "Read"),
-        TranscriptFixture.toolResult("read-output", callID: "first", output: "Example output"),
-        TranscriptFixture.toolCall("second", title: "Grep"),
-        TranscriptFixture.toolResult("grep-output", callID: "second"),
-        TranscriptFixture.answer("answer", "Done."),
-      ]
+      session.state.rows = completedToolRows
       let screen = try await collectionScreen(
         session, size: CGSize(width: CGFloat(width), height: 840),
         layoutWidth: width < 500 ? .compact : .regular)
@@ -103,6 +97,55 @@
       try await checkRichFit(fitting, width: tableWidth, height: controller.model.height(at: index))
       try await checkReuse(fold, wrapper: wrapper, in: screen)
       try checkMirroredGroup(row, version: version, disclosures: controller.disclosures)
+    }
+
+    private var completedToolRows: [Row] {
+      [
+        TranscriptFixture.user("question"), TranscriptFixture.toolCall("first", title: "Read"),
+        TranscriptFixture.toolResult("read-output", callID: "first", output: "Example output"),
+        TranscriptFixture.toolCall("second", title: "Grep"),
+        TranscriptFixture.toolResult("grep-output", callID: "second"),
+        TranscriptFixture.answer("answer", "Done."),
+      ]
+    }
+
+    @Test(
+      "An older expanded tool's output keeps its following answer still while the viewport settles",
+      arguments: [393, 834])
+    func restoredOutputPosition(width: Int) async throws {
+      let session = collectionSession(turns: 0)
+      session.state.rows =
+        TranscriptFixture.turns(20, startingAt: 100) + completedToolRows
+        + TranscriptFixture.turns(20, startingAt: 200)
+      let screen = try await collectionScreen(
+        session, size: CGSize(width: CGFloat(width), height: 840),
+        layoutWidth: width < 500 ? .compact : .regular)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let answer = try #require(controller.model.rows.firstIndex { $0.id == "answer" })
+      let fold = answer - 1
+      guard case .segment(let entry) = controller.model.rows[fold].content,
+        case .worked(_, _, let items, _) = entry.segment,
+        case .tools(_, let entries) = items.first, let first = entries.first
+      else {
+        Issue.record("Missing completed tools before the answer")
+        return
+      }
+      controller.disclosures.choice(WorkedFold.disclosureKey(items: items)).isExpanded = true
+      controller.disclosures.choice(ToolGroupView.disclosureKey(entries)).isExpanded = true
+      controller.disclosures.choice(first.disclosureKey).isExpanded = true
+      controller.scrollViewWillBeginDragging(screen.list)
+      if controller.measureAway(fold) { controller.noteHeights([fold]) }
+      let answerY: CGFloat = 96
+      screen.list.contentOffset.y = controller.frame(ofRow: answer).minY - answerY
+      screen.list.layoutIfNeeded()
+      let path = IndexPath(item: answer, section: 0)
+      let cell = try #require(screen.list.cellForItem(at: path))
+      #expect(abs(cell.convert(.zero, to: screen.window.window).y - answerY) < 1)
+      controller.scrollViewDidEndDragging(screen.list, willDecelerate: false)
+      await screen.settle()
+      let settled = try #require(screen.list.cellForItem(at: path))
+      #expect(abs(settled.convert(.zero, to: screen.window.window).y - answerY) < 1)
     }
 
     private func checkRichFit(

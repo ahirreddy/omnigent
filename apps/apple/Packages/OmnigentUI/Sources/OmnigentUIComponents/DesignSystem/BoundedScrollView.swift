@@ -6,24 +6,16 @@ import SwiftUI
 struct BoundedScrollView<Content: View>: View {
   let maxHeight: CGFloat
   @ViewBuilder var content: Content
-  #if !os(macOS)
-    @State private var contentHeight: CGFloat = 0
-  #endif
 
   var body: some View {
     #if os(macOS)
       InnerScrollHost(axis: .vertical, maxHeight: maxHeight, content: content)
     #else
-      ScrollView {
-        content
-          .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-          } action: { height in
-            contentHeight = height
-          }
-      }
-      .scrollBounceBehavior(.basedOnSize)
-      .frame(height: min(max(contentHeight, 1), maxHeight))
+      ScrollView { content }
+        .scrollBounceBehavior(.basedOnSize)
+        // Ask for the content's ideal height after capping the scroll viewport.
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
     #endif
   }
 }
