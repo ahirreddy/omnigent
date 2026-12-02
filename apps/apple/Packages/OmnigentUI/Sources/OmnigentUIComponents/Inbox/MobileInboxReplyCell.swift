@@ -5,12 +5,10 @@
   final class MobileInboxReplyCell: UITableViewCell, UITextViewDelegate {
     private let input = MobileInboxReplyInput(frame: .zero, textContainer: nil)
     private let send = TouchPrimaryActionButton(configuration: .filled())
-    private let open = TouchPrimaryActionButton(type: .system)
-    private let read = TouchPrimaryActionButton(type: .system)
     private let full = TouchPrimaryActionButton(type: .system)
     private let status = UILabel()
     private lazy var editor = UIStackView(arrangedSubviews: [input, send])
-    private lazy var commands = UIStackView(arrangedSubviews: [open, read, UIView()])
+    private let commands = MobileInboxDetailActions(frame: .zero)
     private var row: InboxRow?
     private var commandReturnSends = false
     var resize: (() -> Void)?
@@ -22,7 +20,6 @@
       backgroundColor = .clear
       editor.alignment = .bottom
       editor.spacing = Theme.Spacing.small
-      commands.spacing = Theme.Spacing.small
       let stack = UIStackView(arrangedSubviews: [full, editor, status, commands])
       stack.axis = .vertical
       stack.spacing = Theme.Spacing.small
@@ -37,11 +34,10 @@
       ])
       full.contentHorizontalAlignment = .leading
       full.setTitle(String(localized: "Show full reply"), for: .normal)
-      read.setTitle(String(localized: "Mark as read"), for: .normal)
       status.numberOfLines = 0
       status.font = .preferredFont(forTextStyle: .callout)
       status.adjustsFontForContentSizeCategory = true
-      for button in [open, read, full, send] {
+      for button in [full, send] {
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Control.target)
           .isActive = true
@@ -53,10 +49,6 @@
       input.delegate = self
       input.submit = { [weak self] in self?.submit() }
       send.addAction(UIAction { [weak self] _ in self?.submit() }, for: .primaryActionTriggered)
-      open.addAction(
-        UIAction { [weak self] _ in self?.perform(.open) }, for: .primaryActionTriggered)
-      read.addAction(
-        UIAction { [weak self] _ in self?.perform(.markRead) }, for: .primaryActionTriggered)
       full.addAction(
         UIAction { [weak self] _ in
           guard let self, let text = row?.item.fullText else { return }
@@ -71,14 +63,13 @@
       let item = next.item
       let previous = row
       row = next
+      commands.show(item, actions: next.actions)
       self.commandReturnSends = commandReturnSends
       let differentItem = previous?.item.id != item.id
       if differentItem {
         accessibilityIdentifier = "inbox-detail-\(item.id)"
         input.accessibilityIdentifier = "inbox-reply-\(item.id)"
         send.accessibilityIdentifier = "inbox-send-\(item.id)"
-        open.accessibilityIdentifier = "inbox-open-\(item.id)"
-        read.accessibilityIdentifier = "inbox-mark-read-\(item.id)"
         full.accessibilityIdentifier = "inbox-full-reply-\(item.id)"
       }
       if differentItem || previous?.item != item
@@ -87,12 +78,6 @@
         || (previous?.actions.markRead == nil) != (next.actions.markRead == nil)
       {
         input.setHint(String(localized: "Reply to \(item.sessionTitle)"))
-        let offered = InboxItemAction.options(for: item, actions: next.actions)
-        open.isHidden = !offered.contains(.open)
-        read.isHidden = !offered.contains(.markRead)
-        commands.isHidden = open.isHidden && read.isHidden
-        open.setTitle(InboxItemAction.open.title(for: item), for: .normal)
-        open.isEnabled = item.reply != .sending
         editor.isHidden = item.reply == .sent || !item.canReply || next.actions.reply == nil
         updateEditing()
         full.isHidden = item.fullText == nil || item.reply == .sent
@@ -172,13 +157,6 @@
       if NSMaxRange(range) <= input.text.utf16.count { input.selectedRange = range }
     }
 
-    private func perform(_ option: InboxItemAction) {
-      guard let row, InboxItemAction.options(for: row.item, actions: row.actions).contains(option),
-        option != .open || row.item.reply != .sending
-      else { return }
-      option.perform(on: row.item, actions: row.actions)
-    }
-
     func textViewDidChange(_ textView: UITextView) {
       guard let row, allowsEditing else { return }
       input.textChanged()
@@ -214,7 +192,8 @@
 
     func endDisplay() {
       accessibilityIdentifier = nil
-      for view in [input, send, open, read, full, status] { view.accessibilityIdentifier = nil }
+      commands.clear()
+      for view in [input, send, full, status] { view.accessibilityIdentifier = nil }
       row = nil
       presentFullReply = nil
       resize = nil

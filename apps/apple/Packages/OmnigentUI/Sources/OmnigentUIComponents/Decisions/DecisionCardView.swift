@@ -62,7 +62,7 @@ public struct DecisionCardView: View {
     style: DecisionCardStyle = .full, context: String? = nil,
     respond: ((DecisionResponse) -> Void)?,
     validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?,
-    draft: Binding<FormDraft>?
+    draft: Binding<FormDraft>?, initiallyExpanded: Bool = false
   ) {
     self.card = card
     self.phase = phase
@@ -71,6 +71,7 @@ public struct DecisionCardView: View {
     self.context = context
     self.respond = respond
     self.validate = validate
+    _isExpanded = State(initialValue: initiallyExpanded)
     externalDraft = draft
   }
 

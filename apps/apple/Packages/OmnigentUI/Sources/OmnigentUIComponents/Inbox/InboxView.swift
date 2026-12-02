@@ -71,6 +71,7 @@ public struct InboxView: View {
             return .handled
           }
           .onKeyPress(.return, phases: .down) { press in
+            if approveInline(press, selected: selected) { return .handled }
             guard focus == .list, press.modifiers.isEmpty, selected != nil else {
               return .ignored
             }
@@ -359,3 +360,16 @@ extension InboxView {
       }
   }
 }
+
+#if os(iOS)
+  extension InboxView {
+    private func approveInline(_ key: KeyPress, selected: InboxItem?) -> Bool {
+      guard focus == .list, key.modifiers == .command, let selected, expanded.contains(selected.id),
+        selected.inlineApproval != nil, selected.approvesDirectly,
+        let decision = selected.decision, let respond = actions.respond
+      else { return false }
+      respond(decision, .approve)
+      return true
+    }
+  }
+#endif

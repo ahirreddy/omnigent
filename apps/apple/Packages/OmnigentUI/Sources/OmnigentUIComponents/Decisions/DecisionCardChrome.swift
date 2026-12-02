@@ -90,7 +90,7 @@ struct DecisionStateGlyph: View {
       .accessibilityHidden(true)
   }
 
-  private var symbol: String {
+  var symbol: String {
     switch phase {
     case .answered: return "checkmark.circle.fill"
     case .failed: return "exclamationmark.triangle.fill"
@@ -106,7 +106,7 @@ struct DecisionStateGlyph: View {
     }
   }
 
-  private var tint: ThemeColor {
+  var tint: ThemeColor {
     switch phase {
     case .answered: Theme.success
     case .failed: Theme.failure

@@ -44,6 +44,7 @@
     private var colors: [UIColor] = []
     private var clock: Timer?
     private var resizingReply = false
+    private var reviewed: [String: String] = [:]
     private var reveal: String?
     private var pendingReplyFocus: (id: String, range: NSRange)?
     private var anchor: (entry: MobileInboxEntry, distance: CGFloat)?
@@ -67,6 +68,7 @@
       tableView.accessibilityIdentifier = "inbox"
       tableView.backgroundColor = .clear
       tableView.register(MobileInboxCell.self, forCellReuseIdentifier: "summary")
+      tableView.register(MobileInboxApprovalCell.self, forCellReuseIdentifier: "approval")
       tableView.register(MobileInboxReplyCell.self, forCellReuseIdentifier: "reply")
       tableView.register(UITableViewCell.self, forCellReuseIdentifier: "hosted")
       tableView.rowHeight = UITableView.automaticDimension
@@ -103,7 +105,12 @@
       self.environment = environment
       let lastItems = items
       items = Dictionary(uniqueKeysWithValues: next.groups.flatMap { $0.items.map { ($0.id, $0) } })
-      let snapshot = next.snapshot
+      if !reviewed.isEmpty {
+        reviewed = reviewed.filter {
+          next.expanded.contains($0.key) && items[$0.key]?.decision?.id == $0.value
+        }
+      }
+      let snapshot = next.snapshot(reviewed: reviewed)
       let prior = source.snapshot()
       if prior.sectionIdentifiers != snapshot.sectionIdentifiers
         || snapshot.sectionIdentifiers.contains(where: {
@@ -111,7 +118,7 @@
         })
       {
         let retained = next.selection == previous?.selection ? visibleAnchor(in: snapshot) : nil
-        prepareReplyUpdates(in: snapshot, retainFocus: previous?.selection == next.selection)
+        prepareVisibleDetails(in: snapshot, retainFocus: previous?.selection == next.selection)
         source.apply(snapshot, animatingDifferences: false)
         anchor = retained
         if retained != nil || pendingReplyFocus != nil { view.setNeedsLayout() }
@@ -170,18 +177,22 @@
       }
     }
 
-    private func prepareReplyUpdates(
+    private func prepareVisibleDetails(
       in snapshot: NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry>,
       retainFocus: Bool
     ) {
       pendingReplyFocus = nil
-      for case let cell as MobileInboxReplyCell in tableView.visibleCells {
+      for cell in tableView.visibleCells {
         guard let path = tableView.indexPath(for: cell),
-          case .reply(let id) = source.itemIdentifier(for: path)
+          let entry = source.itemIdentifier(for: path)
         else { continue }
-        if snapshot.indexOfItem(.reply(id)) == nil {
-          cell.endDisplay()
-        } else if retainFocus, let range = cell.editingRange {
+        if snapshot.indexOfItem(entry) == nil {
+          (cell as? MobileInboxReplyCell)?.endDisplay()
+          (cell as? MobileInboxApprovalCell)?.endDisplay()
+        } else if case .reply(let id) = entry, retainFocus,
+          let editor = cell as? MobileInboxReplyCell,
+          let range = editor.editingRange
+        {
           pendingReplyFocus = (id, range)
         }
       }
@@ -217,6 +228,7 @@
     ) {
       guard tableView.indexPath(for: cell) == nil else { return }
       if let reply = cell as? MobileInboxReplyCell { reply.endDisplay() }
+      if let approval = cell as? MobileInboxApprovalCell { approval.endDisplay() }
       guard cell.reuseIdentifier == "hosted" else { return }
       cell.contentConfiguration = nil
       cell.accessibilityIdentifier = nil
@@ -294,16 +306,28 @@
           controller.popoverPresentationController?.sourceRect = button.bounds
           present(controller, animated: true)
         }
+      case .approval(let id):
+        guard let cell = cell as? MobileInboxApprovalCell, let item = items[id] else { return }
+        cell.show(
+          item, actions: feed.actions, environment: environment, width: tableView.bounds.width)
+        cell.review = { [weak self] in self?.reviewDecision(id) }
       case .detail(let id):
         guard let item = items[id] else { return }
         var row = feed.row(item)
         row.detailOnly = true
+        row.reviewingDecision = reviewed[id] != nil
         host(row.id(id), in: cell)
         cell.accessibilityIdentifier = "inbox-detail-\(id)"
       case .paging:
         host(VStack(alignment: .leading, spacing: Theme.Spacing.medium) { feed.paging }, in: cell)
         cell.accessibilityIdentifier = "inbox-paging"
       }
+    }
+
+    private func reviewDecision(_ id: String) {
+      guard let feed, let card = items[id]?.decision else { return }
+      reviewed[id] = card.id
+      show(feed, environment: environment)
     }
 
     private func resizeReply() {

@@ -14,6 +14,7 @@ struct InboxRow: View {
   @State private var commandReturnSends = ComposerPreferences.commandReturnSends
 
   var detailOnly = false
+  var reviewingDecision = false
 
   var body: some View {
     if detailOnly {
@@ -98,7 +99,8 @@ struct InboxRow: View {
         context: [item.agentName, item.sessionTitle].filter { !$0.isEmpty }
           .joined(separator: " \u{00B7} "),
         respond: actions.respond.map { respond in { respond(decision, $0) } },
-        validate: actions.validateForm.map { validate in { validate(decision, $0) } }
+        validate: actions.validateForm.map { validate in { validate(decision, $0) } },
+        draft: nil, initiallyExpanded: reviewingDecision
       )
       .decisionApproveShortcut(ownsApproveShortcut ? decision.id : nil)
       .environment(\.decisionIDPrefix, "inbox-")

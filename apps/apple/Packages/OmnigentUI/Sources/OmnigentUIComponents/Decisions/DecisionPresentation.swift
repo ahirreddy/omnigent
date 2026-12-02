@@ -175,6 +175,12 @@ struct DecisionSummary: Hashable {
   /// The whole line as plain text, for VoiceOver and tests.
   var plain: String { [lead, code].compactMap(\.self).joined(separator: " ") }
 
+  func subtitle(context: String?, phase: DecisionPhase) -> String? {
+    if case .failed(let message) = phase { return message }
+    let parts = [secondary, context].compactMap(\.self).filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+  }
+
   /// Longest command or detail the compact row shows in full.
   static let inlineLimit = 100
   /// Most and longest choice answers the compact row shows as buttons.

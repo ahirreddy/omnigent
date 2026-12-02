@@ -51,7 +51,7 @@ struct DecisionSummaryRow: View {
           SummaryText(summary: summary)
             .lineLimit(1)
             .truncationMode(.middle)
-          if let secondary = secondaryLine(summary) {
+          if let secondary = summary.subtitle(context: context, phase: phase) {
             Text(secondary)
               .font(.caption)
               .foregroundStyle(isFailed ? AnyShapeStyle(Theme.failure) : AnyShapeStyle(.secondary))
@@ -71,7 +71,8 @@ struct DecisionSummaryRow: View {
     )
     .hoverHighlight()
     .accessibilityLabel(
-      [summary.plain, secondaryLine(summary)].compactMap(\.self).joined(separator: ", ")
+      [summary.plain, summary.subtitle(context: context, phase: phase)].compactMap(\.self).joined(
+        separator: ", ")
     )
     .accessibilityHint(showsActions ? "Shows the full request" : "Selects this request")
     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
@@ -136,11 +137,6 @@ struct DecisionSummaryRow: View {
     return false
   }
 
-  private func secondaryLine(_ summary: DecisionSummary) -> String? {
-    if case .failed(let message) = phase { return message }
-    let parts = [summary.secondary, context].compactMap(\.self).filter { !$0.isEmpty }
-    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
-  }
 }
 
 /// The summary with its command or file name monospaced.
