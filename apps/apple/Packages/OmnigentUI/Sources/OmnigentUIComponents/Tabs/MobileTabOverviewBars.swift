@@ -6,8 +6,8 @@
   final class MobileTabOverviewBars {
     private let header = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let footer = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let add = UIButton(type: .system)
-    private let done = UIButton(type: .system)
+    private let add = TouchPrimaryActionButton(type: .system)
+    private let done = TouchPrimaryActionButton(type: .system)
     private let count = UILabel()
     private var field: UISearchTextField?
     private var empty: UIContentUnavailableView?
