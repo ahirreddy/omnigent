@@ -50,8 +50,9 @@
           })
       }
       let paging = pagingControls(sections)
-      if paging.showsSearch(hasPalette: openCommandPalette != nil) || paging.showsLoadMore {
-        rows.append([.init(id: .paging) { AnyView(paging) }])
+      let commands = paging.commands(palette: openCommandPalette)
+      if commands.search != nil || commands.nextPage != nil {
+        rows.append([.init(id: .paging, paging: commands) { AnyView(paging) }])
       }
       if SidebarEmptyState.content(state: state, searchText: searchText) != .nothing {
         rows.append([

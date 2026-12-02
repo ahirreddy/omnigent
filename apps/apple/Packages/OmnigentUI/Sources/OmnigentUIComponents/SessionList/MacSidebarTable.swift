@@ -70,7 +70,7 @@
       private(set) var outline = MacSidebarOutline()
       var rows: LazyMapCollection<Range<Int>, Row> { outline.rows }
       private(set) var environment = EnvironmentValues()
-      private var navigationFonts = MacSidebarNavigationCell.Fonts()
+      private(set) var navigationFonts = MacSidebarNavigationCell.Fonts()
       private var committedRow = -1
       private var select: (SidebarDestination?) -> Void = { _ in }
       private var rename: (Set<SidebarDestination>) -> Void = { _ in }
@@ -109,6 +109,10 @@
             self.configureSession(cell, at: index, in: table, affected: affected)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
+          } else if let cell = rowView.view(atColumn: 0) as? MacSidebarPagingCell,
+            let paging = self.outline[index].paging
+          {
+            cell.show(paging, environment: self.environment, fontSize: self.navigationFonts.body)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarMoreCell,
             let more = self.outline[index].more
           {
@@ -193,11 +197,7 @@
           configureProject(cell, at: row)
           return cell
         }
-        if let more = item.more {
-          let cell = MacSidebarMoreCell.reusing(in: tableView)
-          cell.show(more, environment: environment, fontSize: navigationFonts.body)
-          return cell
-        }
+        if let cell = pagingCell(for: item, in: tableView) { return cell }
         if item.navigation != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-navigation")
           let cell =
@@ -292,6 +292,7 @@
       var navigation: MacSidebarNavigationSource?
       var projectFolder: MacSidebarProjectRow?
       var more: SidebarProjectMore?
+      var paging: SidebarPagingCommands?
       var session: (@MainActor () -> MacSidebarSessionSource)?
       let content: @MainActor () -> AnyView
     }
@@ -311,7 +312,7 @@
       }
       if let button = responder as? NSButton,
         unsafe button.superview is MacSidebarSessionControls
-          || button.superview is MacSidebarMoreCell
+          || button.superview is MacSidebarMoreCell || button.superview is MacSidebarPagingCell
       {
         return true
       }
@@ -358,40 +359,4 @@
     }
   }
 
-  private struct MacSidebarHostedContent: View {
-    let row: MacSidebarTable.Row
-    var body: some View { VStack(alignment: .leading, spacing: 0) { row.content() } }
-  }
-
-  final class MacSidebarCell: NSTableCellView {
-    let host = NSHostingView(rootView: AnyView(EmptyView()))
-
-    func show(_ row: MacSidebarTable.Row, environment: EnvironmentValues, hovered: Bool = false) {
-      host.rootView = AnyView(
-        MacSidebarHostedContent(row: row)
-          .frame(maxWidth: .infinity, minHeight: Theme.Control.sidebarRow, alignment: .leading)
-          .padding(.horizontal, Theme.Spacing.medium)
-          .id(row.id)
-          .environment(\.appKitSessionHovered, hovered)
-          .environment(\.isAppKitSidebarList, true)
-          .environment(\.self, environment))
-    }
-
-    override init(frame frameRect: NSRect) {
-      super.init(frame: frameRect)
-      host.sizingOptions = [.intrinsicContentSize]
-      host.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(host)
-      NSLayoutConstraint.activate([
-        host.leadingAnchor.constraint(equalTo: leadingAnchor),
-        host.trailingAnchor.constraint(equalTo: trailingAnchor),
-        host.topAnchor.constraint(equalTo: topAnchor),
-        host.bottomAnchor.constraint(equalTo: bottomAnchor),
-      ])
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-  }
 #endif

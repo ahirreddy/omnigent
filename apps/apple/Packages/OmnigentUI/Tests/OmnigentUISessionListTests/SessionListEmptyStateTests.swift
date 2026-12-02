@@ -77,6 +77,49 @@
       #expect(try !screen.shows("Find older running sessions"))
     }
 
+    @Test("Native search and paging keep the live query, loaded count and automatic read budget")
+    func nativePagingActions() async throws {
+      let spy = SidebarSpy(state(filter: .running))
+      spy.state.paging.hasMore = true
+      spy.state.paging.loadedCount = 50
+      spy.search = "first"
+      let presenter = PalettePresenter()
+      var searches: [String] = []
+      presenter.open = { searches.append($0) }
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
+          .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)),
+        width: 360, height: 800)
+      defer { screen.close() }
+      #expect(await screen.waitUntil { spy.calls == ["load more"] })
+      let cell = try #require(screen.allViews.compactMap { $0 as? MacSidebarPagingCell }.first)
+      let buttons = cell.subviews.compactMap { $0 as? NSButton }
+      let search = try #require(
+        buttons.first { $0.accessibilityIdentifier() == "sidebar-search-all" })
+      let more = try #require(buttons.first { $0.accessibilityIdentifier() == "sidebar-load-more" })
+      #expect(more.accessibilityValue() as? String == "50 sessions loaded")
+      #expect(more.accessibilityLabel() == "Find older running sessions")
+      #expect(
+        search.frame.height > 0 && more.frame.height > 0 && !search.frame.intersects(more.frame))
+      for loaded in [100, 150, 200] {
+        spy.state.paging.isLoading = true
+        #expect(await screen.waitUntil { !more.isEnabled })
+        #expect(more.accessibilityLabel() == "Loading more sessions")
+        spy.state.paging.loadedCount = loaded
+        spy.state.paging.isLoading = false
+        #expect(await screen.waitUntil { more.isEnabled })
+        await screen.settleTasks()
+      }
+      #expect(spy.calls == Array(repeating: "load more", count: SidebarAutoLoads.limit))
+      try screen.clickListElement("sidebar-load-more")
+      #expect(spy.calls.count == SidebarAutoLoads.limit + 1)
+      spy.search = "new request"
+      await screen.settleTasks()
+      try screen.clickListElement("sidebar-search-all")
+      #expect(searches == ["new request"])
+      #expect(screen.allViews.contains { $0 === cell })
+    }
+
     @Test("Inline search hands its current text to window session search")
     func searchAll() throws {
       let spy = SidebarSpy(state())

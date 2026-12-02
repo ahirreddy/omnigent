@@ -18,20 +18,27 @@ struct SidebarPagingControls: View {
       && (!searchText.isEmpty || state.quickFilter != nil || hasOpenSection)
   }
 
-  var body: some View {
+  func commands(palette: OpenCommandPaletteAction?) -> SidebarPagingCommands {
+    var commands = SidebarPagingCommands()
     if let palette, showsSearch(hasPalette: true) {
-      Button("Search all sessions", systemImage: "magnifyingglass") {
-        palette.searchSessions(searchText)
-      }
-      .accessibilityIdentifier("sidebar-search-all")
+      commands.search = { palette.searchSessions(searchText) }
     }
-    // Filtered paging stays reachable with empty or collapsed groups.
     if showsLoadMore, let load {
-      SidebarLoadMoreRow(
+      commands.nextPage = SidebarNextPage(
         isLoading: state.paging.isLoading, loaded: state.paging.loadedCount,
         autoLoads: autoLoads, scope: loadMoreScope, quickFilter: state.quickFilter,
         hasMatches: !state.list.sessions.isEmpty, load: load)
     }
+    return commands
+  }
+
+  var body: some View {
+    let commands = commands(palette: palette)
+    if let search = commands.search {
+      Button("Search all sessions", systemImage: "magnifyingglass", action: search)
+        .accessibilityIdentifier("sidebar-search-all")
+    }
+    if let nextPage = commands.nextPage { SidebarLoadMoreRow(page: nextPage) }
   }
 
   /// What the list shows; each choice gets its own automatic Load more budget, as the web's tabs.
@@ -63,7 +70,12 @@ final class SidebarAutoLoads {
 
 /// The web's "Load more" under the sidebar's sessions: it reads the next page as it scrolls
 /// into view (up to three times per scope), and on a click.
-struct SidebarLoadMoreRow: View {
+struct SidebarPagingCommands {
+  var search: (@MainActor () -> Void)?
+  var nextPage: SidebarNextPage?
+}
+
+struct SidebarNextPage {
   let isLoading: Bool
   /// Sessions loaded so far, read out to VoiceOver.
   let loaded: Int
@@ -72,9 +84,8 @@ struct SidebarLoadMoreRow: View {
   let quickFilter: SessionFilter?
   let hasMatches: Bool
   let load: @MainActor () -> Void
-  @State private var lastReadCount: Int?
 
-  private var title: String {
+  var title: String {
     switch quickFilter {
     case .running: "Find older running sessions"
     case .needsResponse: "Find older sessions that need you"
@@ -82,18 +93,32 @@ struct SidebarLoadMoreRow: View {
     }
   }
 
+  var accessibilityLabel: String { isLoading ? "Loading more sessions" : title }
+  var accessibilityValue: String { "\(loaded) sessions loaded" }
+
+  func shouldContinue(wasLoading: Bool, lastRead: Int?) -> Bool {
+    wasLoading && !isLoading && quickFilter != nil && !hasMatches && lastRead != loaded
+  }
+
+  @MainActor func takeAutomaticRead() -> Bool { !isLoading && autoLoads.take(in: scope) }
+}
+
+private struct SidebarLoadMoreRow: View {
+  let page: SidebarNextPage
+  @State private var lastReadCount: Int?
+
   var body: some View {
     Button {
-      lastReadCount = loaded
-      load()
+      lastReadCount = page.loaded
+      page.load()
     } label: {
       HStack(spacing: Theme.Spacing.small) {
         Spacer(minLength: 0)
-        if isLoading {
+        if page.isLoading {
           ProgressView().controlSize(.small)
           Text("Loading\u{2026}")
         } else {
-          Text(title)
+          Text(page.title)
         }
         Spacer(minLength: 0)
       }
@@ -101,21 +126,21 @@ struct SidebarLoadMoreRow: View {
     }
     .buttonStyle(.borderless)
     .foregroundStyle(.secondary)
-    .disabled(isLoading)
+    .disabled(page.isLoading)
     .onAppear { loadAutomatically() }
-    .onChange(of: isLoading) { wasLoading, loading in
-      if wasLoading && !loading && quickFilter != nil && !hasMatches && lastReadCount != loaded {
+    .onChange(of: page.isLoading) { wasLoading, _ in
+      if page.shouldContinue(wasLoading: wasLoading, lastRead: lastReadCount) {
         loadAutomatically()
       }
     }
-    .accessibilityLabel(isLoading ? "Loading more sessions" : title)
-    .accessibilityValue("\(loaded) sessions loaded")
+    .accessibilityLabel(page.accessibilityLabel)
+    .accessibilityValue(page.accessibilityValue)
     .accessibilityIdentifier("sidebar-load-more")
   }
 
   private func loadAutomatically() {
-    guard !isLoading, autoLoads.take(in: scope) else { return }
-    lastReadCount = loaded
-    load()
+    guard page.takeAutomaticRead() else { return }
+    lastReadCount = page.loaded
+    page.load()
   }
 }
