@@ -116,3 +116,53 @@ extension NewTabOptions {
     return result
   }
 }
+
+extension NewTabOptions {
+  func menuEntries(preferred: String?, locale: Locale, remember: @escaping (String) -> Void)
+    -> [TabMenuEntry]
+  {
+    launchers(preferred: preferred).flatMap { launcher -> [TabMenuEntry] in
+      let help: String?
+      switch launcher {
+      case .remote, .recovery: help = launcher.detail
+      default: help = nil
+      }
+      let open = TabMenuEntry.action(
+        .init(
+          title: launcher.menuTitle, symbol: launcher.symbol, identifier: "tab-new-\(launcher.id)",
+          help: help, enabled: launcher.enabled
+        ) { launcher.open(using: actions) })
+      guard !launcher.choices.isEmpty else { return [open] }
+      switch launcher {
+      case .terminal(_, let selected):
+        let choices = launcher.choices.filter { $0 != selected }.map { name in
+          TabMenuEntry.action(
+            .init(title: name, identifier: "tab-new-terminal-\(name)") {
+              remember(name)
+              actions.newTerminal?(name)
+            })
+        }
+        return [
+          open,
+          .submenu(
+            String(localized: "Other Terminals", locale: locale), choices,
+            symbol: "terminal", identifier: "tab-new-other-terminals"),
+        ]
+      case .remote:
+        let choices = launcher.choices.map { profile in
+          TabMenuEntry.action(
+            .init(title: profile, identifier: "tab-new-remote-browser-\(profile)") {
+              actions.openRemoteBrowser?(profile)
+            })
+        }
+        return [
+          open,
+          .submenu(
+            String(localized: "Other Browser Profiles", locale: locale), choices,
+            symbol: "person.2", identifier: "tab-new-remote-browser-profiles"),
+        ]
+      default: return [open]
+      }
+    }
+  }
+}

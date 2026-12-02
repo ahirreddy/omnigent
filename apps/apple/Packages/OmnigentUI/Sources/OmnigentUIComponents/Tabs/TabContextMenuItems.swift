@@ -6,12 +6,13 @@ enum TabMenuEntry {
     let title: String
     var symbol: String?
     var identifier: String?
+    var help: String?
     var enabled = true
     let run: @MainActor () -> Void
   }
 
   case action(Item)
-  case submenu(String, [Self])
+  case submenu(String, [Self], symbol: String? = nil, identifier: String? = nil)
   case divider
 }
 
@@ -22,7 +23,7 @@ struct TabContextMenuItems: View {
     ForEach(entries.indices, id: \.self) { index in
       switch entries[index] {
       case .divider: Divider()
-      case .submenu(let title, let children):
+      case .submenu(let title, let children, _, _):
         Menu(title) { Self(entries: children) }
       case .action(let item): button(item)
       }

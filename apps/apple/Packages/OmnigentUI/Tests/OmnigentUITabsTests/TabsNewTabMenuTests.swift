@@ -29,10 +29,12 @@
         NewTabPageState(canOpenBrowser: true), spy.newTabActions, spy: spy)
       defer { screen.close() }
       let menu = try screen.openMenu(control: 0)
-      #expect(menu.titles == ["Side Chat", "Terminal", "Browser", "Remote Browser"])
-      // A pull-down menu can lead with a separator standing in for its title item.
+      #expect(menu.titles == ["", "Side Chat", "Terminal", "Browser", "Remote Browser"])
+      // The first pull-down item supplies the plus image. The following items are the choices.
       #expect(menu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil })
-      for title in menu.titles { try screen.choose(title, in: try screen.openMenu(control: 0)) }
+      for title in menu.titles.dropFirst() {
+        try screen.choose(title, in: try screen.openMenu(control: 0))
+      }
       #expect(spy.calls == ["side chat", "terminal -", "browser", "remote default"])
     }
 
@@ -44,7 +46,7 @@
       page.openRemoteBrowser = nil
       let screen = try controls(NewTabPageState(canOpenBrowser: false), page, spy: spy)
       defer { screen.close() }
-      #expect(try screen.openMenu(control: 0).titles == ["Terminal"])
+      #expect(try screen.openMenu(control: 0).titles == ["", "Terminal"])
       let unavailable = try controls(
         NewTabPageState(remoteBrowserUnavailable: true), page, spy: spy)
       defer { unavailable.close() }
@@ -77,6 +79,42 @@
       #expect(calls == 1)
     }
 
+    @Test("The retained launcher menu reflects the active session's current remote browser actions")
+    func refreshRemoteBrowser() throws {
+      let first = TabSpy()
+      let next = TabSpy()
+      let defaults = try TabFixture.scratchDefaults()
+      func view(_ state: NewTabPageState, _ page: NewTabPageActions) -> AnyView {
+        var actions = first.basicActions
+        actions.newTabMenu = { NewTabOptions(state: state, actions: page) }
+        return AnyView(
+          TabStripControls(state: TabFixture.pair, actions: actions)
+            .defaultAppStorage(defaults).frame(width: 300, height: 400))
+      }
+      let screen = OffscreenWindow(
+        view(
+          NewTabPageState(remoteBrowserProfiles: ["old", "default"]),
+          first.newTabActions), width: 300, height: 400)
+      defer { screen.close() }
+      let before = try screen.openMenu(control: 0)
+      let button = try #require(screen.drawnViews.compactMap { $0 as? MacNewTabMenu.Button }.first)
+      #expect(before.item(named: "Other Browser Profiles")?.submenu?.titles == ["old"])
+      screen.host.rootView = view(
+        NewTabPageState(remoteBrowserProfiles: ["default", "work"]),
+        next.newTabActions)
+      screen.settle()
+      let after = try screen.openMenu(control: 0)
+      #expect(screen.drawnViews.contains(button))
+      let profiles = try #require(after.item(named: "Other Browser Profiles"))
+      #expect(profiles.accessibilityIdentifier() == "tab-new-remote-browser-profiles")
+      #expect(profiles.submenu?.titles == ["work"])
+      #expect(
+        after.item(named: "Remote Browser")?.toolTip
+          == NewTabLauncher.remote(profile: "default", others: []).detail)
+      try screen.choose("work", in: after)
+      #expect(first.calls.isEmpty && next.calls == ["remote work"])
+    }
+
     @Test("Terminal is there but disabled when the agent declares none")
     func noTerminals() throws {
       let spy = TabSpy()
@@ -105,7 +143,8 @@
       let screen = try controls(state, spy.newTabActions, spy: spy, defaults: defaults)
       defer { screen.close() }
       let menu = try screen.openMenu(control: 0)
-      #expect(menu.titles == ["Side Chat", "Terminal (zsh)", "Other Terminals", "Remote Browser"])
+      #expect(
+        menu.titles == ["", "Side Chat", "Terminal (zsh)", "Other Terminals", "Remote Browser"])
       #expect(menu.item(named: "Other Terminals")?.submenu?.titles == ["bash", "fish"])
       try screen.choose("Terminal (zsh)", in: menu)
       try screen.choose("fish", in: try screen.openMenu(control: 0))

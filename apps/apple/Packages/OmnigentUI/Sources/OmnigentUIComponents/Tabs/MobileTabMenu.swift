@@ -23,7 +23,7 @@
           case .action(let item):
             guard item.enabled else { return [] }
             return [.init(title: prefix + item.title, run: item.run)]
-          case .submenu(let title, let children):
+          case .submenu(let title, let children, _, _):
             return actions(children, prefix: prefix + title + ", ")
           case .divider: return []
           }
@@ -32,7 +32,7 @@
       return actions(entries, prefix: "")
     }
 
-    private static func elements(_ entries: [TabMenuEntry]) -> [UIMenuElement] {
+    static func elements(_ entries: [TabMenuEntry]) -> [UIMenuElement] {
       let sections = entries.split { if case .divider = $0 { true } else { false } }
       let children: [[UIMenuElement]] = sections.map { section in
         section.compactMap { entry in
@@ -42,10 +42,15 @@
               title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
               attributes: item.enabled ? [] : [.disabled]
             ) { _ in item.run() }
+            action.accessibilityHint = item.help
             action.accessibilityIdentifier = item.identifier
             return action
-          case .submenu(let title, let children):
-            return UIMenu(title: title, children: elements(children))
+          case .submenu(let title, let children, let symbol, let identifier):
+            let menu = UIMenu(
+              title: title, image: symbol.flatMap { UIImage(systemName: $0) },
+              children: elements(children))
+            menu.accessibilityIdentifier = identifier
+            return menu
           case .divider: return nil
           }
         }

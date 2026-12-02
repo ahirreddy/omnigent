@@ -20,19 +20,8 @@
 
       override init(frame: NSRect, pullsDown flag: Bool) {
         super.init(frame: frame, pullsDown: flag)
-        isBordered = false
-        (cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-        addItem(withTitle: "")
-        item(at: 0)?.image = NSImage(
-          systemSymbolName: "chevron.down", accessibilityDescription: nil)
-        imagePosition = .imageOnly
-        symbolConfiguration = .init(pointSize: 11, weight: .semibold)
-        contentTintColor = .secondaryLabelColor
-        synchronizeTitleAndSelectedItem()
-        menu?.autoenablesItems = false
+        configureTabMenuFace("chevron.down", size: 11, weight: .semibold, id: "tab-overview")
         menu?.delegate = self
-        setAccessibilityIdentifier("tab-overview")
-        cell?.setAccessibilityIdentifier("tab-overview")
       }
 
       @available(*, unavailable)
