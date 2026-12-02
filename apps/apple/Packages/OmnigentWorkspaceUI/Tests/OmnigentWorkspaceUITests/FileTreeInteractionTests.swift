@@ -15,13 +15,13 @@
     private static let tree = FileTreeViewTests.tree
     private static let files = FileTreeViewTests.files
 
-    private func tree(_ source: ListedSource) async -> FileTreeModel {
+    func tree(_ source: ListedSource) async -> FileTreeModel {
       let model = FileTreeModel(source: source)
       await model.loadRoot()
       return model
     }
 
-    private func hosted(
+    func hosted(
       _ model: FileTreeModel, _ source: ListedSource, actions: WorkspaceActions = .none,
       height: CGFloat = 320
     ) -> OffscreenWindow<FileTreeView> {
