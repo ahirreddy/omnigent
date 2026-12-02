@@ -70,6 +70,9 @@
             snapshot, animatingDifferences: didOpen && !environment.accessibilityReduceMotion)
         }
       }
+      if !didOpen, let layout = collectionView.collectionViewLayout as? MobileTabGridLayout {
+        layout.openingTabID = selected == ordered.first ? nil : selected
+      }
       // Cells compare their own presentation. A new theme, account scope or thumbnail can arrive
       // even when every tab keeps the same ID.
       for case let cell as MobileTabGridCell in collectionView.visibleCells {
@@ -100,6 +103,7 @@
       super.viewDidAppear(animated)
       guard !didOpen, grid != nil else { return }
       didOpen = true
+      (collectionView.collectionViewLayout as? MobileTabGridLayout)?.openingTabID = nil
       collectionView.collectionViewLayout.invalidateLayout()
       if let selected { zoom(id: selected, opening: true, completion: {}) }
     }
@@ -176,6 +180,26 @@
   }
 
   final class MobileTabGridLayout: UICollectionViewFlowLayout {
+    var openingTabID: String?
+
+    override func prepare() {
+      super.prepare()
+      guard let openingTabID, let list = collectionView, list.window != nil, !list.bounds.isEmpty,
+        let source = list.dataSource as? MobileTabGridController.Source,
+        let path = source.indexPath(for: openingTabID),
+        let card = super.layoutAttributesForItem(at: path)
+      else { return }
+      let insets = list.adjustedContentInset
+      let viewportHeight = list.bounds.height - insets.top - insets.bottom
+      guard viewportHeight > 0 else { return }
+      self.openingTabID = nil
+      // Position before UIKit asks for visible cards, especially when opening near the end.
+      let center = card.frame.midY - viewportHeight / 2 - insets.top
+      let bottom = super.collectionViewContentSize.height - list.bounds.height + insets.bottom
+      let offset = max(-insets.top, min(center, bottom))
+      if list.contentOffset.y != offset { list.contentOffset.y = offset }
+    }
+
     override init() {
       super.init()
       minimumLineSpacing = 20

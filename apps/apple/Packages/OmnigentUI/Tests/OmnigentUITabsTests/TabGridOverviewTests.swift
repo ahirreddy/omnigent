@@ -67,6 +67,46 @@
       return TabsState(tabs: names.map { TabFixture.tab($0) }, selectedID: "one")
     }
 
+    @Test(
+      "The first layout opens on the selected tab and resizing keeps the reading position",
+      arguments: [60, 119])
+    func initialCardPosition(index: Int) async throws {
+      let tabs = (0..<120).map { TabFixture.tab("tab-\($0)") }
+      let selected = tabs[index]
+      let state = TabsState(tabs: tabs, selectedID: selected.id)
+      let parent = UIViewController()
+      let screen = try InProcessWindow(
+        controller: parent, width: 930, height: 780, horizontalSizeClass: .regular)
+      defer { screen.close() }
+      await screen.settle()
+      let grid = MobileTabGridController(collectionViewLayout: MobileTabGridLayout())
+      grid.update(
+        MobileTabGrid(
+          state: state, matches: tabs, actions: TabActions(), open: { _ in },
+          move: { _, _ in false }), environment: EnvironmentValues())
+      parent.addChild(grid)
+      let list = try #require(grid.collectionView)
+      list.frame = parent.view.bounds
+      parent.view.addSubview(list)
+      grid.didMove(toParent: parent)
+      defer {
+        grid.willMove(toParent: nil)
+        list.removeFromSuperview()
+        grid.removeFromParent()
+      }
+      list.setNeedsLayout()
+      list.layoutIfNeeded()
+
+      let selectedPath = try #require(grid.source.indexPath(for: selected.id))
+      #expect(list.indexPathsForVisibleItems.contains(selectedPath))
+      list.scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
+      list.frame.size.width = 780
+      list.setNeedsLayout()
+      list.layoutIfNeeded()
+      #expect(list.indexPathsForVisibleItems.contains(IndexPath(item: 0, section: 0)))
+      #expect(!list.indexPathsForVisibleItems.contains(selectedPath))
+    }
+
     @Test("the bar under the cards counts the tabs and offers New Tab and Done")
     func bar() async throws {
       let overview = try await Overview(TabFixture.pair)
