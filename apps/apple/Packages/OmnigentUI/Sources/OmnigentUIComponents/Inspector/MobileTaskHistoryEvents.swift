@@ -30,6 +30,7 @@
 
     override init(frame: CGRect) {
       super.init(frame: frame)
+      clipsToBounds = true
       canvas.document = self
       canvas.isOpaque = false
       canvas.isUserInteractionEnabled = false
@@ -76,7 +77,14 @@
       guard let window else { return }
       let viewport =
         scroll.map { convert($0.bounds, from: $0) } ?? convert(window.bounds, from: window)
-      let region = viewport.insetBy(dx: 0, dy: -40).intersection(bounds)
+      let visible = viewport.intersection(bounds)
+      // Scroll within the painted band without redrawing the document for every drag increment.
+      if !visible.isNull, canvas.frame.width == bounds.width, canvas.frame.contains(visible) {
+        return
+      }
+      let region =
+        visible.isNull
+        ? .null : viewport.insetBy(dx: 0, dy: -viewport.height / 3).intersection(bounds)
       let next =
         region.isNull
         ? CGRect.zero

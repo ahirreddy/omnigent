@@ -47,7 +47,7 @@
       let before = document.convert(item.accessibilityFrameInContainerSpace, to: screen.window)
       #expect(screen.window.bounds.intersects(before))
       let canvas = try #require(document.subviews.first)
-      #expect(canvas.bounds.height <= table.bounds.height + 81)
+      #expect(canvas.bounds.height <= 2 * table.bounds.height + 2)
       #expect(document.bounds.height > canvas.bounds.height * 3)
       plan.task.history[70].text = "Updated on stream"
       plan.task.history.append(

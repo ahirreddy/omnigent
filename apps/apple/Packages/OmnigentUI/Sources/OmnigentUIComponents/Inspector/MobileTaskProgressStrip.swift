@@ -112,6 +112,12 @@
 
     override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
 
+    override func accessibilityActivate() -> Bool {
+      guard isEnabled, segment != nil else { return false }
+      sendActions(for: .primaryActionTriggered)
+      return true
+    }
+
     override func draw(_ rect: CGRect) {
       let bar = CGRect(x: 0, y: bounds.midY - 3, width: bounds.width, height: 6)
       let path = UIBezierPath(roundedRect: bar, cornerRadius: min(bar.width / 2, 3))
