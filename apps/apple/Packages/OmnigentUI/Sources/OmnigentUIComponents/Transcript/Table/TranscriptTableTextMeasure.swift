@@ -88,15 +88,17 @@
       style: TranscriptTableTextStyle,
       measuring: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)?
     ) -> CGSize {
-      if case .attachments(let files) = accessory,
-        TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
-          == .fileAttachments
-      {
+      let renderer = TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
+      switch (renderer, accessory) {
+      case (.fileAttachments, .attachments(let files)):
         return TranscriptTableFileCards.measure(files, width: width)
+      case (.mentions, .mentions(let mentions)):
+        return TranscriptTableMentionChips.measure(mentions, width: width)
+      default:
+        break
       }
       if let measuring { return measuring(accessory, rowID, width) }
-      let view = TranscriptTableAccessoryRenderer(accessory, style: style, width: width).make(
-        style: style)
+      let view = renderer.make(style: style)
       view.show(accessory, rowID: rowID, width: width)
       return view.idealSize
     }

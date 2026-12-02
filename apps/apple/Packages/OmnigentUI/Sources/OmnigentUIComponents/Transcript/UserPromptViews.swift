@@ -10,6 +10,12 @@ nonisolated enum UserPrompt {
   struct Mention: Hashable, Sendable {
     let path: String
     let isFolder: Bool
+
+    var symbol: String { isFolder ? "folder" : "doc" }
+  }
+
+  static func attachedPathLabel(_ mentions: [Mention]) -> LocalizedStringResource {
+    "Attached \(mentions.map(\.path).joined(separator: ", "))"
   }
 
   /// `text` without its attachment markers, and the workspace paths they name. Absolute paths
@@ -131,7 +137,7 @@ struct AttachedPathChips: View {
   var body: some View {
     FlowLayout(spacing: Theme.Spacing.extraSmall) {
       ForEach(mentions, id: \.self) { mention in
-        Label(mention.path, systemImage: mention.isFolder ? "folder" : "doc")
+        Label(mention.path, systemImage: mention.symbol)
           .font(.caption)
           .lineLimit(1)
           .truncationMode(.middle)
@@ -142,6 +148,6 @@ struct AttachedPathChips: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("Attached \(mentions.map(\.path).joined(separator: ", "))")
+    .accessibilityLabel(Text(UserPrompt.attachedPathLabel(mentions)))
   }
 }
