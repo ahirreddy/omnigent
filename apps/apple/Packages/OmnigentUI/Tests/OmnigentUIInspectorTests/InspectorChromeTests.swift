@@ -110,7 +110,7 @@
       let screen = workspacePanel(host)
       defer { screen.close() }
       #expect(screen.popUps.isEmpty)
-      #expect(screen.controlFrames.count == 7)
+      #expect(screen.inspectorControlFrames.count == 7)
     }
 
     @Test("Open new lists its sections and runs what's chosen; a disabled item can't be chosen")
@@ -194,10 +194,10 @@
       let screen = workspacePanel(host)
       defer { screen.close() }
       #expect(try screen.shows("Full screen"))
-      try screen.clickControl(at: Chips.fullScreenWithoutMenus)
+      try screen.clickInspectorControl(at: Chips.fullScreenWithoutMenus)
       #expect(host.maximized)
       #expect(try screen.shows("Exit full screen"))
-      try screen.clickControl(at: Chips.fullScreenWithoutMenus)
+      try screen.clickInspectorControl(at: Chips.fullScreenWithoutMenus)
       #expect(!host.maximized)
     }
 
@@ -211,7 +211,7 @@
         width: 700, height: 500)
       defer { screen.close() }
       #expect(try !screen.shows("Full screen"))
-      #expect(screen.controlFrames.count == 6)
+      #expect(screen.inspectorControlFrames.count == 6)
     }
   }
 

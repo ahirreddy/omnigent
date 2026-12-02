@@ -1,0 +1,92 @@
+#if os(macOS)
+  import AppKit
+  import OmnigentViewTesting
+  import OmnigentViewTextReading
+  import SwiftUI
+  import Testing
+
+  @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
+
+  extension InspectorWorkspaceTests {
+    @Test("Tab buttons retain focus, counts and accessible selection through panel resizing")
+    func retainedTabButtons() throws {
+      let host = WorkspaceHost()
+      host.selectedDocument = "two"
+      let pullRequest = PullRequestSummary(
+        id: "1", number: 1, title: "Review", repo: "project", url: "https://example.test/1",
+        status: .open)
+      let screen = workspacePanel(host) { host in
+        var slots = slotsWithDocuments(host)
+        slots.pullRequests = .loaded(host.calls.isEmpty ? [] : [pullRequest], synced: true)
+        return slots
+      }
+      defer { screen.close() }
+      func button(_ identifier: String) throws -> NSButton {
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == identifier
+          })
+      }
+      let changes = try button("inspector-tab-changes")
+      let requests = try button("inspector-tab-pullRequests")
+      let document = try button("inspector-document-two")
+      let parent = unsafe changes.superview
+      let bar = try #require(parent)
+      #expect((bar.accessibilityChildren() as? [NSButton])?.count == 6)
+      #expect(!changes.isAccessibilitySelected())
+      #expect(changes.imagePosition == .noImage)
+      try #require(screen.window.makeFirstResponder(document))
+      host.calls.append("updated")
+      screen.window.setContentSize(NSSize(width: 240, height: 500))
+      screen.settle()
+      #expect(try button("inspector-tab-changes") === changes)
+      #expect(changes.imagePosition == .imageOnly)
+      #expect(requests.accessibilityLabel() == "Pull Requests (1)")
+      #expect(requests.toolTip == requests.accessibilityLabel())
+      #expect(screen.window.firstResponder === document)
+      #expect(host.selectedDocument == "two")
+      try #require(screen.window.makeFirstResponder(changes))
+      screen.window.setContentSize(NSSize(width: 700, height: 500))
+      screen.settle()
+      #expect(screen.window.firstResponder === changes)
+      #expect(changes.imagePosition == .noImage)
+      try screen.press(keyCode: 49, characters: " ")
+      screen.settle()
+      #expect(host.tab == .changes)
+      #expect(host.selectedDocument == nil)
+      #expect(changes.isAccessibilitySelected())
+    }
+
+    @Test(
+      "Right-to-left inspector tabs keep their order and focus a permitted tab when one disappears")
+    func rightToLeftTabPermissions() throws {
+      let host = WorkspaceHost()
+      host.tab = .search
+      let screen = OffscreenWindow(
+        AnyView(
+          WorkspacePanelHarness(host: host, state: .inspectorSample) { host in
+            var slots = WorkspaceSlots.filled
+            if !host.calls.isEmpty { slots.search = nil }
+            return slots
+          }
+          .environment(\.layoutDirection, .rightToLeft)
+        ), width: 240, height: 500)
+      defer { screen.close() }
+      let buttons = screen.allViews.compactMap { $0 as? NSButton }
+      let files = try #require(
+        buttons.first { $0.accessibilityIdentifier() == "inspector-tab-files" })
+      let search = try #require(
+        buttons.first { $0.accessibilityIdentifier() == "inspector-tab-search" })
+      #expect(files.frame.minX > search.frame.minX)
+      #expect(search.isAccessibilitySelected())
+      try #require(screen.window.makeFirstResponder(search))
+      host.calls.append("search unavailable")
+      screen.settle()
+      #expect(unsafe search.superview == nil)
+      #expect(screen.window.firstResponder === files)
+      #expect(files.isAccessibilitySelected())
+      #expect(try screen.shows("files slot"))
+    }
+  }
+#endif

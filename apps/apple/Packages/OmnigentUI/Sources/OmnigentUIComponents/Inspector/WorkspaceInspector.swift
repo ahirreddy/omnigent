@@ -44,12 +44,19 @@ public struct WorkspaceInspector: View {
   public var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: Theme.Spacing.extraSmall) {
-        // Labelled tabs when they fit; otherwise symbols with tooltips.
-        ViewThatFits(in: .horizontal) {
-          tabPicker(showsTitles: true)
-          tabPicker(showsTitles: false)
-        }
-        .layoutPriority(1)
+        #if os(macOS)
+          MacInspectorTabBar(
+            tabs: tabs, selection: showsDocument ? nil : shownTab, label: label(for:),
+            select: select
+          )
+          .layoutPriority(1)
+        #else
+          ViewThatFits(in: .horizontal) {
+            systemTabPicker(showsTitles: true)
+            systemTabPicker(showsTitles: false)
+          }
+          .layoutPriority(1)
+        #endif
         Spacer(minLength: 0)
         InspectorTrailingControls(
           openNewSections: slots.openNew, panels: tabs, documents: documents, maximized: maximized,
@@ -80,19 +87,6 @@ public struct WorkspaceInspector: View {
   private func select(_ item: InspectorTab) {
     documents?.showPanel()
     tab = item
-  }
-
-  @ViewBuilder
-  private func tabPicker(showsTitles: Bool) -> some View {
-    #if os(macOS)
-      // The Mac's segmented control fills its selection with the system accent; this bar uses
-      // the neutral selected surface instead.
-      InspectorTabBar(
-        tabs: tabs, selection: showsDocument ? nil : shownTab, showsTitles: showsTitles,
-        label: label(for:), select: select)
-    #else
-      systemTabPicker(showsTitles: showsTitles)
-    #endif
   }
 
   #if !os(macOS)
@@ -176,63 +170,3 @@ private struct TasksTab: View {
     TasksPanel(content: slot.content())
   }
 }
-
-#if os(macOS)
-  /// The Mac inspector's tab bar: segmented like the system control, with a neutral selected
-  /// segment. Each tab is a button VoiceOver reports as selected or not; none is selected while
-  /// a file or diff tab is on screen.
-  private struct InspectorTabBar: View {
-    let tabs: [InspectorTab]
-    let selection: InspectorTab?
-    let showsTitles: Bool
-    let label: (InspectorTab) -> String
-    let select: (InspectorTab) -> Void
-
-    var body: some View {
-      HStack(spacing: Theme.Spacing.tiny) {
-        ForEach(tabs) { item in
-          let isSelected = item == selection
-          let title = label(item)
-          Button {
-            select(item)
-          } label: {
-            Group {
-              if showsTitles {
-                Text(item.shortTitle)
-              } else {
-                // The button carries the tab's label.
-                Image(systemName: item.systemImage).accessibilityHidden(true)
-              }
-            }
-            .font(.callout.weight(isSelected ? .semibold : .regular))
-            .foregroundStyle(isSelected ? ThemeColor.primary : ThemeColor.mutedText)
-            .padding(.horizontal, Theme.Spacing.small)
-            .frame(minHeight: Theme.Control.target - Theme.Spacing.extraSmall)
-            .frame(maxWidth: .infinity)
-            .background {
-              if isSelected {
-                RoundedRectangle(cornerRadius: Theme.Radius.small - 2, style: .continuous)
-                  .fill(ThemeColor.surface)
-                  .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
-              }
-            }
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .help(title)
-          .accessibilityLabel(title)
-          .accessibilityIdentifier("inspector-tab-\(item.rawValue)")
-          .accessibilityAddTraits(isSelected ? .isSelected : [])
-        }
-      }
-      .padding(Theme.Spacing.tiny)
-      .background(
-        ThemeColor.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-      )
-      .fixedSize(horizontal: showsTitles, vertical: false)
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("Right panel tab")
-      .accessibilityHint("Switches between files, changes, pull requests, agents and info")
-    }
-  }
-#endif

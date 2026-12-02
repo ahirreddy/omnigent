@@ -83,6 +83,20 @@
     return slots
   }
 
+  extension OffscreenWindow {
+    var inspectorControlFrames: [CGRect] {
+      controlFrames(including: {
+        $0 is NSButton && $0.accessibilityIdentifier().hasPrefix("inspector-tab-")
+      })
+    }
+
+    func clickInspectorControl(at index: Int) throws {
+      let frames = inspectorControlFrames
+      try #require(frames.indices.contains(index))
+      try click(CGPoint(x: frames[index].midX, y: frames[index].midY))
+    }
+  }
+
   @Suite("Inspector: the right panel's tabs", .serialized)
   @MainActor
   struct InspectorWorkspaceTests {
@@ -95,7 +109,7 @@
         (.changes, 1), (.agents, 3), (.search, 5), (.files, 0),
       ]
       for (tab, position) in positions {
-        try screen.clickControl(at: position)
+        try screen.clickInspectorControl(at: position)
         #expect(host.tab == tab)
         #expect(try screen.shows(tab.title))
         #expect(try screen.shows("\(tab.rawValue) slot"))
@@ -119,7 +133,7 @@
       #expect(try screen.shows("agents slot"))
       #expect(try !screen.shows("viewer of one"))
       #expect(try !screen.shows("files slot"))
-      try screen.clickControl(at: 1)
+      try screen.clickInspectorControl(at: 1)
       #expect(host.tab == .info)
       #expect(try screen.shows("Status"))
     }
@@ -148,15 +162,15 @@
       defer { screen.close() }
       #expect(try screen.shows("The session's files appear here when its host is connected."))
       // The Search tab isn't offered: Files, Changes, PRs, Agents, Info and the full screen button.
-      #expect(screen.controlFrames.count == 6)
-      try screen.clickControl(at: 1)
+      #expect(screen.inspectorControlFrames.count == 6)
+      try screen.clickInspectorControl(at: 1)
       #expect(try !screen.shows("The session's files appear here when its host is connected."))
       #expect(try screen.shows("No changes"))
-      try screen.clickControl(at: 2)
+      try screen.clickInspectorControl(at: 2)
       #expect(try screen.shows("Pull requests created or worked on in this session appear here."))
-      try screen.clickControl(at: 3)
+      try screen.clickInspectorControl(at: 3)
       #expect(try screen.shows("Sub-agents this session starts appear here."))
-      try screen.clickControl(at: 4)
+      try screen.clickInspectorControl(at: 4)
       #expect(try screen.shows("Status"))
     }
 
@@ -177,9 +191,9 @@
       let screen = workspacePanel(host, width: 240)
       defer { screen.close() }
       // The titled bar needs 66 points for Changes; each symbol needs about 30.
-      #expect(screen.controlFrames[1].width < 40)
-      #expect(screen.controlFrames.allSatisfy { $0.maxX <= 240 })
-      try screen.clickControl(at: 1)
+      #expect(screen.inspectorControlFrames[1].width < 40)
+      #expect(screen.inspectorControlFrames.allSatisfy { $0.maxX <= 240 })
+      try screen.clickInspectorControl(at: 1)
       #expect(host.tab == .changes)
       #expect(try screen.shows("changes slot"))
     }
@@ -212,7 +226,13 @@
       // Only the tab bar's Files is left: the heading is gone.
       let filesLines = try screen.shownText().filter { $0 == "Files" }
       #expect(filesLines.count == 1)
-      try screen.clickControl(at: 1)
+      let filesButton = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "inspector-tab-files"
+        })
+      #expect(filesButton.title == "Files")
+      #expect(!filesButton.isAccessibilitySelected())
+      try screen.clickInspectorControl(at: 1)
       #expect(host.calls == ["show panel"])
       #expect(host.tab == .changes)
       #expect(host.selectedDocument == nil)
