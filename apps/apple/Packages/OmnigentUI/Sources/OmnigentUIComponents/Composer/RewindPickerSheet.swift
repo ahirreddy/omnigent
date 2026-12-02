@@ -130,7 +130,7 @@ public struct RewindPickerSheet: View {
     }
 
     private func chooseFirst() {
-      if let first = shown.first { actions.choose(first.id) }
+      if state.phase == .loaded, let first = shown.first { actions.choose(first.id) }
     }
 
     /// A Mac sheet: the search field, the list in its bordered box, and Cancel at the bottom.
@@ -163,42 +163,9 @@ public struct RewindPickerSheet: View {
       switch state.phase {
       case .loading, .failed: RewindPickerNotice(phase: state.phase)
       case .loaded:
-        List {
-          if shown.isEmpty {
-            Text("No prompts to rewind to").foregroundStyle(.secondary)
-          } else {
-            Section("Continue from just before") {
-              ForEach(shown) { prompt in
-                Button {
-                  actions.choose(prompt.id)
-                } label: {
-                  Label {
-                    Text(Self.label(prompt))
-                      .lineLimit(1)
-                      .truncationMode(.tail)
-                  } icon: {
-                    // A list tints a label's icon with the accent; these stay grey.
-                    Image(systemName: Self.isAttachmentOnly(prompt) ? "paperclip" : "text.bubble")
-                      .foregroundStyle(Color.secondary)
-                  }
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("rewind-prompt-\(prompt.id)")
-              }
-            }
-          }
-          // Shown whatever the search, so an older prompt stays reachable.
-          if let older = olderTitle {
-            Button(older, systemImage: "clock.arrow.circlepath", action: actions.loadOlder)
-              .buttonStyle(.plain)
-              .foregroundStyle(.tint)
-              .disabled(state.older == .loading)
-              .accessibilityIdentifier("rewind-load-older")
-          }
-        }
-        .listStyle(.plain)
+        MacRewindList(
+          prompts: state.prompts, query: $query, older: state.older, olderTitle: olderTitle,
+          actions: actions)
       }
     }
 

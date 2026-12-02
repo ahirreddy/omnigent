@@ -66,7 +66,9 @@ struct SearchField {
 
     func updateNSView(_ view: NSSearchField, context: Context) {
       context.coordinator.field = self
-      if view.stringValue != text { view.stringValue = text }
+      if view.stringValue != text, (view.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+        view.stringValue = text
+      }
       if view.placeholderString != prompt { view.placeholderString = prompt }
       view.controlSize = Self.controlSize(context.environment.controlSize)
       view.isEnabled = context.environment.isEnabled
@@ -104,6 +106,7 @@ struct SearchField {
     func control(
       _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
     ) -> Bool {
+      guard !textView.hasMarkedText() else { return false }
       switch selector {
       case #selector(NSResponder.insertNewline(_:)):
         guard let submit = field.submit else { return false }

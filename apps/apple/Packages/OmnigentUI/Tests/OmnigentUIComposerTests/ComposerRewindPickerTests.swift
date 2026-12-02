@@ -24,14 +24,17 @@
     ]
 
     private func open(_ state: RewindPickerState) -> OffscreenWindow<RewindPickerSheet> {
+      OffscreenWindow(sheet(state))
+    }
+
+    private func sheet(_ state: RewindPickerState) -> RewindPickerSheet {
       let log = log
-      return OffscreenWindow(
-        RewindPickerSheet(
-          state: state,
-          actions: RewindPickerActions(
-            choose: { log.events.append("choose:\($0)") },
-            loadOlder: { log.events.append("older") },
-            dismiss: { log.events.append("dismiss") })))
+      return RewindPickerSheet(
+        state: state,
+        actions: RewindPickerActions(
+          choose: { log.events.append("choose:\($0)") },
+          loadOlder: { log.events.append("older") },
+          dismiss: { log.events.append("dismiss") }))
     }
 
     @Test("prompts list newest first under the web's heading, an attachment-only one by name")
@@ -65,11 +68,92 @@
     func searchAndKeys() throws {
       let screen = open(RewindPickerState(phase: .loaded, prompts: prompts))
       defer { screen.close() }
-      try screen.type("fix", intoField: 0)
+      try screen.type("fi", intoField: 0)
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let row = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: false))
+      try screen.type("x")
+      #expect(table.view(atColumn: 0, row: 1, makeIfNecessary: false) === row)
       try screen.pressReturn()
       #expect(log.events == ["choose:msg_1"])
       #expect(try screen.pressShortcut(keyCode: 53, characters: "\u{1B}", modifiers: []))
       #expect(log.events.last == "dismiss")
+    }
+
+    @Test("Paging keeps the reading position and buttons use the current prompt or retry action")
+    func pagingAndSelection() throws {
+      var state = RewindPickerState(
+        phase: .loaded, prompts: (0..<120).map { .init(id: "prompt-\($0)", text: "Prompt \($0)") },
+        older: .available)
+      let screen = open(state)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let clip = try #require(table.enclosingScrollView?.contentView)
+      let row = 65
+      table.scrollRowToVisible(row)
+      screen.settle()
+      func cell(_ index: Int) throws -> NSView {
+        try #require(table.view(atColumn: 0, row: index, makeIfNecessary: false))
+      }
+      let visible = try cell(row)
+      let origin = clip.bounds.origin
+      state.prompts.append(.init(id: "last", text: "Last prompt"))
+      screen.host.rootView = sheet(state)
+      screen.settle()
+      #expect(table.numberOfRows == 123 && clip.bounds.origin == origin)
+      #expect(try cell(row) === visible)
+      state.prompts.append(.init(id: "oldest", text: "Oldest prompt"))
+      state.older = .none
+      screen.host.rootView = sheet(state)
+      screen.settle()
+      #expect(table.numberOfRows == 123 && clip.bounds.origin == origin)
+      #expect(try cell(row) === visible)
+      #expect(visible.accessibilityLabel() == "Prompt 64")
+      #expect(visible.accessibilityPerformPress())
+      try screen.click(visible)
+      #expect(screen.window.makeFirstResponder(table))
+      table.selectRowIndexes([row], byExtendingSelection: false)
+      try screen.pressReturn()
+      #expect(log.events == Array(repeating: "choose:prompt-64", count: 3))
+      let parked = clip.bounds.origin
+      try screen.type("prom", intoField: 0)
+      #expect(clip.bounds.origin == parked)
+      #expect(try cell(row) === visible)
+      try screen.type("missing")
+      #expect(table.numberOfRows == 1)
+      state.older = .loading
+      screen.host.rootView = sheet(state)
+      screen.settle()
+      #expect(try !cell(1).accessibilityPerformPress())
+      state.older = .failed("Offline")
+      screen.host.rootView = sheet(state)
+      screen.settle()
+      #expect(try cell(1).accessibilityLabel() == "Offline — try again")
+      #expect(try cell(1).accessibilityPerformPress())
+      #expect(log.events.last == "older")
+    }
+
+    @Test("The search editor keeps its marked text when the picker changes phase")
+    func searchComposition() throws {
+      var state = RewindPickerState(phase: .loaded, prompts: prompts)
+      let screen = open(state)
+      defer { screen.close() }
+      let field = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
+      _ = screen.window.makeFirstResponder(field)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      editor.setMarkedText(
+        "parser", selectedRange: NSRange(location: 6, length: 0),
+        replacementRange: NSRange(location: NSNotFound, length: 0))
+      let marked = editor.markedRange()
+      #expect(editor.hasMarkedText())
+      state.phase = .failed("Offline")
+      screen.host.rootView = sheet(state)
+      screen.settle()
+      #expect(field.currentEditor() === editor && editor.markedRange() == marked)
+      #expect(editor.string == "parser")
+      let submit = #selector(NSResponder.insertNewline(_:))
+      #expect(field.delegate?.control?(field, textView: editor, doCommandBy: submit) != true)
+      #expect(log.events.isEmpty)
+      editor.unmarkText()
     }
 
     @Test("search matches every word in any case; a blank search keeps them all")
