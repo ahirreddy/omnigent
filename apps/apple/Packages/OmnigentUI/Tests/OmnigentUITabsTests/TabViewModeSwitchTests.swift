@@ -35,6 +35,7 @@
       // and the overview menu.
       let controls = screen.tabControlFrames
       try #require(controls.count == 5, "\(controls)")
+      #expect(controls[0].maxX <= controls[1].minX, "the two hit targets are distinct")
       #expect(controls[1].minX - controls[0].maxX < 4, "the two sides sit together")
       #expect(controls[1].maxX < 80, "at the tab's leading end, in place of its icon")
 

@@ -15,17 +15,42 @@
     }
   }
 
+  extension MacTabStripButton {
+    func hoveredByPointer(_ inside: Bool) throws {
+      let area = try #require(trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
+      #expect(area.owner === self)
+      let window = try #require(unsafe self.window)
+      let center = CGPoint(x: bounds.midX, y: bounds.midY)
+      let event = try #require(
+        unsafe NSEvent.enterExitEvent(
+          with: inside ? .mouseEntered : .mouseExited, location: convert(center, to: nil),
+          modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber,
+          context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+      if inside { mouseEntered(with: event) } else { mouseExited(with: event) }
+    }
+  }
+
   extension OffscreenWindow {
+    func hoverTab(_ id: String) throws {
+      let button = try #require(
+        drawnViews.compactMap { $0 as? MacTabStripButton }.first { $0.tabID == id })
+      try button.hoveredByPointer(true)
+      settle()
+    }
+
     /// The strip combines native tab actions with the window's hosted toolbar controls.
     var tabControlFrames: [CGRect] {
       let hosted = controlFrames
       let native = drawnViews.compactMap { view -> CGRect? in
-        guard let button = view as? NSButton, !button.isHiddenOrHasHiddenAncestor,
-          !button.visibleRect.isEmpty
-        else { return nil }
+        guard let button = view as? NSButton, !button.isHiddenOrHasHiddenAncestor else {
+          return nil
+        }
         let id = button.accessibilityIdentifier()
         guard id.hasPrefix("tab-close-") || id.hasPrefix("tab-view-mode-") else { return nil }
-        return button.convert(button.visibleRect, to: host)
+        let visible = button.bounds.intersection(button.visibleRect)
+        guard !visible.isEmpty else { return nil }
+        return button.convert(visible, to: host)
       }
       return (hosted + native).sorted { $0.midX < $1.midX }
     }

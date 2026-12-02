@@ -41,9 +41,9 @@
       if split {
         try screen.clickControl(at: screen.controlFrames.count - (closable ? 2 : 1))
         #expect(try screen.shows("Choose a destination pane"))
-        let tiles = screen.controlFrames.filter { $0.height > 64 }
-        let right = try #require(tiles.max { $0.midX < $1.midX })
-        try screen.click(CGPoint(x: right.midX, y: right.midY))
+        let destination = try #require(
+          screen.drawnViews.compactMap { $0 as? PanePreviewButton }.first { $0.key == "two" })
+        try screen.click(destination)
         #expect(applied == ["two", "one"])
         #expect(try screen.shows("Move or Swap…"))
       }
@@ -106,7 +106,7 @@
       let screen = OffscreenWindow(strip(state, spy.actions), width: 700, height: 38)
       defer { screen.close() }
       #expect(screen.tabControlFrames.count == 2)
-      try screen.hover(screen.tabCenter(index: 1, width: 224))
+      try screen.hoverTab("two")
       #expect(screen.tabControlFrames.count == 2)
     }
 
@@ -116,7 +116,7 @@
       let screen = OffscreenWindow(strip(TabFixture.pair, spy.actions), width: 700, height: 38)
       defer { screen.close() }
       #expect(screen.tabControlFrames.count == 3)
-      try screen.hover(screen.tabCenter(index: 1, width: 224))
+      try screen.hoverTab("two")
       // Close on both tabs now, then New Tab and the menu.
       #expect(screen.tabControlFrames.count == 4)
       try screen.clickTabControl(at: 1)
@@ -132,7 +132,7 @@
       let screen = OffscreenWindow(strip(state, spy.actions), width: 700, height: 38)
       defer { screen.close() }
       #expect(screen.tabControlFrames.count == 3)
-      try screen.hover(screen.tabCenter(index: 1, width: 224))
+      try screen.hoverTab("two")
       #expect(screen.tabControlFrames.count == 4)
     }
 

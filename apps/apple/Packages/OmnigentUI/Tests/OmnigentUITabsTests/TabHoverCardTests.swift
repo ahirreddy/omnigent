@@ -87,7 +87,7 @@
       let point = CGPoint(x: frame.midX, y: frame.midY)
       let button = try #require(
         screen.allViews.compactMap { $0 as? MacTabStripButton }.first { $0.tabID == tab.id })
-      button.mouseEntered(with: try trackingEvent(.mouseEntered, for: button))
+      try button.hoveredByPointer(true)
       #expect(
         await screen.waitUntil(timeout: .seconds(3)) {
           screen.allViews.contains { $0 is TabHoverCard.Card }
@@ -110,22 +110,9 @@
       }
       try screen.click(point)
       #expect(spy.calls == ["select docs"])
-      button.mouseExited(with: try trackingEvent(.mouseExited, for: button))
+      try button.hoveredByPointer(false)
       #expect(await screen.waitUntil { !screen.allViews.contains { $0 is TabHoverCard.Card } })
     }
-    private func trackingEvent(_ type: NSEvent.EventType, for button: MacTabStripButton) throws
-      -> NSEvent
-    {
-      let area = try #require(
-        button.trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
-      #expect(area.owner === button)
-      let window = try #require(unsafe button.window)
-      let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
-      let event = unsafe NSEvent.enterExitEvent(
-        with: type, location: button.convert(center, to: nil), modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-        context: nil, eventNumber: 1, trackingNumber: 0, userData: nil)
-      return try #require(event)
-    }
+
   }
 #endif
