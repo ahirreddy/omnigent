@@ -1,7 +1,7 @@
 #if os(iOS)
   import UIKit
 
-  final class TouchPrimaryActionButton: UIButton {
+  class TouchPrimaryActionButton: UIButton {
     override func accessibilityActivate() -> Bool {
       guard isEnabled, !isHidden, window != nil else { return false }
       sendActions(for: .primaryActionTriggered)

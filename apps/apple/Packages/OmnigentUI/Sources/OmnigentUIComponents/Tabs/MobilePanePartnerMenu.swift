@@ -7,7 +7,9 @@
     let available: [TabItemState]
     @Binding var selection: String?
 
-    func makeUIView(context: Context) -> Button {
+    func makeUIView(context: Context) -> Button { Self.makeButton() }
+
+    static func makeButton() -> Button {
       let button = Button(type: .system)
       var configuration = UIButton.Configuration.bordered()
       configuration.image = UIImage(systemName: "chevron.up.chevron.down")
@@ -38,7 +40,49 @@
       return CGSize(width: width, height: max(44, uiView.intrinsicContentSize.height))
     }
 
-    final class Button: UIButton {
+    class MenuButton: UIButton {
+      // Let menu type selection own the keyboard while the menu is onscreen.
+      weak var shortcutOwner: UIViewController?
+      private var resumesShortcuts = false
+
+      override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+      ) -> UIContextMenuConfiguration? {
+        let configuration = super.contextMenuInteraction(
+          interaction, configurationForMenuAtLocation: location)
+        if configuration != nil, let shortcutOwner, shortcutOwner.isFirstResponder {
+          resumesShortcuts = shortcutOwner.resignFirstResponder()
+        }
+        return configuration
+      }
+
+      override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+      ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        guard resumesShortcuts else { return }
+        resumesShortcuts = false
+        let restore = { [weak shortcutOwner] in
+          if let shortcutOwner, shortcutOwner.viewIfLoaded?.window?.isKeyWindow == true,
+            !shortcutOwner.isBeingDismissed, shortcutOwner.parent?.isBeingDismissed != true
+          {
+            shortcutOwner.becomeFirstResponder()
+          }
+        }
+        let afterDismissal = { DispatchQueue.main.async { restore() } }
+        if let animator { animator.addCompletion(afterDismissal) } else { afterDismissal() }
+      }
+
+      override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        performPrimaryAction()
+        return true
+      }
+    }
+
+    final class Button: MenuButton {
       private var source: MobilePanePartnerMenu?
       private var newTab = ""
 
@@ -54,12 +98,6 @@
         accessibilityLabel = String(localized: "Open in split", locale: environment.locale)
         accessibilityValue = title
         isEnabled = environment.isEnabled
-      }
-
-      override func accessibilityActivate() -> Bool {
-        guard isEnabled else { return false }
-        performPrimaryAction()
-        return true
       }
 
       func choices() -> [UIAction] {

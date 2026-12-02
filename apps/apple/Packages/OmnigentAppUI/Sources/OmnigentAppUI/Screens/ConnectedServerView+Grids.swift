@@ -87,7 +87,7 @@ private struct SessionGridPage: View {
           layout: grid.layout, focused: tabs.currentSessionID ?? grid.lastActive,
           title: { title($0) ?? $0 }, select: tabs.focusGridCell,
           apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) },
-          closeLabel: "Remove from Grid", closeTab: tabs.removeGridCell)
+          closeTitle: "Remove from Grid", closeTab: tabs.removeGridCell)
         Button("Workspace", systemImage: "sidebar.right") { tabs.shownPanel.wrappedValue.toggle() }
           .labelStyle(.iconOnly).help("Toggle Workspace")
       }

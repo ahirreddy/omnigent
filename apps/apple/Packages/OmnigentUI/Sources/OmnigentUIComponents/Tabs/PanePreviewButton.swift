@@ -5,7 +5,7 @@ import SwiftUI
   typealias PanePreviewButtonBase = MacPressButton
 #else
   import UIKit
-  typealias PanePreviewButtonBase = UIButton
+  typealias PanePreviewButtonBase = TouchPrimaryActionButton
 #endif
 
 /// A keyboard- and VoiceOver-accessible pane target that also tracks a drag within the map.

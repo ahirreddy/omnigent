@@ -11,7 +11,8 @@ public struct PaneArrangerButton: View {
   let available: [TabItemState]
   let insert: ((String, String, TabPaneEdge) -> Void)?
   let hide: ((String) -> Void)?
-  let closeLabel: LocalizedStringKey
+  let closeTitle: LocalizedStringResource
+  private var legacyCloseLabel: LocalizedStringKey?
   let closeTab: ((String) -> Void)?
   @State private var presented = false
   @State private var afterDismiss: (() -> Void)?
@@ -22,7 +23,7 @@ public struct PaneArrangerButton: View {
     select: @escaping (String) -> Void, apply: @escaping (PaneLayout<String>, String) -> Void,
     split: ((String, TerminalSplitAxis) -> Void)? = nil, available: [TabItemState] = [],
     insert: ((String, String, TabPaneEdge) -> Void)? = nil, hide: ((String) -> Void)? = nil,
-    closeLabel: LocalizedStringKey = "Close Tab", closeTab: ((String) -> Void)? = nil
+    closeTitle: LocalizedStringResource = "Close Tab", closeTab: ((String) -> Void)? = nil
   ) {
     self.layout = layout
     self.focused = focused
@@ -33,8 +34,22 @@ public struct PaneArrangerButton: View {
     self.available = available
     self.insert = insert
     self.hide = hide
-    self.closeLabel = closeLabel
+    self.closeTitle = closeTitle
     self.closeTab = closeTab
+  }
+
+  /// Create the layout control with a SwiftUI-localized close command.
+  public init(
+    layout: PaneLayout<String>, focused: String, title: @escaping (String) -> String,
+    select: @escaping (String) -> Void, apply: @escaping (PaneLayout<String>, String) -> Void,
+    split: ((String, TerminalSplitAxis) -> Void)? = nil, available: [TabItemState] = [],
+    insert: ((String, String, TabPaneEdge) -> Void)? = nil, hide: ((String) -> Void)? = nil,
+    closeLabel: LocalizedStringKey, closeTab: ((String) -> Void)? = nil
+  ) {
+    self.init(
+      layout: layout, focused: focused, title: title, select: select, apply: apply,
+      split: split, available: available, insert: insert, hide: hide, closeTab: closeTab)
+    legacyCloseLabel = closeLabel
   }
 
   /// The toolbar entry to the live layout editor.
@@ -52,21 +67,35 @@ public struct PaneArrangerButton: View {
         }, content: { editor })
   }
 
-  private var editor: some View {
+  @ViewBuilder private var editor: some View {
+    #if os(iOS)
+      if let legacyCloseLabel {
+        swiftUIEditor(closeLabel: Text(legacyCloseLabel))
+      } else {
+        MobilePaneLayoutEditor(
+          source: self, dismiss: { presented = false }, close: deferredClose)
+      }
+    #else
+      swiftUIEditor(closeLabel: legacyCloseLabel.map { Text($0) } ?? Text(closeTitle))
+        .frame(width: 530, height: 445)
+    #endif
+  }
+
+  private func swiftUIEditor(closeLabel: Text) -> some View {
     PaneLayoutEditor(
       layout: layout, focused: focused, title: title, select: select, apply: apply,
       split: split, available: available, insert: insert, hide: hide, closeLabel: closeLabel,
-      closeTab: closeTab.map { close in
-        { id in
-          // The tab can need a confirmation sheet of its own.
-          afterDismiss = { close(id) }
-          presented = false
-        }
+      closeTab: deferredClose)
+  }
+
+  private var deferredClose: ((String) -> Void)? {
+    closeTab.map { close in
+      { id in
+        // The tab can need a confirmation sheet of its own.
+        afterDismiss = { close(id) }
+        presented = false
       }
-    )
-    #if os(macOS)
-      .frame(width: 530, height: 445)
-    #endif
+    }
   }
 }
 
@@ -80,7 +109,7 @@ private struct PaneLayoutEditor: View {
   let available: [TabItemState]
   let insert: ((String, String, TabPaneEdge) -> Void)?
   let hide: ((String) -> Void)?
-  let closeLabel: LocalizedStringKey
+  let closeLabel: Text
   let closeTab: ((String) -> Void)?
   @Environment(\.dismiss) private var dismiss
   @State private var partner: String?
@@ -139,7 +168,7 @@ private struct PaneLayoutEditor: View {
             }
           }
           if let closeTab {
-            Button(closeLabel) { closeTab(focused) }
+            Button(action: { closeTab(focused) }, label: { closeLabel })
               .help(title(focused))
               .accessibilityIdentifier("arrange-close-pane")
           }
