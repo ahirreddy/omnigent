@@ -52,7 +52,7 @@
         if event.window == nil && screen.window.windowNumber <= 0 {
           // Without a WindowServer backing number AppKit cannot recover the source window.
           if type == .leftMouseDown || type == .rightMouseDown {
-            for monitor in screen.allViews.compactMap({ $0 as? PaneClickMonitor.MonitorView }) {
+            for monitor in screen.allViews.compactMap({ $0 as? PaneClickMonitor }) {
               monitor.handleMouseDown(at: location, in: screen.window)
             }
           }

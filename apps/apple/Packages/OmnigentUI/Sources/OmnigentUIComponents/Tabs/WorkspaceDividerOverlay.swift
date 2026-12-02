@@ -1,5 +1,12 @@
 import SwiftUI
 
+struct WorkspacePaneDividers {
+  let layout: WorkspaceDividerLayout
+  let source: WorkspaceDividerLayout
+  let drag: ([Int], Double) -> Void
+  let commit: ([Int], Double) -> Void
+}
+
 @MainActor func workspaceDividerOverlay(
   _ layout: WorkspaceDividerLayout, source: WorkspaceDividerLayout,
   drag: @escaping ([Int], Double) -> Void, commit: @escaping ([Int], Double) -> Void,

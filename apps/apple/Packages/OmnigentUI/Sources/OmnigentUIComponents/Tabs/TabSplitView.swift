@@ -119,30 +119,41 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
     // The panes share the safe area; the outer panes' backgrounds and scroll views still
     // reach under a floating sidebar or inspector, as one pane's do.
     let tree = visibleLayout
+    let controls = dividerControls
     let tileIDs = tree.map { Set($0.keys) } ?? []
     KeptAliveTabs(
       items, fraction: fraction, hinge: hinge, layout: tree,
       place: { place($0, tileIDs: tileIDs) }, content: content
     )
     .environment(\.isActiveTabPane, true)
-    .modifier(PaneFocusOnClick(isActive: showsBoth || tree != nil) { focusPane(at: $0) })
-    // Markers beside the content, so the content keeps its own accessibility elements.
-    .background { if let split, showsBoth { paneMarkers(split) } }
-    .overlay { workspaceDividers }
-    .overlay {
-      if let target = tracker?.tileTarget {
-        GeometryReader { _ in
-          let frame = target.highlight
-          RoundedRectangle(cornerRadius: Theme.Radius.medium)
+    #if os(macOS)
+      .overlay {
+        MacWorkspacePaneHost(
+          controls: controls, classic: showsBoth ? split : nil, fraction: fraction,
+          isTiled: tree != nil, tracker: tracker, focus: focusPane)
+      }
+      .onChange(of: controls?.source) { _, _ in cancelDivider() }
+      .onDisappear(perform: cancelDivider)
+    #else
+      .modifier(PaneFocusOnClick(isActive: showsBoth || tree != nil) { focusPane(at: $0) })
+      // Markers beside the content, so the content keeps its own accessibility elements.
+      .background { if let split, showsBoth { paneMarkers(split) } }
+      .overlay { workspaceDividers(controls) }
+      .overlay {
+        if let target = tracker?.tileTarget {
+          GeometryReader { _ in
+            let frame = target.highlight
+            RoundedRectangle(cornerRadius: Theme.Radius.medium)
             .fill(ThemeColor.focus.opacity(0.18))
             .frame(width: frame.width, height: frame.height)
             .position(x: frame.midX, y: frame.midY)
+          }
+          .allowsHitTesting(false)
+        } else if visibleLayout == nil {
+          TabDropPreview(isSplit: showsBoth, fraction: split?.fraction ?? 0.5)
         }
-        .allowsHitTesting(false)
-      } else if visibleLayout == nil {
-        TabDropPreview(isSplit: showsBoth, fraction: split?.fraction ?? 0.5)
       }
-    }
+    #endif
     .onChange(of: dropLayout, initial: true) { _, tree in tracker?.tileLayout = tree }
 
     #if os(iOS)
@@ -170,15 +181,26 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
       let fits = TabSplitState.fits(width: width)
       if fitsBoth != fits { fitsBoth = fits }
     }
-    .onGeometryChange(for: CGRect?.self) {
-      TabSplitLayout.hinge(in: $0)
+    #if os(iOS)
+      .onGeometryChange(for: CGRect?.self) {
+        TabSplitLayout.hinge(in: $0)
+      } action: {
+        hinge = $0
+      }
+    #endif
+    .onGeometryChange(for: WorkspaceDropFrame.self) { proxy in
+      let frame = proxy.frame(in: .global)
+      let dividerX: CGFloat?
+      if case .classic(let fraction, let hinge) = controls?.layout {
+        let panes = TabSplitLayout(width: frame.width, fraction: fraction, hinge: hinge)
+        dividerX = frame.minX + panes.leading + panes.gap / 2
+      } else {
+        dividerX = nil
+      }
+      return WorkspaceDropFrame(content: frame, dividerX: dividerX)
     } action: {
-      hinge = $0
-    }
-    .onGeometryChange(for: CGRect.self) {
-      $0.frame(in: .global)
-    } action: {
-      tracker?.contentFrame = $0
+      tracker?.contentFrame = $0.content
+      tracker?.dividerX = $0.dividerX
     }
     .onChange(of: showsBoth, initial: true) { _, both in
       tracker?.isSplit = both
@@ -201,53 +223,57 @@ public struct TabSplitView<Item: Identifiable, Content: View>: View {
     actions.focusPane?(pane)
   }
 
-  private func paneMarkers(_ split: TabSplitState) -> some View {
-    GeometryReader { proxy in
-      let frames = TabSplitLayout(width: proxy.size.width, fraction: fraction, hinge: hinge)
-      HStack(spacing: frames.gap) {
-        ForEach(TabPane.allCases, id: \.self) { pane in
-          let isFocused = split.focused == pane
-          Color.clear
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(isFocused ? "\(pane.label) pane, focused" : "\(pane.label) pane")
-            .accessibilityIdentifier("tab-pane-\(pane.rawValue)")
-            .frame(width: pane == .leading ? frames.leading : frames.trailing)
+  #if os(iOS)
+    private func paneMarkers(_ split: TabSplitState) -> some View {
+      GeometryReader { proxy in
+        let frames = TabSplitLayout(width: proxy.size.width, fraction: fraction, hinge: hinge)
+        HStack(spacing: frames.gap) {
+          ForEach(TabPane.allCases, id: \.self) { pane in
+            let isFocused = split.focused == pane
+            Color.clear
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel(isFocused ? "\(pane.label) pane, focused" : "\(pane.label) pane")
+              .accessibilityIdentifier("tab-pane-\(pane.rawValue)")
+              .frame(width: pane == .leading ? frames.leading : frames.trailing)
+          }
         }
       }
     }
-  }
 
-  @ViewBuilder private var workspaceDividers: some View {
-    if let tree = visibleLayout, let layout {
-      let source = WorkspaceDividerLayout.tiled(layout)
-      workspaceDividerOverlay(.tiled(tree), source: source) { path, ratio in
-        tileDrag = (path, ratio)
-      } commit: { path, ratio in
-        tileDrag = nil
-        actions.resizePane?(path, ratio)
-      } cancel: {
-        tileDrag = nil
-      }
-    } else if showsBoth {
-      let fraction = self.fraction
-      let hinge = self.hinge
-      let source = WorkspaceDividerLayout.classic(split?.fraction ?? 0.5, hinge: hinge)
-      workspaceDividerOverlay(.classic(fraction, hinge: hinge), source: source) { _, ratio in
-        liveFraction = ratio
-      } commit: { _, ratio in
-        liveFraction = nil
-        actions.setSplitFraction?(ratio)
-      } cancel: {
-        liveFraction = nil
-      }
-      .onGeometryChange(for: CGFloat.self) { proxy in
-        let frame = proxy.frame(in: .global)
-        let layout = TabSplitLayout(width: frame.width, fraction: fraction, hinge: hinge)
-        return frame.minX + layout.leading + layout.gap / 2
-      } action: {
-        tracker?.dividerX = $0
+    @ViewBuilder private func workspaceDividers(_ controls: WorkspacePaneDividers?) -> some View {
+      if let controls {
+        workspaceDividerOverlay(
+          controls.layout, source: controls.source, drag: controls.drag, commit: controls.commit,
+          cancel: cancelDivider
+        )
       }
     }
+  #endif
+
+  private var dividerControls: WorkspacePaneDividers? {
+    if let tree = visibleLayout, let layout {
+      return WorkspacePaneDividers(
+        layout: .tiled(tree), source: .tiled(layout),
+        drag: { path, ratio in tileDrag = (path, ratio) },
+        commit: { path, ratio in
+          tileDrag = nil
+          actions.resizePane?(path, ratio)
+        })
+    }
+    guard showsBoth else { return nil }
+    return WorkspacePaneDividers(
+      layout: .classic(fraction, hinge: hinge),
+      source: .classic(split?.fraction ?? 0.5, hinge: hinge),
+      drag: { _, ratio in liveFraction = ratio },
+      commit: { _, ratio in
+        liveFraction = nil
+        actions.setSplitFraction?(ratio)
+      })
+  }
+
+  private func cancelDivider() {
+    if tileDrag != nil { tileDrag = nil }
+    if liveFraction != nil { liveFraction = nil }
   }
 }
 
@@ -257,40 +283,47 @@ nonisolated extension TabPane: Identifiable {
 }
 
 /// The highlight over the pane a dragged tab would land in.
-private struct TabDropPreview: View {
+struct TabDropPreview: View {
   let isSplit: Bool
   let fraction: Double
   @Environment(TabDragTracker.self) private var tracker: TabDragTracker?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    GeometryReader { proxy in
+    Group {
       if let target = tracker?.target {
-        let share = isSplit ? (target == .leading ? fraction : 1 - fraction) : 0.5
-        let width = proxy.size.width * share
-        RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-          .fill(ThemeColor.focus.opacity(0.12))
-          .overlay {
-            RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-              .strokeBorder(ThemeColor.focus.opacity(0.6), lineWidth: 2)
-          }
-          .overlay {
-            Label("\(target.label) Pane", systemImage: "rectangle.split.2x1")
-              .font(.callout.weight(.medium))
-              .padding(.horizontal, Theme.Spacing.medium)
-              .padding(.vertical, Theme.Spacing.small)
-              .glassSurface(in: Capsule())
-          }
-          .padding(Theme.Spacing.small)
-          .frame(width: width)
-          .offset(x: target == .leading ? 0 : proxy.size.width - width)
-          .transition(.opacity)
-          .accessibilityIdentifier("tab-drop-\(target.rawValue)")
+        GeometryReader { proxy in
+          let share = isSplit ? (target == .leading ? fraction : 1 - fraction) : 0.5
+          let width = proxy.size.width * share
+          RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+            .fill(ThemeColor.focus.opacity(0.12))
+            .overlay {
+              RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
+                .strokeBorder(ThemeColor.focus.opacity(0.6), lineWidth: 2)
+            }
+            .overlay {
+              Label("\(target.label) Pane", systemImage: "rectangle.split.2x1")
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, Theme.Spacing.medium)
+                .padding(.vertical, Theme.Spacing.small)
+                .glassSurface(in: Capsule())
+            }
+            .padding(Theme.Spacing.small)
+            .frame(width: width)
+            .offset(x: target == .leading ? 0 : proxy.size.width - width)
+            .transition(.opacity)
+            .accessibilityIdentifier("tab-drop-\(target.rawValue)")
+        }
+        .allowsHitTesting(false)
       }
     }
-    .allowsHitTesting(false)
     .animation(reduceMotion ? nil : Theme.Motion.feedback, value: tracker?.target)
   }
+}
+
+nonisolated private struct WorkspaceDropFrame: Equatable, Sendable {
+  var content: CGRect
+  var dividerX: CGFloat?
 }
 
 /// The content's latest width, read only when a tab drops or a pane is clicked, so it never

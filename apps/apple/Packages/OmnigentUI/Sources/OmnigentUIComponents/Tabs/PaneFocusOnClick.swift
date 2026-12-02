@@ -9,76 +9,51 @@ import SwiftUI
 /// Reports where the panes are clicked or tapped, without taking the click from their content,
 /// so the pane under it can take focus. On the Mac it watches mouse-down events, so pages and
 /// terminals (AppKit views) focus their pane too.
-struct PaneFocusOnClick: ViewModifier {
-  let isActive: Bool
-  @Environment(\.isTabContentHidden) private var isHidden
-  /// Called with the pointer position in the split content.
-  let focus: @MainActor (CGPoint) -> Void
-
-  func body(content: Content) -> some View {
-    #if os(macOS)
-      content.background {
-        if isActive && !isHidden { PaneClickMonitor(onClick: focus) }
-      }
-    #else
-      content.gesture(PaneFocusTap(enabled: isActive && !isHidden, focus: focus))
-    #endif
-  }
-}
-
 #if os(macOS)
-  /// Calls `onClick` for a mouse-down inside its frame.
-  struct PaneClickMonitor: NSViewRepresentable {
-    let onClick: @MainActor (CGPoint) -> Void
+  final class PaneClickMonitor: NSView {
+    var onClick: (@MainActor (CGPoint) -> Void)?
+    private var monitor: Any?
 
-    func makeNSView(context: Context) -> MonitorView {
-      let view = MonitorView()
-      view.onClick = onClick
-      return view
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      stop()
+      // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
+      guard unsafe window != nil else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(
+        matching: [.leftMouseDown, .rightMouseDown]
+      ) { [weak self] event in
+        self?.handleMouseDown(at: event.locationInWindow, in: event.window)
+        return event
+      }
     }
 
-    func updateNSView(_ view: MonitorView, context: Context) {
-      view.onClick = onClick
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func stop() {
+      if let monitor { NSEvent.removeMonitor(monitor) }
+      monitor = nil
     }
 
-    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
-      view.stop()
-    }
-
-    final class MonitorView: NSView {
-      var onClick: (@MainActor (CGPoint) -> Void)?
-      private var monitor: Any?
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        stop()
-        // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
-        guard unsafe window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-          matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] event in
-          self?.handleMouseDown(at: event.locationInWindow, in: event.window)
-          return event
-        }
-      }
-
-      override var isFlipped: Bool { true }
-
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-      func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-      }
-
-      func handleMouseDown(at location: NSPoint, in source: NSWindow?) {
-        guard let window = unsafe window, source === window else { return }
-        let point = convert(location, from: nil)
-        if bounds.contains(point) { onClick?(point) }
-      }
+    func handleMouseDown(at location: NSPoint, in source: NSWindow?) {
+      guard let window = unsafe window, source === window else { return }
+      let point = convert(location, from: nil)
+      if bounds.contains(point) { onClick?(point) }
     }
   }
 #else
+  struct PaneFocusOnClick: ViewModifier {
+    let isActive: Bool
+    @Environment(\.isTabContentHidden) private var isHidden
+    /// Called with the pointer position in the split content.
+    let focus: @MainActor (CGPoint) -> Void
+
+    func body(content: Content) -> some View {
+      content.gesture(PaneFocusTap(enabled: isActive && !isHidden, focus: focus))
+    }
+  }
+
   private struct PaneFocusTap: UIGestureRecognizerRepresentable {
     let enabled: Bool
     let focus: @MainActor (CGPoint) -> Void
