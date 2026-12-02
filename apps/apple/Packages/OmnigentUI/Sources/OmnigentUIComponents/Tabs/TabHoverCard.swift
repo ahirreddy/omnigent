@@ -122,8 +122,7 @@ extension View {
         guard let owner = unsafe window?.contentView, let details, !visibleRect.isEmpty else {
           return
         }
-        let card = Card(rootView: Content(details: details))
-        card.setAccessibilityElement(false)
+        let card = Card(details: details)
         owner.addSubview(card, positioned: .above, relativeTo: nil)
         self.card = card
         position(card, in: owner)
@@ -131,20 +130,22 @@ extension View {
 
       func updateCard() {
         guard let card, let details, let owner = unsafe card.superview else { return }
-        card.rootView = Content(details: details)
+        card.show(details)
         position(card, in: owner)
       }
 
       private func position(_ card: Card, in owner: NSView) {
-        let size = card.fittingSize
+        card.fit(in: owner.bounds.width)
+        let size = card.frame.size
         let anchor = convert(bounds, to: owner)
         let bounds = owner.bounds
         let originX = min(anchor.minX, bounds.maxX - size.width)
         let originY = owner.isFlipped ? anchor.maxY : anchor.minY - size.height
-        card.frame = CGRect(
+        let frame = CGRect(
           x: max(bounds.minX, originX),
           y: min(max(originY, bounds.minY), bounds.maxY - size.height),
           width: size.width, height: size.height)
+        if card.frame != frame { card.frame = frame }
       }
 
       func dismiss() {
@@ -159,31 +160,5 @@ extension View {
       }
     }
 
-    /// The preview is drawn above the content but clicks always reach the underlying view.
-    final class Card: NSHostingView<Content> {
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-      override var acceptsFirstResponder: Bool { false }
-    }
-
-    struct Content: View {
-      var details: TabHoverDetails
-
-      var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-          Label(details.title, systemImage: details.symbol).font(.headline)
-          Text(details.context).font(.subheadline)
-          ForEach(details.details, id: \.self) {
-            Text($0).font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        .frame(width: 256, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
-        .padding(4)
-        .accessibilityHidden(true)
-      }
-    }
   }
 #endif

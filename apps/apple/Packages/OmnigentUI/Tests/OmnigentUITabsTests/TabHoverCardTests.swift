@@ -21,6 +21,48 @@
       #expect(details.details == ["Experiment", "Reading the report"])
     }
 
+    @Test("An open preview wraps in small windows and redraws its text on live updates")
+    func livePreview() async throws {
+      var tab = TabFixture.tab("docs", .remoteBrowser)
+      tab.title = "Documentation for reviewing proposed changes to the project"
+      tab.subtitle = "Release notes"
+      let screen = OffscreenWindow(
+        TabHoverCard(details: .init(tab, liveStatus: "Loading", hasSplit: false))
+          .frame(width: 130, height: 30), width: 320, height: 230)
+      defer { screen.close() }
+      let anchor = try #require(screen.allViews.compactMap { $0 as? TabHoverCard.Anchor }.first)
+      try #require(
+        await screen.waitUntil(timeout: .seconds(3)) {
+          screen.allViews.contains { $0 is TabHoverCard.Card }
+        })
+      let card = try #require(screen.allViews.compactMap { $0 as? TabHoverCard.Card }.first)
+      let labels = try #require(card.subviews.compactMap { $0 as? MacTabHoverLabels }.first)
+      func pixels() throws -> Data {
+        let bounds = labels.bounds
+        let image = try #require(labels.bitmapImageRepForCachingDisplay(in: bounds))
+        labels.cacheDisplay(in: bounds, to: image)
+        return try #require(image.representation(using: .png, properties: [:]))
+      }
+      let original = try pixels()
+      let wide = labels.titleFrame.height
+      card.userInterfaceLayoutDirection = .rightToLeft
+      card.fit(in: 134)
+      let icon = try #require(card.subviews.compactMap { $0 as? NSImageView }.first)
+      #expect(card.frame.width == 134)
+      #expect(labels.titleFrame.height > wide)
+      #expect(labels.convert(labels.titleFrame, to: card).maxX <= icon.frame.minX)
+      card.userInterfaceLayoutDirection = .leftToRight
+      anchor.details = TabHoverDetails(tab, liveStatus: "Running", hasSplit: false)
+      anchor.updateCard()
+      #expect(try pixels() != original)
+      tab.title = "Review"
+      tab.subtitle = nil
+      anchor.details = TabHoverDetails(tab, liveStatus: "Ready", hasSplit: false)
+      anchor.updateCard()
+      #expect(card.subviews.contains { $0 === labels })
+      #expect(try Set(screen.shownText(under: card)) == ["Review", "Remote browser", "Ready"])
+    }
+
     @Test(
       "the hovered tab's preview identifies a hidden title without taking space, focus or clicks",
       arguments: [false, true])
@@ -43,21 +85,18 @@
       let frame = try screen.withAccessibilityTree { try screen.accessibilityFrame(identifier) }
       let focus = screen.window.firstResponder
       let point = CGPoint(x: frame.midX, y: frame.midY)
-      try screen.hover(point)
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacTabStripButton }.first { $0.tabID == tab.id })
+      button.mouseEntered(with: try trackingEvent(.mouseEntered, for: button))
       #expect(
         await screen.waitUntil(timeout: .seconds(3)) {
           screen.allViews.contains { $0 is TabHoverCard.Card }
         })
       let card = try #require(screen.allViews.compactMap { $0 as? TabHoverCard.Card }.first)
-      let preview = card.rootView.details
-      #expect(preview.title == tab.title)
-      #expect(
-        preview.context == (pinned ? "Remote browser · Pane 3 · Pinned" : "Remote browser · Pane 3")
-      )
-      #expect(preview.details == ["Release review", "example.org", "Loading"])
       #expect(card.frame.height > 55)
       let drawn = try screen.shownText(under: card)
-      #expect(drawn.contains(tab.title) && drawn.contains("example.org"))
+      let context = pinned ? "Remote browser · Pane 3 · Pinned" : "Remote browser · Pane 3"
+      #expect(Set(drawn) == Set([tab.title, context, "Release review", "example.org", "Loading"]))
       #expect(
         try screen.withAccessibilityTree { try screen.accessibilityFrame(identifier) } == frame)
       #expect(card.hitTest(.zero) == nil)
@@ -65,25 +104,28 @@
       #expect(screen.window.firstResponder === focus)
       #expect(spy.calls.isEmpty)
       if pinned {
-        try openHoveredMenu(screen)
+        let menu = try #require(button.currentMenu())
+        #expect(!menu.items.isEmpty)
         #expect(await screen.waitUntil { !screen.allViews.contains { $0 is TabHoverCard.Card } })
       }
       try screen.click(point)
       #expect(spy.calls == ["select docs"])
-      try screen.endHover()
+      button.mouseExited(with: try trackingEvent(.mouseExited, for: button))
       #expect(await screen.waitUntil { !screen.allViews.contains { $0 is TabHoverCard.Card } })
     }
-    private func openHoveredMenu(_ screen: OffscreenWindow<some View>) throws {
-      let anchor = try #require(screen.allViews.compactMap { $0 as? TabHoverCard.Anchor }.first)
-      let menuTarget = try #require(
-        screen.allViews.compactMap { $0 as? TitlebarMenuClickView }.first {
-          $0.bounds.contains(
-            $0.convert(CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY), from: anchor))
-        })
-      let point = menuTarget.convert(
-        NSPoint(x: anchor.bounds.midX, y: anchor.bounds.midY), from: anchor)
-      let makeMenu = try #require(menuTarget.menuBuilder(at: point))
-      #expect(!makeMenu().items.isEmpty)
+    private func trackingEvent(_ type: NSEvent.EventType, for button: MacTabStripButton) throws
+      -> NSEvent
+    {
+      let area = try #require(
+        button.trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
+      #expect(area.owner === button)
+      let window = try #require(unsafe button.window)
+      let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
+      let event = unsafe NSEvent.enterExitEvent(
+        with: type, location: button.convert(center, to: nil), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 1, trackingNumber: 0, userData: nil)
+      return try #require(event)
     }
   }
 #endif
