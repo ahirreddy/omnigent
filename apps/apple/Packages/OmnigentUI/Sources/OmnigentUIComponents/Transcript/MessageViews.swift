@@ -234,12 +234,12 @@ private struct AttachmentChip: View {
       open?(attachment)
     } label: {
       HStack(spacing: Theme.Spacing.small) {
-        Image(systemName: symbol)
+        Image(systemName: attachment.cardSymbol)
           .foregroundStyle(.secondary)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 0) {
           Text(attachment.title).font(.callout).lineLimit(1)
-          Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+          Text(attachment.cardSubtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
       }
       .padding(.horizontal, Theme.Spacing.medium)
@@ -250,24 +250,29 @@ private struct AttachmentChip: View {
     .disabled(!canOpen)
     .help(attachment.reference ?? attachment.title)
     .contextMenu {
-      if let reference = attachment.reference, !attachment.isEmbedded {
+      if let reference = attachment.copyableReference {
         Button("Copy Reference", systemImage: "doc.on.doc") { Pasteboard.copy(reference) }
       }
     }
-    .accessibilityLabel("\(attachment.kind.rawValue.capitalized) attachment, \(attachment.title)")
+    .accessibilityLabel(attachment.cardLabel)
     .accessibilityHint(canOpen ? "Opens a preview" : "")
     .accessibilityIdentifier("attachment-\(attachment.id)")
   }
 
-  private var canOpen: Bool { open != nil && attachment.reference != nil && !attachment.isEmbedded }
+  private var canOpen: Bool { open != nil && attachment.copyableReference != nil }
+}
 
-  private var subtitle: String {
-    if attachment.isEmbedded { return "Embedded preview unavailable" }
-    return attachment.mimeType ?? attachment.kind.rawValue.capitalized
+extension Attachment {
+  var cardLabel: String { "\(kind.rawValue.capitalized) attachment, \(title)" }
+  var copyableReference: String? { isEmbedded ? nil : reference }
+
+  var cardSubtitle: String {
+    if isEmbedded { return "Embedded preview unavailable" }
+    return mimeType ?? kind.rawValue.capitalized
   }
 
-  private var symbol: String {
-    switch attachment.kind {
+  var cardSymbol: String {
+    switch kind {
     case .image: "photo"
     case .file: "doc"
     case .audio: "waveform"
@@ -334,43 +339,54 @@ struct UnsupportedContentView: View {
 struct FlowLayout: Layout {
   var spacing: CGFloat = 6
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? .infinity
-    var cursorX: CGFloat = 0
-    var cursorY: CGFloat = 0
-    var lineHeight: CGFloat = 0
-    var maxX: CGFloat = 0
-    for subview in subviews {
-      let size = subview.sizeThatFits(
-        ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
-      if cursorX > 0, cursorX + size.width > width {
+  struct Cursor {
+    let width: CGFloat
+    let spacing: CGFloat
+    private var cursorX: CGFloat = 0
+    private var cursorY: CGFloat = 0
+    private var lineHeight: CGFloat = 0
+    private var usedWidth: CGFloat = 0
+    var size: CGSize { CGSize(width: usedWidth, height: cursorY + lineHeight) }
+
+    init(width: CGFloat, spacing: CGFloat) {
+      self.width = width
+      self.spacing = spacing
+    }
+
+    mutating func place(_ item: CGSize) -> CGPoint {
+      if cursorX > 0, cursorX + item.width > width {
         cursorX = 0
         cursorY += lineHeight + spacing
         lineHeight = 0
       }
-      cursorX += size.width + spacing
-      maxX = max(maxX, cursorX - spacing)
-      lineHeight = max(lineHeight, size.height)
+      let origin = CGPoint(x: cursorX, y: cursorY)
+      usedWidth = max(usedWidth, cursorX + item.width)
+      cursorX += item.width + spacing
+      lineHeight = max(lineHeight, item.height)
+      return origin
     }
-    return CGSize(width: maxX, height: cursorY + lineHeight)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? .infinity
+    var cursor = Cursor(width: width, spacing: spacing)
+    for subview in subviews {
+      _ = cursor.place(
+        subview.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil)))
+    }
+    return cursor.size
   }
 
   func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
-    var cursorX = bounds.minX
-    var cursorY = bounds.minY
-    var lineHeight: CGFloat = 0
+    var cursor = Cursor(width: bounds.width, spacing: spacing)
     for subview in subviews {
       let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-      if cursorX > bounds.minX, cursorX + size.width > bounds.maxX {
-        cursorX = bounds.minX
-        cursorY += lineHeight + spacing
-        lineHeight = 0
-      }
-      subview.place(at: CGPoint(x: cursorX, y: cursorY), proposal: ProposedViewSize(size))
-      cursorX += size.width + spacing
-      lineHeight = max(lineHeight, size.height)
+      let origin = cursor.place(size)
+      subview.place(
+        at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+        proposal: ProposedViewSize(size))
     }
   }
 }

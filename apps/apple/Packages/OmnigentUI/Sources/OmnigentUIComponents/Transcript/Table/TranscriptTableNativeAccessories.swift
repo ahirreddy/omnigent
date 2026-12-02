@@ -4,7 +4,7 @@
 
   /// The visible row and its offscreen measurement choose the same control at the offered width.
   enum TranscriptTableAccessoryRenderer: Hashable {
-    case hosted, promptToggle, status, responding
+    case hosted, promptToggle, status, responding, fileAttachments
 
     init(_ accessory: TranscriptTableAccessory, style: TranscriptTableTextStyle, width: CGFloat) {
       if accessory == .responding {
@@ -16,6 +16,8 @@
         return
       }
       switch accessory {
+      case .attachments(let files) where files.allSatisfy({ $0.kind != .image }):
+        self = .fileAttachments
       case .promptToggle(let title, _):
         self = TranscriptTablePromptToggle.size(title).width <= width ? .promptToggle : .hosted
       case .interrupted, .startupDelivery:
@@ -29,6 +31,7 @@
 
     func accepts(_ view: any TranscriptTableAccessorySurface) -> Bool {
       switch self {
+      case .fileAttachments: view is TranscriptTableFileCards
       case .hosted: view is TranscriptTableAccessoryView
       case .promptToggle: view is TranscriptTablePromptToggle
       case .status: view is TranscriptTableStatusLabel
@@ -38,6 +41,7 @@
 
     func make(style: TranscriptTableTextStyle) -> any TranscriptTableAccessorySurface {
       switch self {
+      case .fileAttachments: TranscriptTableFileCards(style: style)
       case .hosted: TranscriptTableAccessoryView.make(environment: style.environment)
       case .promptToggle: TranscriptTablePromptToggle()
       case .status: TranscriptTableStatusLabel(environment: style.environment)

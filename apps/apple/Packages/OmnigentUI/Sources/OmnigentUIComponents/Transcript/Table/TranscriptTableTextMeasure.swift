@@ -23,13 +23,11 @@
       let metrics = style.metrics(width: width)
       let isAnswer = message.role == .answer
       let textWidth = message.textWidth(metrics, layoutWidth: style.layoutWidth)
-      let measureAccessory =
-        accessorySize ?? { accessory, rowID, width in
-          let view = TranscriptTableAccessoryRenderer(accessory, style: style, width: width).make(
-            style: style)
-          view.show(accessory, rowID: rowID, width: width)
-          return view.idealSize
-        }
+      func measureAccessory(_ accessory: TranscriptTableAccessory) -> CGSize {
+        Self.accessorySize(
+          accessory, rowID: message.row.id, width: textWidth, style: style, measuring: accessorySize
+        )
+      }
       let sizes = message.entries.map { entry -> CGSize in
         switch entry {
         case .piece(let piece):
@@ -52,7 +50,7 @@
             return CGSize(width: textWidth, height: height)
           }
         case .accessory(let accessory):
-          let size = measureAccessory(accessory, message.row.id, textWidth)
+          let size = measureAccessory(accessory)
           return CGSize(
             width: isAnswer ? textWidth : min(textWidth, size.width), height: size.height)
         case .empty:
@@ -63,7 +61,7 @@
         role: message.role, gaps: message.gaps, sizes: sizes, metrics: metrics,
         workedHeight: isAnswer ? message.decoration.workedFor.map { _ in workedLabelHeight } : nil,
         belowBubbleSize: message.belowBubble.map {
-          measureAccessory($0, message.row.id, textWidth)
+          measureAccessory($0)
         },
         hasAvatar: message.avatar != nil)
       return frames.height
@@ -83,6 +81,24 @@
         }
       }
       return typeset
+    }
+
+    private static func accessorySize(
+      _ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat,
+      style: TranscriptTableTextStyle,
+      measuring: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)?
+    ) -> CGSize {
+      if case .attachments(let files) = accessory,
+        TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
+          == .fileAttachments
+      {
+        return TranscriptTableFileCards.measure(files, width: width)
+      }
+      if let measuring { return measuring(accessory, rowID, width) }
+      let view = TranscriptTableAccessoryRenderer(accessory, style: style, width: width).make(
+        style: style)
+      view.show(accessory, rowID: rowID, width: width)
+      return view.idealSize
     }
 
     /// Inline math at `ramp`'s size, as ``MessageTextMarkdownView`` asks for it.

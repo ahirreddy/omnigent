@@ -19,7 +19,7 @@
       SystemSideEffects.reset()
     }
 
-    private static let attachment = Attachment(
+    static let attachment = Attachment(
       id: "f1", kind: .file, title: "notes.txt", reference: "file-1", mimeType: "text/plain")
 
     /// The links the cell's text runs hold.
@@ -124,7 +124,10 @@
       defer { screen.close() }
       let cell = try textCell("u-att", in: screen)
       let strip = try #require(cell.accessoryViews.first)
-      #expect(try screen.shownText(under: strip).contains("notes.txt"))
+      let button = try #require(
+        strip.subviews.compactMap { $0 as? TranscriptAttachmentButton }.first)
+      #expect(
+        button.title == "notes.txt" && button.accessibilityLabel() == Self.attachment.cardLabel)
       try screen.click(strip)
       #expect(opened == ["f1"])
     }
@@ -334,7 +337,9 @@
       #expect(cell.idealHeight == hostedRowHeight(textCellRow(row), environment))
       #expect(try farRowHeight(message, style) == cell.idealHeight)
       row.startupDelivery = nil
-      row.attachments = [Self.attachment]
+      var image = Self.attachment
+      image.kind = .image
+      row.attachments = [image]
       cell.show(textCellRow(row), version: 2, width: textCellWidth)
       #expect(cell.accessoryViews.first is TranscriptTableAccessoryView)
       #expect(!cell.subviews.contains(label))

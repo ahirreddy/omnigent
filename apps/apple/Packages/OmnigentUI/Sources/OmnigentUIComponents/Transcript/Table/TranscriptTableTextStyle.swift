@@ -14,6 +14,8 @@
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.regular
     private(set) var usesNativeTableGrid = false
+    private(set) var canOpenAttachments = false
+    private(set) var increasedContrast = false
     private var accessoryLocale: Locale?
     private var fontContext: Font.Context?
     private(set) var maxWidth = Theme.transcriptWidth
@@ -55,11 +57,15 @@
       // The hosted grid resolves custom Dynamic Type and right-to-left column layout in SwiftUI.
       let usesNativeTableGrid =
         values.layoutDirection == .leftToRight && values.dynamicTypeSize == .large
+      let canOpenAttachments = values.isEnabled && values.conversationActions.openAttachment != nil
+      let increasedContrast = values.colorSchemeContrast == .increased
       let maxWidth = appearance.contentWidth.maxWidth
       let bubble = NSColor(Color(ThemeColor.userBubble.resolve(in: values).resolve(in: values)))
       let labelSize = values.typeRamp.body
       guard
         style != self.style || isEnabled != self.isEnabled
+          || canOpenAttachments != self.canOpenAttachments
+          || increasedContrast != self.increasedContrast
           || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
           || values.locale != accessoryLocale || values.fontResolutionContext != fontContext
           || maxWidth != self.maxWidth
@@ -72,6 +78,8 @@
       }
       self.style = style
       self.ramp = style.ramp
+      self.canOpenAttachments = canOpenAttachments
+      self.increasedContrast = increasedContrast
       self.isEnabled = isEnabled
       self.usesNativeTableGrid = usesNativeTableGrid
       accessoryLocale = values.locale
