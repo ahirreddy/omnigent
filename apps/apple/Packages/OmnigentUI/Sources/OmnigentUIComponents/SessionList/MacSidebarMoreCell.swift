@@ -7,7 +7,7 @@
     let button = NSButton()
     private let name = NSTextField(labelWithString: "")
     private let activity = MacSidebarSessionActivity()
-    private let observation = SidebarHiddenActivity()
+    private var observation = MacSidebarProjectActivity()
     private var source: SidebarProjectMore?
     private var environment = EnvironmentValues()
     private var marker: SidebarMarker?
@@ -20,6 +20,7 @@
         table.makeView(withIdentifier: id, owner: nil) as? MacSidebarMoreCell
         ?? MacSidebarMoreCell()
       cell.identifier = id
+      if let table = table as? MacSidebarListView { cell.observation = table.projectActivity }
       return cell
     }
 
@@ -44,7 +45,7 @@
 
     func show(_ next: SidebarProjectMore, environment: EnvironmentValues, fontSize: CGFloat) {
       if source?.projectID != next.projectID {
-        observation.cancel()
+        observation.end(source?.projectID, in: self)
         marker = nil
       }
       source = next
@@ -60,11 +61,13 @@
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
-      if unsafe window == nil { observation.cancel() } else { observe() }
+      if unsafe window == nil { observation.end(source?.projectID, in: self) } else { observe() }
     }
 
     private func observe() {
-      observation.show(source?.marker) { [weak self] in self?.showMarker($0) }
+      observation.show(source?.marker, projectID: source?.projectID, in: self) { [weak self] in
+        self?.showMarker($0)
+      }
     }
 
     private func showMarker(_ next: SidebarMarker?) {
@@ -86,7 +89,7 @@
 
     override func layout() {
       super.layout()
-      observation.startIfNeeded()
+      observation.startIfNeeded(source?.projectID, in: self)
       let leading = SessionFamilyMetrics.folderNoteIndent
       let trailing = Theme.Spacing.medium
       let mark = activity.isHidden ? CGSize.zero : activity.idealSize

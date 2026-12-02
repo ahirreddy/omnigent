@@ -75,14 +75,18 @@
       }
     }
 
-    func cancel() {
-      members.removeAll()
+    func detach() {
       pending = nil
+      hasPublished = false
+      deliver = nil
+    }
+
+    func cancel() {
+      detach()
+      members.removeAll()
       totals = SidebarMarkerTotals()
       owner = nil
       published = nil
-      hasPublished = false
-      deliver = nil
     }
 
     private func follow(_ id: String, live: SidebarLive, fallback: SidebarMarker?) {

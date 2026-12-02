@@ -26,7 +26,7 @@
     private var hovered = false
     private var targeted = false
     private var marker: SidebarMarker?
-    private let observation = SidebarHiddenActivity()
+    private var observation = MacSidebarProjectActivity()
     private let pager = MacSidebarProjectSource.Pager()
 
     override var isFlipped: Bool { true }
@@ -61,7 +61,7 @@
       self.environment = environment
       self.openBoard = openBoard
       if source.project.id != previous?.project.id {
-        observation.cancel()
+        observation.end(previous?.project.id, in: self)
         marker = nil
         targeted = false
       }
@@ -105,7 +105,7 @@
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if unsafe window == nil {
-        observation.cancel()
+        observation.end(source?.project.id, in: self)
         pager.update(nil)
         if hovered {
           hovered = false
@@ -119,7 +119,9 @@
 
     /// Read live hidden sessions outside the enclosing SwiftUI table update.
     private func observeMarker() {
-      observation.show(source?.marker) { [weak self] in self?.setMarker($0) }
+      observation.show(source?.marker, projectID: source?.project.id, in: self) { [weak self] in
+        self?.setMarker($0)
+      }
     }
 
     private func setMarker(_ value: SidebarMarker?) {
@@ -186,7 +188,7 @@
 
     override func layout() {
       super.layout()
-      observation.startIfNeeded()
+      observation.startIfNeeded(source?.project.id, in: self)
       placeControls()
     }
 
@@ -225,6 +227,16 @@
   }
 
   extension MacSidebarProjectCell {
+    static func reusing(in table: NSTableView) -> MacSidebarProjectCell {
+      let id = NSUserInterfaceItemIdentifier("sidebar-project-folder")
+      let cell =
+        table.makeView(withIdentifier: id, owner: nil) as? MacSidebarProjectCell
+        ?? MacSidebarProjectCell()
+      cell.identifier = id
+      if let table = table as? MacSidebarListView { cell.observation = table.projectActivity }
+      return cell
+    }
+
     func bind(
       _ row: MacSidebarProjectRow, revision: Int, environment: EnvironmentValues, fontSize: CGFloat,
       openBoard: @escaping (String) -> Void

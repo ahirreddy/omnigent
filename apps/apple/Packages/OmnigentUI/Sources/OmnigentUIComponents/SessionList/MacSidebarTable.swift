@@ -193,11 +193,7 @@
           return cell
         }
         if item.projectFolder != nil {
-          let id = NSUserInterfaceItemIdentifier("sidebar-project-folder")
-          let cell =
-            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarProjectCell
-            ?? MacSidebarProjectCell()
-          cell.identifier = id
+          let cell = MacSidebarProjectCell.reusing(in: tableView)
           configureProject(cell, at: row)
           return cell
         }
@@ -309,6 +305,7 @@
   }
 
   final class MacSidebarListView: NSTableView {
+    let projectActivity = MacSidebarProjectActivity()
     var deleteSelection: () -> Void = {}
     var cancelSelection: () -> Void = {}
 

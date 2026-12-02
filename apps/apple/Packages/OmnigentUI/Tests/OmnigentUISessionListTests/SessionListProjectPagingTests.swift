@@ -65,6 +65,52 @@
       #expect(displayed == nil)
     }
 
+    @Test("A project and its Show more row hand off live members and release them offscreen")
+    func nativeProjectMarkerHandoff() async {
+      let sessions = ["visible", "hidden"].map { SessionSummary(id: $0, title: $0) }
+      var reads: [String: Int] = [:]
+      let state = SidebarViewState(list: SessionListViewState(sessions: sessions))
+      let live = SidebarLive(
+        row: { id, _ in
+          reads[id, default: 0] += 1
+          let session = SessionSummary(id: id, title: id, attention: .needsYou)
+          return SidebarRowContent(session: session, requests: id == "hidden" ? 3 : 1)
+        }, counts: { .init() })
+      let activity = MacSidebarProjectActivity()
+      let folder = NSView()
+      let more = NSView()
+      let all = SidebarHiddenMarker(sessions: sessions, state: state, live: live)
+      let overflow = SidebarHiddenMarker(
+        sessions: Array(sessions.suffix(1)), state: state, live: live)
+      var folderMarks: [SidebarMarker?] = []
+      var moreMarks: [SidebarMarker?] = []
+      func showFolder() {
+        activity.show(all, projectID: "project", in: folder) { folderMarks.append($0) }
+        activity.startIfNeeded("project", in: folder)
+      }
+      func showMore() {
+        activity.show(overflow, projectID: "project", in: more) { moreMarks.append($0) }
+        activity.startIfNeeded("project", in: more)
+      }
+      showFolder()
+      activity.end("project", in: folder)
+      showMore()
+      showFolder()
+      activity.end("project", in: more)
+      #expect(folderMarks == [.needsYou(requests: 4), .needsYou(requests: 4)])
+      #expect(moreMarks == [.needsYou(requests: 3)])
+      #expect(reads == ["visible": 2, "hidden": 1])
+
+      showMore()
+      activity.end("project", in: more)
+      await withCheckedContinuation { continuation in
+        MainRunLoop.performAfterDisplay { continuation.resume() }
+      }
+      showMore()
+      #expect(reads["hidden"] == 2, "unmounted projects release their observers")
+      #expect(moreMarks == Array(repeating: .needsYou(requests: 3), count: 3))
+    }
+
     @Test("Only the current visible folder request survives collapse and cell reuse")
     func nativePaging() async {
       let pager = MacSidebarProjectSource.Pager()
