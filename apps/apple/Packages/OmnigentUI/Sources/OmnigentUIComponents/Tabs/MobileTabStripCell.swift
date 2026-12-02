@@ -7,8 +7,8 @@
       case select, close
       case mode(SessionViewMode)
     }
-    private let select = MobileTabButton(type: .custom)
-    private var close: MobileTabButton?
+    private let select = TouchPrimaryActionButton(type: .custom)
+    private var close: TouchPrimaryActionButton?
     private let icon = MobileTabIcon(frame: .zero)
     private let title = UILabel()
     private var decorations: Decorations?
@@ -172,11 +172,11 @@
         close?.isHidden = true
         return
       }
-      let button: MobileTabButton
+      let button: TouchPrimaryActionButton
       if let close {
         button = close
       } else {
-        button = MobileTabButton(type: .system)
+        button = TouchPrimaryActionButton(type: .system)
         button.isPointerInteractionEnabled = true
         let symbol = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
         button.setImage(UIImage(systemName: "xmark", withConfiguration: symbol), for: .normal)

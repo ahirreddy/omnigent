@@ -12,5 +12,8 @@ struct InboxFeed {
   let row: (InboxItem) -> InboxRow
   let paging: AnyView
   var focusRequest = 0
+  #if os(iOS)
+    @AppStorage(ComposerPreferences.submitWithCommandReturnKey) var commandReturnSends = false
+  #endif
   var navigate: ((InboxNavigationKey) -> Void)?
 }

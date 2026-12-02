@@ -50,14 +50,23 @@ struct FullReplyButton: View {
       .font(.callout)
       .accessibilityIdentifier("inbox-full-reply-\(itemID)")
       .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-        ScrollView {
-          MarkdownView(text)
-            .padding(Theme.Spacing.medium)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(width: 560)
-        .frame(maxHeight: 480)
-        .accessibilityIdentifier("inbox-full-reply-text-\(itemID)")
+        FullInboxReply(text: text, itemID: itemID)
+          .frame(width: 560)
+          .frame(maxHeight: 480)
       }
+  }
+}
+
+struct FullInboxReply: View {
+  let text: String
+  let itemID: String
+
+  var body: some View {
+    ScrollView {
+      MarkdownView(text)
+        .padding(Theme.Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .accessibilityIdentifier("inbox-full-reply-text-\(itemID)")
   }
 }

@@ -2,14 +2,6 @@
   import SwiftUI
   import UIKit
 
-  final class MobileTabButton: UIButton {
-    override func accessibilityActivate() -> Bool {
-      guard isEnabled, !isHidden, window != nil else { return false }
-      sendActions(for: .primaryActionTriggered)
-      return true
-    }
-  }
-
   final class MobileTabModeSwitch: UIView {
     private var choices: [UIButton] = []
     var choose: ((SessionViewMode) -> Void)?
@@ -21,7 +13,7 @@
       accessibilityIdentifier = TabViewModeSwitch.groupIdentifier
       accessibilityLabel = TabViewModeSwitch.label
       for side in SessionViewMode.allCases {
-        let button = MobileTabButton(type: .system)
+        let button = TouchPrimaryActionButton(type: .system)
         button.isPointerInteractionEnabled = true
         button.accessibilityLabel = side.title
         button.accessibilityIdentifier = TabViewModeSwitch.identifier(side)

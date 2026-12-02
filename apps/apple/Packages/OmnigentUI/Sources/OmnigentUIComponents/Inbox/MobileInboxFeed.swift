@@ -4,24 +4,6 @@
   import UIKit
 
   extension InboxFeed: UIViewControllerRepresentable {
-    var snapshot: NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry> {
-      var snapshot = NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry>()
-      for group in groups {
-        let section = MobileInboxSection.date(group.title)
-        snapshot.appendSections([section])
-        let rows = group.items.flatMap { item -> [MobileInboxEntry] in
-          expanded.contains(item.id)
-            ? [.summary(item.id), .detail(item.id)] : [.summary(item.id)]
-        }
-        snapshot.appendItems(rows, toSection: section)
-      }
-      if offersPaging {
-        snapshot.appendSections([.paging])
-        snapshot.appendItems([.paging], toSection: .paging)
-      }
-      return snapshot
-    }
-
     func makeUIViewController(context: Context) -> MobileInboxTable {
       MobileInboxTable(style: .plain)
     }
@@ -35,20 +17,16 @@
     }
   }
 
-  nonisolated enum MobileInboxSection: Hashable, Sendable {
-    case date(String)
-    case paging
-  }
-  nonisolated enum MobileInboxEntry: Hashable, Sendable {
-    case summary(String)
-    case detail(String)
-    case paging
-  }
-
   private final class MobileInboxSource: UITableViewDiffableDataSource<
     MobileInboxSection, MobileInboxEntry
   >
   {
+    var canEdit: ((IndexPath) -> Bool)?
+
+    override func tableView(_ tableView: UITableView, canEditRowAt path: IndexPath) -> Bool {
+      canEdit?(path) == true
+    }
+
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int)
       -> String?
     {
@@ -59,21 +37,29 @@
 
   final class MobileInboxTable: UITableViewController {
     private var feed: InboxFeed?
+    private var pendingFeed: (InboxFeed, EnvironmentValues)?
     private var environment = EnvironmentValues()
     private var items: [String: InboxItem] = [:]
     private var summaryStyle: InboxSummaryStyle?
     private var colors: [UIColor] = []
     private var clock: Timer?
+    private var resizingReply = false
     private var reveal: String?
+    private var pendingReplyFocus: (id: String, range: NSRange)?
     private var anchor: (entry: MobileInboxEntry, distance: CGFloat)?
     private lazy var source = makeSource()
 
     private func makeSource() -> MobileInboxSource {
-      MobileInboxSource(tableView: tableView) { [weak self] table, path, id in
+      let data = MobileInboxSource(tableView: tableView) { [weak self] table, path, id in
         let cell = table.dequeueReusableCell(withIdentifier: id.reuseIdentifier, for: path)
         self?.configure(cell, for: id)
         return cell
       }
+      data.canEdit = { [weak self] path in
+        guard let self, let item = item(at: path) else { return false }
+        return !options(for: item).isEmpty
+      }
+      return data
     }
 
     override func viewDidLoad() {
@@ -81,6 +67,7 @@
       tableView.accessibilityIdentifier = "inbox"
       tableView.backgroundColor = .clear
       tableView.register(MobileInboxCell.self, forCellReuseIdentifier: "summary")
+      tableView.register(MobileInboxReplyCell.self, forCellReuseIdentifier: "reply")
       tableView.register(UITableViewCell.self, forCellReuseIdentifier: "hosted")
       tableView.rowHeight = UITableView.automaticDimension
       tableView.estimatedRowHeight = 86
@@ -89,6 +76,28 @@
 
     func show(_ next: InboxFeed, environment: EnvironmentValues) {
       loadViewIfNeeded()
+      if pendingFeed != nil {
+        pendingFeed = (next, environment)
+        return
+      }
+      guard
+        tableView.visibleCells.contains(where: {
+          ($0 as? MobileInboxReplyCell)?.editingRange != nil
+        })
+      else {
+        apply(next, environment: environment)
+        return
+      }
+      // A diff may temporarily detach the first responder. Let SwiftUI finish updating its keyboard layout.
+      pendingFeed = (next, environment)
+      Task { @MainActor [weak self] in
+        guard let self, let (feed, environment) = pendingFeed else { return }
+        pendingFeed = nil
+        apply(feed, environment: environment)
+      }
+    }
+
+    private func apply(_ next: InboxFeed, environment: EnvironmentValues) {
       let previous = feed
       feed = next
       self.environment = environment
@@ -102,9 +111,10 @@
         })
       {
         let retained = next.selection == previous?.selection ? visibleAnchor(in: snapshot) : nil
+        prepareReplyUpdates(in: snapshot, retainFocus: previous?.selection == next.selection)
         source.apply(snapshot, animatingDifferences: false)
         anchor = retained
-        if retained != nil { view.setNeedsLayout() }
+        if retained != nil || pendingReplyFocus != nil { view.setNeedsLayout() }
       }
       let style = InboxSummaryStyle(environment)
       let colors = [Theme.selection, Theme.warning, Theme.failure, Theme.secondary].map {
@@ -146,6 +156,35 @@
         if abs(tableView.contentOffset.y - offset) > 0.5 { tableView.contentOffset.y = offset }
       }
       revealSelection()
+      if let (id, range) = pendingReplyFocus {
+        let selection = feed?.selection
+        Task { @MainActor [weak self] in
+          guard let self, pendingReplyFocus?.id == id else { return }
+          pendingReplyFocus = nil
+          guard feed?.selection == selection, let path = source.indexPath(for: .reply(id)),
+            tableView.indexPathsForVisibleRows?.contains(path) == true,
+            let cell = tableView.cellForRow(at: path) as? MobileInboxReplyCell
+          else { return }
+          cell.restoreEditing(at: range)
+        }
+      }
+    }
+
+    private func prepareReplyUpdates(
+      in snapshot: NSDiffableDataSourceSnapshot<MobileInboxSection, MobileInboxEntry>,
+      retainFocus: Bool
+    ) {
+      pendingReplyFocus = nil
+      for case let cell as MobileInboxReplyCell in tableView.visibleCells {
+        guard let path = tableView.indexPath(for: cell),
+          case .reply(let id) = source.itemIdentifier(for: path)
+        else { continue }
+        if snapshot.indexOfItem(.reply(id)) == nil {
+          cell.endDisplay()
+        } else if retainFocus, let range = cell.editingRange {
+          pendingReplyFocus = (id, range)
+        }
+      }
     }
 
     private func visibleAnchor(
@@ -172,61 +211,13 @@
       }
     }
 
-    private func configure(_ cell: UITableViewCell, for entry: MobileInboxEntry) {
-      guard let feed else { return }
-      switch entry {
-      case .summary(let id): configureSummary(cell, id: id)
-      case .detail(let id):
-        guard let item = items[id] else { return }
-        var row = feed.row(item)
-        row.detailOnly = true
-        host(row.id(id), in: cell)
-        cell.accessibilityIdentifier = "inbox-detail-\(id)"
-      case .paging:
-        host(VStack(alignment: .leading, spacing: Theme.Spacing.medium) { feed.paging }, in: cell)
-        cell.accessibilityIdentifier = "inbox-paging"
-      }
-    }
-
-    private func host(_ view: some View, in cell: UITableViewCell) {
-      let environment = environment
-      cell.backgroundColor = .clear
-      cell.selectionStyle = .none
-      cell.contentConfiguration = UIHostingConfiguration {
-        view.environment(\.self, environment)
-      }.margins(.vertical, Theme.Spacing.small)
-    }
-
-    func item(_ id: String) -> InboxItem? { items[id] }
-    func item(at path: IndexPath) -> InboxItem? {
-      guard let id = source.itemIdentifier(for: path)?.itemID else { return nil }
-      return items[id]
-    }
-
-    var actions: InboxActions? { feed?.actions }
-    var accent: UIColor { UIColor(Theme.accent.resolve(in: environment)) }
-
-    private func configureSummary(_ cell: UITableViewCell, id: String) {
-      guard let cell = cell as? MobileInboxCell, let item = items[id], let feed else { return }
-      cell.show(item, feed: feed, environment: environment, width: tableView.bounds.width)
-      cell.toggle = { [weak self] in
-        guard let self, let current = items[id] else { return }
-        self.feed?.row(current).toggle()
-      }
-      let options = options(for: item)
-      cell.setActions(
-        options.map { option in
-          UIAccessibilityCustomAction(name: option.title(for: item)) { [weak self] _ in
-            self?.perform(option, id: id) == true
-          }
-        })
-    }
-
     override func tableView(
       _ tableView: UITableView, didEndDisplaying cell: UITableViewCell,
       forRowAt indexPath: IndexPath
     ) {
-      guard cell.reuseIdentifier == "hosted", tableView.indexPath(for: cell) == nil else { return }
+      guard tableView.indexPath(for: cell) == nil else { return }
+      if let reply = cell as? MobileInboxReplyCell { reply.endDisplay() }
+      guard cell.reuseIdentifier == "hosted" else { return }
       cell.contentConfiguration = nil
       cell.accessibilityIdentifier = nil
     }
@@ -283,19 +274,80 @@
     }
   }
 
-  extension MobileInboxEntry {
-    fileprivate var reuseIdentifier: String {
-      switch self {
-      case .summary: "summary"
-      case .detail, .paging: "hosted"
+  extension MobileInboxTable {
+    private func configure(_ cell: UITableViewCell, for entry: MobileInboxEntry) {
+      guard let feed else { return }
+      switch entry {
+      case .summary(let id): configureSummary(cell, id: id)
+      case .reply(let id):
+        guard let cell = cell as? MobileInboxReplyCell, let item = items[id] else { return }
+        cell.resize = { [weak self] in self?.resizeReply() }
+        cell.tintColor = accent
+        cell.show(feed.row(item), commandReturnSends: feed.commandReturnSends)
+        cell.presentFullReply = { [weak self] button, text in
+          guard let self, presentedViewController == nil else { return }
+          let content = FullInboxReply(text: text, itemID: id).environment(\.self, environment)
+          let controller = UIHostingController(rootView: content)
+          controller.modalPresentationStyle = .popover
+          controller.preferredContentSize = CGSize(width: 560, height: 480)
+          controller.popoverPresentationController?.sourceView = button
+          controller.popoverPresentationController?.sourceRect = button.bounds
+          present(controller, animated: true)
+        }
+      case .detail(let id):
+        guard let item = items[id] else { return }
+        var row = feed.row(item)
+        row.detailOnly = true
+        host(row.id(id), in: cell)
+        cell.accessibilityIdentifier = "inbox-detail-\(id)"
+      case .paging:
+        host(VStack(alignment: .leading, spacing: Theme.Spacing.medium) { feed.paging }, in: cell)
+        cell.accessibilityIdentifier = "inbox-paging"
       }
     }
-    fileprivate var itemID: String? {
-      switch self {
-      case .summary(let id), .detail(let id): id
-      case .paging: nil
+
+    private func resizeReply() {
+      guard !resizingReply, tableView.window != nil else { return }
+      resizingReply = true
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        resizingReply = false
+        UIView.performWithoutAnimation { tableView.performBatchUpdates(nil) }
       }
+    }
+
+    private func host(_ view: some View, in cell: UITableViewCell) {
+      let environment = environment
+      cell.backgroundColor = .clear
+      cell.selectionStyle = .none
+      cell.contentConfiguration = UIHostingConfiguration {
+        view.environment(\.self, environment)
+      }.margins(.vertical, Theme.Spacing.small)
+    }
+
+    func item(_ id: String) -> InboxItem? { items[id] }
+    func item(at path: IndexPath) -> InboxItem? {
+      guard let id = source.itemIdentifier(for: path)?.itemID else { return nil }
+      return items[id]
+    }
+
+    var actions: InboxActions? { feed?.actions }
+    var accent: UIColor { UIColor(Theme.accent.resolve(in: environment)) }
+
+    private func configureSummary(_ cell: UITableViewCell, id: String) {
+      guard let cell = cell as? MobileInboxCell, let item = items[id], let feed else { return }
+      cell.show(item, feed: feed, environment: environment, width: tableView.bounds.width)
+      cell.toggle = { [weak self] in
+        guard let self, let current = items[id] else { return }
+        self.feed?.row(current).toggle()
+      }
+      let options = options(for: item)
+      cell.setActions(
+        options.map { option in
+          UIAccessibilityCustomAction(name: option.title(for: item)) { [weak self] _ in
+            self?.perform(option, id: id) == true
+          }
+        })
     }
   }
-
 #endif

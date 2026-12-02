@@ -164,8 +164,14 @@ struct NativeInboxSummaryTests {
       state.now = now
       state.items[0].canReply = true
       var replies = [String]()
-      let actions = InboxActions(reply: { _, text in replies.append(text) })
-      func inbox() -> some View { InboxView(state: state, actions: actions) }
+      var edited: [String] = []
+      var actions = InboxActions(open: { _ in }, reply: { _, text in replies.append(text) })
+      actions.editReply = { edited.append($0.id) }
+      let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+      store.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey)
+      func inbox() -> some View {
+        InboxView(state: state, actions: actions).defaultAppStorage(store)
+      }
       let host = UIHostingController(rootView: inbox())
       let screen = try InProcessWindow(
         controller: host, width: CGFloat(width), height: 852,
@@ -176,35 +182,83 @@ struct NativeInboxSummaryTests {
         screen.views(UITableView.self).first { $0.accessibilityIdentifier == "inbox" })
       let detail = try #require(
         table.visibleCells.first { $0.accessibilityIdentifier == "inbox-detail-item-0" })
-      let field = try #require(
-        screen.views(UIView.self).first {
-          ($0 is UITextView || $0 is UITextField) && $0.isDescendant(of: detail)
-            && $0.canBecomeFirstResponder
-        })
-      let input = try #require(field as? any UIKeyInput)
-      #expect(field.becomeFirstResponder())
-      input.insertText("A draft")
-      state.items[1].preview = "Updated"
+      let editor = try #require(screen.views(UITextView.self).first { $0.isDescendant(of: detail) })
+      #expect(detail is MobileInboxReplyCell)
+      #expect(editor.becomeFirstResponder())
+      editor.insertText("A draft")
+      editor.selectedRange = NSRange(location: 2, length: 1)
+      var newest = item(181)
+      newest.date = now.addingTimeInterval(10)
+      state.items.insert(newest, at: 0)
       host.rootView = inbox()
       await draw(screen)
-      #expect(field.isFirstResponder)
+      #expect(editor.isFirstResponder)
+      #expect(editor.selectedRange == NSRange(location: 2, length: 1))
       try await screen.activate("inbox-send-item-0")
       #expect(replies == ["A draft"])
-      field.resignFirstResponder()
+      try await checkReplyPhases(in: screen, editor: editor) { phase in
+        state.items[1].reply = phase
+        host.rootView = inbox()
+        await draw(screen)
+      }
+      #expect(edited.contains("item-0"))
+      #expect(replies == ["A draft", "A draft\nagain"])
+      try await checkArrivalAnchor(in: table, screen: screen) {
+        var arrival = item(180)
+        arrival.date = now.addingTimeInterval(20)
+        state.items.insert(arrival, at: 0)
+        host.rootView = inbox()
+      }
+    }
+
+    private func checkArrivalAnchor(
+      in table: UITableView, screen: InProcessWindow, insert: () -> Void
+    ) async throws {
       table.scrollToRow(at: IndexPath(row: 101, section: 0), at: .top, animated: false)
       await draw(screen)
       let first = try #require(table.visibleCells.first)
       let identifier = try #require(first.accessibilityIdentifier)
       let before = first.convert(CGPoint.zero, to: table.superview).y
-      var incoming = item(180)
-      incoming.date = now.addingTimeInterval(20)
-      state.items.insert(incoming, at: 0)
-      host.rootView = inbox()
+      insert()
       await draw(screen)
       let retained = try #require(
         table.visibleCells.first { $0.accessibilityIdentifier == identifier })
       let after = retained.convert(CGPoint.zero, to: table.superview).y
       #expect(abs(after - before) <= 1)
+    }
+
+    private func checkReplyPhases(
+      in screen: InProcessWindow, editor: UITextView, setPhase: (InboxReplyPhase) async -> Void
+    ) async throws {
+      await setPhase(.sending)
+      #expect(!editor.isEditable)
+      #expect(try !screen.isEnabled("inbox-open-item-0"))
+      #expect(try !screen.isEnabled("inbox-send-item-0"))
+      await setPhase(.failed(message: "Try again"))
+      #expect(screen.shows("inbox-reply-error-item-0"))
+      #expect(editor.text == "A draft")
+      #expect(editor.becomeFirstResponder())
+      editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+      let firstLineHeight = editor.bounds.height
+      editor.insertText("\n")
+      editor.insertText("again")
+      await draw(screen)
+      #expect(editor.bounds.height > firstLineHeight)
+      let command = try #require(
+        editor.keyCommands?.first { $0.modifierFlags == .command && $0.input == "\r" })
+      let action = try #require(command.action)
+      #expect(UIApplication.shared.sendAction(action, to: editor, from: command, for: nil))
+      editor.insertText(String(repeating: "\nline", count: 10))
+      await draw(screen)
+      let lineHeight = try #require(editor.font).lineHeight
+      let insets = editor.textContainerInset.top + editor.textContainerInset.bottom
+      #expect(abs(editor.bounds.height - ceil(6 * lineHeight + insets)) <= 1)
+      editor.resignFirstResponder()
+      await setPhase(.sent)
+      #expect(screen.shows("inbox-reply-sent-item-0"))
+      await setPhase(.idle)
+      #expect(editor.text.isEmpty)
+      #expect(try !screen.isEnabled("inbox-send-item-0"))
     }
 
     private func draw(_ screen: InProcessWindow) async {
