@@ -259,6 +259,11 @@
       defer { overview.screen.close() }
       let grid = try overview.collection()
       let field = try await overview.search("absent")
+      try #require(field.becomeFirstResponder())
+      let start = try #require(field.position(from: field.beginningOfDocument, offset: 3))
+      field.selectedTextRange = field.textRange(from: start, to: field.endOfDocument)
+      field.setMarkedText("ent", selectedRange: NSRange(location: 2, length: 0))
+      try #require(field.markedTextRange != nil)
       #expect(grid.source.snapshot().numberOfItems == 0)
       #expect(overview.screen.views(UIContentUnavailableView.self).count == 1)
       let button = try #require(
@@ -274,7 +279,10 @@
         overview.dismissals.times += 1
       }
       await overview.screen.settle()
-      #expect(overview.screen.views(UISearchTextField.self).first === field)
+      #expect(
+        overview.screen.views(UISearchTextField.self).first === field && field.isFirstResponder)
+      let marked = try #require(field.markedTextRange)
+      #expect(field.text(in: marked) == "ent")
       #expect(
         field.text == "absent" && overview.screen.views(UIContentUnavailableView.self).isEmpty)
       #expect(grid.source.snapshot().itemIdentifiers == ["two"])
