@@ -88,6 +88,12 @@
 
     // MARK: Measuring
 
+    func measuredHeight(of cell: any TranscriptTableCell, at index: Int) -> CGFloat {
+      let height = cell.idealHeight
+      return index == 0 && cell is TranscriptTableHistoryCell
+        ? max(height, parkedHistoryHeight) : height
+    }
+
     /// Shows row `index` in `cell` and records its height: a text cell's from its text's
     /// TextKit measurement, a hosted one's from a SwiftUI layout.
     /// - Returns: Whether the table has another height for it.
@@ -97,7 +103,7 @@
       guard model.width > 0 else { return false }
       cell.show(model.rows[index], version: model.version(at: index), width: model.width)
       isMeasuring = true
-      let height = cell.idealHeight
+      let height = measuredHeight(of: cell, at: index)
       isMeasuring = false
       measurements += 1
       if textStyle.isLiveResizing { measuredWhileResizing.insert(model.rows[index].id) }
@@ -264,7 +270,7 @@
           shown.version == model.version(at: index), abs(shown.width - model.width) < 0.5
         else { continue }
         isMeasuring = true
-        let height = cell.idealHeight
+        let height = measuredHeight(of: cell, at: index)
         isMeasuring = false
         measurements += 1
         if model.record(height, at: index) { noted.insert(index) }

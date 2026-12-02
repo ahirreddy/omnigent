@@ -95,6 +95,8 @@
     var needsFraming = false
     var pendingShow: (id: String, placement: Placement)?
     var historyPrefetch = TranscriptHistoryPrefetch()
+    /// A visible loading header's space until the older rows land or it scrolls out of view.
+    var parkedHistoryHeight: CGFloat = 0
     var linkedMessageID: () -> String? = { nil }
     var locateMessage: (String) -> String? = { _ in nil }
     var readingPlace: TranscriptReadingPlace?
@@ -232,7 +234,8 @@
       let pageAnchor = readingAnchor(belowHeader: true)
       let keepsHistory =
         rows.history?.retained.map { $0.identity === model.rows.history?.identity } ?? false
-      let change = replaceRows(rows)
+      var change = replaceRows(rows)
+      updateParkedHistoryHeight(previous: previous, anchor: topAnchor, change: &change)
       // A page landing under the header keeps the reader on the rows they were reading.
       let anchor =
         change.inserted.lowerBound == 1 && !change.inserted.isEmpty ? pageAnchor : topAnchor
@@ -310,7 +313,9 @@
         cell.show(model.rows[row], version: model.version(at: row), width: model.width)
         // An AppKit cell knows its height without a layout: one that differs from what the
         // row was measured at (in another cell, from sizes) is told to the table next pass.
-        if cell.kind?.isHosted == false, abs(cell.idealHeight - model.height(at: row)) >= 0.5 {
+        if cell.kind?.isHosted == false,
+          abs(measuredHeight(of: cell, at: row) - model.height(at: row)) >= 0.5
+        {
           scheduleRemeasure(cell)
         }
       }
@@ -355,6 +360,7 @@
       needsFraming = true
       pendingShow = nil
       historyPrefetch = TranscriptHistoryPrefetch()
+      parkedHistoryHeight = 0
       position.reset()
       cancelJump()
       disclosures.reset()

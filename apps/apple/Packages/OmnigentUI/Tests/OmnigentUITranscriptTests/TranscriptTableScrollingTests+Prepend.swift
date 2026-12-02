@@ -9,6 +9,61 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptTableScrollingTests {
+    @Test(
+      "Finishing a history read at the top keeps the visible message still",
+      arguments: [true, false], [true, false])
+    func parkedHistoryCompletion(hasMore: Bool, receivesPage: Bool) async throws {
+      let conversation = LiveConversation.rowless(hasMore: true)
+      conversation.state.isLoadingHistory = true
+      let source = LiveRowsSource(TranscriptFixture.turns(24, startingAt: 20))
+      let (driver, controller) = try await screen(
+        conversation, rows: source, actions: pagingActions, renderer: .textKit)
+      let window = driver.screen
+      defer { window.close() }
+      try scroll(window, driver, to: controller.minimumOffset)
+      let table = controller.tableView
+      let clip = controller.clipView
+      let cell = try #require(controller.realizedCell(at: 0) as? TranscriptTableHistoryCell)
+      try #require(cell.subviews.contains { $0 is NSProgressIndicator && !$0.isHidden })
+      let row = table.row(at: NSPoint(x: 1, y: clip.bounds.midY))
+      try #require(row > 0 && row < controller.model.rows.count - 1)
+      let id = controller.model.rows[row].id
+      let original = table.rect(ofRow: row).minY - clip.bounds.midY
+      func displacement() throws -> CGFloat {
+        let current = try #require(controller.model.index(of: id))
+        return table.rect(ofRow: current).minY - clip.bounds.midY - original
+      }
+
+      conversation.state.hasMoreHistory = hasMore
+      conversation.state.isLoadingHistory = false
+      conversation.state.historyReads += 1
+      try #require(await window.waitUntil { controller.state?.isLoadingHistory == false })
+      #expect(!cell.subviews.contains { $0 is NSProgressIndicator && !$0.isHidden })
+      let button = cell.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden }
+      if hasMore {
+        let action = try #require(button)
+        #expect(action.accessibilityIdentifier() == TranscriptTableHeader.History.loadIdentifier)
+        let requests = log.entries.count
+        action.performClick(nil)
+        #expect(log.entries.count == requests + 1)
+      } else {
+        #expect(button == nil)
+      }
+      let beforePage = try displacement()
+      #expect(abs(beforePage) < 1)
+      if receivesPage {
+        source.prepend(TranscriptFixture.turns(4, startingAt: 8))
+        try #require(await window.waitUntil { controller.model.index(of: "u8") != nil })
+        let afterPage = try displacement()
+        #expect(abs(afterPage) < 1)
+      } else {
+        try scroll(window, driver, to: driver.maximumOffset / 2)
+      }
+      try scroll(window, driver, to: controller.minimumOffset)
+      let header = try #require(controller.realizedCell(at: 0) as? TranscriptTableHistoryCell)
+      #expect(table.rect(ofRow: 0).height == header.idealHeight)
+    }
+
     @Test("Warming older rows preserves the same text under the viewport")
     func warmingKeepsViewport() async throws {
       func turns(_ range: Range<Int>) -> [Row] {

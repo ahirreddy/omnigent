@@ -66,6 +66,12 @@
     /// The clip view moved, for the reader or for the transcript's own reasons.
     func clipDidMove() {
       guard !isAdjusting else { return }
+      if parkedHistoryHeight > 0, clipView.bounds.minY + insets.top >= parkedHistoryHeight,
+        let header = model.rows.header
+      {
+        parkedHistoryHeight = 0
+        model.markStale([header.id])
+      }
       prewarmFromViewport()
       scrollFeed.moved(to: clipView.bounds.minY + insets.top)
       follow.geometryChanged(isNearBottom: isNearBottom)

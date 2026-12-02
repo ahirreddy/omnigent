@@ -52,6 +52,28 @@
 
     // MARK: Older history
 
+    /// A completed read can publish its button before its older rows. At the top the clip
+    /// cannot scroll farther back to compensate for a shorter header.
+    func updateParkedHistoryHeight(
+      previous: ConversationViewState?, anchor: ReadingAnchor?, change: inout TranscriptTableChange
+    ) {
+      let finishedRead = previous?.isLoadingHistory == true && state?.isLoadingHistory == false
+      guard parkedHistoryHeight > 0 || finishedRead, let first = model.rows.header else { return }
+      let changedFirstMessage = change.orderChanged && change.inserted.lowerBound <= 1
+      if changedFirstMessage || !hasRows {
+        if parkedHistoryHeight > 0 {
+          parkedHistoryHeight = 0
+          model.markStale([first.id])
+          if !change.changed.contains(0) { change.changed.append(0) }
+        }
+      } else if finishedRead, isShown, !follow.follows,
+        previous?.header.id == sessionID, anchor?.id == first.id,
+        case .header(let header) = first.content, header.historyControl != nil, cellStyle == .native
+      {
+        parkedHistoryHeight = tableView.rect(ofRow: 0).height
+      }
+    }
+
     func checkOlderHistory() {
       guard let state, state.hasMoreHistory else {
         historyPrefetch.requestedTop = nil
