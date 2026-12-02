@@ -206,4 +206,96 @@
       }
     }
   }
+
+  extension TranscriptTableTextMeasureTests {
+    @Test("Cached display math shares its measured height, exposes TeX and scrolls wide equations")
+    func cachedDisplayMath() async throws {
+      let style = textStyle()
+      let tex = Array(repeating: #"x_i^2 + \frac{1}{2}"#, count: 10).joined(separator: " + ")
+      let request = RichBlockRequest(kind: .math(display: true, size: style.ramp.body), source: tex)
+      let rendered = try await RichBlockRenderer.shared.render(request)
+      let answer = row(TranscriptFixture.answer("a-equation", "$$\n\(tex)\n$$"))
+      let message = try #require(TranscriptTableTextMessage.make(answer, ramp: style.ramp))
+      let cell = TranscriptTableTextCell(style: style)
+      let window = OffscreenWindow(Color.clear, width: 400, height: 250)
+      defer { window.close() }
+      window.host.addSubview(cell)
+      cell.show(answer, version: 0, width: 400)
+      let math = try #require(cell.runs.compactMap { $0.view as? TranscriptTableMathView }.first)
+      let scroll = try #require(math.subviews.compactMap { $0 as? InnerScrollView }.first)
+      let image = try #require(scroll.documentView as? NSImageView)
+      #expect(image.image?.isTemplate == true && image.image?.size == rendered.size)
+      #expect(image.contentTintColor == style.palette?.text)
+      #expect(math.accessibilityLabel() == "Math" && math.accessibilityValue() as? String == tex)
+      #expect(math.toolTip == tex && image.toolTip == tex)
+      let menu = try #require(image.menu)
+      #expect(menu.item(at: 0)?.title == "Copy TeX")
+      menu.performActionForItem(at: 0)
+      #expect(NSPasteboard.general.string(forType: .string) == tex)
+      #expect(math.accessibilityCustomActions()?.map(\.name) == ["Copy TeX"])
+      math.layoutSubtreeIfNeeded()
+      #expect(image.frame.width > scroll.contentView.bounds.width)
+      scroll.contentView.scroll(to: CGPoint(x: 40, y: 0))
+      #expect(scroll.contentView.bounds.minX > 0)
+      let measured = try #require(
+        TranscriptTableTextCell.measuredHeight(
+          of: message, style: style, width: 400,
+          blockHeight: { _, _, _ in
+            Issue.record("Cached display math allocated a hosting view for measurement")
+            return 0
+          }))
+      #expect(measured == cell.idealHeight)
+      let other = #"y = \sqrt{x}"#
+      _ = try await RichBlockRenderer.shared.render(.init(kind: request.kind, source: other))
+      cell.show(
+        row(TranscriptFixture.answer("small-equation", "$$\n\(other)\n$$")), version: 1, width: 400)
+      #expect(cell.runs.contains { $0.view === math })
+      #expect(math.subviews.allSatisfy { !($0 is NSScrollView) } && math.toolTip == other)
+      #expect(math.imageAlignment == .alignCenter && math.image != nil)
+      menu.performActionForItem(at: 0)
+      #expect(NSPasteboard.general.string(forType: .string) == other)
+      var changed = style.environment.values ?? EnvironmentValues()
+      changed.dynamicTypeSize = .accessibility3
+      style.environment.values = changed
+      style.refresh()
+      cell.show(answer, version: 2, width: 400)
+      #expect(cell.runs.contains { $0.view is TranscriptTableBlockView })
+    }
+
+    @Test("A cold equation keeps the reading position as it typesets in a recycled transcript")
+    func coldDisplayMathAnchor() async throws {
+      let tex = #"\frac{\frac{7}{11}}{\frac{13}{17}}"#
+      let request = RichBlockRequest(
+        kind: .math(display: true, size: TypeRamp.defaultBody), source: tex)
+      #expect(RichBlockRenderer.shared.cached(request) == nil)
+      let answers = (0..<30).map { TranscriptFixture.answer("math-step-\($0)", "Step \($0)") }
+      let conversation = LiveConversation(
+        ConversationViewState(header: TranscriptFixture.header, rows: answers))
+      let screen = transcriptScreen(Host(conversation: conversation), width: 500, height: 320)
+      defer { screen.close() }
+      try await letOpeningEnd(screen)
+      let driver = TranscriptScrollDriver(screen: screen)
+      let table = try #require(driver.scrollView?.documentView as? NSTableView)
+      let controller = try #require(table.delegate as? TranscriptTableController)
+      let index = try #require(controller.model.index(of: "math-step-14"))
+      controller.readerScrolled()
+      driver.move(to: table.rect(ofRow: index).minY - 20)
+      let anchor = try #require(controller.readingAnchor())
+      conversation.state.rows[14] = TranscriptFixture.answer("math-step-14", "$$\n\(tex)\n$$")
+      conversation.state.revision += 1
+      screen.settle()
+      let cold = try #require(controller.realizedCell(at: index) as? TranscriptTableTextCell)
+      #expect(cold.runs.contains { $0.view is TranscriptTableBlockView })
+      _ = try await RichBlockRenderer.shared.render(request)
+      await screen.settleTasks()
+      let end = try #require(controller.readingAnchor())
+      #expect(end.id == anchor.id && abs(end.offset - anchor.offset) < 1)
+      let cell = try #require(controller.realizedCell(at: index) as? TranscriptTableTextCell)
+      let previous = cell.idealHeight
+      let shown = try #require(cell.shown)
+      cell.show(controller.model.rows[index], version: shown.version + 1, width: shown.width)
+      #expect(cell.runs.contains { $0.view is TranscriptTableMathView })
+      #expect(abs(cell.idealHeight - previous) <= 1)
+    }
+  }
 #endif

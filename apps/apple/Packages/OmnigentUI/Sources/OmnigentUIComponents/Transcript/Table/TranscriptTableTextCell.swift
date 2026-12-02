@@ -171,8 +171,9 @@
       for piece in pieces {
         guard let document = documents[piece.id] else {
           guard case .block(let block) = piece.content else { continue }
-          let view = blockView(showing: block, reusing: keptBlocks.removeValue(forKey: piece.id))
-          view.show(block, piece: piece.id, width: width)
+          let view = blockView(
+            showing: block, piece: piece.id, width: width,
+            reusing: keptBlocks.removeValue(forKey: piece.id))
           adopted.append(.block(view))
           continue
         }

@@ -104,7 +104,6 @@
     var markdownTable: MarkdownTable? { get }
     var idealHeight: CGFloat { get }
     var sizeChanged: (() -> Void)? { get set }
-    func show(_ block: MarkdownBlock, piece: Int, width: CGFloat)
   }
 
   /// The hosting view for one such block.

@@ -44,23 +44,36 @@
     // A hosted piece reports a change before SwiftUI has its new size: the cell lays out
     // again on the next pass, as for a live text view (``invalidateIntrinsicContentSize()``).
 
-    func blockView(showing block: MarkdownBlock, reusing kept: (any TranscriptTableBlockSurface)?)
-      -> any TranscriptTableBlockSurface
-    {
-      let nativeGrid: Bool
-      if case .table(let table) = block, style.usesNativeTableGrid {
-        nativeGrid = MacMarkdownTable.supports(table)
+    func blockView(
+      showing block: MarkdownBlock, piece: Int, width: CGFloat,
+      reusing kept: (any TranscriptTableBlockSurface)?
+    ) -> any TranscriptTableBlockSurface {
+      let view: any TranscriptTableBlockSurface
+      let math = kept as? TranscriptTableMathView
+      if let equation = TranscriptTableMathView.Equation.cached(
+        block, style: style, keeping: math?.equation)
+      {
+        let target = math ?? TranscriptTableMathView(frame: .zero)
+        target.show(equation, piece: piece, width: width, tint: style.palette?.text)
+        view = target
+      } else if case .table(let table) = block, style.usesNativeTableGrid,
+        MacMarkdownTable.supports(table)
+      {
+        let grid = kept as? TranscriptTableGridView ?? TranscriptTableGridView(style: style)
+        grid.show(block, piece: piece, width: width)
+        view = grid
       } else {
-        nativeGrid = false
+        let host =
+          kept as? TranscriptTableBlockView
+          ?? TranscriptTableBlockView.make(environment: style.environment)
+        host.show(block, piece: piece, width: width)
+        view = host
       }
-      if let kept, nativeGrid == (kept is TranscriptTableGridView) { return kept }
-      if let kept { TranscriptTableTextRun.block(kept).release() }
-      let view: any TranscriptTableBlockSurface =
-        nativeGrid
-        ? TranscriptTableGridView(style: style)
-        : TranscriptTableBlockView.make(environment: style.environment)
-      view.sizeChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
-      addSubview(view)
+      if kept !== view {
+        if let kept { TranscriptTableTextRun.block(kept).release() }
+        view.sizeChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
+        addSubview(view)
+      }
       return view
     }
 

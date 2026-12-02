@@ -45,7 +45,11 @@
             return CGSize(
               width: hugs ? min(textWidth, size.usedWidth) : textWidth, height: size.height)
           case .block(let block):
-            return CGSize(width: textWidth, height: blockHeight(block, piece.id, textWidth))
+            let equation = TranscriptTableMathView.Equation.cached(block, style: style)
+            let height =
+              equation?.height(width: textWidth, scroller: NSScroller.preferredScrollerStyle)
+              ?? blockHeight(block, piece.id, textWidth)
+            return CGSize(width: textWidth, height: height)
           }
         case .accessory(let accessory):
           let size = measureAccessory(accessory, message.row.id, textWidth)
