@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -48,55 +47,23 @@ protocol PickedPhoto {
   func loadData() async throws -> Data?
 }
 
-#if os(iOS)
-  extension PhotosPickerItem: PickedPhoto {
-    // coverage:off only the system picker's items load; the flow testPhotosPickerAttachesAPhoto
-    func loadData() async throws -> Data? {
-      try await loadTransferable(type: Data.self)
-    }
-    // coverage:on
-  }
-
-#endif
-
 /// The composer's file importer and photo picker. What they return, read or not, goes to `loaded`.
 struct ComposerAttachmentPickers: ViewModifier {
   @Binding var isImporting: Bool
   @Binding var isPickingPhotos: Bool
   let loaded: @MainActor (AttachmentLoading.Result) -> Void
-  #if os(iOS)
-    @State private var photoItems: [PhotosPickerItem] = []
-  #endif
-
   func body(content: Content) -> some View {
-    #if os(macOS)
-      content.background {
-        if isImporting {
-          MacComposerAttachmentPicker(kind: .files, files: filesPicked, photos: photosPicked) {
-            isImporting = false
-          }
-        } else if isPickingPhotos {
-          MacComposerAttachmentPicker(kind: .photos, files: filesPicked, photos: photosPicked) {
-            isPickingPhotos = false
-          }
+    content.background {
+      if isImporting {
+        ComposerAttachmentPickerPresenter(kind: .files, files: filesPicked, photos: photosPicked) {
+          isImporting = false
+        }
+      } else if isPickingPhotos {
+        ComposerAttachmentPickerPresenter(kind: .photos, files: filesPicked, photos: photosPicked) {
+          isPickingPhotos = false
         }
       }
-    #else
-      content
-        .fileImporter(
-          isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true,
-          onCompletion: filesPicked
-        )
-        .photosPicker(
-          isPresented: $isPickingPhotos, selection: $photoItems,
-          matching: .any(of: [.images, .videos])
-        )
-        .onChange(of: photoItems) { _, items in
-          guard !items.isEmpty else { return }
-          photoItems = []
-          photosPicked(items)
-        }
-    #endif
+    }
   }
 
   func filesPicked(_ result: Result<[URL], any Error>) {

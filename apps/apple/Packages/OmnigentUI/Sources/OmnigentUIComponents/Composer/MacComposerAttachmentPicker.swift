@@ -4,15 +4,7 @@
   import SwiftUI
   import UniformTypeIdentifiers
 
-  /// A request attaches to the window that owns its composer, including when several chats are open.
-  struct MacComposerAttachmentPicker: NSViewRepresentable {
-    enum Kind { case files, photos }
-
-    let kind: Kind
-    let files: (Result<[URL], any Error>) -> Void
-    let photos: ([any PickedPhoto]) -> Void
-    let dismiss: () -> Void
-
+  extension ComposerAttachmentPickerPresenter: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor {
       let view = Anchor()
       view.setAccessibilityElement(false)
@@ -27,7 +19,7 @@
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stop() }
 
     final class Anchor: NSView, PHPickerViewControllerDelegate {
-      fileprivate var request: MacComposerAttachmentPicker?
+      fileprivate var request: ComposerAttachmentPickerPresenter?
       private var started = false
       private var scheduled = false
       private var filePanel: NSOpenPanel?
@@ -69,10 +61,7 @@
             request.dismiss()
           }
         case .photos:
-          var configuration = PHPickerConfiguration()
-          configuration.selectionLimit = 0
-          configuration.filter = .any(of: [.images, .videos])
-          let picker = PHPickerViewController(configuration: configuration)
+          let picker = ComposerAttachmentPickerPresenter.makePhotoPicker()
           picker.delegate = self
           let sheet = NSWindow(contentViewController: picker)
           sheet.title = String(localized: "Photos")
@@ -94,7 +83,7 @@
           let owner = sheet.sheetParent
         else { return }
         picker.delegate = nil
-        if !providers.isEmpty { request?.photos(providers.map(MacPickedPhoto.init)) }
+        request?.pickedMedia(providers)
         owner.endSheet(sheet)
       }
 
@@ -111,17 +100,4 @@
     }
   }
 
-  private struct MacPickedPhoto: PickedPhoto {
-    let provider: NSItemProvider
-    var supportedContentTypes: [UTType] {
-      provider.registeredContentTypes.filter {
-        $0.conforms(to: .image) || $0.conforms(to: .movie) || $0.conforms(to: .video)
-      }
-    }
-
-    func loadData() async throws -> Data? {
-      guard let type = supportedContentTypes.first else { return nil }
-      return try await ItemProviderLoader.optionalData(from: provider, type: type)
-    }
-  }
 #endif

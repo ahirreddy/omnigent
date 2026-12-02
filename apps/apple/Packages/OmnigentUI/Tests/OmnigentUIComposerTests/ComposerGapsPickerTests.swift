@@ -120,7 +120,7 @@
           }
         }, width: 700, height: 400)
       defer { screen.close() }
-      #expect(!screen.allViews.contains { $0 is MacComposerAttachmentPicker.Anchor })
+      #expect(!screen.allViews.contains { $0 is ComposerAttachmentPickerPresenter.Anchor })
       #expect(screen.window.attachedSheet == nil)
     }
 
@@ -166,7 +166,7 @@
       #expect(model.results.isEmpty)
 
       let picker = try await open()
-      let owner = try #require(picker.delegate as? MacComposerAttachmentPicker.Anchor)
+      let owner = try #require(picker.delegate as? ComposerAttachmentPickerPresenter.Anchor)
       let bytes = Data([1, 2, 3])
       func provider(_ type: UTType) -> NSItemProvider {
         let item = NSItemProvider()
