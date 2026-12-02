@@ -53,7 +53,7 @@ struct TaskHistoryView: View {
             TaskHistoryEventRows(entries: row.history)
           }
         #else
-          TaskHistoryEventRows(entries: row.history)
+          MobileTaskHistoryEvents(entries: row.history)
         #endif
       }
     }

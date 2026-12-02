@@ -43,32 +43,20 @@ struct TaskProgressStrip: View {
     #if os(macOS)
       if !segments.isEmpty { MacTaskProgressStrip(source: self).frame(height: 14) }
     #else
-      HStack(spacing: gap) {
-        ForEach(segments) { segment in
-          let button = Button {
-            open(segment.id)
-          } label: {
-            Capsule().fill(TaskStyle.segment(segment.state))
-              .frame(height: 6).frame(maxWidth: .infinity)
-              .padding(.vertical, 4).contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .help(segment.help(count: segments.count))
-          .accessibilityLabel(segment.label)
-          .accessibilityIdentifier("\(prefix)-\(segment.id)")
-          if let action = segment.action, let perform {
-            button.contextMenu {
-              Button(action.title, systemImage: TaskStyle.symbol(action.kind)) {
-                perform(segment.id, action.kind)
-              }
-            }
-          } else {
-            button
-          }
-        }
-      }
+      if !segments.isEmpty { MobileTaskProgressStrip(source: self).frame(height: 14) }
     #endif
   }
 
   var gap: CGFloat { segments.count > 16 ? 1 : 3 }
+
+  func frame(at index: Int, in bounds: CGRect, rightToLeft: Bool) -> CGRect {
+    let count = CGFloat(segments.count)
+    guard count > 0 else { return .zero }
+    let gap = min(gap, bounds.width / (2 * count))
+    let width = (bounds.width - (count - 1) * gap) / count
+    let offset = CGFloat(index) * (width + gap)
+    return CGRect(
+      x: rightToLeft ? bounds.maxX - offset - width : bounds.minX + offset, y: bounds.minY,
+      width: width, height: bounds.height)
+  }
 }

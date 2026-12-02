@@ -14,7 +14,6 @@
   final class MacTaskProgressView: NSView {
     private(set) var buttons: [MacTaskProgressButton] = []
     private var source: TaskProgressStrip?
-    private var gap: CGFloat = 3
     private var rtl = false
 
     func show(_ next: TaskProgressStrip, environment: EnvironmentValues) {
@@ -40,7 +39,6 @@
           return button
         }
         for button in available.values { button.removeFromSuperview() }
-        gap = next.gap
         setAccessibilityChildren(buttons)
         needsLayout = true
       }
@@ -58,14 +56,9 @@
 
     override func layout() {
       super.layout()
-      guard !buttons.isEmpty else { return }
-      let gap = min(self.gap, bounds.width / (2 * CGFloat(buttons.count)))
-      let width = (bounds.width - CGFloat(buttons.count - 1) * gap) / CGFloat(buttons.count)
+      guard let source else { return }
       for (index, button) in buttons.enumerated() {
-        let offset = CGFloat(index) * (width + gap)
-        let frame = CGRect(
-          x: rtl ? bounds.width - offset - width : offset, y: 0,
-          width: width, height: bounds.height)
+        let frame = source.frame(at: index, in: bounds, rightToLeft: rtl)
         if button.frame != frame { button.frame = frame }
       }
     }
