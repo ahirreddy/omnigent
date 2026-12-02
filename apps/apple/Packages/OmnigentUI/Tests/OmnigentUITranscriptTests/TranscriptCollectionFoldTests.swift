@@ -81,6 +81,13 @@
       await screen.settle()
       let expanded = controller.model.height(at: index)
       #expect(expanded > collapsed)
+      let row = controller.model.rows[index]
+      let version = controller.model.version(at: index)
+      let tableWidth = controller.model.width
+      let fitting = TranscriptCollectionFoldView(
+        style: controller.textStyle, disclosures: controller.disclosures)
+      fitting.show(row, version: version, width: tableWidth)
+      #expect(fitting.idealHeight(at: tableWidth) == fold.idealHeight(at: tableWidth))
       let entry = try #require(
         screen.window.views(TranscriptCollectionShellView.self).first {
           $0.header.toggle.accessibilityIdentifier == "tool-toggle-first"
@@ -92,15 +99,21 @@
         entry.header.toggle.accessibilityCustomActions?.first { $0.name == "Copy Output" })
       #expect(copy.actionHandler?(copy) == true)
       #expect(UIPasteboard.general.string == "Example output")
-      let row = controller.model.rows[index]
-      let version = controller.model.version(at: index)
-      let tableWidth = controller.model.width
-      let fitting = TranscriptCollectionFoldView(
-        style: controller.textStyle, disclosures: controller.disclosures)
       fitting.show(row, version: version, width: tableWidth)
-      #expect(fitting.idealHeight(at: tableWidth) == fold.idealHeight(at: tableWidth))
+      try await checkRichFit(fitting, width: tableWidth, height: controller.model.height(at: index))
       try await checkReuse(fold, wrapper: wrapper, in: screen)
       try checkMirroredGroup(row, version: version, disclosures: controller.disclosures)
+    }
+
+    private func checkRichFit(
+      _ fitting: TranscriptCollectionFoldView, width: CGFloat, height: CGFloat
+    ) async throws {
+      let window = try InProcessWindow(view: UIView(), width: width, height: 840)
+      defer { window.close() }
+      fitting.frame = CGRect(x: 0, y: 0, width: width, height: fitting.idealHeight(at: width))
+      window.controller.view.addSubview(fitting)
+      await window.settle()
+      #expect(fitting.idealHeight(at: width) == height)
     }
 
     private func checkMirroredGroup(
