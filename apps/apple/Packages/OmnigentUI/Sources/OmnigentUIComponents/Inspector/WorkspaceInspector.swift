@@ -42,48 +42,52 @@ public struct WorkspaceInspector: View {
 
   /// The panel.
   public var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        #if os(macOS)
-          MacInspectorTabBar(
-            tabs: tabs, selection: showsDocument ? nil : shownTab, label: label(for:),
-            select: select
-          )
-          .layoutPriority(1)
-        #else
+    #if os(macOS)
+      let commands = InspectorTrailingControls(
+        openNewSections: slots.openNew, panels: tabs, documents: documents, maximized: maximized,
+        label: label(for:), select: select)
+      MacWorkspaceInspector(
+        session: state.header.id, selection: showsDocument ? nil : shownTab,
+        retainsFiles: slots.showsWorkspaceFiles && slots.files != nil, commands: commands,
+        sections: slots.openNew?() ?? [], isMaximized: maximized?.wrappedValue == true,
+        heading: showsDocument ? nil : label(for: shownTab),
+        panel: content
+      )
+      .environment(\.conversationActions, actions)
+    #else
+      VStack(spacing: 0) {
+        HStack(spacing: Theme.Spacing.extraSmall) {
           ViewThatFits(in: .horizontal) {
             systemTabPicker(showsTitles: true)
             systemTabPicker(showsTitles: false)
           }
           .layoutPriority(1)
-        #endif
-        Spacer(minLength: 0)
-        InspectorTrailingControls(
-          openNewSections: slots.openNew, panels: tabs, documents: documents, maximized: maximized,
-          label: label(for:), select: select)
+          Spacer(minLength: 0)
+          InspectorTrailingControls(
+            openNewSections: slots.openNew, panels: tabs, documents: documents,
+            maximized: maximized,
+            label: label(for:), select: select)
+        }
+        .padding(Theme.Spacing.small)
+        .accessibilityIdentifier("inspector-tabs")
+        if let documents, !documents.tabs.isEmpty {
+          InspectorDocumentStrip(documents: documents)
+        }
+        if !showsDocument {
+          Text(label(for: shownTab))
+            .font(Theme.Typography.label)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Spacing.large)
+            .padding(.bottom, Theme.Spacing.small)
+        }
+        Divider()
+        content.id(state.header.id)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      .padding(Theme.Spacing.small)
-      #if os(macOS)
-        .accessibilityElement(children: .contain)
-      #endif
-      .accessibilityIdentifier("inspector-tabs")
-      if let documents, !documents.tabs.isEmpty {
-        InspectorDocumentStrip(documents: documents)
-      }
-      if !showsDocument {
-        Text(label(for: shownTab))
-          .font(Theme.Typography.label)
-          .accessibilityAddTraits(.isHeader)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, Theme.Spacing.large)
-          .padding(.bottom, Theme.Spacing.small)
-      }
-      Divider()
-      content.id(state.header.id)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-    .background(ThemeColor.surface)
-    .environment(\.conversationActions, actions)
+      .background(ThemeColor.surface)
+      .environment(\.conversationActions, actions)
+    #endif
   }
 
   /// Shows a fixed tab, setting aside any open file or diff.

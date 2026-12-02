@@ -2,44 +2,102 @@
   import AppKit
   import SwiftUI
 
-  extension InspectorTrailingControls {
-    func macControls(_ sections: [InspectorMenuSection]) -> some View {
-      HStack(spacing: Theme.Spacing.tiny) {
-        if !sections.isEmpty {
-          MacInspectorPullDown(
-            title: "Open new", symbol: "plus", id: "inspector-open-new",
-            populate: { menu, _ in Self.append(sections, to: menu) })
-        }
-        if let documents, !documents.tabs.isEmpty {
-          MacInspectorPullDown(
-            title: "Select panel", symbol: "chevron.down", id: "inspector-select-panel"
-          ) { menu, locale in
-            menu.addItem(.sectionHeader(title: String(localized: "Panels", locale: locale)))
-            MacTabMenu.append(
-              panels.map { panel in
-                .action(.init(title: label(panel), symbol: panel.systemImage) { select(panel) })
-              }, to: menu)
-            menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: String(localized: "Open Files", locale: locale)))
-            let start = menu.numberOfItems
-            let selectDocument = documents.select
-            MacTabMenu.append(
-              documents.tabs.map { tab in
-                .action(.init(title: tab.detail) { selectDocument(tab.id) })
-              }, to: menu)
-            if let index = documents.tabs.firstIndex(where: { $0.id == documents.selected }) {
-              menu.item(at: start + index)?.state = .on
-            }
-          }
-        }
-        if let maximized {
-          MacInspectorFullScreen(
-            isMaximized: maximized.wrappedValue,
-            escapesDocument: documents?.selected != nil,
-            toggle: { maximized.wrappedValue.toggle() })
-        }
-      }.fixedSize()
+  final class MacInspectorCommandBar: NSView {
+    private var open: MacInspectorPullDown.Button?
+    private var picker: MacInspectorPullDown.Button?
+    private var zoom: MacInspectorFullScreen.Button?
+    private var rightToLeft = false
+    private static let side: CGFloat = 20
+
+    private var controls: [NSButton] { [open, picker, zoom].compactMap { $0 } }
+
+    func show(
+      _ model: InspectorTrailingControls, sections: [InspectorMenuSection], isMaximized: Bool,
+      environment: EnvironmentValues
+    ) {
+      let prior = controls
+      let newDirection = environment.layoutDirection == .rightToLeft
+      let opener =
+        sections.isEmpty
+        ? nil
+        : MacInspectorPullDown(
+          title: "Open new", symbol: "plus", id: "inspector-open-new",
+          populate: { menu, _ in Self.append(sections, to: menu) })
+      install(&open, face: opener, environment: environment)
+      let panels = model.documents.flatMap { documents in
+        documents.tabs.isEmpty ? nil : Self.picker(for: model, documents: documents)
+      }
+      install(&picker, face: panels, environment: environment)
+      let fullscreen = model.maximized.map { binding in
+        MacInspectorFullScreen(
+          isMaximized: isMaximized, escapesDocument: model.documents?.selected != nil,
+          toggle: { binding.wrappedValue.toggle() })
+      }
+      install(&zoom, face: fullscreen, environment: environment)
+      if prior != controls || newDirection != rightToLeft {
+        rightToLeft = newDirection
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+      }
     }
+
+    private func install<Face: MacInspectorCommand>(
+      _ button: inout Face.Button?, face: Face?, environment: EnvironmentValues
+    ) {
+      guard let face else {
+        button?.removeFromSuperview()
+        button = nil
+        return
+      }
+      let control = button ?? face.makeButton()
+      if button == nil {
+        addSubview(control)
+        button = control
+      }
+      face.update(control, in: environment)
+    }
+
+    override var intrinsicContentSize: NSSize {
+      let count = CGFloat(controls.count)
+      return NSSize(
+        width: count * Self.side + max(0, count - 1) * Theme.Spacing.tiny, height: Self.side)
+    }
+
+    override func layout() {
+      super.layout()
+      for (index, button) in controls.enumerated() {
+        let leading = CGFloat(index) * (Self.side + Theme.Spacing.tiny)
+        button.frame = NSRect(
+          x: rightToLeft ? bounds.width - Self.side - leading : leading, y: 0, width: Self.side,
+          height: Self.side)
+      }
+    }
+
+    private static func picker(for model: InspectorTrailingControls, documents: InspectorDocuments)
+      -> MacInspectorPullDown
+    {
+      MacInspectorPullDown(
+        title: "Select panel", symbol: "chevron.down", id: "inspector-select-panel"
+      ) { menu, locale in
+        menu.addItem(.sectionHeader(title: String(localized: "Panels", locale: locale)))
+        MacTabMenu.append(
+          model.panels.map { panel in
+            .action(
+              .init(title: model.label(panel), symbol: panel.systemImage) { model.select(panel) })
+          }, to: menu)
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: String(localized: "Open Files", locale: locale)))
+        let start = menu.numberOfItems
+        let select = documents.select
+        MacTabMenu.append(
+          documents.tabs.map { tab in .action(.init(title: tab.detail) { select(tab.id) }) },
+          to: menu)
+        if let index = documents.tabs.firstIndex(where: { $0.id == documents.selected }) {
+          menu.item(at: start + index)?.state = .on
+        }
+      }
+    }
+
     private static func append(_ sections: [InspectorMenuSection], to menu: NSMenu) {
       for (index, section) in sections.enumerated() {
         if index > 0 { menu.addItem(.separator()) }
@@ -56,33 +114,35 @@
 
   }
 
-  private struct MacInspectorPullDown: NSViewRepresentable {
+  @MainActor private protocol MacInspectorCommand {
+    associatedtype Button: NSButton
+    func makeButton() -> Button
+    func update(_ button: Button, in environment: EnvironmentValues)
+  }
+
+  private struct MacInspectorPullDown: MacInspectorCommand {
     let title: String.LocalizationValue
     let symbol: String
     let id: String
     let populate: (NSMenu, Locale) -> Void
 
-    func makeNSView(context: Context) -> Button {
+    func makeButton() -> Button {
       let button = Button(frame: .zero, pullsDown: true)
       button.configureTabMenuFace(symbol, size: NSFont.systemFontSize, weight: .regular, id: id)
       button.menu?.delegate = button
       return button
     }
 
-    func updateNSView(_ button: Button, context: Context) {
-      let label = String(localized: title, locale: context.environment.locale)
+    func update(_ button: Button, in environment: EnvironmentValues) {
+      let label = String(localized: title, locale: environment.locale)
       if button.toolTip != label {
         button.toolTip = label
         button.setAccessibilityLabel(label)
         button.cell?.setAccessibilityLabel(label)
       }
-      button.contentTintColor = NSColor(ThemeColor.mutedText.resolve(in: context.environment))
-      let locale = context.environment.locale
+      button.contentTintColor = NSColor(ThemeColor.mutedText.resolve(in: environment))
+      let locale = environment.locale
       button.populate = { populate($0, locale) }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Button, context: Context) -> CGSize? {
-      CGSize(width: 20, height: 20)
     }
 
     final class Button: NSPopUpButton, NSMenuDelegate {
@@ -98,12 +158,12 @@
     }
   }
 
-  private struct MacInspectorFullScreen: NSViewRepresentable {
+  private struct MacInspectorFullScreen: MacInspectorCommand {
     let isMaximized: Bool
     let escapesDocument: Bool
     let toggle: () -> Void
 
-    func makeNSView(context: Context) -> Button {
+    func makeButton() -> Button {
       let button = Button()
       button.isBordered = false
       button.imagePosition = .imageOnly
@@ -115,14 +175,14 @@
       return button
     }
 
-    func updateNSView(_ button: Button, context: Context) {
+    func update(_ button: Button, in environment: EnvironmentValues) {
       button.toggle = toggle
       let title = String(
         localized: isMaximized ? "Exit full screen" : "Full screen",
-        locale: context.environment.locale)
+        locale: environment.locale)
       let help =
         isMaximized && escapesDocument
-        ? String(localized: "Exit full screen (Esc)", locale: context.environment.locale) : title
+        ? String(localized: "Exit full screen (Esc)", locale: environment.locale) : title
       if button.accessibilityLabel() != title {
         button.image = NSImage(
           systemSymbolName: isMaximized
@@ -136,11 +196,7 @@
         button.setAccessibilityHelp(help)
         button.cell?.setAccessibilityHelp(help)
       }
-      button.contentTintColor = NSColor(ThemeColor.mutedText.resolve(in: context.environment))
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Button, context: Context) -> CGSize? {
-      CGSize(width: 20, height: 20)
+      button.contentTintColor = NSColor(ThemeColor.mutedText.resolve(in: environment))
     }
 
     final class Button: NSButton {

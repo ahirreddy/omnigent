@@ -2,18 +2,6 @@
   import AppKit
   import SwiftUI
 
-  struct MacInspectorDocumentStrip: NSViewRepresentable {
-    let documents: InspectorDocuments
-
-    func makeNSView(context: Context) -> MacInspectorDocumentsScrollView {
-      MacInspectorDocumentsScrollView()
-    }
-
-    func updateNSView(_ scroll: MacInspectorDocumentsScrollView, context: Context) {
-      scroll.show(documents, environment: context.environment)
-    }
-  }
-
   final class MacInspectorDocumentsScrollView: NSScrollView, NSCollectionViewDataSource,
     NSCollectionViewDelegateFlowLayout
   {

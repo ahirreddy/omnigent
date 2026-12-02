@@ -2,32 +2,6 @@
   import AppKit
   import SwiftUI
 
-  struct MacInspectorTabBar: NSViewRepresentable {
-    let tabs: [InspectorTab]
-    let selection: InspectorTab?
-    let label: (InspectorTab) -> String
-    let select: (InspectorTab) -> Void
-
-    func makeNSView(context: Context) -> MacInspectorTabControl {
-      let control = MacInspectorTabControl()
-      updateNSView(control, context: context)
-      return control
-    }
-
-    func updateNSView(_ control: MacInspectorTabControl, context: Context) {
-      control.update(
-        tabs: tabs, selected: selection, label: label, select: select,
-        environment: context.environment)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, nsView: MacInspectorTabControl, context: Context
-    ) -> CGSize? {
-      let size = nsView.intrinsicContentSize
-      return CGSize(width: min(proposal.width ?? size.width, size.width), height: size.height)
-    }
-  }
-
   final class MacInspectorTabControl: NSView {
     private struct Palette: Equatable {
       let background: Color

@@ -206,7 +206,7 @@ private struct WorkspaceInspectorPresentation: ViewModifier {
 
 /// The tab row's trailing controls, as on the web: "Open new" (+), the panel picker that also
 /// lists the open files, and Full Screen.
-struct InspectorTrailingControls: View {
+struct InspectorTrailingControls {
   let openNewSections: (@MainActor () -> [InspectorMenuSection])?
   let panels: [InspectorTab]
   let documents: InspectorDocuments?
@@ -214,11 +214,11 @@ struct InspectorTrailingControls: View {
   let label: (InspectorTab) -> String
   let select: (InspectorTab) -> Void
 
-  var body: some View {
-    let openNew = openNewSections?() ?? []
-    #if os(macOS)
-      macControls(openNew)
-    #else
+}
+#if !os(macOS)
+  extension InspectorTrailingControls: View {
+    var body: some View {
+      let openNew = openNewSections?() ?? []
       HStack(spacing: Theme.Spacing.tiny) {
         if !openNew.isEmpty {
           Menu {
@@ -277,102 +277,97 @@ struct InspectorTrailingControls: View {
       .menuIndicator(.hidden)
       .foregroundStyle(ThemeColor.mutedText)
       .fixedSize()
-    #endif
+    }
+
   }
 
-}
+  /// The files and diffs open as tabs, each with a close button, scrolling sideways when they
+  /// do not fit.
+  struct InspectorDocumentStrip: View {
+    let documents: InspectorDocuments
 
-/// The files and diffs open as tabs, each with a close button, scrolling sideways when they
-/// do not fit.
-struct InspectorDocumentStrip: View {
-  let documents: InspectorDocuments
-
-  var body: some View {
-    #if os(macOS)
-      MacInspectorDocumentStrip(documents: documents)
-        .frame(height: 24)
-        .padding(.bottom, Theme.Spacing.small)
-    #else
+    var body: some View {
       scrollingChips
-    #endif
-  }
+    }
 
-  private var scrollingChips: some View {
-    ScrollViewReader { proxy in
-      ScrollView(.horizontal) {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          ForEach(documents.tabs) { tab in
-            DocumentTabChip(
-              tab: tab, isSelected: tab.id == documents.selected,
-              select: { documents.select(tab.id) }, close: { documents.close(tab.id) },
-              closeGroup: documents.closeGroup, hasOtherTabs: documents.tabs.count > 1
-            )
-            .id(tab.id)
+    private var scrollingChips: some View {
+      ScrollViewReader { proxy in
+        ScrollView(.horizontal) {
+          HStack(spacing: Theme.Spacing.extraSmall) {
+            ForEach(documents.tabs) { tab in
+              DocumentTabChip(
+                tab: tab, isSelected: tab.id == documents.selected,
+                select: { documents.select(tab.id) }, close: { documents.close(tab.id) },
+                closeGroup: documents.closeGroup, hasOtherTabs: documents.tabs.count > 1
+              )
+              .id(tab.id)
+            }
           }
+          .padding(.horizontal, Theme.Spacing.small)
+          .padding(.bottom, Theme.Spacing.small)
         }
-        .padding(.horizontal, Theme.Spacing.small)
-        .padding(.bottom, Theme.Spacing.small)
+        .scrollIndicators(.never)
+        .onChange(of: documents.selected, initial: true) { _, selected in
+          if let selected { proxy.scrollTo(selected) }
+        }
       }
-      .scrollIndicators(.never)
-      .onChange(of: documents.selected, initial: true) { _, selected in
-        if let selected { proxy.scrollTo(selected) }
-      }
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("Open files")
+      .accessibilityIdentifier("inspector-open-files")
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Open files")
-    .accessibilityIdentifier("inspector-open-files")
   }
-}
 
-private struct DocumentTabChip: View {
-  let tab: InspectorDocumentTab
-  let isSelected: Bool
-  let select: () -> Void
-  let close: () -> Void
-  let closeGroup: (@MainActor (String?) -> Void)?
-  let hasOtherTabs: Bool
-  @State private var isHovered = false
+  private struct DocumentTabChip: View {
+    let tab: InspectorDocumentTab
+    let isSelected: Bool
+    let select: () -> Void
+    let close: () -> Void
+    let closeGroup: (@MainActor (String?) -> Void)?
+    let hasOtherTabs: Bool
+    @State private var isHovered = false
 
-  var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Button(action: select) {
-        Label(tab.title, systemImage: tab.systemImage)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .frame(maxWidth: 160, alignment: .leading)
+    var body: some View {
+      HStack(spacing: Theme.Spacing.extraSmall) {
+        Button(action: select) {
+          Label(tab.title, systemImage: tab.systemImage)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: 160, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("inspector-document-\(tab.id)")
+        Button(action: close) {
+          Image(systemName: "xmark")
+            .font(.caption2.weight(.semibold))
+            .frame(width: 14, height: 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Close \(tab.title)")
+        .accessibilityLabel("Close \(tab.title)")
+        .accessibilityIdentifier("inspector-close-document-\(tab.id)")
       }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(isSelected ? .isSelected : [])
-      .accessibilityIdentifier("inspector-document-\(tab.id)")
-      Button(action: close) {
-        Image(systemName: "xmark")
-          .font(.caption2.weight(.semibold))
-          .frame(width: 14, height: 14)
-          .contentShape(Rectangle())
+      .font(.callout)
+      .foregroundStyle(isSelected ? ThemeColor.primary : ThemeColor.mutedText)
+      .padding(.horizontal, Theme.Spacing.small)
+      .frame(height: 24)
+      .background {
+        if isSelected || isHovered {
+          RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
+            .fill(ThemeColor.hover)
+        }
       }
-      .buttonStyle(.plain)
-      .help("Close \(tab.title)")
-      .accessibilityLabel("Close \(tab.title)")
-      .accessibilityIdentifier("inspector-close-document-\(tab.id)")
-    }
-    .font(.callout)
-    .foregroundStyle(isSelected ? ThemeColor.primary : ThemeColor.mutedText)
-    .padding(.horizontal, Theme.Spacing.small)
-    .frame(height: 24)
-    .background {
-      if isSelected || isHovered {
-        RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
-          .fill(ThemeColor.hover)
-      }
-    }
-    .onHover { isHovered = $0 }
-    .help(tab.detail)
-    .contextMenu {
-      Button("Close Tab", action: close)
-      if let closeGroup {
-        Button("Close Other Tabs") { closeGroup(tab.id) }.disabled(!hasOtherTabs)
-        Button("Close All Tabs") { closeGroup(nil) }
+      .onHover { isHovered = $0 }
+      .help(tab.detail)
+      .contextMenu {
+        Button("Close Tab", action: close)
+        if let closeGroup {
+          Button("Close Other Tabs") { closeGroup(tab.id) }.disabled(!hasOtherTabs)
+          Button("Close All Tabs") { closeGroup(nil) }
+        }
       }
     }
   }
-}
+
+#endif
