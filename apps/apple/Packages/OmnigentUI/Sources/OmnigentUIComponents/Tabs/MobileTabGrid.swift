@@ -2,27 +2,13 @@
   import SwiftUI
   import UIKit
 
-  final class MobileTabGridReference {
-    weak var controller: MobileTabGridController?
-  }
-
-  struct MobileTabGrid: UIViewControllerRepresentable {
+  /// A snapshot and the commands that apply to the displayed collection.
+  struct MobileTabGrid {
     let state: TabsState
     let matches: [TabItemState]
     let actions: TabActions
-    let reference: MobileTabGridReference
     let open: (String) -> Void
     let move: (String, String) -> Bool
-
-    func makeUIViewController(context: Context) -> MobileTabGridController {
-      let controller = MobileTabGridController(collectionViewLayout: MobileTabGridLayout())
-      reference.controller = controller
-      return controller
-    }
-
-    func updateUIViewController(_ controller: MobileTabGridController, context: Context) {
-      controller.update(self, environment: context.environment)
-    }
   }
 
   final class MobileTabGridController: UICollectionViewController {

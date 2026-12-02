@@ -249,6 +249,46 @@
   }
 
   extension TabGridOverviewTests {
+    @Test(
+      "A filtered grid retains its field and updates live tab actions at both widths",
+      arguments: [false, true])
+    func liveFilteredGrid(tablet: Bool) async throws {
+      var state = tabs(3)
+      state.recentlyClosed = [TabFixture.tab("closed")]
+      let overview = try await Overview(state, tablet: tablet)
+      defer { overview.screen.close() }
+      let grid = try overview.collection()
+      let field = try await overview.search("absent")
+      #expect(grid.source.snapshot().numberOfItems == 0)
+      #expect(overview.screen.views(UIContentUnavailableView.self).count == 1)
+      let button = try #require(
+        overview.screen.views(UIButton.self).first {
+          $0.accessibilityIdentifier == "tab-overview-new"
+        })
+      let reopen = try #require(button.menu?.children.first as? UIAction)
+      #expect(reopen.title == "Reopen Closed Tab" && !button.showsMenuAsPrimaryAction)
+      let host = try #require(overview.screen.controller as? UIHostingController<TabGridOverview>)
+      let next = TabSpy()
+      state.tabs[1].title = "Absent earlier"
+      host.rootView = TabGridOverview(state: state, actions: next.actions) {
+        overview.dismissals.times += 1
+      }
+      await overview.screen.settle()
+      #expect(overview.screen.views(UISearchTextField.self).first === field)
+      #expect(
+        field.text == "absent" && overview.screen.views(UIContentUnavailableView.self).isEmpty)
+      #expect(grid.source.snapshot().itemIdentifiers == ["two"])
+      #expect(overview.screen.labels.contains("1 of 3 Tabs"))
+      let list = try #require(grid.collectionView)
+      let frame = list.convert(list.bounds, to: overview.screen.window)
+      let fieldFrame = field.convert(field.bounds, to: overview.screen.window)
+      let buttonFrame = button.convert(button.bounds, to: overview.screen.window)
+      #expect(fieldFrame.maxY <= frame.minY && frame.maxY <= buttonFrame.minY + 1)
+      button.sendAction(reopen)
+      #expect(
+        next.calls == ["reopen"] && overview.spy.calls.isEmpty && overview.dismissals.times == 1)
+    }
+
     @Test("The strip overview switches panes and uses the latest actions when reopened")
     func stripOverviewMenu() async throws {
       let original = TabSpy()

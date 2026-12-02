@@ -119,13 +119,17 @@ struct SearchField {
 #else
   extension SearchField: UIViewRepresentable {
     func makeUIView(context: Context) -> UISearchTextField {
+      makeTextField(delegate: context.coordinator)
+    }
+
+    func makeTextField(delegate: Coordinator) -> UISearchTextField {
       let view = UISearchTextField()
       view.placeholder = prompt
       view.autocapitalizationType = .none
       view.returnKeyType = .search
-      view.delegate = context.coordinator
+      view.delegate = delegate
       view.addTarget(
-        context.coordinator, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
+        delegate, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
       view.setContentHuggingPriority(.defaultLow, for: .horizontal)
       view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       if let identifier { view.accessibilityIdentifier = identifier }
