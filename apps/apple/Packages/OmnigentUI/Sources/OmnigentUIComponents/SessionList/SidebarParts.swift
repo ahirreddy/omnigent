@@ -29,9 +29,34 @@ struct SidebarHeader: View {
   @Environment(\.appBranding) private var branding
   #if os(macOS)
     @Environment(\.openSettingsPage) private var openSettingsPage
+    @Environment(\.usesAppKitSidebarRows) private var nativeRows
   #endif
 
   var body: some View {
+    header
+      .padding(.horizontal, Theme.Spacing.large)
+      .padding(.vertical, Theme.Spacing.small)
+      #if os(macOS)
+        .background { SidebarBarBackdrop().ignoresSafeArea(edges: .top) }
+      #endif
+  }
+
+  @ViewBuilder private var header: some View {
+    #if os(macOS)
+      if nativeRows {
+        MacSidebarHeader(
+          state: state, actions: actions, brand: branding?.name ?? AppBranding.defaultAppName,
+          openSearch: openPalette.map { action in { action() } },
+          openSettings: openSettingsPage.map { action in { action() } })
+      } else {
+        standardHeader
+      }
+    #else
+      standardHeader
+    #endif
+  }
+
+  private var standardHeader: some View {
     SidebarHeaderLayout(spacing: Theme.Spacing.small) {
       wordmark
       if !state.servers.isEmpty || actions.addServer != nil {
@@ -55,12 +80,6 @@ struct SidebarHeader: View {
       .buttonStyle(.borderless)
       .foregroundStyle(.secondary)
     }
-    .padding(.horizontal, Theme.Spacing.large)
-    .padding(.vertical, Theme.Spacing.small)
-    #if os(macOS)
-      // Up to the window's top edge: rows scroll under the title bar's buttons too.
-      .background { SidebarBarBackdrop().ignoresSafeArea(edges: .top) }
-    #endif
   }
 
   @ViewBuilder private var wordmark: some View {
@@ -84,44 +103,11 @@ struct SidebarHeader: View {
 private struct ServerSwitcherMenu: View {
   let state: SidebarViewState
   let actions: SidebarActions
-  @Environment(\.openAppearanceSettings) private var openAppearance
-  @Environment(\.openNotificationSettings) private var openNotificationSettings
-  @Environment(\.openSettingsScreen) private var openSettingsScreen
-
   private var serverName: String { state.currentServer?.name ?? "none" }
 
   var body: some View {
-    let organization = state.servers.filter(\.isOrganization)
-    let recents = state.servers.filter { !$0.isOrganization }
     Menu {
-      if !organization.isEmpty {
-        Section("Provided by your organization") { servers(organization) }
-      }
-      if !recents.isEmpty {
-        Section("Recents") { servers(recents) }
-      }
-      Divider()
-      if let addServer = actions.addServer {
-        Button("Connect to New Server\u{2026}", systemImage: "plus", action: addServer)
-      }
-      if let signOut = actions.signOut {
-        Button(
-          "Sign Out of \(serverName)", systemImage: "rectangle.portrait.and.arrow.right",
-          action: signOut
-        )
-        .accessibilityIdentifier("sidebar-sign-out")
-      }
-      Divider()
-      if let settings = actions.openServerSettings {
-        Button("Server Settings\u{2026}", systemImage: "gearshape", action: settings)
-      }
-      // iPhone and iPad: one Settings screen holds Appearance and Notifications too.
-      if let openSettingsScreen {
-        Button("Settings\u{2026}", systemImage: "gearshape") { openSettingsScreen() }
-          .accessibilityIdentifier("sidebar-settings-screen")
-      } else {
-        appSettingsItems
-      }
+      SidebarServerMenuItems(state: state, actions: actions)
     } label: {
       HStack(spacing: Theme.Spacing.extraSmall) {
         Circle()
@@ -143,6 +129,51 @@ private struct ServerSwitcherMenu: View {
     .accessibilityValue(state.currentServer?.isConnected == false ? "Disconnected" : "Connected")
     .accessibilityHint("Switches the server, connects another, or opens server settings")
     .accessibilityIdentifier("server-switcher")
+  }
+
+}
+
+/// The server switcher's menu, shared by the SwiftUI and AppKit headers.
+struct SidebarServerMenuItems: View {
+  let state: SidebarViewState
+  let actions: SidebarActions
+  @Environment(\.openAppearanceSettings) private var openAppearance
+  @Environment(\.openNotificationSettings) private var openNotificationSettings
+  @Environment(\.openSettingsScreen) private var openSettingsScreen
+
+  private var serverName: String { state.currentServer?.name ?? "none" }
+
+  @ViewBuilder var body: some View {
+    let organization = state.servers.filter(\.isOrganization)
+    let recents = state.servers.filter { !$0.isOrganization }
+    if !organization.isEmpty {
+      Section("Provided by your organization") { servers(organization) }
+    }
+    if !recents.isEmpty {
+      Section("Recents") { servers(recents) }
+    }
+    Divider()
+    if let addServer = actions.addServer {
+      Button("Connect to New Server\u{2026}", systemImage: "plus", action: addServer)
+    }
+    if let signOut = actions.signOut {
+      Button(
+        "Sign Out of \(serverName)", systemImage: "rectangle.portrait.and.arrow.right",
+        action: signOut
+      )
+      .accessibilityIdentifier("sidebar-sign-out")
+    }
+    Divider()
+    if let settings = actions.openServerSettings {
+      Button("Server Settings\u{2026}", systemImage: "gearshape", action: settings)
+    }
+    // iPhone and iPad: one Settings screen holds Appearance and Notifications too.
+    if let openSettingsScreen {
+      Button("Settings\u{2026}", systemImage: "gearshape") { openSettingsScreen() }
+        .accessibilityIdentifier("sidebar-settings-screen")
+    } else {
+      appSettingsItems
+    }
   }
 
   @ViewBuilder private var appSettingsItems: some View {

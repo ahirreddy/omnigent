@@ -15,6 +15,71 @@
       SidebarViewState(list: SessionListViewState(sessions: []))
     }
 
+    @Test(
+      "Sidebar header actions and the current server remain accessible in both directions",
+      arguments: [false, true])
+    func nativeHeaderControls(rightToLeft: Bool) throws {
+      var state = SidebarFixture.state
+      let managed = ServerChoice(
+        id: "team", name: "Équipe de conception · فريق التصميم", url: "https://team.example.com",
+        isOrganization: true)
+      let recent = ServerChoice(id: "design", name: "Design", url: "https://design.example.com")
+      state.servers = [managed, recent]
+      state.currentServerID = managed.id
+      let spy = SidebarSpy(state)
+      var actions = spy.actions
+      actions.switchServer = { spy.calls.append("switch \($0.id)") }
+      let search = PalettePresenter()
+      search.open = { _ in spy.calls.append("search") }
+      let settings = SettingsScreenPresenter()
+      settings.open = { spy.calls.append("settings") }
+      let screen = OffscreenWindow(
+        SidebarHeader(state: state, actions: actions)
+          .environment(\.usesAppKitSidebarRows, true)
+          .environment(\.locale, Locale(identifier: rightToLeft ? "ar" : "fr"))
+          .environment(\.colorScheme, rightToLeft ? .dark : .light)
+          .environment(\.appBranding, AppBranding(appName: "Résumé"))
+          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+          .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: search))
+          .environment(\.openSettingsPage, OpenSettingsScreenAction(presenter: settings)),
+        width: 143, height: 100, appearance: rightToLeft ? .darkAqua : .aqua)
+      defer { screen.close() }
+      let brand = try control("sidebar-brand", in: screen)
+      let server = try control("server-switcher", in: screen)
+      let find = try control("sidebar-search", in: screen)
+      let gear = try control("sidebar-settings", in: screen)
+      #expect(brand.title == "Résumé")
+      #expect(server.userInterfaceLayoutDirection == (rightToLeft ? .rightToLeft : .leftToRight))
+      #expect(server.frame.minY >= brand.frame.maxY)
+      #expect((gear.frame.midX < brand.frame.midX) == rightToLeft)
+      #expect(server.accessibilityValue() as? String == "Connected")
+      for button in [brand, find, gear] { try screen.click(button) }
+      #expect(screen.window.makeFirstResponder(find))
+      #expect(screen.window.firstResponder === find)
+      let menu = try screen.openMenu(server)
+      menu.update()
+      #expect(menu.items.dropFirst().first { $0.title == managed.name }?.isEnabled == false)
+      try screen.choose(recent.name, in: menu)
+      #expect(spy.calls == ["new session", "search", "settings", "switch design"])
+      screen.window.setContentSize(CGSize(width: 420, height: 100))
+      screen.settle()
+      #expect(try control("server-switcher", in: screen) === server)
+      #expect(abs(server.frame.midY - brand.frame.midY) <= 1)
+      let reopened = try screen.openMenu(server)
+      try screen.choose("Server Settings\u{2026}", in: reopened)
+      #expect(spy.calls.last == "server settings")
+    }
+
+    private func control<Content: View>(_ id: String, in screen: OffscreenWindow<Content>) throws
+      -> NSButton
+    {
+      _ = try screen.withAccessibilityTree { try screen.accessibilityElement(id) }
+      return try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == id
+        })
+    }
+
     @Test("Top destinations share their label, identity and selection with the native table")
     func destinations() throws {
       let entry = SidebarExtensionEntry(
