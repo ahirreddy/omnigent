@@ -274,7 +274,8 @@
       #expect(try screen.shows("a page") && screen.shows("files slot"))
 
       // Option-Command-] is the toggle's own shortcut.
-      try screen.press(keyCode: 30, characters: "]", modifiers: [.command, .option])
+      #expect(
+        try screen.pressShortcut(keyCode: 30, characters: "]", modifiers: [.command, .option]))
       #expect(!model.showsInspector)
     }
 
