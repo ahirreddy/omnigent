@@ -1,5 +1,14 @@
 import SwiftUI
 
+struct SessionRowAccessibilityText {
+  let summary: String
+  let updated: Date
+
+  func label(at date: Date) -> String {
+    "\(summary), updated \(RelativeTime.short(updated, now: date)) ago"
+  }
+}
+
 extension SessionRow {
   /// How the row's parts read: as one element, or each on its own while the title is edited.
   static func accessibilityChildren(isRenaming: Bool) -> AccessibilityChildBehavior {
@@ -7,6 +16,10 @@ extension SessionRow {
   }
 
   func accessibilityText(for metadata: [Detail]) -> String {
+    accessibilityDescription(for: metadata).label(at: now ?? Date())
+  }
+
+  func accessibilityDescription(for metadata: [Detail]) -> SessionRowAccessibilityText {
     var parts = [session.title]
     if let project { parts.append(project.name) }
     let status = accessibilityStatus
@@ -20,8 +33,7 @@ extension SessionRow {
     if session.isMuted { parts.append("Muted") }
     if info.isShared { parts.append("Shared") }
     parts.append(contentsOf: metadata.map { "\($0.kind.title) \($0.value)" })
-    parts.append("updated \(RelativeTime.short(session.updatedDate, now: now ?? Date())) ago")
-    return parts.joined(separator: ", ")
+    return .init(summary: parts.joined(separator: ", "), updated: session.updatedDate)
   }
 
   var activityMarker: SidebarMarker? {

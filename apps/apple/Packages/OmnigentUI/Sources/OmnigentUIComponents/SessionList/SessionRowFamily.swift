@@ -144,6 +144,9 @@ struct SessionFamilyChevron: View {
       } else {
         standardButton
       }
+    #elseif os(iOS)
+      MobileSessionFamilyDisclosure(sessionID: sessionID, isExpanded: isExpanded, toggle: toggle)
+        .frame(width: SessionFamilyMetrics.gutter)
     #else
       standardButton
     #endif

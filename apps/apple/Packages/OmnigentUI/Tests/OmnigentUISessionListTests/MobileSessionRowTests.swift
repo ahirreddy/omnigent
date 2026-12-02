@@ -6,20 +6,21 @@
   import UIKit
 
   @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
 
   @MainActor
   @Suite("Mobile sidebar session rows", .serialized)
   struct MobileSessionRowTests {
-    private let session = SessionSummary(id: "s", title: "Check the build", updatedAt: 0)
-    private let now = Date(timeIntervalSince1970: 3600)
+    let session = SessionSummary(id: "s", title: "Check the build", updatedAt: 0)
+    let now = Date(timeIntervalSince1970: 3600)
 
-    private func makeRow(
+    func makeRow(
       _ session: SessionSummary, info: SessionRowInfo = .init(), unread: Bool = false,
-      requests: Int = 0, details: Set<SessionRowDetail> = [.updated]
+      requests: Int = 0, details: Set<SessionRowDetail> = [.updated], live: Bool = false
     ) -> SessionRow {
       SessionRow(
         session: session, info: info, isUnread: unread, attention: requests, details: details,
-        now: now,
+        now: live ? nil : now,
         menu: .init(
           session: session, isUnread: unread, isShared: info.isShared, pinLimitReached: false,
           projects: [], actions: .init(setUnread: { _, _ in }), rename: {}, confirmDelete: {},
@@ -203,9 +204,9 @@
       var row = makeRow(session)
       #expect(row.usesMobileSessionFace)
       row.family = .nested(continues: false)
-      #expect(!row.usesMobileSessionFace)
+      #expect(row.usesMobileSessionFace)
       row.family = .head(isExpanded: true, toggle: {})
-      #expect(!row.usesMobileSessionFace)
+      #expect(row.usesMobileSessionFace)
       row.family = .standalone
       row.inlineRename = .init(text: .constant("New title"), commit: {}, cancel: {})
       #expect(!row.usesMobileSessionFace)
@@ -220,14 +221,50 @@
     }
   }
   extension MobileSessionRowTests {
-    @Test("Only a live session age requests another timeline entry")
-    func ageSchedule() {
-      let start = Date(timeIntervalSince1970: 20)
-      for mode in [TimelineScheduleMode.normal, .lowFrequency] {
-        let active = SessionAgeSchedule(ticks: true).entries(from: start, mode: mode)
-        #expect(Array(active.prefix(2)) == [start, start.addingTimeInterval(60)])
-        #expect(Array(SessionAgeSchedule(ticks: false).entries(from: start, mode: mode)) == [start])
+    @Test("Attached live session ages update together and stop after reuse or detachment")
+    func liveAge() {
+      let window = UIWindow()
+      let first = MobileSessionFaceView()
+      let second = MobileSessionFaceView()
+      var environment = EnvironmentValues()
+      environment.scenePhase = .active
+      let clock = MobileSessionAgeClock.shared
+      let session = SessionSummary(id: "aged", title: "Joined session", updatedAt: 0)
+      let row = makeRow(session, live: true)
+      func show(_ view: MobileSessionFaceView, _ row: SessionRow) {
+        view.show(
+          row, labels: row.nativeText(row.visibleDetails), now: now, environment: environment)
       }
+      for view in [first, second] {
+        window.addSubview(view)
+        show(view, row)
+      }
+      let later = now.addingTimeInterval(3600)
+      clock.refresh(at: later)
+      #expect(first.indicator.ageLabel.text == "2h")
+      #expect(second.indicator.ageLabel.text == "2h")
+      second.removeFromSuperview()
+      show(first, makeRow(session))
+      clock.refresh(at: later.addingTimeInterval(3600))
+      #expect(first.indicator.ageLabel.text == "1h")
+      #expect(second.indicator.ageLabel.text == "2h")
+      window.addSubview(second)
+      #expect(
+        second.indicator.ageLabel.text == RelativeTime.short(session.updatedDate, now: Date()))
+      #expect(second.accessibilityLabel == row.accessibilityText(for: row.visibleDetails))
+      environment.scenePhase = .background
+      show(second, row)
+      clock.refresh(at: later)
+      #expect(second.indicator.ageLabel.text == "1h")
+      environment.scenePhase = .active
+      var active = session
+      active.attention = .working
+      let activeRow = makeRow(active, live: true)
+      show(second, activeRow)
+      clock.refresh(at: later)
+      #expect(second.indicator.ageLabel.isHidden)
+      #expect(
+        second.accessibilityLabel == activeRow.accessibilityText(for: activeRow.visibleDetails))
     }
 
     @Test(

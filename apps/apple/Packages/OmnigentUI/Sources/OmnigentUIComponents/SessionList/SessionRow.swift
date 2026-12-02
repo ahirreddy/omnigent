@@ -53,15 +53,24 @@ struct SessionRow: View {
   /// Hover shows Pin and Archive beside More; off, they stay in the menus.
   @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var quickActions = true
 
+  private var drawsMobileFace: Bool {
+    #if os(iOS)
+      usesMobileSessionFace && !(effectiveHover && menu.showsHoverActions)
+    #else
+      false
+    #endif
+  }
+
   var body: some View {
+    let nativeBranch = family.isNested && drawsMobileFace
     // One view of one type, whatever the family: a body that chooses between views makes the
     // list build every row to count them, on screen or not.
     HStack(spacing: SessionFamilyMetrics.gutterSpacing) {
-      gutter
+      if !nativeBranch { gutter }
       content
     }
-    .padding(.leading, family.indent)
-    .sessionFamilyConnector(rowHeight: rowHeight, family: family)
+    .padding(.leading, nativeBranch ? 0 : family.indent)
+    .sessionFamilyConnector(rowHeight: rowHeight, family: nativeBranch ? .standalone : family)
   }
 
   /// Aligns every icon and title with its siblings.
@@ -98,7 +107,7 @@ struct SessionRow: View {
       // One element for the row, except while its title is edited in place: a combined row
       // would hide the field from VoiceOver and from keyboard access.
       .accessibilityElement(children: Self.accessibilityChildren(isRenaming: inlineRename != nil))
-      .accessibilityLabel(accessibilityText(for: metadata))
+      .accessibilityLabel(accessibilityText(for: metadata), isEnabled: !drawsMobileFace)
       .accessibilityAddTraits(isSelecting && isChecked ? .isSelected : [])
       .accessibilityActions { menu.accessibilityItems }
       .accessibilityIdentifier("session-row-\(session.id)")
@@ -106,8 +115,9 @@ struct SessionRow: View {
 
   @ViewBuilder private func face(_ metadata: [Detail]) -> some View {
     #if os(iOS)
-      if usesMobileSessionFace && !(effectiveHover && menu.showsHoverActions) {
+      if drawsMobileFace {
         MobileSessionFace(row: self, labels: nativeText(metadata))
+          .frame(maxWidth: .infinity, alignment: .leading)
       } else {
         standardFace(metadata)
       }

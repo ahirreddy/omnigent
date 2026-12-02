@@ -81,7 +81,7 @@
       let width = unread.widthAnchor.constraint(equalToConstant: 6)
       width.priority = .defaultHigh
       NSLayoutConstraint.activate([width, unread.heightAnchor.constraint(equalToConstant: 6)])
-      for view in [symbol, unread, ageLabel] { addArrangedSubview(view) }
+
     }
 
     @available(*, unavailable)
@@ -96,11 +96,18 @@
       var needsYou: MobileSessionIndicator.Badge?
       switch next {
       case .symbol(let name, let color):
+        attach(symbol)
         image = name
         if let color { tint = UIColor(Color(color)) }
-      case .working: image = "progress.indicator"
-      case .unread(let color): dot = UIColor(Color(color))
-      case .age(let text): age = text
+      case .working:
+        attach(symbol)
+        image = "progress.indicator"
+      case .unread(let color):
+        attach(unread)
+        dot = UIColor(Color(color))
+      case .age(let text):
+        attach(ageLabel)
+        age = text
       case .badge(let value): needsYou = value
       case .none: break
       }
@@ -126,6 +133,20 @@
       badge?.isHidden = needsYou == nil
       isHidden = next == .none
       refreshMotion()
+    }
+
+    private func attach(_ view: UIView) {
+      if view.superview == nil { addArrangedSubview(view) }
+    }
+
+    var measuredSize: CGSize {
+      switch indicator {
+      case .age: ageLabel.intrinsicContentSize
+      case .symbol, .working: symbol.intrinsicContentSize
+      case .unread: CGSize(width: 6, height: 6)
+      case .badge: badge?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) ?? .zero
+      case .none: .zero
+      }
     }
 
     override func didMoveToWindow() {
