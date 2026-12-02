@@ -349,7 +349,7 @@
       let screen = controls(TabFixture.pair, spy.basicActions)
       defer { screen.close() }
       let menu = try screen.openMenu(control: 1)
-      #expect(menu.titles == ["One", "Two", "Show All Tabs"])
+      #expect(menu.titles == ["", "One", "Two", "Show All Tabs"])
     }
 
     @Test("Recently closed tabs are listed, at most eight")

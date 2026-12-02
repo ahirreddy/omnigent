@@ -264,4 +264,39 @@
       #expect(screen.window.attachedSheet == nil)
     }
   }
+
+  extension TabsOverviewMenuTests {
+    @Test("The menu follows tab IDs and uses the current window actions")
+    func changingTabs() throws {
+      let old = TabSpy()
+      let current = TabSpy()
+      let button = MacTabOverviewMenu.Button(frame: .zero, pullsDown: true)
+      let menu = try #require(button.menu)
+      func show(_ state: TabsState, _ actions: TabActions) {
+        button.configure(
+          MacTabOverviewMenu(state: state, actions: actions, showAll: {}), locale: .current)
+      }
+      var state = TabFixture.pair
+      state.tabs[1].title = state.tabs[0].title
+      show(state, old.actions)
+      #expect(menu.numberOfItems == 1)
+      button.menuNeedsUpdate(menu)
+      let tabs = menu.items.filter { $0.title == "One" }
+      #expect(tabs.map(\.state) == [.on, .off])
+      let second = try #require(tabs.last)
+      let invoke = try #require(second.action)
+      show(state, current.actions)
+      #expect(NSApplication.shared.sendAction(invoke, to: second.target, from: second))
+      #expect(current.calls == ["select two"])
+      state.tabs.removeLast()
+      state.recentlyClosed = [TabFixture.tab("archived")]
+      show(state, current.basicActions)
+      #expect(NSApplication.shared.sendAction(invoke, to: second.target, from: second))
+      button.menuNeedsUpdate(menu)
+      #expect(menu.item(named: "Archived")?.isEnabled == false)
+      #expect(menu.item(named: "Reopen Closed Tab") == nil)
+      #expect(current.calls == ["select two"])
+      #expect(old.calls.isEmpty)
+    }
+  }
 #endif
