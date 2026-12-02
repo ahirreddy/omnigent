@@ -37,11 +37,6 @@
       {
         return .text(row.kind)
       }
-      if case .footer(let footer) = row.content, footer.working != nil,
-        let values = environment.values, values.dynamicTypeSize != .large
-      {
-        return .hosted(.footer)
-      }
       // Other text sizes and right-to-left tool headers use SwiftUI's adaptive layout.
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)

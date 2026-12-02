@@ -270,6 +270,31 @@
     }
   }
   extension TranscriptTableFoldCellTests {
+    @Test(
+      "The working footer uses an AppKit cell and the transcript’s resolved callout font",
+      arguments: [DynamicTypeSize.small, .large, .accessibility3])
+    func workingFooterFont(size: DynamicTypeSize) async throws {
+      let conversation = LiveConversation(
+        ConversationViewState(
+          header: TranscriptFixture.header, rows: [TranscriptFixture.user("prompt", "Continue")]))
+      conversation.state.header.status = .running
+      let window = transcriptScreen(
+        Host(conversation: conversation).dynamicTypeSize(size), width: 360)
+      defer { window.close() }
+      try await letTasksRun(window)
+      let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
+      let index = try #require(controller.model.index(of: TranscriptTableRow.footerID))
+      let view = try #require(controller.realizedCell(at: index) as? TranscriptWorkingFooterView)
+      let caption = try #require(view.subviews.compactMap { $0 as? NSTextField }.first)
+      let values = try #require(controller.textStyle.environment.values)
+      #expect(values.dynamicTypeSize == size)
+      let expected = Font.callout.monospacedDigit().resolve(in: values.fontResolutionContext)
+      #expect(caption.font?.pointSize == expected.pointSize)
+      #expect(caption.frame.height >= ceil(caption.font?.ascender ?? 0))
+      #expect(view.accessibilityLabel()?.hasPrefix("Working") == true)
+      #expect(controller.model.height(at: index) == view.idealHeight)
+    }
+
     @Test("A historical Worked fold retains its native tool group, disclosure and output height")
     func nestedToolGroup() async throws {
       let window = transcriptScreen(

@@ -165,12 +165,8 @@ import SwiftUI
       let available = column.captionWidth
       let proposal = CGSize(width: max(1, available), height: .greatestFiniteMagnitude)
       #if os(macOS)
-        let size = NSFont.preferredFont(forTextStyle: .callout).pointSize
-        let weight: NSFont.Weight = values.legibilityWeight == .bold ? .semibold : .regular
-        caption.font =
-          content == .responding
-          ? .systemFont(ofSize: size, weight: weight)
-          : .monospacedDigitSystemFont(ofSize: size, weight: weight)
+        let font: Font = content == .responding ? .callout : .callout.monospacedDigit()
+        caption.font = font.resolve(in: values.fontResolutionContext).ctFont as NSFont
         if caption.stringValue != title { caption.stringValue = title }
         caption.alignment = rtl ? .right : .left
         let inset = TranscriptTableFoldButton.labelInset
