@@ -21,7 +21,8 @@
     ) -> MacSidebarOutline {
       layouts.update(state, setCollapsed: actions.setFamilyCollapsed)
       var rows = MacSidebarOutline()
-      rows.append(navigationTableRows + gridTableRows(expanded: gridsExpanded))
+      rows.append(navigationTableRows)
+      appendGrids(to: &rows, expanded: gridsExpanded)
       for section in sections {
         let expanded = expansion(of: section.title)
         rows.append([
@@ -126,29 +127,23 @@
       }
     }
 
-    private func gridTableRows(expanded gridsExpanded: Binding<Bool>) -> [MacSidebarTable.Row] {
-      var rows: [MacSidebarTable.Row] = []
-      if !state.grids.isEmpty {
-        rows.append(
+    private func appendGrids(to rows: inout MacSidebarOutline, expanded: Binding<Bool>) {
+      guard !state.grids.isEmpty else { return }
+      rows.append([
+        .init(
+          id: .gridsHeading,
+          heading: { MacSidebarHeadingSource(title: "Grids", expansion: expanded) })
+      ])
+      guard expanded.wrappedValue else { return }
+      rows.append(
+        state.grids, id: { .grid($0.id) }, destination: { .grid($0.id) },
+        row: { grid in
           .init(
-            id: .gridsHeading,
-            heading: {
-              MacSidebarHeadingSource(title: "Grids", expansion: gridsExpanded)
-            }))
-        if gridsExpanded.wrappedValue {
-          for grid in state.grids {
-            rows.append(
-              .init(
-                id: .grid(grid.id), destination: .grid(grid.id), title: grid.title,
-                navigation: MacSidebarNavigationSource(
-                  .grid(grid), state: state, selection: selection, actions: actions)
-              ) {
-                AnyView(gridRow(grid))
-              })
-          }
-        }
-      }
-      return rows
+            id: .grid(grid.id), destination: .grid(grid.id), title: grid.title,
+            navigation: MacSidebarNavigationSource(
+              .grid(grid), state: state, selection: selection, actions: actions)
+          ) { AnyView(gridRow(grid)) }
+        })
     }
 
     private var navigationTableRows: [MacSidebarTable.Row] {
