@@ -83,9 +83,7 @@ public struct DiffViewerView: View {
   private let actions: WorkspaceActions
   @State private var mode: DiffLayoutMode
   @State private var navigator: HunkNavigator
-  #if os(macOS)
-    @State private var navigation = 0
-  #endif
+  @State private var navigation = 0
   @FocusState private var focused: Bool
 
   /// A diff viewer.
@@ -109,41 +107,39 @@ public struct DiffViewerView: View {
   public var body: some View {
     GeometryReader { geometry in
       let layout = mode.resolved(width: geometry.size.width)
-      ScrollViewReader { proxy in
-        VStack(spacing: 0) {
-          header(proxy: proxy)
-          Divider()
-          if diff.approximate {
-            NoticeBar(
-              symbol: "wand.and.rays",
-              text: "This change is too large to align line by line; it is shown as a replacement.")
-          }
-          content(layout: layout, width: geometry.size.width)
+      VStack(spacing: 0) {
+        header
+        Divider()
+        if diff.approximate {
+          NoticeBar(
+            symbol: "wand.and.rays",
+            text: "This change is too large to align line by line; it is shown as a replacement.")
         }
-        .focusable()
-        .focused($focused)
-        .focusEffectDisabled()
-        .onKeyPress(characters: ["n", "j"]) { _ in
-          move(forward: true, proxy: proxy)
-          return .handled
-        }
-        .onKeyPress(characters: ["p", "k"]) { _ in
-          move(forward: false, proxy: proxy)
-          return .handled
-        }
+        content(layout: layout, width: geometry.size.width)
+      }
+      .focusable()
+      .focused($focused)
+      .focusEffectDisabled()
+      .onKeyPress(characters: ["n", "j"]) { _ in
+        move(forward: true)
+        return .handled
+      }
+      .onKeyPress(characters: ["p", "k"]) { _ in
+        move(forward: false)
+        return .handled
       }
     }
     .accessibilityIdentifier("workspace.diff")
   }
 
-  private func header(proxy: ScrollViewProxy) -> some View {
+  private var header: some View {
     DocumentHeader(symbol: changeSymbol, name: WorkspacePaths.name(of: diff.path), path: subtitle) {
       LineCounts(added: diff.added, removed: diff.removed)
       Text(navigator.label)
         .font(.caption)
         .foregroundStyle(.secondary)
         .monospacedDigit()
-      navigationControls(proxy: proxy)
+      navigationControls
       Menu {
         PathMenu(path: diff.path, source: source, actions: actions)
       } label: {
@@ -156,10 +152,10 @@ public struct DiffViewerView: View {
     }
   }
 
-  @ViewBuilder private func navigationControls(proxy: ScrollViewProxy) -> some View {
+  @ViewBuilder private var navigationControls: some View {
     ControlGroup {
       Button {
-        move(forward: false, proxy: proxy)
+        move(forward: false)
       } label: {
         Image(systemName: "chevron.up")
           .accessibilityLabel("Previous change")
@@ -167,7 +163,7 @@ public struct DiffViewerView: View {
       .keyboardShortcut(.upArrow, modifiers: [.option, .command])
       .help("Previous change")
       Button {
-        move(forward: true, proxy: proxy)
+        move(forward: true)
       } label: {
         Image(systemName: "chevron.down")
           .accessibilityLabel("Next change")
@@ -205,11 +201,9 @@ public struct DiffViewerView: View {
           diff: diff, split: layout == .split, width: width, current: navigator.current,
           navigation: navigation)
       #else
-        if layout == .split {
-          SplitDiffBody(rows: diff.splitRows, current: navigator.current)
-        } else {
-          UnifiedDiffBody(hunks: diff.hunks, current: navigator.current, width: width)
-        }
+        MobileFileDiffBody(
+          diff: diff, split: layout == .split, width: width,
+          current: navigator.current, navigation: navigation)
       #endif
     }
   }
@@ -233,16 +227,9 @@ public struct DiffViewerView: View {
     }
   }
 
-  private func move(forward: Bool, proxy: ScrollViewProxy) {
+  private func move(forward: Bool) {
     let target = forward ? navigator.next() : navigator.previous()
-    #if os(macOS)
-      if target != nil { navigation &+= 1 }
-    #else
-      guard let target else { return }
-      withAnimation(WorkspaceTheme.motion(.easeInOut(duration: 0.15))) {
-        proxy.scrollTo(DiffIDs.hunk(target), anchor: .top)
-      }
-    #endif
+    if target != nil { navigation &+= 1 }
   }
 }
 

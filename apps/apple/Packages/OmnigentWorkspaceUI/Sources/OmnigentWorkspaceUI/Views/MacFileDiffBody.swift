@@ -22,48 +22,13 @@
     }
   }
 
-  private enum PatchRow {
-    case header(Int, String)
-    case line(DiffLine)
-    case pair(SplitCell?, SplitCell?)
-  }
-
-  extension PatchRow {
-    fileprivate enum Anchor: Equatable {
-      case hunk(Int)
-      case old(UInt64)
-      case new(UInt64)
-    }
-
-    fileprivate var anchor: Anchor? {
-      switch self {
-      case .header(let index, _): .hunk(index)
-      case .line(let line): line.newNumber.map(Anchor.new) ?? line.oldNumber.map(Anchor.old)
-      case .pair(let left, let right): right.map { .new($0.number) } ?? left.map { .old($0.number) }
-      }
-    }
-
-    fileprivate func contains(_ anchor: Anchor) -> Bool {
-      if case .pair(let left, let right) = self {
-        switch anchor {
-        case .old(let number): return left?.number == number
-        case .new(let number): return right?.number == number
-        case .hunk: return false
-        }
-      }
-      if case .line(let line) = self, case .old(let number) = anchor {
-        return line.oldNumber == number
-      }
-      return self.anchor == anchor
-    }
-  }
-
   final class MacFileDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = PatchTable()
     private let column = NSTableColumn(identifier: .init("patch"))
     private var diff: FileDiff?
-    private var rows: [PatchRow] = []
-    private var headers: [Int: Int] = [:]
+    private var projection = FileDiffRows()
+    private var rows: [PatchRow] { projection.rows }
+    private var headers: [Int: Int] { projection.headers }
     private var current: Int?
     private var navigation = 0
     private var split = false
@@ -118,9 +83,11 @@
       if layoutChanged {
         self.diff = body.diff
         split = body.split
-        rebuild(body.diff)
+        projection = FileDiffRows(body.diff, split: split)
       }
-      if !split, layoutChanged || codeFont != font { sourceWidth = widestLine(font: font) }
+      if !split, layoutChanged || codeFont != font {
+        sourceWidth = projection.widestLine(font: font)
+      }
       codeFont = font
       sizeDocument(viewport: body.width)
       if layoutChanged || styleChanged {
@@ -178,36 +145,6 @@
         contentView.scroll(to: origin)
       }
       reflectScrolledClipView(contentView)
-    }
-
-    private func rebuild(_ diff: FileDiff) {
-      rows.removeAll(keepingCapacity: true)
-      headers.removeAll(keepingCapacity: true)
-      if split {
-        for row in diff.splitRows {
-          switch row {
-          case .hunk(let index, let title): appendHeader(index, title)
-          case .line(let left, let right): rows.append(.pair(left, right))
-          }
-        }
-      } else {
-        for (index, hunk) in diff.hunks.enumerated() {
-          appendHeader(index, hunk.header)
-          rows.append(contentsOf: hunk.lines.map(PatchRow.line))
-        }
-      }
-    }
-
-    private func appendHeader(_ index: Int, _ title: String) {
-      headers[index] = rows.count
-      rows.append(.header(index, title))
-    }
-
-    private func widestLine(font: NSFont) -> CGFloat {
-      let measure = PatchLineMeasure(font: font)
-      var width: CGFloat = 0
-      for case .line(let line) in rows { width = max(width, measure.width(of: line)) }
-      return width
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
