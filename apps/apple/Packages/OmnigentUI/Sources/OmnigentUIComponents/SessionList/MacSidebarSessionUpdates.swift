@@ -104,13 +104,13 @@
       _ cell: MacSidebarSessionCell, at index: Int, in table: NSTableView,
       affected: MacSidebarSessionUpdates.Changes = .all
     ) {
-      let row = rows[index]
+      let row = outline[index]
       if !affected.includes(row.destination), cell.canDeferBinding {
         guard cell.bindBeforeInteraction == nil else { return }
         cell.bindBeforeInteraction = { [weak self, weak table, weak cell] in
           guard let self, let table, let cell else { return }
           let current = table.row(for: cell)
-          guard self.rows.indices.contains(current) else { return }
+          guard self.outline.ids.indices.contains(current) else { return }
           self.configureSession(cell, at: current, in: table)
         }
         return

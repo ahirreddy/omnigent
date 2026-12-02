@@ -192,11 +192,13 @@
         }, content: { AnyView(EmptyView()) })
       let screen = OffscreenWindow(
         MacSidebarTable(
-          rows: [
-            .init(id: .navigation(.inbox), destination: .inbox, navigation: inbox) {
-              AnyView(EmptyView())
-            }, session,
-          ], selection: .constant(nil), rename: { _ in }, delete: {}, cancel: {}),
+          makeOutline: { _ in
+            MacSidebarOutline([
+              .init(id: .navigation(.inbox), destination: .inbox, navigation: inbox) {
+                AnyView(EmptyView())
+              }, session,
+            ])
+          }, selection: .constant(nil), rename: { _ in }, delete: {}, cancel: {}),
         width: 320, height: 180)
       defer { screen.close() }
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
@@ -288,7 +290,9 @@
           }, content: { AnyView(EmptyView()) })
       }
       return MacSidebarTable(
-        rows: rows, selection: .constant(selection), rename: { _ in }, delete: {}, cancel: {},
+        makeOutline: { _ in MacSidebarOutline(rows) }, selection: .constant(selection),
+        rename: { _ in },
+        delete: {}, cancel: {},
         sessionInputs: .init(
           state: state, selection: selection, actions: .init(sidebarActions),
           bulk: .init(), editingID: nil,

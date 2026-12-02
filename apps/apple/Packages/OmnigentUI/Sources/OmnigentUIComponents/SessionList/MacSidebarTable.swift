@@ -16,7 +16,7 @@
       forTextStyle: .caption1
     ).pointSize
     @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var quickActions = true
-    let rows: [Row]
+    let makeOutline: @MainActor (MacSidebarSectionLayouts) -> MacSidebarOutline
     @Binding var selection: SidebarDestination?
     let rename: (Set<SidebarDestination>) -> Void
     let delete: () -> Void
@@ -66,8 +66,9 @@
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-      private(set) var rows: [Row] = []
-      private var ids: [RowID] = []
+      private let sectionLayouts = MacSidebarSectionLayouts()
+      private(set) var outline = MacSidebarOutline()
+      var rows: LazyMapCollection<Range<Int>, Row> { outline.rows }
       private(set) var environment = EnvironmentValues()
       private var navigationFonts = MacSidebarNavigationCell.Fonts()
       private var committedRow = -1
@@ -88,20 +89,20 @@
         navigationFonts = .init(body: list.navigationFontSize, badge: list.badgeFontSize)
         select = { list.selection = $0 }
         rename = list.rename
-        let next = list.rows.map(\.id)
-        rows = list.rows
+        let previous = outline.ids
+        outline = list.makeOutline(sectionLayouts)
+        let next = outline.ids
         let changes = sessionUpdates.affected(
           list.sessionInputs, environment: environment, quickActions: quickActions)
-        let affected = ids == next ? changes : .all
+        let membershipChanged = previous != next
+        let affected = membershipChanged ? .all : changes
         let previousRow = table.selectedRow
-        if ids != next {
-          let previous = ids
-          ids = next
+        if membershipChanged {
           table.updateRows(from: previous, to: next)
         }
         syncSelection(list.selection, in: table, shifted: table.selectedRow != previousRow)
         table.enumerateAvailableRowViews { rowView, index in
-          guard self.rows.indices.contains(index) else { return }
+          guard self.outline.ids.indices.contains(index) else { return }
           if let cell = rowView.view(atColumn: 0) as? MacSidebarHeadingCell {
             self.configureHeading(cell, at: index)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarSessionCell {
@@ -109,13 +110,13 @@
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarProjectCell {
             self.configureProject(cell, at: index)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarMoreCell,
-            let more = self.rows[index].more
+            let more = self.outline[index].more
           {
             cell.show(more, environment: self.environment, fontSize: self.navigationFonts.body)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarNavigationCell {
             self.configureNavigation(cell, at: index, in: table)
           } else if let cell = rowView.view(atColumn: 0) as? MacSidebarCell {
-            cell.show(self.rows[index], environment: self.environment)
+            cell.show(self.outline[index], environment: self.environment)
           }
         }
       }
@@ -127,8 +128,8 @@
       ) {
         let selected = destination.flatMap { value in
           // A folder's active new-session page follows the global New session command.
-          if value == .newSession { return rows.lastIndex { $0.destination == value } }
-          return rows.firstIndex { $0.destination == value }
+          if value == .newSession { return outline.destinations.lastIndex(of: value) }
+          return outline.destinations.firstIndex(of: value)
         }
         let row = selected ?? -1
         guard shifted || committedRow != row else { return }
@@ -139,16 +140,18 @@
         if let selected { table.scrollRowToVisible(selected) }
       }
 
-      func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+      func numberOfRows(in tableView: NSTableView) -> Int { outline.ids.count }
 
       func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        rows.indices.contains(row) && rows[row].destination != nil
+        outline.destinations.indices.contains(row) && outline.destinations[row] != nil
       }
 
       func tableViewSelectionDidChange(_ notification: Notification) {
         guard !applying, let table = notification.object as? NSTableView else { return }
         committedRow = table.selectedRow
-        if rows.indices.contains(committedRow), let destination = rows[committedRow].destination {
+        if outline.destinations.indices.contains(committedRow),
+          let destination = outline.destinations[committedRow]
+        {
           select(destination)
         }
       }
@@ -156,13 +159,14 @@
       func tableView(
         _ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int
       ) -> String? {
-        rows[row].title
+        outline[row].title
       }
 
       func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
         -> NSView?
       {
-        if rows[row].heading != nil {
+        let item = outline[row]
+        if item.heading != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-heading")
           let cell =
             tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarHeadingCell
@@ -171,7 +175,7 @@
           configureHeading(cell, at: row)
           return cell
         }
-        if rows[row].session != nil {
+        if item.session != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-session")
           let cell =
             tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarSessionCell
@@ -180,7 +184,7 @@
           configureSession(cell, at: row, in: tableView)
           return cell
         }
-        if rows[row].projectFolder != nil {
+        if item.projectFolder != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-project-folder")
           let cell =
             tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarProjectCell
@@ -189,12 +193,12 @@
           configureProject(cell, at: row)
           return cell
         }
-        if let more = rows[row].more {
+        if let more = item.more {
           let cell = MacSidebarMoreCell.reusing(in: tableView)
           cell.show(more, environment: environment, fontSize: navigationFonts.body)
           return cell
         }
-        if rows[row].navigation != nil {
+        if item.navigation != nil {
           let id = NSUserInterfaceItemIdentifier("sidebar-navigation")
           let cell =
             tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarNavigationCell
@@ -208,19 +212,19 @@
           tableView.makeView(withIdentifier: identifier, owner: nil) as? MacSidebarCell
           ?? MacSidebarCell()
         cell.identifier = identifier
-        cell.show(rows[row], environment: environment)
+        cell.show(item, environment: environment)
         return cell
       }
 
       private func configureHeading(_ cell: MacSidebarHeadingCell, at index: Int) {
-        guard let source = rows[index].heading?() else { return }
+        guard let source = outline[index].heading?() else { return }
         cell.show(source, environment: environment, fontSize: navigationFonts.badge)
       }
 
       private func configureProject(
         _ cell: MacSidebarProjectCell, at index: Int
       ) {
-        guard let folder = rows[index].projectFolder else { return }
+        guard let folder = outline[index].projectFolder else { return }
         cell.bind(
           folder, revision: sessionUpdates.closedProjectRevision,
           environment: environment, fontSize: navigationFonts.body
@@ -230,7 +234,7 @@
       private func configureNavigation(
         _ cell: MacSidebarNavigationCell, at index: Int, in table: NSTableView
       ) {
-        guard let source = rows[index].navigation else { return }
+        guard let source = outline[index].navigation else { return }
         let select = { [weak table, weak cell] in
           guard let table, let cell else { return }
           let row = table.row(for: cell)
@@ -250,8 +254,8 @@
 
       @objc func click(_ table: NSTableView) {
         let index = table.clickedRow
-        guard rows.indices.contains(index), rows[index].destination == nil,
-          rows[index].projectFolder != nil,
+        guard outline.ids.indices.contains(index), outline.destinations[index] == nil,
+          outline[index].projectFolder != nil,
           let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false)
             as? MacSidebarProjectCell
         else { return }
@@ -259,8 +263,8 @@
       }
 
       @objc func doubleClick(_ table: NSTableView) {
-        guard rows.indices.contains(table.clickedRow),
-          let destination = rows[table.clickedRow].destination
+        guard outline.ids.indices.contains(table.clickedRow),
+          let destination = outline.destinations[table.clickedRow]
         else { return }
         rename([destination])
       }

@@ -6,19 +6,33 @@
       _ sections: [SidebarSections.Section], selection listed: Binding<SidebarDestination?>,
       gridsExpanded: Binding<Bool>, sessionInputs: MacSidebarSessionInputs
     ) -> some View {
-      var rows = navigationTableRows + gridTableRows(expanded: gridsExpanded)
+      MacSidebarTable(
+        makeOutline: { tableOutline(sections, gridsExpanded: gridsExpanded, layouts: $0) },
+        selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
+        cancel: cancelSelection, sessionInputs: sessionInputs)
+    }
+
+    private func tableOutline(
+      _ sections: [SidebarSections.Section], gridsExpanded: Binding<Bool>,
+      layouts: MacSidebarSectionLayouts
+    ) -> MacSidebarOutline {
+      layouts.update(state, setCollapsed: actions.setFamilyCollapsed)
+      var rows = MacSidebarOutline()
+      rows.append(navigationTableRows + gridTableRows(expanded: gridsExpanded))
       for section in sections {
         let expanded = expansion(of: section.title)
-        rows.append(
-          .init(id: .heading(section.title), heading: { heading(section, expanded: expanded) }))
+        rows.append([
+          .init(id: .heading(section.title), heading: { heading(section, expanded: expanded) })
+        ])
         guard expanded.wrappedValue else { continue }
         if section.isProjects {
-          rows += projectTableRows
+          rows.append(projectTableRows)
           continue
         }
-        let layout = familyLayout(section.sessions, scope: .section(section.title))
-        for session in layout.visible {
-          rows.append(
+        let layout = layouts.layout(section, state: state)
+        rows.append(
+          layout.visible, id: { .session($0.id) }, destination: state.destination(of:),
+          row: { session in
             .init(
               id: .session(session.id), destination: state.destination(of: session),
               title: session.title,
@@ -28,24 +42,23 @@
               },
               content: {
                 AnyView(row(session, place: rowPlace(session, in: section, layout: layout)))
-              }))
-        }
+              })
+          })
       }
       let paging = pagingControls(sections)
       if paging.showsSearch(hasPalette: openCommandPalette != nil) || paging.showsLoadMore {
-        rows.append(.init(id: .paging) { AnyView(paging) })
+        rows.append([.init(id: .paging) { AnyView(paging) }])
       }
       if SidebarEmptyState.content(state: state, searchText: searchText) != .nothing {
-        rows.append(
+        rows.append([
           .init(id: .empty) {
             AnyView(
               SidebarEmptyState(
                 state: state, searchText: searchText, setQuickFilter: actions.setQuickFilter))
-          })
+          }
+        ])
       }
-      return MacSidebarTable(
-        rows: rows, selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
-        cancel: cancelSelection, sessionInputs: sessionInputs)
+      return rows
     }
 
     private func tableSession(

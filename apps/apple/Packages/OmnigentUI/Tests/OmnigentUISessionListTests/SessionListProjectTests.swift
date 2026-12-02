@@ -163,7 +163,7 @@
     @Test(
       "Show more on the folder's row works, and waits while the page is loading",
       arguments: [false, true])
-    func showMoreRow(native: Bool) throws {
+    func showMoreRow(native: Bool) async throws {
       let size = ProjectFolderPaging.pageSize
       let ids = (0..<size + 2).map { "s\($0)" }
       var state = SidebarFixture.state
@@ -178,10 +178,8 @@
       defer { screen.close() }
       let table = try #require(screen.list)
       let before = table.numberOfRows
-      // Rows: 7 Projects, 8 Big, then its first page, then Show more.
-      let more = try #require(try screen.plainButtons(inRow: 9 + size).first)
-      try screen.click(more)
-      #expect(table.numberOfRows == before + 1)
+      try screen.clickListElement("project-show-more-big")
+      #expect(await screen.waitUntil { table.numberOfRows == before + 1 })
       // A page more runs past the two left, so the next server page is read.
       #expect(spy.calls == ["load project big"])
     }
@@ -331,7 +329,7 @@
 
   extension SessionListProjectTests {
     @Test("Expanded AppKit project rows keep their box through paging, selection and collapse")
-    func nativeProjectSessions() throws {
+    func nativeProjectSessions() async throws {
       let spy = spy()
       spy.state.projects[0].sessionIds = ["beta", "gamma"]
       let screen = OffscreenWindow(
@@ -360,15 +358,19 @@
       #expect(gamma.face.labels.drawnText == "Gamma")
       #expect(
         gamma.dragWriter()?.string(forType: .string) == SidebarDragItem.session("gamma").payload)
-      #expect(spy.calls == ["load project p1"])
+      #expect(await screen.waitUntil { spy.calls == ["load project p1"] })
 
       spy.state.paging.projectsWithMore.insert("p1")
       #expect(MainLoop.settle(until: { gamma.face.projectBox == .middle }))
       spy.selection = .session("gamma")
-      #expect(MainLoop.settle(until: { gamma.hosted != nil }))
+      #expect(await screen.waitUntil { gamma.face.isAccessibilitySelected() })
+      #expect(cell("gamma") === gamma && gamma.hosted == nil)
       spy.selection = .inbox
       spy.state.paging.projectsWithMore.remove("p1")
-      #expect(MainLoop.settle(until: { gamma.hosted == nil && gamma.face.projectBox == .bottom }))
+      #expect(
+        await screen.waitUntil {
+          !gamma.face.isAccessibilitySelected() && gamma.face.projectBox == .bottom
+        })
       try screen.clickListElement("sidebar-project-toggle-p1")
       #expect(MainLoop.settle(until: { cell("beta") == nil && cell("gamma") == nil }))
     }

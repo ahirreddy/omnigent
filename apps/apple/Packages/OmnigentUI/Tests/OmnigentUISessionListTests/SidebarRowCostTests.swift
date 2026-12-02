@@ -2,6 +2,7 @@
   import AppKit
   import Observation
   import OmnigentViewTesting
+  import OmnigentViewTextReading
   import SwiftUI
   import Testing
 
@@ -259,6 +260,87 @@
       spy.state.collapsedFamilies.insert(key)
       #expect(await screen.waitUntil { table.numberOfRows == count - members.count })
       #expect(try position(in: table) == Position(id: "session-row-coord", offset: 0))
+    }
+  }
+
+  extension SidebarRowCostTests {
+    @Test("The native outline keeps offscreen selection and order without constructing row actions")
+    func outlineBuildsOnlyRequestedRows() {
+      var requested: [String] = []
+      let sessions = sessions(3)
+      var state = SidebarViewState(list: SessionListViewState(sessions: sessions))
+      state.nestedDrafts[sessions[1].id] = sessions[0].id
+      var outline = MacSidebarOutline([
+        .init(id: .heading("Sessions"), content: { AnyView(EmptyView()) })
+      ])
+      outline.append(
+        sessions, id: { .session($0.id) }, destination: state.destination(of:),
+        row: { session in
+          requested.append(session.id)
+          return .init(
+            id: .session(session.id), destination: state.destination(of: session),
+            title: session.title,
+            content: { AnyView(EmptyView()) })
+        })
+      #expect(
+        outline.ids == [.heading("Sessions"), .session("s0"), .session("s1"), .session("s2")])
+      #expect(
+        outline.destinations == [
+          nil, .session("s0"), .nestedSession(sourceID: "s0"), .session("s2"),
+        ])
+      #expect(requested.isEmpty)
+      #expect(outline.rows[2].title == "Session 1")
+      #expect(requested == ["s1"])
+    }
+
+    @Test("A right-to-left accessibility layout reaches the hosted session with the same selection")
+    func accessibleSessionLayout() async throws {
+      let spy = SidebarSpy(SidebarFixture.state)
+      let session = SidebarFixture.beta
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy)
+          .environment(\.usesAppKitSidebarRows, true)
+          .environment(\.layoutDirection, .rightToLeft)
+          .dynamicTypeSize(.accessibility2), width: 350, height: 700)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.list)
+      let coordinator = try #require(table.delegate as? MacSidebarTable.Coordinator)
+      let index = try #require(coordinator.outline.ids.firstIndex(of: .session(session.id)))
+      table.scrollRowToVisible(index)
+      await screen.settleTasks()
+      let cell = try #require(
+        table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MacSidebarSessionCell)
+      #expect(cell.hosted != nil)
+      #expect(try screen.shows(session.title))
+      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+      #expect(await screen.waitUntil { spy.selection == .session(session.id) })
+    }
+
+    @Test("A retained family section uses the current collapse action and follows a changed group")
+    func retainedFamilyActions() throws {
+      let cache = MacSidebarSectionLayouts()
+      let head = FamilyFixture.coordinator
+      let section = SidebarSections.Section(
+        title: "Sessions", sessions: [head, FamilyFixture.review])
+      var state = FamilyFixture.state(section.sessions)
+      var events: [String] = []
+      cache.update(state) { _, _ in events.append("first") }
+      let first = cache.layout(section, state: state)
+      guard case .head(_, let toggle) = first.family(of: head) else {
+        Issue.record("Missing family disclosure")
+        return
+      }
+      cache.update(state) { _, _ in events.append("second") }
+      toggle()
+      #expect(events == ["second"])
+      state.collapsedFamilies.insert(SidebarFamilyScope.section("Sessions").key(family: head.id))
+      cache.update(state, setCollapsed: nil)
+      let closed = cache.layout(section, state: state)
+      #expect(closed.visible.map(\.id) == [head.id])
+      if case .head = closed.family(of: head) { Issue.record("Unexpected editable disclosure") }
+      let replaced = SidebarSections.Section(title: "Sessions", sessions: [FamilyFixture.solo])
+      #expect(cache.layout(replaced, state: state).visible.map(\.id) == [FamilyFixture.solo.id])
     }
   }
 #endif
