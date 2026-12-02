@@ -163,34 +163,40 @@ struct SessionOverviewTests {
       #expect(try !showsDock(width: 1_280))
     }
 
-    @Test("Files changed and Lines show while the workspace has changes; Lines once counted")
+    @Test("Workspace counts are accessible in the native overview when the host reports them")
     func changeRows() throws {
+      func displayed(_ changes: ChangesList) throws -> [String: String] {
+        let rows = SessionOverviewRow.rows(
+          usage: SessionOverviewReading(nil), changes: changes,
+          children: [], tags: [:], failure: nil)
+        let screen = transcriptScreen(SessionOverviewTable(rows: rows), width: 320, height: 180)
+        defer { screen.close() }
+        let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+        var values: [String: String] = [:]
+        for index in 0..<table.numberOfRows {
+          let cell = try #require(table.view(atColumn: 0, row: index, makeIfNecessary: false))
+          let label = try #require(cell.accessibilityLabel())
+          values[label] = cell.accessibilityValue() as? String
+        }
+        return values
+      }
       let counted = ChangesList(
         files: [
           ChangedFile(path: "a.swift", status: .modified, linesAdded: 10, linesRemoved: 4),
           ChangedFile(path: "b.swift", status: .created),
         ],
         totals: ChangeTotals(created: 1, modified: 1, linesAdded: 10, linesRemoved: 4))
-      let rows = transcriptScreen(
-        Form { SessionOverviewChangeRows(list: counted) }, width: 320, height: 160)
-      defer { rows.close() }
-      for text in ["Files changed", "2", "Lines", "+10", "\u{2212}4"] {
-        #expect(try rows.shows(text), "\(text)")
-      }
+      #expect(
+        try displayed(counted) == [
+          "Session cost": "Unavailable", "Files changed": "2", "Lines": "+10, \u{2212}4",
+        ])
       let uncounted = ChangesList(
         files: [ChangedFile(path: "a.swift", status: .modified)], totals: ChangeTotals(modified: 1))
-      let plain = transcriptScreen(
-        Form { SessionOverviewChangeRows(list: uncounted) }, width: 320, height: 160)
-      defer { plain.close() }
-      #expect(try plain.shows("Files changed"))
-      #expect(try !plain.shows("Lines"))
-      let clean = transcriptScreen(
-        Form {
-          SessionOverviewChangeRows(list: ChangesList(files: [], totals: ChangeTotals()))
-          Text("Tokens")
-        }, width: 320, height: 160)
-      defer { clean.close() }
-      #expect(try !clean.shows("Files changed"))
+      #expect(try displayed(uncounted) == ["Session cost": "Unavailable", "Files changed": "1"])
+      #expect(
+        try displayed(ChangesList(files: [], totals: ChangeTotals())) == [
+          "Session cost": "Unavailable"
+        ])
     }
 
     @Test("the chip shows the session's cost only where the server offers the overview")

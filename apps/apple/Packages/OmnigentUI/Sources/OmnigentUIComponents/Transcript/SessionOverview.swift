@@ -123,48 +123,11 @@ struct SessionOverviewView: View {
   var body: some View {
     let overview = SessionOverviewReading(state.section("usage"))
     let children = state.sections.filter { $0.id.hasPrefix("child-") }
-    Group {
-      #if os(macOS)
-        MacSessionOverviewTable(
-          rows: SessionOverviewRow.rows(
-            usage: overview, changes: changes?.state.value, children: children, tags: tags,
-            failure: tagsFailure))
-      #else
-        Form {
-          Section {
-            LabeledContent("Session cost", value: overview.cost ?? "Unavailable")
-              .accessibilityIdentifier("session-overview-cost")
-            ForEach(overview.models) { model in
-              LabeledContent {
-                Text(model.cost).monospacedDigit()
-              } label: {
-                Text(model.model).lineLimit(1).truncationMode(.middle).help(model.model)
-              }
-            }
-            if let tokens = overview.tokens {
-              LabeledContent("Tokens", value: SessionOverviewReading.tokens(tokens))
-            }
-            SessionOverviewChangeRows(list: changes?.state.value)
-          }
-          if !children.isEmpty {
-            Section {
-              ForEach(children) { child in
-                LabeledContent {
-                  if let tag = child.sessionId.flatMap({ tags[$0] }) { AgentCostTag(label: tag) }
-                } label: {
-                  Text(child.title).lineLimit(1)
-                }
-              }
-            } header: {
-              Text("Sub-agents")
-            } footer: {
-              if let tagsFailure { Text("Costs unavailable: \(tagsFailure)") }
-            }
-          }
-        }
-        .formStyle(.grouped)
-      #endif
-    }
+    SessionOverviewTable(
+      rows: SessionOverviewRow.rows(
+        usage: overview, changes: changes?.state.value, children: children, tags: tags,
+        failure: tagsFailure)
+    )
     .frame(minWidth: docked ? 256 : 280, idealWidth: docked ? 256 : 300)
     .safeAreaInset(edge: .top, spacing: 0) { header }
     .task(id: overview.cost) { await readTags() }
@@ -196,40 +159,8 @@ struct SessionOverviewView: View {
   }
 }
 
-/// "Files changed" and "Lines" (the web's `SessionOverviewChanges`), while the workspace has
-/// uncommitted changes; Lines only when the host counted some file's lines.
-struct SessionOverviewChangeRows: View {
-  let list: ChangesList?
-
-  var body: some View {
-    if let list, !list.files.isEmpty {
-      LabeledContent("Files changed") { Text("\(list.files.count)").monospacedDigit() }
-        .accessibilityIdentifier("session-overview-files")
-      if list.files.contains(where: { $0.linesAdded != nil || $0.linesRemoved != nil }) {
-        LabeledContent("Lines") {
-          HStack(spacing: Theme.Spacing.extraSmall) {
-            Text("+\(list.totals.linesAdded)").foregroundStyle(ThemeColor.diffAdded)
-            Text("\u{2212}\(list.totals.linesRemoved)").foregroundStyle(ThemeColor.diffRemoved)
-          }
-          .monospacedDigit()
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("session-overview-lines")
-      }
-    }
-  }
-}
-
-/// An agent's cost, as the web's `AgentCostTag`: small, monospaced and muted.
-struct AgentCostTag: View {
-  let label: String
-
-  var body: some View {
-    Text(label)
-      .font(.caption2.monospacedDigit())
-      .foregroundStyle(.secondary)
-      .help(label.hasPrefix("~") ? "Estimated cost" : "Cost")
-      .accessibilityLabel(label.hasPrefix("~") ? "Estimated cost \(label)" : "Cost \(label)")
-      .accessibilityIdentifier("subagent-cost")
-  }
-}
+#if os(macOS)
+  typealias SessionOverviewTable = MacSessionOverviewTable
+#else
+  typealias SessionOverviewTable = MobileSessionOverviewTable
+#endif

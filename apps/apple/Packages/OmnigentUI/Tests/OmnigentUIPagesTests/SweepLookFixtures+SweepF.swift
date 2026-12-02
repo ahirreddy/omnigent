@@ -56,20 +56,24 @@ extension SweepLookFixtures {
 extension SweepLookFixtures {
   /// The session overview's rows for a workspace with uncommitted changes.
   static var overviewChanges: some View {
-    Form {
-      LabeledContent("Session cost", value: "$1.27")
-      LabeledContent("Tokens", value: "184.2K")
-      SessionOverviewChangeRows(
-        list: ChangesList(
-          files: [
-            ChangedFile(path: "Sources/Store.swift", status: .modified, linesAdded: 42),
-            ChangedFile(path: "Sources/Paging.swift", status: .created, linesAdded: 120),
-            ChangedFile(path: "Sources/Old.swift", status: .deleted, linesRemoved: 31),
-          ],
-          totals: ChangeTotals(
-            created: 1, modified: 1, deleted: 1, linesAdded: 162, linesRemoved: 31)))
-    }
-    .formStyle(.grouped)
+    let usage = SessionOverviewReading(
+      EventSection(
+        id: "usage", title: "Usage", summary: "",
+        details: [
+          DetailSection(id: "overview_cost", title: "Session cost", text: "$1.27"),
+          DetailSection(id: "overview_tokens", title: "Tokens", text: "184200"),
+        ]))
+    let changes = ChangesList(
+      files: [
+        ChangedFile(path: "Sources/Store.swift", status: .modified, linesAdded: 42),
+        ChangedFile(path: "Sources/Paging.swift", status: .created, linesAdded: 120),
+        ChangedFile(path: "Sources/Old.swift", status: .deleted, linesRemoved: 31),
+      ],
+      totals: ChangeTotals(created: 1, modified: 1, deleted: 1, linesAdded: 162, linesRemoved: 31))
+    return SessionOverviewTable(
+      rows: SessionOverviewRow.rows(
+        usage: usage, changes: changes, children: [], tags: [:], failure: nil)
+    )
     .frame(width: 300)
   }
 }
