@@ -231,6 +231,9 @@ private struct SubagentsButton: View {
     .popover(isPresented: $isShown, arrowEdge: .top) {
       #if os(macOS)
         MacComposerSubagentList(children: indicators.subagents, label: summary, open: choose)
+      #elseif os(iOS)
+        MobileComposerSubagentList(children: indicators.subagents, label: summary, open: choose)
+          .frame(width: 360)
       #else
         IndicatorList(label: summary) { SubagentRows(children: indicators.subagents, open: choose) }
       #endif
