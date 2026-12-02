@@ -169,7 +169,7 @@
       reads.removeAll()
       feed.row.session.attention = .needsYou
       feed.row.requests = 5
-      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 5) })
+      #expect(await screen.waitUntil { header.activity?.marker == .needsYou(requests: 5) })
       #expect(reads == [id: 1])
       spy.state.inboxCount += 1
       await screen.settleTasks()
@@ -178,9 +178,9 @@
       let second = try #require(feeds[secondID])
       second.row.session.attention = .needsYou
       second.row.requests = 2
-      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 7) })
+      #expect(await screen.waitUntil { header.activity?.marker == .needsYou(requests: 7) })
       second.row.session.attention = .working
-      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 5) })
+      #expect(await screen.waitUntil { header.activity?.marker == .needsYou(requests: 5) })
 
       try await pageHiddenSessions(in: screen, header: header)
     }
@@ -202,7 +202,7 @@
       more.button.performClick(nil)
       #expect(await screen.waitUntil { table.numberOfRows == count + ProjectFolderPaging.pageSize })
       toggle.performClick(nil)
-      #expect(await screen.waitUntil { header.activity.marker == .needsYou(requests: 5) })
+      #expect(await screen.waitUntil { header.activity?.marker == .needsYou(requests: 5) })
     }
 
     @Test("Live titles and large family folds preserve the session at the top of the viewport")

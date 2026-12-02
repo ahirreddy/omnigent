@@ -251,7 +251,7 @@ struct SidebarArrangementTests {
         let cell = try #require(projectCell)
         #expect(
           await screen.waitUntil {
-            cell.activity.marker == .needsYou(requests: 1) && !cell.activity.isHidden
+            cell.activity?.marker == .needsYou(requests: 1) && cell.activity?.isHidden == false
           })
         #expect(cell.accessibilityValue() as? String == "Needs you")
         source.rows["beta"] = SidebarRowContent(session: SidebarFixture.beta)

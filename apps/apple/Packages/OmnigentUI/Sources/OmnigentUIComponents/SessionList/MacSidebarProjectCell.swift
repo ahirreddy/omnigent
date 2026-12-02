@@ -5,13 +5,11 @@
   final class MacSidebarProjectCell: NSTableCellView {
     private static let newLabel = "New session in project"
     private let name = NSTextField(labelWithString: "")
-    private let emoji = NSTextField(labelWithString: "")
-    private let folder = NSImageView()
-    private let muted = NSImageView()
-    let activity = MacSidebarSessionActivity()
+    private let icons = MacSidebarProjectIcons()
+    private(set) var activity: MacSidebarSessionActivity?
     private let disclosure = NSButton()
-    private let create = NSButton()
-    private let actions = NSButton()
+    private var create: NSButton?
+    private var actions: NSButton?
     private struct Binding: Equatable {
       let closed: MacSidebarProjectRow.Closed
       let revision: Int
@@ -43,33 +41,10 @@
       setAccessibilityElement(true)
       setAccessibilityRole(.group)
       name.lineBreakMode = .byTruncatingTail
-      emoji.alignment = .center
-      for view in [folder, emoji, name, muted, activity] as [NSView] {
-        view.setAccessibilityElement(false)
-        addSubview(view)
-      }
-      folder.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-      muted.image = NSImage(systemSymbolName: "bell.slash", accessibilityDescription: nil)
-      muted.contentTintColor = .secondaryLabelColor
-      for (button, symbol, selector) in [
-        (create, "plus.bubble", #selector(newSession)),
-        (actions, "ellipsis", #selector(showMenu)),
-        (disclosure, "rectangle.expand.vertical", #selector(toggle)),
-      ] {
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.title = ""
-        button.setAccessibilityElement(true)
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.contentTintColor = .secondaryLabelColor
-        button.target = self
-        button.action = selector
-        addSubview(button)
-      }
-      create.setAccessibilityIdentifier("project-new-session")
-      create.toolTip = Self.newLabel
-      actions.toolTip = "Project actions"
-      actions.setAccessibilityLabel("Project actions")
+      name.setAccessibilityElement(false)
+      addSubview(name)
+      addSubview(icons.folder)
+      configure(disclosure, symbol: "rectangle.expand.vertical", action: #selector(toggle))
     }
 
     @available(*, unavailable)
@@ -98,16 +73,9 @@
         ofSize: fontSize, weight: environment.legibilityWeight == .bold ? .semibold : .regular)
       if font != name.font {
         name.font = font
-        emoji.font = font
         invalidateIntrinsicContentSize()
       }
-      if previous?.project.icon != source.project.icon {
-        emoji.stringValue = source.project.icon ?? ""
-      }
-      emoji.isHidden = source.project.icon == nil
-      folder.isHidden = !emoji.isHidden
-      folder.contentTintColor = NSColor(ThemeColor.controlTint.resolve(in: environment))
-      muted.isHidden = !source.project.isMuted
+      icons.show(source.project, font: font, environment: environment, in: self)
       let expanded = source.expanded
       if previous?.expanded != expanded {
         disclosure.image = NSImage(
@@ -139,7 +107,10 @@
       if unsafe window == nil {
         observation.cancel()
         pager.update(nil)
-        hovered = false
+        if hovered {
+          hovered = false
+          refreshAccessories()
+        }
       } else {
         observeMarker()
         pager.update(source)
@@ -188,12 +159,13 @@
     }
 
     @objc private func showMenu() {
+      guard let actions else { return }
       projectMenu()?.popUp(positioning: nil, at: NSPoint(x: 0, y: actions.bounds.maxY), in: actions)
     }
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      if let tracking { removeTrackingArea(tracking) }
+      guard tracking == nil else { return }
       let area = NSTrackingArea(
         rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
         owner: self)
@@ -202,10 +174,12 @@
     }
 
     override func mouseEntered(with event: NSEvent) {
+      guard !hovered else { return }
       hovered = true
       refreshAccessories()
     }
     override func mouseExited(with event: NSEvent) {
+      guard hovered else { return }
       hovered = false
       refreshAccessories()
     }
@@ -274,15 +248,48 @@
         SidebarDragItem.init(payload:))
     }
 
+    private func configure(_ button: NSButton, symbol: String, action: Selector) {
+      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      button.title = ""
+      button.setAccessibilityElement(true)
+      button.isBordered = false
+      button.imagePosition = .imageOnly
+      button.contentTintColor = .secondaryLabelColor
+      button.isEnabled = environment.isEnabled
+      button.target = self
+      button.action = action
+      addSubview(button)
+    }
+
+    private func prepareHoverButtons(_ project: SessionProject) {
+      if canCreate, create == nil {
+        let button = NSButton()
+        configure(button, symbol: "plus.bubble", action: #selector(newSession))
+        button.setAccessibilityIdentifier("project-new-session")
+        button.setAccessibilityLabel("New session in \(project.name)")
+        button.toolTip = Self.newLabel
+        create = button
+      }
+      if actions == nil {
+        let button = NSButton()
+        configure(button, symbol: "ellipsis", action: #selector(showMenu))
+        button.toolTip = "Project actions"
+        button.setAccessibilityLabel("Project actions")
+        actions = button
+      }
+    }
+
     private func setProjectLabels(_ project: SessionProject) {
       disclosure.setAccessibilityIdentifier("sidebar-project-toggle-\(project.id)")
-      create.setAccessibilityLabel("New session in \(project.name)")
+      create?.setAccessibilityLabel("New session in \(project.name)")
       setAccessibilityLabel(project.name)
       setAccessibilityIdentifier("sidebar-project-\(project.id)")
     }
 
     private func updateAccessibility(_ source: MacSidebarProjectSource) {
-      for button in [disclosure, create, actions] { button.isEnabled = environment.isEnabled }
+      for button in [disclosure, create, actions].compactMap({ $0 }) {
+        button.isEnabled = environment.isEnabled
+      }
       setAccessibilityEnabled(environment.isEnabled)
       setAccessibilitySelected(source.opensBoard && source.pages.isBoardShown)
       setAccessibilityCustomActions(canCreate ? [newAction] : nil)
@@ -299,21 +306,23 @@
       let mark = SessionFamilyMetrics.markWidth
       let leading = inset + mark + Theme.Spacing.small
       let height = ceil(name.intrinsicContentSize.height)
-      folder.frame = slot(inset, mark, mark)
-      emoji.frame = slot(inset, mark, height)
+      icons.folder.frame = slot(inset, mark, mark)
+      icons.emoji?.frame = slot(inset, mark, height)
       var trailing = bounds.width - inset
-      for view in [disclosure, actions, create, activity] as [NSView] where !view.isHidden {
+      for view in ([disclosure, actions, create, activity] as [NSView?]).compactMap({ $0 })
+      where !view.isHidden {
         let size =
           view === activity
-          ? activity.idealSize : CGSize(width: mark, height: max(mark, Theme.Control.sidebarRow))
+          ? (activity?.idealSize ?? .zero)
+          : CGSize(width: mark, height: max(mark, Theme.Control.sidebarRow))
         trailing -= size.width
         view.frame = slot(trailing, size.width, size.height)
         trailing -= Theme.Spacing.tiny
       }
-      let muteWidth = muted.isHidden ? 0 : mark + Theme.Spacing.small
+      let muteWidth = icons.muted?.isHidden != false ? 0 : mark + Theme.Spacing.small
       let width = max(0, min(ceil(name.intrinsicContentSize.width), trailing - leading - muteWidth))
       name.frame = slot(leading, width, height)
-      muted.frame = slot(leading + width + Theme.Spacing.small, mark, mark)
+      icons.muted?.frame = slot(leading + width + Theme.Spacing.small, mark, mark)
     }
 
     fileprivate func drawBackground() {
@@ -348,11 +357,18 @@
     fileprivate func refreshAccessories() {
       guard let source else { return }
       let showActions = hovered && !source.project.isPlaceholder
-      create.isHidden = !showActions || !canCreate
-      actions.isHidden = !showActions
-      setAccessibilityChildren([create, actions, disclosure].filter { !$0.isHidden })
-      activity.isHidden = marker == nil || showActions
-      if let marker, !activity.isHidden {
+      if showActions { prepareHoverButtons(source.project) }
+      create?.isHidden = !showActions || !canCreate
+      actions?.isHidden = !showActions
+      setAccessibilityChildren(
+        [create, actions, disclosure].compactMap { $0 }.filter { !$0.isHidden })
+      activity?.isHidden = marker == nil || showActions
+      if let marker, !showActions {
+        let activity = activity ?? MacSidebarSessionActivity()
+        if self.activity == nil {
+          self.activity = activity
+          addSubview(activity)
+        }
         let help: String =
           if case .needsYou(let count) = marker {
             NeedsYouCapsule.help(requests: count)

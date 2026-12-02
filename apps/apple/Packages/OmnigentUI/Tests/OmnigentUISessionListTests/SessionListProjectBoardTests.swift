@@ -242,4 +242,36 @@
       }
     }
   }
+
+  extension SessionListProjectBoardTests {
+    @Test("Quiet folders expose disclosure and acquire their current actions on hover")
+    func retainedHoverControls() throws {
+      let spy = spy(boards: true)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+      )
+      defer { screen.close() }
+      let table = try #require(screen.list)
+      let cell = try #require(
+        table.view(atColumn: 0, row: workRow, makeIfNecessary: true) as? MacSidebarProjectCell)
+      let initialButtons = cell.subviews.compactMap { $0 as? NSButton }
+      #expect(initialButtons.map { $0.accessibilityIdentifier() } == ["sidebar-project-toggle-p1"])
+      #expect(cell.activity == nil)
+      cell.mouseEntered(with: NSEvent())
+      let create = try #require(
+        cell.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "project-new-session" && !$0.isHidden
+        })
+      #expect(create.accessibilityLabel() == "New session in Work")
+      #expect(cell.accessibilityChildren()?.contains { ($0 as? NSButton) === create } == true)
+      create.performClick(nil)
+      #expect(spy.calls.contains("new in p1"))
+      cell.mouseExited(with: NSEvent())
+      #expect(create.isHidden)
+      #expect(cell.accessibilityChildren()?.contains { ($0 as? NSButton) === create } == false)
+      cell.mouseEntered(with: NSEvent())
+      #expect(!create.isHidden)
+      #expect(cell.subviews.compactMap { $0 as? NSButton }.count == 3)
+    }
+  }
 #endif
