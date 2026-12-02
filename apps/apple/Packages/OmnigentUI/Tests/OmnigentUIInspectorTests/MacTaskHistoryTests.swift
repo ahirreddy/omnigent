@@ -102,11 +102,15 @@
       )
       #expect(document.bounds.height > initial.height)
       let wide = document.bounds
+      let wideRowHeight = table.rect(ofRow: 2).height
       screen.window.setContentSize(CGSize(width: 310, height: 520))
       await screen.settleTasks()
       #expect(document.bounds.width < wide.width && document.bounds.height > wide.height)
       let end = document.convert(document.bounds, to: table).maxY
       #expect(end <= table.bounds.maxY + 1)
+      screen.window.setContentSize(CGSize(width: 420, height: 520))
+      await screen.settleTasks()
+      #expect(table.rect(ofRow: 2).height == wideRowHeight)
       table.scrollRowToVisible(1)
       #expect(toggle.accessibilityPerformPress())
       await screen.settleTasks()

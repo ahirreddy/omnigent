@@ -102,22 +102,63 @@
         cell.toggle = { [weak self] in self?.source?.toggle($0) }
         cell.perform = { [weak self] in self?.source?.perform($0, action: $1) }
       } else if let cell = cell as? MacTaskSlotCell {
-        cell.host.rootView = AnyView(
-          source.slot(id).fixedSize(horizontal: false, vertical: true)
-            .id(id).environment(\.self, environment))
+        let width: CGFloat? = if case .history = id { table.tableColumns.first?.width } else { nil }
+        cell.show(
+          AnyView(
+            source.slot(id).frame(width: width).fixedSize(horizontal: false, vertical: true)
+              .id(id).environment(\.self, environment)), measuresHeight: width != nil)
       }
     }
 
     func tableViewColumnDidResize(_ notification: Notification) {
-      table.enumerateAvailableRowViews { view, _ in
-        (view.view(atColumn: 0) as? MacInspectorTaskCell)?.measure(
-          width: self.table.tableColumns.first?.width ?? 0)
+      table.enumerateAvailableRowViews { view, index in
+        if let cell = view.view(atColumn: 0) as? MacInspectorTaskCell {
+          cell.measure(width: self.table.tableColumns.first?.width ?? 0)
+        } else if self.ids.indices.contains(index), case .history = self.ids[index],
+          let cell = view.view(atColumn: 0) as? MacTaskSlotCell
+        {
+          self.configure(cell, at: index)
+        }
       }
     }
   }
 
   private final class MacTaskSlotCell: NSTableCellView {
-    let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private lazy var historyHeight = heightAnchor.constraint(equalToConstant: 0)
+    private var measuresHeight = false
+    private var measurementPending = false
+
+    func show(_ content: AnyView, measuresHeight: Bool) {
+      self.measuresHeight = measuresHeight
+      host.rootView = content
+      if !measuresHeight { historyHeight.isActive = false }
+      scheduleMeasurement()
+    }
+
+    override func layout() {
+      super.layout()
+      scheduleMeasurement()
+    }
+
+    // The fitted height depends on the table column. Apply it after the hosting layout pass.
+    private func scheduleMeasurement() {
+      guard measuresHeight, !measurementPending else { return }
+      measurementPending = true
+      MainRunLoop.perform { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.measurementPending = false
+          guard self.measuresHeight else { return }
+          let height = ceil(self.host.intrinsicContentSize.height)
+          guard height > 0, !self.historyHeight.isActive || self.historyHeight.constant != height
+          else { return }
+          self.historyHeight.constant = height
+          self.historyHeight.isActive = true
+        }
+      }
+    }
+
     override init(frame: NSRect) {
       super.init(frame: frame)
       host.sizingOptions = [.intrinsicContentSize]
