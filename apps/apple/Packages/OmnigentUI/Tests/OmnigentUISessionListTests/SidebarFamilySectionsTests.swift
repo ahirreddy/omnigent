@@ -276,6 +276,23 @@ extension SidebarFamilySectionsTests {
     }
   }
 
+  @Test("An open family respects the page boundary and keeps its off-page member count")
+  func expandedFamilyPage() {
+    var state = FamilyFixture.state()
+    state.collapsedFamilies = [
+      SidebarFamilyScope.project("other").key(family: FamilyFixture.familyID)
+    ]
+    let rows = [FamilyFixture.coordinator, FamilyFixture.implementation, FamilyFixture.review]
+    for limit in [0, 2, rows.count, Int.max] {
+      let layout = SidebarFamilyLayout(
+        rows: rows, listedCount: limit, scope: .section("Sessions"), state: state,
+        setCollapsed: { _, _ in })
+      #expect(ids(layout.visible) == rows.prefix(limit).map(\.id))
+      #expect(kind(layout.family(of: rows[0])) == "expanded head")
+      #expect(layout.detail(of: rows[0]) == "Nested sessions: 2")
+    }
+  }
+
   @Test("A head has a chevron with members here and a host; a member's line runs on to the next")
   func layoutChoosesEachRowsPlace() {
     var state = FamilyFixture.state()

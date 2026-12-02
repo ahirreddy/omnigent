@@ -40,7 +40,7 @@ struct SidebarFamilyLayout {
   private let memberCounts: [String: Int]
   /// Each family's head row title here.
   private let headTitles: [String: String]
-  private let isCollapsed: (String) -> Bool
+  private let collapsedFamilies: Set<String>
   private let setCollapsed: (@MainActor (String, Bool) -> Void)?
 
   /// - Parameters:
@@ -55,24 +55,36 @@ struct SidebarFamilyLayout {
     setCollapsed: (@MainActor (String, Bool) -> Void)?
   ) {
     var heads = Set<String>()
+    var folded = Set<String>()
     var familySizes: [String: Int] = [:]
     var memberCounts: [String: Int] = [:]
     var headTitles: [String: String] = [:]
-    for row in rows {
+    for (index, row) in rows.enumerated() {
       guard let family = row.family else { continue }
       familySizes[family.id, default: 0] += 1
       if state.nestedDrafts[row.id] == nil { memberCounts[family.id, default: 0] += 1 }
       if headTitles[family.id] == nil {
         heads.insert(row.id)
         headTitles[family.id] = row.title
+        if index < listedCount, !state.collapsedFamilies.isEmpty,
+          state.isFamilyCollapsed(family.id, in: scope)
+        {
+          folded.insert(family.id)
+        }
       }
     }
-    let isCollapsed = { (family: String) in state.isFamilyCollapsed(family, in: scope) }
-    let visible = SidebarFamilies.visible(rows.prefix(listedCount), isCollapsed: isCollapsed)
+    let visible: [SessionSummary]
+    if folded.isEmpty {
+      visible = listedCount >= rows.count ? rows : Array(rows.prefix(listedCount))
+    } else {
+      visible = SidebarFamilies.visible(rows.prefix(listedCount), isCollapsed: folded.contains)
+    }
     var continuing = Set<String>()
-    for (row, next) in zip(visible, visible.dropFirst()) {
-      if let family = row.family?.id, next.family?.id == family, !heads.contains(next.id) {
-        continuing.insert(row.id)
+    if !heads.isEmpty {
+      for (row, next) in zip(visible, visible.dropFirst()) {
+        if let family = row.family?.id, next.family?.id == family, !heads.contains(next.id) {
+          continuing.insert(row.id)
+        }
       }
     }
     self.visible = visible
@@ -82,7 +94,7 @@ struct SidebarFamilyLayout {
     self.familySizes = familySizes
     self.memberCounts = memberCounts
     self.headTitles = headTitles
-    self.isCollapsed = isCollapsed
+    collapsedFamilies = state.collapsedFamilies
     self.setCollapsed = setCollapsed
   }
 
@@ -97,7 +109,7 @@ struct SidebarFamilyLayout {
     }
     guard let setCollapsed else { return .standalone }
     let key = scope.key(family: family.id)
-    let isExpanded = !isCollapsed(family.id)
+    let isExpanded = !collapsedFamilies.contains(key)
     return .head(isExpanded: isExpanded, toggle: { setCollapsed(key, isExpanded) })
   }
 
