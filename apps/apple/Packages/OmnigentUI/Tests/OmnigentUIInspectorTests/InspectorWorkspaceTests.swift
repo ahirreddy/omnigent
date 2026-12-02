@@ -223,9 +223,7 @@
       defer { screen.close() }
       #expect(try screen.shows("viewer of two"))
       #expect(try !screen.shows("files slot"))
-      // Only the tab bar's Files is left: the heading is gone.
-      let filesLines = try screen.shownText().filter { $0 == "Files" }
-      #expect(filesLines.count == 1)
+      #expect(try !screen.shownText().contains("Files"))
       let filesButton = try #require(
         screen.allViews.compactMap { $0 as? NSButton }.first {
           $0.accessibilityIdentifier() == "inspector-tab-files"
