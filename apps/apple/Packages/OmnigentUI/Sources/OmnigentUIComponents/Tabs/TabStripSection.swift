@@ -23,43 +23,26 @@ struct TabStripSection: View {
   #endif
 
   var body: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      let pinned = tabs.filter(\.isPinned)
-      if !pinned.isEmpty {
-        Group {
-          #if os(macOS)
-            nativeGroup(pinned, pinned: true)
-          #else
-            MobileTabStripGroup(section: self, tabs: pinned, scope: reorderScope, pinned: true)
-          #endif
-        }
-        .frame(width: TabMetrics.pinnedGroupWidth(count: pinned.count), height: TabMetrics.height)
-        Divider().frame(height: TabMetrics.height - 12)
-      }
-      #if os(macOS)
-        nativeGroup(unpinned, pinned: false)
-          .frame(maxWidth: .infinity)
-          .padding(.trailing, Theme.Spacing.extraSmall)
-      #else
-        MobileTabStripGroup(section: self, tabs: unpinned, scope: reorderScope, pinned: false)
-          .frame(maxWidth: .infinity)
-          .frame(height: TabMetrics.height)
-          .padding(.trailing, Theme.Spacing.extraSmall)
-      #endif
-    }
-  }
-
-  private var unpinned: [TabItemState] { tabs.filter { !$0.isPinned } }
-
-  #if os(macOS)
-    private func nativeGroup(_ tabs: [TabItemState], pinned: Bool) -> some View {
+    #if os(macOS)
       GeometryReader { frame in
-        MacTabStripGroup(
-          tabs: tabs, activeID: activeID, isFocused: isFocused, isSplit: isSplit,
-          isInTitlebar: isInTitlebar, numberedPanes: numberedPanes, actions: actions, drag: drag,
-          origin: frame.frame(in: .global).origin, dragChanged: dragChanged, dragEnded: dragEnded,
-          pinned: pinned)
+        MacTabStripSection(section: self, origin: frame.frame(in: .global).origin)
       }
-    }
-  #endif
+    #else
+      HStack(spacing: Theme.Spacing.extraSmall) {
+        let pinned = tabs.filter(\.isPinned)
+        if !pinned.isEmpty {
+          MobileTabStripGroup(section: self, tabs: pinned, scope: reorderScope, pinned: true)
+            .frame(
+              width: TabMetrics.pinnedGroupWidth(count: pinned.count), height: TabMetrics.height)
+          Divider().frame(height: TabMetrics.height - 12)
+        }
+        MobileTabStripGroup(
+          section: self, tabs: tabs.filter { !$0.isPinned }, scope: reorderScope, pinned: false
+        )
+        .frame(maxWidth: .infinity)
+        .frame(height: TabMetrics.height)
+        .padding(.trailing, Theme.Spacing.extraSmall)
+      }
+    #endif
+  }
 }

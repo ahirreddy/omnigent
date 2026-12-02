@@ -51,6 +51,56 @@
       #expect(spy.calls == ["select pinned"])
     }
 
+    @Test("Pinning and unpinning a tab keeps the scrolling section and its drag coordinates")
+    func pinnedSectionChanges() throws {
+      let view = MacTabStripSectionView(frame: NSRect(x: 0, y: 0, width: 360, height: 38))
+      let tab = TabFixture.tab("main")
+      var other = TabFixture.tab("notes")
+      var values = EnvironmentValues()
+      let origin = CGPoint(x: 80, y: 12)
+      func update() {
+        view.update(
+          TabStripSection(
+            tabs: [tab, other], numberedPanes: [], activeID: tab.id, isFocused: true,
+            isSplit: false, isInTitlebar: false, actions: TabActions(), drag: nil,
+            dragChanged: { _, _, _, _ in }, dragEnded: { _, _ in },
+            moveDroppedTab: { _, _ in false }), origin: origin, environment: values)
+        view.layoutSubtreeIfNeeded()
+      }
+      update()
+      let scrolling = try #require(view.subviews.compactMap { $0 as? MacTabScrollViewport }.first)
+      let width = scrolling.frame.width
+      other.isPinned = true
+      update()
+      let pinned = try #require(
+        view.subviews.compactMap { $0 as? MacTabScrollViewport }.first { $0 !== scrolling })
+      #expect(pinned.frame.width == TabMetrics.pinnedWidth)
+      #expect(pinned.frame.maxX < scrolling.frame.minX)
+      #expect(scrolling.frame.width < width)
+
+      let screen = OffscreenWindow(Color.clear, width: 500, height: 100)
+      defer { screen.close() }
+      view.frame.origin = CGPoint(x: 17, y: 9)
+      screen.host.addSubview(view)
+      let scroll = try #require(scrolling.subviews.compactMap { $0 as? NSScrollView }.first)
+      let rail = try #require(scroll.documentView as? MacTabStripGroupView)
+      let local = CGPoint(x: scrolling.frame.midX, y: scrolling.frame.midY)
+      let event = try #require(
+        NSEvent.mouseEvent(
+          with: .leftMouseDragged, location: view.convert(local, to: nil), modifierFlags: [],
+          timestamp: 0, windowNumber: screen.window.windowNumber, context: nil, eventNumber: 0,
+          clickCount: 1, pressure: 1))
+      #expect(rail.globalLocation(event) == CGPoint(x: origin.x + local.x, y: origin.y + local.y))
+
+      values.layoutDirection = .rightToLeft
+      update()
+      #expect(scrolling.frame.maxX < pinned.frame.minX)
+      other.isPinned = false
+      update()
+      #expect(!view.subviews.contains(pinned))
+      #expect(view.subviews.contains(scrolling) && scrolling.frame.width == width)
+    }
+
     @Test("Reordered buttons keep their identity and use the latest pane, labels and actions")
     func updateButtons() throws {
       var first = TabFixture.tab("a", isPinned: true)

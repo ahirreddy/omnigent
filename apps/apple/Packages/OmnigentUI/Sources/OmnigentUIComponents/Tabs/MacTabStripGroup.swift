@@ -3,7 +3,7 @@
   import SwiftUI
 
   /// A pane's pinned or scrolling group. Tabs keep their buttons through model updates.
-  struct MacTabStripGroup: NSViewRepresentable {
+  struct MacTabStripGroup {
     let tabs: [TabItemState]
     let activeID: String?
     let isFocused: Bool
@@ -28,14 +28,6 @@
       let top =
         (size.height - TabMetrics.height) / 2 + (drag?.isTearing == true ? drag?.lift ?? 0 : 0)
       return NSRect(x: start, y: top, width: width, height: TabMetrics.height)
-    }
-
-    func makeNSView(context: Context) -> MacTabScrollViewport {
-      MacTabScrollViewport(pinned: pinned)
-    }
-
-    func updateNSView(_ view: MacTabScrollViewport, context: Context) {
-      view.update(self, environment: context.environment)
     }
   }
 
@@ -199,7 +191,9 @@
     }
 
     func globalLocation(_ event: NSEvent) -> CGPoint {
-      let local = (viewport as NSView? ?? self).convert(event.locationInWindow, from: nil)
+      let section = unsafe viewport?.superview as? MacTabStripSectionView
+      let reference = section as NSView? ?? viewport ?? self
+      let local = reference.convert(event.locationInWindow, from: nil)
       return CGPoint(x: local.x + (strip?.origin.x ?? 0), y: local.y + (strip?.origin.y ?? 0))
     }
 
