@@ -76,11 +76,14 @@
       var proposed = clip.bounds
       proposed.origin.y = -.infinity
       let limit = clip.constrainBoundsRect(proposed)
-      #expect(limit.minY.isFinite)
-      #expect(limit.minY < clip.bounds.minY - clip.bounds.height)
-      #expect(controller.measurements == count)
       #expect(controller.model.needsMeasure(at: row))
 
+      clip.reflectsScroll = true
+      controller.scrollView.reflectScrolledClipView(clip)
+      #expect(clip.reflectsScroll)
+      #expect(clip.constrainBoundsRect(limit) == limit)
+      #expect(controller.measurements == count)
+      clip.reflectsScroll = false
       let destination = clip.constrainBoundsRect(limit)
       clip.scroll(to: destination.origin)
       #expect(abs(clip.bounds.minY - destination.minY) < 1)

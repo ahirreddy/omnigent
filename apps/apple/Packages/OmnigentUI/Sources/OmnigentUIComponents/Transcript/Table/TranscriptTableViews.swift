@@ -7,13 +7,14 @@
   /// included, so the controller measures the rows a scroll is about to show before they show,
   /// and moves the origin with the reader's row when rows above it change height.
   final class TranscriptTableClipView: NSClipView {
+    var reflectsScroll = false
     weak var owner: TranscriptTableController?
 
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
       let constrained = super.constrainBoundsRect(proposedBounds)
-      // AppKit proposes infinite origins to query the scroll limits after the document grows.
-      // Only an actual destination needs its rows measured before the clip moves.
-      guard proposedBounds.origin.y.isFinite, let owner else { return constrained }
+      // The scroll animator queries infinite bounds, and the scroller queries elastic stretch
+      // at a finite bound. Neither moves the viewport to that bound.
+      guard !reflectsScroll, proposedBounds.origin.y.isFinite, let owner else { return constrained }
       let origin = owner.clipWillMove(to: constrained.origin)
       guard origin != constrained.origin else { return constrained }
       return super.constrainBoundsRect(NSRect(origin: origin, size: constrained.size))
@@ -36,6 +37,14 @@
     /// The soft edges under the bars: rows fade out as they pass under them, as SwiftUI's soft
     /// scroll edge effect fades the stack's.
     let edgeMask = CAGradientLayer()
+
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+      let clip = clipView as? TranscriptTableClipView
+      let wasReflecting = clip?.reflectsScroll ?? false
+      clip?.reflectsScroll = true
+      defer { clip?.reflectsScroll = wasReflecting }
+      super.reflectScrolledClipView(clipView)
+    }
 
     override func scrollWheel(with event: NSEvent) {
       ScrollGestureRouter.deliver(event, to: self)
