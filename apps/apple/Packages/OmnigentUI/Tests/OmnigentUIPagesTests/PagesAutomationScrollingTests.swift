@@ -48,15 +48,54 @@ struct PagesAutomationScrollingTests {
         AutomationScrollPage(fixture: fixture), width: 1_000, height: 1_000)
       defer { screen.close() }
       let field = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
-      let firstMenu = try #require(screen.popUps.first)
+      let firstMenu = try #require(screen.automationMenus.first)
       field.selectText(nil)
       let editor = try #require(screen.window.firstResponder)
       screen.window.setContentSize(CGSize(width: 620, height: 530))
       screen.settle()
       #expect(screen.allViews.contains { $0 === field })
       #expect(screen.window.firstResponder === editor)
-      #expect(screen.popUps.contains { $0 === firstMenu })
-      #expect(!screen.allViews.contains { $0 is AutomationCards })
+      #expect(screen.automationMenus.contains { $0 === firstMenu })
+      #expect(screen.allViews.contains { $0 is AutomationCards })
+    }
+
+    @Test(
+      "The native card mirrors the menu and exposes current status and actions to VoiceOver",
+      arguments: [false, true])
+    func nativeCardAccessibility(voiceOver: Bool) throws {
+      let fixture = AutomationScrollFixture()
+      fixture.state.rows = Array(fixture.state.rows[121...124])
+      let region = AutomationCardRegion(rows: fixture.state.rows) { row in
+        var actions = AutomationRowView.Actions()
+        actions.open = { fixture.operations.append("open \(row.id)") }
+        return actions
+      }
+      let screen = OffscreenWindow(
+        ScrollView { region.list(voiceOver: voiceOver) }.environment(
+          \.layoutDirection, .rightToLeft),
+        width: 600, height: 800)
+      defer { screen.close() }
+      let cards = screen.allViews.compactMap { $0 as? MacAutomationCard }
+      let card = try #require(cards.first { $0.accessibilityIdentifier() == "automation-job-121" })
+      #expect(card.menuButton.frame.midX < card.title.frame.midX)
+      try screen.withAccessibilityTree {
+        let group = try screen.accessibilityFrame("automation-job-121")
+        let menu = try screen.accessibilityFrame("automation-menu-job-121")
+        let failure = try screen.accessibilityFrame("automation-failed-job-121")
+        #expect(group.contains(menu) && group.contains(failure))
+      }
+      #expect(card.warning.accessibilityLabel() == "Last run failed")
+      #expect(card.menuButton.accessibilityLabel() == "Actions for Task 121")
+      #expect(card.accessibilityPerformPress())
+      #expect(screen.window.makeFirstResponder(card))
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(fixture.operations == ["open job-121", "open job-121"])
+      let shared = try #require(
+        cards.first { $0.accessibilityIdentifier() == "automation-job-123" })
+      let edit = try #require(shared.actionMenu()?.item(withTitle: "Edit"))
+      #expect(!edit.isEnabled && edit.accessibilityHelp() == OwnerOnlyReason.edit)
+      let busy = try #require(cards.first { $0.accessibilityIdentifier() == "automation-job-124" })
+      #expect(!busy.menuButton.isEnabled && busy.actionMenu() == nil)
     }
 
     @Test("Reused Mac cards perform the current action and keep owner, trigger and busy rules")
@@ -73,19 +112,29 @@ struct PagesAutomationScrollingTests {
       scroll.contentView.scroll(to: firstJump)
       scroll.reflectScrolledClipView(scroll.contentView)
       screen.settle()
-      let original = Set(region.subviews.map(ObjectIdentifier.init))
+      let prior = Dictionary(
+        uniqueKeysWithValues: region.subviews.compactMap { view -> (ObjectIdentifier, NSMenu)? in
+          guard let card = view as? MacAutomationCard, let menu = card.actionMenu() else {
+            return nil
+          }
+          return (ObjectIdentifier(card), menu)
+        })
       let top = document.convert(CGPoint(x: 0, y: 119 * pitch), from: region)
       scroll.contentView.scroll(to: CGPoint(x: 0, y: top.y))
       scroll.reflectScrolledClipView(scroll.contentView)
       screen.settle()
       #expect(region.subviews.count < 24)
-      #expect(!original.isDisjoint(with: region.subviews.map(ObjectIdentifier.init)))
+      let recycled = try #require(
+        region.subviews.first { prior.keys.contains(ObjectIdentifier($0)) })
+      let staleMenu = try #require(prior[ObjectIdentifier(recycled)])
+      try screen.choose("Run now", in: staleMenu)
+      #expect(fixture.operations.isEmpty)
 
       func menu(_ index: Int) throws -> NSButton {
         let midpoint = (CGFloat(index) + 0.5) * pitch
         let host = try #require(
           region.subviews.first { $0.frame.minY <= midpoint && $0.frame.maxY > midpoint })
-        return try #require(screen.popUps.first { $0.isDescendant(of: host) })
+        return try #require(screen.automationMenus.first { $0.isDescendant(of: host) })
       }
       try screen.choose("Run now", inPopUp: try menu(121))
       #expect(fixture.operations == ["run job-121"])

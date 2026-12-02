@@ -37,21 +37,24 @@
     @Test("Clone shows only where the server clones, and clones that row")
     func cloneFromTheRowMenu() throws {
       let plain = page([row("a")], actions: baseActions)
-      #expect(try !plain.titles(inPopUp: try #require(plain.popUps.first)).contains("Clone"))
+      #expect(
+        try !plain.titles(inPopUp: try #require(plain.automationMenus.first)).contains("Clone"))
       plain.close()
       var actions = baseActions
       let log = log
       actions.clone = { log.record("clone \($0)") }
       let screen = page([row("a"), row("b")], actions: actions)
       defer { screen.close() }
-      try screen.choose("Clone", inPopUp: try #require(screen.popUps.last))
+      try screen.choose("Clone", inPopUp: try #require(screen.automationMenus.last))
       #expect(log.entries == ["clone b"])
     }
 
     @Test("Sort By orders by next run or name once there is a sort action")
     func sortMenu() throws {
       let plain = page([row("a")], actions: baseActions)
-      #expect(plain.popUps.count == 1, "only the row's menu without a sort action")
+      #expect(
+        plain.popUps.isEmpty && plain.automationMenus.count == 1,
+        "only the row's menu without a sort action")
       plain.close()
       var actions = baseActions
       let log = log
@@ -62,6 +65,15 @@
         screen.popUps.first { (try? screen.titles(inPopUp: $0))?.contains("Name") == true })
       try screen.choose("Name", inPopUp: sort)
       #expect(log.entries == ["sort name"])
+    }
+  }
+  extension OffscreenWindow {
+    var automationMenus: [NSButton] {
+      allViews.compactMap { $0 as? MacAutomationCard }
+        .sorted {
+          $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        }
+        .map(\.menuButton)
     }
   }
 #endif

@@ -208,25 +208,17 @@ public struct AutomationsView: View {
   }
 
   @ViewBuilder private func rows(_ rows: [AutomationRow]) -> some View {
-    if rows.count > 10, !voiceOverEnabled {
-      #if os(macOS)
-        AutomationCardLayout(count: rows.count, spacing: Theme.Spacing.small) {
-          AutomationRowView(row: rows[0], actions: rowActions(rows[0]))
-            .hidden().accessibilityHidden(true).allowsHitTesting(false)
-          AutomationCardRegion(rows: rows, actions: rowActions)
-        }
-      #else
+    #if os(macOS)
+      AutomationCardRegion(rows: rows, actions: rowActions).list(voiceOver: voiceOverEnabled)
+    #else
+      if rows.count > 10, !voiceOverEnabled {
         AutomationCardRegion(rows: rows, actions: rowActions)
-      #endif
-    } else {
-      listedRows(rows)
-    }
-  }
-
-  private func listedRows(_ rows: [AutomationRow]) -> some View {
-    LazyVStack(spacing: Theme.Spacing.small) {
-      ForEach(rows) { row in AutomationRowView(row: row, actions: rowActions(row)) }
-    }
+      } else {
+        LazyVStack(spacing: Theme.Spacing.small) {
+          ForEach(rows) { row in AutomationRowView(row: row, actions: rowActions(row)) }
+        }
+      }
+    #endif
   }
 
   /// The system's empty state.

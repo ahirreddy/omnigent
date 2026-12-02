@@ -1,30 +1,12 @@
 import SwiftUI
 
-/// The controls and both lines of text determine the card height at the current font size.
-struct AutomationCardLayout: Layout {
-  let count: Int
-  let spacing: CGFloat
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
-    let card = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
-    return CGSize(
-      width: proposal.width ?? card.width,
-      height: card.height * CGFloat(count) + spacing * CGFloat(count - 1))
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void
-  ) {
-    let origin = CGPoint(x: bounds.minX, y: bounds.minY)
-    let cardHeight = (bounds.height + spacing) / CGFloat(count) - spacing
-    subviews[0].place(at: origin, proposal: .init(width: bounds.width, height: cardHeight))
-    subviews[1].place(at: origin, proposal: .init(bounds.size))
-  }
-}
-
 struct AutomationCardRegion {
   let rows: [AutomationRow]
   let actions: (AutomationRow) -> AutomationRowView.Actions
+
+  private func rowsHeight(_ height: CGFloat) -> CGFloat {
+    CGFloat(rows.count) * height + CGFloat(max(0, rows.count - 1)) * Theme.Spacing.small
+  }
 }
 
 #if os(macOS)
@@ -34,6 +16,13 @@ struct AutomationCardRegion {
 
   extension AutomationCardRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AutomationCards, context: Context)
+      -> CGSize?
+    {
+      guard let width = proposal.width else { return nil }
+      return CGSize(width: width, height: rowsHeight(MacAutomationCard.height))
+    }
 
     func updateNSView(_ view: AutomationCards, context: Context) {
       view.show(self, environment: context.environment)
@@ -52,10 +41,7 @@ struct AutomationCardRegion {
     ) -> CGSize? {
       guard let width = proposal.width else { return nil }
       let height = AutomationTouchCard.height(for: uiView.traitCollection)
-      return CGSize(
-        width: width,
-        height: CGFloat(rows.count) * height
-          + CGFloat(max(0, rows.count - 1)) * Theme.Spacing.small)
+      return CGSize(width: width, height: rowsHeight(height))
     }
 
     func updateUIView(_ view: AutomationCards, context: Context) {
@@ -221,8 +207,7 @@ final class AutomationCards: AutomationPlatformView {
 @MainActor
 private final class AutomationCardHost {
   #if os(macOS)
-    let view = NSHostingView(rootView: AnyView(EmptyView()))
-    init() { view.sizingOptions = [] }
+    let view = MacAutomationCard(frame: .zero)
 
     var hasFocus: Bool {
       guard let responder = unsafe view.window?.firstResponder as? NSView else { return false }
@@ -232,8 +217,8 @@ private final class AutomationCardHost {
     func show(
       row: AutomationRow, actions: AutomationRowView.Actions, environment: EnvironmentValues
     ) {
-      view.rootView = AnyView(
-        AutomationRowView(row: row, actions: actions).environment(\.self, environment))
+      view.show(
+        row: row, actions: actions, rightToLeft: environment.layoutDirection == .rightToLeft)
     }
   #else
     let view = AutomationTouchCard(frame: .zero)

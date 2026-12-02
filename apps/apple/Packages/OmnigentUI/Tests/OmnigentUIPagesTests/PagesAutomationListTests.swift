@@ -148,7 +148,7 @@
       #expect(log.entries == ["load shared"])
       #expect(
         try screen.shows("Shared by Ana \u{00B7} Every day at 9:00 AM \u{00B7} Next run in 8 mins"))
-      let menu = try #require(screen.popUps.first)
+      let menu = try #require(screen.automationMenus.first)
       let disabled = try screen.titles(inPopUp: menu)
       #expect(disabled.contains("Edit"))
       try screen.choose("Edit", inPopUp: menu)
@@ -193,16 +193,17 @@
       defer { screen.close() }
       #expect(try screen.shows("Runs when new items match"))
       #expect(try screen.shows("Every day at 9:00 AM \u{00B7} Next run in 8 mins"))
-      let triggerMenu = try #require(screen.popUps.last)
+      let triggerMenu = try #require(screen.automationMenus.last)
       #expect(try !screen.titles(inPopUp: triggerMenu).contains("Run now"))
-      #expect(try screen.titles(inPopUp: try #require(screen.popUps.first)).contains("Run now"))
+      #expect(
+        try screen.titles(inPopUp: try #require(screen.automationMenus.first)).contains("Run now"))
     }
 
     /// A point on row `index`'s title, level with the row's menu.
     private func rowTitle<Content>(_ index: Int, _ screen: OffscreenWindow<Content>) throws
       -> CGPoint
     {
-      let menu = try #require(Array(screen.popUps).dropFirst(index).first)
+      let menu = try #require(Array(screen.automationMenus).dropFirst(index).first)
       let frame = menu.convert(menu.bounds, to: screen.activeWindow.contentView)
       return CGPoint(x: 120, y: frame.midY)
     }
@@ -241,7 +242,7 @@
       defer { screen.close() }
       #expect(try screen.shows("Every day at 9:00 AM \u{00B7} Next run in 8 mins"))
       #expect(try screen.shows("Paused"))
-      let menus = screen.popUps
+      let menus = screen.automationMenus
       let first = try #require(menus.first)
       let second = try #require(menus.last)
       #expect(try screen.titles(inPopUp: second).contains("Resume"))
@@ -257,7 +258,7 @@
     func deleteConfirms() throws {
       let screen = page(AutomationsViewState(rows: [row("a")], hasAny: true))
       defer { screen.close() }
-      let menu = try #require(screen.popUps.last)
+      let menu = try #require(screen.automationMenus.last)
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
       try screen.choose("Delete", inPopUp: menu)
       #expect(SystemSideEffects.record.alertMessages == ["Delete this automation?"])
@@ -270,13 +271,14 @@
     @Test(
       "a right click on a row offers its menu's actions, and nothing while a write is in flight")
     func contextMenu() throws {
-      func rowScreen(busy: Bool) -> OffscreenWindow<AutomationRowView> {
+      func rowScreen(busy: Bool) -> OffscreenWindow<MacAccessibleAutomationCard> {
         var actions = AutomationRowView.Actions()
         let log = log
         actions.runNow = { log.record("run") }
         actions.edit = { log.record("edit") }
         return OffscreenWindow(
-          AutomationRowView(row: row("a", busy: busy), actions: actions), width: 600, height: 120)
+          MacAccessibleAutomationCard(row: row("a", busy: busy), actions: actions), width: 600,
+          height: 120)
       }
       SystemSideEffects.reset()
       let idle = rowScreen(busy: false)
@@ -290,7 +292,7 @@
       let busy = rowScreen(busy: true)
       defer { busy.close() }
       #expect(try busy.contextMenu(at: center)?.items.isEmpty ?? true)
-      let button = try #require(busy.popUps.last)
+      let button = try #require(busy.automationMenus.last)
       #expect(!button.isEnabled)
     }
 
@@ -389,4 +391,5 @@
       #expect(log.entries == ["intro"])
     }
   }
+
 #endif
