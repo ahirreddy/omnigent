@@ -267,10 +267,12 @@ struct ArchivedGroup: Equatable {
   static func groups(
     _ sessions: [SessionSummary], now: Date, calendar: Calendar = .current
   ) -> [Self] {
+    guard !sessions.isEmpty else { return [] }
+    let label = dateLabel(now: now, calendar: calendar)
     var labels: [String] = []
     var members: [String: [SessionSummary]] = [:]
     for session in sessions {
-      let label = label(Date(timeIntervalSince1970: TimeInterval(session.updatedAt)), now, calendar)
+      let label = label(Date(timeIntervalSince1970: TimeInterval(session.updatedAt)))
       if members[label] == nil { labels.append(label) }
       members[label, default: []].append(session)
     }
@@ -278,18 +280,27 @@ struct ArchivedGroup: Equatable {
   }
 
   static func label(_ date: Date, _ now: Date, _ calendar: Calendar) -> String {
+    dateLabel(now: now, calendar: calendar)(date)
+  }
+
+  private static func dateLabel(now: Date, calendar: Calendar) -> (Date) -> String {
     let today = calendar.startOfDay(for: now)
     func daysAgo(_ days: Int) -> Date {
       calendar.date(byAdding: .day, value: -days, to: today) ?? today
     }
-    if date >= today { return "Today" }
-    if date >= daysAgo(1) { return "Yesterday" }
-    if date >= daysAgo(7) { return "Previous 7 days" }
-    if date >= daysAgo(30) { return "Previous 30 days" }
+    let yesterday = daysAgo(1)
+    let week = daysAgo(7)
+    let month = daysAgo(30)
     var style = Date.FormatStyle.dateTime.month(.wide).year()
     style.calendar = calendar
     style.timeZone = calendar.timeZone
-    return date.formatted(style)
+    return { date in
+      if date >= today { return "Today" }
+      if date >= yesterday { return "Yesterday" }
+      if date >= week { return "Previous 7 days" }
+      if date >= month { return "Previous 30 days" }
+      return date.formatted(style)
+    }
   }
 }
 

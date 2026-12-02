@@ -70,6 +70,19 @@ struct SettingsArchivedGroupTests {
     #expect(label(daysBeforeToday: 30, plus: -1).contains("2026"))
   }
 
+  @Test("group boundaries follow local midnight across a daylight saving change")
+  func daylightSavingBoundary() throws {
+    let zone = calendar("America/Los_Angeles")
+    let today = try #require(zone.date(from: DateComponents(year: 2026, month: 11, day: 4)))
+    let week = try #require(zone.date(byAdding: .day, value: -7, to: today))
+    let rows = [("at", week), ("before", week.addingTimeInterval(-1))].map { id, date in
+      SessionSummary(id: id, title: id, updatedAt: Int64(date.timeIntervalSince1970))
+    }
+    let groups = ArchivedGroup.groups(rows, now: today, calendar: zone)
+    #expect(groups.map(\.label) == ["Previous 7 days", "Previous 30 days"])
+    #expect(groups.map { $0.sessions.map(\.id) } == [["at"], ["before"]])
+  }
+
   @Test("a session changed later than now reads as Today")
   func future() {
     #expect(ArchivedGroup.label(now.addingTimeInterval(86_400 * 400), now, calendar()) == "Today")
