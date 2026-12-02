@@ -46,6 +46,7 @@ struct SidebarNavigationRow: View {
         SidebarInboxLabel(info: info, fallback: state.counts.inboxBadge, live: actions.live)
           .accessibilityIdentifier(info.identifier)
       }
+    case .grid(let grid): grid.label(delete: grid.deleteAction(in: actions))
     case .gadgets: openGadgets?.sidebarRows()
     case .newSession, .automations, .workflows, .canvas, .extensionPage, .usage:
       if let info = item.labelInfo {

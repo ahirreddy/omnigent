@@ -22,6 +22,29 @@ nonisolated public struct SidebarGrid: Hashable, Sendable, Identifiable {
   }
 }
 
+extension SidebarGrid {
+  var labelInfo: SidebarNavigationItem.LabelInfo {
+    .init(title: title, symbol: "square.grid.2x2", identifier: "sidebar-grid-\(id)")
+  }
+
+  @MainActor func label(delete: (@MainActor () -> Void)?) -> some View {
+    Label(title, systemImage: labelInfo.symbol)
+      .accessibilityIdentifier(labelInfo.identifier)
+      .contextMenu {
+        if let delete {
+          Button(Self.deleteTitle, systemImage: "trash", role: .destructive, action: delete)
+        }
+      }
+  }
+
+  static var deleteTitle: String { String(localized: "Delete Grid") }
+
+  @MainActor func deleteAction(in actions: SidebarActions) -> (@MainActor () -> Void)? {
+    guard let delete = actions.deleteGrid else { return nil }
+    return { delete(id) }
+  }
+}
+
 extension UTType {
   nonisolated static let gridSession = UTType(
     exportedAs: "ai.omnigent.session-grid-row")
@@ -164,14 +187,9 @@ extension SidebarView {
   }
 
   func gridRow(_ grid: SidebarGrid) -> some View {
-    Label(grid.title, systemImage: "square.grid.2x2")
+    grid.label(delete: grid.deleteAction(in: actions))
       .tag(SidebarDestination.grid(grid.id))
       .sidebarSelection(selection == .grid(grid.id))
-      .contextMenu {
-        if let delete = actions.deleteGrid {
-          Button("Delete Grid", systemImage: "trash", role: .destructive) { delete(grid.id) }
-        }
-      }
   }
 
 }

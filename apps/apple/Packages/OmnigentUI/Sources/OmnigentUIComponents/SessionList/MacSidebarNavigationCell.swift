@@ -9,6 +9,7 @@
     var snapshotBadge: String?
     var liveBadge: (@MainActor () -> String?)?
     var toggle: (@MainActor () -> Void)?
+    var deleteGrid: (@MainActor () -> Void)?
     var help: String?
     var hint: String?
 
@@ -22,6 +23,7 @@
       selected = item.isSelected(in: state, selection: selection)
       let live = actions.live
       switch item {
+      case .grid(let grid): deleteGrid = grid.deleteAction(in: actions)
       case .inbox:
         snapshotBadge = state.counts.inboxBadge
         if let live { liveBadge = { live.inboxBadge() } }

@@ -2,6 +2,7 @@ import Foundation
 
 enum SidebarNavigationItem: Hashable {
   case newSession, automations, workflows, pagesFailure, inbox, gadgets, canvas, usage
+  case grid(SidebarGrid)
   case extensionPage(SidebarExtensionEntry)
   case filter(SessionFilter)
 
@@ -44,6 +45,7 @@ enum SidebarNavigationItem: Hashable {
         title: String(localized: "Canvas"), symbol: "square.grid.2x2", identifier: "sidebar-canvas")
     case .usage:
       .init(title: String(localized: "Usage"), symbol: "creditcard", identifier: "sidebar-usage")
+    case .grid(let grid): grid.labelInfo
     case .extensionPage(let entry):
       .init(
         title: entry.label, symbol: entry.systemImage, identifier: "sidebar-extension-\(entry.id)")
@@ -71,6 +73,7 @@ enum SidebarNavigationItem: Hashable {
     case .workflows: .workflows
     case .canvas: .canvas
     case .usage: .usage
+    case .grid(let grid): .grid(grid.id)
     case .extensionPage(let entry): entry.destination
     case .pagesFailure, .gadgets, .filter: nil
     }

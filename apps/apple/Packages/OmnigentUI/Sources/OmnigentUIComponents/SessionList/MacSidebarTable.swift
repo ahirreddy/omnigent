@@ -318,6 +318,18 @@
       return super.validateProposedFirstResponder(responder, for: event)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+      let index = row(at: convert(event.locationInWindow, from: nil))
+      if index >= 0,
+        let cell = view(atColumn: 0, row: index, makeIfNecessary: false)
+          as? MacSidebarNavigationCell,
+        let menu = cell.button.gridMenu()
+      {
+        return menu
+      }
+      return super.menu(for: event)
+    }
+
     override func keyDown(with event: NSEvent) {
       let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
       guard modifiers.isEmpty else {

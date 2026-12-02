@@ -61,6 +61,48 @@
       #expect(spy.calls.contains("archive beta true"))
     }
 
+    @Test(
+      "Saved grid buttons share table selection and expose deletion only when permitted",
+      arguments: [true, false])
+    func savedGridActions(canDelete: Bool) throws {
+      var state = SidebarFixture.state
+      state.grids = [
+        .init(id: "review", title: "Review"), .init(id: "planning", title: "Planning"),
+      ]
+      let spy = SidebarSpy(state)
+      var actions = spy.actions
+      if canDelete { actions.deleteGrid = { spy.calls.append("delete \($0)") } }
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions)
+          .environment(\.usesAppKitSidebarRows, true).environment(\.layoutDirection, .rightToLeft),
+        width: 340, height: 800)
+      defer { screen.close() }
+      let table = try #require(screen.list as? MacSidebarListView)
+      let button = try screen.withAccessibilityTree {
+        try #require(
+          try screen.accessibilityElement("sidebar-grid-planning") as? MacSidebarNavigationButton)
+      }
+      #expect(screen.window.makeFirstResponder(table))
+      #expect(button.accessibilityPerformPress())
+      screen.settle()
+      #expect(spy.selection == .grid("planning") && button.isAccessibilitySelected())
+      let index = table.selectedRow
+      let menu = try screen.menu(ofRow: index)
+      let delete = try? screen.customAction(SidebarGrid.deleteTitle, of: button)
+      #expect((menu?.item(named: SidebarGrid.deleteTitle) != nil) == canDelete)
+      #expect((delete != nil) == canDelete)
+      if canDelete {
+        try screen.choose(SidebarGrid.deleteTitle, in: #require(menu))
+        #expect(delete?.handler?() == true)
+        #expect(spy.calls == ["delete planning", "delete planning"])
+      }
+      spy.state.grids[1].title = "Planning updated"
+      screen.settle()
+      #expect(table.selectedRow == index && screen.window.firstResponder === table)
+      #expect(button.accessibilityLabel() == "Planning updated")
+      #expect(button.isAccessibilitySelected() && spy.selection == .grid("planning"))
+    }
+
     @Test("the navigation rows open their pages, and only the ones the server offers show")
     func navigationRows() throws {
       var state = SidebarFixture.state

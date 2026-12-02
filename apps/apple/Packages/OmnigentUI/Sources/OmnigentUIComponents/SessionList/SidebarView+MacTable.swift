@@ -6,9 +6,12 @@
       _ sections: [SidebarSections.Section], selection listed: Binding<SidebarDestination?>,
       gridsExpanded: Binding<Bool>, sessionInputs: MacSidebarSessionInputs
     ) -> some View {
-      MacSidebarTable(
+      // The native table resolves the destination against its installed rows immediately.
+      let tableSelection = Binding(
+        get: { isBulkSelecting ? nil : selection }, set: { listed.wrappedValue = $0 })
+      return MacSidebarTable(
         makeOutline: { tableOutline(sections, gridsExpanded: gridsExpanded, layouts: $0) },
-        selection: listed, rename: renameOnDoubleClick, delete: deleteSelection,
+        selection: tableSelection, rename: renameOnDoubleClick, delete: deleteSelection,
         cancel: cancelSelection, sessionInputs: sessionInputs)
     }
 
@@ -135,7 +138,11 @@
         if gridsExpanded.wrappedValue {
           for grid in state.grids {
             rows.append(
-              .init(id: .grid(grid.id), destination: .grid(grid.id), title: grid.title) {
+              .init(
+                id: .grid(grid.id), destination: .grid(grid.id), title: grid.title,
+                navigation: MacSidebarNavigationSource(
+                  .grid(grid), state: state, selection: selection, actions: actions)
+              ) {
                 AnyView(gridRow(grid))
               })
           }

@@ -12,6 +12,7 @@
       let item: SidebarNavigationItem
       let selected: Bool
       let fonts: MacSidebarNavigationCell.Fonts
+      let canDeleteGrid: Bool
       let bold: Bool
       let enabled: Bool
       let direction: LayoutDirection
@@ -62,7 +63,8 @@
       let selection = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
       let style = Style(
         item: source.item, selected: source.selected, fonts: fonts,
-        bold: environment.legibilityWeight == .bold, enabled: environment.isEnabled,
+        canDeleteGrid: source.deleteGrid != nil, bold: environment.legibilityWeight == .bold,
+        enabled: environment.isEnabled,
         direction: environment.layoutDirection, selection: selection.resolve(in: environment),
         hover: ThemeColor.hover.resolve(in: environment),
         outline: environment.colorSchemeContrast == .increased
@@ -102,6 +104,7 @@
       setAccessibilityLabel(source.label.title)
       setAccessibilityHelp(source.hint)
       setAccessibilitySelected(source.selected)
+      updateGridAccessibility(identifier: source.label.identifier, canDelete: style.canDeleteGrid)
       needsLayout = true
       needsDisplay = true
     }
@@ -114,6 +117,47 @@
         needsLayout = true
         needsDisplay = true
       }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+      guard isEnabled else { return false }
+      press()
+      return true
+    }
+
+    func gridMenu() -> NSMenu? {
+      guard isEnabled, let source, source.deleteGrid != nil else { return nil }
+      let item = NSMenuItem(
+        title: SidebarGrid.deleteTitle, action: #selector(deleteFromMenu(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = source.label.identifier
+      item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+      let menu = NSMenu()
+      menu.addItem(item)
+      return menu
+    }
+
+    @objc private func deleteFromMenu(_ item: NSMenuItem) {
+      if let id = item.representedObject as? String { _ = deleteGrid(id) }
+    }
+
+    private func updateGridAccessibility(identifier: String, canDelete: Bool) {
+      let actions: [NSAccessibilityCustomAction] =
+        canDelete
+        ? [
+          NSAccessibilityCustomAction(name: SidebarGrid.deleteTitle) { [weak self] in
+            self?.deleteGrid(identifier) == true
+          }
+        ] : []
+      setAccessibilityCustomActions(actions)
+    }
+
+    private func deleteGrid(_ identifier: String) -> Bool {
+      guard isEnabled, let source, source.label.identifier == identifier,
+        let delete = source.deleteGrid
+      else { return false }
+      delete()
+      return true
     }
 
     override var acceptsFirstResponder: Bool {
