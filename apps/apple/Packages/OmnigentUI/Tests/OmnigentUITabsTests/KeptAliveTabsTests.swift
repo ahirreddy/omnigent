@@ -56,6 +56,35 @@
       #expect(sizes.byID["hidden"] == column)
     }
 
+    private struct ToolbarOwnerProbe: View {
+      @Environment(\.hostsConversationToolbar) private var tabHostsToolbar
+      let record: (Bool) -> Void
+
+      var body: some View {
+        Color.clear.onGeometryChange(for: Bool.self) { [tabHostsToolbar] _ in
+          tabHostsToolbar
+        } action: {
+          record($0)
+        }
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func onlyStandaloneTabsHostTheConversationToolbar(windowHostsChrome: Bool) {
+      _ = NSApplication.shared
+      var toolbarOwners: [Bool] = []
+      let tabs = KeptAliveTabs([Tab(id: "shown")], shownID: "shown") { _ in
+        ToolbarOwnerProbe { toolbarOwners.append($0) }
+      }
+      let view = NSHostingView(
+        rootView: Group {
+          if windowHostsChrome { tabs.sessionChrome(nil) } else { tabs }
+        })
+      layOut(view, at: CGSize(width: 800, height: 600))
+
+      #expect(toolbarOwners.last == !windowHostsChrome)
+    }
+
     /// A new window's column is at the placeholder first, where nothing has to be built twice.
     @Test(arguments: [
       UnmeasuredMinimum.column, CGSize(width: 800, height: UnmeasuredMinimum.column.height),

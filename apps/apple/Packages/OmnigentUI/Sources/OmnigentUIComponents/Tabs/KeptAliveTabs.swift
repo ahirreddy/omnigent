@@ -102,7 +102,21 @@ public struct KeptAliveTabs<Item: Identifiable, Content: View>: View {
     } action: { isColumnHeight in
       if isColumnHeight { hasColumnSize = true }
     }
-    .hostsConversationToolbar()
+    .modifier(KeptTabToolbar())
+  }
+}
+
+/// A window with shared session chrome already places its toolbar outside the tabs.
+private struct KeptTabToolbar: ViewModifier {
+  @Environment(\.hostsSessionChrome) private var windowHostsChrome
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if windowHostsChrome {
+      content
+    } else {
+      content.hostsConversationToolbar()
+    }
   }
 }
 
