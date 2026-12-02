@@ -13,6 +13,7 @@
     var kind: TranscriptTableCellKind? { .toolSummary }
     let style: TranscriptNativeTextStyle
     private let disclosures: TranscriptDisclosures
+    private let inWorkedFold: Bool
     private var details: TranscriptToolGroupChildren?
     private var entries: [ToolEntry] = []
     private var presentation: TranscriptShellPresentation?
@@ -42,7 +43,11 @@
       .insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
 
-    init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
+    init(
+      style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures,
+      inWorkedFold: Bool = false
+    ) {
+      self.inWorkedFold = inWorkedFold
       self.style = style
       self.disclosures = disclosures
       super.init(frame: .zero)
@@ -83,7 +88,7 @@
       styleSerial = style.serial
       expanded = open
       render()
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      if !inWorkedFold { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
       updateClock()
     }
 
@@ -97,7 +102,7 @@
 
     private func render() {
       guard let shown, let presentation, let first = entries.first else { return }
-      let metrics = style.metrics(width: shown.width)
+      let metrics = style.toolCardMetrics(width: shown.width, grouped: inWorkedFold)
       let identifier = "tool-group-toggle-\(first.id)"
       #if os(macOS)
         header.show(
@@ -143,7 +148,7 @@
       let detailsHeight = details?.idealHeight ?? 0
       details?.frame = CGRect(
         origin: origin, size: CGSize(width: header.frame.width, height: detailsHeight))
-      idealHeight = ceil(origin.y + detailsHeight + Theme.Spacing.row)
+      idealHeight = ceil(origin.y + detailsHeight + (inWorkedFold ? 0 : Theme.Spacing.row))
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 

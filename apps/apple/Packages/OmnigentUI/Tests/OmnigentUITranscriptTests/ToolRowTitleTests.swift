@@ -280,4 +280,29 @@
       }
     }
   }
+  extension ToolRowTitleTests {
+    @Test("The native header paints the current command and timing alongside its disclosure")
+    func headerMetadata() throws {
+      let cell = TranscriptTableShellCell(
+        style: .init(environment: .init()), folds: .init())
+      let window = mount(cell, width: 240)
+      defer { window.close() }
+      func display(_ command: String, version: Int) throws -> Data {
+        let entry = ToolEntry(
+          call: call("Bash", arguments: "{\"command\":\"\(command)\"}"), result: nil)
+        cell.show(row(.execution(entry)), version: version, width: 240)
+        cell.layoutSubtreeIfNeeded()
+        let header = cell.header
+        #expect(header.subviews.count == 1 && header.subviews.contains(header.toggle))
+        #expect(header.toggle.accessibilityLabel() == "$ \(command)")
+        return try #require(RenderSupport.capture(header).image.tiffRepresentation)
+      }
+      let first = try display("pwd", version: 1)
+      #expect(try display("who", version: 2) != first)
+      let timed = try display("pwd", version: 3)
+      cell.header.setDuration("13s")
+      cell.header.layoutSubtreeIfNeeded()
+      #expect(try RenderSupport.capture(cell.header).image.tiffRepresentation != timed)
+    }
+  }
 #endif

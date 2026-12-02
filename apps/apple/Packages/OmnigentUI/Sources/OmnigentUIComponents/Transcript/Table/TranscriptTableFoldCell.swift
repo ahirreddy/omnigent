@@ -59,7 +59,7 @@
 
   /// A Worked fold drawn in AppKit, as ``WorkedFold`` draws it: its title ("4 steps") and
   /// chevron as a plain button with a hover highlight, the hairline under it, and, while open,
-  /// its items, which SwiftUI draws. A closed fold's height is known without a SwiftUI pass.
+  /// its items. A closed fold's height is known without a SwiftUI pass.
   final class TranscriptTableFoldCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -70,7 +70,9 @@
     let button = TranscriptTableFoldButton()
     let divider = TranscriptTableRuleView()
     /// The open fold's items.
-    private(set) var itemsView: TranscriptTableFoldItemsView?
+    var itemsView: NSView? { toolItems ?? hostedItems as NSView? }
+    private var toolItems: TranscriptTableFoldToolGroup?
+    private var hostedItems: TranscriptTableFoldItemsView?
     private var fold: Fold?
     private var styleSerial = -1
     private var width: CGFloat = 0
@@ -84,6 +86,13 @@
       var items: [TranscriptItem]
       var decorations: [String: MessageDecoration]
       var isLive: Bool
+
+      var toolGroup: TranscriptTableRow? {
+        guard items.count == 1, let item = items.first else { return nil }
+        let row = TranscriptTableRow(
+          .segment(.init(segment: .item(item), decorations: [:], duration: nil)))
+        return row.toolGroup == nil ? nil : row
+      }
 
       /// Where the reader's choice is kept.
       var key: String { WorkedFold.disclosureKey(items: items) }
@@ -113,7 +122,11 @@
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard next != shown || styleSerial != style.serial else { return }
+      if next == shown, styleSerial == style.serial {
+        // A separate fitting cell may still hold the height from before the reader opened a child.
+        if toolItems != nil || button.isExpanded != isExpanded { height = layOut() }
+        return
+      }
       guard case .segment(let entry) = row.content,
         case .worked(_, _, let items, let isLive) = entry.segment
       else { return }
@@ -150,30 +163,52 @@
         x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: Self.dividerHeight)
       bottom += Self.dividerHeight
       if isExpanded {
-        let view = itemsView ?? makeItemsView()
-        view.show(
-          id: fold.id, items: fold.items, decorations: fold.decorations,
-          width: metrics.columnWidth)
+        let (view, itemsHeight) = showItems(fold, width: metrics.columnWidth)
         bottom += Theme.Spacing.small
-        let itemsHeight = view.idealHeight
         view.frame = CGRect(
           x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: itemsHeight)
         bottom += itemsHeight
-      } else if let itemsView {
-        // A closed fold keeps no SwiftUI view: it draws nothing of its items.
-        itemsView.sizeChanged = nil
-        itemsView.removeFromSuperview()
-        self.itemsView = nil
+      } else {
+        removeToolItems()
+        removeHostedItems()
       }
       return (bottom + Theme.Spacing.row).rounded(.up)
     }
 
-    private func makeItemsView() -> TranscriptTableFoldItemsView {
-      let view = TranscriptTableFoldItemsView.make(environment: style.environment)
-      itemsView = view
-      addSubview(view)
-      view.sizeChanged = { [weak self] in self?.itemsSizeChanged() }
-      return view
+    private func showItems(_ fold: Fold, width: CGFloat) -> (NSView, CGFloat) {
+      if style.usesNativeTableGrid, let row = fold.toolGroup, let shown {
+        removeHostedItems()
+        let view =
+          toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: folds.disclosures)
+        if toolItems == nil {
+          toolItems = view
+          view.group.idealSizeChanged = { [weak self] _ in self?.itemsSizeChanged() }
+          addSubview(view)
+        }
+        view.show(row, version: shown.version, width: width)
+        return (view, view.group.idealHeight)
+      }
+      removeToolItems()
+      let view = hostedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
+      if hostedItems == nil {
+        hostedItems = view
+        view.sizeChanged = { [weak self] in self?.itemsSizeChanged() }
+        addSubview(view)
+      }
+      view.show(id: fold.id, items: fold.items, decorations: fold.decorations, width: width)
+      return (view, view.idealHeight)
+    }
+
+    private func removeHostedItems() {
+      hostedItems?.sizeChanged = nil
+      hostedItems?.removeFromSuperview()
+      hostedItems = nil
+    }
+
+    private func removeToolItems() {
+      toolItems?.group.idealSizeChanged = nil
+      toolItems?.removeFromSuperview()
+      toolItems = nil
     }
 
     /// An open fold's items took another height: the cell lays out again and tells the table.

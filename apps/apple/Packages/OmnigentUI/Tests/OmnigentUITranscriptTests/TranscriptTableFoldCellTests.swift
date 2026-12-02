@@ -269,4 +269,77 @@
       #expect(controller.model.height(at: foldIndex) == cell.idealHeight)
     }
   }
+  extension TranscriptTableFoldCellTests {
+    @Test("A historical Worked fold retains its native tool group, disclosure and output height")
+    func nestedToolGroup() async throws {
+      let window = transcriptScreen(
+        Host(conversation: conversationWithToolGroup()), width: 540, height: 760)
+      defer { window.close() }
+      try await letTasksRun(window)
+      let table = try #require(
+        TranscriptScrollDriver(screen: window).scrollView?.documentView as? NSTableView)
+      let controller = try #require(table.delegate as? TranscriptTableController)
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let cell = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
+      #expect(cell.button.accessibilityPerformPress())
+      let tool = try #require(cell.itemsView as? TranscriptTableFoldToolGroup)
+      let toggle = tool.group.header.toggle
+      #expect(toggle.accessibilityIdentifier() == "tool-group-toggle-first")
+      #expect(toggle.accessibilityValue() as? String == "Collapsed")
+      #expect(tool.group.frame.minX == Theme.Spacing.medium)
+      let closed = cell.idealHeight
+      #expect(window.window.makeFirstResponder(toggle))
+      try window.click(toggle)
+      window.settle()
+      #expect(toggle.accessibilityValue() as? String == "Expanded")
+      let sizing = TranscriptTableFoldCell(style: cell.style, folds: cell.folds)
+      let row = controller.model.rows[index]
+      sizing.show(row, version: 0, width: 540)
+      #expect(sizing.idealHeight == cell.idealHeight)
+      let children = try #require(
+        tool.group.subviews.compactMap { $0 as? TranscriptToolGroupChildren }.first)
+      let first = try #require(children.cards.first as? TranscriptToolChildCard)
+      #expect(first.header.toggle.accessibilityIdentifier() == "tool-toggle-first")
+      let opened = cell.idealHeight
+      #expect(opened > closed && table.rect(ofRow: index).height == opened)
+      first.header.toggle.performClick(nil)
+      window.settle()
+      #expect(cell.idealHeight > opened && table.rect(ofRow: index).height == cell.idealHeight)
+      sizing.show(row, version: 0, width: 540)
+      #expect(
+        sizing.idealHeight == cell.idealHeight, "a cached fitting cell follows the reader's choice")
+      let menu = try #require(first.menu)
+      try window.choose("Copy Output", in: menu)
+      #expect(copiedText() == "Example output")
+      #expect(controller.disclosures.madeChoice("tool-first") == true)
+      #expect(cell.button.accessibilityPerformPress())
+      #expect(cell.itemsView == nil)
+      #expect(cell.button.accessibilityPerformPress())
+      window.settle()
+      let again = try #require(cell.itemsView as? TranscriptTableFoldToolGroup)
+      #expect(again.group.header.toggle.accessibilityValue() as? String == "Expanded")
+      #expect(table.rect(ofRow: index).height == cell.idealHeight && cell.idealHeight > opened)
+      checkAdaptiveFold(row, folds: cell.folds)
+    }
+
+    private func conversationWithToolGroup() -> LiveConversation {
+      let rows = [
+        TranscriptFixture.user("question"), TranscriptFixture.toolCall("first", title: "Read"),
+        TranscriptFixture.toolResult("first-output", callID: "first", output: "Example output"),
+        TranscriptFixture.toolCall("second", title: "Grep"),
+        TranscriptFixture.toolResult("second-output", callID: "second"),
+        TranscriptFixture.answer("answer", "Done."),
+      ]
+      return LiveConversation(.init(header: TranscriptFixture.header, rows: rows))
+    }
+
+    private func checkAdaptiveFold(_ row: TranscriptTableRow, folds: TranscriptTableFolds) {
+      let environment = self.environment()
+      environment.values?.layoutDirection = .rightToLeft
+      environment.values?.dynamicTypeSize = .accessibility2
+      let adaptive = TranscriptTableFoldCell(style: style(environment), folds: folds)
+      adaptive.show(row, version: 0, width: 320)
+      #expect(adaptive.itemsView is TranscriptTableFoldItemsView && adaptive.idealHeight > 0)
+    }
+  }
 #endif
