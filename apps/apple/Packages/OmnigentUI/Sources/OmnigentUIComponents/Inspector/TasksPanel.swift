@@ -208,24 +208,9 @@ private struct ProgressStrip: View {
   let select: (String) -> Void
 
   var body: some View {
-    HStack(spacing: rows.count > 16 ? 1 : 3) {
-      ForEach(rows) { row in
-        Button {
-          select(row.id)
-        } label: {
-          Capsule()
-            .fill(TaskStyle.segment(row.state))
-            .frame(height: 6)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Task \(row.number) of \(rows.count): \(row.name) \u{00B7} \(row.stateLabel)")
-        .accessibilityLabel("Task \(row.number), \(row.name): \(row.stateLabel)")
-        .accessibilityIdentifier("tasks-segment-\(row.id)")
-      }
-    }
+    TaskProgressStrip(
+      segments: rows.map(TaskProgressSegment.init), prefix: "tasks-segment", open: select
+    )
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("tasks-progress")
   }

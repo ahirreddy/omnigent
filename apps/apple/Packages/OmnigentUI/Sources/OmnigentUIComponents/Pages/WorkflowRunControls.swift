@@ -7,31 +7,10 @@ struct WorkflowRunStrip: View {
   let actions: WorkflowDetailActions
 
   var body: some View {
-    HStack(spacing: run.steps.count > 16 ? 1 : 3) {
-      ForEach(run.steps) { step in
-        Button {
-          actions.openTask?(run.sessionID, step.id)
-        } label: {
-          Capsule()
-            .fill(TaskStyle.segment(step.state ?? .waiting))
-            .frame(height: 6)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Task \(step.number) of \(run.steps.count): \(step.name)")
-        .contextMenu {
-          if let action = step.action, let perform = actions.taskAction {
-            Button(action.title, systemImage: TaskStyle.symbol(action.kind)) {
-              perform(run.id, step.id, action.kind)
-            }
-          }
-        }
-        .accessibilityLabel("Task \(step.number), \(step.name)")
-        .accessibilityIdentifier("workflow-run-segment-\(run.id)-\(step.id)")
-      }
-    }
+    TaskProgressStrip(
+      segments: run.steps.map(TaskProgressSegment.init), prefix: "workflow-run-segment-\(run.id)",
+      open: { actions.openTask?(run.sessionID, $0) },
+      perform: actions.taskAction.map { perform in { id, kind in perform(run.id, id, kind) } })
   }
 }
 
