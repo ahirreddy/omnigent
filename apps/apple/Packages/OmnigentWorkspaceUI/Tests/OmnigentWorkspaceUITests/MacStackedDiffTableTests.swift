@@ -33,6 +33,82 @@
       #expect(table.rows(in: table.visibleRect).location == 0)
     }
 
+    @Test func contextButtonsKeepKeyboardFocusAndUseRefreshedActions() async throws {
+      let path = "Review.swift"
+      let hunks = [4, 21].map { index in
+        SampleDiffs.Hunk(old: UInt64(index), new: UInt64(index), lines: [.added("Edited \(index)")])
+      }
+      let file = SampleDiffs.diff(path: path, hunks: hunks)
+      var content = StackedDiffContent(files: [.init(diff: file)])
+      content.context[path] = DiffContextState(lines: (1...50).map { "Line \($0)" })
+      var actions = StackedDiffActions()
+      var called: [DiffExpansion] = []
+      actions.expand = { _, _, _ in Issue.record("A refreshed gap kept an old action") }
+      let window = OffscreenWindow(
+        StackedDiffList(content: content, actions: actions), width: 360, height: 420)
+      defer { window.close() }
+      await window.settleTasks()
+      let button = try #require(
+        window.allViews.compactMap { $0 as? MacDiffExpansionButton }.first {
+          $0.gap?.index == 1 && $0.direction == .below && !$0.isHidden
+        })
+      #expect(button.accessibilityLabel() == "Show lines below")
+      #expect(button.accessibilityRole() == .button)
+      #expect(button.toolTip == "Show 10 more lines below")
+      #expect(window.window.makeFirstResponder(button))
+      actions.expand = { clicked, gap, direction in
+        #expect(clicked == path && gap.index == 1)
+        called.append(direction)
+      }
+      content.annotations.selection = DiffLineSelection(
+        path: path, side: .new, start: 4, end: 4, hunk: 0)
+      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      await window.settleTasks()
+      #expect(window.window.firstResponder === button)
+      try window.press(keyCode: 49, characters: " ")
+      #expect(called == [.below])
+      #expect(button.accessibilityPerformPress())
+      try window.click(button)
+      #expect(called == [.below, .below, .below])
+      content.context[path]?.isLoading = true
+      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      await window.settleTasks()
+      #expect(button.isHidden && !button.accessibilityPerformPress())
+      #expect(window.allViews.contains { $0 is NSProgressIndicator && !$0.isHidden })
+    }
+
+    @Test func contextLabelsRemainSelectableAcrossARefreshAndNarrowResize() async throws {
+      let path = "Source.swift"
+      let diff = SampleDiffs.diff(
+        path: path, hunks: [.init(old: 4, new: 4, lines: [.added("Code")])])
+      var content = StackedDiffContent(files: [.init(diff: diff)])
+      var actions = StackedDiffActions()
+      actions.expand = { _, _, _ in }
+      let window = OffscreenWindow(
+        StackedDiffList(content: content, actions: actions), width: 540, height: 200)
+      defer { window.close() }
+      await window.settleTasks()
+      let label = try #require(
+        window.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.isSelectable && $0.stringValue.contains("3 unchanged lines")
+        })
+      label.selectText(nil)
+      let editor = try #require(label.currentEditor() as? NSTextView)
+      editor.setSelectedRange(NSRange(location: 0, length: 2))
+      content.context[path] = DiffContextState()
+      content.context[path]?.failure = "Could not read the file"
+      window.window.setContentSize(NSSize(width: 280, height: 200))
+      window.host.rootView = StackedDiffList(content: content, actions: actions)
+      await window.settleTasks()
+      #expect(
+        label.currentEditor() === editor
+          && editor.selectedRange() == NSRange(location: 0, length: 2))
+      #expect(
+        window.allViews.compactMap { $0 as? NSTextField }.contains {
+          $0.stringValue == "Could not read the file" && !$0.isHidden && $0.frame.width > 0
+        })
+    }
+
     @Test func editingAnInlineCommentSurvivesAHeaderUpdate() async throws {
       let path = "Source.swift"
       let file = SampleDiffs.diff(

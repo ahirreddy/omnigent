@@ -3,12 +3,13 @@
   import SwiftUI
 
   enum MacStackedCellKind: String {
-    case unified, split, review
+    case unified, split, context, review
 
     init(_ row: StackedDiffRow) {
       switch row {
       case .line: self = .unified
       case .split: self = .split
+      case .gap, .hunk: self = .context
       default: self = .review
       }
     }
@@ -17,6 +18,7 @@
       switch self {
       case .unified: MacStackedCodeCell(face: MacPatchLineView())
       case .split: MacStackedCodeCell(face: PatchPair())
+      case .context: MacStackedContextCell()
       case .review: MacStackedReviewCell()
       }
     }

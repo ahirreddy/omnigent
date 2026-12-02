@@ -174,3 +174,47 @@ nonisolated public enum DiffContext {
     gap.count.map { max($0 - (reveal?.top ?? 0) - (reveal?.bottom ?? 0), 0) }
   }
 }
+
+/// The diff context label and expansion directions shared by the patch views.
+nonisolated struct DiffGapPresentation: Equatable {
+  let label: String
+  let expansions: [DiffExpansion]
+
+  init(gap: DiffGap, header: String?, hidden: Int?) {
+    let count =
+      hidden.map { $0 == 1 ? "1 unchanged line" : "\($0) unchanged lines" }
+      ?? "Unchanged lines below"
+    label = [header, count].compactMap(\.self).joined(separator: "  ")
+    var directions: [DiffExpansion] = []
+    if gap.index > 0 { directions.append(.below) }
+    if header != nil { directions.append(.above) }
+    if hidden != nil { directions.append(.all) }
+    expansions = directions
+  }
+}
+
+extension DiffExpansion {
+  var symbol: String {
+    switch self {
+    case .above: "chevron.up"
+    case .below: "chevron.down"
+    case .all: "arrow.up.and.down"
+    }
+  }
+
+  var label: String {
+    switch self {
+    case .above: "Show lines above"
+    case .below: "Show lines below"
+    case .all: "Show all lines"
+    }
+  }
+
+  var help: String {
+    switch self {
+    case .above: "Show \(DiffContextState.step) more lines above"
+    case .below: "Show \(DiffContextState.step) more lines below"
+    case .all: "Show all hidden lines"
+    }
+  }
+}

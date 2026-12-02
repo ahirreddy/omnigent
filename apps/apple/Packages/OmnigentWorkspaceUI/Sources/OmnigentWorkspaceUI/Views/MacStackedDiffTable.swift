@@ -189,6 +189,8 @@
         if let width = code.sourceWidth, extent.includeVisible(width) {
           DispatchQueue.main.async { [weak self] in self?.sizeColumn() }
         }
+      } else if let context = cell as? MacStackedContextCell {
+        context.show(entry.row, model: model, environment: environment)
       } else if let hosted = cell as? MacStackedReviewCell {
         hosted.show(entry, model: model, environment: environment)
       }

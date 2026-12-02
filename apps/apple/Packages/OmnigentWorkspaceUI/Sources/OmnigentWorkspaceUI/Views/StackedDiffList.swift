@@ -274,7 +274,7 @@ private struct DiffGapRow: View {
       } else if state?.isLoading == true {
         ProgressView().controlSize(.mini)
       }
-      Text(label)
+      Text(presentation.label)
         .font(WorkspaceTheme.gutter)
         .foregroundStyle(.secondary)
         .lineLimit(1)
@@ -288,45 +288,18 @@ private struct DiffGapRow: View {
     .background(WorkspaceTheme.hunkBackground(scheme))
   }
 
-  private var label: String {
-    // The last gap's length is known once the file's text is read.
-    let count =
-      hidden.map { $0 == 1 ? "1 unchanged line" : "\($0) unchanged lines" }
-      ?? "Unchanged lines below"
-    return [header, count].compactMap(\.self).joined(separator: "  ")
+  private var presentation: DiffGapPresentation {
+    DiffGapPresentation(gap: gap, header: header, hidden: hidden)
   }
 
-  /// The first gap grows only upward, the last only downward.
-  @ViewBuilder private func buttons(_ expand: @escaping @MainActor (DiffExpansion) -> Void)
-    -> some View
-  {
-    let leading = gap.index == 0
-    let trailing = header == nil
-    Group {
-      if !leading {
-        Button {
-          expand(.below)
-        } label: {
-          Image(systemName: "chevron.down").accessibilityLabel("Show lines below")
-        }
-        .help("Show \(DiffContextState.step) more lines below")
+  private func buttons(_ expand: @escaping @MainActor (DiffExpansion) -> Void) -> some View {
+    ForEach(presentation.expansions, id: \.self) { expansion in
+      Button {
+        expand(expansion)
+      } label: {
+        Image(systemName: expansion.symbol).accessibilityLabel(expansion.label)
       }
-      if !trailing {
-        Button {
-          expand(.above)
-        } label: {
-          Image(systemName: "chevron.up").accessibilityLabel("Show lines above")
-        }
-        .help("Show \(DiffContextState.step) more lines above")
-      }
-      if hidden != nil {
-        Button {
-          expand(.all)
-        } label: {
-          Image(systemName: "arrow.up.and.down").accessibilityLabel("Show all lines")
-        }
-        .help("Show all hidden lines")
-      }
+      .help(expansion.help)
     }
     .buttonStyle(.borderless)
     .font(.caption)

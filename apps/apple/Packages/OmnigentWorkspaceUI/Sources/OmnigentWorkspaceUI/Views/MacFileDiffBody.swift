@@ -261,51 +261,6 @@
     }
   }
 
-  private final class PatchHeader: NSView {
-    private let label = NSTextField(labelWithString: "")
-    private var fill = NSColor.clear
-    private var rightToLeft = false
-    var isCurrent = false { didSet { needsDisplay = true } }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      label.textColor = .secondaryLabelColor
-      label.isSelectable = true
-      label.maximumNumberOfLines = 1
-      label.lineBreakMode = .byTruncatingTail
-      addSubview(label)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func show(_ title: String, current: Bool, scheme: ColorScheme, rightToLeft: Bool) {
-      isCurrent = current
-      fill = NSColor(WorkspaceTheme.hunkBackground(scheme))
-      self.rightToLeft = rightToLeft
-      label.font = CodeTypography.shared.nativeFont(size: 11)
-      label.alignment = rightToLeft ? .right : .left
-      label.stringValue = title
-      needsLayout = true
-    }
-
-    override func layout() {
-      super.layout()
-      let height = label.intrinsicContentSize.height
-      label.frame = CGRect(
-        x: 10, y: floor(bounds.midY - height / 2), width: max(0, bounds.width - 20), height: height)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      fill.setFill()
-      dirtyRect.fill()
-      if isCurrent {
-        NSColor.controlAccentColor.setFill()
-        CGRect(x: rightToLeft ? bounds.maxX - 3 : 0, y: 0, width: 3, height: bounds.height).fill()
-      }
-    }
-  }
-
   final class PatchPair: NSView {
     let left = MacPatchLineView()
     let right = MacPatchLineView()
