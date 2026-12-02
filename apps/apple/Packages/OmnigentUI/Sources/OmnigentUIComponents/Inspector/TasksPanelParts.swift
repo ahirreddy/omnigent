@@ -26,6 +26,12 @@ extension TaskDetailLine {
 /// attempt.
 struct TaskHistoryView: View {
   let row: TaskRowState
+  #if os(macOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.legibilityWeight) private var weight
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  #endif
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
@@ -40,29 +46,15 @@ struct TaskHistoryView: View {
       if row.history.isEmpty {
         Text("Nothing recorded yet.").foregroundStyle(Theme.secondary)
       } else {
-        ForEach(row.history) { entry in
-          if entry.restarted {
-            HStack(spacing: Theme.Spacing.small) {
-              Rectangle().fill(.separator).frame(height: 1)
-              Text("Restarted").font(.caption2).foregroundStyle(Theme.secondary)
-              Rectangle().fill(.separator).frame(height: 1)
-            }
+        #if os(macOS)
+          if direction == .leftToRight, typeSize == .large, weight != .bold, !voiceOver {
+            MacTaskHistoryEvents(entries: row.history)
+          } else {
+            TaskHistoryEventRows(entries: row.history)
           }
-          HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-            Circle()
-              .fill(TaskStyle.segment(entry.state))
-              .frame(width: 6, height: 6)
-              .accessibilityHidden(true)
-            Text(
-              "\(Text(entry.label).foregroundStyle(ThemeColor.primary))\(entry.text.map { " \u{00B7} \($0)" } ?? "")"
-            )
-            .foregroundStyle(Theme.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(entry.date.formatted(date: .omitted, time: .shortened))
-              .monospacedDigit()
-              .foregroundStyle(Theme.secondary)
-          }
-        }
+        #else
+          TaskHistoryEventRows(entries: row.history)
+        #endif
       }
     }
     .font(.caption)
@@ -70,6 +62,37 @@ struct TaskHistoryView: View {
     .background(.quinary, in: RoundedRectangle(cornerRadius: Theme.Radius.small))
     .accessibilityElement(children: .contain)
     .accessibilityLabel("\(row.name) history")
+  }
+
+}
+
+struct TaskHistoryEventRows: View {
+  let entries: [TaskHistoryLine]
+
+  var body: some View {
+    ForEach(entries) { entry in
+      if entry.restarted {
+        HStack(spacing: Theme.Spacing.small) {
+          Rectangle().fill(.separator).frame(height: 1)
+          Text("Restarted").font(.caption2).foregroundStyle(Theme.secondary)
+          Rectangle().fill(.separator).frame(height: 1)
+        }
+      }
+      HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+        Circle()
+          .fill(TaskStyle.segment(entry.state))
+          .frame(width: 6, height: 6)
+          .accessibilityHidden(true)
+        Text(
+          "\(Text(entry.label).foregroundStyle(ThemeColor.primary))\(entry.detailSuffix)"
+        )
+        .foregroundStyle(Theme.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Text(entry.timeText)
+          .monospacedDigit()
+          .foregroundStyle(Theme.secondary)
+      }
+    }
   }
 }
 

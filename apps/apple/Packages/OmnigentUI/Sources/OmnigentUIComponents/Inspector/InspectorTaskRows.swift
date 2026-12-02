@@ -85,3 +85,8 @@ struct InspectorTaskAppearance: Equatable {
     self.flashed = flashed
   }
 }
+
+extension TaskHistoryLine {
+  var detailSuffix: String { text.map { " · \($0)" } ?? "" }
+  var timeText: String { date.formatted(date: .omitted, time: .shortened) }
+}
