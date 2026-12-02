@@ -3,13 +3,9 @@ public import SwiftUI
 extension TabsState {
   /// Matching cards keep their strip order so a search can also be used to rearrange them.
   func overviewTabs(matching query: String) -> [TabItemState] {
-    let tokens = query.split(whereSeparator: \.isWhitespace).map { QuickPickField.fold(String($0)) }
-    guard !tokens.isEmpty else { return tabs }
-    return tabs.filter { tab in
-      let fields = [tab.displayTitle, tab.subtitle, tab.link?.absoluteString, tab.kind.label]
-        .compactMap(\.self).map { QuickPickField($0, weight: 1, strategy: .fuzzy) }
-      return tokens.allSatisfy { token in fields.contains { $0.match(token) != nil } }
-    }
+    let query = TabOverviewQuery(query)
+    guard !query.isEmpty else { return tabs }
+    return tabs.filter { query.matches(TabOverviewQuery.fields(for: $0)) }
   }
 
   /// Moves a tab within its pinned group and pane, preserving the current selection.

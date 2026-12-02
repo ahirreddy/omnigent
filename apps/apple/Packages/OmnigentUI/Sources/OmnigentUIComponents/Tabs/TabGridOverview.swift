@@ -28,6 +28,7 @@
     private var searchCoordinator: SearchField.Coordinator?
     private var presentation: TabGridOverview?
     private var environment = EnvironmentValues()
+    private var searchIndex = TabOverviewSearchIndex()
     private var query = ""
     private var matches: [TabItemState] = []
     private var isClosing = false
@@ -59,14 +60,17 @@
       let changed = presentation?.state.tabs != next.state.tabs
       self.environment = environment
       presentation = next
-      if changed { matches = next.state.overviewTabs(matching: query) }
+      if changed {
+        searchIndex.replaceTabs(next.state.tabs)
+        matches = searchIndex.matches(query)
+      }
       refresh(next)
     }
 
     private func search(_ query: String) {
       guard query != self.query, let presentation else { return }
       self.query = query
-      matches = presentation.state.overviewTabs(matching: query)
+      matches = searchIndex.matches(query)
       refresh(presentation)
     }
 

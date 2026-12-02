@@ -45,6 +45,17 @@ struct TabGridOrderTests {
     #expect(state.overviewMoveIndex(for: "first", onto: "second") == 2)
     #expect(state.overviewMoveIndex(for: "second", onto: "first") == 0)
     #expect(state.selectedID == "hidden")
+    #if os(iOS)
+      var index = TabOverviewSearchIndex()
+      index.replaceTabs(state.tabs)
+      for query in ["", "rsm design", "Résumé", "terminal", "missing"] {
+        #expect(index.matches(query) == state.overviewTabs(matching: query))
+      }
+      first.title = "Renamed"
+      index.replaceTabs([second, first])
+      #expect(index.matches("rsm").map(\.id) == ["second"])
+      #expect(index.matches("renamed").map(\.id) == ["first"])
+    #endif
   }
 
   @Test(
