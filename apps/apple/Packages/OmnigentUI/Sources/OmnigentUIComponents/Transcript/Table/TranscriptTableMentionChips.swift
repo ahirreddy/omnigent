@@ -30,7 +30,7 @@
       for mention in mentions {
         _ = cursor.place(MentionChip.layout(mention, width: width).size)
       }
-      return cursor.size
+      return CGSize(width: cursor.size.width, height: ceil(cursor.size.height))
     }
 
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
@@ -64,14 +64,14 @@
         chip.show(mention, line: layout.line, foreground: foreground, background: background)
         if chip.frame != frame { chip.frame = frame }
       }
-      idealSize = cursor.size
+      idealSize = CGSize(width: cursor.size.width, height: ceil(cursor.size.height))
     }
   }
 
   private final class MentionChip: NSView {
     private static let font = NSFont.preferredFont(forTextStyle: .caption1)
     private static let textHeight = ceil(font.ascender - font.descender + font.leading)
-    private static let baseline = ceil(font.ascender + font.leading / 2)
+    private static let baseline = NSLayoutManager().defaultBaselineOffset(for: font)
     private static let attributes: [NSAttributedString.Key: Any] = [
       .font: font, .init(kCTForegroundColorFromContextAttributeName as String): true,
     ]
@@ -112,12 +112,18 @@
           available > 0 ? CTLineCreateTruncatedLine(line, available, .middle, ellipsis) : nil
         used = visible.map { CTLineGetTypographicBounds($0, nil, nil, nil) } ?? available
       }
-      // Label aligns the symbol and caption at their first text baseline.
-      let lineHeight = max(textHeight, baseline + (symbol?.alignmentRect.minY ?? 0))
+      let glyphTop = top(of: symbol)
+      let lineHeight = max(textHeight, glyphTop + (symbol?.size.height ?? 0)) - min(0, glyphTop)
       let size = CGSize(
         width: min(max(0, width), ceil(insets + used)),
         height: lineHeight + 2 * Theme.Spacing.tiny)
       return (size, visible)
+    }
+
+    /// Label centers the symbol's alignment rect on the caption's capital letters.
+    private static func top(of symbol: NSImage?) -> CGFloat {
+      guard let symbol else { return 0 }
+      return baseline - font.capHeight / 2 - (symbol.size.height - symbol.alignmentRect.midY)
     }
 
     private static func symbol(for mention: UserPrompt.Mention) -> NSImage? {
@@ -144,10 +150,11 @@
       let radius = bounds.height / 2
       background.setFill()
       NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+      let glyphTop = Self.top(of: glyph)
+      let textTop = Theme.Spacing.tiny - min(0, glyphTop)
       if let glyph {
         let rect = CGRect(
-          x: Theme.Spacing.small,
-          y: Theme.Spacing.tiny + Self.baseline - glyph.size.height + glyph.alignmentRect.minY,
+          x: Theme.Spacing.small, y: textTop + glyphTop,
           width: glyph.size.width, height: glyph.size.height)
         glyph.draw(
           in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
@@ -156,7 +163,7 @@
       let leading = 2 * Theme.Spacing.small + (glyph?.size.width ?? 0)
       guard let line, let graphics = NSGraphicsContext.current?.cgContext else { return }
       graphics.saveGState()
-      graphics.translateBy(x: leading, y: Theme.Spacing.tiny + Self.baseline)
+      graphics.translateBy(x: leading, y: textTop + Self.baseline)
       graphics.scaleBy(x: 1, y: -1)
       graphics.textMatrix = .identity
       graphics.textPosition = .zero
