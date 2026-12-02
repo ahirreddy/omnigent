@@ -86,6 +86,10 @@
       table.setContentOffset(CGPoint(x: 0, y: top), animated: false)
       await screen.settle()
       let cell = try #require(table.cellForRow(at: target))
+      #expect(table.delegate?.tableView?(table, canFocusRowAt: target) == true)
+      let preferred = try #require(
+        table.delegate?.indexPathForPreferredFocusedView?(in: table))
+      #expect(table.indexPathsForVisibleRows?.contains(preferred) == true)
       #expect(
         cell.accessibilityIdentifier == "subagent-cost" && cell.accessibilityLabel == "Agent 60")
       #expect(cell.accessibilityValue == "Estimated cost ~$0.10")

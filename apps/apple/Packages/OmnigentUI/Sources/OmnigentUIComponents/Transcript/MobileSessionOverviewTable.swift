@@ -139,6 +139,14 @@
         return nil
       }
 
+      override func tableView(_ tableView: UITableView, canFocusRowAt index: IndexPath) -> Bool {
+        true
+      }
+
+      override func indexPathForPreferredFocusedView(in tableView: UITableView) -> IndexPath? {
+        tableView.indexPathsForVisibleRows?.first
+      }
+
       override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
       override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         sections[section].count
