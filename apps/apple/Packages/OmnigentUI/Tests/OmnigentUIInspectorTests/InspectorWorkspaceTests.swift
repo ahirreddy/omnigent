@@ -86,7 +86,9 @@
   extension OffscreenWindow {
     var inspectorControlFrames: [CGRect] {
       controlFrames(including: {
-        $0 is NSButton && $0.accessibilityIdentifier().hasPrefix("inspector-tab-")
+        $0 is NSButton
+          && ($0.accessibilityIdentifier().hasPrefix("inspector-tab-")
+            || $0.accessibilityIdentifier() == "inspector-full-screen")
       })
     }
 

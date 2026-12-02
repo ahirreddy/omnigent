@@ -75,16 +75,14 @@
       // The cover's own Files tab is at the window's left, over the conversation.
       #expect(screen.inspectorControlFrames.first?.minX == 10)
       #expect(screen.sideColumnCollapsed)
-      // Reading asks the new cover for its labels; they're there by the next read.
-      _ = try screen.shownText()
       screen.settle(0.3)
-      #expect(try screen.shows("Exit full screen"))
+      #expect(screen.inspectorFullScreen?.accessibilityLabel() == "Exit full screen")
 
       host.isPresented = false
       screen.settle(0.3)
       host.isPresented = true
       screen.settle(0.3)
-      #expect(try !screen.shows("Exit full screen"))
+      #expect(screen.inspectorFullScreen?.accessibilityLabel() == "Full screen")
     }
 
     @Test("Shift-Command-F opens the panel on Search from wherever it was")

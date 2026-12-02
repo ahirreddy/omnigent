@@ -62,6 +62,30 @@
       return try openMenu(CGPoint(x: frame.midX, y: frame.midY))
     }
 
+    /// Captures and dismisses the menu opened by a keyboard or accessibility action.
+    func menuOpened(perform: () throws -> Void) rethrows -> NSMenu? {
+      nonisolated(unsafe) var opened: NSMenu?
+      let center = NotificationCenter.default
+      let token = center.addObserver(
+        forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+      ) { note in
+        nonisolated(unsafe) let menu = note.object as? NSMenu
+        unsafe opened = menu
+        let tracking = CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString)
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), tracking.rawValue) {
+          MainActor.assumeIsolated { unsafe menu?.cancelTrackingWithoutAnimation() }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+      }
+      defer { center.removeObserver(token) }
+      try perform()
+      let deadline = ProcessInfo.processInfo.systemUptime + 1
+      while unsafe opened == nil, ProcessInfo.processInfo.systemUptime < deadline {
+        MainLoop.run(for: 0.02)
+      }
+      return unsafe opened
+    }
+
     /// Hovers a list row: it hosts its content in its own hosting view, which tracks by itself.
     func hoverRow(_ row: Int) throws {
       let point = try center(ofRow: row)

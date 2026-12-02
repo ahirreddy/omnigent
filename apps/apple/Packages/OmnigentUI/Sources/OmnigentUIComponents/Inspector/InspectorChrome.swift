@@ -216,77 +216,70 @@ struct InspectorTrailingControls: View {
 
   var body: some View {
     let openNew = openNewSections?() ?? []
-    HStack(spacing: Theme.Spacing.tiny) {
-      if !openNew.isEmpty {
-        Menu {
-          ForEach(openNew) { section in
-            Section {
-              ForEach(section.items) { item in
-                Button(item.title, systemImage: item.systemImage, action: item.action)
-                  .disabled(!item.isEnabled)
-              }
-            } header: {
-              if let title = section.title { Text(title) }
-            }
-          }
-        } label: {
-          Label("Open new", systemImage: "plus")
-        }
-        .help("Open new")
-        .accessibilityIdentifier("inspector-open-new")
-      }
-      if let documents, !documents.tabs.isEmpty {
-        Menu {
-          Section("Panels") {
-            ForEach(panels) { panel in
-              Button(label(panel), systemImage: panel.systemImage) { select(panel) }
-            }
-          }
-          Section("Open Files") {
-            ForEach(documents.tabs) { tab in
-              Toggle(
-                tab.detail,
-                isOn: Binding(
-                  get: { documents.selected == tab.id }, set: { _ in documents.select(tab.id) }))
-            }
-          }
-        } label: {
-          Label("Select panel", systemImage: "chevron.down")
-        }
-        .help("Select panel")
-        .accessibilityIdentifier("inspector-select-panel")
-      }
-      if let maximized {
-        Button {
-          maximized.wrappedValue.toggle()
-        } label: {
-          Label(
-            maximized.wrappedValue ? "Exit full screen" : "Full screen",
-            systemImage: maximized.wrappedValue
-              ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-        }
-        .buttonStyle(.borderless)
-        .help(fullScreenHelp(maximized.wrappedValue))
-        .accessibilityIdentifier("inspector-full-screen")
-      }
-    }
-    .labelStyle(.iconOnly)
-    .menuIndicator(.hidden)
     #if os(macOS)
-      .menuStyle(.borderlessButton)
+      macControls(openNew)
+    #else
+      HStack(spacing: Theme.Spacing.tiny) {
+        if !openNew.isEmpty {
+          Menu {
+            ForEach(openNew) { section in
+              Section {
+                ForEach(section.items) { item in
+                  Button(item.title, systemImage: item.systemImage, action: item.action)
+                    .disabled(!item.isEnabled)
+                }
+              } header: {
+                if let title = section.title { Text(title) }
+              }
+            }
+          } label: {
+            Label("Open new", systemImage: "plus")
+          }
+          .help("Open new")
+          .accessibilityIdentifier("inspector-open-new")
+        }
+        if let documents, !documents.tabs.isEmpty {
+          Menu {
+            Section("Panels") {
+              ForEach(panels) { panel in
+                Button(label(panel), systemImage: panel.systemImage) { select(panel) }
+              }
+            }
+            Section("Open Files") {
+              ForEach(documents.tabs) { tab in
+                Toggle(
+                  tab.detail,
+                  isOn: Binding(
+                    get: { documents.selected == tab.id }, set: { _ in documents.select(tab.id) }))
+              }
+            }
+          } label: {
+            Label("Select panel", systemImage: "chevron.down")
+          }
+          .help("Select panel")
+          .accessibilityIdentifier("inspector-select-panel")
+        }
+        if let maximized {
+          Button {
+            maximized.wrappedValue.toggle()
+          } label: {
+            Label(
+              maximized.wrappedValue ? "Exit full screen" : "Full screen",
+              systemImage: maximized.wrappedValue
+                ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+          }
+          .buttonStyle(.borderless)
+          .help(maximized.wrappedValue ? "Exit full screen" : "Full screen")
+          .accessibilityIdentifier("inspector-full-screen")
+        }
+      }
+      .labelStyle(.iconOnly)
+      .menuIndicator(.hidden)
+      .foregroundStyle(ThemeColor.mutedText)
+      .fixedSize()
     #endif
-    .foregroundStyle(ThemeColor.mutedText)
-    .fixedSize()
   }
 
-  /// The full-screen toggle's tooltip; a file in full screen also leaves it on Escape (Mac).
-  private func fullScreenHelp(_ isMaximized: Bool) -> String {
-    guard isMaximized else { return "Full screen" }
-    #if os(macOS)
-      if documents?.selected != nil { return "Exit full screen (Esc)" }
-    #endif
-    return "Exit full screen"
-  }
 }
 
 /// The files and diffs open as tabs, each with a close button, scrolling sideways when they

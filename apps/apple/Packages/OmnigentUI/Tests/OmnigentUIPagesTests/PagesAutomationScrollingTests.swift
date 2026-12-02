@@ -89,7 +89,8 @@ struct PagesAutomationScrollingTests {
         #expect(primary.accessibilityPerformPress())
         let button = try screen.accessibilityElement("automation-menu-job-121")
         #expect(button.value(forKey: "accessibilityLabel") as? String == "Actions for Task 121")
-        let menu = try #require(pressMenu(button))
+        let control = try #require(button as? any NSAccessibilityProtocol)
+        let menu = try #require(screen.menuOpened { _ = control.accessibilityPerformPress() })
         try screen.choose("Run now", in: menu)
         #expect(try screen.accessibilityFrame("automation-schedule-job-121").width > 0)
         #expect(try screen.accessibilityFrame("automation-paused-job-122").width > 0)
@@ -105,30 +106,6 @@ struct PagesAutomationScrollingTests {
       #expect(!edit.isEnabled && edit.accessibilityHelp() == OwnerOnlyReason.edit)
       let busy = try #require(cards.first { $0.accessibilityIdentifier() == "automation-job-124" })
       #expect(!busy.menuButton.isEnabled && busy.actionMenu() == nil)
-    }
-
-    private func pressMenu(_ element: NSObject) -> NSMenu? {
-      guard let control = element as? any NSAccessibilityProtocol else { return nil }
-      nonisolated(unsafe) var opened: NSMenu?
-      let center = NotificationCenter.default
-      let token = center.addObserver(
-        forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
-      ) { note in
-        nonisolated(unsafe) let menu = note.object as? NSMenu
-        unsafe opened = menu
-        let tracking = CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString)
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), tracking.rawValue) {
-          MainActor.assumeIsolated { unsafe menu?.cancelTrackingWithoutAnimation() }
-        }
-        CFRunLoopWakeUp(CFRunLoopGetMain())
-      }
-      defer { center.removeObserver(token) }
-      _ = control.accessibilityPerformPress()
-      let deadline = ProcessInfo.processInfo.systemUptime + 1
-      while unsafe opened == nil, ProcessInfo.processInfo.systemUptime < deadline {
-        MainLoop.run(for: 0.02)
-      }
-      return unsafe opened
     }
 
     @Test("Reused Mac cards perform the current action and keep owner, trigger and busy rules")
