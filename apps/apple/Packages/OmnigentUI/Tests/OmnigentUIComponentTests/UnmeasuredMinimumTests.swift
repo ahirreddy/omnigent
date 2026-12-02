@@ -32,6 +32,39 @@ struct UnmeasuredMinimumTests {
 #if os(macOS)
   extension UnmeasuredMinimumTests {
     @MainActor
+    @Test("Sizing a conversation viewport defers its field measurement until placement")
+    func tabViewportSizing() throws {
+      let measurements = Measurements()
+      let view = InputField(measurements: measurements).holdsSizeWhileTabHidden()
+      let controller = NSHostingController(rootView: view)
+      for width in [640, 384, 700, 410] {
+        let proposed = CGSize(width: width, height: 320)
+        #expect(controller.sizeThatFits(in: proposed) == proposed)
+      }
+      #expect(measurements.probes == 0)
+      let screen = OffscreenWindow(view, width: 410, height: 320)
+      defer { screen.close() }
+      let field = try #require(screen.allViews.compactMap { $0 as? NSTextField }.first)
+      #expect(measurements.probes > 0)
+      #expect(field.frame.size == CGSize(width: 410, height: 320))
+      try screen.click(field)
+      #expect(field.currentEditor() != nil)
+    }
+
+    @MainActor
+    @Test("A tab with an unspecified axis can still report its content’s ideal size")
+    func tabViewportIntrinsicSize() {
+      let ideal = CGSize(width: 180, height: 48)
+      let content = Color.clear.frame(width: ideal.width, height: ideal.height)
+        .holdsSizeWhileTabHidden()
+      for horizontal in [true, false] {
+        let controller = NSHostingController(
+          rootView: content.fixedSize(horizontal: horizontal, vertical: !horizontal))
+        #expect(controller.sizeThatFits(in: CGSize(width: 500, height: 300)) == ideal)
+      }
+    }
+
+    @MainActor
     @Test("Probing column alignment leaves its field unmeasured until it actually appears")
     func alignmentSizing() throws {
       let measurements = Measurements()

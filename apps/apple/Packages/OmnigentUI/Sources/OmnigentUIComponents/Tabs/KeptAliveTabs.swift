@@ -257,8 +257,23 @@ extension View {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
       LayoutTally.count(isHidden ? "hidden tab measure" : "shown tab measure")
       let offered = proposal.replacingUnspecifiedDimensions()
-      return isHidden ? offered : subviews.first?.sizeThatFits(proposal) ?? offered
+      // The window and its inspector place tab content in a fixed viewport.
+      if isHidden || (proposal.width?.isFinite == true && proposal.height?.isFinite == true) {
+        return offered
+      }
+      return subviews.first?.sizeThatFits(proposal) ?? offered
     }
+
+    // Guides inside the transcript align its controls within the viewport.
+    func explicitAlignment(
+      of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+      subviews: Subviews, cache: inout ()
+    ) -> CGFloat? { nil }
+
+    func explicitAlignment(
+      of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+      subviews: Subviews, cache: inout ()
+    ) -> CGFloat? { nil }
 
     func placeSubviews(
       in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
