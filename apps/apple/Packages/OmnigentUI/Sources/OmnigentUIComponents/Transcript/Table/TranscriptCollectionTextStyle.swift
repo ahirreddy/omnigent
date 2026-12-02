@@ -131,7 +131,7 @@
         ?? TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
       let drawn = made.flatMap { message in
         if message.usesProseEditor { return message.supportsProseEditor ? message : nil }
-        return Self.draws(message) ? message : nil
+        return Self.draws(message) || message.hasTrailingFigures ? message : nil
       }
       messages[row.id] = (version, drawn)
       return drawn
@@ -315,6 +315,7 @@
     func measuredHeight(
       of message: TranscriptTableTextMessage, width: CGFloat, draws: Bool = false
     ) -> CGFloat? {
+      guard message.usesDrawingHeight else { return nil }
       let textWidth = self.textWidth(of: message, width: width)
       guard let document = document(for: message), canDraw(document, width: textWidth) else {
         return nil

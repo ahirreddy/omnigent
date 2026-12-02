@@ -9,7 +9,7 @@
     let button = UIButton(configuration: .plain())
     private let tooltip = UIToolTipInteraction()
     private let rule = UIView()
-    private let details = TranscriptCollectionDisclosureContent()
+    private let details = TranscriptCollectionHostedContent()
     private var items: [TranscriptItem] = []
     private var decorations: [String: MessageDecoration] = [:]
     private var title = ""

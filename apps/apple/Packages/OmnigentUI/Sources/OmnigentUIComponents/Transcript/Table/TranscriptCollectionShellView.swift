@@ -15,7 +15,7 @@
     private var expanded = false
     private var styleSerial = -1
     private var clock: Task<Void, Never>?
-    private let details = TranscriptCollectionDisclosureContent()
+    private let details = TranscriptCollectionHostedContent()
     private var height: CGFloat = 0
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .native(.tools) }

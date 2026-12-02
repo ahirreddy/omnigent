@@ -38,7 +38,7 @@
       override var isFlipped: Bool { true }
     #else
       private let outline = UIView()
-      private let rich = TranscriptCollectionDisclosureContent()
+      private let rich = TranscriptCollectionHostedContent()
       var sizeChanged: ((any TranscriptCollectionRowView) -> Void)?
     #endif
 

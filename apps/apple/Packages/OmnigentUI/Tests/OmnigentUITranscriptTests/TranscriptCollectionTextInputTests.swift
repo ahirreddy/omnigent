@@ -129,4 +129,75 @@
       #expect(elements.contains { ($0 as? UIView) === controls })
     }
   }
+
+  extension TranscriptCollectionTextInputTests {
+    @Test(
+      "A historical answer keeps its figure below the linked prose and reuses the correct actions")
+    func trailingFigures() async throws {
+      var opened: [URL] = []
+      let style = textRowStyle { values in
+        values.accessibilityEnabled = true
+        values.openURL = OpenURLAction {
+          opened.append($0)
+          return .handled
+        }
+      }
+      let diagram = "\n\n```mermaid\ngraph TD\n  A --> B\n```"
+      let first = TranscriptFixture.answer(
+        "figures", "Read [this](https://example.com/a).\n\n$$\nx^2\n$$" + diagram)
+      let (view, window) = try shownTextRow(first, style: style)
+      defer { window.close() }
+      view.sizeChanged = { $0.frame.size.height = $0.idealHeight(at: textRowWidth) }
+      await window.settle()
+      let figures = try #require(view.figures)
+      let run = try #require(view.runView)
+      #expect(figures.bounds.height > 0)
+      #expect(abs(figures.frame.minY - run.frame.maxY) < 1)
+      #expect(view.idealHeight(at: textRowWidth) >= figures.frame.maxY + Theme.Spacing.row)
+      try await exerciseDiagramControls(window)
+      let area = try #require(run.raster.links.first)
+      run.tap(at: CGPoint(x: area.rect.midX, y: area.rect.midY + run.raster.topInset))
+      #expect(opened.map(\.lastPathComponent) == ["a"])
+      run.beginSelecting(at: CGPoint(x: 8, y: run.raster.topInset + 3))
+      #expect(run.live != nil)
+
+      let next = TranscriptFixture.answer(
+        "more-figures", "[Another](https://example.com/b)" + diagram)
+      view.show(textRow(next), version: 0, width: textRowWidth)
+      #expect(view.figures === figures)
+      #expect(run.live == nil)
+      let replacement = try #require(view.runView)
+      let elements = (replacement.accessibilityElements ?? []).compactMap {
+        $0 as? MessageTextRunElement
+      }
+      let link = try #require(elements.first { $0.accessibilityTraits.contains(.link) })
+      #expect(link.accessibilityActivate())
+      #expect(opened.map(\.lastPathComponent) == ["a", "b"])
+      view.show(
+        textRow(TranscriptFixture.answer("plain", "Finished.")), version: 0, width: textRowWidth)
+      #expect(view.figures == nil)
+      #expect(figures.superview == nil)
+    }
+
+    private func exerciseDiagramControls(_ window: InProcessWindow) async throws {
+      let deadline = ContinuousClock.now + .seconds(8)
+      while !window.shows("Show Code"), ContinuousClock.now < deadline {
+        await window.settle()
+      }
+      #expect(window.labels.first == "Read this.")
+      #expect(window.shows("View Full Size"))
+      #expect(window.shows("Copy code"))
+      try await window.activate("Show Code")
+      #expect(window.shows("Show Diagram"))
+      try await window.activate("Show Diagram")
+      #expect(window.shows("Show Code"))
+      try await window.activate("Copy code")
+      #expect(UIPasteboard.general.string == "graph TD\n  A --> B")
+      try await window.activate("View Full Size")
+      await window.settle(.milliseconds(350))
+      let modal = try #require(window.controller.presentedViewController)
+      modal.dismiss(animated: false)
+      await window.settle()
+    }
+  }
 #endif

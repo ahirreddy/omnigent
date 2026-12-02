@@ -2,9 +2,9 @@
   import SwiftUI
   import UIKit
 
-  /// Measures the hosted details of an open disclosure. Closed rows keep no content view.
+  /// Measures a hosted part of a native row and reports changes after its content appears.
   @MainActor
-  final class TranscriptCollectionDisclosureContent {
+  final class TranscriptCollectionHostedContent {
     private var view: (any UIView & UIContentView)?
     private var revision = 0
     private(set) var height: CGFloat = 0

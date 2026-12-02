@@ -85,9 +85,10 @@
       #expect(!draws(complex))
       #expect(
         draws(TranscriptFixture.answer("last", "Done"), MessageDecoration(showsActions: true)))
-      // Display math and a diagram are blocks only SwiftUI draws.
-      #expect(!draws(TranscriptFixture.answer("math", "Cost:\n\n$$\nT(n) = n\n$$")))
+      // A trailing figure leaves the answer's prose selectable in its native row.
+      #expect(draws(TranscriptFixture.answer("math", "Cost:\n\n$$\nT(n) = n\n$$")))
       #expect(!draws(TranscriptFixture.answer("graph", "```mermaid\ngraph TD\n  A --> B\n```")))
+      #expect(!draws(TranscriptFixture.answer("middle", "First\n\n$$\nx\n$$\n\nLast")))
       var interrupted = TranscriptFixture.answer("i", "Partial")
       interrupted.interrupted = true
       #expect(!draws(interrupted))

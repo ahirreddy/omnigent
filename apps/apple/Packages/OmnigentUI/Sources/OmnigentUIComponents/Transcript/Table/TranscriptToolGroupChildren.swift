@@ -49,7 +49,7 @@
       override var isFlipped: Bool { true }
     #else
       private let divider = UIView()
-      private let rich = TranscriptCollectionDisclosureContent()
+      private let rich = TranscriptCollectionHostedContent()
     #endif
 
     init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {

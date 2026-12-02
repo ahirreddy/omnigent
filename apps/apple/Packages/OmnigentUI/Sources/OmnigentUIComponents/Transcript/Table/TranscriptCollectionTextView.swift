@@ -13,6 +13,7 @@
     private(set) var document: MessageTextDocument?
     private(set) var runView: MessageTextRunView?
     private(set) var prose: TranscriptCollectionLiveProse?
+    private(set) var figures: TranscriptCollectionFigures?
     let bubbleView = UIView()
     private(set) var workedLabel: UILabel?
     private(set) var frames: TranscriptCollectionTextFrames?
@@ -61,6 +62,7 @@
     // MARK: Showing
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+      figures?.prepareForMeasurement()
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       let isRestyle = next == shown && styleSerial != style.serial
       guard next != shown || isRestyle || runView?.isReleased == true else { return }
@@ -137,7 +139,13 @@
       // A drawing standing in at a narrower width shrinks to fit until its own lands.
       let fit = min(1, style.textWidth(of: message, width: width) / max(1, raster.width))
       let size = CGSize(width: drawn.width * fit, height: drawn.height * fit)
-      let frames = style.frames(of: message, runSize: size, width: width)
+      let figuresHeight = figures?.height ?? 0
+      let fullSize = CGSize(width: size.width, height: size.height + figuresHeight)
+      var frames = style.frames(of: message, runSize: fullSize, width: width)
+      frames.run.size = size
+      figures?.frame = CGRect(
+        x: frames.run.minX, y: frames.run.maxY, width: style.metrics(width: width).columnWidth,
+        height: figuresHeight)
       self.frames = frames
       if let runView {
         // The run view is as wide as its drawing, so a selection lays the text out as drawn;
@@ -169,6 +177,11 @@
         label.isHidden = false
       } else {
         workedLabel?.isHidden = true
+      }
+      if let figures, let runView {
+        accessibilityElements = [runView, figures, workedLabel].compactMap { $0 }.filter {
+          !$0.isHidden
+        }
       }
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
@@ -204,6 +217,7 @@
       runView = nil
       prose?.removeFromSuperview()
       prose = nil
+      clearFigures()
       document = nil
       awaitedWidth = nil
       message = nil
@@ -294,6 +308,7 @@
         let soFar = TranscriptCollectionTextStyle.typesetMath(run.inlineMath, ramp: ramp)
         typeset(run.inlineMath.filter { soFar[$0] == nil }, ramp: ramp, for: next)
       }
+      showFigures(message, shown: next, width: textWidth)
       adopt(document, raster: raster)
       layOut(message, document: document, raster: raster, width: width)
       accessibilityIdentifier = "message-\(message.row.id)"
@@ -304,6 +319,36 @@
       if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
         sizeChanged?(self)
       }
+    }
+
+    private func clearFigures() {
+      guard let figures else { return }
+      accessibilityElements = nil
+      figures.removeFromSuperview()
+      self.figures = nil
+    }
+
+    private func showFigures(
+      _ message: TranscriptTableTextMessage, shown: TranscriptTableShown, width: CGFloat
+    ) {
+      guard message.entries.count > 1 else {
+        clearFigures()
+        return
+      }
+      let view = figures ?? TranscriptCollectionFigures(environment: style.environment)
+      if figures == nil {
+        figures = view
+        addSubview(view)
+        view.sizeChanged = { [weak self] in self?.figuresResized() }
+      }
+      view.show(message, version: shown.version, width: width, styleSerial: style.serial)
+    }
+
+    private func figuresResized() {
+      guard let message, let shown, let document, let raster = runView?.raster else { return }
+      let previous = frames?.height
+      layOut(message, document: document, raster: raster, width: shown.width)
+      if previous != frames?.height { sizeChanged?(self) }
     }
 
     private func showProse(
@@ -326,6 +371,7 @@
       awaitedWidth = nil
       bubbleView.isHidden = true
       workedLabel?.isHidden = true
+      clearFigures()
       let editor = prose ?? TranscriptCollectionLiveProse(owner: self)
       if prose == nil {
         addSubview(editor)
