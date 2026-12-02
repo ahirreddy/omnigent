@@ -64,6 +64,29 @@
       #expect(table.rect(ofRow: 0).height == header.idealHeight)
     }
 
+    @Test("Querying the clip's scroll limit leaves distant history unmeasured")
+    func historyScrollLimit() async throws {
+      let (driver, controller) = try await screen(session(turns: 48), renderer: .textKit)
+      defer { driver.screen.close() }
+      let clip = controller.clipView
+      let row = try #require(controller.model.index(of: "u10"))
+      try #require(clip.bounds.minY > clip.bounds.height * 2)
+      controller.model.markStale([controller.model.rows[row].id])
+      let count = controller.measurements
+      var proposed = clip.bounds
+      proposed.origin.y = -.infinity
+      let limit = clip.constrainBoundsRect(proposed)
+      #expect(limit.minY.isFinite)
+      #expect(limit.minY < clip.bounds.minY - clip.bounds.height)
+      #expect(controller.measurements == count)
+      #expect(controller.model.needsMeasure(at: row))
+
+      let destination = clip.constrainBoundsRect(limit)
+      clip.scroll(to: destination.origin)
+      #expect(abs(clip.bounds.minY - destination.minY) < 1)
+      #expect(!controller.model.needsMeasure(at: row))
+    }
+
     @Test("Warming older rows preserves the same text under the viewport")
     func warmingKeepsViewport() async throws {
       func turns(_ range: Range<Int>) -> [Row] {

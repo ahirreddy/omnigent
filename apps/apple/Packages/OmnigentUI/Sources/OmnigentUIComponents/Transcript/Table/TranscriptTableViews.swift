@@ -11,7 +11,9 @@
 
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
       let constrained = super.constrainBoundsRect(proposedBounds)
-      guard let owner else { return constrained }
+      // AppKit proposes infinite origins to query the scroll limits after the document grows.
+      // Only an actual destination needs its rows measured before the clip moves.
+      guard proposedBounds.origin.y.isFinite, let owner else { return constrained }
       let origin = owner.clipWillMove(to: constrained.origin)
       guard origin != constrained.origin else { return constrained }
       return super.constrainBoundsRect(NSRect(origin: origin, size: constrained.size))
