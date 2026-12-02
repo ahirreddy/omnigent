@@ -107,6 +107,34 @@
       #expect(table.indexPathsForVisibleRows?.contains(IndexPath(row: 45, section: 0)) == true)
     }
 
+    @Test(
+      "History grows for accessibility text and preserves a focused event when earlier events arrive"
+    )
+    func accessibleHistory() throws {
+      let doc = MobileTaskHistoryDocument()
+      let screen = try InProcessWindow(controller: UIViewController(), width: 360, height: 480)
+      defer { screen.close() }
+      screen.controller.view.addSubview(doc)
+      doc.frame = screen.controller.view.bounds
+      var environment = EnvironmentValues()
+      environment.dynamicTypeSize = .large
+      let started = TaskHistoryLine(
+        id: "start", label: "Started", state: .running,
+        text: "A long description of the current step.", date: .now, restarted: true)
+      doc.show([started], environment: environment)
+      let element = try #require(doc.accessibilityElement(at: 0) as? UIAccessibilityElement)
+      let normal = element.accessibilityFrameInContainerSpace.height
+      environment.dynamicTypeSize = .accessibility3
+      environment.layoutDirection = .rightToLeft
+      var earlier = started
+      earlier.id = "earlier"
+      earlier.restarted = false
+      doc.show([earlier, started], environment: environment)
+      #expect(doc.index(ofAccessibilityElement: element) == 1)
+      #expect(element.accessibilityFrameInContainerSpace.height > normal)
+      #expect(element.accessibilityLabel?.hasPrefix("Restarted, Started · A long") == true)
+    }
+
     @Test("A retained segment routes primary activation to the latest run in either direction")
     func segments() throws {
       var run = WorkflowRunRowState(
