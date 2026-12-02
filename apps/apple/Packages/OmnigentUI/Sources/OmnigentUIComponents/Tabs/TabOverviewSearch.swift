@@ -20,22 +20,20 @@ nonisolated struct TabOverviewQuery {
   }
 }
 
-#if os(iOS)
-  /// The open grid folds its search fields once, on the first nonempty query for a set of tabs.
-  struct TabOverviewSearchIndex {
-    private var tabs: [TabItemState] = []
-    private var fields: [[QuickPickField]] = []
+/// The open overview folds its search fields once, on the first nonempty query for a set of tabs.
+struct TabOverviewSearchIndex {
+  private var tabs: [TabItemState] = []
+  private var fields: [[QuickPickField]] = []
 
-    mutating func replaceTabs(_ tabs: [TabItemState]) {
-      self.tabs = tabs
-      fields = []
-    }
-
-    mutating func matches(_ text: String) -> [TabItemState] {
-      let query = TabOverviewQuery(text)
-      guard !query.isEmpty else { return tabs }
-      if fields.count != tabs.count { fields = tabs.map(TabOverviewQuery.fields) }
-      return tabs.indices.compactMap { query.matches(fields[$0]) ? tabs[$0] : nil }
-    }
+  mutating func replaceTabs(_ tabs: [TabItemState]) {
+    self.tabs = tabs
+    fields = []
   }
-#endif
+
+  mutating func matches(_ text: String) -> [TabItemState] {
+    let query = TabOverviewQuery(text)
+    guard !query.isEmpty else { return tabs }
+    if fields.count != tabs.count { fields = tabs.map(TabOverviewQuery.fields) }
+    return tabs.indices.compactMap { query.matches(fields[$0]) ? tabs[$0] : nil }
+  }
+}

@@ -4,16 +4,15 @@
 
   private typealias OverviewSource = NSCollectionViewDiffableDataSource<Int, MacTabOverviewRow.ID>
 
-  /// The sheet keeps its search field and default Done action while the collection recycles its rows.
+  /// The Mac overview filters and reuses its cards within a single AppKit view.
   struct MacTabOverviewCollection: NSViewRepresentable {
     let state: TabsState
-    let matches: [TabItemState]
     let actions: TabActions
     let dismiss: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> MacOverviewSheetContent {
       let scroll = MacOverviewScrollView()
       scroll.hasVerticalScroller = true
       scroll.autohidesScrollers = true
@@ -34,26 +33,62 @@
       collection.setDraggingSourceOperationMask([], forLocal: false)
       scroll.documentView = collection
       context.coordinator.attach(collection)
-      return scroll
+      let content = MacOverviewSheetContent(scroll: scroll)
+      content.search.delegate = context.coordinator
+      content.done.target = context.coordinator
+      content.done.action = #selector(Coordinator.finish)
+      return content
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-      guard let collection = scroll.documentView as? MacOverviewCollectionView else { return }
-      context.coordinator.update(self, environment: context.environment, in: collection)
+    func updateNSView(_ content: MacOverviewSheetContent, context: Context) {
+      content.localize(context.environment.locale)
+      content.empty.isHidden =
+        !state.tabs.isEmpty || (!state.recentlyClosed.isEmpty && actions.reopenClosed != nil)
+      context.coordinator.update(self, environment: context.environment)
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSCollectionViewDelegateFlowLayout {
+    final class Coordinator: NSObject, NSCollectionViewDelegateFlowLayout, NSSearchFieldDelegate {
       static let dragType = NSPasteboard.PasteboardType("ai.omnigent.tab-overview-row")
       private var data: OverviewSource?
+      private weak var collection: MacOverviewCollectionView?
+      private var searchIndex = TabOverviewSearchIndex()
+      private var query = ""
+      private var matches: [TabItemState]
       private var parent: MacTabOverviewCollection
       private var rows: [MacTabOverviewRow] = []
       private var byID: [MacTabOverviewRow.ID: MacTabOverviewRow] = [:]
       private var environment = EnvironmentValues()
 
-      init(_ parent: MacTabOverviewCollection) { self.parent = parent }
+      init(_ parent: MacTabOverviewCollection) {
+        self.parent = parent
+        matches = parent.state.tabs
+        searchIndex.replaceTabs(parent.state.tabs)
+      }
+
+      @objc func finish() { parent.dismiss() }
+
+      func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSSearchField, field.stringValue != query else {
+          return
+        }
+        query = field.stringValue
+        matches = searchIndex.matches(query)
+        refresh()
+      }
+
+      func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)
+        -> Bool
+      {
+        guard selector == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else {
+          return false
+        }
+        finish()
+        return true
+      }
 
       func attach(_ collection: MacOverviewCollectionView) {
+        self.collection = collection
         data = OverviewSource(collectionView: collection) { [weak self] collection, path, id in
           let item = collection.makeItem(withIdentifier: MacOverviewItem.reuseID, for: path)
           if let item = item as? MacOverviewItem { self?.configure(item, id: id) }
@@ -62,13 +97,21 @@
       }
 
       func update(
-        _ parent: MacTabOverviewCollection, environment: EnvironmentValues,
-        in collection: NSCollectionView
+        _ parent: MacTabOverviewCollection, environment: EnvironmentValues
       ) {
+        if self.parent.state.tabs != parent.state.tabs {
+          searchIndex.replaceTabs(parent.state.tabs)
+          matches = searchIndex.matches(query)
+        }
         self.parent = parent
         self.environment = environment
+        refresh()
+      }
+
+      private func refresh() {
+        guard let collection else { return }
         rows = MacTabOverviewRow.rows(
-          matches: parent.matches, closed: parent.state.recentlyClosed,
+          matches: matches, closed: parent.state.recentlyClosed,
           canReopen: parent.actions.reopenClosed != nil)
         byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         let ids = rows.map(\.id)
@@ -157,12 +200,12 @@
         for info: any NSDraggingInfo, in collection: NSCollectionView, to target: Int
       ) -> (id: String, index: Int)? {
         guard info.draggingSource as? NSCollectionView === collection,
-          (0...parent.matches.count).contains(target),
+          (0...matches.count).contains(target),
           let id = info.draggingPasteboard.string(forType: Self.dragType),
-          let from = parent.matches.firstIndex(where: { $0.id == id })
+          let from = matches.firstIndex(where: { $0.id == id })
         else { return nil }
         return TabOverviewSheet.move(
-          from: IndexSet(integer: from), to: target, visible: parent.matches, in: parent.state.tabs)
+          from: IndexSet(integer: from), to: target, visible: matches, in: parent.state.tabs)
       }
     }
   }

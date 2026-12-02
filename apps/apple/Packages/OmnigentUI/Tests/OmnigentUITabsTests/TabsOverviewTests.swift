@@ -26,7 +26,11 @@
   @MainActor
   struct TabsOverviewSheetTests {
     private func overviewRow(_ id: String, in screen: OffscreenWindow<AnyView>) throws -> NSView {
-      try #require(screen.allViews.first { $0.accessibilityIdentifier() == id })
+      try #require(
+        screen.allViews.first {
+          $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor
+            && !$0.visibleRect.isEmpty
+        })
     }
 
     private func sheet(_ state: TabsState, spy: TabSpy, actions: TabActions? = nil)
@@ -102,11 +106,14 @@
       #expect(last.item(named: "Close Tabs to the Right")?.isEnabled == false)
     }
 
-    @Test("With no tabs it says so")
+    @Test("An empty overview keeps New Tab available beside the empty-state hint")
     func empty() throws {
-      let screen = sheet(TabsState(), spy: TabSpy())
+      let spy = TabSpy()
+      let screen = sheet(TabsState(tabs: []), spy: spy)
       defer { screen.close() }
       #expect(try screen.shows("No Tabs"))
+      try screen.click(overviewRow("tab-overview-new", in: screen))
+      #expect(spy.calls == ["new tab", "dismissed"])
     }
 
     @Test("Ten recently closed tabs are listed at most")
@@ -149,10 +156,8 @@
       let spy = TabSpy()
       let screen = sheet(TabFixture.pair, spy: spy)
       defer { screen.close() }
-      let frames = screen.controlFrames
-      #expect(!frames.isEmpty)
-      // Done is last, under the list.
-      try screen.clickControl(at: frames.count - 1)
+      let done = try overviewRow("tab-overview-done", in: screen)
+      try screen.click(done)
       #expect(spy.calls == ["dismissed"])
     }
 
@@ -166,6 +171,30 @@
       #expect(spy.calls == ["new tab", "dismissed"])
     }
 
+    @Test("A live tab change keeps the filter and uses the current tab commands")
+    func liveSearch() throws {
+      let first = TabSpy()
+      let next = TabSpy()
+      var old = TabFixture.tab("one")
+      old.subtitle = "needle"
+      let screen = sheet(TabsState(tabs: [old]), spy: first)
+      defer { screen.close() }
+      let field = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
+      try screen.click(field)
+      try screen.type("needle")
+      old.subtitle = "updated"
+      var new = TabFixture.tab("two")
+      new.subtitle = "needle"
+      screen.host.rootView = AnyView(
+        OverviewHost(state: TabsState(tabs: [old, new]), actions: next.actions, spy: next))
+      screen.settle()
+      #expect(field.stringValue == "needle")
+      #expect(!screen.allViews.contains { $0.accessibilityIdentifier() == "tab-overview-row-one" })
+      try screen.click(overviewRow("tab-overview-row-two", in: screen))
+      #expect(next.calls.contains("select two"))
+      #expect(first.calls.isEmpty)
+    }
+
     @Test("Searching keeps the tabs whose title or subtitle matches")
     func search() throws {
       var subtitled = TabFixture.tab("two")
@@ -176,13 +205,14 @@
       let field = try #require(screen.allViews.compactMap { $0 as? NSSearchField }.first)
       try screen.click(field)
       try screen.type("TWO")
-      #expect(try screen.shows("Two"))
-      #expect(try !screen.shows("One"))
-      #expect(try !screen.shows("Three"))
+      let collection = try #require(screen.allViews.compactMap { $0 as? NSCollectionView }.first)
+      func visibleRows() -> Set<MacTabOverviewRow.ID> {
+        Set(collection.visibleItems().compactMap { ($0 as? MacOverviewItem)?.rowID })
+      }
+      #expect(visibleRows() == [.tab("two"), .newTab])
       for _ in 0..<3 { try screen.press(keyCode: 51, characters: "\u{7F}") }
       try screen.type("BRANCH")
-      #expect(try screen.shows("Two"))
-      #expect(try !screen.shows("Three"))
+      #expect(visibleRows() == [.tab("two"), .newTab])
     }
   }
 

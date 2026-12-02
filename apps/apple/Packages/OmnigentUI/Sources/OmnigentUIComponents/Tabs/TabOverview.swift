@@ -62,7 +62,9 @@ public struct TabOverviewSheet: View {
   private let actions: TabActions
   private let dismiss: @MainActor () -> Void
 
-  @State private var query = ""
+  #if !os(macOS)
+    @State private var query = ""
+  #endif
 
   /// Creates the sheet.
   /// - Parameters:
@@ -77,43 +79,48 @@ public struct TabOverviewSheet: View {
     self.dismiss = dismiss
   }
 
-  private var matches: [TabItemState] { state.overviewTabs(matching: query) }
+  private var matches: [TabItemState] {
+    #if os(macOS)
+      state.tabs
+    #else
+      state.overviewTabs(matching: query)
+    #endif
+  }
 
   /// The sheet.
   public var body: some View {
-    NavigationStack {
-      overviewList
-        .overlay {
-          if state.tabs.isEmpty && (state.recentlyClosed.isEmpty || actions.reopenClosed == nil) {
-            ContentUnavailableView(
-              "No Tabs", systemImage: "square.on.square",
-              description: Text("Open a session from the sidebar, or start a new tab."))
-          }
-        }
-        .searchable(text: $query, prompt: "Search tabs")
-        .navigationTitle("Tabs")
-        .toolbar {
-          ToolbarItem(placement: .confirmationAction) {
-            Button("Done", action: dismiss)
-              .accessibilityIdentifier("tab-overview-done")
-          }
-        }
-    }
     #if os(macOS)
-      .frame(minWidth: 420, minHeight: 420)
+      MacTabOverviewCollection(state: state, actions: actions, dismiss: dismiss)
+        .frame(minWidth: 420, minHeight: 420)
+    #else
+      NavigationStack {
+        overviewList
+          .overlay {
+            if state.tabs.isEmpty && (state.recentlyClosed.isEmpty || actions.reopenClosed == nil) {
+              ContentUnavailableView(
+                "No Tabs", systemImage: "square.on.square",
+                description: Text("Open a session from the sidebar, or start a new tab."))
+            }
+          }
+          .searchable(text: $query, prompt: "Search tabs")
+          .navigationTitle("Tabs")
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done", action: dismiss)
+                .accessibilityIdentifier("tab-overview-done")
+            }
+          }
+      }
+      .accessibilityIdentifier("tab-overview-sheet")
     #endif
-    .accessibilityIdentifier("tab-overview-sheet")
   }
 
-  @ViewBuilder private var overviewList: some View {
-    #if os(macOS)
-      MacTabOverviewCollection(state: state, matches: matches, actions: actions, dismiss: dismiss)
-    #else
+  #if !os(macOS)
+    private var overviewList: some View {
       List {
         Section {
           ForEach(matches) { tab in row(tab) }
             .onMove { from, to in move(from: from, to: to) }
-          // A row, not a toolbar item: a Mac sheet's bar drops primary actions without a word.
           Button("New Tab", systemImage: "plus") {
             actions.newTab()
             dismiss()
@@ -132,10 +139,8 @@ public struct TabOverviewSheet: View {
           }
         }
       }
-    #endif
-  }
+    }
 
-  #if !os(macOS)
     private func row(_ tab: TabItemState) -> some View {
       Button {
         actions.select(tab.id)
