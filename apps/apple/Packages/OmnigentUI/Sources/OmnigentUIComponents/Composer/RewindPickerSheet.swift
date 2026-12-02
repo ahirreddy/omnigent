@@ -185,42 +185,48 @@ public struct RewindPickerSheet: View {
     case .failed(let message):
       notice(message, failure: true)
     case .loaded:
-      List {
-        if shown.isEmpty {
-          Text("No prompts to rewind to").foregroundStyle(.secondary)
-        } else {
-          Section("Continue from just before") {
-            ForEach(shown) { prompt in
-              Button {
-                actions.choose(prompt.id)
-              } label: {
-                Label {
-                  Text(Self.label(prompt))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                } icon: {
-                  // A list tints a label's icon with the accent; these stay grey.
-                  Image(systemName: Self.isAttachmentOnly(prompt) ? "paperclip" : "text.bubble")
-                    .foregroundStyle(Color.secondary)
+      #if os(iOS)
+        MobileRewindList(
+          prompts: state.prompts, query: query, olderTitle: olderTitle,
+          loadingOlder: state.older == .loading, actions: actions)
+      #else
+        List {
+          if shown.isEmpty {
+            Text("No prompts to rewind to").foregroundStyle(.secondary)
+          } else {
+            Section("Continue from just before") {
+              ForEach(shown) { prompt in
+                Button {
+                  actions.choose(prompt.id)
+                } label: {
+                  Label {
+                    Text(Self.label(prompt))
+                      .lineLimit(1)
+                      .truncationMode(.tail)
+                  } icon: {
+                    // A list tints a label's icon with the accent; these stay grey.
+                    Image(systemName: Self.isAttachmentOnly(prompt) ? "paperclip" : "text.bubble")
+                      .foregroundStyle(Color.secondary)
+                  }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("rewind-prompt-\(prompt.id)")
               }
-              .buttonStyle(.plain)
-              .accessibilityIdentifier("rewind-prompt-\(prompt.id)")
             }
           }
+          // Shown whatever the search, so an older prompt stays reachable.
+          if let older = olderTitle {
+            Button(older, systemImage: "clock.arrow.circlepath", action: actions.loadOlder)
+              .buttonStyle(.plain)
+              .foregroundStyle(.tint)
+              .disabled(state.older == .loading)
+              .accessibilityIdentifier("rewind-load-older")
+          }
         }
-        // Shown whatever the search, so an older prompt stays reachable.
-        if let older = olderTitle {
-          Button(older, systemImage: "clock.arrow.circlepath", action: actions.loadOlder)
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
-            .disabled(state.older == .loading)
-            .accessibilityIdentifier("rewind-load-older")
-        }
-      }
-      .listStyle(.plain)
+        .listStyle(.plain)
+      #endif
     }
   }
 
