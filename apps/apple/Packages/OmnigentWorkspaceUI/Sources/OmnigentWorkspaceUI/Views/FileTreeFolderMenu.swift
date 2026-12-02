@@ -90,21 +90,3 @@ struct FileTreeFolderMenu: View {
     .accessibilityIdentifier("workspace.tree.folder")
   }
 }
-
-struct FileTreeEntryMenu: View {
-  let entry: WorkspaceEntry
-  let model: FileTreeModel
-  let source: any WorkspaceDataSource
-  let actions: WorkspaceActions
-
-  var body: some View {
-    if entry.kind.isDirectory {
-      Button("Show Folder as Tree Root", systemImage: "folder") {
-        Task { await model.showFolder(entry.path) }
-      }
-    }
-    PathMenu(
-      path: entry.path, source: source, actions: actions,
-      isFile: !entry.kind.isDirectory)
-  }
-}

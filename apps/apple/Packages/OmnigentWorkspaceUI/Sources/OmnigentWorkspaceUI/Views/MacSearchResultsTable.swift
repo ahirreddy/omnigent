@@ -36,7 +36,7 @@
       private var rows: [Row] = []
       private var indices: [String: Int] = [:]
       private var browser: MacSearchResultsTable?
-      private var environment = EnvironmentValues()
+      private var scheme: ColorScheme = .light
       private var fonts = SearchResultFonts()
       private var updating = false
 
@@ -72,8 +72,8 @@
         self.browser = browser
         let fonts = SearchResultFonts()
         let styleChanged =
-          self.fonts != fonts || self.environment.colorScheme != environment.colorScheme
-        self.environment = environment
+          self.fonts != fonts || scheme != environment.colorScheme
+        scheme = environment.colorScheme
         self.fonts = fonts
         let selected = match(at: table.selectedRow)?.id
         let origin = scroll.contentView.bounds.origin
@@ -180,7 +180,7 @@
 
       private func configure(_ cell: MacSearchMatchCell, match: ContentMatch) {
         cell.open = { [weak self] in self?.open($0) }
-        cell.show(match, fonts: fonts, scheme: environment.colorScheme)
+        cell.show(match, fonts: fonts, scheme: scheme)
       }
 
       func tableViewSelectionDidChange(_ notification: Notification) {
@@ -210,9 +210,7 @@
         case .file(let section): path = files[section].path
         case .match(let section, let index): path = files[section].matches[index].path
         }
-        return NSHostingMenu(
-          rootView: PathMenu(path: path, source: browser.source, actions: browser.actions)
-            .environment(\.self, environment))
+        return PathMenu(path: path, source: browser.source, actions: browser.actions).macMenu
       }
     }
   }

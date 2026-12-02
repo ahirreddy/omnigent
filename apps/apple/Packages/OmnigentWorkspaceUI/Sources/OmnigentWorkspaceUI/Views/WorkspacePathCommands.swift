@@ -5,7 +5,23 @@ extension PathMenu {
     let title: String
     var symbol: String?
     var identifier: String?
-    let perform: () -> Void
+    let perform: @MainActor () -> Void
+  }
+
+  init(
+    entry: WorkspaceEntry, model: FileTreeModel, source: any WorkspaceDataSource,
+    actions: WorkspaceActions
+  ) {
+    let root = Command(title: String(localized: "Show Folder as Tree Root"), symbol: "folder") {
+      Task { await model.showFolder(entry.path) }
+    }
+    self.init(
+      path: entry.path, source: source, actions: actions,
+      isFile: !entry.kind.isDirectory, leadingCommands: entry.kind.isDirectory ? [root] : [])
+  }
+
+  init(file: ChangedFile, source: any WorkspaceDataSource, actions: WorkspaceActions) {
+    self.init(path: file.path, source: source, actions: actions, isFile: file.status != .deleted)
   }
 
   var commandGroups: [[Command]] {
@@ -51,7 +67,26 @@ extension PathMenu {
   }
 }
 
-#if os(iOS)
+#if os(macOS)
+  import AppKit
+
+  extension PathMenu {
+    var macMenu: NSMenu {
+      let menu = NSMenu()
+      for group in commandGroups {
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        for command in group {
+          menu.addItem(
+            WorkspaceMenuItem(
+              title: command.title, symbol: command.symbol, identifier: command.identifier,
+              perform: command.perform))
+        }
+      }
+      return menu
+    }
+  }
+
+#elseif os(iOS)
   import UIKit
 
   extension PathMenu {

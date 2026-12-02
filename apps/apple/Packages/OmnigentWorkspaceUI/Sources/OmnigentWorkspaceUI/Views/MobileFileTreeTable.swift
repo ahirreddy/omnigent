@@ -190,14 +190,7 @@
 
     private func menu(for entry: WorkspaceEntry) -> PathMenu? {
       guard let tree else { return nil }
-      let root = PathMenu.Command(
-        title: String(localized: "Show Folder as Tree Root"), symbol: "folder"
-      ) {
-        Task { await tree.model.showFolder(entry.path) }
-      }
-      return PathMenu(
-        path: entry.path, source: tree.source, actions: tree.actions,
-        isFile: !entry.kind.isDirectory, leadingCommands: entry.kind.isDirectory ? [root] : [])
+      return PathMenu(entry: entry, model: tree.model, source: tree.source, actions: tree.actions)
     }
 
     override func tableView(

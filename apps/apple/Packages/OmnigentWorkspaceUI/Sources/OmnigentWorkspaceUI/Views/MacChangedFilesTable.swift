@@ -13,7 +13,7 @@
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
-      context.coordinator.update(self, environment: context.environment)
+      context.coordinator.update(self)
     }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
@@ -43,7 +43,7 @@
         return scroll
       }()
 
-      func update(_ list: MacChangedFilesTable, environment: EnvironmentValues) {
+      func update(_ list: MacChangedFilesTable) {
         updating = true
         defer { updating = false }
         selection = list.$selection
@@ -51,11 +51,7 @@
         table.pathMenu = { [weak self] row in
           guard let self, files.indices.contains(row) else { return nil }
           let file = files[row]
-          return NSHostingMenu(
-            rootView: PathMenu(
-              path: file.path, source: list.source, actions: list.actions,
-              isFile: file.status != .deleted
-            ).environment(\.self, environment))
+          return PathMenu(file: file, source: list.source, actions: list.actions).macMenu
         }
 
         if files != list.files {

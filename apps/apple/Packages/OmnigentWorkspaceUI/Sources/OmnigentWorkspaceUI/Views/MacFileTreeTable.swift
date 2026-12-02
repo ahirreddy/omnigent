@@ -12,7 +12,7 @@
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
-      context.coordinator.update(self, environment: context.environment)
+      context.coordinator.update(self)
     }
 
     final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
@@ -22,7 +22,6 @@
       private var rows: [FileTreeModel.Row] = []
       private var tree: MacFileTreeTable?
       private var updating = false
-      private var environment = EnvironmentValues()
 
       lazy var scroll: NSScrollView = {
         table.style = .plain
@@ -50,11 +49,10 @@
         return scroll
       }()
 
-      func update(_ tree: MacFileTreeTable, environment: EnvironmentValues) {
+      func update(_ tree: MacFileTreeTable) {
         updating = true
         defer { updating = false }
         self.tree = tree
-        self.environment = environment
         let newRows = tree.model.rows
         let countChanged = rows.count != newRows.count
         rows = newRows
@@ -162,10 +160,8 @@
         guard let tree, rows.indices.contains(index), let entry = rows[index].entry else {
           return nil
         }
-        return NSHostingMenu(
-          rootView: FileTreeEntryMenu(
-            entry: entry, model: tree.model, source: tree.source, actions: tree.actions
-          ).environment(\.self, environment))
+        return PathMenu(entry: entry, model: tree.model, source: tree.source, actions: tree.actions)
+          .macMenu
       }
     }
   }
