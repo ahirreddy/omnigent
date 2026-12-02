@@ -51,6 +51,96 @@
       #expect(controller.model.height(at: index) == closed)
     }
 
+    @Test(
+      "A reopened tool group uses the same buttons and copy actions inside its Worked fold",
+      arguments: [393, 834])
+    func nestedToolGroup(width: Int) async throws {
+      let session = collectionSession(turns: 0)
+      session.state.rows = [
+        TranscriptFixture.user("question"), TranscriptFixture.toolCall("first", title: "Read"),
+        TranscriptFixture.toolResult("read-output", callID: "first", output: "Example output"),
+        TranscriptFixture.toolCall("second", title: "Grep"),
+        TranscriptFixture.toolResult("grep-output", callID: "second"),
+        TranscriptFixture.answer("answer", "Done."),
+      ]
+      let screen = try await collectionScreen(
+        session, size: CGSize(width: CGFloat(width), height: 840),
+        layoutWidth: width < 500 ? .compact : .regular)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let fold = try #require(controller.realizedHost(at: index) as? TranscriptCollectionFoldView)
+      fold.button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      let wrapper = try #require(
+        fold.subviews.compactMap { $0 as? TranscriptTableFoldToolGroup }.first)
+      let toggle = wrapper.group.header.toggle
+      #expect(toggle.accessibilityIdentifier == "tool-group-toggle-first")
+      let collapsed = controller.model.height(at: index)
+      toggle.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      let expanded = controller.model.height(at: index)
+      #expect(expanded > collapsed)
+      let entry = try #require(
+        screen.window.views(TranscriptCollectionShellView.self).first {
+          $0.header.toggle.accessibilityIdentifier == "tool-toggle-first"
+        })
+      entry.header.toggle.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(controller.model.height(at: index) > expanded)
+      let copy = try #require(
+        entry.header.toggle.accessibilityCustomActions?.first { $0.name == "Copy Output" })
+      #expect(copy.actionHandler?(copy) == true)
+      #expect(UIPasteboard.general.string == "Example output")
+      let row = controller.model.rows[index]
+      let version = controller.model.version(at: index)
+      let tableWidth = controller.model.width
+      let fitting = TranscriptCollectionFoldView(
+        style: controller.textStyle, disclosures: controller.disclosures)
+      fitting.show(row, version: version, width: tableWidth)
+      #expect(fitting.idealHeight(at: tableWidth) == fold.idealHeight(at: tableWidth))
+      try await checkReuse(fold, wrapper: wrapper, in: screen)
+      try checkMirroredGroup(row, version: version, disclosures: controller.disclosures)
+    }
+
+    private func checkMirroredGroup(
+      _ row: TranscriptTableRow, version: Int, disclosures: TranscriptDisclosures
+    ) throws {
+      let rtlStyle = textRowStyle {
+        $0.dynamicTypeSize = .accessibility2
+        $0.layoutDirection = .rightToLeft
+      }
+      let rtlFold = TranscriptCollectionFoldView(
+        style: rtlStyle, disclosures: disclosures)
+      rtlFold.show(row, version: version, width: 320)
+      let rtlGroup = try #require(
+        rtlFold.subviews.compactMap { $0 as? TranscriptTableFoldToolGroup }.first)
+      #expect(rtlGroup.group.frame.minX == 0)
+      #expect(rtlGroup.group.frame.maxX < rtlGroup.bounds.width)
+      #expect(
+        rtlGroup.group.header.toggle.accessibilityIdentifier == "tool-group-toggle-first")
+    }
+
+    private func checkReuse(
+      _ fold: TranscriptCollectionFoldView, wrapper: TranscriptTableFoldToolGroup,
+      in screen: CollectionScreen
+    ) async throws {
+      fold.button.sendActions(for: .primaryActionTriggered)
+      #expect(wrapper.superview == nil)
+      fold.button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(wrapper.superview === fold)
+      #expect(
+        screen.window.views(TranscriptCollectionShellView.self).contains {
+          $0.header.toggle.accessibilityIdentifier == "tool-toggle-first" && $0.header.expanded
+        })
+      fold.button.sendActions(for: .primaryActionTriggered)
+      fold.didLeaveScreen()
+      fold.button.sendActions(for: .primaryActionTriggered)
+      #expect(wrapper.superview == nil)
+      #expect(fold.subviews.contains { $0 is TranscriptTableFoldToolGroup })
+    }
+
     @Test("A live fold follows its turn until the reader chooses and survives cell reuse")
     func liveFold() throws {
       let style = textRowStyle()

@@ -11,6 +11,13 @@
   }
 
   extension TranscriptTableRow {
+    /// The tool summary when it is a Worked fold's only item.
+    nonisolated static func toolGroup(in items: [TranscriptItem]) -> Self? {
+      guard items.count == 1, let item = items.first else { return nil }
+      let row = Self(.segment(.init(segment: .item(item), decorations: [:], duration: nil)))
+      return row.toolGroup == nil ? nil : row
+    }
+
     nonisolated var toolGroup: TranscriptToolGroup? {
       guard case .segment(let segment) = content else { return nil }
       switch segment.segment {

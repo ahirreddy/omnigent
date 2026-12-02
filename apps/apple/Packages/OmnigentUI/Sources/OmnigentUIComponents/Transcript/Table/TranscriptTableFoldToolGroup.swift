@@ -1,16 +1,28 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
+#elseif os(iOS)
+  import UIKit
+#endif
 
+#if os(macOS) || os(iOS)
   /// A reopened run of tools within its Worked fold, inset from the leading rule.
-  final class TranscriptTableFoldToolGroup: NSView {
+  final class TranscriptTableFoldToolGroup: LoopingPlatformView {
     let group: TranscriptToolSummaryCell
-    private let rule = TranscriptTableRuleView()
+    #if os(macOS)
+      private let rule = TranscriptTableRuleView()
+      override var isFlipped: Bool { true }
+    #else
+      private let rule = UIView()
+    #endif
 
-    init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
+    init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
       group = TranscriptToolSummaryCell(style: style, disclosures: disclosures, inWorkedFold: true)
       super.init(frame: .zero)
-      rule.setAccessibilityElement(false)
+      #if os(macOS)
+        rule.setAccessibilityElement(false)
+      #else
+        rule.backgroundColor = .separator
+      #endif
       addSubview(rule)
       addSubview(group)
     }
@@ -18,15 +30,14 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var isFlipped: Bool { true }
-
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat, rightToLeft: Bool = false) {
       let indent = min(width, Theme.Spacing.medium)
       group.show(row, version: version, width: width - indent)
       let height = group.idealHeight
-      group.frame = CGRect(x: indent, y: 0, width: width - indent, height: height)
+      group.frame = CGRect(x: rightToLeft ? 0 : indent, y: 0, width: width - indent, height: height)
+      let thickness = min(1, width)
       rule.frame = CGRect(
-        x: 0, y: 0, width: min(1, width), height: height)
+        x: rightToLeft ? width - thickness : 0, y: 0, width: thickness, height: height)
     }
   }
 #endif

@@ -2,7 +2,7 @@
   import SwiftUI
   import UIKit
 
-  /// A turn’s work in the collection transcript. Only an open fold hosts its step details.
+  /// A turn’s work in the collection transcript. Only an open fold displays its details.
   final class TranscriptCollectionFoldView: UIView, TranscriptCollectionFlashRow {
     let style: TranscriptCollectionTextStyle
     private let disclosures: TranscriptDisclosures
@@ -10,6 +10,8 @@
     private let tooltip = UIToolTipInteraction()
     private let rule = UIView()
     private let details = TranscriptCollectionHostedContent()
+    private var toolItems: TranscriptTableFoldToolGroup?
+    private var toolRow: TranscriptTableRow?
     private var items: [TranscriptItem] = []
     private var decorations: [String: MessageDecoration] = [:]
     private var title = ""
@@ -51,9 +53,14 @@
       let open = disclosures.madeChoice(WorkedFold.disclosureKey(items: items)) ?? live
       let rtl = style.environment.values?.layoutDirection == .rightToLeft
       guard shown != next || styleSerial != style.serial || expanded != open || self.rtl != rtl
-      else { return }
+      else {
+        if expanded, toolItems != nil { placeDetails() }
+        return
+      }
       if row.id != shown?.id || version != shown?.version {
+        if row.id != shown?.id { removeToolItems() }
         self.items = items
+        toolRow = TranscriptTableRow.toolGroup(in: items)
         decorations = entry.decorations
         title = WorkedFold.title(items: items)
         tooltip.defaultToolTip = entry.duration.map(TurnElapsed.worked)
@@ -102,9 +109,28 @@
       rule.frame = CGRect(
         x: metrics.columnX, y: button.frame.maxY + Theme.Spacing.small, width: width,
         height: 1 / max(1, style.scale))
-      if expanded {
+      showDetails(width: width, id: shown.id)
+      placeDetails()
+    }
+
+    private func showDetails(width: CGFloat, id: String) {
+      if expanded, toolRow != nil {
+        details.close()
+        if toolItems == nil {
+          let view = TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
+          view.group.sizeChanged = { [weak self] _ in
+            guard let self else { return }
+            let previous = contentHeight
+            placeDetails()
+            if contentHeight != previous { sizeChanged?(self) }
+          }
+          toolItems = view
+        }
+        if let toolItems, toolItems.superview == nil { addSubview(toolItems) }
+      } else if expanded {
+        removeToolItems()
         let content = TranscriptTableFoldItemsRoot(
-          id: shown.id, items: items, decorations: decorations,
+          id: id, items: items, decorations: decorations,
           width: width, environment: style.environment)
         details.show(content, in: self, width: width) { [weak self] in
           guard let self else { return }
@@ -113,19 +139,39 @@
         }
       } else {
         details.close()
+        // A visible fold may reopen immediately; discard its parked cards when it leaves the viewport.
+        if window == nil { removeToolItems() } else { toolItems?.removeFromSuperview() }
       }
-      placeDetails()
     }
 
     private var detailsTop: CGFloat { rule.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
-    private var contentHeight: CGFloat { detailsTop + details.height }
+    private var contentHeight: CGFloat {
+      detailsTop + (expanded ? toolItems?.frame.height ?? details.height : 0)
+    }
+
+    private func removeToolItems() {
+      toolItems?.group.sizeChanged = nil
+      toolItems?.removeFromSuperview()
+      toolItems = nil
+    }
 
     private func placeDetails() {
-      details.place(at: CGPoint(x: rule.frame.minX, y: detailsTop), width: rule.frame.width)
+      let origin = CGPoint(x: rule.frame.minX, y: detailsTop)
+      if expanded, let toolItems, let toolRow, let shown {
+        toolItems.show(toolRow, version: shown.version, width: rule.frame.width, rightToLeft: rtl)
+        toolItems.frame = CGRect(
+          origin: origin, size: CGSize(width: rule.frame.width, height: toolItems.group.idealHeight)
+        )
+      } else {
+        details.place(at: origin, width: rule.frame.width)
+      }
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 
     func idealHeight(at width: CGFloat) -> CGFloat { ceil(contentHeight + Theme.Spacing.row) }
-    func didLeaveScreen() { endFlash() }
+    func didLeaveScreen() {
+      if !expanded { removeToolItems() }
+      endFlash()
+    }
   }
 #endif

@@ -87,13 +87,6 @@
       var decorations: [String: MessageDecoration]
       var isLive: Bool
 
-      var toolGroup: TranscriptTableRow? {
-        guard items.count == 1, let item = items.first else { return nil }
-        let row = TranscriptTableRow(
-          .segment(.init(segment: .item(item), decorations: [:], duration: nil)))
-        return row.toolGroup == nil ? nil : row
-      }
-
       /// Where the reader's choice is kept.
       var key: String { WorkedFold.disclosureKey(items: items) }
     }
@@ -176,7 +169,9 @@
     }
 
     private func showItems(_ fold: Fold, width: CGFloat) -> (NSView, CGFloat) {
-      if style.usesNativeTableGrid, let row = fold.toolGroup, let shown {
+      if style.usesNativeTableGrid, let row = TranscriptTableRow.toolGroup(in: fold.items),
+        let shown
+      {
         removeHostedItems()
         let view =
           toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: folds.disclosures)
