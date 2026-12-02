@@ -124,6 +124,42 @@
       #expect(screen.allViews.contains { $0 === cell })
     }
 
+    @Test("The native footer waits for the viewport, and an arriving page preserves the reader")
+    func pageArrivalAtEnd() async throws {
+      let sessions = (0..<80).map {
+        SessionSummary(id: "s\($0)", title: "Session \($0)", updatedAt: Int64(1_000 - $0))
+      }
+      let spy = SidebarSpy(state(sessions: sessions))
+      spy.state.paging.hasMore = true
+      spy.state.paging.loadedCount = sessions.count
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 320, height: 580
+      )
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.list as? MacSidebarListView)
+      let outline = try #require(table.delegate as? MacSidebarTable.Coordinator)
+      let footer = try #require(outline.outline.ids.firstIndex(of: .paging))
+      #expect(spy.calls.isEmpty)
+      table.scrollRowToVisible(footer)
+      #expect(await screen.waitUntil { spy.calls == ["load more"] })
+      let selected = try #require(outline.outline.destinations.firstIndex(of: .session("s77")))
+      try screen.selectRow(selected)
+      let first = table.rows(in: table.visibleRect).location
+      let anchor = outline.outline.ids[first]
+      let offset = table.visibleRect.minY - table.rect(ofRow: first).minY
+      spy.state.list.sessions += (0..<20).map {
+        SessionSummary(id: "older\($0)", title: "Older \($0)", updatedAt: Int64(100 - $0))
+      }
+      spy.state.paging.loadedCount += 20
+      #expect(await screen.waitUntil { outline.outline.ids.lastIndex(of: .paging) == footer + 20 })
+      let visible = table.rows(in: table.visibleRect).location
+      #expect(outline.outline.ids[visible] == anchor)
+      #expect(table.visibleRect.minY - table.rect(ofRow: visible).minY == offset)
+      #expect(outline.outline.destinations[table.selectedRow] == .session("s77"))
+      #expect(spy.calls == ["load more"])
+    }
+
     @Test("Inline search hands its current text to window session search")
     func searchAll() throws {
       let spy = SidebarSpy(state())
