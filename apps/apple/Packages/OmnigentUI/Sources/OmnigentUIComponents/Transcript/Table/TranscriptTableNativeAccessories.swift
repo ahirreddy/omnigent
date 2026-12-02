@@ -95,6 +95,8 @@
   }
 
   private struct TranscriptTableStatusContent {
+    static let deliveryCaption = TranscriptTableCaptionLabel(symbol: StartupDeliveryLabel.symbol)
+    let caption: TranscriptTableCaptionLabel?
     let title: String
     let symbol: String
     let identifier: String
@@ -108,6 +110,7 @@
       var resource: LocalizedStringResource
       switch accessory {
       case .interrupted:
+        caption = nil
         resource = InterruptedLabel.title
         symbol = InterruptedLabel.symbol
         identifier = InterruptedLabel(rowID: rowID).identifier
@@ -119,9 +122,10 @@
         resource = label.title
         symbol = StartupDeliveryLabel.symbol
         identifier = label.identifier
-        font = .preferredFont(forTextStyle: .caption1)
-        glyphWidth = font.pointSize
-        gap = Theme.Spacing.extraSmall
+        caption = Self.deliveryCaption
+        font = TranscriptTableCaptionLabel.font
+        glyphWidth = Self.deliveryCaption.imageFrame.width
+        gap = Theme.Spacing.small
       default: return nil
       }
       if let locale = environment.values?.locale { resource.locale = locale }
@@ -130,7 +134,8 @@
 
     var size: CGSize {
       let text = NSAttributedString(string: title, attributes: [.font: font]).size()
-      return CGSize(width: ceil(glyphWidth + gap + text.width), height: ceil(text.height))
+      return CGSize(
+        width: ceil(glyphWidth + gap + text.width), height: ceil(caption?.height ?? text.height))
     }
   }
 
@@ -170,15 +175,20 @@
       if label.stringValue != status.title || label.font != status.font {
         label.stringValue = status.title
         label.font = status.font
-        glyph.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil)?
+        glyph.image =
+          status.caption?.image
+          ?? NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil)?
           .withSymbolConfiguration(.init(pointSize: status.font.pointSize, weight: .regular))
       }
       let size = status.size
       let textX = status.glyphWidth + status.gap
       let inset = TranscriptTableFoldButton.labelInset
       label.frame = CGRect(
-        x: textX - inset, y: 0, width: size.width - textX + 2 * inset, height: size.height)
-      glyph.frame = CGRect(x: 0, y: 0, width: status.glyphWidth, height: size.height)
+        x: textX - inset, y: status.caption?.textTop ?? 0, width: size.width - textX + 2 * inset,
+        height: status.caption == nil ? size.height : TranscriptTableCaptionLabel.textHeight)
+      glyph.frame =
+        status.caption?.imageFrame
+        ?? CGRect(x: 0, y: 0, width: status.glyphWidth, height: size.height)
       idealSize = size
       setAccessibilityLabel(status.title)
       setAccessibilityIdentifier(status.identifier)
