@@ -130,6 +130,7 @@ public struct ConversationScreen<Terminal: View>: View {
           Spacer().frame(height: 10)
         }
       }
+      .onPreferenceChange(ApproveShortcutCandidate.self) { approveCandidate = $0 }
       // No minimum width: wrapping banners would push their ideal width into the split view's.
       .frame(minWidth: 0, maxWidth: .infinity)
       // Clicks and taps in the bar's gaps stop here instead of reaching the rows beneath.
@@ -174,7 +175,6 @@ public struct ConversationScreen<Terminal: View>: View {
     .cliPalette()
     .environment(drafts).environment(decisionSurfaces)
     .modifier(CommandReturnOwnership(arbitration: commandReturn))
-    .onPreferenceChange(ApproveShortcutCandidate.self) { approveCandidate = $0 }
     // The toolbar controls and the right panel, unless the window shows its session's.
     .modifier(OwnSessionChrome(chrome: chrome))
     .sheet(item: ForkSheetID.binding($fork)) { _ in

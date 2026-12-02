@@ -17,6 +17,7 @@
     var state: ConversationViewState
     var composer = ComposerViewState()
     var draft = ""
+    var mode = SessionViewMode.chat
     /// The commands the menus would run.
     @ObservationIgnored var commands: SessionCommandActions?
     /// How many times the menus were handed commands to rebuild from.
@@ -49,7 +50,7 @@
         ConversationScreen(
           state: model.state, composer: model.composer,
           draft: ComposerDraft(get: { model.draft }, set: { model.draft = $0 }),
-          showsInspector: .constant(false), mode: .constant(.chat), actions: actions,
+          showsInspector: .constant(false), mode: .constant(model.mode), actions: actions,
           composerActions: composerActions
         ) {
           EmptyView()
@@ -127,6 +128,28 @@
       #expect(try window.shows(Self.shortcutHint))
       #expect(model.commands?.approveOwnsCommandReturn == true)
       #expect(model.commands?.send == nil)
+
+      model.state.decisions = []
+      try await letTasksRun(window)
+      #expect(model.commands?.approveOwnsCommandReturn == false)
+      try pressCommandReturn(window)
+      #expect(log.responses == ["one:Approved"])
+    }
+
+    @Test("Closing the last terminal request releases Command-Return")
+    func emptyTerminalDockReleasesReturn() async throws {
+      let model = waiting()
+      model.state.terminal = .ready
+      model.mode = .terminal
+      let window = try await open(model)
+      defer { window.close() }
+      #expect(model.commands?.approveOwnsCommandReturn == true)
+
+      model.state.decisions = []
+      try await letTasksRun(window)
+      #expect(model.commands?.approveOwnsCommandReturn == false)
+      try pressCommandReturn(window)
+      #expect(log.responses.isEmpty)
     }
 
     @Test("Emptying the draft gives Command-Return back to the request")
