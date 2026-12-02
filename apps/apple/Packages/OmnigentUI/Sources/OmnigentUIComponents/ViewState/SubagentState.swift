@@ -56,6 +56,20 @@ nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
   public var name: String { goal ?? title }
 }
 
+extension SubagentChild {
+  var composerSubtitle: String? { agent == name ? nil : agent }
+  var composerShowsProgress: Bool { status == .launching || status == .working }
+  var composerAccessibilityLabel: String { "\(name), \(statusLabel)" }
+  var composerAccessibilityID: String { "composer-subagent-\(id)" }
+  var composerStatusTint: ThemeColor {
+    switch status {
+    case .needsYou: .attention
+    case .failed: .failure
+    default: .secondary
+    }
+  }
+}
+
 /// The parent's sub-agents, from its `child-<id>` sections, for the composer's count and the
 /// Agents tab.
 nonisolated public struct SubagentGroup: Hashable, Sendable {

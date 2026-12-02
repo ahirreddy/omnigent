@@ -282,9 +282,9 @@ struct SubagentRows: View {
           HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
             Text(child.name).font(.callout).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: Theme.Spacing.small)
-            SubagentStatusLabel(status: child.status, label: child.statusLabel)
+            SubagentStatusLabel(child: child)
           }
-          if let agent = child.agent, agent != child.name {
+          if let agent = child.composerSubtitle {
             Text(agent).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
           }
         }
@@ -297,37 +297,27 @@ struct SubagentRows: View {
     .disabled(open == nil)
     .help(child.name)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(child.name), \(child.statusLabel)")
+    .accessibilityLabel(child.composerAccessibilityLabel)
     .accessibilityHint(open == nil ? "" : "Opens the sub-agent")
-    .accessibilityIdentifier("composer-subagent-\(child.id)")
+    .accessibilityIdentifier(child.composerAccessibilityID)
   }
 }
 
 /// Where a sub-agent stands: a spinner while it starts or works, else a tinted dot.
 private struct SubagentStatusLabel: View {
-  let status: AgentTreeActivity
-  let label: String
+  let child: SubagentChild
 
   var body: some View {
     HStack(spacing: Theme.Spacing.extraSmall) {
-      switch status {
-      case .launching, .working:
+      if child.composerShowsProgress {
         ProgressView().controlSize(.mini)
-      default:
-        Circle().fill(tint).frame(width: 6, height: 6)
+      } else {
+        Circle().fill(child.composerStatusTint).frame(width: 6, height: 6)
       }
-      Text(label).lineLimit(1)
+      Text(child.statusLabel).lineLimit(1)
     }
     .font(.caption)
-    .foregroundStyle(tint)
+    .foregroundStyle(child.composerStatusTint)
     .fixedSize()
-  }
-
-  private var tint: ThemeColor {
-    switch status {
-    case .needsYou: Theme.attention
-    case .failed: Theme.failure
-    default: ThemeColor.secondary
-    }
   }
 }
