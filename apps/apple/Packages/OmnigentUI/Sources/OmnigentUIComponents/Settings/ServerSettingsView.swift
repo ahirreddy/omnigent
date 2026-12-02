@@ -177,11 +177,16 @@ public struct ServerSettingsView: View {
 
   @ViewBuilder private func paneBody(_ pane: ServerSettingsPane?) -> some View {
     let hosted = pane.flatMap(hostedPane)
-    if pane == .archived, hosted == nil {
+    #if os(macOS)
+      let ownsScrollView = pane == .archived || pane == .policies
+    #else
+      let ownsScrollView = pane == .archived
+    #endif
+    if let pane, ownsScrollView, hosted == nil {
       VStack(alignment: .leading, spacing: 0) {
         if let error = state.errorMessage { errorLabel(error) }
         if state.isLoading { ProgressView().frame(maxWidth: .infinity) }
-        sessionPane(.archived)
+        sessionPane(pane)
       }
       .disabled(state.isSaving)
     } else {

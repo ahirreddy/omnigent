@@ -75,19 +75,15 @@
         }
       },
       ScreenCase("policies-realistic", realistic: true) {
-        GroupedFormHost {
-          PoliciesPane(policies: PreviewData.serverSettings.policies, actions: everyAction)
-        }
+        PoliciesPane(policies: PreviewData.serverSettings.policies, actions: everyAction)
       },
       ScreenCase("policies-empty", narrowOnly: true) {
-        GroupedFormHost { PoliciesPane(policies: [], actions: ServerSettingsActions()) }
+        PoliciesPane(policies: [], actions: ServerSettingsActions())
       },
       ScreenCase("policies-hostile") {
-        GroupedFormHost {
-          PoliciesPane(
-            policies: hostilePolicies, templates: hostileTemplates, actions: everyAction,
-            errorMessage: HostileData.unbroken)
-        }
+        PoliciesPane(
+          policies: hostilePolicies, templates: hostileTemplates, actions: everyAction,
+          errorMessage: HostileData.unbroken)
       },
       ScreenCase("sharing-realistic", realistic: true) {
         GroupedFormHost {

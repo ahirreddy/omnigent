@@ -89,20 +89,23 @@
           case .session(let session): .session(session.id)
           }
         }
-        let anchor = visibleSession(in: keys)
+        let anchor = table.visibleSettingsRow(from: rowKeys, to: keys) { key in
+          if case .session = key { return true }
+          return false
+        }
         rows = newRows
         if keys != rowKeys {
           let previousKeys = rowKeys
           rowKeys = keys
           if previousKeys.isEmpty {
             table.reloadData()
-            resolveRowPositions()
+            table.resolveSettingsRowPositions()
           } else {
             MacTableRowChanges(from: previousKeys, to: keys).apply(to: table)
-            invalidateHeights()
+            table.refreshSettingsRowHeights()
           }
         } else {
-          invalidateHeights()
+          table.refreshSettingsRowHeights()
         }
         if let (row, offset) = anchor {
           scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: row).minY + offset))
@@ -112,7 +115,7 @@
         || previous?.allowsUnarchive != next.allowsUnarchive
         || previous?.protectedIDs != next.protectedIDs
       {
-        invalidateHeights()
+        table.refreshSettingsRowHeights()
       }
       table.enumerateAvailableRowViews { [self] _, index in
         if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false)
@@ -121,19 +124,6 @@
           bind(cell, at: index)
         }
       }
-    }
-
-    private func visibleSession(in next: [RowKey]) -> (Int, CGFloat)? {
-      let viewport = table.visibleRect
-      guard viewport.minY > 0 else { return nil }
-      let range = table.rows(in: viewport)
-      guard range.length > 0, range.location < rowKeys.count else { return nil }
-      for index in range.location..<min(NSMaxRange(range), rowKeys.count) {
-        if case .session = rowKeys[index], let row = next.firstIndex(of: rowKeys[index]) {
-          return (row, viewport.minY - table.rect(ofRow: index).minY)
-        }
-      }
-      return nil
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -158,21 +148,7 @@
       let width = column.width
       guard width > 0, measuredWidth != width else { return }
       measuredWidth = width
-      invalidateHeights()
-    }
-
-    private func invalidateHeights() {
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0
-        context.allowsImplicitAnimation = false
-        table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
-      }
-      resolveRowPositions()
-    }
-
-    // AppKit estimates locations for unvisited rows until their geometry is queried.
-    private func resolveRowPositions() {
-      for row in rows.indices { _ = table.rect(ofRow: row) }
+      table.refreshSettingsRowHeights()
     }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {

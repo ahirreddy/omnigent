@@ -96,6 +96,12 @@ struct MembersPane: View {
   }
 }
 
+/// A confirmation keeps its label while the table checks the latest permissions on approval.
+struct PolicyRemoval {
+  let name: String
+  let confirm: @MainActor () -> Void
+}
+
 /// Policies: server-wide defaults applied to new sessions.
 struct PoliciesPane: View {
   let policies: [ServerSettingRow]
@@ -104,10 +110,10 @@ struct PoliciesPane: View {
   var errorMessage: String?
   @State private var isAdding = false
   /// The policy whose removal is being confirmed.
-  @State private var deleting: ServerSettingRow?
+  @State private var deleting: PolicyRemoval?
 
-  var body: some View {
-    Section {
+  private var addPolicy: some View {
+    Group {
       if let add = actions.addPolicy {
         Button("Add Policy\u{2026}", systemImage: "plus") { isAdding = true }
           .accessibilityIdentifier("settings.add-policy")
@@ -115,43 +121,77 @@ struct PoliciesPane: View {
             AddPolicySheet(templates: templates, add: add, errorMessage: errorMessage)
           }
       }
-      if policies.isEmpty { Text("No default policies.").foregroundStyle(.secondary) }
-      ForEach(policies) { policy in
-        HStack {
-          Toggle(
-            isOn: Binding(
-              get: { policy.isEnabled }, set: { actions.setPolicyEnabled?(policy, $0) })
-          ) {
-            Text(policy.name)
-            Text(policy.isReadOnly ? "From the server's config file" : policy.detail)
-          }
-          .disabled(policy.isReadOnly || actions.setPolicyEnabled == nil)
-          if !policy.isReadOnly, actions.deletePolicy != nil {
-            Button(role: .destructive) {
-              deleting = policy
-            } label: {
-              Image(systemName: "trash")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Delete \(policy.name)")
-          }
-        }
-      }
-    } footer: {
-      Text("Default policies apply to every new session on this server.")
-    }
-    .confirmationDialog(
-      "Remove \(deleting?.name ?? "policy")?",
-      isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-      presenting: deleting
-    ) { policy in
-      Button("Remove", role: .destructive) { actions.deletePolicy?(policy) }
-    } message: { _ in
-      Text(
-        "This removes the global policy from all sessions. Existing session-level policies with the same handler are unaffected."
-      )
     }
   }
+
+  @ViewBuilder private var list: some View {
+    #if os(macOS)
+      VStack(alignment: .leading, spacing: 0) {
+        if actions.addPolicy != nil {
+          addPolicy.padding(Theme.Spacing.medium)
+          Divider()
+        }
+        if policies.isEmpty {
+          Text("No default policies.").foregroundStyle(.secondary).padding(Theme.Spacing.medium)
+          Spacer(minLength: 0)
+        } else {
+          MacPolicyTable(
+            rows: policies, setEnabled: actions.setPolicyEnabled,
+            remove: actions.deletePolicy, requestRemoval: { deleting = $0 })
+        }
+        Divider()
+        Text("Default policies apply to every new session on this server.")
+          .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.medium)
+      }
+    #else
+      Section {
+        addPolicy
+        if policies.isEmpty { Text("No default policies.").foregroundStyle(.secondary) }
+        ForEach(policies) { policy in
+          HStack {
+            Toggle(
+              isOn: Binding(
+                get: { policy.isEnabled }, set: { actions.setPolicyEnabled?(policy, $0) })
+            ) {
+              Text(policy.name)
+              Text(policy.policyDetail)
+            }
+            .disabled(policy.isReadOnly || actions.setPolicyEnabled == nil)
+            if !policy.isReadOnly, actions.deletePolicy != nil {
+              Button(role: .destructive) {
+                deleting = PolicyRemoval(name: policy.name) { actions.deletePolicy?(policy) }
+              } label: {
+                Image(systemName: "trash")
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("Delete \(policy.name)")
+            }
+          }
+        }
+      } footer: {
+        Text("Default policies apply to every new session on this server.")
+      }
+    #endif
+  }
+
+  var body: some View {
+    list
+      .confirmationDialog(
+        "Remove \(deleting?.name ?? "policy")?",
+        isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+        presenting: deleting
+      ) { removal in
+        Button("Remove", role: .destructive) { removal.confirm() }
+      } message: { _ in
+        Text(
+          "This removes the global policy from all sessions. Existing session-level policies with the same handler are unaffected."
+        )
+      }
+  }
+}
+
+extension ServerSettingRow {
+  var policyDetail: String { isReadOnly ? "From the server's config file" : detail }
 }
 
 /// Sharing, with the web's labels and explanations: who can share sessions (each tier

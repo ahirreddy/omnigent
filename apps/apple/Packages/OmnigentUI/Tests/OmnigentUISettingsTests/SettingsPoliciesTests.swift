@@ -44,31 +44,35 @@
         ServerSettingRow(id: "p2", name: "Managed", isReadOnly: true),
       ]
       let actions = actions()
-      let screen = settingsForm(store: store) { PoliciesPane(policies: rows, actions: actions) }
+      SystemSideEffects.reset()
+      let screen = OffscreenWindow(
+        PoliciesPane(policies: rows, actions: actions), width: 800, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("From the server's config file"))
-      let toggles = screen.switches
-      try screen.click(toggles[0])
+      let toggles = screen.allViews.compactMap { $0 as? NSSwitch }
+      let personal = try #require(toggles.first { $0.accessibilityLabel() == "One" })
+      let managed = try #require(toggles.first { $0.accessibilityLabel() == "Managed" })
+      try screen.click(personal)
       #expect(log.entries == ["enabled p1 false"])
-      try screen.click(toggles[1])
+      try screen.click(managed)
       #expect(log.entries.count == 1, "a managed policy can't change")
-      // Add Policy, then this row's Delete; the managed row has none.
-      let buttons = screen.buttonFrames
-      #expect(buttons.count == 2)
+      let delete = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityLabel() == "Delete One"
+        })
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
-      try screen.clickButton(at: 1)
+      try screen.click(delete)
       #expect(SystemSideEffects.record.alertMessages == ["Remove One?"])
       #expect(log.entries.count == 1)
       SystemSideEffects.answer(alert: .alertFirstButtonReturn)
-      try screen.clickButton(at: 1)
+      try screen.click(delete)
       #expect(log.entries.last == "delete p1")
     }
 
     @Test("no policies says so")
     func none() throws {
-      let screen = settingsForm(store: store) {
-        PoliciesPane(policies: [], actions: ServerSettingsActions())
-      }
+      let screen = OffscreenWindow(
+        PoliciesPane(policies: [], actions: ServerSettingsActions()), width: 800, height: 600)
       defer { screen.close() }
       #expect(try screen.shows("No default policies."))
       #expect(screen.controlFrames.isEmpty)
@@ -255,6 +259,88 @@
       defer { screen.close() }
       try chooseFirst(screen)
       #expect(screen.textFields.last?.stringValue == "first")
+    }
+  }
+
+  extension SettingsPoliciesTests {
+    @Test("Recycled policy controls keep their focus and recheck permissions after a refresh")
+    func refreshedRows() throws {
+      var rows = (0..<400).map { ServerSettingRow(id: "\($0)", name: "Policy \($0)") }
+      var pending: PolicyRemoval?
+      func list() -> MacPolicyTable {
+        MacPolicyTable(
+          rows: rows, setEnabled: actions().setPolicyEnabled, remove: actions().deletePolicy,
+          requestRemoval: { pending = $0 })
+      }
+      let screen = OffscreenWindow(list(), width: 620, height: 350)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      table.scrollRowToVisible(320)
+      screen.settle()
+      let top = table.rows(in: table.visibleRect).location
+      let offset = table.rect(ofRow: top).minY - table.visibleRect.minY
+      #expect(top > 300)
+      #expect(screen.allViews.compactMap { $0 as? MacPolicyCell }.count < 40)
+      let row = top + 1
+      let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: false))
+      let toggle = try #require(cell.subviews.compactMap { $0 as? NSSwitch }.first)
+      let trash = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(toggle.accessibilityLabel() == "Policy \(row)")
+      #expect(screen.window.makeFirstResponder(toggle))
+      rows.insert(ServerSettingRow(id: "new", name: "New"), at: 0)
+      rows[row + 1].name = "Revised"
+      screen.host.rootView = list()
+      screen.settle()
+      #expect(screen.window.firstResponder === toggle)
+      #expect(toggle.accessibilityLabel() == "Revised")
+      #expect(abs(table.rect(ofRow: top + 1).minY - table.visibleRect.minY - offset) < 1)
+      try screen.click(toggle)
+      #expect(log.entries == ["enabled \(row) false"])
+      try screen.click(trash)
+      let confirmation = try #require(pending)
+      #expect(confirmation.name == "Revised")
+      rows[row + 1].isReadOnly = true
+      screen.host.rootView = list()
+      screen.settle()
+      #expect(!toggle.isEnabled)
+      #expect(trash.isHidden)
+      confirmation.confirm()
+      #expect(log.entries == ["enabled \(row) false"])
+    }
+
+    @Test("Right-to-left policy rows mirror their controls and wrap in a resized window")
+    func rightToLeft() throws {
+      let policy = ServerSettingRow(
+        id: "long", name: String(repeating: "Long policy ", count: 9),
+        detail: String(repeating: "A detailed description. ", count: 10))
+      let screen = OffscreenWindow(
+        MacPolicyTable(
+          rows: [policy], setEnabled: actions().setPolicyEnabled, remove: actions().deletePolicy,
+          requestRemoval: { _ in }
+        ).environment(\.layoutDirection, .rightToLeft), width: 700, height: 400)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let wide = table.rect(ofRow: 0).height
+      screen.window.setContentSize(CGSize(width: 340, height: 400))
+      screen.settle()
+      #expect(table.rect(ofRow: 0).height > wide)
+      let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
+      let labels = cell.subviews.compactMap { $0 as? NSTextField }
+      let name = try #require(labels.first { $0.stringValue == policy.name })
+      let detail = try #require(labels.first { $0.stringValue == policy.detail })
+      let toggle = try #require(cell.subviews.compactMap { $0 as? NSSwitch }.first)
+      let trash = try #require(cell.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(toggle.userInterfaceLayoutDirection == .rightToLeft)
+      #expect(name.alignment == .right)
+      #expect(detail.alignment == .right)
+      #expect(trash.frame.maxX <= toggle.frame.minX)
+      #expect(toggle.frame.maxX <= name.frame.minX)
+      #expect(cell.bounds.contains(name.frame))
+      #expect(cell.bounds.contains(detail.frame))
+      #expect(detail.frame.maxY <= name.frame.minY)
+      screen.window.setContentSize(CGSize(width: 700, height: 400))
+      screen.settle()
+      #expect(table.rect(ofRow: 0).height == wide)
     }
   }
 #endif

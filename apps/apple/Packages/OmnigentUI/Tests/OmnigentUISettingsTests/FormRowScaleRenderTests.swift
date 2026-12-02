@@ -39,16 +39,12 @@
         })
     }
 
-    @Test(
-      "400 policies, with no hostile text",
-      .disabled("About 23 s on the main thread: the form builds each row, about 55 ms a row"))
+    @Test("400 policies, with no hostile text")
     func policies() throws {
       try renderNormalWidth(
-        GroupedFormHost {
-          PoliciesPane(
-            policies: (0..<400).map { ServerSettingRow(id: "\($0)", name: "Policy \($0)") },
-            actions: Self.actions)
-        })
+        PoliciesPane(
+          policies: (0..<400).map { ServerSettingRow(id: "\($0)", name: "Policy \($0)") },
+          actions: Self.actions))
     }
 
     @Test("800 archived sessions, with no hostile text")
