@@ -8,7 +8,7 @@
     private let number = NSTextField(labelWithString: "")
     private let busy = NSProgressIndicator()
     private let showChat = TaskMarkerButton()
-    private let history = NSButton()
+    private let history = MacPressButton()
     private let actions = NSButton()
     private var background = NSColor.clear
     private var rowAppearance: InspectorTaskAppearance?

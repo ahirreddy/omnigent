@@ -46,6 +46,23 @@
         children[7].accessibilityLabel() == "Restarted, Ready · Step 7, \(entries[7].timeText)")
     }
 
+    @Test("Adaptive text and right-to-left layouts use the platform history rows")
+    func adaptiveHistory() {
+      let task = TaskRowState(
+        id: "package", number: 1, name: "Verify package", state: .ready,
+        stateLabel: "Ready", history: Self.entries(4))
+      for (size, direction): (DynamicTypeSize, LayoutDirection) in [
+        (.accessibility2, .leftToRight), (.large, .rightToLeft),
+      ] {
+        let screen = OffscreenWindow(
+          TaskHistoryView(row: task)
+            .environment(\.dynamicTypeSize, size)
+            .environment(\.layoutDirection, direction), width: 310, height: 520)
+        defer { screen.close() }
+        #expect(!screen.allViews.contains { $0 is MacTaskHistoryDocument })
+      }
+    }
+
     @Test(
       "The Tasks disclosure keeps the current history while a plan changes and the pane resizes")
     func mountedHistory() async throws {
@@ -88,6 +105,8 @@
       screen.window.setContentSize(CGSize(width: 310, height: 520))
       await screen.settleTasks()
       #expect(document.bounds.width < wide.width && document.bounds.height > wide.height)
+      let end = document.convert(document.bounds, to: table).maxY
+      #expect(end <= table.bounds.maxY + 1)
       table.scrollRowToVisible(1)
       #expect(toggle.accessibilityPerformPress())
       await screen.settleTasks()
