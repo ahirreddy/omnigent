@@ -68,6 +68,7 @@ struct PagesAutomationScrollingTests {
       let region = AutomationCardRegion(rows: fixture.state.rows) { row in
         var actions = AutomationRowView.Actions()
         actions.open = { fixture.operations.append("open \(row.id)") }
+        actions.runNow = { fixture.operations.append("run \(row.id)") }
         return actions
       }
       let screen = OffscreenWindow(
@@ -80,22 +81,54 @@ struct PagesAutomationScrollingTests {
       #expect(card.menuButton.frame.midX < card.title.frame.midX)
       try screen.withAccessibilityTree {
         let group = try screen.accessibilityFrame("automation-job-121")
-        let menu = try screen.accessibilityFrame("automation-menu-job-121")
+        let menuFrame = try screen.accessibilityFrame("automation-menu-job-121")
         let failure = try screen.accessibilityFrame("automation-failed-job-121")
-        #expect(group.contains(menu) && group.contains(failure))
+        #expect(group.contains(menuFrame) && group.contains(failure))
+        let primary = try #require(
+          try screen.accessibilityElement("automation-job-121") as? MacAutomationCard)
+        #expect(primary.accessibilityPerformPress())
+        let button = try screen.accessibilityElement("automation-menu-job-121")
+        #expect(button.value(forKey: "accessibilityLabel") as? String == "Actions for Task 121")
+        let menu = try #require(pressMenu(button))
+        try screen.choose("Run now", in: menu)
+        #expect(try screen.accessibilityFrame("automation-schedule-job-121").width > 0)
+        #expect(try screen.accessibilityFrame("automation-paused-job-122").width > 0)
       }
       #expect(card.warning.accessibilityLabel() == "Last run failed")
       #expect(card.menuButton.accessibilityLabel() == "Actions for Task 121")
-      #expect(card.accessibilityPerformPress())
       #expect(screen.window.makeFirstResponder(card))
       try screen.press(keyCode: 36, characters: "\r")
-      #expect(fixture.operations == ["open job-121", "open job-121"])
+      #expect(fixture.operations == ["open job-121", "run job-121", "open job-121"])
       let shared = try #require(
         cards.first { $0.accessibilityIdentifier() == "automation-job-123" })
       let edit = try #require(shared.actionMenu()?.item(withTitle: "Edit"))
       #expect(!edit.isEnabled && edit.accessibilityHelp() == OwnerOnlyReason.edit)
       let busy = try #require(cards.first { $0.accessibilityIdentifier() == "automation-job-124" })
       #expect(!busy.menuButton.isEnabled && busy.actionMenu() == nil)
+    }
+
+    private func pressMenu(_ element: NSObject) -> NSMenu? {
+      guard let control = element as? any NSAccessibilityProtocol else { return nil }
+      nonisolated(unsafe) var opened: NSMenu?
+      let center = NotificationCenter.default
+      let token = center.addObserver(
+        forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+      ) { note in
+        nonisolated(unsafe) let menu = note.object as? NSMenu
+        unsafe opened = menu
+        let tracking = CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString)
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), tracking.rawValue) {
+          MainActor.assumeIsolated { unsafe menu?.cancelTrackingWithoutAnimation() }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+      }
+      defer { center.removeObserver(token) }
+      _ = control.accessibilityPerformPress()
+      let deadline = ProcessInfo.processInfo.systemUptime + 1
+      while unsafe opened == nil, ProcessInfo.processInfo.systemUptime < deadline {
+        MainLoop.run(for: 0.02)
+      }
+      return unsafe opened
     }
 
     @Test("Reused Mac cards perform the current action and keep owner, trigger and busy rules")

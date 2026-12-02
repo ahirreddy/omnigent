@@ -67,6 +67,7 @@
       warning.contentTintColor = .systemRed
       warning.toolTip = failure
       warning.setAccessibilityElement(true)
+      warning.setAccessibilityRole(.image)
       warning.setAccessibilityLabel(failure)
       paused.alignment = .center
       paused.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
@@ -89,10 +90,15 @@
       detail.stringValue = row.subtitle
       title.setAccessibilityLabel(row.name)
       detail.setAccessibilityIdentifier("automation-schedule-\(row.id)")
+      detail.cell?.setAccessibilityIdentifier("automation-schedule-\(row.id)")
       warning.setAccessibilityIdentifier("automation-failed-\(row.id)")
       paused.setAccessibilityIdentifier("automation-paused-\(row.id)")
+      paused.cell?.setAccessibilityIdentifier("automation-paused-\(row.id)")
       menuButton.setAccessibilityIdentifier("automation-menu-\(row.id)")
-      menuButton.setAccessibilityLabel(String(localized: "Actions for \(row.name)"))
+      let menuLabel = String(localized: "Actions for \(row.name)")
+      menuButton.setAccessibilityLabel(menuLabel)
+      menuButton.cell?.setAccessibilityIdentifier("automation-menu-\(row.id)")
+      menuButton.cell?.setAccessibilityLabel(menuLabel)
       menuButton.isEnabled = !row.isBusy
       setAccessibilityIdentifier("automation-\(row.id)")
       setAccessibilityLabel(row.name)
