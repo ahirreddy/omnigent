@@ -181,31 +181,4 @@
       super.keyDown(with: event)
     }
   }
-
-  private final class FileTreeStatusCell: NSTableCellView {
-    private var content: NSHostingView<FileTreeRow>?
-    private var row: FileTreeModel.Row?
-    private weak var model: FileTreeModel?
-
-    func show(_ row: FileTreeModel.Row, model: FileTreeModel) {
-      guard self.row != row || self.model !== model else { return }
-      self.row = row
-      self.model = model
-      let face = FileTreeRow(
-        row: row, isSelected: false,
-        onToggle: { path in Task { await model.toggle(path) } },
-        onLoadMore: { path in Task { await model.loadMore(path) } },
-        onRetry: { path in Task { await model.retry(path) } })
-      if let content {
-        content.rootView = face
-      } else {
-        let host = NSHostingView(rootView: face)
-        host.sizingOptions = []
-        host.autoresizingMask = [.width, .height]
-        host.frame = bounds
-        addSubview(host)
-        content = host
-      }
-    }
-  }
 #endif
