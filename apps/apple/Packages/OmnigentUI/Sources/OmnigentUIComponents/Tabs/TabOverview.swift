@@ -47,45 +47,53 @@ struct TabOverviewMenu: View {
   let showAll: () -> Void
 
   var body: some View {
-    Menu {
-      Section {
-        ForEach(state.tabs) { tab in
-          Toggle(
-            isOn: Binding(get: { tab.id == state.selectedID }, set: { _ in actions.select(tab.id) })
-          ) {
-            Label(tab.displayTitle, systemImage: tab.kind.systemImage)
+    #if os(iOS)
+      MobileTabOverviewMenu(state: state, actions: actions, showAll: showAll)
+        .frame(width: TabMetrics.touchTarget, height: TabMetrics.touchTarget)
+        .padding(.horizontal, (22 - TabMetrics.touchTarget) / 2)
+        .padding(.vertical, (26 - TabMetrics.touchTarget) / 2)
+    #else
+      Menu {
+        Section {
+          ForEach(state.tabs) { tab in
+            Toggle(
+              isOn: Binding(
+                get: { tab.id == state.selectedID }, set: { _ in actions.select(tab.id) })
+            ) {
+              Label(tab.displayTitle, systemImage: tab.kind.systemImage)
+            }
           }
         }
-      }
-      Section {
-        Button("Show All Tabs", systemImage: "square.grid.2x2", action: showAll)
-        if let reopen = actions.reopenClosed {
-          Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: reopen)
-        }
-      }
-      if !state.recentlyClosed.isEmpty {
-        Section("Recently Closed") {
-          ForEach(state.recentlyClosed.prefix(8)) { tab in
-            ClosedTabRow(tab: tab, reopen: actions.reopenTab)
+        Section {
+          Button("Show All Tabs", systemImage: "square.grid.2x2", action: showAll)
+          if let reopen = actions.reopenClosed {
+            Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward", action: reopen)
           }
         }
+        if !state.recentlyClosed.isEmpty {
+          Section("Recently Closed") {
+            ForEach(state.recentlyClosed.prefix(8)) { tab in
+              ClosedTabRow(tab: tab, reopen: actions.reopenTab)
+            }
+          }
+        }
+      } label: {
+        Image(systemName: "chevron.down")
+          .accessibilityHidden(true)
+          .font(.system(size: 11, weight: .semibold))
+          .frame(width: 22, height: 26)
+          .contentShape(Rectangle())
+          .touchTarget(width: 22, height: 26)
       }
-    } label: {
-      Image(systemName: "chevron.down")
-        .accessibilityHidden(true)
-        .font(.system(size: 11, weight: .semibold))
-        .frame(width: 22, height: 26)
-        .contentShape(Rectangle())
-        .touchTarget(width: 22, height: 26)
-    }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .foregroundStyle(.secondary)
-    .fixedSize()
-    .help("Search and switch tabs")
-    .accessibilityLabel("Tab overview, \(state.tabs.count) tabs")
-    .accessibilityIdentifier("tab-overview")
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .menuIndicator(.hidden)
+      .foregroundStyle(.secondary)
+      .fixedSize()
+      .help("Search and switch tabs")
+      .accessibilityLabel("Tab overview, \(state.tabs.count) tabs")
+      .accessibilityIdentifier("tab-overview")
+    #endif
   }
 }
 

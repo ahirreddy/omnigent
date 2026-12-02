@@ -247,4 +247,66 @@
       #expect(again.dismissals.times == 1)
     }
   }
+
+  extension TabGridOverviewTests {
+    @Test("The strip overview switches panes and uses the latest actions when reopened")
+    func stripOverviewMenu() async throws {
+      let original = TabSpy()
+      var state = TabsState(
+        tabs: [TabFixture.tab("left", pane: .leading), TabFixture.tab("right", pane: .trailing)],
+        selectedID: "right", split: TabSplitState(leadingID: "left", trailingID: "right"))
+      state.recentlyClosed = (0..<10).map { TabFixture.tab("closed-\($0)") }
+      func menu(_ actions: TabActions, _ spy: TabSpy) -> TabOverviewMenu {
+        TabOverviewMenu(state: state, actions: actions) { spy.calls.append("overview") }
+      }
+      let host = UIHostingController(rootView: menu(original.actions, original))
+      let window = try InProcessWindow(
+        controller: host, width: 1024, height: 780, horizontalSizeClass: .regular)
+      defer { window.close() }
+      let button = try #require(window.views(MobileTabOverviewMenu.Button.self).first)
+      #expect(button.accessibilityIdentifier == "tab-overview")
+      #expect(button.accessibilityLabel == "Tab overview, 2 tabs")
+      #expect(
+        button.bounds.size == CGSize(width: TabMetrics.touchTarget, height: TabMetrics.touchTarget))
+      #expect(
+        button.showsMenuAsPrimaryAction && button.menu?.children.first is UIDeferredMenuElement)
+      let groups = button.sections()
+      try #require(groups.count == 3)
+      let open = groups[0].children.compactMap { $0 as? UIAction }
+      #expect(open.map(\.title) == state.tabs.map(\.displayTitle))
+      #expect(open.map(\.state) == [.off, .on])
+      let commands = groups[1].children.compactMap { $0 as? UIAction }
+      #expect(commands.map(\.title) == ["Show All Tabs", "Reopen Closed Tab"])
+      #expect(groups[2].title == "Recently Closed" && groups[2].children.count == 8)
+      let recent = try #require(groups[2].children.last as? UIAction)
+      #expect(recent.accessibilityIdentifier == "reopen-tab-closed-7")
+      let latest = TabSpy()
+      state.selectedID = "left"
+      state.tabs.append(TabFixture.tab("third"))
+      host.rootView = menu(latest.actions, latest)
+      await window.settle()
+      #expect(window.views(MobileTabOverviewMenu.Button.self).first === button)
+      #expect(button.accessibilityLabel == "Tab overview, 3 tabs")
+      let selection = button.sections().first?.children.compactMap { ($0 as? UIAction)?.state }
+      #expect(selection == [.on, .off, .off])
+      for action in [try #require(open.first)] + commands + [recent] { button.sendAction(action) }
+      #expect(original.calls.isEmpty)
+      #expect(latest.calls == ["select left", "overview", "reopen", "reopen closed-7"])
+
+      host.rootView = menu(latest.basicActions, latest)
+      await window.settle()
+      try verifyRestricted(button.sections())
+      button.sendAction(recent)
+      #expect(latest.calls.count == 4)
+    }
+    private func verifyRestricted(_ restricted: [UIMenu]) throws {
+      try #require(restricted.count == 3)
+      #expect(restricted[1].children.map(\.title) == ["Show All Tabs"])
+      #expect(
+        restricted[2].children.allSatisfy {
+          ($0 as? UIAction)?.attributes.contains(.disabled) == true
+        })
+    }
+  }
+
 #endif
