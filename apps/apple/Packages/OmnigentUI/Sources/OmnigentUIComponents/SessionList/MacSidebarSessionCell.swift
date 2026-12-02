@@ -19,6 +19,11 @@
       current != nil && hosted == nil && !hovered && face.editing.field == nil
         && face.dropTarget == nil
     }
+    /// A standalone row outside a project keeps its position in its group when a family folds.
+    func retainsStandaloneSession(_ id: MacSidebarTable.RowID) -> Bool {
+      guard case .session = id, rich?.id == id, let source else { return false }
+      return source.snapshot.session.family == nil
+    }
     var quickActions = true
     private var hovered = false
     private var area: NSTrackingArea?

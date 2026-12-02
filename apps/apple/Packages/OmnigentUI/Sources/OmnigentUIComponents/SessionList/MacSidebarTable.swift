@@ -95,7 +95,7 @@
         let changes = sessionUpdates.affected(
           list.sessionInputs, environment: environment, quickActions: quickActions)
         let membershipChanged = previous != next
-        let affected = membershipChanged ? .all : changes
+        let affected = changes.updatingMembership(membershipChanged)
         let previousRow = table.selectedRow
         if membershipChanged {
           table.updateRows(from: previous, to: next)

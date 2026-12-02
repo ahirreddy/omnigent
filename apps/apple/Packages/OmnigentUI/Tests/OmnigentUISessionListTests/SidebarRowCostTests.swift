@@ -90,6 +90,8 @@
     ) async throws -> String {
       let index = table.rows(in: table.visibleRect).location + 3
       let cell = try sessionCell(at: index, in: table)
+      #expect(
+        cell.bindBeforeInteraction != nil, "folding a different family retained this live binding")
       let id = String(cell.face.accessibilityIdentifier().dropFirst("session-row-".count))
       let feed = try #require(feeds[id])
       for update in 1...24 {
@@ -236,11 +238,6 @@
       await screen.settleTasks()
       let anchor = try position(in: table)
       #expect(anchor.offset == 9)
-      reads.removeAll()
-      let id = try await updateVisibleSession(screen, table: table, feeds: feeds)
-      #expect(reads == [id: 24])
-      #expect(try position(in: table) == anchor)
-
       let key = SidebarFamilyScope.section("Sessions").key(family: head.id)
       reads.removeAll()
       spy.state.collapsedFamilies.insert(key)
@@ -248,6 +245,10 @@
       #expect(try position(in: table) == anchor)
       await screen.settleTasks()
       #expect(reads.isEmpty)
+      let id = try await updateVisibleSession(screen, table: table, feeds: feeds)
+      #expect(reads == [id: 24])
+      #expect(try position(in: table) == anchor)
+      reads.removeAll()
       spy.state.collapsedFamilies.remove(key)
       #expect(await screen.waitUntil { table.numberOfRows == count })
       #expect(try position(in: table) == anchor)

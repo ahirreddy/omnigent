@@ -25,16 +25,26 @@
     let search: String
   }
 
-  /// Scope a navigation-only update to the sessions whose selection changed.
+  /// Identify the session bindings that need to change when the sidebar updates.
   struct MacSidebarSessionUpdates {
     enum Changes {
       case all
+      case familyDisclosure
       case navigation(from: SidebarDestination?, to: SidebarDestination?)
 
-      func includes(_ destination: SidebarDestination?) -> Bool {
+      func updatingMembership(_ changed: Bool) -> Self {
+        if changed, case .navigation = self { return .all }
+        return self
+      }
+
+      @MainActor func includes(
+        _ index: Int, in outline: MacSidebarOutline, cell: MacSidebarSessionCell
+      ) -> Bool {
         switch self {
         case .all: true
-        case .navigation(let old, let new): old != new && (old == destination || new == destination)
+        case .familyDisclosure: !cell.retainsStandaloneSession(outline.ids[index])
+        case .navigation(let old, let new):
+          old != new && (old == outline.destinations[index] || new == outline.destinations[index])
         }
       }
     }
@@ -88,6 +98,10 @@
       {
         closedProjectRevision &+= 1
       }
+      if previous.state.collapsedFamilies != next.state.collapsedFamilies {
+        previous.state.collapsedFamilies = next.state.collapsedFamilies
+        return previous == next ? .familyDisclosure : .all
+      }
       let old = previous.selection
       guard old != next.selection || previous.state.inboxCount != next.state.inboxCount else {
         return .all
@@ -104,8 +118,7 @@
       _ cell: MacSidebarSessionCell, at index: Int, in table: NSTableView,
       affected: MacSidebarSessionUpdates.Changes = .all
     ) {
-      let row = outline[index]
-      if !affected.includes(row.destination), cell.canDeferBinding {
+      if !affected.includes(index, in: outline, cell: cell), cell.canDeferBinding {
         guard cell.bindBeforeInteraction == nil else { return }
         cell.bindBeforeInteraction = { [weak self, weak table, weak cell] in
           guard let self, let table, let cell else { return }
@@ -115,6 +128,7 @@
         }
         return
       }
+      let row = outline[index]
       guard let source = row.session?() else { return }
       cell.quickActions = quickActions
       cell.show(source, rich: row, environment: environment)
