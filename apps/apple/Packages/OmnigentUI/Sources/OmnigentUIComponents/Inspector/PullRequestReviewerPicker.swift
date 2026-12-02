@@ -20,17 +20,11 @@ struct PullRequestReviewerPicker: View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       Text("Request a review").font(.headline)
       SearchField("Filter or type a login\u{2026}", text: $filter)
-      List {
-        if let typed = typedChoice {
-          Toggle(isOn: binding(typed.id)) { Text(typed.title) }
-            .accessibilityIdentifier("pr-reviewer-typed")
-        }
-        content
-      }
-      .listStyle(.plain)
-      .frame(minHeight: 160)
+      let result = result
+      choiceList(result)
+        .frame(minHeight: 160)
       if truncated, case .loaded = choices {
-        Text("Showing the first \(listed.count). Type a login to request anyone else.")
+        Text("Showing the first \(result.listedCount). Type a login to request anyone else.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -44,27 +38,29 @@ struct PullRequestReviewerPicker: View {
     .frame(width: 300, height: 340, alignment: .top)
   }
 
-  @ViewBuilder private var content: some View {
-    switch choices {
-    case .idle, .loading:
-      Text("Loading reviewers\u{2026}").foregroundStyle(.secondary)
-    case .failed(let message):
-      Text(message).foregroundStyle(Theme.failure)
-    case .loaded:
-      let shown = shown
-      if shown.isEmpty, typedChoice == nil {
-        Text(listed.isEmpty ? "No one to request." : "No reviewers match.")
-          .foregroundStyle(.secondary)
+  @ViewBuilder private func choiceList(_ result: ReviewerResult) -> some View {
+    #if os(macOS)
+      MacPullRequestChoiceList(
+        rows: result.rows, selected: requested, label: "Reviewers", toggle: toggle)
+    #else
+      List {
+        if let typed = result.typed {
+          Toggle(isOn: binding(typed.id)) { Text(typed.title) }
+            .accessibilityIdentifier("pr-reviewer-typed")
+        }
+        if let notice = result.notice {
+          Text(notice).foregroundStyle(
+            result.failed ? AnyShapeStyle(Theme.failure) : AnyShapeStyle(.secondary))
+        }
+        if !result.people.isEmpty {
+          Section("People") { ForEach(result.people) { row($0) } }
+        }
+        if !result.teams.isEmpty {
+          Section("Teams") { ForEach(result.teams) { row($0) } }
+        }
       }
-      let people = shown.filter { !$0.id.hasPrefix("team:") }
-      let teams = shown.filter { $0.id.hasPrefix("team:") }
-      if !people.isEmpty {
-        Section("People") { ForEach(people) { row($0) } }
-      }
-      if !teams.isEmpty {
-        Section("Teams") { ForEach(teams) { row($0) } }
-      }
-    }
+      .listStyle(.plain)
+    #endif
   }
 
   private func row(_ item: PullRequestChip) -> some View {
@@ -82,27 +78,60 @@ struct PullRequestReviewerPicker: View {
     Binding(get: { requested.contains(id) }, set: { toggle(id, $0) })
   }
 
-  /// The candidates, without the PR's author.
-  private var listed: [PullRequestChip] {
-    guard case .loaded(let items) = choices else { return [] }
-    let author = author?.lowercased()
-    return items.filter { $0.id.hasPrefix("team:") || $0.title.lowercased() != author }
+  private struct ReviewerResult {
+    var listedCount = 0
+    var typed: PullRequestChip?
+    var people: [PullRequestChip] = []
+    var teams: [PullRequestChip] = []
+    var notice: String?
+    var failed = false
+
+    #if os(macOS)
+      var rows: [MacPullRequestChoiceRow] {
+        var result: [MacPullRequestChoiceRow] = []
+        if let typed { result.append(.choice(typed, typed: true)) }
+        if let notice { result.append(.notice(notice, failed: failed)) }
+        if !people.isEmpty {
+          result.append(.heading("People"))
+          result.append(contentsOf: people.map { .choice($0) })
+        }
+        if !teams.isEmpty {
+          result.append(.heading("Teams"))
+          result.append(contentsOf: teams.map { .choice($0) })
+        }
+        return result
+      }
+    #endif
   }
 
-  private var shown: [PullRequestChip] {
-    let query = filter.trimmingCharacters(in: .whitespaces)
-    guard !query.isEmpty else { return listed }
-    return listed.filter {
-      $0.title.localizedCaseInsensitiveContains(query)
-        || ($0.detail?.localizedCaseInsensitiveContains(query) ?? false)
+  private var result: ReviewerResult {
+    var result = ReviewerResult()
+    result.typed = Self.typedReviewer(filter)
+    switch choices {
+    case .idle, .loading:
+      result.notice = "Loading reviewers…"
+    case .failed(let message):
+      result.notice = message
+      result.failed = true
+    case .loaded(let items):
+      let author = author?.lowercased()
+      let query = filter.trimmingCharacters(in: .whitespaces)
+      for item in items {
+        let team = item.id.hasPrefix("team:")
+        guard team || item.title.lowercased() != author else { continue }
+        result.listedCount += 1
+        if result.typed?.id == item.id { result.typed = nil }
+        guard
+          query.isEmpty || item.title.localizedCaseInsensitiveContains(query)
+            || item.detail?.localizedCaseInsensitiveContains(query) == true
+        else { continue }
+        if team { result.teams.append(item) } else { result.people.append(item) }
+      }
+      if result.people.isEmpty, result.teams.isEmpty, result.typed == nil {
+        result.notice = result.listedCount == 0 ? "No one to request." : "No reviewers match."
+      }
     }
-  }
-
-  /// "Request review from ann" for a typed login the list doesn't hold.
-  private var typedChoice: PullRequestChip? {
-    guard let typed = Self.typedReviewer(filter), !listed.contains(where: { $0.id == typed.id })
-    else { return nil }
-    return typed
+    return result
   }
 
   /// A typed `login`, `@login` or `org/team` as a reviewer chip, as the web's `typedReviewer`;

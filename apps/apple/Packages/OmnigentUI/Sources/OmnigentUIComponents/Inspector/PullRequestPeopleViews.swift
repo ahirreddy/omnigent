@@ -176,18 +176,8 @@ struct PullRequestChoiceList: View {
         Text(message).foregroundStyle(Theme.failure)
       case .loaded(let items):
         SearchField("Filter", text: $filter)
-        List(shown(items)) { item in
-          Toggle(isOn: Binding(get: { selected.contains(item.id) }, set: { toggle(item.id, $0) })) {
-            VStack(alignment: .leading, spacing: 0) {
-              Text(item.title)
-              if let detail = item.detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-              }
-            }
-          }
-        }
-        .listStyle(.plain)
-        .frame(minHeight: 160)
+        choiceList(shown(items))
+          .frame(minHeight: 160)
         if let truncatedNoun {
           Text("Showing the first \(items.count) \(truncatedNoun).")
             .font(.caption).foregroundStyle(.secondary)
@@ -196,6 +186,26 @@ struct PullRequestChoiceList: View {
     }
     .padding(Theme.Spacing.medium)
     .frame(width: 280, height: 320, alignment: .top)
+  }
+
+  @ViewBuilder private func choiceList(_ items: [PullRequestChip]) -> some View {
+    #if os(macOS)
+      MacPullRequestChoiceList(
+        rows: items.map { .choice($0) }, selected: selected, label: title, toggle: toggle)
+    #else
+      List(items) { item in
+        Toggle(isOn: Binding(get: { selected.contains(item.id) }, set: { toggle(item.id, $0) })) {
+          VStack(alignment: .leading, spacing: 0) {
+            Text(item.title)
+            if let detail = item.detail {
+              Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+      .listStyle(.plain)
+
+    #endif
   }
 
   private func shown(_ items: [PullRequestChip]) -> [PullRequestChip] {
