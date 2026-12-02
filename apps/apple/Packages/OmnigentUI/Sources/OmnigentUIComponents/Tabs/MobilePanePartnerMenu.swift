@@ -1,0 +1,80 @@
+#if os(iOS)
+  import SwiftUI
+  import UIKit
+
+  /// The tab to place in the next split. Build the full list only when the menu opens.
+  struct MobilePanePartnerMenu: UIViewRepresentable {
+    let available: [TabItemState]
+    @Binding var selection: String?
+
+    func makeUIView(context: Context) -> Button {
+      let button = Button(type: .system)
+      var configuration = UIButton.Configuration.bordered()
+      configuration.image = UIImage(systemName: "chevron.up.chevron.down")
+      configuration.preferredSymbolConfigurationForImage = .init(scale: .small)
+      configuration.imagePlacement = .trailing
+      configuration.imagePadding = Theme.Spacing.small
+      configuration.titleLineBreakMode = .byTruncatingTail
+      button.configuration = configuration
+      button.showsMenuAsPrimaryAction = true
+      button.isPointerInteractionEnabled = true
+      button.accessibilityIdentifier = "arrange-split-partner"
+      button.menu = UIMenu(
+        options: .singleSelection,
+        children: [
+          UIDeferredMenuElement.uncached { [weak button] complete in
+            complete(button?.choices() ?? [])
+          }
+        ])
+      return button
+    }
+
+    func updateUIView(_ button: Button, context: Context) {
+      button.show(self, environment: context.environment)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Button, context: Context) -> CGSize? {
+      let width = max(0, min(uiView.intrinsicContentSize.width, proposal.width ?? .infinity))
+      return CGSize(width: width, height: max(44, uiView.intrinsicContentSize.height))
+    }
+
+    final class Button: UIButton {
+      private var source: MobilePanePartnerMenu?
+      private var newTab = ""
+
+      func show(_ next: MobilePanePartnerMenu, environment: EnvironmentValues) {
+        source = next
+        semanticContentAttribute =
+          environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+        newTab = String(localized: "New Tab", locale: environment.locale)
+        let title =
+          next.selection.flatMap { id in next.available.first { $0.id == id }?.displayTitle }
+          ?? newTab
+        if configuration?.title != title { configuration?.title = title }
+        accessibilityLabel = String(localized: "Open in split", locale: environment.locale)
+        accessibilityValue = title
+        isEnabled = environment.isEnabled
+      }
+
+      override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        performPrimaryAction()
+        return true
+      }
+
+      func choices() -> [UIAction] {
+        guard let source else { return [] }
+        func choice(_ id: String?, title: String) -> UIAction {
+          UIAction(title: title, state: id == source.selection ? .on : .off) { [weak self] _ in
+            guard let current = self?.source,
+              id == nil || current.available.contains(where: { $0.id == id })
+            else { return }
+            current.selection = id
+          }
+        }
+        return [choice(nil, title: newTab)]
+          + source.available.map { choice($0.id, title: $0.displayTitle) }
+      }
+    }
+  }
+#endif

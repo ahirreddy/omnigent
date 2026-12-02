@@ -147,11 +147,15 @@ private struct PaneLayoutEditor: View {
         if let split {
           Divider()
           if !available.isEmpty, insert != nil {
-            Picker("Open in split", selection: $partner) {
-              Text("New Tab").tag(nil as String?)
-              ForEach(available) { tab in Text(tab.displayTitle).tag(Optional(tab.id)) }
-            }
-            .pickerStyle(.menu)
+            #if os(iOS)
+              MobilePanePartnerMenu(available: available, selection: $partner)
+            #else
+              Picker("Open in split", selection: $partner) {
+                Text("New Tab").tag(nil as String?)
+                ForEach(available) { tab in Text(tab.displayTitle).tag(Optional(tab.id)) }
+              }
+              .pickerStyle(.menu)
+            #endif
           }
           HStack {
             Button("Split Right", systemImage: "rectangle.split.2x1") { add(.right, split: split) }
@@ -165,8 +169,8 @@ private struct PaneLayoutEditor: View {
     .onChange(of: layout.keys) { _, keys in
       if let moveSource, !keys.contains(moveSource) { self.moveSource = nil }
     }
-    .onChange(of: available.map(\.id)) { _, ids in
-      if let partner, !ids.contains(partner) { self.partner = nil }
+    .onChange(of: partner.map { id in available.contains { $0.id == id } } ?? true) { _, valid in
+      if !valid { partner = nil }
     }
   }
 
