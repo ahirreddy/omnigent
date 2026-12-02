@@ -204,13 +204,13 @@
       placement = nil
       moveSource = editor?.source.focused
       refresh()
-      UIAccessibility.post(notification: .layoutChanged, argument: destination)
+      unsafe UIAccessibility.post(notification: .layoutChanged, argument: destination)
     }
 
     private func endMove() {
       moveSource = nil
       refresh()
-      UIAccessibility.post(notification: .layoutChanged, argument: move)
+      unsafe UIAccessibility.post(notification: .layoutChanged, argument: move)
     }
 
     private func setupPlacement(_ title: String) {
