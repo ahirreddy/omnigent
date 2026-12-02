@@ -29,7 +29,7 @@
           tableView.endUpdates()
           // Cache the model's inexpensive height estimates before restoring the reader. An
           // offscreen rect query during a scroll can otherwise shift already visible rows.
-          if tableView.defersPrependViewport {
+          if visiblePrependWindow(change) != nil {
             for row in change.inserted { _ = tableView.rect(ofRow: row) }
           }
         }
@@ -39,13 +39,21 @@
       showChanged(change.changed)
     }
 
-    /// Keep the ordinary AppKit update when a row is focused, queried by accessibility, or edited.
-    func canDeferPrependViewport(_ change: TranscriptTableChange) -> Bool {
+    /// A visible retained page with no edits to message content can settle its row rectangles.
+    private func visiblePrependWindow(_ change: TranscriptTableChange) -> NSWindow? {
       guard change.removed.isEmpty, change.inserted.lowerBound == 1, !change.inserted.isEmpty,
         change.changed.allSatisfy({ $0 == 0 || $0 == model.rows.count - 1 }),
-        isShown, !isReadByAssistiveClient, !tableView.isHiddenOrHasHiddenAncestor,
-        let window = unsafe tableView.window, window.isVisible, !window.isMiniaturized
-      else { return false }
+        isShown, !tableView.isHiddenOrHasHiddenAncestor, let window = unsafe tableView.window,
+        window.isVisible, !window.isMiniaturized
+      else { return nil }
+      return window
+    }
+
+    /// Keep the ordinary AppKit update when a row is focused or queried by accessibility.
+    func canDeferPrependViewport(_ change: TranscriptTableChange) -> Bool {
+      guard !isReadByAssistiveClient, let window = visiblePrependWindow(change) else {
+        return false
+      }
       guard let focused = window.firstResponder as? NSView else { return true }
       return focused !== tableView && !focused.isDescendant(of: tableView)
     }
