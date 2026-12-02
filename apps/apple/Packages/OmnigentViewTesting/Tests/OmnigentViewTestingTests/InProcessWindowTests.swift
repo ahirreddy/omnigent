@@ -75,6 +75,24 @@
       #expect(try screen.value(of: "controls.progress") == "25%")
     }
 
+    @Test("Reused hidden cells do not expose their previous controls")
+    func hiddenContainers() throws {
+      let cell = UICollectionViewCell()
+      let button = UIButton()
+      button.accessibilityIdentifier = "cell-action"
+      cell.contentView.addSubview(button)
+      let screen = try InProcessWindow(view: cell)
+      defer { screen.close() }
+      #expect(screen.shows("cell-action"))
+      cell.isHidden = true
+      #expect(!screen.shows("cell-action"))
+      cell.isHidden = false
+      cell.accessibilityElementsHidden = true
+      #expect(!screen.shows("cell-action"))
+      cell.accessibilityElementsHidden = false
+      #expect(screen.shows("cell-action"))
+    }
+
     @Test("a disabled control is on screen, reads as disabled and takes no press")
     func disabled() async throws {
       let tally = Tally()

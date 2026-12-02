@@ -118,12 +118,13 @@
 
     // MARK: Elements
 
-    /// Every accessibility element and view under the window, in depth-first order.
+    /// Visible views and their accessibility elements, in depth-first order.
     public var elements: [NSObject] { Self.elements(under: window, depth: 0) }
 
     private static func elements(under root: NSObject, depth: Int) -> [NSObject] {
       // A tree deeper than any real screen is a cycle between an element and its container.
-      guard depth < 60 else { return [] }
+      guard depth < 60, (root as? UIView)?.isHidden != true else { return [] }
+      guard !root.accessibilityElementsHidden else { return [root] }
       let children: [NSObject] =
         if let listed = root.accessibilityElements as? [NSObject] {
           listed
