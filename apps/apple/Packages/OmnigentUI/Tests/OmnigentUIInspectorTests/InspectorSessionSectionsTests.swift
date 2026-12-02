@@ -107,12 +107,11 @@
         actions: actions)
       defer { screen.close() }
       #expect(try screen.shows("Subagents"))
-      #expect(try screen.shows("Tester"))
-      #expect(try screen.shows("Running"))
-      // The copy button, then the subagent.
-      #expect(screen.controlFrames.count == 2)
-      let row = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: row.minX + 4, y: row.midY))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacInspectorResourceButton }.first)
+      #expect(button.accessibilityLabel() == "Tester, Running")
+      #expect(button.accessibilityHelp() == "Opens the subagent session")
+      try screen.click(button)
       #expect(opened == ["child-1"])
     }
 
@@ -124,8 +123,10 @@
       let screen = inspectorPanel(
         [EventSection(id: "child-a", title: "Tester", summary: "Starting")], actions: actions)
       defer { screen.close() }
-      let row = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: row.minX + 4, y: row.midY))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacInspectorResourceButton }.first)
+      #expect(button.accessibilityLabel() == "Tester, Starting")
+      try screen.click(button)
       #expect(opened.isEmpty)
     }
 
@@ -135,9 +136,50 @@
         EventSection(id: "child-a", title: "Tester", summary: "Running", sessionId: "child-1")
       ])
       defer { screen.close() }
-      #expect(try screen.shows("Tester"))
-      // Only the copy button.
-      #expect(screen.controlFrames.count == 1)
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacInspectorResourceButton }.first)
+      #expect(button.accessibilityLabel() == "Tester, Running")
+      #expect(!button.isEnabled)
+      #expect(!button.accessibilityPerformPress())
+    }
+
+    @Test("A refreshed subagent keeps keyboard focus and opens its current session")
+    func subagentRefresh() async throws {
+      let model = EditedValue(
+        ConversationViewState(
+          header: SessionHeader(id: "parent", title: "Parent"), rows: [],
+          sections: [EventSection(id: "child-a", title: "Tester", summary: "Starting")]))
+      let opened = EditedValue<[String]>([])
+      struct Contents: View {
+        let model: EditedValue<ConversationViewState>
+        let opened: EditedValue<[String]>
+        var body: some View {
+          var actions = ConversationActions()
+          actions.openSession = { opened.value.append($0) }
+          return SessionInspectorView(state: model.value, actions: actions)
+        }
+      }
+      let screen = OffscreenWindow(Contents(model: model, opened: opened), width: 360, height: 420)
+      defer { screen.close() }
+      await screen.settleTasks()
+      func button() throws -> MacInspectorResourceButton {
+        try #require(
+          screen.allViews.compactMap { $0 as? MacInspectorResourceButton }.first {
+            $0.accessibilityIdentifier() == "inspector-section-child-a"
+          })
+      }
+      let original = try button()
+      #expect(screen.window.makeFirstResponder(original))
+      model.value.sections[0].summary = "Ready"
+      model.value.sections[0].sessionId = "session-a"
+      await screen.settleTasks()
+      #expect(try button() === original)
+      #expect(screen.window.firstResponder === original)
+      #expect(original.accessibilityLabel() == "Tester, Ready")
+      try screen.press(keyCode: 124, characters: "\u{F703}")
+      #expect(opened.value.isEmpty)
+      #expect(original.accessibilityPerformPress())
+      #expect(opened.value == ["session-a"])
     }
 
     @Test("Environment sections list sandbox, MCP, terminals and resources")

@@ -10,7 +10,7 @@
 
     init(_ header: MacInspectorResourceHeader, width: CGFloat, rtl: Bool) {
       let inset = Theme.Spacing.small
-      let glyph: CGFloat = header.canExpand ? 13 : 0
+      let glyph: CGFloat = header.action.hasButton ? 13 : 0
       let start = inset + (glyph == 0 ? 0 : glyph + Theme.Spacing.extraSmall)
       let available = max(1, width - start - inset)
       let gap = Theme.Spacing.small
@@ -27,10 +27,16 @@
       let titleHeight = measured(header.title, width: titleWidth)
       let summaryHeight = measured(header.summary, width: summaryWidth)
       let content = max(titleHeight, summaryHeight)
-      height = content + 2 * inset
+      let rowHeight: CGFloat
+      if case .session = header.action {
+        rowHeight = max(37, content + 2 * inset)
+      } else {
+        rowHeight = content + 2 * inset
+      }
+      height = rowHeight
       func frame(_ left: CGFloat, _ column: CGFloat, _ textHeight: CGFloat) -> CGRect {
         CGRect(
-          x: rtl ? width - left - column : left, y: inset + floor((content - textHeight) / 2),
+          x: rtl ? width - left - column : left, y: floor((rowHeight - textHeight) / 2),
           width: column, height: textHeight)
       }
       title = frame(start, titleWidth, titleHeight)
@@ -45,7 +51,7 @@
     private let chevron = NSImageCell(imageCell: nil)
     private var header: MacInspectorResourceHeader?
     private var rtl = false
-    private var toggle: ((String) -> Void)?
+    private var activate: ((String) -> Void)?
     private static var symbols: [String: NSImage] = [:]
     let button = MacInspectorResourceButton()
     var showsSeparator = false {
@@ -76,8 +82,8 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ next: MacInspectorResourceHeader, rtl: Bool, toggle: @escaping (String) -> Void) {
-      self.toggle = toggle
+    func show(_ next: MacInspectorResourceHeader, rtl: Bool, activate: @escaping (String) -> Void) {
+      self.activate = activate
       guard header != next || self.rtl != rtl else { return }
       button.cancelPress()
       header = next
@@ -87,39 +93,66 @@
       titleField.alignment = rtl ? .right : .left
       summaryField.alignment = rtl ? .left : .right
       let label = [next.title, next.summary].filter { !$0.isEmpty }.joined(separator: ", ")
-      if next.canExpand {
-        let name = next.isExpanded ? "chevron.down" : rtl ? "chevron.left" : "chevron.right"
-        if Self.symbols[name] == nil {
-          let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-            .applying(.init(paletteColors: [.secondaryLabelColor]))
-          Self.symbols[name] = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
-        }
-        chevron.image = Self.symbols[name]
-        button.open = next.isExpanded
+      let disabledLink = next.action.hasButton && !next.action.isEnabled
+      titleField.textColor = disabledLink ? .disabledControlTextColor : .labelColor
+      summaryField.textColor = disabledLink ? .disabledControlTextColor : .secondaryLabelColor
+      var symbol: String?
+      var disclosureValue: String?
+      var hint: String?
+      switch next.action {
+      case .none: break
+      case .disclosure(let expanded):
+        disclosureValue = expanded ? "Expanded" : "Collapsed"
+        symbol = expanded ? "chevron.down" : rtl ? "chevron.left" : "chevron.right"
+      case .session:
+        symbol = "arrow.triangle.branch"
+        hint = "Opens the subagent session"
+      }
+      chevron.image = symbol.flatMap { Self.image(named: $0) }
+      let enabled = next.action.isEnabled
+      if next.action.hasButton {
+        button.rowAction = next.action
         button.rtl = rtl
         button.setAccessibilityLabel(label)
-        button.setAccessibilityValue(next.isExpanded ? "Expanded" : "Collapsed")
+        button.setAccessibilityValue(disclosureValue)
+        button.setAccessibilityHelp(hint)
         let identifier = "inspector-section-\(next.id)"
         button.setAccessibilityIdentifier(identifier)
         button.cell?.setAccessibilityIdentifier(identifier)
         button.cell?.setAccessibilityLabel(label)
-        button.cell?.setAccessibilityValue(next.isExpanded ? "Expanded" : "Collapsed")
+        button.cell?.setAccessibilityValue(disclosureValue)
         if !subviews.contains(button) { addSubview(button) }
       } else {
         button.removeFromSuperview()
-        chevron.image = nil
       }
-      button.isEnabled = next.canExpand
-      setAccessibilityElement(!next.canExpand)
-      setAccessibilityRole(next.canExpand ? .group : .staticText)
-      setAccessibilityLabel(next.canExpand ? nil : label)
+      button.isEnabled = enabled
+      setAccessibilityElement(!next.action.hasButton)
+      setAccessibilityRole(next.action.hasButton ? .group : .staticText)
+      setAccessibilityLabel(next.action.hasButton ? nil : label)
       needsDisplay = true
     }
 
+    private static func image(named name: String) -> NSImage? {
+      if let cached = symbols[name] { return cached }
+      let isLink = name == "arrow.triangle.branch"
+      let config = NSImage.SymbolConfiguration(
+        pointSize: isLink ? MacInspectorResourceGeometry.font.pointSize : 9,
+        weight: isLink ? .regular : .semibold
+      ).applying(.init(paletteColors: [.secondaryLabelColor]))
+      let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        .withSymbolConfiguration(config)
+      symbols[name] = image
+      return image
+    }
+
     @objc private func pressed() {
-      guard let header, header.canExpand else { return }
-      toggle?(header.id)
+      guard let header, header.action.isEnabled else { return }
+      switch header.action {
+      case .disclosure: activate?(header.id)
+      case .session(let destination, _):
+        if let destination { activate?(destination) }
+      case .none: break
+      }
     }
 
     override func layout() {
@@ -142,11 +175,12 @@
   }
 
   final class MacInspectorResourceButton: MacPressButton {
-    var open = false
+    var rowAction = MacInspectorResourceHeader.Action.none
     var rtl = false
 
     override func keyDown(with event: NSEvent) {
-      guard event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
+      guard case .disclosure(let open) = rowAction,
+        event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
         event.keyCode == 123 || event.keyCode == 124
       else {
         super.keyDown(with: event)

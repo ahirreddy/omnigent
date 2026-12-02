@@ -6,6 +6,9 @@ public import SwiftUI
 public struct SessionInspectorView: View {
   private let state: ConversationViewState
   private let actions: ConversationActions
+  #if os(macOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+  #endif
   @State private var showsLifecycle = false
 
   /// Creates the inspector.
@@ -163,21 +166,38 @@ public struct SessionInspectorView: View {
     let children = state.sections.filter { $0.id.hasPrefix("child-") }
     if !children.isEmpty {
       Section("Subagents") {
-        ForEach(children) { child in
-          Button {
-            if let id = child.sessionId { actions.openSession?(id) }
-          } label: {
-            LabeledContent {
-              Text(child.summary).foregroundStyle(.secondary)
-            } label: {
-              Label(child.title, systemImage: "arrow.triangle.branch")
-            }
+        #if os(macOS)
+          if typeSize == .large {
+            MacInspectorResourceHeaders(
+              rows: children.map {
+                MacInspectorResourceHeader(
+                  id: $0.id, title: $0.title, summary: $0.summary,
+                  action: .session(destination: $0.sessionId, enabled: actions.openSession != nil))
+              }, activate: { actions.openSession?($0) })
+          } else {
+            subagentRows(children)
           }
-          .buttonStyle(.plain)
-          .disabled(actions.openSession == nil)
-          .accessibilityHint("Opens the subagent session")
+        #else
+          subagentRows(children)
+        #endif
+      }
+    }
+  }
+
+  private func subagentRows(_ children: [EventSection]) -> some View {
+    ForEach(children) { child in
+      Button {
+        if let id = child.sessionId { actions.openSession?(id) }
+      } label: {
+        LabeledContent {
+          Text(child.summary).foregroundStyle(.secondary)
+        } label: {
+          Label(child.title, systemImage: "arrow.triangle.branch")
         }
       }
+      .buttonStyle(.plain)
+      .disabled(actions.openSession == nil)
+      .accessibilityHint("Opens the subagent session")
     }
   }
 

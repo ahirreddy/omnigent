@@ -51,7 +51,7 @@
         headers.append(
           .init(
             id: section.id, title: section.title, summary: section.summary,
-            canExpand: !section.details.isEmpty, isExpanded: open))
+            action: section.details.isEmpty ? .none : .disclosure(expanded: open)))
         if open {
           result.append(.headers(previous, headers))
           result.append(.details(section))
@@ -84,13 +84,27 @@
     let id: String
     let title: String
     let summary: String
-    let canExpand: Bool
-    let isExpanded: Bool
+    enum Action: Equatable {
+      case none
+      case disclosure(expanded: Bool)
+      case session(destination: String?, enabled: Bool)
+
+      var hasButton: Bool { self != .none }
+
+      var isEnabled: Bool {
+        switch self {
+        case .none: false
+        case .disclosure: true
+        case .session(_, let enabled): enabled
+        }
+      }
+    }
+    let action: Action
   }
 
-  private struct MacInspectorResourceHeaders: NSViewRepresentable {
+  struct MacInspectorResourceHeaders: NSViewRepresentable {
     let rows: [MacInspectorResourceHeader]
-    let toggle: (String) -> Void
+    let activate: (String) -> Void
     func makeNSView(context: Context) -> MacInspectorResourceColumn {
       let column = MacInspectorResourceColumn()
       column.setAccessibilityElement(true)
@@ -98,7 +112,7 @@
       return column
     }
     func updateNSView(_ column: MacInspectorResourceColumn, context: Context) {
-      column.show(rows, direction: context.environment.layoutDirection, toggle: toggle)
+      column.show(rows, direction: context.environment.layoutDirection, activate: activate)
     }
     func sizeThatFits(
       _ proposal: ProposedViewSize, nsView: MacInspectorResourceColumn,

@@ -65,8 +65,8 @@
     func sizing() {
       let header = MacInspectorResourceHeader(
         id: "server", title: "Documentation service",
-        summary: "Connected to this project with read-only access", canExpand: true,
-        isExpanded: false)
+        summary: "Connected to this project with read-only access",
+        action: .disclosure(expanded: false))
       let narrow = MacInspectorResourceGeometry(header, width: 160, rtl: false)
       let wide = MacInspectorResourceGeometry(header, width: 400, rtl: false)
       let mirrored = MacInspectorResourceGeometry(header, width: 160, rtl: true)
