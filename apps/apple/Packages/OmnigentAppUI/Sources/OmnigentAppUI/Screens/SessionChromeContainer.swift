@@ -54,7 +54,7 @@ struct SessionChromeContainer: ViewModifier {
       .modifier(PanelRefreshWhenSettled(chat: chat))
       .modifier(
         WorkspacePanelDefaults(
-          workspace: chat?.workspace, choice: kept.map { Bindable($0.panel).choice } ?? $noChoice)
+          workspace: chat?.workspace, choice: kept?.panelChoice ?? $noChoice)
       )
       .modifier(
         ChangedFilesFollower(
@@ -104,7 +104,7 @@ struct SessionSurface {
   var chrome: SessionChrome {
     SessionChrome(
       state: state, extras: extras, actions: actions, mode: Bindable(kept).mode,
-      showsInspector: Bindable(kept.panel).isShown, inspectorTab: Bindable(kept).inspectorTab,
+      showsInspector: kept.panelIsShown, inspectorTab: Bindable(kept).inspectorTab,
       fork: Bindable(kept.forkFlow).sheet)
   }
 

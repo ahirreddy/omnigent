@@ -21,7 +21,10 @@ final class SessionChromeState {
   }()
 
   /// Whether the right panel shows.
-  let panel = ConversationPanelRoute()
+  let panel: ConversationPanelRoute
+  /// Keep projecting the panel’s bindings from making the whole window follow its visibility.
+  let panelIsShown: Binding<Bool>
+  let panelChoice: Binding<WorkspacePanelDefault?>
   /// A linked file can belong to a child while the window shows its parent’s strip.
   var linkedFileSessionID: String?
   /// The right panel's tab.
@@ -48,7 +51,12 @@ final class SessionChromeState {
   init(viewChoice: SessionViewChoice, revealChat: @escaping @MainActor () -> Void) {
     self.viewChoice = viewChoice
     self.revealChat = revealChat
+    let panel = ConversationPanelRoute()
     panel.startsShown(WorkspacePanelDefault.stored().showsPanel(isSheet: false))
+    self.panel = panel
+    let bindings = Bindable(panel)
+    panelIsShown = bindings.isShown
+    panelChoice = bindings.choice
   }
 
   /// Whether the session's chat shows its transcript or its agent's terminal. Choosing one
@@ -86,7 +94,7 @@ extension SessionTabGroups {
   /// that never shows.
   var shownPanel: Binding<Bool> {
     guard let sessionID = currentSessionID else { return Bindable(self).pagePanelIsShown }
-    return Bindable(chrome(sessionID).panel).isShown
+    return chrome(sessionID).panelIsShown
   }
 
   /// A page without a session has no right panel; a write to it is dropped.

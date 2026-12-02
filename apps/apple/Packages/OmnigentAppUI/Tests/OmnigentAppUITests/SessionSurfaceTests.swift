@@ -49,6 +49,29 @@ extension ConversationWiringTests {
       choice: choice, reveals: reveals)
   }
 
+  @Test("The window passes panel bindings without observing visibility across its session chrome")
+  func panelBindingObservation() async throws {
+    let context = try await chrome()
+    let panel = context.kept.panel
+    let shown = panel.isShown
+    #expect(
+      !observationNotifies {
+        _ = context.surface.chrome
+        _ = context.kept.panelChoice
+      } when: {
+        panel.isShown.toggle()
+      })
+    #expect(context.kept.panelIsShown.wrappedValue == !shown)
+    #expect(context.kept.panelChoice.wrappedValue == (shown ? .collapsed : .open))
+    #expect(
+      observationNotifies {
+        _ = context.kept.panelIsShown.wrappedValue
+      } when: {
+        context.kept.panelChoice.wrappedValue = shown ? .open : .collapsed
+      })
+    #expect(panel.isShown == shown)
+  }
+
   @Test("Both inspector placements follow the session detail's workspace grant")
   func workspaceGrantInBothPanels() async throws {
     let chrome = try await chrome()
