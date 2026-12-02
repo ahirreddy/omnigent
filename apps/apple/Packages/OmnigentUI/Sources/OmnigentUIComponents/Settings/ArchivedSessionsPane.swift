@@ -20,6 +20,23 @@ struct ArchivedSessionsPane: View {
   @State private var pendingDelete: DeleteRequest?
 
   var body: some View {
+    pane
+      .confirmationDialog(
+        pendingDelete.map { "Delete \(count($0.ids.count))?" } ?? "",
+        isPresented: Binding(
+          get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+        presenting: pendingDelete
+      ) { request in
+        Button("Delete", role: .destructive) {
+          selection.subtract(request.ids)
+          actions.delete?(request.ids)
+        }
+      } message: { _ in
+        Text("Their history is deleted for everyone. This can't be undone.")
+      }
+  }
+
+  @ViewBuilder private var pane: some View {
     #if os(macOS)
       VStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
@@ -37,7 +54,7 @@ struct ArchivedSessionsPane: View {
           MacArchivedSessionsTable(
             groups: ArchivedGroup.groups(shown, now: .now), selection: selection,
             allowsUnarchive: actions.unarchive != nil, allowsDelete: actions.delete != nil,
-            protectedIDs: Set(info.compactMap { $0.value.canDelete ? nil : $0.key }),
+            protectedIDs: protectedIDs,
             select: { selected($0).wrappedValue.toggle() },
             restore: unarchive, remove: { pendingDelete = DeleteRequest(ids: [$0]) })
         }
@@ -47,24 +64,33 @@ struct ArchivedSessionsPane: View {
         }
       }
     #else
-      Section { filterControls }
+      touchArchive
         .task(id: [revision, retry]) { await actions.discoverArchivedProjects?() }
-      if let days = retentionDays, !expired.isEmpty { Section { expiredRow(days) } }
-      if shown.isEmpty {
-        Section { emptyMessage }
-      } else {
-        Section { bulkBar }
-        ForEach(ArchivedGroup.groups(shown, now: .now), id: \.label) { group in
-          Section(group.label) {
-            ForEach(group.sessions) { session in row(session) }
-          }
-        }
-      }
-      if hasMore, let loadMore = actions.loadMoreArchived {
-        Section { Button("Load More", action: loadMore) }
-      }
     #endif
   }
+
+  #if os(iOS)
+    private var touchArchive: some View {
+      let restore: (@MainActor (SessionSummary) -> Void)? =
+        actions.unarchive == nil ? nil : { @MainActor session in unarchive(session) }
+      let remove: (@MainActor (String) -> Void)? =
+        actions.delete == nil ? nil : { @MainActor id in pendingDelete = DeleteRequest(ids: [id]) }
+      return TouchArchivedSessionsTable(
+        groups: ArchivedGroup.groups(shown, now: .now), selection: selection,
+        protectedIDs: protectedIDs,
+        select: { selected($0).wrappedValue.toggle() },
+        restore: restore, remove: remove, loadMore: hasMore ? actions.loadMoreArchived : nil,
+        header: touchControls)
+    }
+
+    private var touchControls: some View {
+      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
+        filterControls
+        if let days = retentionDays, !expired.isEmpty { expiredRow(days) }
+        if shown.isEmpty { emptyMessage } else { bulkBar }
+      }
+    }
+  #endif
 
   private var emptyMessage: some View {
     Text(hasMore ? "No archived sessions on this page." : "No archived sessions.")
@@ -96,6 +122,10 @@ struct ArchivedSessionsPane: View {
 
   private var expired: [String] {
     ArchivedRetention.expired(shown, info: info, days: retentionDays, now: .now)
+  }
+
+  private var protectedIDs: Set<String> {
+    Set(info.compactMap { $0.value.canDelete ? nil : $0.key })
   }
 
   private func canDelete(_ id: String) -> Bool { info[id]?.canDelete ?? true }
@@ -168,65 +198,7 @@ struct ArchivedSessionsPane: View {
       .help(deletable.count < ids.count ? "Only your own sessions can be deleted." : "")
     }
     .settingsRowButton()
-    .confirmationDialog(
-      pendingDelete.map { "Delete \(count($0.ids.count))?" } ?? "",
-      isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-      presenting: pendingDelete
-    ) { request in
-      Button("Delete", role: .destructive) {
-        selection.subtract(request.ids)
-        actions.delete?(request.ids)
-      }
-    } message: { _ in
-      Text("Their history is deleted for everyone. This can't be undone.")
-    }
   }
-
-  #if !os(macOS)
-    private func row(_ session: SessionSummary) -> some View {
-      HStack {
-        SelectionCheck(isOn: selected(session.id), label: nil)
-          .accessibilityLabel("Select \(session.title)")
-        VStack(alignment: .leading) {
-          Text(session.title)
-          let detail = [session.agentName, session.workspace].filter { !$0.isEmpty }
-          if !detail.isEmpty {
-            Text(detail.joined(separator: " \u{00B7} ")).font(.caption).foregroundStyle(.secondary)
-              .lineLimit(1).truncationMode(.middle)
-          }
-        }
-        Spacer()
-        if actions.unarchive != nil {
-          Button("Unarchive") { unarchive(session) }
-            .settingsRowButton()
-        }
-        if canDelete(session.id), actions.delete != nil {
-          Button(role: .destructive) {
-            pendingDelete = DeleteRequest(ids: [session.id])
-          } label: {
-            Image(systemName: "trash")
-          }
-          .buttonStyle(.borderless)
-          .accessibilityLabel("Delete \(session.title)")
-        }
-      }
-      .swipeActions(edge: .trailing) { rowActions(session) }
-      .contextMenu { rowActions(session) }
-    }
-
-    /// Unarchive and Delete as a touch row's swipe actions and context menu.
-    @ViewBuilder private func rowActions(_ session: SessionSummary) -> some View {
-      if canDelete(session.id), actions.delete != nil {
-        Button("Delete\u{2026}", systemImage: "trash", role: .destructive) {
-          pendingDelete = DeleteRequest(ids: [session.id])
-        }
-      }
-      if actions.unarchive != nil {
-        Button("Unarchive", systemImage: "tray.and.arrow.up") { unarchive(session) }
-      }
-    }
-
-  #endif
 
   /// Unarchives `session` and opens it.
   private func unarchive(_ session: SessionSummary) {
