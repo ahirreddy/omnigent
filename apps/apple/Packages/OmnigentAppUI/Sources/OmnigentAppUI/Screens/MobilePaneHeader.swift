@@ -3,48 +3,7 @@
   import SwiftUI
   import UIKit
 
-  /// The controls for a visible tiled tab. Resolve other tab titles when the picker opens.
-  struct MobilePaneHeader: View {
-    let tab: AppTab
-    let number: Int
-    let store: TabStore
-    let session: ServerSession
-    let browser: (any BrowserTabHosting)?
-
-    @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 27
-
-    var body: some View {
-      let numbers: SideChatNumbers? =
-        if case .sideChatSession = tab.content { SideChatNumbers(store.tabs) } else { nil }
-      let item = TabAdapter.item(tab, session: session, browser: browser, sideChats: numbers)
-      let state = PaneHeaderState(
-        id: tab.id, number: number, title: item.displayTitle, symbol: item.kind.systemImage,
-        focused: store.selectedID == tab.id, canClose: store.canClose(tab.id))
-      PaneHeaderControls(state: state, store: store) { candidate, sideChats in
-        TabAdapter.item(candidate, session: session, browser: browser, sideChats: sideChats)
-      }
-      .frame(height: height)
-    }
-  }
-
-  struct PaneHeaderState: Equatable {
-    let id: String
-    let number: Int
-    let title: String
-    let symbol: String
-    let focused: Bool
-    let canClose: Bool
-
-    var closeLabel: String {
-      canClose ? String(localized: "Close \(title)") : String(localized: "Close pane \(number)")
-    }
-  }
-
-  struct PaneHeaderControls: UIViewRepresentable {
-    let state: PaneHeaderState
-    let store: TabStore
-    let resolve: (AppTab, SideChatNumbers?) -> TabItemState
-
+  extension PaneHeaderControls: UIViewRepresentable {
     func makeUIView(context: Context) -> PaneHeaderBar { PaneHeaderBar() }
 
     func updateUIView(_ view: PaneHeaderBar, context: Context) {
@@ -52,16 +11,11 @@
     }
 
     func tabActions() -> [UIAction] {
-      let numbers = store.splitLayout?.paneNumbers ?? [:]
-      let sideChats = SideChatNumbers(store.tabs)
-      return store.tabs.map { candidate in
-        let item = resolve(candidate, sideChats)
-        let title =
-          numbers[candidate.id].map { "Pane \($0) · \(item.displayTitle)" } ?? item.displayTitle
-        return UIAction(
-          title: title, image: UIImage(systemName: item.kind.systemImage),
-          state: candidate.id == state.id ? .on : .off
-        ) { _ in store.showTab(candidate.id, inPane: state.id) }
+      tabChoices().map { choice in
+        UIAction(
+          title: choice.title, image: UIImage(systemName: choice.symbol),
+          state: choice.isCurrent ? .on : .off
+        ) { _ in store.showTab(choice.id, inPane: state.id) }
       }
     }
   }
@@ -97,18 +51,10 @@
           completion(self?.controls?.tabActions() ?? [])
         }
       ])
-      install(right, label: String(localized: "Split Right"), symbol: "rectangle.split.2x1") {
-        $0.store.splitPane($0.state.id, axis: .columns)
-      }
-      install(down, label: String(localized: "Split Down"), symbol: "rectangle.split.1x2") {
-        $0.store.splitPane($0.state.id, axis: .rows)
-      }
-      install(hide, label: String(localized: "Hide Pane"), symbol: "minus.square") {
-        $0.store.hidePane($0.state.id)
-      }
-      install(close, label: String(localized: "Close Pane"), symbol: "xmark") {
-        $0.store.requestClosePane($0.state.id)
-      }
+      install(right, .splitRight)
+      install(down, .splitDown)
+      install(hide, .hide)
+      install(close, .close)
       more.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
       more.accessibilityLabel = String(localized: "Pane Actions")
       more.showsMenuAsPrimaryAction = true
@@ -123,15 +69,13 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    private func install(
-      _ button: UIButton, label: String, symbol: String,
-      action: @escaping (PaneHeaderControls) -> Void
-    ) {
-      button.setImage(UIImage(systemName: symbol), for: .normal)
-      button.accessibilityLabel = label
+    private func install(_ button: UIButton, _ action: PaneHeaderAction) {
+      let image = UIImage(systemName: action.symbol)
+      button.setImage(image, for: .normal)
+      button.accessibilityLabel = action.title
       button.addAction(
-        UIAction(title: label, image: UIImage(systemName: symbol)) { [weak self] _ in
-          if let controls = self?.controls { action(controls) }
+        UIAction(title: action.title, image: image) { [weak self] _ in
+          self?.controls?.perform(action)
         }, for: .primaryActionTriggered)
     }
 
@@ -211,24 +155,12 @@
         }
         accessibilityElements = [badge, picker] + buttons
       }
-      let isRightToLeft = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      let width = max(0, bounds.width - 16)
-      let buttonWidth = min(max(27, bounds.height), width / CGFloat(buttons.count + 1))
-      let badgeWidth = min(max(14, badge.intrinsicContentSize.width + 6), width / 5)
-      let badgeHeight = min(bounds.height, max(15, badge.intrinsicContentSize.height))
-      func frame(_ left: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
-        CGRect(
-          x: isRightToLeft ? bounds.width - left - width : left, y: top, width: width,
-          height: height)
-      }
-      badge.frame = frame(8, (bounds.height - badgeHeight) / 2, badgeWidth, badgeHeight)
-      let actionStart = 8 + width - CGFloat(buttons.count) * buttonWidth
-      let pickerStart = 8 + badgeWidth + 4
-      picker.frame = frame(pickerStart, 0, max(0, actionStart - pickerStart), bounds.height)
-      for (index, button) in buttons.enumerated() {
-        button.frame = frame(
-          actionStart + CGFloat(index) * buttonWidth, 0, buttonWidth, bounds.height)
-      }
+      let frames = PaneHeaderFrames(
+        bounds: bounds, badgeSize: badge.intrinsicContentSize, actionCount: buttons.count,
+        mirrored: effectiveUserInterfaceLayoutDirection == .rightToLeft)
+      badge.frame = frames.badge
+      picker.frame = frames.picker
+      for (index, button) in buttons.enumerated() { button.frame = frames.action(at: index) }
       rule.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
     }
   }

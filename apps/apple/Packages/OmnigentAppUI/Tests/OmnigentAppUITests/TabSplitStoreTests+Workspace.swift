@@ -302,13 +302,15 @@ extension TabSplitStoreTests {
         if width == 210 {
           let actions = try center(of: more, in: screen)
           #expect(select.x < actions.x && actions.x < close.x)
-          let menu = try screen.openMenu(actions)
+          let menu = try #require(try screen.contextMenu(at: actions))
           #expect(menu.item(withTitle: "Split Right") != nil)
           #expect(menu.item(withTitle: "Split Down") != nil)
-          try screen.choose("Hide Pane", in: menu)
+          SystemSideEffects.chooseFromMenus("Hide Pane")
+          defer { SystemSideEffects.reset() }
+          try screen.click(actions)
           #expect(store.tab(tab.id) != nil && store.visibleIDs == [chat])
         } else {
-          #expect(!accessibleElements(screen).contains { $0.identifier == more })
+          #expect(throws: OffscreenWindowError.notFound(more)) { try center(of: more, in: screen) }
           #expect(try center(of: "workspace-pane-hide-\(tab.id)", in: screen).x < close.x)
         }
       }
