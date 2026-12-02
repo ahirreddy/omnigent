@@ -39,6 +39,12 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
     @State private var measuredWidth: CGFloat = 0
     /// Takes the inspector's late reports of a collapse or expand.
     @State private var relay = InspectorColumnRelay()
+
+    /// The split view keeps the same binding as the focused pane supplies new panel state.
+    private var columnPresentation: Binding<Bool> {
+      relay.hand($isPresented)
+      return $relay.isPresented
+    }
   #endif
 
   func body(content: Content) -> some View {
@@ -60,7 +66,7 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
         panel().presentationDetents([.medium, .large])
       }
     #else
-      content.inspector(isPresented: relay.hand($isPresented)) {
+      content.inspector(isPresented: columnPresentation) {
         panel()
           .unmeasuredMinimum(CGSize(width: 260, height: UnmeasuredMinimum.column.height))
           .onGeometryChange(

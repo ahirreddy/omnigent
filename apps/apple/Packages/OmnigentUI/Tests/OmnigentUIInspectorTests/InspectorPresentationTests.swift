@@ -44,6 +44,28 @@
       #expect(screen.sideColumnCollapsed)
     }
 
+    @Test("A retained column follows the focused pane when the presentation binding changes")
+    func switchingPresentedPane() async {
+      let first = WorkspaceHost()
+      let second = WorkspaceHost()
+      second.isPresented = false
+      let screen = screen(PresentationHarness(host: first))
+      defer { screen.close() }
+      #expect(!screen.sideColumnCollapsed)
+
+      screen.host.rootView = AnyView(PresentationHarness(host: second))
+      await screen.settleTasks()
+      #expect(screen.sideColumnCollapsed)
+      #expect(first.isPresented)
+      second.isPresented = true
+      await screen.settleTasks()
+      #expect(!screen.sideColumnCollapsed)
+      second.isPresented = false
+      await screen.settleTasks()
+      #expect(screen.sideColumnCollapsed)
+      #expect(first.isPresented)
+    }
+
     @Test("Full screen swaps the side column for a cover, and hiding the panel leaves full screen")
     func maximized() throws {
       let host = WorkspaceHost()

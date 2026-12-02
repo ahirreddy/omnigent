@@ -24,9 +24,7 @@ final class InspectorColumnRelay {
 
   /// Notes what the column is handed in this update.
   /// - Parameter binding: The column's binding in this update.
-  /// - Returns: The binding for the inspector to present and report through.
-  @discardableResult
-  func hand(_ binding: Binding<Bool>) -> Binding<Bool> {
+  func hand(_ binding: Binding<Bool>) {
     let value = binding.wrappedValue
     if handed != nil, value != handedValue { isSettled = false }
     handed = binding
@@ -37,7 +35,6 @@ final class InspectorColumnRelay {
         self?.restore = nil
       }
     }
-    return Bindable(self).isPresented
   }
 
   /// Whether the column shows.
