@@ -37,8 +37,13 @@ struct WorkspacePane<Content: View>: View {
   var body: some View {
     VStack(spacing: 0) {
       if let store, sizeClass != .compact, let number = store.splitLayout?.paneNumbers[tab.id] {
-        WorkspacePaneHeader(
-          tab: tab, number: number, store: store, session: session, browser: browser)
+        #if os(iOS)
+          MobilePaneHeader(
+            tab: tab, number: number, store: store, session: session, browser: browser)
+        #else
+          WorkspacePaneHeader(
+            tab: tab, number: number, store: store, session: session, browser: browser)
+        #endif
       }
       content
     }
