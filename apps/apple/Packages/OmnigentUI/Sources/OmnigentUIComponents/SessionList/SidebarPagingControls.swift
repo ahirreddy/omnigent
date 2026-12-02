@@ -68,8 +68,7 @@ final class SidebarAutoLoads {
   }
 }
 
-/// The web's "Load more" under the sidebar's sessions: it reads the next page as it scrolls
-/// into view (up to three times per scope), and on a click.
+/// Search and page actions shared by the sidebar's standard and native controls.
 struct SidebarPagingCommands {
   var search: (@MainActor () -> Void)?
   var nextPage: SidebarNextPage?
@@ -94,7 +93,7 @@ struct SidebarNextPage {
   }
 
   var accessibilityLabel: String { isLoading ? "Loading more sessions" : title }
-  var accessibilityValue: String { "\(loaded) sessions loaded" }
+  var accessibilityValue: String { String(localized: "\(loaded) sessions loaded") }
 
   func shouldContinue(wasLoading: Bool, lastRead: Int?) -> Bool {
     wasLoading && !isLoading && quickFilter != nil && !hasMatches && lastRead != loaded

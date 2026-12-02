@@ -15,6 +15,7 @@
       let enabled: Bool
       let size: CGFloat
       let bold: Bool
+      let direction: LayoutDirection
     }
 
     private var rendered: Appearance?
@@ -71,6 +72,7 @@
       commands = next
       if next.nextPage == nil || (previous != nil && previous?.scope != next.nextPage?.scope) {
         resetAppearance()
+        if next.nextPage != nil { needsDisplay = true }
       }
       if let page = next.nextPage,
         page.shouldContinue(wasLoading: previous?.isLoading == true, lastRead: lastRead)
@@ -80,9 +82,10 @@
       let appearance = Appearance(
         search: next.search != nil, title: next.nextPage?.title, loaded: next.nextPage?.loaded,
         loading: next.nextPage?.isLoading == true, enabled: environment.isEnabled, size: fontSize,
-        bold: environment.legibilityWeight == .bold)
+        bold: environment.legibilityWeight == .bold, direction: environment.layoutDirection)
       guard rendered != appearance else { return }
       rendered = appearance
+      search.imagePosition = appearance.direction == .rightToLeft ? .imageRight : .imageLeft
       search.isHidden = next.search == nil
       more.isHidden = next.nextPage == nil
       search.isEnabled = environment.isEnabled
@@ -96,11 +99,7 @@
         more.setAccessibilityLabel(page.accessibilityLabel)
         more.setAccessibilityValue(page.accessibilityValue)
       }
-      if next.nextPage?.isLoading == true {
-        spinner.startAnimation(nil)
-      } else {
-        spinner.stopAnimation(nil)
-      }
+      updateSpinner()
       setAccessibilityChildren([search, more].filter { !$0.isHidden })
       invalidateIntrinsicContentSize()
       needsLayout = true
@@ -112,7 +111,7 @@
       let inset = Theme.Spacing.medium
       let searchHeight = search.isHidden ? 0 : search.intrinsicContentSize.height
       let searchWidth = min(max(0, bounds.width - 2 * inset), search.intrinsicContentSize.width)
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
+      let rtl = rendered?.direction == .rightToLeft
       let searchY = more.isHidden ? (bounds.height - searchHeight) / 2 : 0
       search.frame = CGRect(
         x: rtl ? bounds.width - inset - searchWidth : inset, y: searchY, width: searchWidth,
@@ -146,8 +145,17 @@
       }
     }
 
+    private func updateSpinner() {
+      if unsafe window != nil && rendered?.loading == true {
+        spinner.startAnimation(nil)
+      } else {
+        spinner.stopAnimation(nil)
+      }
+    }
+
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      updateSpinner()
       if unsafe window == nil { resetAppearance() }
     }
 

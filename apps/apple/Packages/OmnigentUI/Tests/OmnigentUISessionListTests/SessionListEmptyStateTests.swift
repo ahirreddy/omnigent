@@ -77,8 +77,10 @@
       #expect(try !screen.shows("Find older running sessions"))
     }
 
-    @Test("Native search and paging keep the live query, loaded count and automatic read budget")
-    func nativePagingActions() async throws {
+    @Test(
+      "Native search and paging keep the live query, loaded count and automatic read budget",
+      arguments: [false, true])
+    func nativePagingActions(rightToLeft: Bool) async throws {
       let spy = SidebarSpy(state(filter: .running))
       spy.state.paging.hasMore = true
       spy.state.paging.loadedCount = 50
@@ -88,6 +90,7 @@
       presenter.open = { searches.append($0) }
       let screen = OffscreenWindow(
         SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true)
+          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
           .environment(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)),
         width: 360, height: 800)
       defer { screen.close() }
@@ -97,6 +100,7 @@
       let search = try #require(
         buttons.first { $0.accessibilityIdentifier() == "sidebar-search-all" })
       let more = try #require(buttons.first { $0.accessibilityIdentifier() == "sidebar-load-more" })
+      #expect((search.frame.midX > cell.bounds.midX) == rightToLeft)
       #expect(more.accessibilityValue() as? String == "50 sessions loaded")
       #expect(more.accessibilityLabel() == "Find older running sessions")
       #expect(
