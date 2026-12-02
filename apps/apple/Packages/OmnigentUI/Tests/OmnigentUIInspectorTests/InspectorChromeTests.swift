@@ -219,7 +219,12 @@
       try #require(screen.window.makeFirstResponder(button))
       try screen.press(keyCode: 49, characters: " ")
       #expect(!host.maximized)
-      #expect(button.accessibilityPerformPress())
+      try screen.withAccessibilityTree {
+        let control = try #require(
+          try screen.accessibilityElement("inspector-full-screen") as? any NSAccessibilityProtocol)
+        #expect(control.accessibilityRole() == .button)
+        _ = control.accessibilityPerformPress()
+      }
       #expect(host.maximized)
     }
 

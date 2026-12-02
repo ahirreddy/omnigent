@@ -63,6 +63,9 @@ public struct WorkspaceInspector: View {
           label: label(for:), select: select)
       }
       .padding(Theme.Spacing.small)
+      #if os(macOS)
+        .accessibilityElement(children: .contain)
+      #endif
       .accessibilityIdentifier("inspector-tabs")
       if let documents, !documents.tabs.isEmpty {
         InspectorDocumentStrip(documents: documents)

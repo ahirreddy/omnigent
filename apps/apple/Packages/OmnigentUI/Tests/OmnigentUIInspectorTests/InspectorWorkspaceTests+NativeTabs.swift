@@ -56,11 +56,24 @@
       #expect(host.tab == .changes)
       #expect(host.selectedDocument == nil)
       #expect(changes.isAccessibilitySelected())
-      #expect(requests.accessibilityPerformPress())
+      try pressTab("inspector-tab-pullRequests", named: "Pull Requests (1)", in: screen)
       screen.settle()
       #expect(host.tab == .pullRequests)
       #expect(requests.isAccessibilitySelected())
       #expect(!changes.isAccessibilitySelected())
+    }
+
+    private func pressTab(
+      _ identifier: String, named title: String, in screen: OffscreenWindow<AnyView>
+    ) throws {
+      try screen.withAccessibilityTree {
+        let control = try #require(
+          try screen.accessibilityElement(identifier)
+            as? any NSAccessibilityProtocol)
+        #expect(control.accessibilityRole() == .button)
+        #expect(control.accessibilityLabel() == title)
+        #expect(control.accessibilityPerformPress())
+      }
     }
 
     @Test(

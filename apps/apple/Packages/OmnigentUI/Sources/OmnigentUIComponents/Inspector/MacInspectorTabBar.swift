@@ -142,6 +142,9 @@
       button.isBordered = false
       if !showsTitles { button.showSymbol(tab.systemImage) }
       button.imagePosition = showsTitles ? .noImage : .imageOnly
+      button.setAccessibilityElement(true)
+      button.setAccessibilityRole(.button)
+      button.setAccessibilityChildren([])
       button.setAccessibilityIdentifier("inspector-tab-\(tab.rawValue)")
       buttons[tab] = button
       addSubview(button)
