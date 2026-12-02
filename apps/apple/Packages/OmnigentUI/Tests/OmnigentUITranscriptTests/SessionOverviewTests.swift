@@ -47,13 +47,85 @@ struct SessionOverviewTests {
     #expect(empty.cost == nil && empty.models.isEmpty && empty.tokens == nil)
   }
 
+  @Test("Overview rows carry workspace counts and the current agents' accessible costs")
+  func overviewRows() {
+    let changes = ChangesList(
+      files: [ChangedFile(path: "notes", status: .modified, linesAdded: 2)],
+      totals: ChangeTotals(modified: 1, linesAdded: 2, linesRemoved: 0))
+    let child = EventSection(id: "child-row", title: "Reviewer", summary: "", sessionId: "child")
+    let rows = SessionOverviewRow.rows(
+      usage: SessionOverviewReading(usage()), changes: changes, children: [child],
+      tags: ["child": "~$0.02"], failure: "Offline")
+    #expect(
+      rows.map(\.id) == [
+        .cost, .model("dear"), .model("free"), .tokens, .files, .lines, .agents,
+        .agent("child-row"), .failure,
+      ])
+    #expect(rows.first { $0.id == .lines }?.removed == "\u{2212}0")
+    #expect(rows.first { $0.id == .agent("child-row") }?.spokenValue == "Estimated cost ~$0.02")
+    let empty = SessionOverviewRow.rows(
+      usage: SessionOverviewReading(nil), changes: nil, children: [], tags: [:], failure: "Offline")
+    #expect(empty.count == 1)
+    #expect(empty.first?.value == "Unavailable")
+  }
+
   #if os(macOS)
+
+    @Test("The overview keeps a visible agent and its cost cell through live updates")
+    func nativeOverviewUpdates() throws {
+      let native = MacSessionOverviewTable.Coordinator()
+      let screen = OffscreenWindow(
+        AnyView(Color.clear), width: 300, height: 240)
+      defer { screen.close() }
+      native.scroll.frame = screen.host.bounds
+      screen.host.addSubview(native.scroll)
+      var rows = (0..<90).map {
+        SessionOverviewRow(id: .agent("child-\($0)"), title: "Agent \($0)", value: "$0.01")
+      }
+      native.show(rows, environment: EnvironmentValues())
+      screen.settle()
+      let table = native.table
+      let clip = native.scroll.contentView
+      clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: 40).minY + 5))
+      native.scroll.reflectScrolledClipView(clip)
+      screen.settle()
+      let cell = try #require(table.view(atColumn: 0, row: 40, makeIfNecessary: true))
+      rows[40].value = "~$0.05"
+      native.show(rows, environment: EnvironmentValues())
+      #expect(table.view(atColumn: 0, row: 40, makeIfNecessary: false) === cell)
+      #expect(cell.accessibilityValue() as? String == "Estimated cost ~$0.05")
+      rows.insert(SessionOverviewRow(id: .tokens, title: "Tokens", value: "42"), at: 0)
+      native.show(rows, environment: EnvironmentValues())
+      screen.settle()
+      #expect(abs(clip.bounds.minY - table.rect(ofRow: 41).minY - 5) < 1)
+      #expect(table.numberOfRows == 91)
+    }
+
     private func chip(_ offers: Bool, sections: [EventSection]) -> OffscreenWindow<AnyView> {
       var state = PreviewData.conversation
       state.sections = sections
       return transcriptScreen(
         SessionCostChip(state: state, costs: nil).environment(\.offersSessionOverview, offers),
         width: 200, height: 60)
+    }
+
+    @Test("The cost chip opens a fitted overview with accessible native rows")
+    func overviewPopover() async throws {
+      let session = chip(true, sections: [usage()])
+      defer { session.close() }
+      try session.clickControl(at: 0)
+      await session.settleTasks()
+      let table = try #require(
+        session.popoverViews.compactMap { $0 as? NSTableView }.first {
+          $0.accessibilityIdentifier() == "session-overview-table"
+        })
+      #expect(table.numberOfRows == 4)
+      let scroll = try #require(table.enclosingScrollView)
+      #expect(scroll.contentView.bounds.height >= table.rect(ofRow: 3).maxY)
+      #expect(scroll.contentView.bounds.height < 260)
+      let cost = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
+      #expect(cost.accessibilityIdentifier() == "session-overview-cost")
+      #expect(cost.accessibilityValue() as? String == "$0.05")
     }
 
     @Test("A wide session docks its overview and gives the workspace precedence")

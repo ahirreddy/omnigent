@@ -36,9 +36,13 @@ struct SessionOverviewReading: Equatable {
   var models: [ModelCost] = []
   var tokens: Int?
 
+  static func cost(in section: EventSection?) -> String? {
+    section?.details.first { $0.id == "overview_cost" }?.text
+  }
+
   init(_ section: EventSection?) {
     func detail(_ id: String) -> String? { section?.details.first { $0.id == id }?.text }
-    cost = detail("overview_cost")
+    cost = Self.cost(in: section)
     models =
       detail("overview_models")?.split(separator: "\n").map { line in
         let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
@@ -86,14 +90,14 @@ struct SessionCostChip: View {
 
   var body: some View {
     if offers {
-      let overview = SessionOverviewReading(state.section("usage"))
+      let cost = SessionOverviewReading.cost(in: state.section("usage"))
       Button {
         if let docked { docked.wrappedValue.toggle() } else { isShown.toggle() }
       } label: {
-        Text(overview.cost ?? "\u{2014}").font(.callout.monospacedDigit())
+        Text(cost ?? "\u{2014}").font(.callout.monospacedDigit())
       }
       .help((docked?.wrappedValue ?? isShown) ? "Hide session overview" : "Show session overview")
-      .accessibilityLabel("\(overview.cost ?? "Unknown cost"), session overview")
+      .accessibilityLabel("\(cost ?? "Unknown cost"), session overview")
       .accessibilityIdentifier("header-session-cost")
       .onChange(of: docked != nil) { _, hasDock in if hasDock { isShown = false } }
       .popover(isPresented: $isShown) {
@@ -119,39 +123,48 @@ struct SessionOverviewView: View {
   var body: some View {
     let overview = SessionOverviewReading(state.section("usage"))
     let children = state.sections.filter { $0.id.hasPrefix("child-") }
-    Form {
-      Section {
-        LabeledContent("Session cost", value: overview.cost ?? "Unavailable")
-          .accessibilityIdentifier("session-overview-cost")
-        ForEach(overview.models) { model in
-          LabeledContent {
-            Text(model.cost).monospacedDigit()
-          } label: {
-            Text(model.model).lineLimit(1).truncationMode(.middle).help(model.model)
+    Group {
+      #if os(macOS)
+        MacSessionOverviewTable(
+          rows: SessionOverviewRow.rows(
+            usage: overview, changes: changes?.state.value, children: children, tags: tags,
+            failure: tagsFailure))
+      #else
+        Form {
+          Section {
+            LabeledContent("Session cost", value: overview.cost ?? "Unavailable")
+              .accessibilityIdentifier("session-overview-cost")
+            ForEach(overview.models) { model in
+              LabeledContent {
+                Text(model.cost).monospacedDigit()
+              } label: {
+                Text(model.model).lineLimit(1).truncationMode(.middle).help(model.model)
+              }
+            }
+            if let tokens = overview.tokens {
+              LabeledContent("Tokens", value: SessionOverviewReading.tokens(tokens))
+            }
+            SessionOverviewChangeRows(list: changes?.state.value)
           }
-        }
-        if let tokens = overview.tokens {
-          LabeledContent("Tokens", value: SessionOverviewReading.tokens(tokens))
-        }
-        SessionOverviewChangeRows(list: changes?.state.value)
-      }
-      if !children.isEmpty {
-        Section {
-          ForEach(children) { child in
-            LabeledContent {
-              if let tag = child.sessionId.flatMap({ tags[$0] }) { AgentCostTag(label: tag) }
-            } label: {
-              Text(child.title).lineLimit(1)
+          if !children.isEmpty {
+            Section {
+              ForEach(children) { child in
+                LabeledContent {
+                  if let tag = child.sessionId.flatMap({ tags[$0] }) { AgentCostTag(label: tag) }
+                } label: {
+                  Text(child.title).lineLimit(1)
+                }
+              }
+            } header: {
+              Text("Sub-agents")
+            } footer: {
+              if let tagsFailure { Text("Costs unavailable: \(tagsFailure)") }
             }
           }
-        } header: {
-          Text("Sub-agents")
-        } footer: {
-          if let tagsFailure { Text("Costs unavailable: \(tagsFailure)") }
         }
-      }
+        .formStyle(.grouped)
+      #endif
     }
-    .formStyle(.grouped)
     .frame(minWidth: docked ? 256 : 280, idealWidth: docked ? 256 : 300)
     .safeAreaInset(edge: .top, spacing: 0) { header }
     .task(id: overview.cost) { await readTags() }
