@@ -4,7 +4,7 @@
 
   final class MacSidebarHeadingButton: NSButton {
     private var control: MacSidebarHeadingSource.Control?
-    private var environment = EnvironmentValues()
+    private var locale = Locale.current
 
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -25,7 +25,7 @@
         image = NSImage(systemSymbolName: next.symbol, accessibilityDescription: nil)
       }
       control = next
-      self.environment = environment
+      locale = environment.locale
       isEnabled = environment.isEnabled
       toolTip = next.title
       setAccessibilityLabel(next.title)
@@ -35,8 +35,7 @@
     }
 
     private func currentMenu() -> NSMenu? {
-      guard let items = control?.menu else { return nil }
-      return NSHostingMenu(rootView: items().environment(\.self, environment))
+      control?.menu?(locale)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { currentMenu() }

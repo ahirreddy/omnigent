@@ -333,34 +333,45 @@ struct ProjectsHeaderMenu: View {
   let setExpanded: (Set<String>) -> Void
   let selectSessions: () -> Void
 
-  @ViewBuilder var items: some View {
+  var sortSelection: Binding<ProjectSort>? {
+    actions.setProjectSort.map { setSort in
+      Binding(
+        get: { state.projectSort ?? .alphabetical },
+        set: { sort in if sort != state.projectSort { setSort(sort) } })
+    }
+  }
+
+  var listActions: [PagePaletteAction] {
     let ids = state.projects.map(\.id)
-    let allExpanded = !ids.isEmpty && ids.allSatisfy(expanded.contains)
-    let anyExpanded = ids.contains(where: expanded.contains)
-    let hasSessions = state.projects.contains { !$0.sessionIds.isEmpty }
-    if let setSort = actions.setProjectSort {
-      Picker(
-        "Sort projects by",
-        selection: Binding(
-          get: { state.projectSort ?? .alphabetical },
-          set: { sort in if sort != state.projectSort { setSort(sort) } })
-      ) {
+    var commands: [PagePaletteAction] = []
+    if ids.isEmpty || !ids.allSatisfy(expanded.contains) {
+      commands.append(
+        .init("expand-projects", "Expand all", symbol: "arrow.up.left.and.arrow.down.right") {
+          setExpanded(expanded.union(ids))
+        })
+    }
+    if ids.contains(where: expanded.contains) {
+      commands.append(
+        .init("collapse-projects", "Collapse all", symbol: "arrow.down.right.and.arrow.up.left") {
+          setExpanded(expanded.subtracting(ids))
+        })
+    }
+    if state.projects.contains(where: { !$0.sessionIds.isEmpty }) {
+      commands.append(
+        .init("select-sessions", "Select sessions", symbol: "checklist") { selectSessions() })
+    }
+    return commands
+  }
+
+  @ViewBuilder var items: some View {
+    if let sortSelection {
+      Picker("Sort projects by", selection: sortSelection) {
         ForEach(ProjectSort.allCases, id: \.self) { Text($0.title).tag($0) }
       }
       .disabled(state.projectSort == nil)
     }
-    if !allExpanded {
-      Button("Expand all", systemImage: "arrow.up.left.and.arrow.down.right") {
-        setExpanded(expanded.union(ids))
-      }
-    }
-    if anyExpanded {
-      Button("Collapse all", systemImage: "arrow.down.right.and.arrow.up.left") {
-        setExpanded(expanded.subtracting(ids))
-      }
-    }
-    if hasSessions {
-      Button("Select sessions", systemImage: "checklist", action: selectSessions)
+    ForEach(listActions, id: \.id) { command in
+      Button(LocalizedStringKey(command.title), systemImage: command.symbol, action: command.run)
     }
   }
 

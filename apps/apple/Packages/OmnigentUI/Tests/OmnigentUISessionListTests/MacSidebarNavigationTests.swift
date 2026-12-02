@@ -265,14 +265,114 @@
       _ sort: NSButton, projects: NSButton, display: NSButton,
       screen: OffscreenWindow<Content>, spy: SidebarSpy
     ) throws {
-      let menu = try #require(sort.menu(for: NSEvent()))
-      menu.update()
-      try screen.choose(SessionGroupSort.name.title, in: menu)
+      defer { SystemSideEffects.reset() }
+      SystemSideEffects.chooseFromMenus(SessionGroupSort.name.title)
+      #expect(sort.accessibilityPerformShowMenu())
       #expect(spy.calls.contains("sort pinned name"))
+      try #require(screen.window.makeFirstResponder(sort))
+      SystemSideEffects.chooseFromMenus(SessionGroupSort.created.title)
+      try screen.press(keyCode: 49, characters: " ")
+      #expect(spy.calls.contains("sort pinned created"))
       let listActions = try #require(projects.menu(for: NSEvent()))
       listActions.update()
       #expect(listActions.item(named: "Expand all") != nil)
       #expect(display.menu(for: NSEvent()) != nil)
+    }
+
+    @Test("Native project actions keep partial expansion and respect project sorting permissions")
+    func nativeProjectsMenu() throws {
+      var state = SidebarProjectsFixture.state
+      let ids = Set(state.projects.map(\.id))
+      let first = try #require(ids.first)
+      var written = Set<String>()
+      var selected = false
+      var sort: ProjectSort?
+      var actions = SidebarActions(sessions: .init())
+      actions.setProjectSort = { sort = $0 }
+      func menu() -> NSMenu {
+        ProjectsHeaderMenu(
+          state: state, actions: actions, expanded: [first, "absent"],
+          setExpanded: { written = $0 }, selectSessions: { selected = true }
+        ).sectionMenu(locale: .current)
+      }
+      state.projectSort = nil
+      let unavailable = try #require(menu().item(named: "Sort projects by"))
+      #expect(!unavailable.isEnabled)
+      state.projectSort = .manual
+      let current = menu()
+      #expect(current.item(named: ProjectSort.manual.title)?.state == .on)
+      try runItem("Expand all", in: current)
+      #expect(written == ids.union(["absent"]))
+      try runItem("Collapse all", in: current)
+      #expect(written == ["absent"])
+      try runItem("Select sessions", in: current)
+      #expect(selected)
+      try runItem(ProjectSort.manual.title, in: current)
+      #expect(sort == nil)
+      try runItem(ProjectSort.alphabetical.title, in: current)
+      #expect(sort == .alphabetical)
+      actions.setProjectSort = nil
+      #expect(menu().item(named: "Sort projects by") == nil)
+    }
+
+    @Test(
+      "The mounted display button opens the current filters, detail checks and saved-view actions")
+    func nativeDisplayChoices() async throws {
+      var state = SidebarProjectsFixture.state
+      state.showsSharedScope = false
+      state.savedFilters.harness = ""
+      let view = SidebarSavedView(
+        id: "view", name: "Work view", display: state.display, filters: state.savedFilters)
+      state.savedViews = [view]
+      let spy = SidebarSpy(state)
+      var filters: SidebarSessionFilters?
+      var display: SessionDisplayOptions?
+      var events: [String] = []
+      var actions = spy.actions
+      actions.setDisplay = { display = $0 }
+      actions.savedViews = .init(
+        choose: { filters = $0 }, save: { events.append("save") },
+        apply: { events.append("apply \($0)") }, delete: { events.append("delete \($0)") })
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy, actions: actions)
+          .environment(\.usesAppKitSidebarRows, true), width: 340, height: 920)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacSidebarHeadingButton }
+          .first { $0.accessibilityIdentifier() == "sidebar-display-menu" })
+      let menu = try #require(button.menu(for: NSEvent()))
+      #expect(button.accessibilityRole() == .popUpButton && type(of: menu) == NSMenu.self)
+      #expect(menu.item(named: SessionShowScope.shared.title) == nil)
+      #expect(
+        menu.item(named: "No harness")?.state == .on && menu.item(named: view.name)?.state == .on)
+      let detail = SessionRowDetail.branch
+      let show = try #require(menu.item(named: "Show")?.submenu)
+      #expect(
+        show.item(named: detail.title)?.state
+          == (state.display.details.contains(detail) ? .on : .off))
+      try runItem(detail.title, in: show)
+      #expect(display?.details.contains(detail) == !state.display.details.contains(detail))
+      try runItem("Any harness", in: menu)
+      #expect(filters == .init())
+      try runItem(view.name, in: menu)
+      try runItem(view.name, in: try #require(menu.item(named: "Delete Saved View")?.submenu))
+      try runItem("Save Current View…", in: menu)
+      #expect(events == ["apply view", "delete view", "save"])
+      spy.state.savedViews = []
+      spy.state.savedFilters = .init()
+      await screen.settleTasks()
+      let reopened = try #require(button.menu(for: NSEvent()))
+      #expect(
+        reopened.item(named: view.name) == nil
+          && reopened.item(named: "Clear Filters")?.isEnabled == false)
+    }
+
+    private func runItem(_ title: String, in menu: NSMenu) throws {
+      let item = try #require(menu.item(named: title))
+      let parent = try #require(unsafe item.menu)
+      #expect(item.isEnabled)
+      parent.performActionForItem(at: parent.index(of: item))
     }
 
     private func dropOnPinned(_ spy: SidebarSpy) throws {

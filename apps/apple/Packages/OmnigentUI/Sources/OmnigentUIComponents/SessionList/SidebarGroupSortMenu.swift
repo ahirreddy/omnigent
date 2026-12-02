@@ -6,8 +6,12 @@ struct GroupSortPicker: View {
   let sort: SessionGroupSort
   let set: @MainActor (SessionGroupSort) -> Void
 
+  var selection: Binding<SessionGroupSort> {
+    Binding(get: { sort }, set: { if $0 != sort { set($0) } })
+  }
+
   var body: some View {
-    Picker(title, selection: Binding(get: { sort }, set: { if $0 != sort { set($0) } })) {
+    Picker(title, selection: selection) {
       ForEach(SessionGroupSort.allCases, id: \.self) { Text($0.title).tag($0) }
     }
   }

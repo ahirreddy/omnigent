@@ -176,8 +176,7 @@ extension ProjectMenu {
 
 extension DisplayMenuItems {
   var paletteActions: [PagePaletteAction] {
-    let shows = SessionShowScope.allCases.filter { showsShared || $0 != .shared }
-    let scope = shows.map { choice in
+    let scope = scopes.map { choice in
       PagePaletteAction(
         "show-\(choice.rawValue)", "Session list: \(choice.title)",
         symbol: "line.3.horizontal.decrease", detail: "Display"

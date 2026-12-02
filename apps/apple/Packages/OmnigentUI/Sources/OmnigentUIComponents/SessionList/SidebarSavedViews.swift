@@ -145,6 +145,35 @@ nonisolated struct SidebarSavedMenuState: Hashable {
   let harnesses: [String]
   let projects: [Project]
 
+  struct FilterChoice: Identifiable {
+    let id: String?
+    let title: String
+
+    func label(locale: Locale) -> String {
+      if let id, !id.isEmpty { return title }
+      return String(localized: String.LocalizationValue(title), locale: locale)
+    }
+  }
+
+  var statusChoices: [FilterChoice] {
+    [.init(id: nil, title: "Any status")]
+      + SidebarSections.statusTitles.map { .init(id: $0, title: $0) }
+  }
+
+  var harnessChoices: [FilterChoice] {
+    [.init(id: nil, title: "Any harness"), .init(id: "", title: "No harness")]
+      + harnesses.map { .init(id: $0, title: HarnessAppearance(harness: $0).label) }
+  }
+
+  var projectChoices: [FilterChoice] {
+    [.init(id: nil, title: "Any project"), .init(id: "", title: "No project")]
+      + projects.map { .init(id: $0.id, title: $0.name) }
+  }
+
+  func matches(_ view: SidebarSavedView) -> Bool {
+    view.display == display && view.filters == savedFilters
+  }
+
   init(_ state: SidebarViewState) {
     savedFilters = state.savedFilters
     savedViews = state.savedViews
@@ -155,6 +184,7 @@ nonisolated struct SidebarSavedMenuState: Hashable {
 }
 
 struct SidebarSavedViewMenu: View {
+  @Environment(\.locale) private var locale
   let state: SidebarSavedMenuState
   let actions: SidebarSavedViewActions
 
@@ -163,22 +193,9 @@ struct SidebarSavedViewMenu: View {
       Picker("Pull request", selection: binding(\.pullRequest)) {
         ForEach(SidebarSessionFilters.PullRequest.allCases, id: \.self) { Text($0.label).tag($0) }
       }
-      Picker("Status", selection: binding(\.status)) {
-        Text("Any status").tag(Optional<String>.none)
-        ForEach(SidebarSections.statusTitles, id: \.self) { Text($0).tag(Optional($0)) }
-      }
-      Picker("Harness", selection: binding(\.harness)) {
-        Text("Any harness").tag(Optional<String>.none)
-        Text("No harness").tag(Optional(""))
-        ForEach(state.harnesses, id: \.self) {
-          Text(HarnessAppearance(harness: $0).label).tag(Optional($0))
-        }
-      }
-      Picker("Project", selection: binding(\.project)) {
-        Text("Any project").tag(Optional<String>.none)
-        Text("No project").tag(Optional(""))
-        ForEach(state.projects) { Text($0.name).tag(Optional($0.id)) }
-      }
+      Picker("Status", selection: binding(\.status)) { choices(state.statusChoices) }
+      Picker("Harness", selection: binding(\.harness)) { choices(state.harnessChoices) }
+      Picker("Project", selection: binding(\.project)) { choices(state.projectChoices) }
       Button("Clear Filters") { actions.choose(SidebarSessionFilters()) }
         .disabled(state.savedFilters == SidebarSessionFilters())
     }
@@ -187,7 +204,7 @@ struct SidebarSavedViewMenu: View {
         Button {
           actions.apply(view.id)
         } label: {
-          if view.display == state.display, view.filters == state.savedFilters {
+          if state.matches(view) {
             Label(view.name, systemImage: "checkmark")
           } else {
             Text(view.name)
@@ -203,7 +220,11 @@ struct SidebarSavedViewMenu: View {
     }
   }
 
-  private func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> Binding<
+  private func choices(_ options: [SidebarSavedMenuState.FilterChoice]) -> some View {
+    ForEach(options) { Text($0.label(locale: locale)).tag($0.id) }
+  }
+
+  func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> Binding<
     Value
   > {
     Binding(

@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import SwiftUI
 
   struct MacSidebarHeadingSource {
@@ -8,7 +9,7 @@
       let symbol: String
       var hint: String?
       var press: (() -> Void)?
-      var menu: (() -> AnyView)?
+      var menu: ((Locale) -> NSMenu)?
     }
 
     let title: String
@@ -51,8 +52,9 @@
           .init(
             id: "sidebar-sort-pinned", title: "Sort pinned sessions",
             symbol: "arrow.up.arrow.down",
-            menu: {
-              AnyView(PinnedSortMenu(sort: state.sort(of: .pinned)) { set(.pinned, $0) }.items)
+            menu: { locale in
+              GroupSortPicker(sort: state.sort(of: .pinned)) { set(.pinned, $0) }.sectionMenu(
+                locale: locale)
             }))
       }
       if section.isProjects, !isBulkSelecting {
@@ -66,7 +68,7 @@
           source.controls.append(
             .init(
               id: "project-list-actions", title: "Project list actions",
-              symbol: "ellipsis", menu: { AnyView(paletteControls.projectsMenu.items) }))
+              symbol: "ellipsis", menu: { paletteControls.projectsMenu.sectionMenu(locale: $0) }))
         }
       }
       if section.showsDisplayMenu { addSessionControls(to: &source) }
@@ -92,7 +94,8 @@
             id: "sidebar-display-menu", title: "Group, sort, and filter sessions",
             symbol: "line.3.horizontal.decrease",
             hint: "Chooses which sessions show, how they are grouped and sorted",
-            menu: { AnyView(DisplayMenu(state: state, actions: actions, set: set).items) }))
+            menu: { DisplayMenu(state: state, actions: actions, set: set).sectionMenu(locale: $0) })
+        )
       }
     }
   }

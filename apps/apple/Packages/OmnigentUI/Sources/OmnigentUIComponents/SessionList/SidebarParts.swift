@@ -261,8 +261,12 @@ struct DisplayMenu: View {
   var savedViews: SidebarSavedViewMenu?
   let set: @MainActor (SessionDisplayOptions) -> Void
 
-  @ViewBuilder var items: some View {
+  var displayItems: DisplayMenuItems {
     DisplayMenuItems(options: options, showsShared: showsShared, set: set)
+  }
+
+  @ViewBuilder var items: some View {
+    displayItems
     savedViews
   }
 
@@ -291,12 +295,16 @@ struct DisplayMenuItems: View {
   let showsShared: Bool
   let set: @MainActor (SessionDisplayOptions) -> Void
 
+  var scopes: [SessionShowScope] {
+    SessionShowScope.allCases.filter { showsShared || $0 != .shared }
+  }
+
   var body: some View {
     Picker("Grouping", selection: binding(\.groupBy)) {
       ForEach(SessionGrouping.allCases, id: \.self) { Text($0.title).tag($0) }
     }
     Picker("Display", selection: binding(\.show)) {
-      ForEach(SessionShowScope.allCases.filter { showsShared || $0 != .shared }, id: \.self) {
+      ForEach(scopes, id: \.self) {
         Text($0.title).tag($0)
       }
     }
