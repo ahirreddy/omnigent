@@ -1,4 +1,3 @@
-import PhotosUI
 public import SwiftUI
 import UniformTypeIdentifiers
 
@@ -55,7 +54,6 @@ public struct CLIComposer: View {
   @State private var isImporting = false
   @State private var isPickingPhotos = false
   @State private var isExpanded = false
-  @State private var photoItems: [PhotosPickerItem] = []
   @State private var isHovered = false
   @State private var attachmentError: String?
   @State private var completionCache = ComposerCompletionCache()
@@ -174,7 +172,7 @@ public struct CLIComposer: View {
     }
     .modifier(
       ComposerAttachmentPickers(
-        isImporting: $isImporting, isPickingPhotos: $isPickingPhotos, photoItems: $photoItems,
+        isImporting: $isImporting, isPickingPhotos: $isPickingPhotos,
         loaded: apply)
     )
     #if os(macOS)

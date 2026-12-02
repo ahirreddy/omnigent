@@ -61,15 +61,19 @@ enum ItemProviderLoader {
   }
 
   private static func data(from provider: NSItemProvider, type: UTType) async throws -> Data {
-    let name = provider.suggestedName ?? "The item"
-    return try await withCheckedThrowingContinuation { continuation in
+    guard let value = try await optionalData(from: provider, type: type) else {
+      throw LoadError.empty(provider.suggestedName ?? "The item")
+    }
+    return value
+  }
+
+  static func optionalData(from provider: NSItemProvider, type: UTType) async throws -> Data? {
+    try await withCheckedThrowingContinuation { continuation in
       _ = provider.loadDataRepresentation(for: type) { data, error in
         if let error {
           continuation.resume(throwing: error)
-        } else if let data {
-          continuation.resume(returning: data)
         } else {
-          continuation.resume(throwing: LoadError.empty(name))
+          continuation.resume(returning: data)
         }
       }
     }

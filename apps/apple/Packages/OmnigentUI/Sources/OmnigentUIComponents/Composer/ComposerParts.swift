@@ -48,34 +48,55 @@ protocol PickedPhoto {
   func loadData() async throws -> Data?
 }
 
-extension PhotosPickerItem: PickedPhoto {
-  // coverage:off only the system picker's items load; the flow testPhotosPickerAttachesAPhoto
-  func loadData() async throws -> Data? {
-    try await loadTransferable(type: Data.self)
+#if os(iOS)
+  extension PhotosPickerItem: PickedPhoto {
+    // coverage:off only the system picker's items load; the flow testPhotosPickerAttachesAPhoto
+    func loadData() async throws -> Data? {
+      try await loadTransferable(type: Data.self)
+    }
+    // coverage:on
   }
-  // coverage:on
-}
+
+#endif
 
 /// The composer's file importer and photo picker. What they return, read or not, goes to `loaded`.
 struct ComposerAttachmentPickers: ViewModifier {
   @Binding var isImporting: Bool
   @Binding var isPickingPhotos: Bool
-  @Binding var photoItems: [PhotosPickerItem]
-  var loadPhotos: @MainActor ([any PickedPhoto]) async -> AttachmentLoading.Result =
-    AttachmentLoading.photos
   let loaded: @MainActor (AttachmentLoading.Result) -> Void
+  #if os(iOS)
+    @State private var photoItems: [PhotosPickerItem] = []
+  #endif
 
   func body(content: Content) -> some View {
-    content
-      .fileImporter(
-        isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true,
-        onCompletion: filesPicked
-      )
-      .photosPicker(
-        isPresented: $isPickingPhotos, selection: $photoItems,
-        matching: .any(of: [.images, .videos])
-      )
-      .onChange(of: photoItems) { _, items in photosPicked(items) }
+    #if os(macOS)
+      content.background {
+        if isImporting {
+          MacComposerAttachmentPicker(kind: .files, files: filesPicked, photos: photosPicked) {
+            isImporting = false
+          }
+        } else if isPickingPhotos {
+          MacComposerAttachmentPicker(kind: .photos, files: filesPicked, photos: photosPicked) {
+            isPickingPhotos = false
+          }
+        }
+      }
+    #else
+      content
+        .fileImporter(
+          isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true,
+          onCompletion: filesPicked
+        )
+        .photosPicker(
+          isPresented: $isPickingPhotos, selection: $photoItems,
+          matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: photoItems) { _, items in
+          guard !items.isEmpty else { return }
+          photoItems = []
+          photosPicked(items)
+        }
+    #endif
   }
 
   func filesPicked(_ result: Result<[URL], any Error>) {
@@ -88,10 +109,9 @@ struct ComposerAttachmentPickers: ViewModifier {
     }
   }
 
-  private func photosPicked(_ items: [PhotosPickerItem]) {
+  private func photosPicked(_ items: [any PickedPhoto]) {
     guard !items.isEmpty else { return }
-    photoItems = []
-    Task { loaded(await loadPhotos(items)) }
+    Task { loaded(await AttachmentLoading.photos(items)) }
   }
 }
 

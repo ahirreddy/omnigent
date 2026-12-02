@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import PhotosUI
@@ -31,11 +32,10 @@
     }
   }
 
-  /// A selection a test sets, as the system's photo picker does.
   @MainActor @Observable
   private final class PickerModel {
-    var items: [PhotosPickerItem] = []
-    var received: [[String]] = []
+    var files = false
+    var photos = false
     var results: [AttachmentLoading.Result] = []
   }
 
@@ -45,18 +45,11 @@
     var body: some View {
       Color.clear.modifier(
         ComposerAttachmentPickers(
-          isImporting: .constant(false), isPickingPhotos: .constant(false),
-          photoItems: $model.items,
-          loadPhotos: { items in
-            model.received.append(items.map { $0.supportedContentTypes.map(\.identifier).joined() })
-            return AttachmentLoading.Result(failures: ["read \(items.count)"])
-          },
+          isImporting: $model.files, isPickingPhotos: $model.photos,
           loaded: { model.results.append($0) }))
     }
   }
 
-  /// What the file importer and the photo picker hand back. Neither shows offscreen, so a test
-  /// gives the modifier the result the system would.
   @Suite("Composer: pickers", .serialized)
   @MainActor
   struct ComposerGapsPickerTests {
@@ -65,7 +58,7 @@
     ) -> ComposerAttachmentPickers {
       ComposerAttachmentPickers(
         isImporting: .constant(false), isPickingPhotos: .constant(false),
-        photoItems: .constant([]), loaded: loaded)
+        loaded: loaded)
     }
 
     @Test("Each photo is read in turn: one with data attaches, the others say why not")
@@ -115,17 +108,81 @@
       #expect(results.first?.inputs.isEmpty == true)
     }
 
-    @Test("A picked photo clears the selection, so the next pick of it counts, and is read once")
+    @Test("Both composers open without creating an attachment picker", arguments: [false, true])
+    func idle(_ cli: Bool) {
+      let actions = ComposerActions(send: {})
+      let screen = OffscreenWindow(
+        Group {
+          if cli {
+            CLIComposer(draft: .constant(""), state: ComposerSamples.idle, actions: actions)
+          } else {
+            ComposerView(draft: .constant(""), state: ComposerSamples.idle, actions: actions)
+          }
+        }, width: 700, height: 400)
+      defer { screen.close() }
+      #expect(!screen.allViews.contains { $0 is MacComposerAttachmentPicker.Anchor })
+      #expect(screen.window.attachedSheet == nil)
+    }
+
+    @Test("The file panel uses its composer's window and leaves a cancelled draft alone")
+    func filePanel() async throws {
+      let model = PickerModel()
+      let screen = OffscreenWindow(PickerHost(model: model), width: 500, height: 400)
+      defer {
+        screen.close()
+        SystemSideEffects.reset()
+      }
+      let chosen = URL(fileURLWithPath: "/example/picked.txt")
+      SystemSideEffects.answer(panel: .cancel, panelURL: chosen)
+      SystemSideEffects.answer(panel: .OK, for: screen.window)
+      model.files = true
+      #expect(try await screen.eventually { !model.files })
+      #expect(model.results.map(\.inputs) == [[.file(url: chosen)]])
+      SystemSideEffects.answer(panel: .cancel, for: screen.window)
+      model.files = true
+      #expect(try await screen.eventually { !model.files })
+      #expect(model.results.count == 1)
+    }
+
+    @Test("A photo sheet accepts multiple images and movies, cancels cleanly and can reopen")
     func photoSelection() async throws {
       let model = PickerModel()
-      let screen = OffscreenWindow(PickerHost(model: model), width: 100, height: 100)
+      let screen = OffscreenWindow(PickerHost(model: model), width: 700, height: 480)
       defer { screen.close() }
-      #expect(model.results.isEmpty, "an empty selection reads nothing")
-      model.items = [PhotosPickerItem(itemIdentifier: "picked")]
-      #expect(try await screen.eventually { !model.results.isEmpty })
-      #expect(model.items.isEmpty)
-      #expect(model.received.count == 1)
-      #expect(model.results.map(\.failures) == [["read 1"]])
+      func open() async throws -> PHPickerViewController {
+        model.photos = true
+        try #require(
+          await screen.eventually {
+            screen.window.attachedSheet?.contentViewController is PHPickerViewController
+          })
+        return try #require(
+          screen.window.attachedSheet?.contentViewController as? PHPickerViewController)
+      }
+      let first = try await open()
+      #expect(first.configuration.filter == .any(of: [.images, .videos]))
+      #expect(first.configuration.selectionLimit == 0)
+      first.delegate?.picker(first, didFinishPicking: [])
+      #expect(try await screen.eventually { !model.photos })
+      #expect(model.results.isEmpty)
+
+      let picker = try await open()
+      let owner = try #require(picker.delegate as? MacComposerAttachmentPicker.Anchor)
+      let bytes = Data([1, 2, 3])
+      func provider(_ type: UTType) -> NSItemProvider {
+        let item = NSItemProvider()
+        item.registerDataRepresentation(for: type, visibility: .all) { done in
+          done(bytes, nil)
+          return nil
+        }
+        return item
+      }
+      owner.finishPhotos(picker, providers: [provider(.png), provider(.mpeg4Movie)])
+      #expect(try await screen.eventually { model.results.count == 1 && !model.photos })
+      #expect(
+        model.results.first?.inputs == [
+          .data(bytes, suggestedName: "Photo 1.png", contentType: .png),
+          .data(bytes, suggestedName: "Photo 2.mp4", contentType: .mpeg4Movie),
+        ])
     }
   }
 #endif

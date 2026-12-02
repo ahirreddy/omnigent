@@ -1,4 +1,3 @@
-import PhotosUI
 public import SwiftUI
 import UniformTypeIdentifiers
 
@@ -22,7 +21,6 @@ public struct ComposerView: View {
   @State private var isExpanded = false
   @State private var isImporting = false
   @State private var isPickingPhotos = false
-  @State private var photoItems: [PhotosPickerItem] = []
   @State private var isDropTargeted = false
   @State private var attachmentError: String?
   @State private var modeHUD: ApprovalModeOption?
@@ -212,7 +210,7 @@ public struct ComposerView: View {
     .modifier(DropTargetTracking(isTargeted: $isDropTargeted))
     .modifier(
       ComposerAttachmentPickers(
-        isImporting: $isImporting, isPickingPhotos: $isPickingPhotos, photoItems: $photoItems,
+        isImporting: $isImporting, isPickingPhotos: $isPickingPhotos,
         loaded: apply)
     )
     #if os(macOS)
