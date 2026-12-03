@@ -89,10 +89,7 @@ nonisolated extension MessageTextBuilder {
       attributes: [.font: palette.sectionFont, .foregroundColor: palette.secondary])
     // The label's line is one of the prose's exact lines centered in the band, as SwiftUI sets
     // it there; the band's rest, and the rule under it, follow as spacing.
-    let scale = max(palette.style.scale, 1)
-    let top = (Self.codeHeaderHeight - ramp.bodyLineHeight) / 2
-    let baseline = ((top + palette.sectionFont.pointSize) * scale).rounded() / scale
-    let glyphs = baseline + (-palette.sectionFont.descender).rounded()
+    let glyphs = palette.codeHeaderBaseline + (-palette.sectionFont.descender).rounded()
     emit(
       Paragraph(
         content: label, lineHeight: glyphs, font: palette.sectionFont,
@@ -131,6 +128,12 @@ nonisolated extension MessageTextBuilder {
 }
 
 nonisolated extension MessageTextPalette {
+  var codeHeaderBaseline: CGFloat {
+    let scale = max(style.scale, 1)
+    let top = (MessageTextBuilder.codeHeaderHeight - style.ramp.bodyLineHeight) / 2
+    return ((top + sectionFont.pointSize) * scale).rounded() / scale
+  }
+
   /// `code` in the code font, colored as ``CodeHighlightCache`` colors it.
   func highlighted(_ code: String, language: String?, plain: Bool)
     -> NSMutableAttributedString

@@ -139,7 +139,7 @@
         show: (String, Int, CGFloat) -> Void
       ) async throws {
         let panel = try #require(
-          cell.face.subviews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+          cell.face.subviews.compactMap { $0 as? MacCodeBlock.Panel }.first)
         let text = panel.textView
         let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
         #expect(text.string == output && text.isSelectable)

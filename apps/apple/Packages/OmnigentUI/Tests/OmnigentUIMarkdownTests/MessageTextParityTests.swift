@@ -161,6 +161,17 @@
             .frame(maxHeight: .infinity, alignment: .top)),
         width: 600, height: 600)
       defer { screen.close() }
+      for panel in screen.allViews.compactMap({ $0 as? MacCodeBlock.Panel }) {
+        let text = panel.textView
+        let engine = try #require(unsafe text.layoutManager)
+        let origin = text.textContainerOrigin
+        unsafe engine.enumerateLineFragments(
+          forGlyphRange: NSRange(location: 0, length: engine.numberOfGlyphs)
+        ) { frame, _, _, glyphs, _ in
+          let baseline = origin.y + frame.minY + engine.location(forGlyphAt: glyphs.location).y
+          captured.values.append(text.convert(CGPoint(x: 0, y: baseline), to: screen.host).y)
+        }
+      }
       return captured.values
     }
 

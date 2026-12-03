@@ -12,16 +12,24 @@
   @MainActor
   @Suite("A TextKit message's code block controls", .serialized)
   struct MessageTextCodeBlockTests {
-    @Test("A code block's header puts its label, Wrap, Download and Copy where SwiftUI's does")
+    @Test(
+      "A code block's header puts its label, Wrap, Download and Copy where the standalone code block does"
+    )
     func codeHeader() throws {
       let markdown = "```swift\nlet a = 1\n```"
-      let capturedLines = CapturedPoints()
-      let swiftUI = Self.swiftUIScreen(markdown, capturing: capturedLines)
-      defer { swiftUI.close() }
-      // The label is the header's first line; its controls are the last two of three.
-      let label = try #require(
-        capturedLines.values.min { $0.y < $1.y || ($0.y == $1.y && $0.x < $1.x) })
-      let swiftUIControls = swiftUI.controlFrames
+      let standalone = transcriptScreen(
+        MarkdownView(markdown).frame(maxHeight: .infinity, alignment: .top), width: 600, height: 300
+      )
+      defer { standalone.close() }
+      let reference = try #require(
+        standalone.allViews.compactMap { $0 as? MessageCodeHeaderView }.first)
+      let title = try #require(reference.subviews.compactMap { $0 as? NSTextField }.first)
+      let textRect = try #require(title.cell?.titleRect(forBounds: title.bounds))
+      let label = title.convert(
+        CGPoint(x: textRect.minX, y: title.firstBaselineOffsetFromTop), to: standalone.host)
+      let controls = [reference.downloadButton, reference.copyButton].map {
+        $0.convert($0.bounds, to: standalone.host)
+      }
       let textKit = OffscreenWindow(
         AnyView(
           MessageMarkdown(text: markdown).environment(\.messageTextRenderer, .textKit)
@@ -38,7 +46,7 @@
       let buttons = [header.downloadButton, header.copyButton].map {
         $0.convert($0.bounds, to: textKit.host)
       }
-      for (button, expected) in zip(buttons, swiftUIControls.suffix(2)) {
+      for (button, expected) in zip(buttons, controls) {
         #expect(
           abs(button.minX - expected.minX) < 2 && abs(button.maxX - expected.maxX) < 0.5,
           "\(button) vs \(expected)")
@@ -48,31 +56,6 @@
       #expect(wrap.width == Theme.Control.target)
       #expect(abs(wrap.maxX + Theme.Spacing.small - buttons[0].minX) < 0.5)
       #expect(header.copyButton.title == "Copy code")
-    }
-
-    /// SwiftUI's rendering of `markdown`, each line's baseline origin captured.
-    private static func swiftUIScreen(_ markdown: String, capturing captured: CapturedPoints)
-      -> OffscreenWindow<AnyView>
-    {
-      OffscreenWindow(
-        AnyView(
-          MarkdownView(markdown)
-            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-              GeometryReader { proxy in
-                Color.clear.onAppear {
-                  for anchored in layouts {
-                    let origin = proxy[anchored.origin]
-                    for line in anchored.layout {
-                      captured.values.append(
-                        CGPoint(x: origin.x + line.origin.x, y: origin.y + line.origin.y))
-                    }
-                  }
-                }
-              }
-            }
-            .frame(width: 600, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)),
-        width: 600, height: 300)
     }
 
     /// Where the text draws the code block's label: its first glyph on its baseline.
@@ -201,8 +184,4 @@
     }
   }
 
-  @MainActor
-  final class CapturedPoints {
-    var values: [CGPoint] = []
-  }
 #endif

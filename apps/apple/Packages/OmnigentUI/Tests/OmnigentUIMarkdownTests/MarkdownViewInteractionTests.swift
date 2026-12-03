@@ -74,37 +74,6 @@
       #expect(try view.shows("8."))
     }
 
-    @Test("A code block names its language, or says Code, and wraps at the click of a toggle")
-    func codeBlock() throws {
-      let code =
-        "let answer = 42 // " + String(repeating: "a comment wider than the block, ", count: 8)
-        + "end"
-      let named = transcriptScreen(CodeBlockView(code: code, language: "swift"))
-      defer { named.close() }
-      #expect(try named.shows("Swift"))
-      #expect(try named.shows("let answer = 42"))
-      let controls = named.controlFrames.count
-      #expect(controls == 3)
-      SystemSideEffects.reset()
-      try named.clickControl(at: 2)
-      #expect(copiedLines() == [code])
-      // Wrapped lines need no scroller; unwrapped, a long one scrolls sideways in one.
-      let scrollers = { named.allViews.count { $0 is NSScrollView } }
-      #expect(scrollers() == 0)
-      try named.clickControl(at: 0)
-      #expect(scrollers() == 1)
-      #expect(named.controlFrames.count == controls)
-      try named.clickControl(at: 0)
-      #expect(scrollers() == 0)
-      #expect(try named.shows("let answer = 42"))
-
-      for language in [nil, ""] {
-        let bare = transcriptScreen(CodeBlockView(code: "x", language: language))
-        defer { bare.close() }
-        #expect(try bare.shows("Code"))
-      }
-    }
-
     @Test("A long block scrolls inside its bound rather than growing without limit")
     func boundedCode() throws {
       let code = (0..<200).map { "line \($0)" }.joined(separator: "\n")
@@ -234,14 +203,6 @@
       }
     }
 
-    @Test("A stream's open code fence stays code, and the whole text agrees once settled")
-    func streaming() throws {
-      let open = screen("Intro\n\n```swift\nlet a = 1", isStreaming: true)
-      defer { open.close() }
-      #expect(try open.shows("let a = 1"))
-      #expect(try open.shows("Swift"))
-    }
-
     @Test("Plain and Styled output draw the source, not the rendered blocks")
     func renderings() throws {
       for rendering in [OutputRendering.plain, .styled] {
@@ -286,6 +247,73 @@
   }
 
   extension MarkdownViewInteractionTests {
+    @Test(
+      "Streaming code preserves the selected source when the fence grows and gains highlighting")
+    func streaming() throws {
+      let prefix = "Intro\n\n```swift\n"
+      let first = "let a = \"🛠\""
+      let window = OffscreenWindow(
+        MarkdownView(prefix + first, isStreaming: true), width: 480, height: 220)
+      defer { window.close() }
+      let panel = try #require(window.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
+      let text = panel.textView
+      let storage = try #require(unsafe text.textStorage)
+      let emoji = NSRange(try #require(first.range(of: "🛠")), in: first)
+      text.setSelectedRange(emoji)
+      let plainColor =
+        unsafe storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+      let full = first + "\nlet b = 2"
+      window.host.rootView = MarkdownView(prefix + full, isStreaming: true)
+      window.settle()
+      #expect(text.string == full && text.selectedRange() == emoji)
+      window.host.rootView = MarkdownView(prefix + full + "\n```")
+      window.settle()
+      #expect(
+        window.allViews.contains(panel) && text.string == full && text.selectedRange() == emoji)
+      let keywordColor =
+        unsafe storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+      #expect(keywordColor != nil && keywordColor != plainColor)
+      #expect(try window.shows("Swift"))
+    }
+
+    @Test("A code block names its language, or says Code, and wraps at the click of a toggle")
+    func codeBlock() throws {
+      let code =
+        "let answer = 42 // " + String(repeating: "a comment wider than the block, ", count: 8)
+        + "end"
+      let named = transcriptScreen(CodeBlockView(code: code, language: "swift"))
+      defer { named.close() }
+      #expect(try named.shows("Swift"))
+      #expect(try named.shows("let answer = 42"))
+      let panel = try #require(named.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
+      let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
+      #expect(named.controlFrames { $0 is NSButton }.count == 3)
+      SystemSideEffects.reset()
+      try named.click(header.copyButton)
+      #expect(copiedLines() == [code])
+      let text = panel.textView
+      let clip = panel.scroll.contentView
+      let selection = NSRange(location: 4, length: 6)
+      text.setSelectedRange(selection)
+      let wrappedHeight = panel.frame.height
+      #expect(header.wrapsLines && text.frame.width == clip.bounds.width)
+      #expect(!panel.scroll.hasVerticalScroller && text.frame.height == clip.bounds.height)
+      try named.click(header.wrapButton)
+      #expect(!header.wrapsLines && text.frame.width > clip.bounds.width)
+      #expect(panel.frame.height < wrappedHeight && text.frame.height == clip.bounds.height)
+      clip.scroll(to: CGPoint(x: 100, y: 0))
+      #expect(clip.bounds.minX > 0)
+      try named.click(header.wrapButton)
+      #expect(header.wrapsLines && clip.bounds.minX == 0 && panel.frame.height == wrappedHeight)
+      #expect(text.selectedRange() == selection && text.string == code)
+
+      for language in [nil, ""] {
+        let bare = transcriptScreen(CodeBlockView(code: "x", language: language))
+        defer { bare.close() }
+        #expect(try bare.shows("Code"))
+      }
+    }
+
     fileprivate func tableControls(in view: OffscreenWindow<AnyView>) -> [CGRect] {
       view.controlFrames { ($0 as? NSButton)?.accessibilityIdentifier() == "markdown.table.expand" }
     }

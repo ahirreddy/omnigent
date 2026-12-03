@@ -127,7 +127,7 @@ extension ToolFieldsTests {
       let open = tool.height
       #expect(open > tool.closed + 100)
       let panel = try #require(
-        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       let controls = try #require(screen.allViews.compactMap { $0 as? MessageCodeHeaderView }.first)
       #expect(panel.scroll.hasHorizontalScroller)
       controls.wrapButton.scrollToVisible(controls.wrapButton.bounds)
@@ -306,7 +306,7 @@ extension ToolFieldsTests {
           && !fields.contains("message 24"))
       #expect(fields.contains("1 more sections are available in the web app."))
       #expect(screen.allViews.contains { $0 is MacToolDiffPanel })
-      #expect(!screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
+      #expect(!screen.allViews.contains { $0 is MacCodeBlock.Panel })
     }
 
   }

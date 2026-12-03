@@ -21,8 +21,12 @@
       defer { screen.close() }
       screen.settle()
       #expect(try screen.shows("Swift"))
-      #expect(try screen.shows("Copy code"))
-      let controls = screen.controlFrames
+      let copy = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityLabel() == "Copy code"
+        })
+      #expect(copy.title == "Copy code" && copy.imagePosition == .imageLeading)
+      let controls = screen.controlFrames { $0 is NSButton }
       try #require(controls.count == 3)
       let centers = Set(controls.map { Int($0.midY.rounded()) })
       #expect(centers.count == 1, "\(controls)")
@@ -41,7 +45,7 @@
       let screen = header(language: "swift", width: 150)
       defer { screen.close() }
       screen.settle()
-      let controls = screen.controlFrames
+      let controls = screen.controlFrames { $0 is NSButton }
       try #require(controls.count == 3)
       #expect(try screen.shows("Swift"))
       #expect(controls[2].width <= Theme.Control.target + 1, "\(controls)")
@@ -67,7 +71,7 @@
       let screen = OffscreenWindow(result(output), width: 280, height: 700)
       defer { screen.close() }
       let panel = try #require(
-        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
       let text = panel.textView
       let visible = panel.scroll.contentView
@@ -106,7 +110,7 @@
         width: 150, height: 500)
       defer { screen.close() }
       let panel = try #require(
-        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
       let firstHeight = panel.height(for: 150)
       #expect(header.copyButton.imagePosition == .imageOnly)
@@ -120,6 +124,30 @@
       #expect(panel.textView.string == "let x = 1\n")
     }
 
+    @Test("A fence keeps its natural width and all its lines in size-to-fit containers")
+    func standaloneIdealSize() throws {
+      let domain = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
+      defaults.set(true, forKey: codeBlockWordWrapKey)
+      func size(_ code: String) -> CGSize {
+        let view = CodeBlockView(code: code, language: "swift").defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: view.fixedSize())
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize
+      }
+      let short = size("let x = 1")
+      let wide = size(String(repeating: "let result = 42 ", count: 12))
+      let many = size(String(repeating: "let x = 1\n", count: 50))
+      #expect(
+        short.width >= 3 * Theme.Control.target
+          && short.height > MessageTextBuilder.codeHeaderHeight)
+      #expect(wide.width > short.width && wide.height == short.height)
+      #expect(
+        many.width == short.width
+          && many.height > short.height + 49 * TypeRamp(body: TypeRamp.defaultBody).codeLineHeight)
+    }
+
     @Test("A right-to-left bounded code header leads with its language and keeps JSON selectable")
     func mirroredBoundedHeader() throws {
       let code = #"{"answer":42}"#
@@ -129,7 +157,7 @@
       defer { screen.close() }
       screen.settle()
       let panel = try #require(
-        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
       let language = try #require(header.subviews.compactMap { $0 as? NSTextField }.first)
       #expect(language.stringValue == "JSON" && language.frame.minX > header.wrapButton.frame.maxX)
@@ -143,7 +171,11 @@
       let screen = header(language: nil, width: 150)
       defer { screen.close() }
       screen.settle()
-      try screen.clickControl(at: 2)
+      let copy = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityLabel() == "Copy code"
+        })
+      try screen.click(copy)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "let answer = 42")
     }
   }

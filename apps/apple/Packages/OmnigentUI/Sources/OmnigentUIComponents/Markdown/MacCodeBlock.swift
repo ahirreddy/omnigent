@@ -2,11 +2,11 @@
   import AppKit
   import SwiftUI
 
-  /// Tool fields and results use one selectable document for vertical and horizontal scrolling.
-  struct MacBoundedCodeBlock: NSViewRepresentable {
+  /// A selectable code document. Tool output can cap its height and scroll vertically.
+  struct MacCodeBlock: NSViewRepresentable {
     let code: String
     let language: String?
-    let maxLines: Int
+    let maxLines: Int?
     @Binding var wraps: Bool
     let isOpen: Bool
     let codeFont: MessageCodeFont
@@ -21,7 +21,11 @@
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Panel, context: Context) -> CGSize?
     {
-      guard let width = proposal.width, width.isFinite else { return nil }
+      if let width = proposal.width, width.isFinite {
+        return CGSize(width: width, height: view.height(for: width))
+      }
+      guard maxLines == nil else { return nil }
+      let width = view.preferredWidth
       return CGSize(width: width, height: view.height(for: width))
     }
 
@@ -37,10 +41,11 @@
       private var language: String?
       private var plain = false
       private var wraps = true
-      private var maxHeight: CGFloat = 0
+      private var maxHeight: CGFloat?
       private var fillsViewport = false
       private var measuredSize: CGSize?
       private var measuredWidth: CGFloat?
+      private var naturalWidth: CGFloat?
       private static let inset = Theme.Spacing.large
       private static let headerHeight = MessageTextBuilder.codeHeaderHeight
 
@@ -63,7 +68,6 @@
         textView.setAccessibilityLabel(String(localized: "Code"))
         scroll.drawsBackground = false
         scroll.autohidesScrollers = true
-        scroll.hasVerticalScroller = true
         scroll.documentView = textView
         addSubview(scroll)
         wantsLayer = true
@@ -78,23 +82,11 @@
       required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
       func show(
-        _ block: MacBoundedCodeBlock, style: MessageTextStyle, isEnabled: Bool,
+        _ block: MacCodeBlock, style: MessageTextStyle, isEnabled: Bool,
         direction: LayoutDirection
       ) {
         let restyle = palette?.style != style
-        if restyle {
-          let colors = MessageTextPalette(style)
-          palette = colors
-          header?.removeFromSuperview()
-          let controls = MessageCodeHeaderView(
-            language: block.language, code: block.code, palette: colors, showsLanguage: true)
-          controls.wantsLayer = true
-          controls.layer?.backgroundColor = colors.hover.cgColor
-          addSubview(controls)
-          header = controls
-          layer?.backgroundColor = colors.codeSurface.cgColor
-          layer?.borderColor = colors.border.cgColor
-        }
+        if restyle { apply(style, to: block) }
         header?.rightToLeft = direction == .rightToLeft
         setControlsEnabled(isEnabled)
         let changed = code != block.code || language != block.language
@@ -106,20 +98,26 @@
         if restyle || changed || plain != block.isOpen, let palette {
           updateDocument(block, palette: palette, restyle: restyle)
           measuredSize = nil
+          naturalWidth = nil
         }
         code = block.code
         language = block.language
         plain = block.isOpen
-        let limit = CGFloat(block.maxLines) * style.ramp.codeLineHeight + Theme.Spacing.extraLarge
+        let limit = block.maxLines.map {
+          CGFloat($0) * style.ramp.codeLineHeight + Theme.Spacing.extraLarge
+        }
         if changed || maxHeight != limit {
-          let lineLimit = max(1, block.maxLines)
           fillsViewport =
-            block.code.utf8.lazy.filter { $0 == 10 }.prefix(lineLimit).count == lineLimit
+            block.maxLines.map { maxLines in
+              let lineLimit = max(1, maxLines)
+              return block.code.utf8.lazy.filter { $0 == 10 }.prefix(lineLimit).count == lineLimit
+            } ?? false
         }
         if wraps != block.wraps || maxHeight != limit {
           measuredSize = nil
           wraps = block.wraps
           maxHeight = limit
+          scroll.hasVerticalScroller = limit != nil
           scroll.hasHorizontalScroller = !wraps
           if wraps {
             scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY))
@@ -133,6 +131,25 @@
         }
       }
 
+      private func apply(_ style: MessageTextStyle, to block: MacCodeBlock) {
+        let colors = MessageTextPalette(style)
+        palette = colors
+        let lineHeight = style.ramp.codeLineHeight
+        let glyphHeight = MessageTextBuilder.glyphHeight(
+          colors.codeFont, lineHeight: lineHeight, scale: style.scale)
+        textView.textContainerInset = CGSize(
+          width: Self.inset, height: max(0, Self.inset - (lineHeight - glyphHeight)))
+        header?.removeFromSuperview()
+        let controls = MessageCodeHeaderView(
+          language: block.language, code: block.code, palette: colors, showsLanguage: true)
+        controls.wantsLayer = true
+        controls.layer?.backgroundColor = colors.hover.cgColor
+        addSubview(controls)
+        header = controls
+        layer?.backgroundColor = colors.codeSurface.cgColor
+        layer?.borderColor = colors.border.cgColor
+      }
+
       private func setControlsEnabled(_ enabled: Bool) {
         guard let header else { return }
         header.wrapButton.isEnabled = enabled
@@ -141,7 +158,7 @@
       }
 
       private func updateDocument(
-        _ block: MacBoundedCodeBlock, palette: MessageTextPalette, restyle: Bool
+        _ block: MacCodeBlock, palette: MessageTextPalette, restyle: Bool
       ) {
         let keepsPrefix = code.map { block.code.utf8.starts(with: $0.utf8) } ?? false
         let ranges = keepsPrefix ? textView.selectedRanges : [NSValue(range: NSRange())]
@@ -172,8 +189,8 @@
         NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: 1).fill()
       }
 
-      private func documentSize(width: CGFloat) -> CGSize {
-        let lineWidth = wraps ? max(1, width - 2 * Self.inset) : CGFloat.greatestFiniteMagnitude
+      private func documentSize(wrappingAt width: CGFloat?) -> CGSize {
+        let lineWidth = width.map { max(1, $0 - 2 * Self.inset) } ?? .greatestFiniteMagnitude
         if measuredWidth == lineWidth, let measuredSize { return measuredSize }
         container.containerSize = CGSize(width: lineWidth, height: CGFloat.greatestFiniteMagnitude)
         engine.ensureLayout(for: container)
@@ -181,7 +198,7 @@
         let lineHeight = palette?.style.ramp.codeLineHeight ?? 0
         let textHeight = max(lineHeight, used.maxY, engine.extraLineFragmentUsedRect.maxY)
         var textWidth = used.maxX
-        if !wraps {
+        if width == nil {
           // For an unbounded container usedRect can include the entire line fragment beyond the glyphs.
           textWidth = 0
           unsafe engine.enumerateLineFragments(
@@ -197,18 +214,27 @@
         return size
       }
 
+      var preferredWidth: CGFloat {
+        let headerWidth = header?.preferredWidth ?? 0
+        guard wraps else { return headerWidth }
+        let width = naturalWidth ?? documentSize(wrappingAt: nil).width
+        naturalWidth = width
+        return max(headerWidth, width)
+      }
+
       func height(for width: CGFloat) -> CGFloat {
-        if fillsViewport { return Self.headerHeight + 1 + maxHeight }
-        let size = documentSize(width: width)
+        if fillsViewport, let maxHeight { return Self.headerHeight + 1 + maxHeight }
+        let size = documentSize(wrappingAt: wraps ? width : nil)
         // SwiftUI also proposes widths it doesn't adopt. Keep selection and drawing laid out at the visible width.
         let visibleWidth = scroll.contentSize.width
         if wraps, scroll.frame.width > 0, abs(visibleWidth - width) > 0.5 {
-          _ = documentSize(width: visibleWidth)
+          _ = documentSize(wrappingAt: visibleWidth)
         }
         let horizontalBar =
           scroll.scrollerStyle == .legacy && !wraps && size.width > width
           ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        return Self.headerHeight + 1 + min(maxHeight, size.height + horizontalBar)
+        return Self.headerHeight + 1
+          + min(maxHeight ?? .greatestFiniteMagnitude, size.height + horizontalBar)
       }
 
       override func layout() {
@@ -220,7 +246,7 @@
         if scroll.frame != viewport { scroll.frame = viewport }
         let width = scroll.contentSize.width
         guard width > 0 else { return }
-        let content = documentSize(width: width)
+        let content = documentSize(wrappingAt: wraps ? width : nil)
         let size = CGSize(
           width: wraps ? width : max(width, content.width),
           height: max(scroll.contentSize.height, content.height))

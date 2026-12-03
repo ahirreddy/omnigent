@@ -291,20 +291,20 @@
       let screen = mount(cell, width: 320)
       defer { screen.close() }
       cell.show(row(.execution(entry)), version: 0, width: 320)
-      #expect(!screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
+      #expect(!screen.allViews.contains { $0 is MacCodeBlock.Panel })
       cell.layoutSubtreeIfNeeded()
       screen.settle()
       try screen.click(cell.header.toggle)
       try #require(cell.header.expanded)
       let panel = try #require(
-        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       #expect(panel.textView.string == output)
       #expect(
         panel.scroll.contentSize.height > 0
           && panel.textView.frame.height > panel.scroll.contentSize.height)
       try screen.click(cell.header.toggle)
       #expect(
-        !cell.header.expanded && !screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
+        !cell.header.expanded && !screen.allViews.contains { $0 is MacCodeBlock.Panel })
     }
 
     @Test("Fields and Raw reuse the same picker, preserve output selection and restore the choice")
@@ -329,7 +329,7 @@
       #expect(
         screen.allViews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "null" })
       let document = try #require(
-        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        screen.allViews.compactMap { $0 as? MacCodeBlock.Panel }.first)
       document.textView.setSelectedRange(NSRange(location: 1, length: 4))
       entry.result?.activity?.details[0].text += "\nnext"
       cell.show(row(.execution(entry)), version: 1, width: 280)
@@ -339,7 +339,7 @@
       #expect(!screen.allViews.contains { $0 is TranscriptTablePieceView<TranscriptShellDetails> })
       try screen.click(segment: 1, of: details.picker)
       #expect(choices.disclosures.madeChoice("tool-raw-call") == true)
-      let raw = screen.allViews.compactMap { ($0 as? MacBoundedCodeBlock.Panel)?.textView.string }
+      let raw = screen.allViews.compactMap { ($0 as? MacCodeBlock.Panel)?.textView.string }
       #expect(raw.contains(arguments) && raw.contains(output + "\nnext"))
       try screen.click(cell.header.toggle)
       try screen.click(cell.header.toggle)

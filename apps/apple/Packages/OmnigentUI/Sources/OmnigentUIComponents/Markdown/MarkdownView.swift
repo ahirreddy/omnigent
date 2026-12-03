@@ -231,13 +231,9 @@ struct CodeBlockView: View {
 
   var body: some View {
     #if os(macOS)
-      if let maxLines {
-        MacBoundedCodeBlock(
-          code: code, language: language, maxLines: maxLines, wraps: $wrapsLines,
-          isOpen: isOpen, codeFont: MessageCodeFont())
-      } else {
-        codeBlock
-      }
+      MacCodeBlock(
+        code: code, language: language, maxLines: maxLines, wraps: $wrapsLines,
+        isOpen: isOpen, codeFont: MessageCodeFont())
     #elseif os(iOS)
       mobileBlock(wraps: $wrapsLines, isOpen: isOpen) { codeBlock }
     #else
@@ -245,74 +241,77 @@ struct CodeBlockView: View {
     #endif
   }
 
-  private var codeBlock: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: Theme.Spacing.small) {
-        Text(verbatim: CodeLanguageName.label(for: language))
-          .font(Theme.Typography.section)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .layoutPriority(1)
-        Spacer(minLength: Theme.Spacing.small)
-        #if os(iOS)
-          CodeWrapControl(wraps: $wrapsLines)
-            .frame(width: Theme.Control.target, height: Theme.Control.target)
-        #else
-          Toggle(isOn: $wrapsLines) {
-            Image(systemName: "text.word.spacing")
+  #if !os(macOS)
+    private var codeBlock: some View {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: Theme.Spacing.small) {
+          Text(verbatim: CodeLanguageName.label(for: language))
+            .font(Theme.Typography.section)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .layoutPriority(1)
+          Spacer(minLength: Theme.Spacing.small)
+          #if os(iOS)
+            CodeWrapControl(wraps: $wrapsLines)
+              .frame(width: Theme.Control.target, height: Theme.Control.target)
+          #else
+            Toggle(isOn: $wrapsLines) {
+              Image(systemName: "text.word.spacing")
+            }
+            .toggleStyle(.button)
+            .buttonStyle(.borderless)
+            .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
+            .foregroundStyle(.secondary)
+            .help(wrapsLines ? "Scroll long lines" : "Wrap long lines")
+            .accessibilityLabel("Wrap code lines")
+          #endif
+          CodeBlockDownloadButton(code: code, language: language)
+          CopyButton(text: code, label: "Copy code", showsLabel: true)
+        }
+        .padding(.horizontal, Theme.Spacing.medium)
+        .padding(.vertical, Theme.Spacing.extraSmall)
+        .background(ThemeColor.hover)
+        Divider()
+        if let maxLines {
+          BoundedScrollView(
+            maxHeight: ramp.codeLineHeight * CGFloat(maxLines) + Theme.Spacing.extraLarge
+          ) {
+            codeBody
           }
-          .toggleStyle(.button)
-          .buttonStyle(.borderless)
-          .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
-          .foregroundStyle(.secondary)
-          .help(wrapsLines ? "Scroll long lines" : "Wrap long lines")
-          .accessibilityLabel("Wrap code lines")
-        #endif
-        CodeBlockDownloadButton(code: code, language: language)
-        CopyButton(text: code, label: "Copy code", showsLabel: true)
-      }
-      .padding(.horizontal, Theme.Spacing.medium)
-      .padding(.vertical, Theme.Spacing.extraSmall)
-      .background(ThemeColor.hover)
-      Divider()
-      if let maxLines {
-        BoundedScrollView(
-          maxHeight: ramp.codeLineHeight * CGFloat(maxLines) + Theme.Spacing.extraLarge
-        ) {
+        } else {
           codeBody
         }
+      }
+      .background(ThemeColor.codeSurface)
+      .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
+      .overlay {
+        RoundedRectangle(cornerRadius: Theme.Radius.large).strokeBorder(ThemeColor.border)
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("Code block, \(CodeLanguageName.label(for: language))")
+    }
+
+    @ViewBuilder private var codeBody: some View {
+      if wrapsLines {
+        codeText.frame(maxWidth: .infinity, alignment: .leading)
       } else {
-        codeBody
+        SidewaysScrollView {
+          codeText.fixedSize(horizontal: true, vertical: true)
+        }
       }
     }
-    .background(ThemeColor.codeSurface)
-    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large))
-    .overlay {
-      RoundedRectangle(cornerRadius: Theme.Radius.large).strokeBorder(ThemeColor.border)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Code block, \(CodeLanguageName.label(for: language))")
-  }
 
-  @ViewBuilder private var codeBody: some View {
-    if wrapsLines {
-      codeText.frame(maxWidth: .infinity, alignment: .leading)
-    } else {
-      SidewaysScrollView {
-        codeText.fixedSize(horizontal: true, vertical: true)
-      }
+    /// The code, colored unless its block is still streaming (it colors once, when it closes).
+    private var codeText: some View {
+      let highlighted =
+        isOpen
+        ? nil : CodeHighlightCache.shared.attributed(code, language: language, scheme: scheme)
+      return Text(highlighted ?? AttributedString(code))
+        .font(CodeTypography.shared.font(size: ramp.code))
+        .lineHeight(.exact(points: ramp.codeLineHeight))
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Theme.Spacing.large)
     }
-  }
-
-  /// The code, colored unless its block is still streaming (it colors once, when it closes).
-  private var codeText: some View {
-    let highlighted =
-      isOpen ? nil : CodeHighlightCache.shared.attributed(code, language: language, scheme: scheme)
-    return Text(highlighted ?? AttributedString(code))
-      .font(CodeTypography.shared.font(size: ramp.code))
-      .lineHeight(.exact(points: ramp.codeLineHeight))
-      .textSelection(.enabled)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(Theme.Spacing.large)
-  }
+  #endif
 }

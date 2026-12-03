@@ -108,10 +108,7 @@
       if let languageLabel {
         let remaining =
           bounds.width - 2 * Theme.Spacing.medium - 2 * target - 3 * Theme.Spacing.small
-        let compact =
-          remaining < languageLabel.intrinsicContentSize.width
-          + copyButton.attributedTitle.size().width
-          + (copyButton.image?.size.width ?? 0) + Theme.Spacing.extraSmall
+        let compact = remaining < languageLabel.intrinsicContentSize.width + copyWidth
         let position: NSControl.ImagePosition = compact ? .imageOnly : .imageLeading
         if copyButton.imagePosition != position { copyButton.imagePosition = position }
       }
@@ -119,8 +116,7 @@
         // Copy is as wide as its icon, the gap and its title, unrounded, as SwiftUI lays it out.
         let content =
           button === copyButton && button.imagePosition != .imageOnly
-          ? (button.image?.size.width ?? 0) + Theme.Spacing.extraSmall
-            + button.attributedTitle.size().width : 0
+          ? copyWidth : 0
         let width = max(target, content)
         button.frame = CGRect(
           x: rightToLeft ? bounds.maxX - trailing : trailing - width, y: top, width: width,
@@ -132,8 +128,19 @@
         let width = max(0, trailing - Theme.Spacing.medium)
         languageLabel.frame = CGRect(
           x: rightToLeft ? bounds.maxX - Theme.Spacing.medium - width : Theme.Spacing.medium,
-          y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
+          y: palette.codeHeaderBaseline - languageLabel.firstBaselineOffsetFromTop,
+          width: width, height: height)
       }
+    }
+
+    private var copyWidth: CGFloat {
+      (copyButton.image?.size.width ?? 0) + Theme.Spacing.extraSmall
+        + copyButton.attributedTitle.size().width
+    }
+
+    var preferredWidth: CGFloat {
+      2 * Theme.Spacing.medium + 5 * Theme.Spacing.small + 2 * Theme.Control.target
+        + (languageLabel?.intrinsicContentSize.width ?? 0) + max(Theme.Control.target, copyWidth)
     }
 
     /// Reused and streaming blocks keep their controls and copy the current source.

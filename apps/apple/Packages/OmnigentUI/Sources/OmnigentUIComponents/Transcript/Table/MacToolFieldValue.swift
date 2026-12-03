@@ -35,9 +35,9 @@
     }
 
     func showCode(
-      _ code: String, language: String?, maxLines: Int, in panel: MacBoundedCodeBlock.Panel
+      _ code: String, language: String?, maxLines: Int, in panel: MacCodeBlock.Panel
     ) {
-      let block = MacBoundedCodeBlock(
+      let block = MacCodeBlock(
         code: code, language: language, maxLines: maxLines, wraps: wrap,
         isOpen: values.markdownBlockIsOpen, codeFont: text.code)
       panel.show(block, style: text, isEnabled: values.isEnabled, direction: values.layoutDirection)
@@ -87,7 +87,7 @@
       case .fields(let fields):
         use(MacToolFieldGrid.self) { MacToolFieldGrid() }.show(fields, style: style)
       case .code(let code):
-        let panel = use(MacBoundedCodeBlock.Panel.self) { MacBoundedCodeBlock.Panel() }
+        let panel = use(MacCodeBlock.Panel.self) { MacCodeBlock.Panel() }
         style.showCode(code, language: language, maxLines: maxLines, in: panel)
       }
     }
@@ -96,7 +96,7 @@
       switch content {
       case let field as NSTextField: MacToolDetailStyle.height(field, width: width)
       case let grid as MacToolFieldGrid: grid.place(width: width)
-      case let code as MacBoundedCodeBlock.Panel: code.height(for: width)
+      case let code as MacCodeBlock.Panel: code.height(for: width)
       default: 0
       }
     }

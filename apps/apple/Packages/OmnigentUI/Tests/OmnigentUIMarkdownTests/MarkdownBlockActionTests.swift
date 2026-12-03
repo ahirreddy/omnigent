@@ -38,7 +38,11 @@
       SystemSideEffects.answer(panel: .OK, panelURL: url)
       let screen = transcriptScreen(CodeBlockView(code: "let a = 1", language: "swift"))
       defer { screen.close() }
-      try screen.clickControl(at: 1)
+      let download = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "markdown.code.download"
+        })
+      try screen.click(download)
       let saved = await screen.waitUntil { savedText(at: url) != nil }
       #expect(saved, "panels shown: \(SystemSideEffects.record.panelCount)")
       #expect(savedText(at: url) == "let a = 1")
@@ -52,7 +56,11 @@
       SystemSideEffects.answer(panel: .cancel, panelURL: url)
       let screen = transcriptScreen(CodeBlockView(code: "let a = 1", language: "swift"))
       defer { screen.close() }
-      try screen.clickControl(at: 1)
+      let download = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "markdown.code.download"
+        })
+      try screen.click(download)
       let asked = await screen.waitUntil { SystemSideEffects.record.panelCount == 1 }
       #expect(asked)
       try await letTasksRun(screen, milliseconds: 200)

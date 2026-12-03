@@ -26,7 +26,7 @@
     var flashFading: Task<Void, Never>?
     var flashFrame: CGRect { face.frame }
     #if os(macOS)
-      private typealias RawPanel = MacBoundedCodeBlock.Panel
+      private typealias RawPanel = MacCodeBlock.Panel
       private var observingWrap = false
       var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
       override var isFlipped: Bool { true }
