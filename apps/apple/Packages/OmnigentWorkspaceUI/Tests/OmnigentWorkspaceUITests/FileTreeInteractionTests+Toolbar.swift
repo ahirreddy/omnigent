@@ -7,6 +7,28 @@
   @testable import OmnigentWorkspaceUI
 
   extension FileTreeInteractionTests {
+    @Test("reopening the folder menu uses the current active file and tree root")
+    func folderMenuTracksLocation() async throws {
+      SystemSideEffects.reset()
+      let source = ListedSource(FileTreeViewTests.tree, absoluteRoot: "/work")
+      let model = await tree(source)
+      let screen = hosted(model, source)
+      defer { screen.close() }
+      let original = try screen.menu(ofPopUp: 1)
+      #expect(original.item(withTitle: "Reveal Active File in Tree") == nil)
+      model.activePath = "src/main.rs"
+      let updated = try screen.menu(ofPopUp: 1)
+      let activeFolder = try #require(
+        updated.item(withTitle: "Show Active File’s Folder as Tree Root"))
+      #expect(activeFolder.isEnabled)
+      try screen.choose(activeFolder.title, in: updated)
+      #expect(await settle(screen) { model.root == "src" })
+      let current = try screen.menu(ofPopUp: 1)
+      #expect(current.item(withTitle: activeFolder.title)?.isEnabled == false)
+      try screen.choose("Copy Folder Path", in: current)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == "/work/src")
+    }
+
     @Test("resizing the Files inspector keeps the draft, insertion point, and search control")
     func filterResize() async throws {
       let source = ListedSource(FileTreeViewTests.tree)

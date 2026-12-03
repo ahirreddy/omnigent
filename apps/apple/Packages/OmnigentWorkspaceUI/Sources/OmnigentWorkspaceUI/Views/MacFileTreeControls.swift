@@ -7,13 +7,15 @@
     let model: FileTreeModel
     let isRefreshing: Bool
     let refresh: () -> Void
+    let folder: FileTreeFolderMenu?
     @Environment(\.layoutDirection) private var direction
 
     func makeNSView(context: Context) -> FileTreeControlRow { FileTreeControlRow() }
 
     func updateNSView(_ view: FileTreeControlRow, context: Context) {
       view.show(
-        model, isRefreshing: isRefreshing, refresh: refresh, rightToLeft: direction == .rightToLeft)
+        model, isRefreshing: isRefreshing, refresh: refresh, rightToLeft: direction == .rightToLeft,
+        folder: folder)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: FileTreeControlRow, context: Context)
@@ -23,12 +25,16 @@
     }
   }
 
-  final class FileTreeControlRow: NSView, NSTextFieldDelegate {
+  final class FileTreeControlRow: NSView, NSTextFieldDelegate, NSMenuDelegate {
     private let field = NSTextField()
     private let filters = NSButton()
     private let sort = NSPopUpButton(frame: .zero, pullsDown: true)
     private let hiddenButton = NSButton()
     private let reload = NSButton()
+    private var folderButton: NSPopUpButton?
+    private var folderMenu: FileTreeFolderMenu?
+    private var needsFolderItems = true
+    private var hasSortItems = false
     private var model: FileTreeModel?
     private var refresh: (() -> Void)?
     private var showsFilters = false
@@ -55,14 +61,7 @@
       sort.addItem(withTitle: "")
       sort.item(at: 0)?.image = NSImage(
         systemSymbolName: "arrow.up.arrow.down", accessibilityDescription: nil)
-      for order in FileTreeSort.allCases {
-        let item = NSMenuItem(
-          title: order.title, action: #selector(chooseSort(_:)), keyEquivalent: "")
-        item.image = NSImage(systemSymbolName: order.symbol, accessibilityDescription: nil)
-        item.representedObject = order.rawValue
-        item.target = self
-        sort.menu?.addItem(item)
-      }
+      sort.menu?.delegate = self
       configure(hiddenButton, id: "hidden", action: #selector(toggleHidden))
       hiddenButton.setButtonType(.toggle)
       configure(reload, id: "refresh", action: #selector(refreshFiles))
@@ -86,11 +85,13 @@
     }
 
     func show(
-      _ model: FileTreeModel, isRefreshing: Bool, refresh: @escaping () -> Void, rightToLeft: Bool
+      _ model: FileTreeModel, isRefreshing: Bool, refresh: @escaping () -> Void, rightToLeft: Bool,
+      folder: FileTreeFolderMenu?
     ) {
       let firstUpdate = self.model == nil
       self.model = model
       self.refresh = refresh
+      showFolder(folder)
       if self.rightToLeft != rightToLeft {
         self.rightToLeft = rightToLeft
         needsLayout = true
@@ -126,22 +127,94 @@
         let sortHelp = String(localized: "Sort files: \(order.title)")
         sort.toolTip = sortHelp
         sort.setAccessibilityLabel(sortHelp)
-        for item in sort.itemArray.dropFirst() {
-          item.state = item.representedObject as? String == order.rawValue ? .on : .off
+        if hasSortItems {
+          for item in sort.itemArray.dropFirst() {
+            item.state = item.representedObject as? String == order.rawValue ? .on : .off
+          }
         }
       }
       reload.isEnabled = !isRefreshing
     }
 
+    private func showFolder(_ folder: FileTreeFolderMenu?) {
+      folderMenu = folder
+      needsFolderItems = true
+      guard let folder else {
+        if let folderButton {
+          folderButton.removeFromSuperview()
+          self.folderButton = nil
+          needsLayout = true
+        }
+        return
+      }
+      let button: NSPopUpButton
+      if let folderButton {
+        button = folderButton
+      } else {
+        button = NSPopUpButton(frame: .zero, pullsDown: true)
+        configure(button, id: "folder", action: nil)
+        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        button.removeAllItems()
+        button.addItem(withTitle: "")
+        button.item(at: 0)?.image = NSImage(
+          systemSymbolName: "folder", accessibilityDescription: nil)
+        button.menu?.autoenablesItems = false
+        button.menu?.delegate = self
+        let name = String(localized: "Folder actions")
+        button.setAccessibilityLabel(name)
+        button.cell?.setAccessibilityLabel(name)
+        folderButton = button
+        needsLayout = true
+      }
+      button.toolTip =
+        folder.source.absoluteLocation(of: folder.model.root) ?? String(localized: "Folder actions")
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+      if menu === sort.menu {
+        guard !hasSortItems else { return }
+        hasSortItems = true
+        for order in FileTreeSort.allCases {
+          let item = NSMenuItem(
+            title: order.title, action: #selector(chooseSort(_:)), keyEquivalent: "")
+          item.image = NSImage(systemSymbolName: order.symbol, accessibilityDescription: nil)
+          item.representedObject = order.rawValue
+          item.state = order == model?.sort ? .on : .off
+          item.target = self
+          menu.addItem(item)
+        }
+      } else if needsFolderItems, menu === folderButton?.menu, let folderMenu {
+        needsFolderItems = false
+        while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
+        for command in folderMenu.items {
+          let item = WorkspaceMenuItem(title: command.title, symbol: command.symbol) {
+            command.perform()
+          }
+          item.isEnabled = command.enabled
+          menu.addItem(item)
+        }
+      }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+      if menu === folderButton?.menu { needsFolderItems = true }
+    }
+
     override func layout() {
       super.layout()
-      let unit = min(24, bounds.width / 4)
-      let width = max(0, bounds.width - 4 * unit)
+      let folderWidth = folderButton == nil ? 0 : min(22, bounds.width / 5)
+      let folderSpace = folderButton == nil ? 0 : min(bounds.width, folderWidth + 4)
+      let rowWidth = bounds.width - folderSpace
+      let unit = min(24, rowWidth / 4)
+      let width = max(0, rowWidth - 4 * unit)
       let height = min(22, bounds.height)
       let originY = floor(bounds.midY - height / 2)
       field.frame = CGRect(
         x: rightToLeft ? bounds.maxX - width : bounds.minX, y: originY, width: width, height: height
       )
+      folderButton?.frame = CGRect(
+        x: rightToLeft ? bounds.minX : bounds.maxX - folderWidth, y: originY,
+        width: folderWidth, height: height)
       for (index, button) in [filters, sort, hiddenButton, reload].enumerated() {
         let start = width + CGFloat(index) * unit
         let originX = rightToLeft ? bounds.maxX - start - unit : bounds.minX + start

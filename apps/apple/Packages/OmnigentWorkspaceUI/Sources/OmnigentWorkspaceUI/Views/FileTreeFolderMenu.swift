@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 struct FileTreeToolbarCommand {
   let title: String
@@ -9,7 +9,8 @@ struct FileTreeToolbarCommand {
 }
 
 /// Browsing actions for the tree's current location and selected session owner.
-struct FileTreeFolderMenu: View {
+@MainActor
+struct FileTreeFolderMenu {
   let model: FileTreeModel
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
@@ -66,27 +67,5 @@ struct FileTreeFolderMenu: View {
       }
     }
     return items
-  }
-
-  var body: some View {
-    Menu {
-      ForEach(items, id: \.title) { item in
-        Button(action: item.perform) {
-          if let symbol = item.symbol {
-            Label(item.title, systemImage: symbol)
-          } else {
-            Text(item.title)
-          }
-        }
-        .disabled(!item.enabled)
-      }
-    } label: {
-      Image(systemName: "folder")
-    }
-    .menuIndicator(.hidden)
-    .fixedSize()
-    .help(source.absoluteLocation(of: model.root) ?? "Folder actions")
-    .accessibilityLabel("Folder actions")
-    .accessibilityIdentifier("workspace.tree.folder")
   }
 }

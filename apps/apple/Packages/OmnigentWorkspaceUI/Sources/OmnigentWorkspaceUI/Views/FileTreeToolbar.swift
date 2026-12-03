@@ -35,7 +35,9 @@ struct FileTreeToolbar: View {
           Text(model.root).font(.caption).lineLimit(1).truncationMode(.head)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        buttons
+        MacFileTreeControls(
+          model: model, isRefreshing: isRefreshing, refresh: refresh,
+          folder: folderMenu.isAvailable ? folderMenu : nil)
         if choosingFolder {
           HStack {
             TextField("Folder path", text: $folderPath).focused($folderFocused)
@@ -57,14 +59,6 @@ struct FileTreeToolbar: View {
       .autocorrectionDisabled()
       .padding(.horizontal, 8)
       .padding(.vertical, 6)
-    }
-
-    private var buttons: some View {
-      HStack(spacing: 4) {
-        MacFileTreeControls(model: model, isRefreshing: isRefreshing, refresh: refresh)
-        if folderMenu.isAvailable { folderMenu }
-      }
-      .buttonStyle(.borderless)
     }
 
   #endif
