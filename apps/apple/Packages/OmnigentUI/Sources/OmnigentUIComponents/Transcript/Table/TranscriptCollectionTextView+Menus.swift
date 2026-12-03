@@ -5,6 +5,17 @@
   /// A text row's menus and what VoiceOver offers: the message's context menu off its text,
   /// the edit menu's actions for a selection, and the row's actions on each element.
   extension TranscriptCollectionTextView: UIContextMenuInteractionDelegate {
+    func updateAccessibilityOrder() {
+      guard let runView else { return }
+      if let mentionChips {
+        accessibilityElements = [mentionChips, runView]
+      } else if let figures {
+        accessibilityElements = [runView, figures, workedLabel].compactMap { $0 }.filter {
+          !$0.isHidden
+        }
+      }
+    }
+
     // MARK: Menus
 
     func contextMenuInteraction(

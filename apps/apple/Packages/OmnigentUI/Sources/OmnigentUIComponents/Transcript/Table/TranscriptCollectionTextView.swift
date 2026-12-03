@@ -14,6 +14,7 @@
     private(set) var runView: MessageTextRunView?
     private(set) var prose: TranscriptCollectionLiveProse?
     private(set) var figures: TranscriptCollectionFigures?
+    var mentionChips: TranscriptCollectionMentionChips?
     let bubbleView = UIView()
     private(set) var workedLabel: UILabel?
     private(set) var frames: TranscriptCollectionTextFrames?
@@ -178,11 +179,8 @@
       } else {
         workedLabel?.isHidden = true
       }
-      if let figures, let runView {
-        accessibilityElements = [runView, figures, workedLabel].compactMap { $0 }.filter {
-          !$0.isHidden
-        }
-      }
+      placeMentions(message, frames: frames)
+      updateAccessibilityOrder()
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 
@@ -218,6 +216,7 @@
       prose?.removeFromSuperview()
       prose = nil
       clearFigures()
+      clearMentions()
       document = nil
       awaitedWidth = nil
       message = nil
@@ -331,7 +330,7 @@
     private func showFigures(
       _ message: TranscriptTableTextMessage, shown: TranscriptTableShown, width: CGFloat
     ) {
-      guard message.entries.count > 1 else {
+      guard message.hasTrailingFigures else {
         clearFigures()
         return
       }
@@ -372,6 +371,7 @@
       bubbleView.isHidden = true
       workedLabel?.isHidden = true
       clearFigures()
+      clearMentions()
       let editor = prose ?? TranscriptCollectionLiveProse(owner: self)
       if prose == nil {
         addSubview(editor)

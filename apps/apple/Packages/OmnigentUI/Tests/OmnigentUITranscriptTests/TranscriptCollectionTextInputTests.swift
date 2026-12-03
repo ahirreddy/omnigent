@@ -12,6 +12,64 @@
   @Suite("Transcript collection text row input", .serialized)
   @MainActor
   struct TranscriptCollectionTextInputTests {
+    @Test("A referenced prompt keeps path labels and exact selectable text through reuse")
+    func mentionedPrompt() throws {
+      let style = textRowStyle()
+      let text = "First paragraph.\n\nReview the second paragraph."
+      let row = TranscriptFixture.user(
+        "mention", "[Attached: Sources/Main.swift]\n[Attached: Tests/]\n" + text)
+      let (view, window) = try shownTextRow(row, style: style)
+      defer { window.close() }
+      let paths = try #require(view.mentionChips)
+      let run = try #require(view.runView)
+      let frame = try #require(view.frames?.mentions)
+      #expect(paths.accessibilityLabel == "Attached Sources/Main.swift, Tests")
+      #expect(view.accessibilityElements?.first as? UIView === paths)
+      #expect(view.accessibilityElements?.last as? UIView === run)
+      #expect(frame.maxY + Theme.Spacing.small == run.frame.minY)
+      let message = try #require(style.message(for: textRow(row), version: 0))
+      #expect(
+        style.measuredHeight(of: message, width: textRowWidth) == view.idealHeight(at: textRowWidth)
+      )
+      run.beginSelecting(at: CGPoint(x: 20, y: run.raster.topInset + 8))
+      let editor = try #require(run.live)
+      editor.selectedRange = NSRange(location: 0, length: editor.attributedText.length)
+      #expect(editor.copiedText == "First paragraph.\nReview the second paragraph.")
+      let plain = TranscriptFixture.user("reused", "Fresh text")
+      view.show(textRow(plain), version: 0, width: textRowWidth)
+      #expect(view.mentionChips == nil)
+      #expect(view.runView?.live == nil)
+      #expect(paths.superview == nil)
+      let folded = TranscriptFixture.user(
+        "folded", row.text + String(repeating: "word ", count: 3_000))
+      #expect(style.message(for: textRow(folded), version: 0) == nil)
+    }
+
+    @Test("Wrapped references stay in the bubble at accessibility sizes in a right-to-left window")
+    func wrappedReferences() throws {
+      let style = textRowStyle {
+        $0.dynamicTypeSize = .accessibility2
+        $0.layoutDirection = .rightToLeft
+      }
+      let row = TranscriptFixture.user(
+        "references",
+        "[Attached: Sources/Chapter.swift]\n[Attached: Tests/Chapter.swift]\nInspect these.")
+      let (view, window) = try shownTextRow(row, style: style)
+      defer { window.close() }
+      view.show(textRow(row), version: 0, width: 240)
+      let frames = try #require(view.frames)
+      let paths = try #require(frames.mentions)
+      let chips = try #require(frames.chips)
+      let bubble = try #require(frames.bubble)
+      #expect(chips.frames.count == 2)
+      #expect(chips.frames[1].minY > chips.frames[0].maxY)
+      #expect(paths.maxX == bubble.maxX - Theme.Spacing.large)
+      #expect(paths.maxY + Theme.Spacing.small == frames.run.minY)
+      var upload = row
+      upload.attachments = [Attachment(id: "file", kind: .file, title: "Notes", reference: "file")]
+      #expect(style.message(for: textRow(upload), version: 1) == nil)
+    }
+
     @Test("A long press selects the text; the edit menu adds Reply, Ask in side chat and Message")
     func selectionMenu() throws {
       var replied: [String] = []

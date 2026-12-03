@@ -14,6 +14,8 @@
     private(set) var style: MessageTextStyle?
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.compact
+    private(set) var locale = Locale.current
+    private(set) var layoutDirection = LayoutDirection.leftToRight
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var promptCommands: [SlashCommand] = []
     private(set) var bubble = UIColor.clear
@@ -80,7 +82,8 @@
       guard
         style != self.style || cli != self.cli || isEnabled != self.isEnabled
           || wrapsCode != self.wrapsCode
-          || values.layoutWidth != layoutWidth || maxWidth != self.maxWidth
+          || values.layoutWidth != layoutWidth || values.layoutDirection != layoutDirection
+          || values.locale != locale || maxWidth != self.maxWidth
           || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
           || captionFont.pointSize != self.captionFont.pointSize
       else { return false }
@@ -100,6 +103,8 @@
       self.isEnabled = isEnabled
       self.wrapsCode = wrapsCode
       layoutWidth = values.layoutWidth
+      layoutDirection = values.layoutDirection
+      locale = values.locale
       (self.maxWidth, promptCommands) = (maxWidth, values.promptCommands)
       self.bubbleColor = bubbleColor
       bubble = UIColor(Color(bubbleColor))
@@ -131,7 +136,8 @@
         ?? TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
       let drawn = made.flatMap { message in
         if message.usesProseEditor { return message.supportsProseEditor ? message : nil }
-        return Self.draws(message) || message.hasTrailingFigures ? message : nil
+        return Self.draws(message) || !message.promptMentions.isEmpty || message.hasTrailingFigures
+          ? message : nil
       }
       messages[row.id] = (version, drawn)
       return drawn
@@ -298,8 +304,12 @@
     func frames(of message: TranscriptTableTextMessage, runSize size: CGSize, width: CGFloat)
       -> TranscriptCollectionTextFrames
     {
-      TranscriptCollectionTextFrames(
-        role: message.role, runSize: size, metrics: metrics(width: width),
+      let chips = TranscriptCollectionMentionChips.Layout(
+        message.promptMentions, width: textWidth(of: message, width: width), font: captionFont,
+        scale: scale)
+      return TranscriptCollectionTextFrames(
+        role: message.role, runSize: size, metrics: metrics(width: width), chips: chips,
+        mirrored: chips != nil && layoutDirection == .rightToLeft,
         workedHeight: message.role == .answer
           ? message.decoration.workedFor.map { _ in captionHeight } : nil)
     }
