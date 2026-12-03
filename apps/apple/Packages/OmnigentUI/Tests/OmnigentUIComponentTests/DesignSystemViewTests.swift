@@ -235,12 +235,46 @@
       let screen = screen(preferences)
       defer { screen.close() }
       let popUp = try #require(
-        try screen.popUps.first { try screen.titles(inPopUp: $0).contains(other.name) },
-        "no pop-up offers \(other.name)")
+        screen.allViews.compactMap { $0 as? NSPopUpButton }.first {
+          $0.accessibilityIdentifier() == "settings.theme"
+        })
+      try screen.withAccessibilityTree {
+        let palette = try screen.accessibilityElement("settings.theme")
+        #expect(palette.value(forKey: "accessibilityRole") as? String == "AXPopUpButton")
+        #expect(palette.value(forKey: "accessibilityLabel") as? String == "Theme palette")
+        #expect(palette.value(forKey: "accessibilityValue") as? String == preferences.theme.name)
+      }
+      #expect(try screen.titles(inPopUp: popUp) == preferences.themes.map(\.name))
+      #expect(popUp.selectedItem?.image != nil)
       try screen.choose(other.name, inPopUp: popUp)
       #expect(preferences.paletteID == other.id)
       #expect(ThemePreferences(defaults: store).paletteID == other.id)
       #expect(try screen.shows(other.blurb))
+    }
+
+    @Test("search scrolls to and refocuses the palette and accent switch in a narrow window")
+    func findPaletteControls() async throws {
+      let preferences = ThemePreferences(defaults: store)
+      let request = EditedValue<SettingsRowRequest?>(nil)
+      let screen = OffscreenWindow(
+        Form { ThemeSettingsView(preferences: preferences) }
+          .formStyle(.grouped)
+          .defaultAppStorage(store)
+          .modifier(SettingsRowScroller(request: request.binding, markStyle: AnyShapeStyle(.tint))),
+        width: 420, height: 320)
+      defer { screen.close() }
+      for anchor in ["settings.theme", "settings.system-accent", "settings.theme"] {
+        request.value = SettingsRowRequest(anchor: anchor)
+        let revealed = await screen.waitUntil(timeout: .seconds(2)) {
+          guard let control = screen.activeWindow.firstResponder as? NSControl,
+            control.accessibilityIdentifier() == anchor, let scroll = control.enclosingScrollView
+          else { return false }
+          return request.value == nil
+            && scroll.documentVisibleRect.intersects(
+              control.convert(control.bounds, to: scroll.documentView))
+        }
+        #expect(revealed)
+      }
     }
 
     @Test("a palette says what it is; Custom says what it's based on")
@@ -262,7 +296,13 @@
       preferences.paletteID = base.id
       let screen = screen(preferences)
       defer { screen.close() }
-      try screen.click(try #require(screen.switches.last))
+      let toggle = try #require(
+        screen.allViews.compactMap { $0 as? NSSwitch }.first {
+          $0.accessibilityIdentifier() == "settings.translucent-sidebar"
+        })
+      toggle.scrollToVisible(toggle.bounds)
+      screen.settle()
+      try screen.click(toggle)
       #expect(preferences.paletteID == "custom")
       #expect(preferences.custom.translucentSidebar)
       #expect(preferences.custom.basePalette == base.id)

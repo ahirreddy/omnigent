@@ -40,49 +40,58 @@ public struct ThemeSettingsView: View {
     TranscriptSettingsSection(preferences: preferences.transcript)
     InterfaceAppearanceSections()
     Section {
-      Picker(selection: $preferences.paletteID) {
-        ForEach(preferences.themes) { theme in
-          HStack(spacing: 8) {
-            ThemeSwatch(theme: theme)
-            Text(theme.name)
+      #if os(macOS)
+        MacThemeColorControls(
+          theme: preferences.theme, choices: preferences.themes, description: paletteDescription,
+          selection: $preferences.paletteID, systemAccent: $preferences.usesSystemAccent,
+          accent: colorBinding(accent: true), tint: colorBinding(accent: false),
+          contrast: customBinding(\.contrast), translucent: customBinding(\.translucentSidebar))
+      #else
+        Picker(selection: $preferences.paletteID) {
+          ForEach(preferences.themes) { theme in
+            HStack(spacing: 8) {
+              ThemeSwatch(theme: theme)
+              Text(theme.name)
+            }
+            .tag(theme.id)
           }
-          .tag(theme.id)
+        } label: {
+          Text("Theme palette")
+          Text(paletteDescription)
         }
-      } label: {
-        Text("Theme palette")
-        Text(paletteDescription)
-      }
-      .accessibilityIdentifier("settings.theme")
-      .settingsSearchAnchor("settings.theme")
-      Toggle(isOn: $preferences.usesSystemAccent) {
-        Text("Use system accent")
-        Text(
-          "Controls and the main button follow your system's accent color instead of the "
-            + "theme's.")
-      }
-      .accessibilityIdentifier("settings.system-accent")
-      .settingsSearchAnchor("settings.system-accent")
-      ColorPicker("Accent", selection: colorBinding(accent: true), supportsOpacity: false)
-      ColorPicker("Background tint", selection: colorBinding(accent: false), supportsOpacity: false)
-      LabeledContent {
-        HStack {
-          Slider(value: customBinding(\.contrast), in: 0...100)
-            .frame(maxWidth: 200)
-            .accessibilityLabel("Theme contrast")
-          // A settings file can hold any number; converting one too large to Int would trap.
-          Text("\(Int(max(0, min(100, preferences.custom.contrast)).rounded()))")
-            .monospacedDigit()
-            .frame(minWidth: 28, alignment: .trailing)
-            .accessibilityIdentifier("settings.theme-contrast-value")
+        .accessibilityIdentifier("settings.theme")
+        .settingsSearchAnchor("settings.theme")
+        Toggle(isOn: $preferences.usesSystemAccent) {
+          Text("Use system accent")
+          Text(
+            "Controls and the main button follow your system's accent color instead of the "
+              + "theme's.")
         }
-      } label: {
-        Text("Contrast")
-        Text("Separates text, borders, and surfaces.")
-      }
-      Toggle(isOn: customBinding(\.translucentSidebar)) {
-        Text("Translucent sidebars")
-        Text("Lets the canvas show through the conversation and workspace rails.")
-      }
+        .accessibilityIdentifier("settings.system-accent")
+        .settingsSearchAnchor("settings.system-accent")
+        ColorPicker("Accent", selection: colorBinding(accent: true), supportsOpacity: false)
+        ColorPicker(
+          "Background tint", selection: colorBinding(accent: false), supportsOpacity: false)
+        LabeledContent {
+          HStack {
+            Slider(value: customBinding(\.contrast), in: 0...100)
+              .frame(maxWidth: 200)
+              .accessibilityLabel("Theme contrast")
+            // A settings file can hold any number; converting one too large to Int would trap.
+            Text("\(Int(max(0, min(100, preferences.custom.contrast)).rounded()))")
+              .monospacedDigit()
+              .frame(minWidth: 28, alignment: .trailing)
+              .accessibilityIdentifier("settings.theme-contrast-value")
+          }
+        } label: {
+          Text("Contrast")
+          Text("Separates text, borders, and surfaces.")
+        }
+        Toggle(isOn: customBinding(\.translucentSidebar)) {
+          Text("Translucent sidebars")
+          Text("Lets the canvas show through the conversation and workspace rails.")
+        }
+      #endif
     } header: {
       Text("Color theme")
     } footer: {
