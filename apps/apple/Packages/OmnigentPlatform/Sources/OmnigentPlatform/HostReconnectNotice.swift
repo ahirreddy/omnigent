@@ -2,6 +2,9 @@ public import SwiftUI
 
 /// A terminal or browser pane keeps its last frame visible during a short reconnect.
 public struct HostReconnectNotice: View {
+  /// How long a reconnect keeps a previously attached screen unobstructed.
+  public static let gracePeriod = Duration.seconds(3)
+
   let wasAttached: Bool
   let retry: @MainActor () -> Void
   @State private var graceElapsed = false
@@ -30,7 +33,7 @@ public struct HostReconnectNotice: View {
     .task {
       guard wasAttached else { return }
       do {
-        try await Task.sleep(for: .seconds(3))
+        try await Task.sleep(for: Self.gracePeriod)
         graceElapsed = true
       } catch { return }
     }

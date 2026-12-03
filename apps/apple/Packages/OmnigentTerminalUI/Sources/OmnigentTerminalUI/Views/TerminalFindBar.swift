@@ -18,7 +18,7 @@ struct TerminalFindBar: View {
         .onChange(of: needle) { _, value in controller.updateSearch(value) }
         .accessibilityLabel("Find in terminal")
       if let total = controller.search?.total {
-        Text(matchText(total: total, selected: controller.search?.selected))
+        Text(Self.matchText(total: total, selected: controller.search?.selected))
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
       }
@@ -43,7 +43,7 @@ struct TerminalFindBar: View {
     }
   }
 
-  private func matchText(total: Int, selected: Int?) -> String {
+  static func matchText(total: Int, selected: Int?) -> String {
     guard total > 0 else { return "No matches" }
     if let selected { return "\(min(selected, total - 1) + 1) of \(total)" }
     return "\(total) matches"

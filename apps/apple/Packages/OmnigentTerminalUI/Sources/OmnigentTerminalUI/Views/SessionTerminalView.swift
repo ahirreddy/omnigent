@@ -144,50 +144,54 @@ public struct SessionTerminalView: View {
   }
 }
 
-/// The surface with its overlays.
-private struct AttachedTerminal: View {
-  let controller: TerminalSurfaceController
+#if os(iOS)
+  private typealias AttachedTerminal = MobileAttachedTerminal
+#else
+  /// The surface with its overlays.
+  private struct AttachedTerminal: View {
+    let controller: TerminalSurfaceController
 
-  var body: some View {
-    TerminalSurfaceRepresentable(controller: controller)
-      .background(Color(white: controller.runtime.appearance.colorScheme == .dark ? 0.04 : 1))
-      .overlay(alignment: .top) {
-        // The badge shares this stack so it can't sit on top of a banner's buttons.
-        VStack(spacing: 8) {
-          if case .attached(readOnly: true) = controller.state {
-            Label("Read-only", systemImage: "eye")
-              .font(.caption.weight(.medium))
-              .padding(.horizontal, 8)
-              .padding(.vertical, 4)
-              .background(.thinMaterial, in: Capsule())
-              .accessibilityLabel("Read-only terminal")
-              .frame(maxWidth: .infinity, alignment: .trailing)
+    var body: some View {
+      TerminalSurfaceRepresentable(controller: controller)
+        .background(Color(white: controller.runtime.appearance.colorScheme == .dark ? 0.04 : 1))
+        .overlay(alignment: .top) {
+          // The badge shares this stack so it can't sit on top of a banner's buttons.
+          VStack(spacing: 8) {
+            if case .attached(readOnly: true) = controller.state {
+              Label("Read-only", systemImage: "eye")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.thinMaterial, in: Capsule())
+                .accessibilityLabel("Read-only terminal")
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if controller.search != nil {
+              TerminalFindBar(controller: controller)
+            }
+            if let pending = controller.pendingClipboard {
+              ClipboardConsentBanner(controller: controller, pending: pending)
+            }
+            if let error = controller.lastError {
+              TerminalErrorBanner(message: error) { controller.clearError() }
+            }
           }
-          if controller.search != nil {
-            TerminalFindBar(controller: controller)
-          }
-          if let pending = controller.pendingClipboard {
-            ClipboardConsentBanner(controller: controller, pending: pending)
-          }
-          if let error = controller.lastError {
-            TerminalErrorBanner(message: error) { controller.clearError() }
+          .padding(8)
+        }
+        .overlay {
+          TerminalStatusOverlay(state: controller.state, wasAttached: controller.wasAttached) {
+            if case .reconnecting = controller.state {
+              controller.connection?.foreground()
+            } else {
+              controller.connection?.start()
+            }
           }
         }
-        .padding(8)
-      }
-      .overlay {
-        TerminalStatusOverlay(state: controller.state, wasAttached: controller.wasAttached) {
-          if case .reconnecting = controller.state {
-            controller.connection?.foreground()
-          } else {
-            controller.connection?.start()
-          }
-        }
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel(controller.title ?? "Terminal")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(controller.title ?? "Terminal")
+    }
   }
-}
+#endif
 
 /// Shown when libghostty cannot start. Never a silent blank view.
 struct TerminalUnavailableView: View {
