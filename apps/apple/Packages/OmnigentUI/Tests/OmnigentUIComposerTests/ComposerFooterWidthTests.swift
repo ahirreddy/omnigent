@@ -30,6 +30,27 @@
       }
     }
 
+    @Test("A focus ring change leaves the editor at its new split width")
+    func focusFeedback() {
+      let enabled = Theme.Motion.isEnabled
+      Theme.Motion.isEnabled = true
+      defer { Theme.Motion.isEnabled = enabled }
+      var animated: [Bool] = []
+      func pill(focused: Bool) -> some View {
+        Color.clear.frame(width: focused ? 240 : 600, height: 40)
+          .transaction { transaction in
+            if focused { animated.append(transaction.animation != nil) }
+          }
+          .modifier(ComposerPillSurface(isTargeted: false, isFocused: focused))
+      }
+      let screen = OffscreenWindow(pill(focused: false), width: 700, height: 160)
+      defer { screen.close() }
+      screen.host.rootView = pill(focused: true)
+      screen.settle()
+      #expect(!animated.isEmpty)
+      #expect(!animated.contains(true))
+    }
+
     @Test("A narrow pane shortens where it runs and keeps the controls on its line")
     func narrowKeepsOneRow() throws {
       let wide = try frames(width: 900)

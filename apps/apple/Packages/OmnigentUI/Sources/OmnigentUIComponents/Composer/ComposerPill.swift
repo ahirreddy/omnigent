@@ -181,12 +181,12 @@ struct ComposerPillSurface: ViewModifier {
           isTargeted ? AnyShapeStyle(Theme.focus) : AnyShapeStyle(ThemeColor.border),
           lineWidth: isTargeted ? 1.5 : (isFocused ? 1 : 0.5)
         )
+        .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isFocused)
         .allowsHitTesting(false)
       }
       .shadow(
         color: .black.opacity(colorScheme == .light ? 0.08 : 0.3), radius: 10, x: 0, y: 3
       )
-      .animation(reduceMotion ? nil : Theme.Motion.feedback, value: isFocused)
   }
 }
 
