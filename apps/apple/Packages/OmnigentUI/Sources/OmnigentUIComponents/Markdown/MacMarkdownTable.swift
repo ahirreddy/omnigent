@@ -12,12 +12,13 @@
       fileprivate var cells: Cells?
     }
 
-    /// Links and workspace citations use the Markdown grid's link and contextual-menu handlers.
+    /// Citations and math keep the Markdown grid's contextual actions and typesetting.
     static func supports(_ table: MarkdownTable) -> Bool {
       ([table.header] + table.rows).allSatisfy { row in
         row.allSatisfy { text in
           text.runs.allSatisfy {
-            $0.link == nil && $0[WorkspacePathAttribute.self] == nil
+            ($0.link == nil || MarkdownParser.safeURL($0.link?.absoluteString) != nil)
+              && $0[WorkspacePathAttribute.self] == nil
               && $0[MathSpanAttribute.self] == nil
           }
         }
@@ -31,6 +32,7 @@
     }
 
     func updateNSView(_ scroll: Scroll, context: Context) {
+      scroll.cells.openURL = TranscriptTableTextCell.openURL(in: context.environment)
       scroll.measurement = measurement
       scroll.cells.show(
         table, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
@@ -95,6 +97,7 @@
     }
 
     final class Cells: NSView {
+      var openURL: ((URL) -> Void)?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
       private var fields: [NSTextField] = []
@@ -214,7 +217,7 @@
 
       private func field(at index: Int) -> NSTextField {
         if index < fields.count { return fields[index] }
-        let field = NSTextField(wrappingLabelWithString: "")
+        let field = MacMarkdownTableField(wrappingLabelWithString: "")
         field.isSelectable = true
         field.allowsEditingTextAttributes = true
         addSubview(field)

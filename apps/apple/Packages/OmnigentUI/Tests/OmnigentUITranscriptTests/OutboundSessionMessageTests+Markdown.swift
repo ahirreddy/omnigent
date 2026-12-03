@@ -16,7 +16,7 @@
 
         | Task | Result |
         | ---- | -----: |
-        | Build | 124 |
+        | [Build](https://example.org/build) | 124 |
         """
       let input = try JSONEncoder().encode(["session_id": "target", "message": source])
       let send = entry(
@@ -41,6 +41,7 @@
       let table = try #require(grid.markdownTable)
       #expect(table.header.map { String($0.characters) } == ["Task", "Result"])
       #expect(table.rows.first?.map { String($0.characters) } == ["Build", "124"])
+      try openBuildLink(in: grid, on: screen)
       let url = try #require(URL(string: "https://example.com/notes"))
       let range = try #require(text.document.text.string.range(of: "the notes"))
       let textRange = NSRange(range, in: text.document.text.string)
@@ -49,7 +50,7 @@
       let rect = try #require(text.linkRects.first { $0.url == url }?.rect)
       try screen.click(text.textView.convert(CGPoint(x: rect.midX, y: rect.midY), to: screen.host))
       screen.settle()
-      #expect(log.entries == [url.absoluteString])
+      #expect(log.entries == ["https://example.org/build", url.absoluteString])
       text.textView.setSelectedRange(textRange)
       cell.show(nativeRow(send), version: 1, width: 240)
       #expect(body.subviews.contains { $0 === grid } && body.subviews.contains { $0 === text })
@@ -57,6 +58,24 @@
       #expect(grid.frame.maxX <= body.bounds.width)
       cell.header.toggle.performClick(nil)
       #expect(!cell.memberExpanded && cell.subviews.count == 2)
+    }
+
+    @MainActor
+    private func openBuildLink(
+      in grid: TranscriptTableGridView, on screen: OffscreenWindow<AnyView>
+    ) throws {
+      let linkedField = try #require(
+        grid.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == "Build"
+        })
+      screen.settle()
+      try scrollToShow(linkedField, in: screen)
+      let link = try #require(
+        linkedField.cell?.accessibilityChildren()?.first as? any NSAccessibilityProtocol)
+      let frame = screen.host.convert(
+        screen.window.convertFromScreen(link.accessibilityFrame()), from: nil)
+      #expect(!frame.isEmpty && !linkedField.visibleRect.isEmpty)
+      try screen.click(CGPoint(x: frame.midX, y: frame.midY))
     }
 
     @MainActor
@@ -84,7 +103,7 @@
       let style = textCellStyle(textCellEnvironment())
       for source in [
         "Before\n\n![photo](data:image/png;base64,AAAA)",
-        "| Link |\n| --- |\n| [Read](https://example.com) |",
+        "| Link |\n| --- |\n| [Read](Sources/Guide.swift) |",
         #"Inline math \(x^2\)"#,
       ] {
         #expect(MacSentMessageBody.split(for: source, style: style) == nil)

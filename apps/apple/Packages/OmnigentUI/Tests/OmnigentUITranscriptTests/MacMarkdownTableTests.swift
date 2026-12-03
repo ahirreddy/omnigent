@@ -200,7 +200,7 @@
       #expect(atRest > field.bounds.width / 2)
     }
 
-    @Test("A reused grid changes renderer for links, right-to-left text and custom Dynamic Type")
+    @Test("A reused grid keeps web links and changes renderer for citations, RTL and Dynamic Type")
     func blockReuse() throws {
       let environment = textCellEnvironment()
       let style = textCellStyle(environment)
@@ -221,7 +221,12 @@
       link.link = URL(string: "https://example.com/guide")
       let linked = MarkdownBlock.table(
         MarkdownTable(header: ["Title"], rows: [[link]], alignments: [.leading]))
-      let hosted = cell.blockView(showing: linked, piece: 0, width: 20, reusing: grid)
+      #expect(cell.blockView(showing: linked, piece: 0, width: 20, reusing: grid) === grid)
+      var file = AttributedString("Guide.md")
+      file[WorkspacePathAttribute.self] = "Guide.md"
+      let cited = MarkdownBlock.table(
+        MarkdownTable(header: ["Title"], rows: [[file]], alignments: [.leading]))
+      let hosted = cell.blockView(showing: cited, piece: 0, width: 20, reusing: grid)
       #expect(hosted is TranscriptTableBlockView)
       #expect(unsafe grid.superview == nil)
       environment.values?.layoutDirection = .rightToLeft
@@ -233,7 +238,8 @@
       #expect(cell.blockView(showing: plain, piece: 0, width: 20, reusing: hosted) === hosted)
     }
 
-    @Test("Interactive links, workspace citations and inline math retain their Markdown controls")
+    @Test(
+      "Web links use selectable cells while file citations and math keep their Markdown controls")
     func interactiveCells() {
       var link = AttributedString("docs")
       link.link = URL(string: "https://example.com/guide")
@@ -244,7 +250,7 @@
       for cell in [link, citation, math] {
         let table = MarkdownTable(
           header: [AttributedString("Value")], rows: [[cell]], alignments: [.leading])
-        #expect(!MacMarkdownTable.supports(table))
+        #expect(MacMarkdownTable.supports(table) == (cell == link))
       }
     }
   }
@@ -259,7 +265,7 @@
       arguments: PrefetchSource.allCases)
     func retainedMarkdownGrid(source: PrefetchSource) async throws {
       let conversation = session(turns: 40)
-      let text = "| Name | Value |\n| --- | --- |\n| Cold grid | 120 |"
+      let text = "| Name | Value |\n| --- | --- |\n| [Cold grid](https://example.com/guide) | 120 |"
       conversation.state.rows.insert(
         TranscriptFixture.answer("grid", text, responseID: "grid-turn"), at: 20)
       let (driver, controller) = try await screen(conversation, renderer: .textKit)

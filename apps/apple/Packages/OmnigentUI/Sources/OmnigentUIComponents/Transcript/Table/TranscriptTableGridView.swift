@@ -61,6 +61,10 @@
       addSubview(gridContainer)
       gridContainer.addSubview(grid)
       addSubview(controls)
+      grid.cells.openURL = { [weak environment = style.environment] url in
+        guard let values = environment?.values else { return }
+        TranscriptTableTextCell.openURL(in: values)(url)
+      }
       grid.scrollerStyleChanged = { [weak self] in self?.sizeChanged?() }
     }
 
