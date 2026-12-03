@@ -48,6 +48,9 @@
       let table = try #require(screen.views(UITableView.self).first)
       #expect(table.numberOfRows(inSection: 0) == 80)
       #expect(table.visibleCells.count < 20)
+      let offscreen = table.rectForRow(at: IndexPath(row: 70, section: 0))
+      #expect(table.focusItems(in: offscreen).isEmpty)
+      #expect(!table.focusItems(in: table.bounds).isEmpty)
       let path = IndexPath(row: 60, section: 0)
       table.scrollToRow(at: path, at: .middle, animated: false)
       await screen.settle()
@@ -75,6 +78,36 @@
         await screen.settle()
       }
       #expect(screen.controller.presentedViewController == nil)
+    }
+
+    @Test("Hardware arrows reveal the selection and Return opens the same child after a prepend")
+    func keyboardSelection() async throws {
+      let feed = Feed()
+      let screen = try InProcessWindow(Trigger(feed: feed, cli: true))
+      defer { screen.close() }
+      try await screen.activate("composer-subagents")
+      await screen.settle(.milliseconds(400))
+      let table = try #require(screen.views(UITableView.self).first)
+      let controller = try #require(table.delegate as? MobileComposerSubagentList.Controller)
+      let down = try #require(
+        controller.keyCommands.first { $0.input == UIKeyCommand.inputDownArrow })
+      let enter = try #require(controller.keyCommands.first { $0.input == "\r" })
+      let move = try #require(down.action)
+      let open = try #require(enter.action)
+      for _ in 0..<15 {
+        #expect(UIApplication.shared.sendAction(move, to: controller, from: down, for: nil))
+      }
+      let selected = try #require(table.indexPathForSelectedRow)
+      #expect(selected.row == 14)
+      #expect(table.indexPathsForVisibleRows?.contains(selected) == true)
+      let selectedCell = try #require(table.cellForRow(at: selected))
+      #expect(selectedCell.backgroundConfiguration?.backgroundColor != nil)
+      #expect(selectedCell.accessibilityTraits.contains(.selected))
+      feed.children.insert(SubagentChild(id: "new", title: "New", status: .launching), at: 0)
+      await screen.settle()
+      #expect(table.indexPathForSelectedRow?.row == 15)
+      #expect(UIApplication.shared.sendAction(open, to: controller, from: enter, for: nil))
+      #expect(feed.opened == ["child-14"])
     }
 
     @Test("Read-only rows, keyboard activation, accessibility text sizes and repeated tools")

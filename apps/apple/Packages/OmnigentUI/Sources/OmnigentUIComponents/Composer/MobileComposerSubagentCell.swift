@@ -73,7 +73,22 @@
       accessibilityLabel = child.composerAccessibilityLabel
       accessibilityHint = enabled ? "Opens the sub-agent" : nil
       accessibilityTraits = enabled ? [.button] : [.button, .notEnabled]
+      if isSelected { accessibilityTraits.insert(.selected) }
       setNeedsLayout()
+    }
+
+    override func setSelected(_ selected: Bool, animated: Bool) {
+      let changed = selected != isSelected
+      super.setSelected(selected, animated: animated)
+      guard changed else { return }
+      var background = UIBackgroundConfiguration.clear()
+      if selected {
+        background.backgroundColor = .tertiarySystemFill
+        accessibilityTraits.insert(.selected)
+      } else {
+        accessibilityTraits.remove(.selected)
+      }
+      backgroundConfiguration = background
     }
 
     override func layoutSubviews() {
