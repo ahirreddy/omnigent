@@ -161,7 +161,8 @@ struct ServerWindowRoot: View {
     session.signIn.directory = services.serverDirectory()
     let openWindow = openWindow
     session.signIn.localSetup = LocalServerSetup(
-      manager: desktop.localServer, showLogs: { openWindow(id: LocalServerLogsWindow.id) })
+      manager: desktop.localServer,
+      showLogs: { [desktop] in desktop.showServerLogs(using: openWindow) })
     session.connection.sessionList.thisMachineHostID = { [services, server = desktop.localServer] in
       do {
         return try server.cliConfigText().flatMap { hostIdFromCliConfig(configYaml: $0) }

@@ -17,7 +17,8 @@ public struct LocalServerSettingsView: View {
   /// The form.
   public var body: some View {
     LocalServerSettingsTab(
-      manager: desktop.localServer, preferences: desktop.localServerPreferences)
+      manager: desktop.localServer, preferences: desktop.localServerPreferences,
+      showLogs: desktop.showServerLogs)
   }
 }
 
@@ -26,6 +27,7 @@ public struct LocalServerSettingsView: View {
 struct LocalServerSettingsTab: View {
   let manager: LocalServerManager
   @Bindable var preferences: LocalServerPreferences
+  let showLogs: (OpenWindowAction) -> Void
   @Environment(\.openWindow) private var openWindow
   @State private var message: String?
 
@@ -154,7 +156,7 @@ struct LocalServerSettingsTab: View {
   private var logsSection: some View {
     Section {
       HStack {
-        Button("Show Server Logs") { openWindow(id: LocalServerLogsWindow.id) }
+        Button("Show Server Logs") { showLogs(openWindow) }
         Button("Open Log Folder") { message = LocalServerActions.revealLogFolder(manager) }
       }
       if let message {

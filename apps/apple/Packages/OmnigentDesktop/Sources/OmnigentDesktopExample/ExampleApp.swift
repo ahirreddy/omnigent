@@ -27,10 +27,8 @@ struct OmnigentDesktopExampleApp: App {
           defaultServerURL: defaultServerURL,
           helpURL: URL(string: "https://github.com/omnigent-ai/omnigent"),
           checkForUpdates: { print("check for updates") },
-          localServer: desktop.localServer))
+          localServer: desktop.localServer, showServerLogs: desktop.showServerLogs))
     }
-
-    LocalServerLogsWindow(manager: desktop.localServer)
 
     OmnigentMenuBarExtra(desktop: desktop, sessions: ExampleSessions.source)
 

@@ -266,9 +266,10 @@
       await flush(screen)
       #expect(SystemSideEffects.record.revealedURLs == [folder])
       #expect(try !screen.allText().contains("does not exist yet"))
-      // Opening the logs window goes through SwiftUI's scene action, which needs a running app.
       let showLogs = try #require(screen.controlFrames.dropLast().last)
       try screen.click(showLogs)
+      defer { fixture.desktop.serverLogs.close() }
+      #expect(fixture.desktop.serverLogs.window?.title == "Server Logs")
     }
   }
 

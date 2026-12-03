@@ -22,6 +22,7 @@ public final class DesktopController {
   /// Runs `omnigent server` and `omnigent host` on this Mac. Inert when the build cannot spawn
   /// processes (the App Store edition).
   public let localServer: LocalServerManager
+  lazy var serverLogs = MacServerLogsWindow(manager: localServer)
   /// The floating New Agent panel's system-wide shortcut (Settings › General).
   public let floatingPanelShortcut: FloatingPanelShortcut
   /// Asks whether to open a window on a local server the user just started. Defaults to

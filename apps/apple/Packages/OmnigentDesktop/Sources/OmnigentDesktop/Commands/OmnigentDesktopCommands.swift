@@ -16,6 +16,9 @@ public struct DesktopCommandActions {
   /// edition cannot spawn processes. Normally `desktop.localServer`.
   public var localServer: LocalServerManager?
 
+  /// Opens Server Logs using the originating scene. Defaults to the named logs scene.
+  public var showServerLogs: ((OpenWindowAction) -> Void)?
+
   /// Creates app actions.
   /// - Parameters:
   ///   - defaultServerURL: Server for new windows.
@@ -23,18 +26,20 @@ public struct DesktopCommandActions {
   ///   - checkForUpdates: Update check.
   ///   - showSettings: Shows Settings in the front window.
   ///   - localServer: The local server manager for the Server menu.
+  ///   - showServerLogs: Shows the logs window.
   public init(
     defaultServerURL: @escaping () -> URL?,
     helpURL: URL? = nil,
     checkForUpdates: (() -> Void)? = nil,
     showSettings: (() -> Void)? = nil,
-    localServer: LocalServerManager? = nil
+    localServer: LocalServerManager? = nil, showServerLogs: ((OpenWindowAction) -> Void)? = nil
   ) {
     self.defaultServerURL = defaultServerURL
     self.helpURL = helpURL
     self.checkForUpdates = checkForUpdates
     self.showSettings = showSettings
     self.localServer = localServer
+    self.showServerLogs = showServerLogs
   }
 }
 
@@ -98,7 +103,13 @@ public struct OmnigentDesktopCommands: Commands {
     CommandMenu("Server") {
       ServerMenuItems(
         window: focused, localServer: actions.localServer,
-        showLogs: { openWindow(id: LocalServerLogsWindow.id) })
+        showLogs: {
+          if let show = actions.showServerLogs {
+            show(openWindow)
+          } else {
+            openWindow(id: LocalServerLogsWindow.id)
+          }
+        })
     }
     CommandGroup(replacing: .help) {
       HelpMenuItems(actions: actions)

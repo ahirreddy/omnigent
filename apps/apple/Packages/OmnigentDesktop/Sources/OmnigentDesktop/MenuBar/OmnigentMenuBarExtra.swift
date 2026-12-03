@@ -196,8 +196,7 @@ public struct OmnigentMenuBarContent: View {
       MenuRowButton("Open Omnigent", systemImage: "macwindow") { openOmnigent() }
       if manager.capability.isAvailable {
         MenuRowButton("Show Server Logs", systemImage: "text.alignleft") {
-          activate()
-          openWindow(id: LocalServerLogsWindow.id)
+          desktop.showServerLogs(using: openWindow)
         }
       }
       MenuRowButton("Settings\u{2026}", systemImage: "gearshape") {

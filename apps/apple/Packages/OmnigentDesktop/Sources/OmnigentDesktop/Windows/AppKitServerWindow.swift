@@ -22,7 +22,7 @@ final class AppKitServerWindow: NSObject {
   }
 
   func reportFocus() {
-    if let key = NSApp.keyWindow, owns(key) {
+    if let key = NSApp.keyWindow, window?.containsSheet(key) == true {
       keyMember = key
     } else if window?.isKeyWindow == true {
       keyMember = window
@@ -32,32 +32,13 @@ final class AppKitServerWindow: NSObject {
 
   func present() -> Bool {
     guard let window else { return false }
-    if window.isMiniaturized { window.deminiaturize(nil) }
-    if !NSApp.isActive { NSApp.activate() }
-    var target = window
-    while let sheet = target.attachedSheet { target = sheet }
-    if !target.isKeyWindow {
-      if let modal = NSApp.modalWindow, !owns(modal) {
-        window.orderFront(nil)
-        modal.makeKeyAndOrderFront(nil)
-      } else {
-        target.makeKeyAndOrderFront(nil)
-      }
-    }
+    window.presentWithSheets()
     return true
   }
 
-  private func owns(_ candidate: NSWindow) -> Bool {
-    var member: NSWindow? = candidate
-    while let current = member {
-      if current === window { return true }
-      member = current.sheetParent
-    }
-    return false
-  }
-
   @objc private func keyChanged(_ notification: Notification) {
-    guard let member = notification.object as? NSWindow, owns(member) else { return }
+    guard let member = notification.object as? NSWindow, window?.containsSheet(member) == true
+    else { return }
     if notification.name == NSWindow.didBecomeKeyNotification {
       keyMember = member
       registry?.setKey(instance, isKey: true)
@@ -69,5 +50,31 @@ final class AppKitServerWindow: NSObject {
 
   @objc private func closed(_: Notification) {
     registry?.closed(self, instance: instance)
+  }
+}
+
+extension NSWindow {
+  func presentWithSheets() {
+    if isMiniaturized { deminiaturize(nil) }
+    if !NSApp.isActive { NSApp.activate() }
+    var target: NSWindow = self
+    while let sheet = target.attachedSheet { target = sheet }
+    if !target.isKeyWindow {
+      if let modal = NSApp.modalWindow, !containsSheet(modal) {
+        orderFront(nil)
+        modal.makeKeyAndOrderFront(nil)
+      } else {
+        target.makeKeyAndOrderFront(nil)
+      }
+    }
+  }
+
+  func containsSheet(_ candidate: NSWindow) -> Bool {
+    var member: NSWindow? = candidate
+    while let current = member {
+      if current === self { return true }
+      member = current.sheetParent
+    }
+    return false
   }
 }

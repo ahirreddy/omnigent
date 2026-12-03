@@ -1,8 +1,7 @@
 import AppKit
 public import SwiftUI
 
-/// The Server Logs window: `Window(id: LocalServerLogsWindow.id)`. Open it with
-/// `openWindow(id: LocalServerLogsWindow.id)`; Server > Show Server Logs does.
+/// A Server Logs scene for clients that use SwiftUI's named-window action.
 public struct LocalServerLogsWindow: Scene {
   /// The window's scene ID.
   public static let id = "omnigent.local-server.logs"

@@ -64,7 +64,8 @@ public struct OmnigentSettingsView<BrowserSettings: View, Page: View>: View {
     let trailing = [
       SettingsTabItem(SettingsTabID.localServer, systemImage: "server.rack") {
         LocalServerSettingsTab(
-          manager: desktop.localServer, preferences: desktop.localServerPreferences)
+          manager: desktop.localServer, preferences: desktop.localServerPreferences,
+          showLogs: desktop.showServerLogs)
       },
       SettingsTabItem(SettingsTabID.advanced, systemImage: "gearshape.2") {
         AdvancedSettingsTab(managed: desktop.managedPreferences)

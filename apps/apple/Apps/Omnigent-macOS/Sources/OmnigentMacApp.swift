@@ -90,7 +90,7 @@ struct OmnigentMacApp: App {
           defaultServerURL: defaultServerURL,
           helpURL: Self.helpURL, checkForUpdates: appDelegate.checkForUpdates,
           showSettings: Self.showSettings(desktop: desktop, toggling: true),
-          localServer: desktop.localServer))
+          localServer: desktop.localServer, showServerLogs: desktop.showServerLogs))
       BrowserCommands()
       // The focused browser tab's menu. Edit > Find and View > Zoom already route to the page.
       BrowserTabCommands(includesFindAndZoom: false)
@@ -105,8 +105,6 @@ struct OmnigentMacApp: App {
     }
     // Hosting unit tests, the app opens no window of its own (see `isTestHost`).
     .defaultLaunchBehavior(OmnigentMacAppDelegate.isTestHost ? .suppressed : .automatic)
-
-    LocalServerLogsWindow(manager: desktop.localServer, router: desktop.router)
 
     OmnigentMenuBarExtra(
       desktop: desktop, sessions: services.menuBar,

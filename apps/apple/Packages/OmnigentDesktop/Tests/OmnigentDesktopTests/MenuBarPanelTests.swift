@@ -160,7 +160,8 @@
       try screen.click(try row(1, screen))
       #expect(SystemSideEffects.record.activationCount == 1)
       try screen.click(try row(2, screen))
-      #expect(SystemSideEffects.record.activationCount == 2, "Show Server Logs too")
+      defer { fixture.desktop.serverLogs.close() }
+      #expect(fixture.desktop.serverLogs.window?.title == "Server Logs")
     }
 
     @Test("Open Omnigent brings a window forward when there's one")

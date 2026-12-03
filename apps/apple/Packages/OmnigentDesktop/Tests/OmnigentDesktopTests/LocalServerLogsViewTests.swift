@@ -30,6 +30,64 @@
       try screen.click(CGPoint(x: frame.minX + width * (CGFloat(index) + 0.5), y: frame.midY))
     }
 
+    @Test("reopening logs keeps the same window, content and responder until closed")
+    func nativeWindow() throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let owner = fixture.desktop.serverLogs
+      #expect(owner.window == nil)
+      owner.present()
+      defer { owner.close() }
+      let first = try #require(owner.window)
+      #expect(first.windowController === owner)
+      #expect(!first.isRestorable)
+      #expect(first.styleMask.contains([.closable, .miniaturizable, .resizable]))
+      #expect(first.contentMinSize == NSSize(width: 520, height: 280))
+      #expect(fixture.desktop.registry.commandWindow(for: first) == nil)
+      let content = try #require(first.contentView)
+      let field = NSTextField()
+      content.addSubview(field)
+      #expect(first.makeFirstResponder(field))
+      let responder = first.firstResponder
+      owner.present()
+      #expect(owner.window === first)
+      #expect(first.contentView === content)
+      #expect(first.firstResponder === responder)
+      let sheet = NSPanel()
+      first.beginSheet(sheet)
+      owner.present()
+      #expect(first.attachedSheet === sheet)
+      first.endSheet(sheet)
+      first.close()
+      #expect(owner.window == nil)
+      owner.present()
+      let reopened = try #require(owner.window)
+      #expect(reopened !== first)
+      #expect(reopened.windowController === owner)
+      #expect(reopened.contentView !== content)
+    }
+
+    @Test("a link opens its workspace while Logs is the only window")
+    func linkFromLogs() async throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let desktop = fixture.desktop
+      let server = try url("https://team.example.com")
+      desktop.router.confirmUnknownServer = { _ in true }
+      var opened: [ServerWindowID] = []
+      desktop.showServerLogs { opened.append($0) }
+      defer { desktop.serverLogs.close() }
+      #expect(desktop.registry.entries.isEmpty)
+      desktop.router.open(.conversation(sessionID: "example"), onServer: server)
+      await desktop.router.drainTask?.value
+      #expect(opened.map(\.serverURL) == [server])
+      let workspace = try #require(opened.first)
+      #expect(
+        desktop.registry.pendingRoute(for: workspace.instance)
+          == .conversation(sessionID: "example"))
+      #expect(desktop.serverLogs.window != nil)
+    }
+
     @Test("an edition without a local server explains itself instead of showing logs")
     func unavailable() throws {
       let fixture = try DesktopFixture(capability: .unavailable(.appSandbox))
