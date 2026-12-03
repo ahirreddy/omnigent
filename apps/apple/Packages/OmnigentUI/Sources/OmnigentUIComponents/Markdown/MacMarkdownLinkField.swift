@@ -1,16 +1,19 @@
 #if os(macOS)
   import AppKit
 
+  protocol MacMarkdownLinkOwner: AnyObject {
+    var openURL: ((URL) -> Void)? { get }
+  }
+
   /// The selectable label is also the delegate of its shared field editor.
-  final class MacMarkdownTableField: NSTextField, NSTextViewDelegate {
+  final class MacMarkdownLinkField: NSTextField, NSTextViewDelegate {
     override static var cellClass: AnyClass? {
-      get { MacMarkdownTableFieldCell.self }
+      get { MacMarkdownLinkFieldCell.self }
       set { super.cellClass = newValue }
     }
 
-    fileprivate var openURL: ((URL) -> Void)? {
-      (unsafe enclosingScrollView?.documentView as? MacMarkdownTable.Cells)?.openURL
-    }
+    weak var linkOwner: (any MacMarkdownLinkOwner)?
+    fileprivate var openURL: ((URL) -> Void)? { linkOwner?.openURL }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
       guard let url = link as? URL else { return false }
@@ -19,23 +22,23 @@
     }
   }
 
-  private final class MacMarkdownTableFieldCell: NSTextFieldCell {
+  private final class MacMarkdownLinkFieldCell: NSTextFieldCell {
     override func accessibilityChildren() -> [Any] {
-      guard let field = unsafe controlView as? MacMarkdownTableField else { return [] }
+      guard let field = unsafe controlView as? MacMarkdownLinkField else { return [] }
       let text = attributedStringValue
       return MessageTextDocument.links(in: text).map { link in
-        TableLink(url: link.url, range: link.range, field: field, parent: self)
+        FieldLink(url: link.url, range: link.range, field: field, parent: self)
       }
     }
   }
 
   /// A link in the static text cell opens in the same transcript as a field-editor click.
-  private nonisolated final class TableLink: NSAccessibilityElement {
+  private nonisolated final class FieldLink: NSAccessibilityElement {
     private let url: URL
     private let range: NSRange
-    private weak var field: MacMarkdownTableField?
+    private weak var field: MacMarkdownLinkField?
 
-    @MainActor init(url: URL, range: NSRange, field: MacMarkdownTableField, parent: NSTextFieldCell)
+    @MainActor init(url: URL, range: NSRange, field: MacMarkdownLinkField, parent: NSTextFieldCell)
     {
       self.url = url
       self.range = range

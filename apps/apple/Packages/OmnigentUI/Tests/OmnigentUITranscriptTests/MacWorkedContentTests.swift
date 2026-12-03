@@ -225,4 +225,73 @@
       #expect(folds.disclosures.madeChoice("reasoning-thought") == nil)
     }
   }
+
+  extension MacWorkedContentTests {
+    @Test("Expanded paragraphs keep inline code, their links and their measured Markdown height")
+    func prose() async throws {
+      let log = HostLog()
+      let source =
+        "Use `--check` and [read the guide](https://example.org/guide).\n\nThen "
+        + String(repeating: "inspect the result ", count: 14) + "**carefully**."
+      var actions = ConversationActions()
+      actions.openURL = { url in log.add(url.absoluteString) }
+      let screen = try await textTableScreen(
+        [
+          TranscriptFixture.user("question"), thought(source),
+          TranscriptFixture.answer("answer", "Done."),
+        ], actions: actions)
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
+      #expect(fold.button.accessibilityPerformPress())
+      let reasoning = try #require(screen.allViews.compactMap { $0 as? MacWorkedReasoning }.first)
+      try screen.click(reasoning.toggle)
+      let body = try #require(
+        screen.allViews.compactMap { $0 as? MacWorkedProse }.first {
+          $0.isDescendant(of: reasoning)
+        })
+      let field = try #require(body.subviews.compactMap { $0 as? NSTextField }.first)
+      let text = field.attributedStringValue
+      let matches = try #require(text.string.range(of: "--check"))
+      let code = NSRange(matches, in: text.string)
+      let fill = unsafe text.attribute(.backgroundColor, at: code.location, effectiveRange: nil)
+      #expect(fill != nil)
+      let foreground = unsafe text.attribute(.foregroundColor, at: 0, effectiveRange: nil)
+      #expect(fold.style.palette?.secondary.isEqual(foreground) == true)
+      let address = try #require(MessageTextDocument.links(in: text).first)
+      let ink = unsafe text.attributes(at: address.range.location, effectiveRange: nil)
+      #expect(fold.style.palette?.link.isEqual(ink[.foregroundColor]) == true)
+      #expect(ink[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
+      let links = try #require(field.cell?.accessibilityChildren() as? [NSAccessibilityElement])
+      let link = try #require(links.first)
+      let rect = screen.host.convert(
+        screen.window.convertFromScreen(link.accessibilityFrame()), from: nil)
+      #expect(!rect.isEmpty)
+      try screen.click(CGPoint(x: rect.midX, y: rect.midY))
+      #expect(log.entries == ["https://example.org/guide"])
+      #expect(link.accessibilityRole() == .link && link.accessibilityPerformPress())
+      #expect(log.entries == Array(repeating: "https://example.org/guide", count: 2))
+      checkHeights(body, source: source, environment: fold.style.environment, on: screen)
+    }
+
+    private func checkHeights(
+      _ body: MacWorkedProse, source: String, environment: TranscriptTableEnvironment,
+      on screen: OffscreenWindow<AnyView>
+    ) {
+      for width: CGFloat in [body.frame.width, 260] {
+        let root = TranscriptReasoningDetail(
+          source: source, streaming: false, environment: environment
+        )
+        .frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        let hosted = NSHostingView(rootView: root)
+        hosted.sizingOptions = [.intrinsicContentSize]
+        hosted.safeAreaRegions = []
+        hosted.sceneBridgingOptions = []
+        screen.host.addSubview(hosted)
+        #expect(body.place(width: width, top: 0) == ceil(hosted.intrinsicContentSize.height))
+        hosted.removeFromSuperview()
+      }
+    }
+  }
 #endif

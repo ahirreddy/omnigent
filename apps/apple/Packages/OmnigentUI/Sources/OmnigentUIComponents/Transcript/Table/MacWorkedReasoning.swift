@@ -11,6 +11,7 @@
     private let title = NSTextField(wrappingLabelWithString: "")
     private let chevron = NSImageView()
     private var live: LoopingLayerHost?
+    private var prose: MacWorkedProse?
     private var detail: TranscriptTablePieceView<Detail>?
     private(set) var height: CGFloat = 0
     private var width: CGFloat = 0
@@ -154,15 +155,44 @@
     private func detailHeight(open: Bool, source: String?, streaming: Bool, top: CGFloat) -> CGFloat
     {
       guard open else {
-        detail?.sizeChanged = nil
-        detail?.removeFromSuperview()
-        detail = nil
+        removeHostedDetail()
+        prose?.removeFromSuperview()
+        prose = nil
         return 0
       }
+      let detailWidth = max(0, width - Theme.Spacing.section - Theme.Spacing.small)
+      if !streaming, let source, let palette = style.palette, style.isEnabled,
+        style.environment.values?.markdownOutputRendering == .rich,
+        detailWidth >= MessageTextContentView.minimumWidth
+      {
+        if prose?.source != source || prose?.style != palette.style {
+          prose?.removeFromSuperview()
+          prose = MacWorkedProse(source, palette: palette, environment: style.environment)
+          if let prose { addSubview(prose) }
+        }
+        if let prose {
+          removeHostedDetail()
+          return prose.place(width: detailWidth, top: top) + Theme.Spacing.small
+        }
+      }
+      prose?.removeFromSuperview()
+      prose = nil
+      return hostedHeight(source: source ?? "", streaming: streaming, width: detailWidth, top: top)
+    }
+
+    private func removeHostedDetail() {
+      detail?.sizeChanged = nil
+      detail?.removeFromSuperview()
+      detail = nil
+    }
+
+    private func hostedHeight(source: String, streaming: Bool, width: CGFloat, top: CGFloat)
+      -> CGFloat
+    {
       let content = Detail(
         markdown: TranscriptReasoningDetail(
-          source: source ?? "", streaming: streaming, environment: style.environment),
-        width: max(0, width - Theme.Spacing.section - Theme.Spacing.small))
+          source: source, streaming: streaming, environment: style.environment),
+        width: width)
       let host = detail ?? TranscriptTablePieceView(rootView: content)
       if detail == nil {
         detail = host
@@ -171,7 +201,7 @@
         addSubview(host)
         host.present(content)
       } else if host.rootView.width != content.width
-        || host.rootView.markdown.source != (source ?? "")
+        || host.rootView.markdown.source != source
         || host.rootView.markdown.streaming != streaming
       {
         host.present(content)

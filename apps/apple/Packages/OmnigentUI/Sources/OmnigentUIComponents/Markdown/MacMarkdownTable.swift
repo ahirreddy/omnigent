@@ -96,7 +96,7 @@
       }
     }
 
-    final class Cells: NSView {
+    final class Cells: NSView, MacMarkdownLinkOwner {
       var openURL: ((URL) -> Void)?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
@@ -227,7 +227,8 @@
 
       private func field(at index: Int) -> NSTextField {
         if index < fields.count { return fields[index] }
-        let field = MacMarkdownTableField(wrappingLabelWithString: "")
+        let field = MacMarkdownLinkField(wrappingLabelWithString: "")
+        field.linkOwner = self
         field.isSelectable = true
         field.allowsEditingTextAttributes = true
         addSubview(field)
