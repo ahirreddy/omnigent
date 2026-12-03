@@ -210,8 +210,7 @@
     override func menu(for event: NSEvent) -> NSMenu? {
       bindIfNeeded()
       guard hosted == nil, let current else { return super.menu(for: event) }
-      return NSHostingMenu(
-        rootView: SessionRowMenuItems(menu: current.menu).environment(\.self, environment))
+      return current.menu.nativeMenu(in: environment)
     }
 
     func dragWriter() -> NSPasteboardItem? {

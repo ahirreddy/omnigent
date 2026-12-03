@@ -252,7 +252,7 @@
     }
 
     @Test("Move: filing, the current folder disabled, Remove from project, and the folder opens")
-    func moveToProject() throws {
+    func moveToProject() async throws {
       var state = SidebarFixture.state
       state.projects = [
         SessionProject(id: "p1", name: "Alpha", sessionIds: ["gamma"]),
@@ -268,7 +268,7 @@
       try screen.choose("Delta", in: loose)
       // Moving opens the target so the session doesn't hide in a collapsed folder, and an open
       // folder reads its first page.
-      #expect(spy.calls == ["move beta p2", "load project p2"])
+      #expect(await screen.waitUntil { spy.calls == ["move beta p2", "load project p2"] })
       #expect(
         UserDefaults.standard.string(forKey: SidebarNavigationOrder.expandedProjectsKey) == "p2")
     }

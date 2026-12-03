@@ -75,7 +75,7 @@
 
     @objc private func openMenu() {
       guard let current else { return }
-      NSHostingMenu(rootView: SessionRowMenuItems(menu: current).environment(\.self, environment))
+      current.nativeMenu(in: environment)
         .popUp(positioning: nil, at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
     }
 

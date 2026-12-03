@@ -96,10 +96,13 @@
       return menu
     }
 
-    fileprivate func sidebarSubmenu(_ title: String, enabled: Bool = true) -> NSMenu {
+    func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true) -> NSMenu {
       let item = addItem(withTitle: title, action: nil, keyEquivalent: "")
       let submenu = Self.sidebarMenu(title)
       item.submenu = submenu
+      if let symbol {
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      }
       item.isEnabled = enabled
       return submenu
     }
@@ -115,10 +118,10 @@
       }
     }
 
-    func sidebarAction(
+    @discardableResult func sidebarAction(
       _ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true,
       identifier: String? = nil, perform: @escaping @MainActor () -> Void
-    ) {
+    ) -> NSMenuItem {
       let target = TranscriptMenuAction(perform)
       let item = addItem(
         withTitle: title, action: #selector(TranscriptMenuAction.performAction(_:)),
@@ -131,6 +134,7 @@
       if let symbol {
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
       }
+      return item
     }
   }
 #endif
