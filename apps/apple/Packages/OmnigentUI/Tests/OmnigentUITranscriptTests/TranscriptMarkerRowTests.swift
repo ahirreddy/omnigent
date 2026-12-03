@@ -13,6 +13,7 @@
   @MainActor
   struct TranscriptMarkerRowTests {
     private typealias Fixture = TranscriptFixture
+    @Observable final class Peer { var name: String? = "Peer review" }
 
     init() {
       SystemSideEffects.reset()
@@ -157,6 +158,92 @@
       #expect(
         TranscriptTableCLIText.make(
           block, rendering: .styled, palette: palette, expansions: CLIWorkExpansions()) == nil)
+    }
+
+    @Test(
+      "A native incoming row keeps sender navigation separate from revealing or copying the message"
+    )
+    func nativeIncomingMessage() async throws {
+      let peer = Peer()
+      let log = HostLog()
+      var actions = ConversationActions()
+      actions.sessionTitle = { _ in peer.name }
+      actions.openSession = { log.add($0) }
+      let screen = try await textTableScreen([origin()], actions: actions)
+      defer { screen.close() }
+      let cell = try textCell("m1", in: screen)
+      let header = try #require(cell.accessoryViews.first as? TranscriptTableSessionOrigin)
+      let summary = "Can you review PR 12?"
+      #expect(header.disclosure.accessibilityLabel() == "Show message")
+      #expect(header.disclosure.accessibilityValue() as? String == summary)
+      #expect(TranscriptDragSelection.Piece(view: header).plainText == summary)
+      #expect(header.sender.accessibilityIdentifier() == "message-origin-open-sess-peer")
+      try screen.click(header.sender)
+      #expect(log.entries == ["sess-peer"] && cell.message?.originFold == .collapsed)
+
+      #expect(screen.window.makeFirstResponder(header.disclosure))
+      try screen.press(keyCode: 49, characters: " ")
+      try await letTasksRun(screen)
+      #expect(cell.message?.originFold == .expanded && !cell.runs.isEmpty)
+      #expect(
+        cell.accessoryViews.first === header && screen.window.firstResponder === header.disclosure)
+      #expect(header.disclosure.accessibilityIdentifier() == "collapse-session-message")
+      #expect(TranscriptDragSelection.Piece(view: header).plainText == nil)
+      #expect(header.disclosure.accessibilityPerformPress())
+      try await letTasksRun(screen)
+      #expect(cell.message?.originFold == .collapsed && cell.runs.isEmpty)
+
+      peer.name = ""
+      try await letTasksRun(screen)
+      #expect(header.sender.accessibilityLabel() == "From @Untitled session")
+      peer.name = nil
+      try await letTasksRun(screen)
+      #expect(header.sender.accessibilityLabel() == "From another session")
+      #expect(!header.sender.accessibilityPerformPress() && log.entries == ["sess-peer"])
+      #expect(header.disclosure.isEnabled)
+    }
+
+    @Test(
+      "An incoming header measures without a host, truncates at narrow widths, and follows reuse")
+    func nativeIncomingMeasurement() throws {
+      let log = HostLog()
+      var actions = ConversationActions()
+      actions.sessionTitle = { _ in "The reader reviewing the change" }
+      actions.openSession = { log.add($0) }
+      let environment = textCellEnvironment { $0.conversationActions = actions }
+      let style = textCellStyle(environment)
+      let model = try #require(
+        TranscriptTableTextMessage.make(textCellRow(origin()), ramp: style.ramp))
+      var hostedMeasures = 0
+      let height = TranscriptTableTextCell.measuredHeight(
+        of: model, style: style, width: 420, blockHeight: { _, _, _ in 0 },
+        accessorySize: { _, _, _ in
+          hostedMeasures += 1
+          return .zero
+        })
+      #expect(height != nil && hostedMeasures == 0)
+      let header = TranscriptTableSessionOrigin(style: style)
+      for width: CGFloat in [60, 96, 140, 420] {
+        let accessory = TranscriptTableAccessory.collapsedOrigin(
+          sessionID: "second", preview: "Review the next line of this message")
+        header.show(accessory, rowID: "m2", width: width)
+        #expect(
+          header.idealSize
+            == TranscriptTableSessionOrigin.measure(
+              accessory, width: width, environment: environment))
+        #expect(!header.sender.frame.intersects(header.disclosure.frame))
+        #expect(header.disclosure.frame.width > 0 && header.disclosure.frame.maxX <= width)
+      }
+      #expect(header.sender.accessibilityPerformPress() && log.entries == ["second"])
+      actions.openSession = { log.add("new " + $0) }
+      environment.values?.conversationActions = actions
+      header.show(.origin(sessionID: "third"), rowID: "m3", width: 200)
+      #expect(header.sender.accessibilityPerformPress() && log.entries.last == "new third")
+      environment.values?.isEnabled = false
+      header.show(.origin(sessionID: "third"), rowID: "m3", width: 200)
+      #expect(
+        !header.sender.accessibilityPerformPress() && !header.disclosure.accessibilityPerformPress()
+      )
     }
   }
 #endif

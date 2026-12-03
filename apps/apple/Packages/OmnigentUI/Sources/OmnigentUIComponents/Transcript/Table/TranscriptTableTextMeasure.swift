@@ -93,6 +93,9 @@
       case (.fileAttachments, .attachments(let files)):
         return TranscriptTableFileCards.measure(
           files, width: width, previews: style.environment.values?.attachmentPreviews)
+      case (.sessionOrigin, _):
+        return TranscriptTableSessionOrigin.measure(
+          accessory, width: width, environment: style.environment)
       case (.mentions, .mentions(let mentions)):
         return TranscriptTableMentionChips.measure(mentions, width: width)
       default:
