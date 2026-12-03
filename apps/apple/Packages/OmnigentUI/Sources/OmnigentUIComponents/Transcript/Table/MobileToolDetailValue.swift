@@ -6,6 +6,7 @@
   final class MobileToolDetailValue: UIView {
     enum Content: Equatable {
       case text(String)
+      case diff(DiffSummary)
       case notice(String, caption: Bool = false)
       case null
       case grid([ToolField])
@@ -25,18 +26,11 @@
       case .text(let value):
         showText(value, style: style)
       case .notice, .null:
-        let label: UILabel = use { UILabel() }
-        label.numberOfLines = 0
-        label.font = .preferredFont(forTextStyle: .callout, compatibleWith: traits(style))
-        label.textColor = .secondaryLabel
-        switch next {
-        case .notice(let value, let caption):
-          if caption { label.font = style.captionFont }
-          label.text = value
-        default:
-          label.font = .monospacedSystemFont(ofSize: label.font.pointSize, weight: .regular)
-          label.text = "null"
-        }
+        showNotice(next, style: style)
+      case .diff(let diff):
+        guard let values = style.environment.values else { return }
+        let panel: MobileToolDiffPanel = use { MobileToolDiffPanel() }
+        panel.show(DiffView(diff: diff), in: values)
       case .grid(let fields):
         let grid: MobileToolFieldGrid = use { MobileToolFieldGrid() }
         grid.show(fields, style: style)
@@ -52,6 +46,21 @@
           style: MessageTextStyle(environment: values, code: font))
       }
       content = next
+    }
+
+    private func showNotice(_ next: Content, style: TranscriptCollectionTextStyle) {
+      let label: UILabel = use { UILabel() }
+      label.numberOfLines = 0
+      label.font = .preferredFont(forTextStyle: .callout, compatibleWith: traits(style))
+      label.textColor = .secondaryLabel
+      switch next {
+      case .notice(let value, let caption):
+        if caption { label.font = style.captionFont }
+        label.text = value
+      default:
+        label.font = .monospacedSystemFont(ofSize: label.font.pointSize, weight: .regular)
+        label.text = "null"
+      }
     }
 
     private func showText(_ value: String, style: TranscriptCollectionTextStyle) {
@@ -93,6 +102,8 @@
       let height: CGFloat
       if let grid = bodyView as? MobileToolFieldGrid {
         height = grid.place(width: width)
+      } else if let diff = bodyView as? MobileToolDiffPanel {
+        height = diff.size(fitting: width).height
       } else if let panel = bodyView as? MobileBoundedCodeBlock.Panel {
         height = panel.height(for: width)
       } else {

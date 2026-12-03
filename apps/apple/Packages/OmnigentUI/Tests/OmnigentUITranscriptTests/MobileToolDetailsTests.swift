@@ -196,7 +196,56 @@
       #expect(UIPasteboard.general.string == reference)
     }
 
-    @Test func richResultsKeepTheirDiffAndImagePresentation() async throws {
+  }
+
+  extension MobileToolDetailsTests {
+    @Test func anEditKeepsItsSelectedPatchAndCopiesTheCurrentSource() async throws {
+      let session = collectionSession(turns: 0)
+      func edit(_ replacement: String) -> Row {
+        TranscriptFixture.toolCall(
+          "edit", title: "Edit",
+          details: [
+            .init(
+              id: "arguments", title: "Arguments",
+              text:
+                #"{"file_path":"Sources/Example.swift","old_string":"before","new_string":"\#(replacement)"}"#,
+              isCode: true)
+          ])
+      }
+      session.state.rows = [
+        edit("after"), TranscriptFixture.toolResult("result", callID: "edit", output: "Applied"),
+      ]
+      let screen = try await toolScreen(session)
+      defer { screen.window.close() }
+      try await screen.window.activate("tool-toggle-edit")
+      let panel = try #require(screen.window.views(MobileToolDiffPanel.self).first)
+      let text = try #require(
+        screen.window.views(UITextView.self).first { $0.isDescendant(of: panel) })
+      let patch = try #require(text.text)
+      #expect(patch.contains("-before\n+after"))
+      let substring = try #require(patch.range(of: "-before"))
+      let range = NSRange(substring, in: patch)
+      text.selectedRange = range
+      session.state.rows[1] = TranscriptFixture.toolResult(
+        "result", callID: "edit", output: "Saved")
+      session.state.revision += 1
+      await screen.settle()
+      #expect(text.window != nil && text.selectedRange == range)
+      let visiblePickers = screen.window.views(UISegmentedControl.self).filter { !$0.isHidden }
+      #expect(visiblePickers.isEmpty)
+      let clipboard = UIPasteboard.general.items
+      defer { UIPasteboard.general.items = clipboard }
+      try await screen.window.activate("copy-diff")
+      #expect(UIPasteboard.general.string == patch)
+      session.state.rows[0] = edit("revised")
+      session.state.revision += 1
+      await screen.settle()
+      #expect(text.text.contains("+revised") && text.selectedRange == range)
+      try await screen.window.activate("copy-diff")
+      #expect(UIPasteboard.general.string == text.text)
+    }
+
+    @Test func changedResultsShowTheNativeDiffAndKeepRichImages() async throws {
       let session = collectionSession(turns: 0)
       var result = TranscriptFixture.toolResult("result", callID: "read")
       session.state.rows = [call(), result]
@@ -211,8 +260,19 @@
       session.state.rows[1] = result
       session.state.revision += 1
       await screen.settle()
-      #expect(screen.window.views(MobileToolDetails.self).isEmpty)
-      #expect(row.subviews.contains { $0 is any UIContentView })
+      let preview = try #require(screen.window.views(MobileToolDiffPanel.self).first)
+      #expect(preview.isDescendant(of: row))
+      #expect(!row.subviews.contains { $0 is any UIContentView })
+      let patch = try #require(
+        screen.window.views(UITextView.self).first { $0.isDescendant(of: preview) })
+      #expect(patch.text == "@@ -1 +1 @@\n-old\n+new")
+      patch.selectedRange = NSRange(location: 3, length: 2)
+      let picker = try #require(screen.window.views(UISegmentedControl.self).first)
+      picker.selectedSegmentIndex = 1
+      picker.sendActions(for: .valueChanged)
+      await screen.settle()
+      #expect(screen.window.views(MobileToolDiffPanel.self).count == 2)
+      #expect(patch.window != nil && patch.selectedRange == NSRange(location: 3, length: 2))
       result = TranscriptFixture.toolResult("result", callID: "read")
       result.attachments = [
         Attachment(id: "photo", kind: .image, title: "Photo", reference: "files/image")

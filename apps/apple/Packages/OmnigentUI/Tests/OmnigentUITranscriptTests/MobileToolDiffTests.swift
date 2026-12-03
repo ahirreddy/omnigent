@@ -32,8 +32,8 @@
     @Test func rowTintsReachTheViewportEdges() async throws {
       let patch = try #require(DiffSummary.parse("@@ -1 +1 @@\n-removed\n+added\n context"))
       let screen = try InProcessWindow(
-        MobileToolDiffLines(
-          lines: patch.lines[...], font: .system(size: 17, design: .monospaced), wraps: true
+        DiffView(
+          diff: patch, codeFont: .system(size: 17, design: .monospaced), wrapsLines: true
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading),
         width: 360, height: 440)

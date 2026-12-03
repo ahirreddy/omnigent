@@ -2,24 +2,6 @@
   import SwiftUI
   import UIKit
 
-  struct MobileToolDiffLines: UIViewRepresentable {
-    let lines: ArraySlice<DiffSummary.Line>
-    let font: Font
-    let wraps: Bool
-
-    func makeUIView(context: Context) -> MobileToolDiffView { MobileToolDiffView() }
-
-    func updateUIView(_ view: MobileToolDiffView, context: Context) {
-      view.show(lines, font: font, wraps: wraps, in: context.environment)
-    }
-
-    func sizeThatFits(
-      _ proposal: ProposedViewSize, uiView view: MobileToolDiffView, context: Context
-    ) -> CGSize? {
-      view.size(fitting: proposal.width)
-    }
-  }
-
   final class MobileToolDiffView: UIScrollView {
     private let document: ToolDiffDocument
     private let text: UITextView

@@ -105,7 +105,7 @@
 
     private func showDetails(_ entry: ToolEntry, width: CGFloat) {
       if detailFace == .unresolved {
-        detailFace = diff == nil && MobileToolDetails.supports(entry) ? .native : .hosted
+        detailFace = entry.attachments.contains { $0.previewableImage != nil } ? .hosted : .native
       }
       if detailFace == .native, style.environment.values != nil {
         if nativeDetails == nil {
@@ -116,7 +116,7 @@
         }
         if let nativeDetails {
           if nativeDetails.superview == nil { addSubview(nativeDetails) }
-          nativeDetails.show(entry, width: width)
+          nativeDetails.show(entry, diff: diff, width: width)
         }
       } else {
         closeNativeDetails()

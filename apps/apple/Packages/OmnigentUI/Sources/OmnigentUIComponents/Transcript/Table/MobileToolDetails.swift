@@ -6,7 +6,7 @@
   /// The expanded Fields and Raw pages of ordinary calls in the connected transcript.
   final class MobileToolDetails: UIView {
     private enum Key: Hashable {
-      case input, result
+      case patch, input, result
       case part(result: Bool, id: String, occurrence: Int)
       case remainder(result: Bool)
       case missing
@@ -19,6 +19,7 @@
     private enum Page { case fields, raw }
     private var pageKeys: [Page: [Key]] = [:]
     private var entry: ToolEntry?
+    private var found: (summary: DiffSummary, isInput: Bool)?
     private var fields: [ToolField] = []
     private var files: [Attachment] = []
     private var fileCards: TranscriptCollectionFileCards?
@@ -42,16 +43,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    static func supports(_ entry: ToolEntry) -> Bool {
-      guard !entry.attachments.contains(where: { $0.previewableImage != nil }) else { return false }
-      return ![entry.rawInputSections, entry.rawResultSections].contains { parts in
-        parts.prefix(DetailSectionsView.defaultLimit).contains {
-          $0.isCode && DiffSummary.parse($0.text) != nil
-        }
-      }
-    }
-
-    func show(_ next: ToolEntry, width: CGFloat) {
+    func show(_ next: ToolEntry, diff: (summary: DiffSummary, isInput: Bool)?, width: CGFloat) {
       let raw = disclosures.madeChoice("tool-raw-\(next.id)") == true
       if entry == next, styleSerial == style.serial, (picker.selectedSegmentIndex == 1) == raw {
         if lastWidth != width { place(width: width) }
@@ -64,7 +56,10 @@
         pageKeys.removeAll()
       }
       let hadFields = !fields.isEmpty
-      if entry?.call != next.call { fields = next.inputFields }
+      if entry?.call != next.call || found?.isInput != diff?.isInput {
+        fields = diff?.isInput == true ? [] : next.inputFields
+      }
+      found = diff
       if fields.isEmpty {
         output = nil
       } else if !hadFields || entry?.result != next.result {
@@ -95,6 +90,7 @@
       let oldOrder = order
       let page: Page = fields.isEmpty || raw ? .raw : .fields
       order.removeAll(keepingCapacity: true)
+      if let found { add(.patch, nil, .diff(found.summary)) }
       if page == .raw { renderRaw(entry) } else { renderFields() }
       let visible = Set(order)
       for key in oldOrder where !visible.contains(key) { sections[key]?.removeFromSuperview() }
@@ -138,7 +134,7 @@
     }
 
     private func renderRaw(_ entry: ToolEntry) {
-      if let call = entry.call, call.activity != nil {
+      if found?.isInput != true, let call = entry.call, call.activity != nil {
         append(entry.rawInputSections, row: call.id, isResult: false)
       }
       if let result = entry.result, result.activity != nil {
@@ -153,9 +149,14 @@
       for part in parts.prefix(DetailSectionsView.defaultLimit) {
         let index = counts[part.id, default: 0]
         counts[part.id] = index + 1
-        let content: MobileToolDetailValue.Content =
-          part.isCode
-          ? .code(part.text, language: nil, lines: 30) : .text(part.text)
+        let content: MobileToolDetailValue.Content
+        if !part.isCode {
+          content = .text(part.text)
+        } else if let diff = DiffSummary.parse(part.text) {
+          content = .diff(diff)
+        } else {
+          content = .code(part.text, language: nil, lines: 30)
+        }
         add(
           .part(result: isResult, id: part.id, occurrence: index), part.title, content,
           copy: part.isCode ? nil : part.text, id: "activity-detail-\(row)-\(part.id)")
@@ -238,10 +239,8 @@
   private final class Section: UIView {
     private let titleLabel = UILabel()
     private let value = MobileToolDetailValue()
-    private var copyButton: UIButton?
+    private var copyButton: MobileToolCopyButton?
     private var copyText: String?
-    private var copyLabel = ""
-    private var confirmation: Task<Void, Never>?
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -264,21 +263,16 @@
       titleLabel.font = .systemFont(ofSize: style.captionFont.pointSize, weight: .semibold)
       accessibilityIdentifier = id
       if let copy, let title {
+        let button = copyButton ?? MobileToolCopyButton(type: .system)
         if copyButton == nil {
-          let button = TouchPrimaryActionButton(type: .system)
-          button.addTarget(self, action: #selector(copyValue), for: .primaryActionTriggered)
           addSubview(button)
           copyButton = button
         }
-        let label = String(localized: "Copy \(title)")
-        if copyText != copy || copyLabel != label {
-          copyText = copy
-          copyLabel = label
-          confirmation?.cancel()
-          showCopied(false)
+        button.show(label: String(localized: "Copy \(title)"), sourceChanged: copyText != copy) {
+          copy
         }
+        copyText = copy
       } else {
-        confirmation?.cancel()
         copyButton?.removeFromSuperview()
         copyButton = nil
         copyText = nil
@@ -286,21 +280,6 @@
       value.show(content, style: style)
       accessibilityElements = [titleLabel.isHidden ? nil : titleLabel, copyButton, value].compactMap
       { $0 }
-    }
-
-    @objc private func copyValue() {
-      guard let copyText else { return }
-      Pasteboard.copy(copyText)
-      showCopied(true)
-      confirmation?.cancel()
-      confirmation = Task { [weak self] in
-        do { try await Task.sleep(for: Theme.Timing.pause(.seconds(1.5))) } catch { return }
-        self?.showCopied(false)
-      }
-    }
-    private func showCopied(_ copied: Bool) {
-      copyButton?.accessibilityLabel = copied ? String(localized: "Copied") : copyLabel
-      copyButton?.setImage(UIImage(systemName: copied ? "checkmark" : "doc.on.doc"), for: .normal)
     }
 
     func place(width: CGFloat) -> CGFloat {

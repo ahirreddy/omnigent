@@ -53,40 +53,18 @@ struct DiffView {
     }
   }
 #else
-  extension DiffView: View {
-    var body: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        HStack {
-          Text(verbatim: fileNames)
-            .font(Theme.Typography.section)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(diff.files.joined(separator: "\n"))
-          Spacer()
-          DiffCountsView(added: diff.added, removed: diff.removed)
-          CopyButton(
-            text: patchText, label: "Copy diff")
-        }
-        .padding(.leading, Theme.Spacing.medium)
-        .padding(.trailing, Theme.Spacing.small)
-        .padding(.vertical, Theme.Spacing.extraSmall)
-        Divider().opacity(0.6)
-        MobileToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
-        if diff.lines.count > maxLines {
-          if let showAll {
-            ShowAllButton(hidden: diff.lines.count - maxLines, action: showAll)
-          } else {
-            Text("\(diff.lines.count - maxLines) more lines")
-              .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.small)
-          }
-        }
-      }
-      .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
-      .overlay {
-        RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator.opacity(0.6))
-      }
+  extension DiffView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MobileToolDiffPanel { MobileToolDiffPanel() }
+
+    func updateUIView(_ panel: MobileToolDiffPanel, context: Context) {
+      panel.show(self, in: context.environment)
     }
 
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, uiView panel: MobileToolDiffPanel, context: Context
+    ) -> CGSize? {
+      panel.size(fitting: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil })
+    }
   }
 
 #endif
