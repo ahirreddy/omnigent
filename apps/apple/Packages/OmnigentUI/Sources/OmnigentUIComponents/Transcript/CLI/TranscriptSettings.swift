@@ -1,3 +1,4 @@
+import OmnigentPlatform
 public import SwiftUI
 
 /// Settings > Appearance > Transcript: Style (Chat or CLI), Output rendering and Content width
@@ -186,7 +187,7 @@ private struct TranscriptAppearanceHost: ViewModifier {
 /// View menu items: this window's transcript style, and the output rendering and content width
 /// for that style. Add with `.commands { TranscriptCommands() }`.
 public struct TranscriptCommands: Commands {
-  @FocusedValue(\.transcriptWindow) private var window
+  @WindowCommandValue(\.transcriptWindow) private var window
 
   private let textSizeShortcuts: Bool
 

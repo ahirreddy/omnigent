@@ -1,5 +1,6 @@
 import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentPlatform
 import OmnigentTerminalUI
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
@@ -9,12 +10,12 @@ import SwiftUI
 /// focused value is read here rather than in a window's root, so a focus change in the window
 /// redraws the menu bar, not the whole window.
 struct DesktopMenuCommands: Commands {
-  @FocusedValue(\.showHostManager) private var showHostManager
-  @FocusedValue(\.serverWindow) private var serverWindow
-  @FocusedValue(\.transcriptWindow) private var transcript
-  @FocusedValue(\.transcriptFind) private var chatFind
+  @WindowCommandValue(\.showHostManager) private var showHostManager
+  @WindowCommandValue(\.serverWindow) private var serverWindow
+  @WindowCommandValue(\.transcriptWindow) private var transcript
+  @WindowCommandValue(\.transcriptFind) private var chatFind
   let actions: DesktopCommandActions
-  @FocusedValue(\.dataTableFind) private var tableFind
+  @WindowCommandValue(\.dataTableFind) private var tableFind
 
   var body: some Commands {
     OmnigentDesktopCommands(

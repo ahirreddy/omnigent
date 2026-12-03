@@ -87,7 +87,7 @@ struct OmnigentMacApp: App {
     .commands {
       DesktopMenuCommands(
         actions: DesktopCommandActions(
-          defaultServerURL: defaultServerURL,
+          defaultServerURL: defaultServerURL, openServerWindow: appDelegate.openPrimaryWindow,
           helpURL: Self.helpURL, checkForUpdates: appDelegate.checkForUpdates,
           showSettings: Self.showSettings(desktop: desktop, toggling: true),
           localServer: desktop.localServer, showServerLogs: desktop.showServerLogs))
@@ -130,6 +130,27 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
   let testHostIsolation: TestHost.Isolation?
 
   private var tabKeyMonitor: Any?
+  private var primaryWindows: [UUID: PrimaryWorkspaceWindowController] = [:]
+
+  func openPrimaryWindow(_ id: ServerWindowID) {
+    let owner = primaryWorkspace(id)
+    owner.showWindow(nil)
+    owner.window?.makeKeyAndOrderFront(nil)
+  }
+
+  func primaryWorkspace(_ id: ServerWindowID, restoring: Bool = false)
+    -> PrimaryWorkspaceWindowController
+  {
+    if let owner = primaryWindows[id.instance] { return owner }
+    let owner = PrimaryWorkspaceWindowController(
+      id: id, registry: desktop.registry, restoring: restoring
+    ) { id in
+      OmnigentMacApp.windowRoot(id, delegate: self)
+    }
+    primaryWindows[id.instance] = owner
+    owner.didClose = { [weak self] in self?.primaryWindows[id.instance] = nil }
+    return owner
+  }
 
   /// App-wide services, created with the delegate's `DesktopController`.
   private(set) lazy var services =
@@ -217,6 +238,8 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
       TextUndoGuard.install()
     #endif
     Self.install(Self.appKitGuards, logger: services.logger)
+    PrimaryWorkspaceWindowController.restorationDelegate = self
+    desktop.router.primaryWindowOpener = { [weak self] in self?.openPrimaryWindow($0) }
     services.bind()
     if !Self.isTestHost, tabKeyMonitor == nil {
       tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in

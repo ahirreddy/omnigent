@@ -1,5 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import SwiftUI
 
@@ -16,7 +17,7 @@ extension FocusedValues {
 /// Debug > Show Core Inspector (Option-Shift-Command-D). The menu exists in Debug builds, and in
 /// any build launched with `-OmnigentDebugMenu YES`.
 struct DebugCommands: Commands {
-  @FocusedValue(\.coreDebug) private var coreDebug
+  @WindowCommandValue(\.coreDebug) private var coreDebug
 
   static var isEnabled: Bool {
     #if DEBUG

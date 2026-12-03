@@ -36,7 +36,13 @@ public final class DesktopRouter {
   private let registry: ServerWindowRegistry
   private let acknowledger: any DeepLinkAcknowledging
   private let reportIssue: DesktopIssueReporter
-  private var openWindow: ((ServerWindowID) -> Void)?
+  /// The application’s primary window factory. Scene-backed clients use their mounted opener.
+  public var primaryWindowOpener: ((ServerWindowID) -> Void)?
+  private var sceneWindowOpener: ((ServerWindowID) -> Void)?
+  private var openWindow: ((ServerWindowID) -> Void)? {
+    guard let sceneWindowOpener else { return nil }
+    return primaryWindowOpener ?? sceneWindowOpener
+  }
   private var queue: [Request] = []
   private(set) var drainTask: Task<Void, Never>?
 
@@ -59,7 +65,7 @@ public final class DesktopRouter {
   /// `View.serverWindow(_:desktop:...)` with the scene's `openWindow(value:)`.
   /// - Parameter openWindow: Opens a window for a value, or brings an equal one to the front.
   public func attachWindowOpener(_ openWindow: @escaping (ServerWindowID) -> Void) {
-    self.openWindow = openWindow
+    sceneWindowOpener = openWindow
     drain()
   }
 

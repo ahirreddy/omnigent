@@ -1,3 +1,4 @@
+import OmnigentPlatform
 public import SwiftUI
 
 /// What the key window's conversation can do from the menu bar. Published by
@@ -95,12 +96,12 @@ extension FocusedValues {
 /// A Conversation menu for the menu bar: send, stop, jump to latest, focus the composer, the
 /// inspector and session navigation. Add it with `.commands { OmnigentSessionCommands() }`.
 public struct OmnigentSessionCommands: Commands {
-  @FocusedValue(\.sessionCommands) private var actions
-  @FocusedValue(\.paletteCommands) private var palette
-  @FocusedValue(\.sessionListCommands) private var sessionList
-  @FocusedValue(\.tabCommands) private var tabs
-  @FocusedValue(\.pageBack) private var pageBack
-  @FocusedValue(\.recentSessions) private var recent
+  @WindowCommandValue(\.sessionCommands) private var actions
+  @WindowCommandValue(\.paletteCommands) private var palette
+  @WindowCommandValue(\.sessionListCommands) private var sessionList
+  @WindowCommandValue(\.tabCommands) private var tabs
+  @WindowCommandValue(\.pageBack) private var pageBack
+  @WindowCommandValue(\.recentSessions) private var recent
 
   /// Creates the commands.
   public init() {}

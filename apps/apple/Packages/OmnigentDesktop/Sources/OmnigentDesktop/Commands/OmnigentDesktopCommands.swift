@@ -1,10 +1,13 @@
 import AppKit
+import OmnigentPlatform
 public import SwiftUI
 
 /// App-wide menu actions that do not depend on the key window.
 public struct DesktopCommandActions {
   /// The server for a new window when no server window is key.
   public var defaultServerURL: () -> URL?
+  /// Opens a new primary window with its own server binding.
+  public var openServerWindow: ((ServerWindowID) -> Void)?
   /// Opened by Help > Omnigent Help; the item is hidden when `nil`.
   public var helpURL: URL?
   /// Omnigent > Check for Updates...; hidden when `nil`. Bind to Sparkle's updater.
@@ -22,6 +25,7 @@ public struct DesktopCommandActions {
   /// Creates app actions.
   /// - Parameters:
   ///   - defaultServerURL: Server for new windows.
+  ///   - openServerWindow: Creates a workspace for the supplied window identity.
   ///   - helpURL: Documentation URL.
   ///   - checkForUpdates: Update check.
   ///   - showSettings: Shows Settings in the front window.
@@ -29,12 +33,14 @@ public struct DesktopCommandActions {
   ///   - showServerLogs: Shows the logs window.
   public init(
     defaultServerURL: @escaping () -> URL?,
+    openServerWindow: ((ServerWindowID) -> Void)? = nil,
     helpURL: URL? = nil,
     checkForUpdates: (() -> Void)? = nil,
     showSettings: (() -> Void)? = nil,
     localServer: LocalServerManager? = nil, showServerLogs: ((OpenWindowAction) -> Void)? = nil
   ) {
     self.defaultServerURL = defaultServerURL
+    self.openServerWindow = openServerWindow
     self.helpURL = helpURL
     self.checkForUpdates = checkForUpdates
     self.showSettings = showSettings
@@ -61,7 +67,7 @@ public struct DesktopCommandActions {
 /// Window-specific items act on the key window's `ServerWindowActions` and are disabled when it
 /// does not provide them.
 public struct OmnigentDesktopCommands: Commands {
-  @FocusedValue(\.serverWindow) private var focused
+  @WindowCommandValue(\.serverWindow) private var focused
   @Environment(\.openWindow) private var openWindow
   private let actions: DesktopCommandActions
   private let find: ServerWindowActions.Find?
@@ -83,7 +89,7 @@ public struct OmnigentDesktopCommands: Commands {
     CommandGroup(replacing: .newItem) {
       NewWindowMenuItems(
         window: focused, defaultServerURL: actions.defaultServerURL,
-        openServerWindow: { openWindow(value: $0) })
+        openServerWindow: actions.openServerWindow ?? { openWindow(value: $0) })
     }
     CommandGroup(after: .appInfo) {
       UpdateMenuItems(actions: actions)

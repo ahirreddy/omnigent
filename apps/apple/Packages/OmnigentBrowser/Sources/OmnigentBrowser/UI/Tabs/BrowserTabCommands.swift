@@ -1,12 +1,13 @@
 #if os(macOS)
+  import OmnigentPlatform
   public import SwiftUI
 
   /// Menu commands for the focused browser tab, for apps that put browser actions in the menu
   /// bar. Add to a scene's `.commands`; `BrowserTabContentView` publishes the focused tab. Every
   /// item is disabled while no browser tab is focused, so the app's own shortcuts win elsewhere.
   public struct BrowserTabCommands: Commands {
-    @FocusedValue(\.browserTab) private var tab
-    @FocusedValue(\.browserTabSheet) private var sheet
+    @WindowCommandValue(\.browserTab) private var tab
+    @WindowCommandValue(\.browserTabSheet) private var sheet
     private let includesFindAndZoom: Bool
 
     /// Creates the commands.

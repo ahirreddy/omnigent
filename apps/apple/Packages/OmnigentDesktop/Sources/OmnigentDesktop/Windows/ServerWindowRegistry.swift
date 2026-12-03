@@ -111,13 +111,18 @@ public final class ServerWindowRegistry {
     return front ?? recent ?? attached.first
   }
 
-  func attach(_ window: NSWindow, to instance: UUID) {
+  /// Associates a native primary window with its persisted workspace.
+  /// - Parameters:
+  ///   - window: The window hosting the workspace.
+  ///   - instance: The workspace identity.
+  ///   - restoringSharedFrame: Whether this window needs the shared last-window frame.
+  public func attach(_ window: NSWindow, to instance: UUID, restoringSharedFrame: Bool = true) {
     guard windows[instance]?.window !== window else { return }
     if let previous = windows[instance], previous === frameOwner { previous.endFrameSaving() }
     let owner = AppKitServerWindow(window, instance: instance, registry: self)
     windows[instance] = owner
     if frameOwner == nil || frameOwner?.instance == instance {
-      claimFrame(for: owner, restoring: true)
+      claimFrame(for: owner, restoring: restoringSharedFrame)
     }
     windowDidAttach(instance)
     owner.reportFocus()
