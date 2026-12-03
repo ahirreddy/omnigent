@@ -303,11 +303,54 @@
         return try #require(bitmap.tiffRepresentation)
       }
       let plain = try image()
-      let row = try #require(screen.controlFrames.first)
-      try screen.hover(CGPoint(x: row.midX, y: row.midY))
+      let button = try #require(screen.allViews.compactMap { $0 as? MacAccountFooterButton }.first)
+      let tracking = try #require(button.trackingAreas.first { $0.owner === button })
+      #expect(tracking.options.contains(.mouseEnteredAndExited))
+      button.mouseEntered(with: NSEvent())
+      screen.settle()
       #expect(try image() != plain)
-      try screen.endHover()
+      button.mouseExited(with: NSEvent())
+      screen.settle()
       #expect(try image() == plain)
+    }
+
+    @Test("a retained footer acts on the account and permission that are still displayed")
+    func changedFooterAccount() throws {
+      var first = 0
+      var second = 0
+      let original = account()
+      let screen = OffscreenWindow(
+        AccountChip(account: original, style: .sidebarFooter, signOut: { first += 1 }),
+        width: 248, height: 80)
+      defer { screen.close() }
+      let button = try #require(screen.allViews.compactMap { $0 as? MacAccountFooterButton }.first)
+      let frame = button.convert(button.bounds, to: screen.host)
+      let point = CGPoint(x: frame.midX, y: frame.midY)
+      let previous = try screen.openMenu(point)
+      var next = original
+      next.accountId = "other"
+      next.userId = "another"
+      next.serverName = "Second server"
+      screen.host.rootView = AccountChip(
+        account: next, style: .sidebarFooter, signOut: { second += 1 })
+      screen.settle()
+      #expect(screen.allViews.contains(button))
+      #expect(button.accessibilityLabel()?.contains("another") == true)
+      try screen.choose("Sign Out", in: previous)
+      #expect(first == 0 && second == 0)
+      let current = try screen.openMenu(point)
+      #expect(current.items.contains { $0.title == "Second server" })
+      try screen.choose("Sign Out", in: current)
+      #expect(second == 1)
+      screen.host.rootView = AccountChip(
+        account: account(canSignOut: false, name: nil), style: .sidebarFooter,
+        signOut: { first += 1 })
+      screen.settle()
+      let local = try screen.openMenu(point)
+      #expect(local.items.filter { $0.title == "omnigent.example.com" }.count == 1)
+      #expect(!local.items.contains { $0.title == "Sign Out" })
+      try screen.choose("Sign Out", in: current)
+      #expect(first == 0 && second == 1)
     }
 
     @Test("the chip's initial is the user's first letter or digit, else a question mark")

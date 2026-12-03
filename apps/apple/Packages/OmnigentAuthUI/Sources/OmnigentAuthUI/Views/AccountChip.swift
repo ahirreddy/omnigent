@@ -36,6 +36,18 @@ public struct AccountChip: View {
 
   /// The chip.
   public var body: some View {
+    #if os(macOS)
+      if style == .sidebarFooter {
+        MacAccountFooter(account: account, signOut: signOut)
+      } else {
+        accountMenu
+      }
+    #else
+      accountMenu
+    #endif
+  }
+
+  private var accountMenu: some View {
     Menu {
       Section {
         Text(verbatim: "Signed in as \(account.userLabel)")
@@ -141,7 +153,7 @@ struct AccountAvatar: View {
   let account: SignedInAccount
 
   var body: some View {
-    Text(verbatim: initial)
+    Text(verbatim: account.avatarInitial)
       .font(.caption.weight(.semibold))
       .foregroundStyle(.white)
       .frame(width: 22, height: 22)
@@ -149,8 +161,11 @@ struct AccountAvatar: View {
       .accessibilityHidden(true)
   }
 
-  private var initial: String {
-    let first = account.userLabel.first { $0.isLetter || $0.isNumber }
+}
+
+extension SignedInAccount {
+  var avatarInitial: String {
+    let first = userLabel.first { $0.isLetter || $0.isNumber }
     return first.map { String($0).uppercased() } ?? "?"
   }
 }
