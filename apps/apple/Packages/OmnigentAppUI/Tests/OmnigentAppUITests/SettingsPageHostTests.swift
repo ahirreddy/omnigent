@@ -1,12 +1,11 @@
 #if os(macOS)
   import AppKit
+  import OmnigentAppUI
   import OmnigentUIComponents
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
   import Testing
-
-  @testable import OmnigentAppUI
 
   /// A window's content, shaped as the app's: a sidebar's list beside a detail, with state only
   /// its views hold (the page it shows and a draft).
@@ -100,10 +99,12 @@
         try screen.click(CGPoint(x: frame.midX, y: frame.midY))
       }
 
-      /// Clicks Back: the first of the controls the page adds, above its rows.
       func clickBack() throws {
-        let back = try #require(screen.controlFrames.first { !controls.contains($0) })
-        try screen.click(CGPoint(x: back.midX, y: back.midY))
+        let back = try #require(
+          screen.drawnViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "settings-back"
+          })
+        try screen.click(back)
       }
 
       var field: NSTextField? { screen.allViews.lazy.compactMap { $0 as? NSTextField }.first }
