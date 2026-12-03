@@ -1,4 +1,4 @@
-import AppKit
+public import AppKit
 public import Foundation
 public import Observation
 
@@ -84,6 +84,16 @@ public final class ServerWindowRegistry {
   ) {
     routeHandlers[instance] = handler
     applyPendingRoute(for: instance)
+  }
+
+  /// The registered workspace that can receive a menu command for this native window.
+  /// - Parameter window: The key window at the time of the command.
+  /// - Returns: Its instance when the workspace can accept the action.
+  public func commandWindow(for window: NSWindow?) -> UUID? {
+    guard let window, window.sheetParent == nil, window.attachedSheet == nil
+    else { return nil }
+    if let keyWindow, windows[keyWindow]?.window === window { return keyWindow }
+    return windows.first { $0.value.window === window }?.key
   }
 
   func attach(_ window: NSWindow, to instance: UUID) {

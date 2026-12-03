@@ -7,17 +7,6 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  /// What the menus asked for.
-  @MainActor
-  private final class MenuLog {
-    var calls: [String] = []
-    var tabActions = TabCommandActions()
-
-    func log(_ name: String) -> @MainActor () -> Void {
-      { [self] in calls.append(name) }
-    }
-  }
-
   /// A menu item's title, shortcut and what it runs.
   private struct MenuItemCheck {
     let title: String
@@ -33,14 +22,14 @@
 
   /// Items in a real `Menu`, so AppKit builds the same menu items the menu bar shows.
   @MainActor
-  private func window(_ items: some View) -> OffscreenWindow<AnyView> {
+  func window(_ items: some View) -> OffscreenWindow<AnyView> {
     OffscreenWindow(
       AnyView(Menu("Items") { items }.frame(width: 200, height: 40)), width: 200, height: 40)
   }
 
   extension OffscreenWindow {
     /// The menu's items.
-    fileprivate var items: NSMenu {
+    var items: NSMenu {
       get throws { try openMenu(control: 0) }
     }
 
@@ -242,7 +231,7 @@
   @Suite("Commands: the Tab menu", .serialized)
   @MainActor
   struct CommandsTabMenuTests {
-    private func allActions(_ log: MenuLog, count: Int = 3) -> TabCommandActions {
+    func allActions(_ log: MenuLog, count: Int = 3) -> TabCommandActions {
       var actions = TabCommandActions(
         newTab: log.log("new tab"), closeTab: log.log("close"), reopenClosedTab: log.log("reopen"),
         selectTab: { [log] in log.calls.append("select \($0)") }, selectNextTab: log.log("next"),

@@ -61,6 +61,11 @@ final class AppServices {
     return windowTabCommands[key]?()
   }
 
+  /// Resolves an already-built menu item against the window that currently owns the command.
+  func menuTabCommands(in window: NSWindow?) -> TabCommandActions? {
+    desktop.registry.commandWindow(for: window).flatMap { windowTabCommands[$0]?() }
+  }
+
   /// AppKit caches shortcut availability separately from an open File menu.
   func performTabShortcut(_ key: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
     guard modifiers.intersection([.command, .shift, .control, .option, .function]) == .command,

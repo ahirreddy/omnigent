@@ -161,23 +161,34 @@ public struct OmnigentTabCommands: Commands {
       CloseMenuItems(actions: actions, closeWindow: closeWindow, resolve: resolveWindowActions)
     }
     CommandMenu("Tab") {
-      TabMenuItems(actions: actions)
+      TabMenuItems(actions: actions, resolve: resolveWindowActions)
     }
     CommandGroup(after: .sidebar) {
-      SplitMenuGroup(actions: actions)
+      SplitMenuGroup(actions: actions, resolve: resolveWindowActions)
     }
   }
 }
 
+private protocol WindowTabMenu: View {
+  var actions: TabCommandActions? { get }
+  var resolve: (@MainActor () -> TabCommandActions?)? { get }
+}
+
+extension WindowTabMenu {
+  fileprivate var target: TabCommandActions? {
+    if let resolve { return resolve() }
+    return actions
+  }
+}
+
 /// File > New Tab.
-struct NewTabMenuItem: View {
+struct NewTabMenuItem: WindowTabMenu {
   let actions: TabCommandActions?
 
   var resolve: (@MainActor () -> TabCommandActions?)?
 
   var body: some View {
     Button("New Tab") {
-      let target = resolve.map { $0() } ?? actions
       target?.newTab()
     }
     .keyboardShortcut(AppShortcuts.newTab)
@@ -186,7 +197,7 @@ struct NewTabMenuItem: View {
 }
 
 /// File > Close Tab, and Close Window where windows close.
-struct CloseMenuItems: View {
+struct CloseMenuItems: WindowTabMenu {
   let actions: TabCommandActions?
   let closeWindow: (@MainActor () -> Void)?
 
@@ -194,7 +205,6 @@ struct CloseMenuItems: View {
 
   var body: some View {
     Button("Close Tab") {
-      let target = resolve.map { $0() } ?? actions
       if target?.handleCloseTab() != true { closeWindow?() }
     }
     .keyboardShortcut(AppShortcuts.closeTab)
@@ -207,50 +217,55 @@ struct CloseMenuItems: View {
 }
 
 /// The Tab menu.
-struct TabMenuItems: View {
+struct TabMenuItems: WindowTabMenu {
   let actions: TabCommandActions?
+  var resolve: (@MainActor () -> TabCommandActions?)?
 
   var body: some View {
-    Button("Reopen Closed Tab") { actions?.reopenClosedTab?() }
+    Button("Reopen Closed Tab") { target?.reopenClosedTab?() }
       .keyboardShortcut(AppShortcuts.reopenClosedTab)
       .disabled(actions?.reopenClosedTab == nil)
     Divider()
-    Button("Show Next Tab") { actions?.selectNextTab?() }
+    Button("Show Next Tab") { target?.selectNextTab?() }
       .keyboardShortcut(AppShortcuts.nextTab)
       .disabled(actions?.selectNextTab == nil)
-    Button("Show Previous Tab") { actions?.selectPreviousTab?() }
+    Button("Show Previous Tab") { target?.selectPreviousTab?() }
       .keyboardShortcut(AppShortcuts.previousTab)
       .disabled(actions?.selectPreviousTab == nil)
-    Button("Show All Tabs") { actions?.showAllTabs?() }
+    Button("Show All Tabs") { target?.showAllTabs?() }
       .keyboardShortcut(AppShortcuts.showAllTabs)
       .disabled(actions?.showAllTabs == nil)
     Divider()
     ForEach(0..<9, id: \.self) { index in
       Button(index == 8 ? "Select Last Tab" : "Select Tab \(index + 1)") {
-        actions?.selectTab(index)
+        guard let target, target.canSelect(position: index) else { return }
+        target.selectTab(index)
       }
       .keyboardShortcut(AppShortcuts.selectTab(index))
-      .disabled((actions?.count ?? 0) <= (index == 8 ? 0 : index))
+      .disabled(actions?.canSelect(position: index) != true)
     }
     Divider()
-    Button("Show Terminal") { actions?.toggleTerminal?() }
+    Button("Show Terminal") { target?.toggleTerminal?() }
       .keyboardShortcut(AppShortcuts.showTerminal)
       .disabled(actions?.toggleTerminal == nil)
-    Button("New Shell") { actions?.newShell?() }
+    Button("New Shell") { target?.newShell?() }
       .keyboardShortcut(AppShortcuts.newShell)
       .disabled(actions?.newShell == nil)
-    Button("Pin or Unpin Tab") { actions?.togglePinned?() }
+    Button("Pin or Unpin Tab") { target?.togglePinned?() }
       .disabled(actions?.togglePinned == nil)
-    Button("Duplicate Tab") { actions?.duplicateTab?() }
+    Button("Duplicate Tab") { target?.duplicateTab?() }
       .disabled(actions?.duplicateTab == nil)
     // A session's tabs stay together; another window shows a session, not a tab.
-    if let move = actions?.moveTabToNewWindow {
-      Button("Move Tab to New Window", action: move)
+    if actions?.moveTabToNewWindow != nil {
+      Button("Move Tab to New Window") { target?.moveTabToNewWindow?() }
     }
     if actions?.supportsSplit == true {
       Button(actions?.hasNumberedLayout == true ? "Swap with Next Pane" : "Move Tab to Other Pane")
       {
-        actions?.moveTabToOtherPane?()
+        guard let target, target.supportsSplit,
+          target.hasNumberedLayout == actions?.hasNumberedLayout
+        else { return }
+        target.moveTabToOtherPane?()
       }
       .disabled(actions?.moveTabToOtherPane == nil)
     }
@@ -260,37 +275,58 @@ struct TabMenuItems: View {
 /// The split items, in a window that can split.
 struct SplitMenuGroup: View {
   let actions: TabCommandActions?
+  var resolve: (@MainActor () -> TabCommandActions?)?
 
   var body: some View {
     if actions?.supportsSplit == true {
-      SplitMenuItems(actions: actions)
+      SplitMenuItems(actions: actions, resolve: resolve)
     }
   }
 }
 
 /// View > the split view and pane focus.
-struct SplitMenuItems: View {
+struct SplitMenuItems: WindowTabMenu {
   let actions: TabCommandActions?
+  var resolve: (@MainActor () -> TabCommandActions?)?
+
+  private var splitTarget: TabCommandActions? {
+    guard let target, target.supportsSplit else { return nil }
+    return target
+  }
+
+  private var focusTarget: TabCommandActions? {
+    guard let splitTarget, splitTarget.hasNumberedLayout == actions?.hasNumberedLayout else {
+      return nil
+    }
+    return splitTarget
+  }
 
   var body: some View {
-    if let splitPane = actions?.splitPane {
-      Button("Split Right", systemImage: "rectangle.split.2x1") { splitPane(.columns) }
-      Button("Split Down", systemImage: "rectangle.split.1x2") { splitPane(.rows) }
+    if actions?.splitPane != nil {
+      Button("Split Right", systemImage: "rectangle.split.2x1") {
+        splitTarget?.splitPane?(.columns)
+      }
+      Button("Split Down", systemImage: "rectangle.split.1x2") { splitTarget?.splitPane?(.rows) }
     }
     Button(actions?.isSplit == true ? "Hide Split View" : "Show Split View") {
-      actions?.toggleSplit?()
+      guard let splitTarget, splitTarget.isSplit == actions?.isSplit else { return }
+      splitTarget.toggleSplit?()
     }
     .keyboardShortcut(AppShortcuts.toggleSplit)
     .disabled(actions?.toggleSplit == nil)
     Button(actions?.hasNumberedLayout == true ? "Focus Previous Pane" : "Focus Left Pane") {
-      actions?.focusPane?(.leading)
+      focusTarget?.focusPane?(.leading)
     }
     .keyboardShortcut(AppShortcuts.focusLeftPane)
     .disabled(actions?.focusPane == nil)
     Button(actions?.hasNumberedLayout == true ? "Focus Next Pane" : "Focus Right Pane") {
-      actions?.focusPane?(.trailing)
+      focusTarget?.focusPane?(.trailing)
     }
     .keyboardShortcut(AppShortcuts.focusRightPane)
     .disabled(actions?.focusPane == nil)
   }
+}
+
+extension TabCommandActions {
+  fileprivate func canSelect(position: Int) -> Bool { count > (position == 8 ? 0 : position) }
 }

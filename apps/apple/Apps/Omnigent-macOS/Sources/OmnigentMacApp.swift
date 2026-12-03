@@ -96,14 +96,8 @@ struct OmnigentMacApp: App {
       BrowserTabCommands(includesFindAndZoom: false)
       OmnigentTabCommands(
         windowActions: tabCommands,
-        resolveWindowActions: {
-          guard let actions = services.keyWindowTabCommands, let window = NSApp.keyWindow,
-            window.sheetParent == nil, window.attachedSheet == nil
-          else {
-            return nil
-          }
-          return actions
-        }, closeWindow: { NSApp.keyWindow?.performClose(nil) })
+        resolveWindowActions: { services.menuTabCommands(in: NSApp.keyWindow) },
+        closeWindow: { NSApp.keyWindow?.performClose(nil) })
       OmnigentSessionCommands()
       if DebugCommands.isEnabled {
         DebugCommands()

@@ -37,6 +37,8 @@
       center.post(name: NSWindow.didBecomeKeyNotification, object: second.window)
       center.post(name: NSWindow.didResignKeyNotification, object: first.window)
       #expect(desktop.registry.keyWindow == rebound.instance)
+      #expect(desktop.registry.commandWindow(for: first.window) == firstID.instance)
+      #expect(desktop.registry.commandWindow(for: second.window) == rebound.instance)
       desktop.router.open(.conversation(sessionID: "next"), onServer: server)
       await desktop.router.drainTask?.value
       #expect(secondRoutes == [.conversation(sessionID: "next")])
@@ -50,6 +52,7 @@
       #expect(sceneRequests.isEmpty)
       second.window.close()
       #expect(desktop.registry.entry(rebound.instance) == nil)
+      #expect(desktop.registry.commandWindow(for: second.window) == nil)
       desktop.router.open(.conversation(sessionID: "remaining"), onServer: server)
       await desktop.router.drainTask?.value
       #expect(firstRoutes == [.conversation(sessionID: "remaining")])
@@ -139,6 +142,8 @@
       }
       #expect(attached)
       #expect(sheet.sheetParent === screen.window)
+      #expect(desktop.registry.commandWindow(for: sheet) == nil)
+      #expect(desktop.registry.commandWindow(for: screen.window) == nil)
       let center = NotificationCenter.default
       center.post(name: NSWindow.didResignKeyNotification, object: screen.window)
       center.post(name: NSWindow.didBecomeKeyNotification, object: sheet)
