@@ -4,65 +4,71 @@
   import UIKit
 
   extension TranscriptTableTextMessage {
-    /// A group of read-only path references followed by one selectable prompt.
-    var promptMentions: [UserPrompt.Mention] {
+    /// One accessory strip before the selectable text of a settled prompt.
+    var promptAccessory: TranscriptTableAccessory? {
       guard role == .user, !row.isStreaming, row.awaitingAgentSince == nil,
         !decoration.showsActions,
-        avatar == nil, belowBubble == nil,
-        promptFold == nil, entries.count == 2, case .accessory(.mentions(let paths)) = entries[0],
-        case .piece(let piece) = entries[1], case .text = piece.content
-      else { return [] }
-      return paths
+        avatar == nil, belowBubble == nil, promptFold == nil, entries.count == 2,
+        case .accessory(let accessory) = entries[0], case .piece(let piece) = entries[1],
+        case .text = piece.content
+      else { return nil }
+      switch accessory {
+      case .mentions(let paths) where !paths.isEmpty: return accessory
+      case .attachments(let files) where !files.isEmpty && files.allSatisfy({ $0.kind != .image }):
+        return accessory
+      default: return nil
+      }
+    }
+
+  }
+
+  struct TranscriptCollectionPromptLayout: Equatable {
+    let size: CGSize
+    let frames: [CGRect]
+
+    init?(_ paths: [UserPrompt.Mention], width: CGFloat, font: UIFont, scale: CGFloat) {
+      guard !paths.isEmpty else { return nil }
+      var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.extraSmall)
+      frames = paths.map { path in
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let label = path.path.size(withAttributes: attributes)
+        let glyph = Self.symbol(path, font: font)?.size ?? .zero
+        let insets = glyph.width + 3 * Theme.Spacing.small
+        let available = max(0, width - insets)
+        let labelWidth =
+          label.width <= available
+          ? label.width
+          : Self.truncatedWidth(path.path, attributes: attributes, available: available)
+        let pixels = max(1, scale)
+        let cap = CGSize(
+          width: min(width, ceil((insets + labelWidth) * pixels) / pixels),
+          height: ceil(max(font.lineHeight, glyph.height) * pixels) / pixels + 2
+            * Theme.Spacing.tiny)
+        return CGRect(origin: cursor.place(cap), size: cap)
+      }
+      size = cursor.size
+    }
+
+    private static func truncatedWidth(
+      _ text: String, attributes: [NSAttributedString.Key: Any], available: CGFloat
+    ) -> CGFloat {
+      guard available > 0 else { return 0 }
+      let line = CTLineCreateWithAttributedString(
+        NSAttributedString(string: text, attributes: attributes))
+      let dots = CTLineCreateWithAttributedString(
+        NSAttributedString(string: "…", attributes: attributes))
+      guard let clipped = CTLineCreateTruncatedLine(line, available, .middle, dots) else {
+        return available
+      }
+      return CGFloat(CTLineGetTypographicBounds(clipped, nil, nil, nil))
+    }
+
+    static func symbol(_ path: UserPrompt.Mention, font: UIFont) -> UIImage? {
+      UIImage(systemName: path.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
     }
   }
 
   final class TranscriptCollectionMentionChips: UIView {
-    struct Layout: Equatable {
-      let size: CGSize
-      let frames: [CGRect]
-
-      init?(_ paths: [UserPrompt.Mention], width: CGFloat, font: UIFont, scale: CGFloat) {
-        guard !paths.isEmpty else { return nil }
-        var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.extraSmall)
-        frames = paths.map { path in
-          let attributes: [NSAttributedString.Key: Any] = [.font: font]
-          let label = path.path.size(withAttributes: attributes)
-          let glyph = Self.symbol(path, font: font)?.size ?? .zero
-          let insets = glyph.width + 3 * Theme.Spacing.small
-          let available = max(0, width - insets)
-          let labelWidth =
-            label.width <= available
-            ? label.width
-            : Self.truncatedWidth(path.path, attributes: attributes, available: available)
-          let pixels = max(1, scale)
-          let cap = CGSize(
-            width: min(width, ceil((insets + labelWidth) * pixels) / pixels),
-            height: ceil(max(font.lineHeight, glyph.height) * pixels) / pixels + 2
-              * Theme.Spacing.tiny)
-          return CGRect(origin: cursor.place(cap), size: cap)
-        }
-        size = cursor.size
-      }
-
-      private static func truncatedWidth(
-        _ text: String, attributes: [NSAttributedString.Key: Any], available: CGFloat
-      ) -> CGFloat {
-        guard available > 0 else { return 0 }
-        let line = CTLineCreateWithAttributedString(
-          NSAttributedString(string: text, attributes: attributes))
-        let dots = CTLineCreateWithAttributedString(
-          NSAttributedString(string: "…", attributes: attributes))
-        guard let clipped = CTLineCreateTruncatedLine(line, available, .middle, dots) else {
-          return available
-        }
-        return CGFloat(CTLineGetTypographicBounds(clipped, nil, nil, nil))
-      }
-
-      static func symbol(_ path: UserPrompt.Mention, font: UIFont) -> UIImage? {
-        UIImage(systemName: path.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
-      }
-    }
-
     private var chips: [Chip] = []
 
     override init(frame: CGRect) {
@@ -74,7 +80,8 @@
     required init?(coder: NSCoder) { nil }
 
     func show(
-      _ paths: [UserPrompt.Mention], layout: Layout, font: UIFont, locale: Locale, mirrored: Bool
+      _ paths: [UserPrompt.Mention], layout: TranscriptCollectionPromptLayout, font: UIFont,
+      locale: Locale, mirrored: Bool
     ) {
       var label = UserPrompt.attachedPathLabel(paths)
       label.locale = locale
@@ -113,7 +120,7 @@
       func show(_ path: UserPrompt.Mention, font: UIFont, mirrored: Bool) {
         layer.cornerRadius = bounds.height / 2
         let edge = Theme.Spacing.small
-        icon.image = Layout.symbol(path, font: font)
+        icon.image = TranscriptCollectionPromptLayout.symbol(path, font: font)
         let size = icon.image?.size ?? .zero
         let iconWidth = min(size.width, max(0, bounds.width - 2 * edge))
         let iconX = mirrored ? bounds.width - edge - iconWidth : edge
@@ -134,8 +141,8 @@
     func placeMentions(
       _ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames
     ) {
-      guard let frame = frames.mentions,
-        let chips = frames.chips
+      guard case .mentions(let paths) = message.promptAccessory, let frame = frames.promptStrip,
+        let chips = frames.stripLayout
       else {
         clearMentions()
         return
@@ -147,7 +154,7 @@
       }
       view.frame = frame
       view.show(
-        message.promptMentions, layout: chips, font: style.captionFont, locale: style.locale,
+        paths, layout: chips, font: style.captionFont, locale: style.locale,
         mirrored: style.layoutDirection == .rightToLeft)
     }
 

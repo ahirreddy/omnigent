@@ -9,8 +9,8 @@
     var run: CGRect = .zero
     /// A prompt's bubble.
     var bubble: CGRect?
-    var mentions: CGRect?
-    var chips: TranscriptCollectionMentionChips.Layout?
+    var promptStrip: CGRect?
+    var stripLayout: TranscriptCollectionPromptLayout?
     /// An answer's "Worked for" line.
     var worked: CGRect?
     /// The message's own frame in the column: what a linked message's flash tints.
@@ -19,7 +19,7 @@
 
     init(
       role: TranscriptTableTextMessage.Role, runSize: CGSize,
-      metrics: TranscriptTableTextMetrics, chips: TranscriptCollectionMentionChips.Layout? = nil,
+      metrics: TranscriptTableTextMetrics, stripLayout: TranscriptCollectionPromptLayout? = nil,
       mirrored: Bool = false, workedHeight: CGFloat?
     ) {
       switch role {
@@ -35,17 +35,18 @@
         content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
         height = (bottom + Theme.Spacing.row).rounded(.up)
       case .user:
-        self.chips = chips
-        let innerWidth = max(runSize.width, chips?.size.width ?? 0)
+        self.stripLayout = stripLayout
+        let innerWidth = max(runSize.width, stripLayout?.size.width ?? 0)
         let bubbleWidth = innerWidth + 2 * Theme.Spacing.large
         let bubbleX =
           mirrored ? metrics.columnX : metrics.columnX + metrics.columnWidth - bubbleWidth
         let leading = bubbleX + Theme.Spacing.large
-        let gap = chips.map { $0.size.height + Theme.Spacing.small } ?? 0
-        if let chips {
-          mentions = CGRect(
-            x: leading + (mirrored ? innerWidth - chips.size.width : 0),
-            y: Theme.Spacing.bubbleVertical, width: chips.size.width, height: chips.size.height)
+        let gap = stripLayout.map { $0.size.height + Theme.Spacing.small } ?? 0
+        if let stripLayout {
+          promptStrip = CGRect(
+            x: leading + (mirrored ? innerWidth - stripLayout.size.width : 0),
+            y: Theme.Spacing.bubbleVertical, width: stripLayout.size.width,
+            height: stripLayout.size.height)
         }
         run = CGRect(
           origin: CGPoint(

@@ -12,6 +12,79 @@
   @Suite("Transcript collection text row input", .serialized)
   @MainActor
   struct TranscriptCollectionTextInputTests {
+    @Test(
+      "Uploaded files keep their current open and copy actions while their text stays selectable")
+    func historicalFileCards() throws {
+      var opened: [String] = []
+      let style = textRowStyle { values in
+        values.conversationActions.openAttachment = { opened.append($0.title) }
+      }
+      let file = Attachment(
+        id: "document", kind: .file, title: "Review notes.txt", reference: "notes/file")
+      let embedded = Attachment(id: "recording", kind: .audio, title: "Recording", isEmbedded: true)
+      var prompt = TranscriptFixture.user("review", "First **paragraph**.\n\nSecond paragraph.")
+      prompt.attachments = [file, embedded]
+      let (view, window) = try shownTextRow(prompt, style: style)
+      defer { window.close() }
+      let strip = try #require(view.fileCards)
+      let buttons = try #require(strip.accessibilityElements as? [TranscriptCollectionFileCard])
+      let first = try #require(buttons.first)
+      let last = try #require(buttons.last)
+      #expect(first.isEnabled && !last.isEnabled)
+      #expect(first.accessibilityLabel == file.cardLabel)
+      #expect(view.accessibilityElements?.first as? UIView === strip)
+      #expect(first.accessibilityHint == "Opens a preview")
+      #expect(first.accessibilityCustomActions?.first?.name == "Copy Reference")
+      #expect(strip.menu(at: first.center)?.children.first?.title == "Copy Reference")
+      #expect(strip.menu(at: last.center) == nil)
+      first.sendActions(for: .primaryActionTriggered)
+      #expect(opened == [file.title])
+      let message = try #require(style.message(for: textRow(prompt), version: 0))
+      #expect(
+        style.measuredHeight(of: message, width: textRowWidth) == view.idealHeight(at: textRowWidth)
+      )
+      try checkFilePromptText(view, strip: strip, cards: buttons)
+
+      prompt.attachments[0].title = "Revised notes.txt"
+      prompt.attachments.reverse()
+      view.show(textRow(prompt), version: 1, width: 210)
+      let reordered = try #require(strip.accessibilityElements as? [TranscriptCollectionFileCard])
+      #expect(reordered.last === first)
+      #expect(first.frame.minY >= last.frame.maxY)
+      first.sendActions(for: .primaryActionTriggered)
+      #expect(opened.last == "Revised notes.txt")
+      let bare = TranscriptFixture.user("another", "A plain prompt.")
+      view.show(textRow(bare), version: 0, width: textRowWidth)
+      #expect(view.fileCards == nil)
+      first.sendActions(for: .primaryActionTriggered)
+      #expect(opened.count == 2)
+      prompt.attachments[0].kind = .image
+      #expect(style.message(for: textRow(prompt), version: 2) == nil)
+    }
+
+    @Test("A reader on a historical file prompt stays at the same text when a new turn arrives")
+    func attachmentReaderAnchor() async throws {
+      let conversation = collectionSession(turns: 20)
+      let file = Attachment(
+        id: "report", kind: .file, title: "Report.pdf", reference: "files/report")
+      let index = try #require(conversation.state.rows.firstIndex { $0.id == "u18" })
+      conversation.state.rows[index].attachments = [file]
+      let screen = try await collectionScreen(conversation, renderer: .textKit)
+      defer { screen.window.close() }
+      let row = try #require(screen.controller.model.index(of: "u18"))
+      await screen.drag(
+        to: screen.controller.offsets.top(of: row) - screen.controller.insets.top + 12)
+      await screen.restUntilMeasured()
+      let anchor = try #require(screen.controller.readingAnchor())
+      #expect(anchor.id == "u18")
+      let view = try #require(
+        screen.controller.realizedHost(at: row) as? TranscriptCollectionTextView)
+      #expect(view.fileCards != nil)
+      conversation.append(TranscriptFixture.user("new-prompt", "One more change."))
+      await screen.settle()
+      #expect(screen.isReading(anchor))
+    }
+
     @Test("A referenced prompt keeps path labels and exact selectable text through reuse")
     func mentionedPrompt() throws {
       let style = textRowStyle()
@@ -22,7 +95,7 @@
       defer { window.close() }
       let paths = try #require(view.mentionChips)
       let run = try #require(view.runView)
-      let frame = try #require(view.frames?.mentions)
+      let frame = try #require(view.frames?.promptStrip)
       #expect(paths.accessibilityLabel == "Attached Sources/Main.swift, Tests")
       #expect(view.accessibilityElements?.first as? UIView === paths)
       #expect(view.accessibilityElements?.last as? UIView === run)
@@ -58,8 +131,8 @@
       defer { window.close() }
       view.show(textRow(row), version: 0, width: 240)
       let frames = try #require(view.frames)
-      let paths = try #require(frames.mentions)
-      let chips = try #require(frames.chips)
+      let paths = try #require(frames.promptStrip)
+      let chips = try #require(frames.stripLayout)
       let bubble = try #require(frames.bubble)
       #expect(chips.frames.count == 2)
       #expect(chips.frames[1].minY > chips.frames[0].maxY)
@@ -258,4 +331,52 @@
       await window.settle()
     }
   }
+  extension TranscriptCollectionTextInputTests {
+    @Test("File cards wrap within the mirrored bubble at accessibility text sizes")
+    func accessibleFileCardFrames() throws {
+      let style = textRowStyle {
+        $0.dynamicTypeSize = .accessibility2
+        $0.layoutDirection = .rightToLeft
+      }
+      var prompt = TranscriptFixture.user("audio", "Review the recordings.")
+      prompt.attachments = [
+        Attachment(
+          id: "recording", kind: .audio, title: "Edited recording", reference: "files/edited"),
+        Attachment(
+          id: "original", kind: .audio, title: "Original recording", reference: "files/original"),
+      ]
+      let (view, window) = try shownTextRow(prompt, style: style)
+      defer { window.close() }
+      let strip = try #require(view.fileCards)
+      let cards = try #require(strip.accessibilityElements as? [TranscriptCollectionFileCard])
+      let first = try #require(cards.first)
+      let last = try #require(cards.last)
+      #expect(first.frame.minY < last.frame.minY)
+      #expect(first.frame.maxX == strip.bounds.maxX && last.frame.maxX == strip.bounds.maxX)
+      #expect(cards.allSatisfy { strip.bounds.contains($0.frame) })
+      #expect(cards.compactMap(\.accessibilityLabel) == prompt.attachments.map(\.cardLabel))
+    }
+  }
+
+  @MainActor
+  private func checkFilePromptText(
+    _ view: TranscriptCollectionTextView, strip: UIView, cards: [TranscriptCollectionFileCard]
+  ) throws {
+    let run = try #require(view.runView)
+    run.beginSelecting(at: CGPoint(x: 20, y: run.raster.topInset + 8))
+    let editor = try #require(run.live)
+    editor.selectedRange = NSRange(location: 0, length: editor.attributedText.length)
+    #expect(editor.copiedText == "First paragraph.\nSecond paragraph.")
+    let strong = "First ".utf16.count
+    let font = try #require(
+      editor.attributedText.attribute(.font, at: strong, effectiveRange: nil) as? UIFont)
+    #expect(font.fontDescriptor.symbolicTraits.contains(.traitBold))
+    let frames = try #require(view.frames)
+    let bubble = try #require(frames.bubble)
+    #expect(bubble.contains(frames.run) && bubble.contains(strip.frame))
+    #expect(run.raster.size.usedWidth <= frames.run.width)
+    #expect(cards.allSatisfy { strip.bounds.contains($0.frame) })
+    run.endSelecting()
+  }
+
 #endif

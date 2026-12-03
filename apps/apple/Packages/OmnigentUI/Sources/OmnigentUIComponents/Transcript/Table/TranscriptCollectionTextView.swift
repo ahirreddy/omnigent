@@ -14,6 +14,7 @@
     private(set) var runView: MessageTextRunView?
     private(set) var prose: TranscriptCollectionLiveProse?
     private(set) var figures: TranscriptCollectionFigures?
+    var fileCards: TranscriptCollectionFileCards?
     var mentionChips: TranscriptCollectionMentionChips?
     let bubbleView = UIView()
     private(set) var workedLabel: UILabel?
@@ -179,7 +180,7 @@
       } else {
         workedLabel?.isHidden = true
       }
-      placeMentions(message, frames: frames)
+      placePromptStrip(message, frames: frames)
       updateAccessibilityOrder()
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
@@ -216,7 +217,7 @@
       prose?.removeFromSuperview()
       prose = nil
       clearFigures()
-      clearMentions()
+      clearPromptStrip()
       document = nil
       awaitedWidth = nil
       message = nil
@@ -371,7 +372,7 @@
       bubbleView.isHidden = true
       workedLabel?.isHidden = true
       clearFigures()
-      clearMentions()
+      clearPromptStrip()
       let editor = prose ?? TranscriptCollectionLiveProse(owner: self)
       if prose == nil {
         addSubview(editor)

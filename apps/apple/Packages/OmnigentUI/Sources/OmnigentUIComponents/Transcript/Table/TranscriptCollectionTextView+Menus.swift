@@ -7,8 +7,8 @@
   extension TranscriptCollectionTextView: UIContextMenuInteractionDelegate {
     func updateAccessibilityOrder() {
       guard let runView else { return }
-      if let mentionChips {
-        accessibilityElements = [mentionChips, runView]
+      if let strip = fileCards as UIView? ?? mentionChips {
+        accessibilityElements = [strip, runView]
       } else if let figures {
         accessibilityElements = [runView, figures, workedLabel].compactMap { $0 }.filter {
           !$0.isHidden
@@ -21,6 +21,11 @@
     func contextMenuInteraction(
       _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
+      if let fileCards, fileCards.frame.contains(location),
+        let menu = fileCards.menu(at: convert(location, to: fileCards))
+      {
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+      }
       if let runView, let copy = style.environment.values?.copyFileCitation {
         let point = runView.textPoint(convert(location, to: runView))
         if let path = runView.raster.fileAreas.first(where: { $0.rect.contains(point) })?.path {

@@ -18,6 +18,7 @@
     private(set) var layoutDirection = LayoutDirection.leftToRight
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var promptCommands: [SlashCommand] = []
+    private(set) var canOpenAttachments = false
     private(set) var bubble = UIColor.clear
     /// The bubble's color as resolved, which compares by value where `UIColor`s may not.
     private var bubbleColor: Color.Resolved?
@@ -85,17 +86,10 @@
           || values.layoutWidth != layoutWidth || values.layoutDirection != layoutDirection
           || values.locale != locale || maxWidth != self.maxWidth
           || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
+          || (values.conversationActions.openAttachment != nil) != canOpenAttachments
           || captionFont.pointSize != self.captionFont.pointSize
       else { return false }
-      if style != self.style {
-        let palette = MessageTextPalette(style)
-        self.palette = palette
-        rasterStyle = MessageTextRasterStyle(
-          codeSurface: palette.codeSurface.cgColor, codeHeader: palette.hover.cgColor,
-          separator: palette.separator.cgColor, border: palette.border.cgColor,
-          quoteBar: palette.tertiary.cgColor, link: palette.link.cgColor,
-          codeRadius: Theme.Radius.large)
-      }
+      if style != self.style { updatePalette(style) }
       self.cli = cli
       cliMessages = BoundedCache(limit: 256)
       self.style = style
@@ -106,6 +100,7 @@
       layoutDirection = values.layoutDirection
       locale = values.locale
       (self.maxWidth, promptCommands) = (maxWidth, values.promptCommands)
+      canOpenAttachments = values.conversationActions.openAttachment != nil
       self.bubbleColor = bubbleColor
       bubble = UIColor(Color(bubbleColor))
       self.captionFont = captionFont
@@ -114,6 +109,16 @@
       messages = [:]
       serial += 1
       return true
+    }
+
+    private func updatePalette(_ style: MessageTextStyle) {
+      let palette = MessageTextPalette(style)
+      self.palette = palette
+      rasterStyle = MessageTextRasterStyle(
+        codeSurface: palette.codeSurface.cgColor, codeHeader: palette.hover.cgColor,
+        separator: palette.separator.cgColor, border: palette.border.cgColor,
+        quoteBar: palette.tertiary.cgColor, link: palette.link.cgColor,
+        codeRadius: Theme.Radius.large)
     }
 
     /// Where a row `width` wide puts its message's column.
@@ -136,7 +141,7 @@
         ?? TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
       let drawn = made.flatMap { message in
         if message.usesProseEditor { return message.supportsProseEditor ? message : nil }
-        return Self.draws(message) || !message.promptMentions.isEmpty || message.hasTrailingFigures
+        return Self.draws(message) || message.promptAccessory != nil || message.hasTrailingFigures
           ? message : nil
       }
       messages[row.id] = (version, drawn)
@@ -304,12 +309,10 @@
     func frames(of message: TranscriptTableTextMessage, runSize size: CGSize, width: CGFloat)
       -> TranscriptCollectionTextFrames
     {
-      let chips = TranscriptCollectionMentionChips.Layout(
-        message.promptMentions, width: textWidth(of: message, width: width), font: captionFont,
-        scale: scale)
+      let strip = promptLayout(for: message, width: width)
       return TranscriptCollectionTextFrames(
-        role: message.role, runSize: size, metrics: metrics(width: width), chips: chips,
-        mirrored: chips != nil && layoutDirection == .rightToLeft,
+        role: message.role, runSize: size, metrics: metrics(width: width), stripLayout: strip,
+        mirrored: strip != nil && layoutDirection == .rightToLeft,
         workedHeight: message.role == .answer
           ? message.decoration.workedFor.map { _ in captionHeight } : nil)
     }
