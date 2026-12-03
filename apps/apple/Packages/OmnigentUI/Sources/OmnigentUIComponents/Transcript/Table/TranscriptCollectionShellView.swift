@@ -16,6 +16,9 @@
     private var styleSerial = -1
     private var clock: Task<Void, Never>?
     private let details = TranscriptCollectionHostedContent()
+    private var nativeDetails: MobileToolDetails?
+    private enum DetailFace { case unresolved, native, hosted }
+    private var detailFace = DetailFace.unresolved
     private var height: CGFloat = 0
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .native(.tools) }
@@ -57,7 +60,9 @@
       if shown?.id != next.id
         || (shown?.version != next.version && (!grouped || self.entry != entry))
       {
+        if self.entry?.id != entry.id { closeNativeDetails() }
         self.entry = entry
+        detailFace = .unresolved
         diff = entry.cardDiff
         presentation = TranscriptShellPresentation(entry, diff: diff?.summary)
         setCopyActions(entry)
@@ -90,24 +95,58 @@
         x: metrics.columnX, y: 0, width: metrics.columnWidth,
         height: header.idealHeight(width: metrics.columnWidth))
       if expanded {
-        let root = TranscriptShellDetails(
-          entry: entry, diff: diff, width: metrics.columnWidth,
-          environment: style.environment, disclosures: disclosures)
-        details.show(root, in: self, width: metrics.columnWidth) { [weak self] in
-          guard let self else { return }
-          self.placeDetails()
-          self.sizeChanged?(self)
-        }
+        showDetails(entry, width: metrics.columnWidth)
       } else {
+        nativeDetails?.removeFromSuperview()
         details.close()
       }
       placeDetails()
     }
 
+    private func showDetails(_ entry: ToolEntry, width: CGFloat) {
+      if detailFace == .unresolved {
+        detailFace = diff == nil && MobileToolDetails.supports(entry) ? .native : .hosted
+      }
+      if detailFace == .native, style.environment.values != nil {
+        if nativeDetails == nil {
+          details.close()
+          let content = MobileToolDetails(style: style, disclosures: disclosures)
+          content.sizeChanged = { [weak self] in self?.detailsChanged() }
+          nativeDetails = content
+        }
+        if let nativeDetails {
+          if nativeDetails.superview == nil { addSubview(nativeDetails) }
+          nativeDetails.show(entry, width: width)
+        }
+      } else {
+        closeNativeDetails()
+        let root = TranscriptShellDetails(
+          entry: entry, diff: diff, width: width, environment: style.environment,
+          disclosures: disclosures)
+        details.show(root, in: self, width: width) { [weak self] in self?.detailsChanged() }
+      }
+    }
+
+    private func closeNativeDetails() {
+      nativeDetails?.removeFromSuperview()
+      nativeDetails = nil
+    }
+
+    private func detailsChanged() {
+      placeDetails()
+      sizeChanged?(self)
+    }
+
     private func placeDetails() {
-      details.place(
-        at: CGPoint(x: header.frame.minX, y: header.frame.maxY), width: header.frame.width)
-      height = ceil(header.frame.maxY + details.height + (grouped ? 0 : Theme.Spacing.row))
+      let origin = CGPoint(x: header.frame.minX, y: header.frame.maxY)
+      let detailsHeight = expanded ? nativeDetails?.idealHeight ?? details.height : 0
+      if let nativeDetails {
+        nativeDetails.frame = CGRect(
+          origin: origin, size: CGSize(width: header.frame.width, height: detailsHeight))
+      } else {
+        details.place(at: origin, width: header.frame.width)
+      }
+      height = ceil(header.frame.maxY + detailsHeight + (grouped ? 0 : Theme.Spacing.row))
       if flashingRowID != nil { flashView?.frame = flashFrame }
     }
 

@@ -28,7 +28,8 @@
     /// Whether settled messages draw as text: the TextKit renderer, chat style, rich output.
     private(set) var isEnabled = false
     private(set) var wrapsCode = true
-    var unwrapCode: () -> Void = {}
+    var setCodeWrap: (Bool) -> Void = { _ in }
+    func unwrapCode() { setCodeWrap(false) }
     /// The display's pixels per point, which runs draw at.
     private(set) var scale: CGFloat = 0
     /// The layers' colors for drawn runs.

@@ -5,7 +5,7 @@
   /// One disclosure button. Its command stays on the first line when accessibility text needs
   /// a separate line for the elapsed time and status.
   final class TranscriptCollectionShellHeader: UIView {
-    let toggle = UIButton(type: .custom)
+    let toggle = TouchPrimaryActionButton(type: .custom)
     let fileButton = TranscriptToolFileButton(frame: .zero)
     private let column = UIStackView()
     private let commandLine = UIStackView()

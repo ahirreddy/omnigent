@@ -370,7 +370,7 @@
 
       func updateUIView(_ view: UIView, context: Context) {
         let preference = $wrapsCode
-        controller.textStyle.unwrapCode = { preference.wrappedValue = false }
+        controller.textStyle.setCodeWrap = { preference.wrappedValue = $0 }
         controller.environmentChanged(cellEnvironment(context.environment), wrapsCode: wrapsCode)
       }
     }
