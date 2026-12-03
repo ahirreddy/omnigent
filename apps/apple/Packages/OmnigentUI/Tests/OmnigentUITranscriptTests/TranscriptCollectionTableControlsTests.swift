@@ -22,6 +22,36 @@
       return (controls, window)
     }
 
+    private final class PresentationHost: UIHostingController<AnyView> {
+      var exported: UIDocumentPickerViewController?
+
+      override func present(
+        _ controller: UIViewController, animated: Bool, completion: (() -> Void)? = nil
+      ) {
+        if let picker = controller as? UIDocumentPickerViewController { exported = picker }
+        super.present(controller, animated: animated, completion: completion)
+      }
+    }
+
+    private func presentedTable() async throws
+      -> (MessageTextTableControls, InProcessWindow)
+    {
+      let conversation = collectionSession(turns: 0)
+      conversation.state.rows.insert(
+        TranscriptFixture.answer("grid", "| A | B |\n| --- | --- |\n| 1 | 2 |", responseID: "grid"),
+        at: 0)
+      let root = TableTranscriptView(
+        state: conversation.state, liveRows: nil, actions: .init(), scrollToLatestRequest: 0
+      )
+      .environment(\.messageTextRenderer, .textKit)
+      .environment(\.layoutWidth, .compact)
+      let host = PresentationHost(rootView: AnyView(root))
+      let window = try InProcessWindow(controller: host)
+      await window.settle()
+      let controls = try #require(window.views(MessageTextTableControls.self).first)
+      return (controls, window)
+    }
+
     @Test("Wide cells keep their space and each column keeps its alignment")
     func tableAlignedStops() {
       let columns = MessageTableColumns(
@@ -176,14 +206,14 @@
       "Both Download items offer the expected file in Files and release it afterwards",
       arguments: [false, true])
     func tableDownload(markdown: Bool) async throws {
-      let (controls, window) = try inlineTable()
+      let (controls, window) = try await presentedTable()
       defer { window.close() }
       let button = try #require(controls.buttons[.download])
       let items = try #require(button.menu?.children as? [UIAction])
       button.sendAction(try #require(markdown ? items.last : items.first))
       await window.settle()
-      let picker = try #require(
-        window.controller.presentedViewController as? UIDocumentPickerViewController)
+      let host = try #require(window.controller as? PresentationHost)
+      let picker = try #require(host.exported)
       let url = try #require((picker.delegate as? MessageTextExportFile)?.url)
       #expect(url.lastPathComponent == (markdown ? "table.md" : "table.csv"))
       let bytes = try String(contentsOf: url, encoding: .utf8)
