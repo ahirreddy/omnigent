@@ -38,14 +38,15 @@
 
     private func imageScreen(
       _ source: String, alt: String = "A chart", links: WorkspaceFileLinks? = nil,
-      viewer: WorkspaceFileLinks? = nil
+      viewer: WorkspaceFileLinks? = nil, direction: LayoutDirection = .leftToRight
     )
       -> OffscreenWindow<AnyView>
     {
       transcriptScreen(
         MarkdownImageView(source: source, alt: alt)
           .environment(\.workspaceImageLinks, links)
-          .environment(\.workspaceFileLinks, viewer ?? links))
+          .environment(\.workspaceFileLinks, viewer ?? links)
+          .environment(\.layoutDirection, direction))
     }
 
     @Test(
@@ -66,15 +67,22 @@
         screen = imageScreen("data:image/png;base64,\(Self.pixelBase64)")
       }
       defer { screen.close() }
-      try await letTasksRun(screen)
+      #expect(await screen.waitUntil { control("chat-image-preview", on: screen) != nil })
       #expect(try !screen.shows("A chart"))
       let preview = try #require(control("chat-image-preview", on: screen))
-      #expect(control("chat-image-save", on: screen) != nil)
+      let save = try #require(control("chat-image-save", on: screen))
+      let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: output) }
+      SystemSideEffects.answer(panel: .OK, panelURL: output)
+      try screen.click(save)
+      #expect(await screen.waitUntil { FileManager.default.fileExists(atPath: output.path) })
+      #expect(try Data(contentsOf: output) == pixel)
       try screen.click(preview)
-      #expect(MainLoop.settle(until: { screen.window.attachedSheet != nil }))
-      _ = try MainLoop.settle(until: { try screen.shows("Done") })
-      for title in ["Save Image…", "Zoom Out", "Fit to Window", "Zoom In", "Done"] {
-        #expect(try screen.shows(title), "\(title)")
+      let sheet = try #require(screen.window.attachedSheet as? MacChatImagePanel)
+      #expect(sheet.title == "A chart")
+      let controls = screen.allViews.compactMap { $0 as? NSButton }
+      for label in ["Save Image…", "Zoom Out", "Fit to Window", "Zoom In"] {
+        #expect(controls.contains { $0.accessibilityLabel() == label })
       }
       try screen.click(try #require(control("chat-image-done", on: screen)))
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
@@ -225,40 +233,55 @@
         links: links(readImage: {
           read.append($0)
           return bytes
-        }))
+        }), direction: .rightToLeft)
       defer { screen.close() }
-      try await letTasksRun(screen)
+      #expect(await screen.waitUntil { control("chat-image-save", on: screen) != nil })
       #expect(read == ["images/p.png"])
       #expect(try !screen.shows("A chart"))
-      #expect(control("chat-image-preview", on: screen) != nil)
-      #expect(control("chat-image-save", on: screen) != nil)
+      let preview = try #require(control("chat-image-preview", on: screen))
+      let save = try #require(control("chat-image-save", on: screen))
+      #expect(save.x < preview.x)
     }
 
-    /// The native button when exposed. Offscreen SwiftUI hosts expose focus frames even when
-    /// they omit the accessibility subtree. The preview leads Save and Done is the trailing action.
     private func control(_ id: String, on screen: OffscreenWindow<AnyView>) -> CGPoint? {
-      let frames = screen.controlFrames
-      let window = screen.activeWindow
-      guard let content = window.contentView else { return nil }
-      for view in screen.allViews {
-        let title = (view as? NSButton)?.title
-        if view.accessibilityIdentifier() == id || (id == "chat-image-done" && title == "Done") {
-          let rect = view.convert(view.bounds, to: content)
-          return CGPoint(x: rect.midX, y: rect.midY)
-        }
-      }
-      if id == "chat-image-done" {
-        guard window === screen.window.attachedSheet, (try? screen.shows("Done")) == true else {
-          return nil
-        }
-        return frames.max { $0.midX < $1.midX }.map { CGPoint(x: $0.midX, y: $0.midY) }
-      }
-      guard frames.count == 2, let preview = frames.min(by: { $0.midX < $1.midX }),
-        let save = frames.max(by: { $0.midX < $1.midX }), preview.maxX <= save.minX
+      guard let content = screen.activeWindow.contentView,
+        let button = screen.allViews.compactMap({ $0 as? NSButton }).first(where: {
+          $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor
+        })
       else { return nil }
-      guard id == "chat-image-preview" || id == "chat-image-save" else { return nil }
-      let rect = id == "chat-image-preview" ? preview : save
+      let rect = button.convert(button.bounds, to: content)
       return CGPoint(x: rect.midX, y: rect.midY)
+    }
+
+    @Test("A reused preview clears the old photo and ignores a superseded image read")
+    func reusedImage() async throws {
+      let bytes = pixel
+      var resume: CheckedContinuation<Data, Never>?
+      defer { resume?.resume(returning: bytes) }
+      func content(_ id: String) -> AnyView {
+        AnyView(
+          LoadedImageView(id: id, alt: id) {
+            if id == "pending" { return await withCheckedContinuation { resume = $0 } }
+            return bytes
+          } unavailable: {
+            Text($0)
+          })
+      }
+      let screen = OffscreenWindow(content("first"), width: 320, height: 160)
+      defer { screen.close() }
+      #expect(await screen.waitUntil { control("chat-image-preview", on: screen) != nil })
+      try screen.click(try #require(control("chat-image-preview", on: screen)))
+      #expect(screen.window.attachedSheet?.title == "first")
+      screen.host.rootView = content("pending")
+      #expect(await screen.waitUntil { resume != nil && screen.window.attachedSheet == nil })
+      #expect(control("chat-image-save", on: screen) == nil)
+      screen.host.rootView = content("latest")
+      #expect(await screen.waitUntil { control("chat-image-preview", on: screen) != nil })
+      resume?.resume(returning: Data())
+      resume = nil
+      try await letTasksRun(screen)
+      try screen.click(try #require(control("chat-image-preview", on: screen)))
+      #expect(screen.window.attachedSheet?.title == "latest")
     }
 
     @Test("A slow image shows its placeholder while it loads")

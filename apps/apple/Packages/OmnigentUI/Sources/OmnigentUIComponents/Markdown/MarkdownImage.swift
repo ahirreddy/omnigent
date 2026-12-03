@@ -136,9 +136,7 @@ struct MarkdownImageView: View {
   }
 }
 
-/// An image whose bytes `load` reads, sized to fit the column (at most 256 points tall, as on
-/// the web); click to open it in ``ImageLightbox``. It holds a placeholder while it loads and
-/// draws `unavailable` with the reason when it cannot be shown.
+/// An inline image with an original-size preview and a caller-provided load failure view.
 struct LoadedImageView<Unavailable: View>: View {
   /// Identifies the bytes: a new id loads again.
   let id: String
@@ -146,12 +144,17 @@ struct LoadedImageView<Unavailable: View>: View {
   var suggestedName: String?
   let load: @MainActor () async throws -> Data
   @ViewBuilder let unavailable: (String) -> Unavailable
-  @State private var phase = Phase.loading
-  @State private var showsLightbox = false
+  @State private var result: (id: String, phase: Phase)?
+  #if !os(macOS)
+    @State private var showsLightbox = false
+  #endif
 
   private enum Phase {
-    case loading
-    case loaded(Image, CGSize, ChatImageExport?)
+    #if os(macOS)
+      case loaded(MacChatPhoto)
+    #else
+      case loaded(Image, CGSize, ChatImageExport?)
+    #endif
     case failed(String)
   }
 
@@ -161,54 +164,71 @@ struct LoadedImageView<Unavailable: View>: View {
   }
 
   @ViewBuilder private var content: some View {
-    switch phase {
-    case .loading:
+    if let result, result.id == id {
+      switch result.phase {
+      #if os(macOS)
+        case .loaded(let photo): MacMarkdownImagePreview(photo: photo, title: alt)
+      #else
+        case .loaded(let image, let size, let document):
+          HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
+            Button {
+              showsLightbox = true
+            } label: {
+              image.resizable().scaledToFit()
+                .frame(maxWidth: min(size.width, 560), maxHeight: 256, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click to enlarge")
+            .accessibilityLabel(alt.isEmpty ? "Image" : alt)
+            .accessibilityHint("Opens the image larger")
+            .accessibilityIdentifier("chat-image-preview")
+            if let document {
+              SaveChatImageButton(document: document).labelStyle(.iconOnly).buttonStyle(.bordered)
+            }
+          }
+          .sheet(isPresented: $showsLightbox) {
+            ImageLightbox(image: image, size: size, title: alt, document: document)
+          }
+      #endif
+      case .failed(let reason):
+        unavailable(reason)
+      }
+    } else {
       RoundedRectangle(cornerRadius: Theme.Radius.small)
         .fill(ThemeColor.hover)
         .frame(width: 160, height: 120)
         .overlay { ProgressView().controlSize(.small) }
         .accessibilityLabel("Loading image \(alt)")
-    case .loaded(let image, let size, let document):
-      HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
-        Button {
-          showsLightbox = true
-        } label: {
-          image.resizable().scaledToFit()
-            .frame(maxWidth: min(size.width, 560), maxHeight: 256, alignment: .leading)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
-            .frame(minWidth: 28, minHeight: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Click to enlarge")
-        .accessibilityLabel(alt.isEmpty ? "Image" : alt)
-        .accessibilityHint("Opens the image larger")
-        .accessibilityIdentifier("chat-image-preview")
-        if let document {
-          SaveChatImageButton(document: document).labelStyle(.iconOnly).buttonStyle(.bordered)
-        }
-      }
-      .sheet(isPresented: $showsLightbox) {
-        ImageLightbox(image: image, size: size, title: alt, document: document)
-      }
-    case .failed(let reason):
-      unavailable(reason)
     }
   }
 
   private func read() async {
     do {
       let data = try await load()
-      guard let decoded = WorkspacePlatform.image(from: data) else {
-        throw WorkspaceImageError.notAnImage
-      }
       try Task.checkCancellation()
-      phase = .loaded(
-        decoded.image, decoded.size, ChatImageExport(data: data, suggestedName: suggestedName))
+      #if os(macOS)
+        let image = try await MacChatPhoto.preview(from: data)
+        try Task.checkCancellation()
+        result = (id, .loaded(MacChatPhoto(data: data, image: image, suggestedName: suggestedName)))
+      #else
+        guard let decoded = WorkspacePlatform.image(from: data) else {
+          throw WorkspaceImageError.notAnImage
+        }
+        try Task.checkCancellation()
+        result = (
+          id,
+          .loaded(
+            decoded.image, decoded.size, ChatImageExport(data: data, suggestedName: suggestedName))
+        )
+      #endif
     } catch is CancellationError {
       // Scrolled away mid-read; the next appearance reads again.
     } catch {
-      phase = .failed(error.localizedDescription)
+      guard !Task.isCancelled else { return }
+      result = (id, .failed(error.localizedDescription))
     }
   }
 }
