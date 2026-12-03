@@ -42,7 +42,7 @@ struct ServerWindowRootTests {
 
   /// Awaits rather than spinning the run loop: a test on the main actor must give it up for
   /// the window's tasks to run in the hosted process.
-  private func waitFor(
+  func waitFor(
     _ condition: () -> Bool, seconds: Double = 10
   ) async throws -> Bool {
     let deadline = Date(timeIntervalSinceNow: seconds)
@@ -124,7 +124,7 @@ struct ServerWindowRootTests {
     let (screen, binding) = open(on: demoURL, scratch: scratch)
     let registry = scratch.desktop.registry
     #expect(try await waitFor { registry.entry(binding.id.instance) != nil })
-    screen.close()
+    screen.window.close()
     #expect(try await waitFor { registry.entry(binding.id.instance) == nil })
   }
 

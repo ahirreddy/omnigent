@@ -56,6 +56,29 @@
       #expect(sceneRequests.isEmpty)
     }
 
+    @Test func replacingAWindowKeepsTheNewContentRegistered() {
+      let registry = ServerWindowRegistry()
+      let id = ServerWindowID.newWindow(serverURL: URL(string: "https://example.test"))
+      let first = OffscreenWindow(Color.clear, width: 240, height: 180)
+      defer { first.close() }
+      let second = OffscreenWindow(Color.clear, width: 240, height: 180)
+      defer { second.close() }
+      let previous = UUID()
+      var routes: [DeepLinkRoute] = []
+      registry.attach(first.window, to: id.instance)
+      registry.registerContent(previous, for: id.instance) { _ in Issue.record("Detached route") }
+      registry.attach(second.window, to: id.instance)
+      registry.registerContent(UUID(), for: id.instance) { routes.append($0) }
+      registry.update(id, isReady: true, viewedSessionID: nil, unreadCount: 0)
+      registry.suspendContent(previous, for: id.instance)
+      first.window.close()
+      #expect(registry.entry(id.instance)?.isReady == true)
+      registry.deliver(.home, to: id.instance)
+      #expect(routes == [.home])
+      second.window.close()
+      #expect(registry.entry(id.instance) == nil)
+    }
+
     private final class MinimizedWindow: NSWindow {
       private(set) var restoreRequests = 0
       override var isMiniaturized: Bool { restoreRequests == 0 }
@@ -77,7 +100,6 @@
       let attachment = ServerWindowAttachment.Attachment(frame: .zero)
       window.contentView = attachment
       attachment.bind(id.instance, to: registry)
-      defer { attachment.unbind() }
       router.showSettings(in: id.instance)
       router.showSettings(in: id.instance)
       #expect(window.restoreRequests == 1)

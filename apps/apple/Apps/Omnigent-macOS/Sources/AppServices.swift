@@ -52,6 +52,7 @@ final class AppServices {
   let browserTabs: BrowserTabHost
   /// Saves and restores each window's tabs; `nil` when Application Support is unavailable.
   let tabPersistence: TabPersistence?
+  @ObservationIgnored private var windowWorkspaces: [UUID: ServerWindowWorkspace] = [:]
   /// Scene focus can be empty while AppKit's titlebar is the first responder.
   private var windowTabCommands: [UUID: @MainActor () -> TabCommandActions?] = [:]
 
@@ -136,6 +137,7 @@ final class AppServices {
     tabPersistence = Self.openTabs(
       directory: defaults.string(forKey: Self.tabsDirectoryKey), isDemo: isDemo, logger: logger,
       applicationSupport: applicationSupportTabs)
+    desktop.registry.windowDidClose = { [weak self] instance in self?.windowClosed(instance) }
   }
 
   /// The saved tabs under Application Support.
@@ -169,6 +171,13 @@ final class AppServices {
     flushDrafts()
   }
 
+  func workspace(for instance: UUID) -> ServerWindowWorkspace {
+    if let owned = windowWorkspaces[instance] { return owned }
+    let owned = ServerWindowWorkspace()
+    windowWorkspaces[instance] = owned
+    return owned
+  }
+
   /// Registers the window's tab menu while the connected content is visible.
   func tabContext(for window: UUID, settings: SettingsNavigator) -> TabWindowContext {
     TabWindowContext(
@@ -188,6 +197,7 @@ final class AppServices {
   func windowClosed(_ window: UUID) {
     windowTabCommands[window] = nil
     guard !isTerminating else { return }
+    windowWorkspaces[window] = nil
     tabPersistence?.windowClosed(window)
     browserTabs.windowClosed(window)
   }

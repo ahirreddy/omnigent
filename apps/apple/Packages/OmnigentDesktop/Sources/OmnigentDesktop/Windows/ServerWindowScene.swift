@@ -79,6 +79,12 @@ extension View {
         unreadCount: unreadCount, actions: actions, onRoute: onRoute))
   }
 
+  /// Associates loading content with its server window before routing becomes available.
+  public func serverWindowLifetime(_ instance: UUID, registry: ServerWindowRegistry) -> some View {
+    background(
+      ServerWindowAttachment(instance: instance, registry: registry).frame(width: 0, height: 0))
+  }
+
   /// Persists the window frame under an `NSWindow` autosave name, so the next window opens where
   /// the last one was even when the user has macOS close windows on quit (which skips SwiftUI
   /// restoration). AppKit lets one open window hold a name; later windows cascade normally.
@@ -100,23 +106,22 @@ struct ServerWindowModifier: ViewModifier {
   let actions: ServerWindowActions
   let onRoute: (DeepLinkRoute) -> Void
 
+  @State private var registration = UUID()
   @Environment(\.openWindow) private var openWindow
 
   func body(content: Content) -> some View {
     let registry = desktop.registry
     content
-      .background(
-        ServerWindowAttachment(instance: id.instance, registry: registry).frame(width: 0, height: 0)
-      )
+      .serverWindowLifetime(id.instance, registry: registry)
       .focusedSceneValue(\.serverWindow, FocusedServerWindow(id: id, actions: actions))
       .onAppear {
         // Routes reach the window through the registry, not an observed redraw that can be missed.
-        registry.setRouteHandler(for: id.instance, onRoute)
+        registry.registerContent(registration, for: id.instance, onRoute)
         report()
         let openWindow = openWindow
         desktop.router.attachWindowOpener { openWindow(value: $0) }
       }
-      .onDisappear { registry.remove(id.instance) }
+      .onDisappear { registry.suspendContent(registration, for: id.instance) }
       .onChange(of: id) { report() }
       .onChange(of: isReady) { report() }
       .onChange(of: viewedSessionID) { report() }

@@ -1,3 +1,4 @@
+import AppKit
 public import Foundation
 public import Observation
 
@@ -32,7 +33,10 @@ public final class ServerWindowRegistry {
   @ObservationIgnored private let reportIssue: DesktopIssueReporter
   @ObservationIgnored private var lastUnreadTotal = 0
   @ObservationIgnored private var routeHandlers: [UUID: (DeepLinkRoute) -> Void] = [:]
-  @ObservationIgnored var attachments: [UUID: ServerWindowAttachment.Reference] = [:]
+  @ObservationIgnored private var mountedContent: [UUID: UUID] = [:]
+  /// Runs when AppKit closes the server window, including while its content is unmounted.
+  @ObservationIgnored public var windowDidClose: (UUID) -> Void = { _ in }
+  @ObservationIgnored private(set) var windows: [UUID: AppKitServerWindow] = [:]
   /// The windows' Settings pages, for Omnigent > Settings and the menu bar.
   @ObservationIgnored let settingsPages = WindowSettingsPages()
 
@@ -82,12 +86,47 @@ public final class ServerWindowRegistry {
     applyPendingRoute(for: instance)
   }
 
+  func attach(_ window: NSWindow, to instance: UUID) {
+    guard windows[instance]?.window !== window else { return }
+    let owner = AppKitServerWindow(window, instance: instance, registry: self)
+    windows[instance] = owner
+    owner.reportFocus()
+  }
+
+  func closed(_ window: AppKitServerWindow, instance: UUID) {
+    guard windows[instance] === window else { return }
+    windows[instance] = nil
+    remove(instance)
+    windowDidClose(instance)
+  }
+
+  func registerContent(
+    _ owner: UUID, for instance: UUID, _ handler: @escaping (DeepLinkRoute) -> Void
+  ) {
+    mountedContent[instance] = owner
+    setRouteHandler(for: instance, handler)
+  }
+
+  func suspendContent(_ owner: UUID, for instance: UUID) {
+    guard mountedContent[instance] == owner else { return }
+    mountedContent[instance] = nil
+    guard windows[instance]?.window != nil else {
+      remove(instance)
+      return
+    }
+    routeHandlers[instance] = nil
+    guard let index = entries.firstIndex(where: { $0.id.instance == instance }) else { return }
+    entries[index].isReady = false
+    entries[index].viewedSessionID = nil
+  }
+
   /// Forgets a closed window and any route waiting for it.
   /// - Parameter instance: The window's instance.
   public func remove(_ instance: UUID) {
     entries.removeAll { $0.id.instance == instance }
     pendingRoutes[instance] = nil
     routeHandlers[instance] = nil
+    mountedContent[instance] = nil
     settingsPages.remove(instance)
     if keyWindow == instance { keyWindow = nil }
     publishUnreadTotal()

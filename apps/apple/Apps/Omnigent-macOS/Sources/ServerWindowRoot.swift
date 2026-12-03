@@ -27,22 +27,33 @@ struct ServerWindowRoot: View {
     var updater: SparkleUpdater?
   #endif
 
-  @State private var session: ServerSession?
-  @State private var selection: SidebarDestination?
-  @State private var showsCoreDebug = false
-  /// The window's Settings page: whether it shows, and at which category.
-  @State private var settings = SettingsNavigator()
+  let workspace: ServerWindowWorkspace
+  @State private var configured = false
   @Environment(\.openWindow) private var openWindow
   @Environment(\.appearsActive) private var appearsActive
+
+  init(id: Binding<ServerWindowID>, services: AppServices) {
+    _id = id
+    self.services = services
+    workspace = services.workspace(for: id.wrappedValue.instance)
+  }
+
+  #if OMNIGENT_CHROMIUM
+    init(id: Binding<ServerWindowID>, services: AppServices, updater: SparkleUpdater?) {
+      self.init(id: id, services: services)
+      self.updater = updater
+    }
+  #endif
 
   private var desktop: DesktopController { services.desktop }
 
   var body: some View {
     Group {
-      if let session {
+      if let session = workspace.session {
         window(session)
       } else {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+          .serverWindowLifetime(id.instance, registry: desktop.registry)
       }
     }
     .appearanceSettings(services.theme)
@@ -65,7 +76,7 @@ struct ServerWindowRoot: View {
   private func window(_ session: ServerSession) -> some View {
     let isReady = Self.isReady(session, boundTo: id.serverURL)
     return ServerRootView(
-      session: session, selection: $selection,
+      session: session, selection: Bindable(workspace).selection,
       // Under Settings nobody is reading the chat, so its turns notify.
       isWindowFocused: appearsActive && !settings.isPresented,
       openInNewWindow: { sessionID in openNewWindow(on: sessionID) },
@@ -82,21 +93,21 @@ struct ServerWindowRoot: View {
     // Before the rest, so only the window's content and its Settings keep the look: the
     // modifiers below still read the window's real state (the key-window registry does).
     .keepsActiveLook()
-    .sheet(isPresented: $showsCoreDebug) {
+    .sheet(isPresented: Bindable(workspace).showsCoreDebug) {
       CoreDebugView()
         .environment(session.connection)
         .frame(minWidth: 720, minHeight: 600)
         .toolbar {
           ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { showsCoreDebug = false }
+            Button("Done") { workspace.showsCoreDebug = false }
           }
         }
     }
-    .focusedSceneValue(\.coreDebug, CoreDebugToggle { showsCoreDebug.toggle() })
+    .focusedSceneValue(\.coreDebug, CoreDebugToggle { workspace.showsCoreDebug.toggle() })
     // The selection, the badge and the selected tab are read where they are reported: a body
     // that reads them here builds the whole window again on every session and tab switch.
     .serverWindow(
-      $id, desktop: desktop, selection: $selection,
+      $id, desktop: desktop, selection: Bindable(workspace).selection,
       status: { shown in status(session, showing: shown) },
       onRoute: { route in follow(route, in: session, settings: settings) }
     )
@@ -111,7 +122,6 @@ struct ServerWindowRoot: View {
     )
     .windowFrameAutosave()
     .background { UnsavedEditsWindowAccessor(session: session).frame(width: 0, height: 0) }
-    .onDisappear { services.windowClosed(id.instance) }
     .onChange(of: id.serverURL) { _, url in
       // Back on the server list: show the servers connected to since the window opened.
       if url == nil { session.signIn.directory = services.serverDirectory() }
@@ -122,10 +132,15 @@ struct ServerWindowRoot: View {
   /// Creates the window's session once and binds its sign-in to the window.
   /// - Returns: The window's session.
   private func start() -> ServerSession {
-    if let session { return session }
+    if let session = workspace.session {
+      if !configured { configure(session) }
+      configured = true
+      return session
+    }
     let session = services.makeServerSession()
     configure(session)
-    self.session = session
+    configured = true
+    workspace.session = session
     let localServer = desktop.localServer
     guard localServer.capability.isAvailable else { return session }
     if Self.resumesLocalServer(
@@ -141,6 +156,7 @@ struct ServerWindowRoot: View {
   /// Binds a new session's sign-in to this window and the app's services.
   func configure(_ session: ServerSession) {
     session.signIn.directory = services.serverDirectory()
+    let openWindow = openWindow
     session.signIn.localSetup = LocalServerSetup(
       manager: desktop.localServer, showLogs: { openWindow(id: LocalServerLogsWindow.id) })
     session.connection.sessionList.thisMachineHostID = { [services, server = desktop.localServer] in
@@ -152,19 +168,23 @@ struct ServerWindowRoot: View {
         return nil
       }
     }
-    session.signIn.forgetServer = { [services] url in
+    session.signIn.forgetServer = { [weak session, services] url in
       if let url = URL(string: url) { services.recentServers.forget(url) }
-      session.signIn.directory = services.serverDirectory()
+      session?.signIn.directory = services.serverDirectory()
     }
-    session.signIn.onServerChange = { url in
+    let binding = $id
+    session.signIn.onServerChange = { [weak workspace] url in
+      let current = binding.wrappedValue
       guard let url else {
-        selection = nil
-        id = id.rebound(to: nil)
+        workspace?.selection = nil
+        binding.wrappedValue = current.rebound(to: nil)
         return
       }
-      if !Self.sameServer(id.serverURL, url) { id = id.rebound(to: url) }
+      if !Self.sameServer(current.serverURL, url) {
+        binding.wrappedValue = current.rebound(to: url)
+      }
     }
-    session.signIn.onSignedIn = { server in
+    session.signIn.onSignedIn = { [services] server in
       guard let url = URL(string: server.baseUrl) else {
         services.logger.error(
           "Signed in to an unparseable server URL: \(server.baseUrl, privacy: .public)")
@@ -172,43 +192,6 @@ struct ServerWindowRoot: View {
       }
       Task { await services.didConnect(to: url) }
     }
-  }
-
-  /// The server's display name ("This Mac" for a loopback server, never `127.0.0.1`).
-  static func title(_ session: ServerSession, boundTo serverURL: URL?) -> String {
-    if let server = session.connection.connectedServer {
-      return ExecutionContext.serverDisplayName(name: server.serverName, baseURL: server.baseUrl)
-    }
-    guard let url = serverURL else { return "Omnigent" }
-    return ExecutionContext.serverDisplayName(name: nil, baseURL: url.absoluteString)
-  }
-
-  /// The sidebar's server switcher: known servers, switching this window in place, connecting
-  /// another server (the server picker) and Settings.
-  /// - Parameters:
-  ///   - session: The window's session.
-  ///   - openSettingsAt: Opens Settings at a server's pane.
-  /// - Returns: The switcher's contents and actions.
-  func serverSwitching(
-    _ session: ServerSession, openSettingsAt: OpenSettingsDestinationAction
-  ) -> ServerSwitching {
-    ServerSwitching(
-      servers: services.knownServers(), organizationServers: services.organizationServers(),
-      switchTo: { url in
-        guard !Self.sameServer(id.serverURL, url) else { return }
-        session.connection.disconnect()
-        selection = nil
-        id = id.rebound(to: url)
-      },
-      addServer: {
-        session.connection.disconnect()
-        selection = nil
-        id = id.rebound(to: nil)
-      },
-      openSettings: {
-        // This window's server, not the first signed-in one.
-        openSettingsAt(.server(url: session.connection.supervisedServerURL, pane: nil))
-      })
   }
 
   func actions(_ session: ServerSession) -> ServerWindowActions {
@@ -347,7 +330,8 @@ extension ServerWindowRoot {
   /// Puts the Settings page over the window's content.
   private var settingsHost: some ViewModifier {
     WindowSettingsHost(
-      settings: settings, selection: $selection, window: id.instance, desktop: desktop,
+      settings: settings, selection: Bindable(workspace).selection, window: id.instance,
+      desktop: desktop,
       page: settingsPage(settings))
   }
 }

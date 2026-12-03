@@ -279,7 +279,7 @@ public final class DesktopRouter {
   }
 
   private func present(_ id: ServerWindowID) {
-    if registry.attachments[id.instance]?.attachment?.present() != true {
+    if registry.windows[id.instance]?.present() != true {
       openWindow?(id)
     }
   }
