@@ -49,11 +49,15 @@ struct DiffView: View {
       .padding(.trailing, Theme.Spacing.small)
       .padding(.vertical, Theme.Spacing.extraSmall)
       Divider().opacity(0.6)
-      if wrapsLines {
-        lines
-      } else {
-        SidewaysScrollView { lines }
-      }
+      #if os(macOS)
+        MacToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
+      #else
+        if wrapsLines {
+          lines
+        } else {
+          SidewaysScrollView { lines }
+        }
+      #endif
       if diff.lines.count > maxLines {
         if let showAll {
           ShowAllButton(hidden: diff.lines.count - maxLines, action: showAll)
@@ -69,37 +73,39 @@ struct DiffView: View {
     }
   }
 
-  private var lines: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(diff.lines.prefix(maxLines).enumerated()), id: \.offset) { _, line in
-        Text(verbatim: line.text.isEmpty ? " " : line.text)
-          .font(codeFont)
-          .foregroundStyle(foreground(line.kind))
-          .padding(.horizontal, Theme.Spacing.medium)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(background(line.kind))
+  #if !os(macOS)
+    private var lines: some View {
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(diff.lines.prefix(maxLines).enumerated()), id: \.offset) { _, line in
+          Text(verbatim: line.text.isEmpty ? " " : line.text)
+            .font(codeFont)
+            .foregroundStyle(foreground(line.kind))
+            .padding(.horizontal, Theme.Spacing.medium)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(background(line.kind))
+        }
+      }
+      .textSelection(.enabled)
+      .padding(.vertical, Theme.Spacing.small)
+    }
+
+    private func foreground(_ kind: DiffLineKind) -> ThemeColor {
+      switch kind {
+      case .added: ThemeColor.diffAdded
+      case .removed: ThemeColor.diffRemoved
+      case .header: ThemeColor.secondary
+      case .context: ThemeColor.primary
       }
     }
-    .textSelection(.enabled)
-    .padding(.vertical, Theme.Spacing.small)
-  }
 
-  private func foreground(_ kind: DiffLineKind) -> ThemeColor {
-    switch kind {
-    case .added: ThemeColor.diffAdded
-    case .removed: ThemeColor.diffRemoved
-    case .header: ThemeColor.secondary
-    case .context: ThemeColor.primary
+    private func background(_ kind: DiffLineKind) -> ThemeColor {
+      switch kind {
+      case .added: ThemeColor.diffAdded.opacity(0.1)
+      case .removed: ThemeColor.diffRemoved.opacity(0.1)
+      case .header, .context: ThemeColor.system(.clear)
+      }
     }
-  }
-
-  private func background(_ kind: DiffLineKind) -> ThemeColor {
-    switch kind {
-    case .added: ThemeColor.diffAdded.opacity(0.1)
-    case .removed: ThemeColor.diffRemoved.opacity(0.1)
-    case .header, .context: ThemeColor.system(.clear)
-    }
-  }
+  #endif
 }
 
 /// A run of tool calls. One call renders alone; several share a container whose header names

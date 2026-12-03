@@ -128,6 +128,120 @@
       #expect(try wrapped.shows("+line 0"))
     }
 
+    @Test("A diff keeps an exact multiline selection across wrapping and copies its entire patch")
+    func diffSelectionAndCopy() throws {
+      let lines: [DiffSummary.Line] = [
+        .init(kind: .header, text: "@@ changes @@"), .init(kind: .removed, text: "-old 🧪"),
+        .init(kind: .added, text: "+new value"), .init(kind: .context, text: ""),
+        .init(kind: .context, text: " omitted context"),
+      ]
+      let diff = DiffSummary(files: ["sample.swift"], added: 1, removed: 1, lines: lines)
+      let screen = OffscreenWindow(
+        DiffView(diff: diff, maxLines: 4, codeFont: .system(size: 19, design: .monospaced)),
+        width: 370, height: 220)
+      defer { screen.close() }
+      let text = try #require(
+        screen.allViews.compactMap { $0 as? NSTextView }.first {
+          $0.accessibilityIdentifier() == "transcript-diff-lines"
+        })
+      #expect(text.isSelectable && !text.isEditable)
+      #expect(text.accessibilityValue() == text.string)
+      #expect(text.string == lines.prefix(4).map(\.text).joined(separator: "\n"))
+      let value = unsafe text.attributedString().attribute(.font, at: 0, effectiveRange: nil)
+      let font = try #require(value as? NSFont)
+      #expect(abs(font.pointSize - 19) < 0.01)
+      let selected = "-old 🧪\n+new"
+      let selectedRange = try #require(text.string.range(of: selected))
+      let range = NSRange(selectedRange, in: text.string)
+      #expect(screen.window.makeFirstResponder(text))
+      text.setSelectedRange(range)
+      let pasteboard = SystemSideEffects.pasteboard
+      #expect(text.writeSelection(to: pasteboard, types: text.writablePasteboardTypes))
+      #expect(pasteboard.string(forType: .string) == selected)
+      screen.host.rootView = DiffView(
+        diff: diff, maxLines: 4, codeFont: .system(size: 21), wrapsLines: true)
+      screen.settle()
+      #expect(text.selectedRange() == range)
+      #expect(screen.window.firstResponder === text)
+      try screen.clickControl(at: 0)
+      #expect(pasteboard.string(forType: .string) == lines.map(\.text).joined(separator: "\n"))
+    }
+
+    @Test("Wide diff lines own horizontal scrolls and vertical scrolls reach the transcript")
+    func diffWheelAndWrapping() throws {
+      let text = "+" + String(repeating: "identifier ", count: 28)
+      let diff = DiffSummary(
+        files: [], added: 1, removed: 0, lines: [.init(kind: .added, text: text)])
+      let screen = OffscreenWindow(DiffView(diff: diff), width: 300, height: 180)
+      defer { screen.close() }
+      let view = try #require(
+        screen.allViews.compactMap { $0 as? NSTextView }.first {
+          $0.accessibilityIdentifier() == "transcript-diff-lines"
+        })
+      let inner = try #require(view.enclosingScrollView as? InnerScrollView)
+      func wheel(_ across: Int32, _ down: Int32) throws -> NSEvent {
+        let event = try #require(
+          CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: down,
+            wheel2: across,
+            wheel3: 0))
+        return try #require(NSEvent(cgEvent: event))
+      }
+      let short = inner.bounds.height
+      #expect(view.bounds.width > inner.contentView.bounds.width + 50)
+      #expect(inner.accepts(try wheel(-40, 0)))
+      #expect(try !inner.accepts(wheel(0, -40)))
+      screen.host.rootView = DiffView(diff: diff, wrapsLines: true)
+      screen.settle()
+      #expect(!inner.hasHorizontalScroller)
+      #expect(view.bounds.width <= inner.contentView.bounds.width + 0.5)
+      #expect(inner.bounds.height > short + 5)
+      #expect(try !inner.accepts(wheel(-40, 0)))
+    }
+
+    @Test("The diff tints both gutters of added and removed lines and leaves context clear")
+    func diffBandColors() throws {
+      let lines: [DiffSummary.Line] = [
+        .init(kind: .added, text: "+new"), .init(kind: .removed, text: "-old"),
+        .init(kind: .context, text: " context"),
+      ]
+      let diff = DiffSummary(files: [], added: 1, removed: 1, lines: lines)
+      let screen = OffscreenWindow(DiffView(diff: diff, wrapsLines: true), width: 300, height: 160)
+      defer { screen.close() }
+      let text = try #require(
+        screen.allViews.compactMap { $0 as? NSTextView }.first {
+          $0.accessibilityIdentifier() == "transcript-diff-lines"
+        })
+      let bitmap = try #require(text.bitmapImageRepForCachingDisplay(in: text.bounds))
+      text.cacheDisplay(in: text.bounds, to: bitmap)
+      let layoutManager = unsafe text.layoutManager
+      let textContainer = unsafe text.textContainer
+      let layout = try #require(layoutManager)
+      let container = try #require(textContainer)
+      func tint(of line: DiffSummary.Line, pixel: Int) throws -> NSColor {
+        let match = try #require(text.string.range(of: line.text))
+        let characters = NSRange(match, in: text.string)
+        let glyphs = unsafe layout.glyphRange(
+          forCharacterRange: characters, actualCharacterRange: nil)
+        let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        let fraction = (text.textContainerOrigin.y + bounds.midY) / text.bounds.height
+        return try #require(
+          bitmap.colorAt(x: pixel, y: Int(fraction * CGFloat(bitmap.pixelsHigh)))?.usingColorSpace(
+            .sRGB))
+      }
+      for pixel in [2, bitmap.pixelsWide - 3] {
+        let added = try tint(of: lines[0], pixel: pixel)
+        let removed = try tint(of: lines[1], pixel: pixel)
+        let context = try tint(of: lines[2], pixel: pixel)
+        #expect(
+          added.greenComponent > added.redComponent && added.alphaComponent > context.alphaComponent
+        )
+        #expect(
+          removed.redComponent > removed.greenComponent
+            && removed.alphaComponent > context.alphaComponent)
+      }
+    }
+
     @Test("A write's arguments show as the file's diff instead of raw arguments")
     func editDiffStandsIn() throws {
       let arguments = #"{"file_path":"a.txt","content":"hello"}"#
