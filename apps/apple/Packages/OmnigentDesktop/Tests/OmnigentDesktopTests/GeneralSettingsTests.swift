@@ -38,6 +38,38 @@
       return try screen.openMenu(CGPoint(x: picker.midX, y: picker.midY))
     }
 
+    @Test("General measures its settings at the viewport width as the window resizes")
+    func formViewport() async throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      var widths: [CGFloat] = []
+      let screen = OffscreenWindow(
+        GeneralSettingsTab(
+          preferences: fixture.desktop.preferences, managed: fixture.desktop.managedPreferences,
+          recentServers: [], browserSettings: WidthProbe { widths.append($0) }),
+        width: 600, height: 300)
+      defer { screen.close() }
+      screen.host.sizingOptions = [.minSize]
+      await flush(screen)
+      let wide = try #require(widths.last)
+      screen.window.setContentSize(CGSize(width: 420, height: 300))
+      await flush(screen)
+      let narrow = try #require(widths.last)
+      #expect(wide > 500 && narrow > 300 && narrow < wide)
+      #expect(widths.allSatisfy { $0 > 1 })
+    }
+
+    private struct WidthProbe: NSViewRepresentable {
+      var observe: (CGFloat) -> Void
+      func makeNSView(context: Context) -> NSView { NSView() }
+      func updateNSView(_ view: NSView, context: Context) {}
+      func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        observe(width)
+        return CGSize(width: width, height: 40)
+      }
+    }
+
     @Test("new windows default to the server picker and can pick a recent server")
     func recentDefault() async throws {
       let fixture = try DesktopFixture()

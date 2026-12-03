@@ -118,6 +118,13 @@ struct GeneralSettingsTab<BrowserSettings: View>: View {
   @State private var managedError: ManagedPreferencesError?
 
   var body: some View {
+    // The form scrolls within the assigned viewport. A window's minimum-size probe
+    // would otherwise wrap each setting's description in a one-point column.
+    GeometryReader { _ in form }
+      .task { readManaged() }
+  }
+
+  private var form: some View {
     Form {
       Section {
         DefaultServerSetting(
@@ -132,7 +139,6 @@ struct GeneralSettingsTab<BrowserSettings: View>: View {
       browserSettings
     }
     .formStyle(.grouped)
-    .task { readManaged() }
   }
 
   private func readManaged() {
