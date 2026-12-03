@@ -2,28 +2,12 @@
   import AppKit
   import SwiftUI
 
-  struct MacSearchResultsTable: NSViewRepresentable {
+  struct MacSearchResultsTable {
     let result: ContentSearchResult
     let model: ContentSearchModel
     let source: any WorkspaceDataSource
     let actions: WorkspaceActions
     let onOpen: (ContentMatch) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
-      -> CGSize?
-    {
-      let size = proposal.replacingUnspecifiedDimensions()
-      guard size.width.isFinite, size.height.isFinite else { return nil }
-      return size
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-      context.coordinator.update(self, environment: context.environment)
-    }
 
     private enum Row {
       case file(Int)

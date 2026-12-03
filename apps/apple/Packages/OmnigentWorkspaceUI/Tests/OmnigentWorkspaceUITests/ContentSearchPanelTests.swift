@@ -26,8 +26,11 @@
     }
 
     /// Match case, regular expression and filters: the first row's controls after the field.
-    private func toggles(_ screen: OffscreenWindow<ContentSearchPanel>) -> [CGPoint] {
-      screen.controls.prefix(4).dropFirst().map { CGPoint(x: $0.midX, y: $0.midY) }
+    private func toggles(_ screen: OffscreenWindow<ContentSearchPanel>) throws -> [NSButton] {
+      let buttons = screen.allViews.compactMap { $0 as? NSButton }
+      return try ["case", "regex", "filters"].map { id in
+        try #require(buttons.first { $0.accessibilityIdentifier() == "workspace.search." + id })
+      }
     }
 
     @Test("typing a query and pressing Return searches, then matches show by file")
@@ -50,7 +53,7 @@
       let model = ContentSearchModel(source: SampleWorkspaceDataSource())
       let screen = hosted(model)
       defer { screen.close() }
-      let buttons = toggles(screen)
+      let buttons = try toggles(screen)
       try #require(buttons.count == 3, "\(screen.controls)")
       try screen.click(buttons[0])
       #expect(model.query.caseSensitive)

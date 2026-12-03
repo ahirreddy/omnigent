@@ -154,7 +154,7 @@ struct FailureView: View {
 
   var body: some View {
     ContentUnavailableView {
-      Label(title, systemImage: failure.symbol)
+      Label(failure.presentationTitle, systemImage: failure.symbol)
     } description: {
       Text(failure.displayMessage)
         .textSelection(.enabled)
@@ -165,8 +165,11 @@ struct FailureView: View {
     }
   }
 
-  private var title: String {
-    switch failure.kind {
+}
+
+extension WorkspaceFailure {
+  var presentationTitle: String {
+    switch kind {
     case .notConnected: "Not Connected"
     case .invalidInput: "Invalid Request"
     case .notFound: "Not Found"

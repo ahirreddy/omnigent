@@ -232,7 +232,22 @@ public struct WorkspaceSlots {
   /// The Changes tab.
   public var changes: AnyView?
   /// The Search tab; `nil` hides it.
-  public var search: AnyView?
+  public var search: AnyView? {
+    didSet {
+      #if os(macOS)
+        contentSearch = nil
+      #endif
+    }
+  }
+  #if os(macOS)
+    private(set) var contentSearch: ContentSearchPanel?
+
+    /// Supplies the workspace search tab and its AppKit presentation.
+    public mutating func setContentSearch(_ panel: ContentSearchPanel) {
+      search = AnyView(panel)
+      contentSearch = panel
+    }
+  #endif
   /// The open file and diff tabs.
   public var documents: InspectorDocuments?
   /// A document from an independently permitted child in this session’s tab strip.

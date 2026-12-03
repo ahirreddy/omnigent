@@ -51,7 +51,7 @@ public struct WorkspaceInspector: View {
         retainsFiles: slots.showsWorkspaceFiles && slots.files != nil, commands: commands,
         sections: slots.openNew?() ?? [], isMaximized: maximized?.wrappedValue == true,
         heading: showsDocument ? nil : label(for: shownTab),
-        panel: macPanel
+        search: !showsDocument && shownTab == .search ? slots.contentSearch : nil, panel: macPanel
       )
       .environment(\.conversationActions, actions)
     #else

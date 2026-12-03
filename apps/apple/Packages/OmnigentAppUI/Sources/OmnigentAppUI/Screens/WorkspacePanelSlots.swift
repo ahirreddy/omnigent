@@ -95,11 +95,16 @@ struct WorkspacePanelSlots {
       let openMatch: (OmnigentWorkspaceUI.ContentMatch) -> Void = { match in
         Task { await workspace.open(.file(path: match.path, line: match.line)) }
       }
-      slots.search = WorkspaceDownloadDestination.panel(workspace, actions: actions, report: report)
-      {
+      func search(_ actions: WorkspaceActions) -> ContentSearchPanel {
         ContentSearchPanel(
-          model: workspace.search, source: workspace.source, actions: $0, onOpen: openMatch)
+          model: workspace.search, source: workspace.source, actions: actions, onOpen: openMatch)
       }
+      #if os(macOS)
+        slots.setContentSearch(search(actions))
+      #else
+        slots.search = WorkspaceDownloadDestination.panel(
+          workspace, actions: actions, report: report, content: search)
+      #endif
     }
     slots.documents = Self.documents(workspace, actions: actions, report: report)
     return slots

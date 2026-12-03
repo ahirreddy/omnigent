@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentWorkspaceUI
   import SwiftUI
 
   struct MacWorkspaceInspector<Panel: View>: View {
@@ -10,6 +11,7 @@
     let sections: [InspectorMenuSection]
     let isMaximized: Bool
     let heading: String?
+    var search: ContentSearchPanel?
     let panel: Panel
 
     var body: some View { InspectorEnvironmentBridge(model: self) }
@@ -87,7 +89,7 @@
     private var session: String?
     private var files: PanelContentHost?
     private var current: PanelContentHost?
-    private var active: PanelContentHost?
+    private var active: NSView?
     private var surface = NSColor.windowBackgroundColor
 
     override var isFlipped: Bool { true }
@@ -105,6 +107,10 @@
       inherited: InspectorEnvironment
     ) {
       if session != model.session {
+        if active is MacContentSearchView {
+          active?.removeFromSuperview()
+          active = nil
+        }
         discard(&current)
         discard(&files)
         session = model.session
@@ -116,6 +122,13 @@
         needsDisplay = true
       }
       header.show(model, environment: environment)
+      if let search = model.search {
+        discard(&current)
+        let view = active as? MacContentSearchView ?? MacContentSearchView()
+        search.update(view, environment: environment)
+        display(view)
+        return
+      }
       let showFiles = model.selection == .files && model.retainsFiles
       let next: PanelContentHost
       if showFiles {
@@ -124,6 +137,10 @@
       } else {
         next = update(&current, root: model.panel, inherited: inherited)
       }
+      display(next)
+    }
+
+    private func display(_ next: NSView) {
       if active !== next {
         active?.removeFromSuperview()
         active = next
