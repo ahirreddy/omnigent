@@ -228,16 +228,28 @@
 
     @Test("Expand opens the existing full-screen table and Done returns to the same toolbar")
     func expandNativeTable() async throws {
-      let (controls, window) = try inlineTable()
+      let (controls, window) = try await presentedTable()
       defer { window.close() }
       let expand = try #require(controls.buttons[.expand])
       #expect(window.controller.presentedViewController == nil)
+      #expect(window.shows("markdown.table.expand"))
       expand.sendActions(for: .primaryActionTriggered)
       await window.settle(.milliseconds(400))
       let presented = try #require(window.controller.presentedViewController)
       #expect(presented.modalPresentationStyle == .fullScreen)
+      let opening = ContinuousClock.now + .seconds(3)
+      while presented.isBeingPresented || presented.transitionCoordinator != nil
+        || !window.shows("markdown.table.done")
+      {
+        if ContinuousClock.now >= opening { break }
+        await window.settle()
+      }
+      #expect(!presented.isBeingPresented)
       try await window.activate("markdown.table.done")
-      await window.settle(.milliseconds(400))
+      let closing = ContinuousClock.now + .seconds(3)
+      while window.controller.presentedViewController != nil, ContinuousClock.now < closing {
+        await window.settle()
+      }
       #expect(window.controller.presentedViewController == nil)
       #expect(controls.buttons[.expand] === expand)
     }
