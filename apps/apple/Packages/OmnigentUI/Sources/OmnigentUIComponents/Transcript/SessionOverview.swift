@@ -59,21 +59,26 @@ struct SessionOverviewReading: Equatable {
   }
 }
 
+/// Each window reports its breakpoint to the session chrome that can present the overview.
+@MainActor @Observable final class SessionOverviewSpace {
+  var isWide = false
+}
+
 extension EnvironmentValues {
-  @Entry var hasSpaceForSessionOverview = false
+  @Entry var sessionOverviewSpace: SessionOverviewSpace?
 }
 
 /// The overview breakpoint uses the full window, independent of the sidebar and inspector.
 struct SessionOverviewWindowWidth: ViewModifier {
-  @State private var isWide = false
+  @State private var space = SessionOverviewSpace()
 
   func body(content: Content) -> some View {
     content
-      .environment(\.hasSpaceForSessionOverview, isWide)
+      .environment(\.sessionOverviewSpace, space)
       .onGeometryChange(for: Bool.self) {
         $0.size.width >= 1_280
       } action: {
-        isWide = $0
+        space.isWide = $0
       }
   }
 }

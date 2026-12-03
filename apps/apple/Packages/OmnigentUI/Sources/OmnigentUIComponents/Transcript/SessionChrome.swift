@@ -143,12 +143,13 @@ struct SessionChromeParts: ViewModifier {
   @Environment(\.tabCarriesViewSwitch) private var tabsCarryViewSwitch
 
   @Environment(\.offersSessionOverview) private var offersOverview
-  @Environment(\.hasSpaceForSessionOverview) private var isWide
+  @Environment(\.sessionOverviewSpace) private var overviewSpace
   @AppStorage("omnigent:session-overview-docked") private var savedOverview = "open"
 
   private var dockedOverview: Binding<Bool>? {
-    guard offersOverview, isWide, let chrome, chrome.mode.wrappedValue == .chat,
-      !(panelShown ?? chrome.showsInspector).wrappedValue, !prompts.showsExecutionLogs
+    guard offersOverview, let chrome, chrome.mode.wrappedValue == .chat,
+      !(panelShown ?? chrome.showsInspector).wrappedValue, !prompts.showsExecutionLogs,
+      overviewSpace?.isWide == true
     else { return nil }
     return Binding(
       get: { savedOverview != "closed" }, set: { savedOverview = $0 ? "open" : "closed" })

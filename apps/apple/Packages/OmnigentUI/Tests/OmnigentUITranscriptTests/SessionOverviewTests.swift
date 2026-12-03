@@ -133,14 +133,16 @@ struct SessionOverviewTests {
       let suite = "overview-\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
-      func showsDock(width: CGFloat, workspace: Bool = false, offered: Bool = true) throws -> Bool {
+      func showsDock(
+        width: CGFloat, workspace: Bool = false, offered: Bool = true, resize: Bool = false
+      ) throws -> Bool {
         let chrome = SessionChrome(
           state: PreviewData.conversation, extras: ConversationExtras(),
           actions: ConversationActions(), mode: .constant(.chat),
           showsInspector: .constant(workspace),
           inspectorTab: .constant(.files), fork: .constant(nil))
         var contentWidth: CGFloat = 0
-        let screen = transcriptScreen(
+        let screen = OffscreenWindow(
           Text("Conversation").frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.width
@@ -148,14 +150,24 @@ struct SessionOverviewTests {
               contentWidth = $0
             }
             .sessionChrome(chrome).modifier(SessionOverviewWindowWidth())
-            .environment(\.offersSessionOverview, offered).defaultAppStorage(defaults),
+            .environment(\.offersSessionOverview, offered).defaultAppStorage(defaults)
+            .transaction { $0.disablesAnimations = true },
           width: width, height: 540)
         defer { screen.close() }
         let shown = try screen.shows("Session overview")
         if !workspace { #expect(contentWidth == width - (shown ? 256 : 0)) }
+        if resize {
+          for newWidth: CGFloat in [1_279, 1_280] {
+            screen.window.setContentSize(CGSize(width: newWidth, height: 540))
+            screen.settle()
+            let docked = try screen.shows("Session overview")
+            #expect(docked == (newWidth >= 1_280))
+            #expect(contentWidth == newWidth - (docked ? 256 : 0))
+          }
+        }
         return shown
       }
-      #expect(try showsDock(width: 1_280))
+      #expect(try showsDock(width: 1_280, resize: true))
       #expect(try !showsDock(width: 1_279))
       #expect(try !showsDock(width: 1_280, workspace: true))
       #expect(try !showsDock(width: 1_280, offered: false))
