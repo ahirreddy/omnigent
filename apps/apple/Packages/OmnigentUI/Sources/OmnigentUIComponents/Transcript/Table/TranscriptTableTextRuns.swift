@@ -56,6 +56,10 @@
         let target = math ?? TranscriptTableMathView(frame: .zero)
         target.show(equation, piece: piece, width: width, tint: style.palette?.text)
         view = target
+      } else if let shown,
+        let diagram = diagramView(block, piece: piece, shown: shown, width: width, kept: kept)
+      {
+        view = diagram
       } else if case .table(let table) = block, style.usesNativeTableGrid,
         MacMarkdownTable.supports(table)
       {
@@ -75,6 +79,51 @@
         addSubview(view)
       }
       return view
+    }
+
+    private func diagramView(
+      _ block: MarkdownBlock, piece: Int, shown: TranscriptTableShown,
+      width: CGFloat, kept: (any TranscriptTableBlockSurface)?
+    ) -> (any TranscriptTableBlockSurface)? {
+      guard let request = MacMermaidCard.request(for: block, style: style) else { return nil }
+      let key = MacMermaidCard.sourceKey(rowID: shown.id, piece: piece)
+      let showsCode = folds.isExpanded(key, isLive: false)
+      let refresh = { [weak self] in
+        MainRunLoop.perform { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self, self.shown?.id == shown.id, self.shown?.version == shown.version else {
+              return
+            }
+            self.showAgain()
+          }
+        }
+      }
+      let choose = { [weak self] (showsCode: Bool) in
+        guard let self, self.shown?.id == shown.id, self.shown?.version == shown.version else {
+          return
+        }
+        self.folds.setExpanded(showsCode, for: key)
+        refresh()
+      }
+      if !showsCode, let image = RichBlockRenderer.shared.cached(request),
+        let environment = style.environment.values
+      {
+        let card = kept as? MacMermaidCard.Card ?? MacMermaidCard.Card(frame: .zero)
+        card.piece = piece
+        card.offeredWidth = width
+        card.show(
+          MacMermaidCard(diagram: image, source: request.source) { choose(true) }, in: environment)
+        return card
+      }
+      let host =
+        kept as? TranscriptTableBlockView
+        ?? TranscriptTableBlockView.make(environment: style.environment)
+      let state = MermaidBlockView.Presentation(
+        key: key, showsCode: showsCode, setShowsCode: choose, rendered: refresh)
+      host.show(
+        block, piece: piece, width: width,
+        mermaid: MermaidBlockView(source: request.source, presentation: state))
+      return host
     }
 
     func makeAccessoryView(_ renderer: TranscriptTableAccessoryRenderer)

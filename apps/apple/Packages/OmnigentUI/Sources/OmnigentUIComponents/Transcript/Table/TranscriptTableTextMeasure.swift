@@ -46,6 +46,7 @@
             let equation = TranscriptTableMathView.Equation.cached(block, style: style)
             let height =
               equation?.height(width: textWidth, scroller: NSScroller.preferredScrollerStyle)
+              ?? MacMermaidCard.cachedHeight(for: block, style: style, width: textWidth)
               ?? blockHeight(block, piece.id, textWidth)
             return CGSize(width: textWidth, height: height)
           }

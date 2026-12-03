@@ -306,16 +306,16 @@
       defer { screen.close() }
       let drawn = try await screen.waitUntil { try screen.shows("Diagram") }
       #expect(drawn)
-      let frames = screen.controlFrames
+      let frames = screen.diagramControls
       #expect(frames.count == 4)
-      try screen.clickControl(at: 2)
+      try screen.clickDiagramControl(at: 2)
       #expect(copiedText() == "graph TD; A-->B")
-      try screen.clickControl(at: 0)
+      try screen.clickDiagramControl(at: 0)
       #expect(try screen.shows("graph TD; A-->B"))
       #expect(try screen.shows("Show Diagram"))
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickDiagramControl(at: screen.diagramControls.count - 1)
       #expect(try !screen.shows("Show Diagram"))
-      try screen.clickControl(at: 1)
+      try screen.clickDiagramControl(at: 1)
       #expect(screen.window.attachedSheet != nil)
     }
 
@@ -326,7 +326,7 @@
       let drawn = try await screen.waitUntil { try screen.shows("Diagram") }
       #expect(drawn)
       #expect(screen.window.attachedSheet == nil)
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      try screen.clickDiagramControl(at: screen.diagramControls.count - 1)
       #expect(screen.window.attachedSheet != nil)
     }
 

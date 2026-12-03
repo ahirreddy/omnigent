@@ -4,15 +4,18 @@
 
   /// Copies the current section, including content outside a folded preview.
   final class MacToolCopyButton: MacPressButton {
+    private let showsLabel: Bool
     private var copyLabel = ""
     private var source: (() -> String)?
     private var reset: Task<Void, Never>?
 
-    init() {
+    init(showsLabel: Bool = false) {
+      self.showsLabel = showsLabel
       super.init(frame: .zero)
       cell = AccessibleCell()
       isBordered = false
-      imagePosition = .imageOnly
+      imagePosition = showsLabel ? .imageLeading : .imageOnly
+      imageHugsTitle = showsLabel
       contentTintColor = .secondaryLabelColor
       target = self
       action = #selector(copySource)
@@ -46,7 +49,9 @@
     private func setCopied(_ copied: Bool) {
       image = NSImage(
         systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
-      setAccessibilityLabel(copied ? String(localized: "Copied") : copyLabel)
+      let label = copied ? String(localized: "Copied") : copyLabel
+      if showsLabel { title = label }
+      setAccessibilityLabel(label)
     }
   }
 #endif

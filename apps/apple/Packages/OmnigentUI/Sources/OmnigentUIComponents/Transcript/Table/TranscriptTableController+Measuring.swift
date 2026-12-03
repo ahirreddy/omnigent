@@ -191,8 +191,11 @@
       }
       if case .text = kind, let message = textMessage(at: index) {
         if message.split.pieces.contains(where: {
-          if case .block(.table) = $0.content { return true }
-          return false
+          guard case .block(let block) = $0.content else { return false }
+          if case .table = block { return true }
+          return MacMermaidCard.request(for: block, style: textStyle) != nil
+            && folds.isExpanded(
+              MacMermaidCard.sourceKey(rowID: message.row.id, piece: $0.id), isLive: false)
         }) {
           return measureKeeping(index)
         }

@@ -10,11 +10,14 @@
     var width: CGFloat
     let environment: TranscriptTableEnvironment
     var gridMeasurement: MacMarkdownTable.Measurement?
+    var mermaid: MermaidBlockView?
 
     var body: some View {
       let values = environment.values
       Group {
-        if case .table(let table) = block {
+        if let mermaid {
+          mermaid
+        } else if case .table(let table) = block {
           MarkdownTableBlock(table: table, measurement: gridMeasurement)
         } else if let block {
           MarkdownBlockView(block: block)
@@ -126,13 +129,18 @@
     }
 
     /// Shows piece `piece`'s `block` at `width`, unless it shows it already.
-    func show(_ block: MarkdownBlock, piece: Int, width: CGFloat) {
-      guard block != rootView.block || width != rootView.width || piece != self.piece else {
+    func show(_ block: MarkdownBlock, piece: Int, width: CGFloat, mermaid: MermaidBlockView? = nil)
+    {
+      guard
+        block != rootView.block || width != rootView.width || piece != self.piece
+          || mermaid?.presentation?.key != rootView.mermaid?.presentation?.key
+          || mermaid?.presentation?.showsCode != rootView.mermaid?.presentation?.showsCode
+      else {
         return
       }
       self.piece = piece
       var root = TranscriptTableBlockRoot(
-        block: block, width: width, environment: rootView.environment)
+        block: block, width: width, environment: rootView.environment, mermaid: mermaid)
       if case .table = block {
         root.gridMeasurement = rootView.gridMeasurement ?? MacMarkdownTable.Measurement()
       }
