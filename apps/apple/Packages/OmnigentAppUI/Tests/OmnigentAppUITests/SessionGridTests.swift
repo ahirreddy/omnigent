@@ -81,6 +81,8 @@ struct SessionGridTests {
 }
 
 #if os(macOS)
+  import AppKit
+
   extension ConnectedWindowFlowTests {
     @Test(
       "The sidebar opens two live sessions in a named grid and the workspace follows its active chat"
@@ -123,7 +125,13 @@ struct SessionGridTests {
       try screen.click(center(of: "grid-pane-title-conv_a", in: screen))
       #expect(tabs.currentSessionID == "conv_a")
       try screen.click(center(of: "arrange-panes", in: screen))
-      try await settle(screen, untilShowing: "Remove from Grid")
+      try await settle(screen, until: "the grid removal action") {
+        screen.drawnViews.compactMap { $0 as? NSButton }.contains {
+          $0.cell?.accessibilityIdentifier() == "arrange-close-pane"
+            && $0.cell?.accessibilityLabel() == "Remove from Grid"
+            && !$0.isHiddenOrHasHiddenAncestor
+        }
+      }
       try screen.click(center(of: "arrange-pane-conv_b", in: screen))
       try screen.click(center(of: "arrange-close-pane", in: screen))
       try await settle(screen, until: "the surviving conversation") {

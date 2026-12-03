@@ -54,10 +54,31 @@ public struct PaneArrangerButton: View {
 
   /// The toolbar entry to the live layout editor.
   public var body: some View {
+    #if os(macOS)
+      if legacyCloseLabel == nil {
+        entry.background {
+          if presented {
+            MacPaneEditorSheet(source: self, dismissed: { presented = false })
+              .frame(width: 0, height: 0)
+          }
+        }
+      } else {
+        sceneEntry
+      }
+    #else
+      sceneEntry
+    #endif
+  }
+
+  private var entry: some View {
     Button("Layout", systemImage: "rectangle.3.group") { presented = true }
       .buttonStyle(.borderless)
       .help("Arrange Panes")
       .accessibilityIdentifier("arrange-panes")
+  }
+
+  private var sceneEntry: some View {
+    entry
       .sheet(
         isPresented: $presented,
         onDismiss: {

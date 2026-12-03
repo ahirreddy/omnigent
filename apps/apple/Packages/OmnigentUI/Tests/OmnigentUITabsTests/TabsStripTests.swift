@@ -8,6 +8,14 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
+  extension OffscreenWindow {
+    fileprivate func arrangementButton(_ id: String) -> NSButton? {
+      drawnViews.compactMap { $0 as? NSButton }.first {
+        $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor
+      }
+    }
+  }
+
   @Suite("Tabs: the strip's buttons", .serialized)
   @MainActor
   struct TabsStripTests {
@@ -36,19 +44,19 @@
       let editor = try #require(screen.window.attachedSheet?.contentView)
       let text = try screen.shownText(under: editor)
       #expect(text.contains("Arrange Panes"))
-      #expect(text.contains("Move or Swap…") == split)
-      #expect(text.contains("Close Tab") == closable)
+      #expect((screen.arrangementButton("arrange-move")?.title == "Move or Swap…") == split)
+      #expect((screen.arrangementButton("arrange-close-pane")?.title == "Close Tab") == closable)
       if split {
-        try screen.clickControl(at: screen.controlFrames.count - (closable ? 2 : 1))
+        try screen.click(try #require(screen.arrangementButton("arrange-move")))
         #expect(try screen.shows("Choose a destination pane"))
         let destination = try #require(
           screen.drawnViews.compactMap { $0 as? PanePreviewButton }.first { $0.key == "two" })
         try screen.click(destination)
         #expect(applied == ["two", "one"])
-        #expect(try screen.shows("Move or Swap…"))
+        #expect(screen.arrangementButton("arrange-move")?.title == "Move or Swap…")
       }
       if closable {
-        try screen.clickControl(at: screen.controlFrames.count - 1)
+        try screen.click(try #require(screen.arrangementButton("arrange-close-pane")))
         #expect(await screen.waitUntil { closed == "one" && screen.window.attachedSheet == nil })
       }
     }
