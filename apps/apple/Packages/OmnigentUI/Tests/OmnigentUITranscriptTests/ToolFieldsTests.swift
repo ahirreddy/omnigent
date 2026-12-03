@@ -55,10 +55,10 @@ extension ToolFieldsTests {
 
   @MainActor
   extension ToolFieldsTests {
-    private func toolScreen(defaults: UserDefaults) -> OffscreenWindow<AnyView> {
+    private var shellRows: [Row] {
       let arguments = #"{"command":"pwd"}"#
       let output = (1...60).map { "output line \($0)" }.joined(separator: "\n")
-      let rows: [Row] = [
+      return [
         TranscriptFixture.user("user"),
         TranscriptFixture.toolCall(
           "call",
@@ -67,6 +67,11 @@ extension ToolFieldsTests {
           ]),
         TranscriptFixture.toolResult("result", callID: "call", output: output),
       ]
+    }
+
+    private func toolScreen(_ rows: [Row], defaults: UserDefaults = .standard) -> OffscreenWindow<
+      AnyView
+    > {
       let state = ConversationViewState(header: TranscriptFixture.header, rows: rows)
       return transcriptScreen(
         TableTranscriptView(
@@ -76,14 +81,16 @@ extension ToolFieldsTests {
         width: 620, height: 850)
     }
 
-    @Test("The table resizes its real tool row through Fields, Raw and collapse")
-    func detailTableHeight() async throws {
-      let suite = "MacToolFields-\(UUID().uuidString)"
-      let defaults = try #require(UserDefaults(suiteName: suite))
-      defer { defaults.removePersistentDomain(forName: suite) }
-      defaults.set(false, forKey: codeBlockWordWrapKey)
-      let screen = toolScreen(defaults: defaults)
-      defer { screen.close() }
+    private struct OpenTool {
+      let shell: TranscriptTableShellCell
+      let table: NSTableView
+      let index: Int
+      let closed: CGFloat
+
+      var height: CGFloat { table.rect(ofRow: index).height }
+    }
+
+    private func openTool(in screen: OffscreenWindow<AnyView>) async throws -> OpenTool {
       try await letOpeningEnd(screen)
       let table = try #require(
         TranscriptScrollDriver(screen: screen).scrollView?.documentView as? NSTableView)
@@ -102,8 +109,21 @@ extension ToolFieldsTests {
       try screen.click(shell.header.toggle)
       try await letOpeningEnd(screen)
       #expect(shell.header.expanded)
-      let open = table.rect(ofRow: index).height
-      #expect(open > closed + 100)
+      return OpenTool(shell: shell, table: table, index: index, closed: closed)
+    }
+
+    @Test("The table resizes its real tool row through Fields, Raw and collapse")
+    func detailTableHeight() async throws {
+      let suite = "MacToolFields-\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      defaults.set(false, forKey: codeBlockWordWrapKey)
+      let screen = toolScreen(shellRows, defaults: defaults)
+      defer { screen.close() }
+      let tool = try await openTool(in: screen)
+      let shell = tool.shell
+      let open = tool.height
+      #expect(open > tool.closed + 100)
       let panel = try #require(
         screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
       let controls = try #require(screen.allViews.compactMap { $0 as? MessageCodeHeaderView }.first)
@@ -119,13 +139,89 @@ extension ToolFieldsTests {
       try screen.click(segment: 1, of: details.picker)
       try await letOpeningEnd(screen)
       #expect(details.picker.selectedSegment == 1)
-      #expect(table.rect(ofRow: index).height > open)
+      #expect(tool.height > open)
       shell.header.toggle.scrollToVisible(shell.header.toggle.bounds)
       screen.settle()
       try screen.click(shell.header.toggle)
       try await letOpeningEnd(screen)
       #expect(!shell.header.expanded)
-      #expect(abs(table.rect(ofRow: index).height - closed) <= 1)
+      #expect(abs(tool.height - tool.closed) <= 1)
+    }
+
+    @Test("Opening an edit uses native diff and result controls and restores the row height")
+    func editToolDisclosure() async throws {
+      let arguments = #"{"file_path":"src/example.swift","content":"hello\nworld"}"#
+      let call = TranscriptFixture.toolCall(
+        "call", title: "Write",
+        details: [
+          .init(id: "arguments", title: "Arguments", text: arguments, isCode: true)
+        ])
+      var result = TranscriptFixture.toolResult(
+        "result", callID: "call", output: "File created successfully at src/example.swift")
+      result.activity?.details.append(
+        .init(id: "info", title: "Note", text: "review 🧪\nnext", isCode: false))
+      let screen = toolScreen([TranscriptFixture.user("user"), call, result])
+      defer { screen.close() }
+      let tool = try await openTool(in: screen)
+      let shell = tool.shell
+      let panel = try #require(screen.allViews.compactMap { $0 as? MacToolDiffPanel }.first)
+      let body = try #require(screen.allViews.compactMap { $0 as? MacToolDetails }.first)
+      #expect(body.picker.isHidden)
+      #expect(tool.height >= tool.closed + panel.frame.height)
+      let text = try #require(
+        screen.allViews.compactMap { $0 as? NSTextView }.first {
+          $0.accessibilityIdentifier() == "transcript-diff-lines"
+        })
+      #expect(text.string == "+++ b/src/example.swift\n+hello\n+world")
+      let selected = NSRange(location: 1, length: 4)
+      text.setSelectedRange(selected)
+      let copy = try #require(
+        screen.allViews.compactMap { $0 as? MacToolCopyButton }.first {
+          $0.accessibilityLabel() == "Copy Note"
+        })
+      copy.scrollToVisible(copy.bounds)
+      screen.settle()
+      try screen.click(copy)
+      #expect(copiedText() == "review 🧪\nnext")
+      shell.header.toggle.scrollToVisible(shell.header.toggle.bounds)
+      screen.settle()
+      try screen.click(shell.header.toggle)
+      try await letOpeningEnd(screen)
+      #expect(abs(tool.height - tool.closed) <= 1)
+      try screen.click(shell.header.toggle)
+      try await letOpeningEnd(screen)
+      #expect(screen.allViews.contains { $0 === panel } && text.selectedRange() == selected)
+    }
+
+    @Test("Raw keeps duplicate section IDs and limits each group")
+    func rawToolSections() throws {
+      let arguments = #"{"command":"pwd"}"#
+      let call = TranscriptFixture.toolCall(
+        "call", details: [.init(id: "arguments", title: "Arguments", text: arguments, isCode: true)]
+      )
+      var result = TranscriptFixture.toolResult("result", callID: "call", output: "")
+      let patch = "--- a/example\n+++ b/example\n@@ -1 +1 @@\n-before\n+after"
+      let prose = (1...24).map {
+        DetailSection(id: "note", title: "Note", text: "message \($0)", isCode: false)
+      }
+      result.activity?.details =
+        [.init(id: "patch", title: "Patch", text: patch, isCode: true)] + prose
+      let entry = ToolEntry(call: call, result: result)
+      let screen = OffscreenWindow(Color.clear, width: 400, height: 300)
+      defer { screen.close() }
+      let body = MacToolRawSections()
+      screen.host.addSubview(body)
+      let style = MacToolDetailStyle(EnvironmentValues(), wrap: .constant(true))
+      body.show(entry, includesInput: false, style: style)
+      body.frame = CGRect(x: 0, y: 0, width: 400, height: body.place(width: 400))
+      screen.settle()
+      let fields = screen.allViews.compactMap { ($0 as? NSTextField)?.stringValue }
+      #expect(
+        fields.contains("message 1") && fields.contains("message 23")
+          && !fields.contains("message 24"))
+      #expect(fields.contains("1 more sections are available in the web app."))
+      #expect(screen.allViews.contains { $0 is MacToolDiffPanel })
+      #expect(!screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
     }
 
   }

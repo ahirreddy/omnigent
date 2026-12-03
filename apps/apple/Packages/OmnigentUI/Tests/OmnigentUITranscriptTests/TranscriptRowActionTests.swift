@@ -60,8 +60,9 @@
         ])
       let screen = transcriptScreen(DiffView(diff: diff))
       defer { screen.close() }
-      #expect(screen.controlFrames.count == 1, "Copy diff is the only control")
-      try screen.clickControl(at: 0)
+      let controls = screen.controlFrames(including: { $0 is MacPressButton })
+      #expect(controls.count == 1, "Copy diff is the only control")
+      try screen.clickElement("copy-diff")
       #expect(copiedText() == "-old\n+new")
     }
 

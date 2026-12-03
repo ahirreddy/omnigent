@@ -20,7 +20,7 @@ struct DiffCountsView: View {
 }
 
 /// A unified diff with tinted added and removed lines, its files named basename first.
-struct DiffView: View {
+struct DiffView {
   let diff: DiffSummary
   var maxLines = 400
   /// Shows the folded lines; `nil` only names how many there are.
@@ -29,47 +29,67 @@ struct DiffView: View {
   /// Long lines wrap instead of scrolling sideways (phones).
   var wrapsLines = false
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text(
-          diff.files.isEmpty
-            ? "Diff" : diff.files.map { DecisionPath($0).name }.joined(separator: ", ")
-        )
-        .font(Theme.Typography.section)
-        .lineLimit(1)
-        .truncationMode(.middle)
-        .help(diff.files.joined(separator: "\n"))
-        Spacer()
-        DiffCountsView(added: diff.added, removed: diff.removed)
-        CopyButton(
-          text: diff.lines.map(\.text).joined(separator: "\n"), label: "Copy diff")
-      }
-      .padding(.leading, Theme.Spacing.medium)
-      .padding(.trailing, Theme.Spacing.small)
-      .padding(.vertical, Theme.Spacing.extraSmall)
-      Divider().opacity(0.6)
-      #if os(macOS)
-        MacToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
-      #else
-        MobileToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
-      #endif
-      if diff.lines.count > maxLines {
-        if let showAll {
-          ShowAllButton(hidden: diff.lines.count - maxLines, action: showAll)
-        } else {
-          Text("\(diff.lines.count - maxLines) more lines")
-            .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.small)
-        }
-      }
-    }
-    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
-    .overlay {
-      RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator.opacity(0.6))
-    }
+  var fileNames: String {
+    diff.files.isEmpty
+      ? String(localized: "Diff") : diff.files.map { DecisionPath($0).name }.joined(separator: ", ")
   }
 
+  var patchText: String { diff.lines.map(\.text).joined(separator: "\n") }
 }
+
+#if os(macOS)
+  extension DiffView: NSViewRepresentable {
+    func makeNSView(context: Context) -> MacToolDiffPanel { MacToolDiffPanel() }
+
+    func updateNSView(_ panel: MacToolDiffPanel, context: Context) {
+      panel.show(self, environment: context.environment)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacToolDiffPanel, context: Context)
+      -> CGSize?
+    {
+      let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? nsView.naturalWidth
+      return CGSize(width: width, height: nsView.height(for: width))
+    }
+  }
+#else
+  extension DiffView: View {
+    var body: some View {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack {
+          Text(verbatim: fileNames)
+            .font(Theme.Typography.section)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(diff.files.joined(separator: "\n"))
+          Spacer()
+          DiffCountsView(added: diff.added, removed: diff.removed)
+          CopyButton(
+            text: patchText, label: "Copy diff")
+        }
+        .padding(.leading, Theme.Spacing.medium)
+        .padding(.trailing, Theme.Spacing.small)
+        .padding(.vertical, Theme.Spacing.extraSmall)
+        Divider().opacity(0.6)
+        MobileToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
+        if diff.lines.count > maxLines {
+          if let showAll {
+            ShowAllButton(hidden: diff.lines.count - maxLines, action: showAll)
+          } else {
+            Text("\(diff.lines.count - maxLines) more lines")
+              .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.small)
+          }
+        }
+      }
+      .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.medium))
+      .overlay {
+        RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(.separator.opacity(0.6))
+      }
+    }
+
+  }
+
+#endif
 
 /// A run of tool calls. One call renders alone; several share a container whose header names
 /// them and folds them once the run settles.

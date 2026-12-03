@@ -119,12 +119,19 @@
       let offered = transcriptScreen(
         DiffView(diff: longDiff(5), maxLines: 2, showAll: { log.add("show all") }))
       defer { offered.close() }
-      let button = try #require(offered.controlFrames.last)
-      try offered.click(CGPoint(x: button.midX, y: button.midY))
+      try offered.clickElement("preview-show-all")
       #expect(log.entries == ["show all"])
+      try offered.withAccessibilityTree {
+        let element = try offered.accessibilityElement("preview-show-all")
+        let button = try #require(element as? NSButtonCell)
+        #expect(button.accessibilityPerformPress())
+      }
+      #expect(log.entries == ["show all", "show all"])
 
-      let wrapped = transcriptScreen(DiffView(diff: longDiff(1), wrapsLines: true))
+      let wrapped = transcriptScreen(DiffView(diff: longDiff(1), wrapsLines: true).fixedSize())
       defer { wrapped.close() }
+      let lines = try #require(wrapped.allViews.compactMap { $0 as? InnerScrollView }.first)
+      #expect(lines.bounds.width > 0 && lines.bounds.height > 0)
       #expect(try wrapped.shows("+line 0"))
     }
 
@@ -163,7 +170,11 @@
       screen.settle()
       #expect(text.selectedRange() == range)
       #expect(screen.window.firstResponder === text)
-      try screen.clickControl(at: 0)
+      try screen.withAccessibilityTree {
+        let element = try screen.accessibilityElement("copy-diff")
+        let button = try #require(element as? NSButtonCell)
+        #expect(button.accessibilityPerformPress())
+      }
       #expect(pasteboard.string(forType: .string) == lines.map(\.text).joined(separator: "\n"))
     }
 

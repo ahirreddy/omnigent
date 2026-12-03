@@ -41,7 +41,7 @@
         icon.image = NSImage(systemSymbolName: "brain", accessibilityDescription: nil)
         icon.contentTintColor = .secondaryLabelColor
         icon.setAccessibilityElement(false)
-        toggle.cell = RoutingDisclosureCell()
+        toggle.cell = MacPressButton.AccessibleCell()
         toggle.cell?.setAccessibilityIdentifier("smart-routing-raw")
         toggle.isBordered = false
         toggle.imagePosition = .imageOnly
@@ -198,15 +198,6 @@
         bottom = unavailable.frame.maxY
       }
       return bottom + Theme.Spacing.small
-    }
-  }
-#endif
-
-#if os(macOS)
-  /// AppKit exposes the cell when the transcript row participates in the accessibility tree.
-  private final class RoutingDisclosureCell: NSButtonCell {
-    override func accessibilityPerformPress() -> Bool {
-      (controlView as? MacPressButton)?.accessibilityPerformPress() ?? false
     }
   }
 #endif

@@ -216,9 +216,13 @@ struct ShowAllButton: View {
   let hidden: Int
   let action: () -> Void
 
+  static func title(_ hidden: Int) -> String {
+    String(localized: "Show all \u{00B7} \(hidden) more \(hidden == 1 ? "line" : "lines")")
+  }
+
   var body: some View {
     Button(action: action) {
-      Text("Show all \u{00B7} \(hidden) more \(hidden == 1 ? "line" : "lines")")
+      Text(verbatim: Self.title(hidden))
         .font(.caption)
     }
     .buttonStyle(.borderless)

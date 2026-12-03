@@ -14,7 +14,9 @@
     private var input: [ToolField] = []
     private var result: ToolFieldOutput?
     private var sections: [Section] = []
-    private var rich: TranscriptTablePieceView<MacToolRawBody>?
+    private var rawSections: MacToolRawSections?
+    private var preview: MacToolDiffPanel?
+    private var found: (summary: DiffSummary, isInput: Bool)?
     private var width: CGFloat = 0
     private var styleSerial = -1
     private var renderedWrap = true
@@ -40,8 +42,7 @@
       required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     }
     private enum Key: Hashable {
-      case input, result, missing
-      case raw(String, String)
+      case input, result
     }
     override var isFlipped: Bool { true }
 
@@ -60,24 +61,36 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ next: ToolEntry, width: CGFloat, styleSerial: Int) {
+    func show(
+      _ next: ToolEntry, diff: (summary: DiffSummary, isInput: Bool)? = nil, width: CGFloat,
+      styleSerial: Int
+    ) {
       let raw = disclosures.madeChoice("tool-raw-\(next.id)") == true
       if next == entry, self.styleSerial == styleSerial,
         renderedWrap == environment.toolCodeWraps, (picker.selectedSegment == 1) == raw
       {
         guard self.width != width else { return }
         self.width = width
-        if rich != nil { showRich(next) }
         place()
         return
       }
       self.styleSerial = styleSerial
       if entry?.id != next.id {
         clearSections()
-        closeRich()
+        closeRaw()
+        preview?.removeFromSuperview()
+        preview = nil
       }
-      if entry?.call != next.call { input = next.inputFields }
-      if entry?.result != next.result { result = next.outputToCopy.map(ToolFieldOutput.init) }
+      let hadFields = !input.isEmpty
+      if entry?.call != next.call || found?.isInput != diff?.isInput {
+        input = diff?.isInput == true ? [] : next.inputFields
+      }
+      found = diff
+      if input.isEmpty {
+        result = nil
+      } else if !hadFields || entry?.result != next.result {
+        result = next.outputToCopy.map(ToolFieldOutput.init)
+      }
       entry = next
       self.width = width
       render()
@@ -119,14 +132,31 @@
         })
       renderedWrap = wrap.wrappedValue
       let style = MacToolDetailStyle(values, wrap: wrap)
+      if let found {
+        let panel = preview ?? MacToolDiffPanel()
+        if preview == nil {
+          preview = panel
+          addSubview(panel)
+        }
+        panel.show(DiffView(diff: found.summary), environment: values)
+      } else {
+        preview?.removeFromSuperview()
+        preview = nil
+      }
       picker.isHidden = input.isEmpty
       picker.isEnabled = values.isEnabled
       picker.selectedSegment = raw ? 1 : 0
       if !input.isEmpty, !raw {
-        closeRich()
+        closeRaw()
         showFields(style)
       } else {
-        showRaw(entry, style: style)
+        clearSections()
+        let body = rawSections ?? MacToolRawSections()
+        if rawSections == nil {
+          rawSections = body
+          addSubview(body)
+        }
+        body.show(entry, includesInput: found?.isInput != true, style: style)
       }
       place()
     }
@@ -165,7 +195,7 @@
       }
       section.value.show(
         value, style: style, maxLines: 30, language: nil,
-        font: section.key == .missing ? .caption : .callout, secondary: secondary,
+        secondary: secondary,
         selectable: !secondary)
     }
 
@@ -186,59 +216,9 @@
       }
     }
 
-    private func showRaw(_ entry: ToolEntry, style: MacToolDetailStyle) {
-      let groups = [
-        (entry.call?.id ?? entry.id, entry.rawInputSections),
-        (entry.result?.id ?? entry.id, entry.rawResultSections),
-      ]
-      let items = groups.flatMap { id, parts in parts.map { (Key.raw(id, $0.id), $0) } }
-      let keys = items.map(\.0)
-      // Prose has a copy control and diffs have a dedicated viewer in the shared section renderer.
-      guard groups.allSatisfy({ $0.1.count <= DetailSectionsView.defaultLimit }),
-        Set(keys).count == keys.count,
-        items.allSatisfy({ $0.1.isCode && DiffSummary.parse($0.1.text) == nil })
-      else {
-        clearSections()
-        showRich(entry)
-        return
-      }
-      closeRich()
-      let missing = entry.result?.activity == nil && entry.call != nil && !entry.isRunning
-      setSections(keys + (missing ? [.missing] : []))
-      for (section, item) in zip(sections, items) {
-        configure(section, title: item.1.title, value: .code(item.1.text), style: style)
-        if case .raw(let row, let part) = section.key {
-          section.setAccessibilityIdentifier("activity-detail-\(row)-\(part)")
-        }
-      }
-      if missing, let last = sections.last {
-        configure(
-          last, title: nil, value: .scalar(String(localized: "No output recorded.")),
-          style: style, secondary: true)
-      }
-    }
-
-    private func closeRich() {
-      rich?.sizeChanged = nil
-      rich?.removeFromSuperview()
-      rich = nil
-    }
-
-    private func showRich(_ entry: ToolEntry) {
-      let body = MacToolRawBody(entry: entry, environment: environment, width: innerWidth)
-      let view = rich ?? TranscriptTablePieceView(rootView: body)
-      if rich == nil {
-        view.configure()
-        rich = view
-        addSubview(view)
-        view.sizeChanged = { [weak self] in
-          guard let self else { return }
-          let previous = idealHeight
-          place()
-          if previous != idealHeight { sizeChanged?() }
-        }
-      }
-      view.present(body)
+    private func closeRaw() {
+      rawSections?.removeFromSuperview()
+      rawSections = nil
     }
 
   }
@@ -249,7 +229,14 @@
     private func place() {
       let left = Theme.Spacing.medium
       let inner = innerWidth
+      let rawHeight = rawSections?.place(width: inner) ?? 0
       var top = Theme.Spacing.tiny
+      if let preview {
+        let height = preview.height(for: inner)
+        preview.frame = CGRect(x: left, y: top, width: inner, height: height)
+        top += height
+        if !picker.isHidden || rawHeight > 0 { top += Theme.Spacing.medium }
+      }
       if !picker.isHidden {
         let natural = picker.intrinsicContentSize
         let controlWidth = min(inner, natural.width)
@@ -261,40 +248,23 @@
         top = picker.frame.maxY + Theme.Spacing.medium
       }
       for (index, section) in sections.enumerated() {
-        let fields = section.key == .input || section.key == .result
-        if index > 0 { top += fields ? Theme.Spacing.small : Theme.Spacing.medium }
+        if index > 0 { top += Theme.Spacing.small }
         var offset: CGFloat = 0
         if !section.heading.isHidden {
           let height = MacToolDetailStyle.height(section.heading, width: inner)
           section.heading.frame = CGRect(x: 0, y: 0, width: inner, height: height)
-          offset = height + (fields ? Theme.Spacing.small : Theme.Spacing.extraSmall)
+          offset = height + Theme.Spacing.small
         }
         let height = section.value.height(at: inner)
         section.value.frame = CGRect(x: 0, y: offset, width: inner, height: height)
         section.frame = CGRect(x: left, y: top, width: inner, height: offset + height)
         top += section.frame.height
       }
-      if let rich {
-        rich.frame = CGRect(x: left, y: top, width: inner, height: rich.idealHeight)
-        top += rich.frame.height
+      if let rawSections {
+        rawSections.frame = CGRect(x: left, y: top, width: inner, height: rawHeight)
+        top += rawHeight
       }
       idealHeight = ceil(top + Theme.Spacing.medium)
     }
   }
-  private struct MacToolRawBody: View {
-    let entry: ToolEntry
-    let environment: TranscriptTableEnvironment
-    let width: CGFloat
-    var body: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        ToolRawSections(entry: entry, showsInput: true)
-      }
-      .frame(width: width, alignment: .leading)
-      .fixedSize(horizontal: false, vertical: true)
-      .transformEnvironment(\.self) { own in
-        if let values = environment.values { own = values }
-      }
-    }
-  }
-
 #endif

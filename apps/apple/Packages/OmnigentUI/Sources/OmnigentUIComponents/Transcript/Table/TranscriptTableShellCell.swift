@@ -115,7 +115,7 @@
 
     private func updateDetails() {
       guard let entry, let shown else { return }
-      if header.expanded, diff == nil, entry.call?.attachments.isEmpty ?? true,
+      if header.expanded, entry.call?.attachments.isEmpty ?? true,
         entry.result?.attachments.isEmpty ?? true
       {
         removeHostedDetails()
@@ -128,7 +128,8 @@
         }
         if unsafe view.superview == nil { addSubview(view) }
         view.show(
-          entry, width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
+          entry, diff: diff,
+          width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
           styleSerial: style.serial)
         placeContent()
         return
