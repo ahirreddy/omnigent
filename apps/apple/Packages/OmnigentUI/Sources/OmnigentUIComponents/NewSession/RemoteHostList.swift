@@ -13,6 +13,7 @@ struct RemoteHostList: View {
   @State private var refreshID = 0
   @State private var pending: Confirmation?
   @State private var forwardHost: String?
+  @Environment(\.locale) private var locale
   @Environment(\.scenePhase) private var phase
 
   private struct Confirmation {
@@ -181,51 +182,67 @@ struct RemoteHostList: View {
   }
 
   private func actions(_ name: String) -> some View {
-    let size = instanceType(for: name)
-    return Menu("Actions") {
-      if provider.live != nil {
-        Button("Start") { run(.powerOn(size), name) }
-        Button("Connect Omni") { run(.connect, name) }
-        Button("Forward Port…") { forwardHost = name }
+    #if os(macOS)
+      MacRemoteHostActions(name: displayName(name)) { commands(for: name) }
+    #else
+      Menu("Actions") { TabContextMenuItems(entries: commands(for: name)) }
+    #endif
+  }
+
+  private func commands(for name: String) -> [TabMenuEntry] {
+    func action(_ label: String.LocalizationValue, _ perform: @escaping @MainActor () -> Void)
+      -> TabMenuEntry
+    {
+      .action(.init(title: String(localized: label, locale: locale), run: perform))
+    }
+    var entries: [TabMenuEntry] = []
+    if provider.live != nil {
+      entries += [
+        action("Start") { run(.powerOn(instanceType(for: name)), name) },
+        action("Connect Omni") { run(.connect, name) },
+        action("Forward Port…") { forwardHost = name },
+      ]
+    }
+    entries.append(action("Start and connect") { run(.start(instanceType(for: name)), name) })
+    if !provider.extensionModes.isEmpty {
+      let modes = provider.extensionModes.map { mode in
+        TabMenuEntry.action(.init(title: mode.capitalized) { run(.extend(mode), name) })
       }
-      Button("Start and connect") { run(.start(size), name) }
-      if !provider.extensionModes.isEmpty {
-        Menu("Extend") {
-          ForEach(provider.extensionModes, id: \.self) { mode in
-            Button(mode.capitalized) { run(.extend(mode), name) }
-          }
-        }
-      }
-      if provider.canRestart {
-        Button("Stop…") {
+      entries.append(.submenu(String(localized: "Extend", locale: locale), modes))
+    }
+    if provider.canRestart {
+      entries.append(
+        action("Stop…") {
           pending = Confirmation(
-            operation: .stop, name: name,
-            message: "Running work on this host will be interrupted.")
-        }
-        Button("Restart…") {
+            operation: .stop, name: name, message: "Running work on this host will be interrupted.")
+        })
+      entries.append(
+        action("Restart…") {
+          let size = instanceType(for: name)
           pending = Confirmation(
             operation: .restart(size), name: name,
             message:
               "Running work will be interrupted. Omni will reconnect after the host restarts as \(size)."
           )
-        }
-      }
-      if let tools = provider.live?.tools, !tools.isEmpty {
-        Divider()
-        Menu("Tools") {
-          ForEach(tools) { tool in
-            Button(tool.title) {
-              let operation = RemoteHostOperation.tool(id: tool.id, title: tool.title)
-              if let message = tool.confirmation {
-                pending = Confirmation(operation: operation, name: name, message: message)
-              } else {
-                run(operation, name)
-              }
-            }
-          }
-        }
-      }
+        })
     }
+    if let tools = provider.live?.tools, !tools.isEmpty {
+      let commands = tools.map { toolCommand($0, for: name) }
+      entries += [.divider, .submenu(String(localized: "Tools", locale: locale), commands)]
+    }
+    return entries
+  }
+
+  private func toolCommand(_ tool: RemoteHostInventory.Tool, for name: String) -> TabMenuEntry {
+    .action(
+      .init(title: tool.title) {
+        let operation = RemoteHostOperation.tool(id: tool.id, title: tool.title)
+        if let message = tool.confirmation {
+          pending = Confirmation(operation: operation, name: name, message: message)
+        } else {
+          run(operation, name)
+        }
+      })
   }
 
   private func instanceType(for name: String) -> String {

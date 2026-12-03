@@ -244,6 +244,30 @@
       #expect(readings.reports["delta"]?.hostname == names["delta"])
     }
 
+    @Test("Host actions are built on opening and follow the host now shown by the same button")
+    func deferredHostActions() throws {
+      var opened: [String] = []
+      var chosen: [String] = []
+      func actions(for name: String) -> MacRemoteHostActions {
+        MacRemoteHostActions(name: name) {
+          opened.append(name)
+          return [.action(.init(title: "Connect Omni") { chosen.append(name) })]
+        }
+      }
+      let screen = OffscreenWindow(actions(for: "first"))
+      defer { screen.close() }
+      let button = try #require(screen.allViews.compactMap { $0 as? MacDeferredMenuButton }.first)
+      #expect(opened.isEmpty)
+      try screen.choose("Connect Omni", in: screen.menu(at: 0))
+      screen.host.rootView = actions(for: "second")
+      screen.settle()
+      #expect(screen.allViews.contains(button))
+      #expect(opened == ["first"])
+      try screen.choose("Connect Omni", in: screen.menu(at: 0))
+      #expect(opened == ["first", "second"])
+      #expect(chosen == opened)
+    }
+
     @Test(
       "Filtering across a live refresh leaves lifecycle actions bound to the matching host and its new size"
     )
@@ -272,6 +296,11 @@
       #expect(try await screen.waitUntil { try screen.shows("small · east") })
       try screen.type("second", intoField: 0)
       #expect(await screen.waitUntil { screen.menus.count == 1 })
+      let button = try #require(screen.allViews.compactMap { $0 as? MacDeferredMenuButton }.first)
+      #expect(button.cell?.accessibilityLabel() == "Actions for second")
+      let beforeRefresh = try screen.menu(at: 0)
+      // The first report arrives while discovery can still have Refresh disabled.
+      #expect(try await screen.waitUntil { try screen.shows(containing: "Checked ") })
       size.withLock { $0 = "large" }
       try screen.withAccessibilityTree {
         let button = try screen.accessibilityElement("remote-host-refresh")
@@ -281,7 +310,7 @@
       }
       #expect(try await screen.waitUntil { try screen.shows("large · east") })
       try checkHostnameCopy("second.example.test", throughResizeOf: screen)
-      try choose("Start", on: screen)
+      try screen.choose("Start", in: beforeRefresh)
       try choose("Overnight", in: "Extend", on: screen)
       try choose("Diagnostics", in: "Tools", on: screen)
       try choose("Stop…", on: screen)

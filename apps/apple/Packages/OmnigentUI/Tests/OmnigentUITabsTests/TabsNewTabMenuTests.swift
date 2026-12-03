@@ -97,7 +97,7 @@
           first.newTabActions), width: 300, height: 400)
       defer { screen.close() }
       let before = try screen.openMenu(control: 0)
-      let button = try #require(screen.drawnViews.compactMap { $0 as? MacNewTabMenu.Button }.first)
+      let button = try #require(screen.drawnViews.compactMap { $0 as? MacDeferredMenuButton }.first)
       #expect(before.item(named: "Other Browser Profiles")?.submenu?.titles == ["old"])
       screen.host.rootView = view(
         NewTabPageState(remoteBrowserProfiles: ["default", "work"]),
