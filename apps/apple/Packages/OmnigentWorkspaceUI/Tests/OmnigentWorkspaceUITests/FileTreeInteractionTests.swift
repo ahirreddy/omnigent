@@ -282,7 +282,11 @@
       let listing = FileTreeModel.Row(
         id: file.path, directory: "Source", depth: 1, content: .entry(file, isExpanded: false))
       var row = listing
+      cell.show(file, row: row, download: nil)
+      #expect(cell.disclosure == nil && cell.downloadButton == nil)
       cell.show(file, row: row, download: { _ in })
+      let downloadButton = cell.downloadButton
+      #expect(cell.disclosure == nil && downloadButton != nil)
       #expect(cell.accessibilityValue() as? String == listing.sizeLabel)
       #expect(cell.accessibilityCustomActions()?.map(\.name) == ["Download"])
       row.content = .match(file)
@@ -298,8 +302,9 @@
       #expect(cell.accessibilityCustomActions()?.map(\.name) == ["Collapse Source"])
       cell.show(file, row: listing, download: { _ in })
       #expect(cell.accessibilityValue() as? String == listing.sizeLabel)
-      #expect(cell.disclosure.isHidden)
-      #expect(cell.downloadButton.accessibilityLabel() == "Download Main.swift")
+      #expect(cell.disclosure?.isHidden == true)
+      #expect(cell.downloadButton === downloadButton)
+      #expect(cell.downloadButton?.accessibilityLabel() == "Download Main.swift")
     }
 
     @Test("reused rows open their current file by click and accessibility press")

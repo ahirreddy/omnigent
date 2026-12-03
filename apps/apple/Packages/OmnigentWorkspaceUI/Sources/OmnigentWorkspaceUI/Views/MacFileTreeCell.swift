@@ -2,8 +2,8 @@
   import AppKit
 
   final class MacFileTreeCell: NSTableCellView {
-    let disclosure = NSButton()
-    let downloadButton = NSButton()
+    private(set) var disclosure: NSButton?
+    private(set) var downloadButton: NSButton?
     private let icon = NSImageView()
     private let name = NSTextFieldCell(textCell: "")
     private var nameFrame = NSRect.zero
@@ -20,19 +20,6 @@
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      for button in [disclosure, downloadButton] {
-        button.title = ""
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.target = self
-        addSubview(button)
-      }
-      disclosure.action = #selector(toggleFolder)
-      disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-      disclosure.isHidden = true
-      downloadButton.action = #selector(downloadFile)
-      downloadButton.image = NSImage(
-        systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
       icon.setAccessibilityElement(false)
       addSubview(icon)
       name.font = .systemFont(ofSize: 12)
@@ -50,14 +37,25 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    private func makeButton(action: Selector) -> NSButton {
+      let button = NSButton()
+      button.title = ""
+      button.isBordered = false
+      button.imagePosition = .imageOnly
+      button.target = self
+      button.action = action
+      addSubview(button)
+      return button
+    }
+
     func show(_ entry: WorkspaceEntry, row: FileTreeModel.Row, download: ((String) -> Void)?) {
       self.download = download
-      let hidesDownload = download == nil || entry.kind.isDirectory
-      guard self.row != row || downloadButton.isHidden != hidesDownload else { return }
+      let showsDownload = download != nil && !entry.kind.isDirectory
+      let downloadChanged = (downloadButton?.isHidden == false) != showsDownload
+      guard self.row != row || downloadChanged else { return }
       let oldRow = self.row
       self.row = row
-      let downloadChanged = oldRow == nil || downloadButton.isHidden != hidesDownload
-      if downloadChanged { downloadButton.isHidden = hidesDownload }
+      updateDownload(entry, visible: showsDownload, changed: downloadChanged)
       let isMatch: Bool
       let expanded: Bool
       if case .entry(_, let isExpanded) = row.content {
@@ -81,21 +79,32 @@
       }
       updateIcon(entry, expanded: expanded)
       updateDisclosure(
-        entry, isMatch: isMatch, expanded: expanded, downloadChanged: downloadChanged)
-      if !hidesDownload {
-        downloadButton.toolTip = "Download " + entry.name
-        downloadButton.setAccessibilityLabel("Download " + entry.name)
-        downloadButton.setAccessibilityIdentifier("workspace.row.download." + entry.path)
-      }
+        entry, isMatch: isMatch, expanded: expanded,
+        downloadChanged: oldRow == nil || downloadChanged)
       setAccessibilityIdentifier("workspace.tree.row." + entry.path)
       setAccessibilityLabel(entry.name)
       let value = [
-        detail.stringValue, disclosure.isHidden ? "" : (expanded ? "Expanded" : "Collapsed"),
+        detail.stringValue,
+        disclosure?.isHidden == false ? (expanded ? "Expanded" : "Collapsed") : "",
       ]
       .filter { !$0.isEmpty }.joined(separator: ", ")
       setAccessibilityValue(value)
       needsDisplay = true
       needsLayout = true
+    }
+
+    private func updateDownload(_ entry: WorkspaceEntry, visible: Bool, changed: Bool) {
+      if visible, downloadButton == nil {
+        let button = makeButton(action: #selector(downloadFile))
+        button.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+        downloadButton = button
+      }
+      if changed { downloadButton?.isHidden = !visible }
+      if visible, let downloadButton {
+        downloadButton.toolTip = "Download " + entry.name
+        downloadButton.setAccessibilityLabel("Download " + entry.name)
+        downloadButton.setAccessibilityIdentifier("workspace.row.download." + entry.path)
+      }
     }
 
     private func updateIcon(_ entry: WorkspaceEntry, expanded: Bool) {
@@ -110,18 +119,23 @@
       _ entry: WorkspaceEntry, isMatch: Bool, expanded: Bool, downloadChanged: Bool
     ) {
       let showsFolder = entry.kind.isDirectory && !isMatch
-      let wasHidden = disclosure.isHidden
-      if wasHidden == showsFolder { disclosure.isHidden = !showsFolder }
+      let wasHidden = disclosure?.isHidden != false
+      if showsFolder, disclosure == nil {
+        let button = makeButton(action: #selector(toggleFolder))
+        button.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        disclosure = button
+      }
+      if wasHidden == showsFolder { disclosure?.isHidden = !showsFolder }
       if showsFolder, wasHidden || expandedFolder != expanded {
         expandedFolder = expanded
-        disclosure.image = NSImage(
+        disclosure?.image = NSImage(
           systemSymbolName: expanded ? "chevron.down" : "chevron.forward",
           accessibilityDescription: nil)
       }
       let title = showsFolder ? (expanded ? "Collapse " : "Expand ") + entry.name : nil
       if title != disclosureTitle || downloadChanged {
         disclosureTitle = title
-        disclosure.setAccessibilityLabel(title)
+        disclosure?.setAccessibilityLabel(title)
         setActions(disclosureTitle: title)
       }
     }
@@ -146,7 +160,7 @@
             return true
           })
       }
-      if !downloadButton.isHidden {
+      if downloadButton?.isHidden == false {
         actions.append(
           NSAccessibilityCustomAction(name: "Download") { [weak self] in
             guard let self else { return false }
@@ -195,11 +209,11 @@
           y: floor((bounds.height - height) / 2), width: max(0, width), height: height)
       }
       let indent = min(CGFloat(row.depth) * 14 + 8, max(8, bounds.width - 52))
-      disclosure.frame = frame(leading: indent, width: 12, height: 21)
+      disclosure?.frame = frame(leading: indent, width: 12, height: 21)
       icon.frame = frame(leading: indent + 16, width: 16, height: 16)
       let leading = indent + 36
-      let end = bounds.width - (downloadButton.isHidden ? 10 : 28)
-      downloadButton.frame = frame(leading: bounds.width - 22, width: 20, height: 20)
+      let end = bounds.width - (downloadButton?.isHidden == false ? 28 : 10)
+      downloadButton?.frame = frame(leading: bounds.width - 22, width: 20, height: 20)
       let available = max(0, end - leading)
       let measured = ceil(detail.cellSize.width)
       if case .match = row.content {
