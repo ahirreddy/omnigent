@@ -10,7 +10,7 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   /// The chat heading sizes in body ems, H1 through H6.
   private static let headingScales: [CGFloat] = [1.65, 1.4, 1.2, 1.05, 1, 1]
   /// Code, inline and in blocks, as a multiple of the body.
-  static let codeScale: CGFloat = 0.9
+  static let codeScale: CGFloat = 0.875
   /// The gap between paragraphs and other blocks.
   static let paragraphSpacing: CGFloat = 16
   /// The gap between list items: a list reads as one block, tighter than paragraphs.
@@ -36,7 +36,7 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   }
 
   /// Code size: smaller than prose, so inline code never outgrows its line or a code block.
-  var code: CGFloat { (body * Self.codeScale).rounded(.down) }
+  var code: CGFloat { body * Self.codeScale }
 
   /// Chat body line height, including wrapped lines.
   var bodyLineHeight: CGFloat { body * 1.6 }

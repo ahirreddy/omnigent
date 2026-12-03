@@ -123,7 +123,7 @@
 
     @Test("A table that fits is a row per line, cells on tab stops; a wide one stays a grid")
     func tables() throws {
-      let markdown = "| Step | Owner | Latency |\n| --- | :---: | ---: |\n| 1 | team-a | 40 |"
+      let markdown = "| Step | Owner | Latency |\n| --- | :---: | ---: |\n| 1 | `team-a` | 40 |"
       let document = MessageTextFixture.document(markdown)
       let text = document.text
       #expect(
@@ -132,6 +132,8 @@
       let header = try #require(
         MessageTextFixture.font(at: MessageTextFixture.offset(of: "Step", in: text), in: text))
       #expect(abs(MessageTextFixture.weight(of: header) - NSFont.Weight.semibold.rawValue) < 0.01)
+      let code = try #require(MessageTextFixture.font(at: "team-a", in: text))
+      #expect(code.pointSize == MessageTextFixture.ramp.body * 0.875)
       let row = try #require(
         MessageTextFixture.paragraph(
           at: MessageTextFixture.offset(of: "team-a", in: text), in: text))

@@ -127,7 +127,7 @@ struct MarkdownBlockView: View {
     case .heading(let level, let text):
       let size = ramp.heading(level)
       let sized = ramp.sizingCode(
-        in: linked(text), size: (size * TypeRamp.codeScale).rounded(.down))
+        in: linked(text), size: size * TypeRamp.codeScale)
       Text(sized)
         .font(.system(size: size, weight: .semibold))
         .lineHeight(.exact(points: ramp.headingLineHeight(level)))

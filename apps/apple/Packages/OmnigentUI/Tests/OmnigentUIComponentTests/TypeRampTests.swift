@@ -23,11 +23,10 @@ struct TypeRampTests {
     #expect(ramp.bodyLineHeight == body * 1.6)
   }
 
-  @Test("code reads smaller than prose", arguments: bodies)
+  @Test("code follows the web Markdown ratio at every reading size", arguments: bodies)
   func code(body: CGFloat) {
     let ramp = TypeRamp(body: body)
-    #expect(ramp.code < body)
-    #expect(ramp.code >= body * 0.8)
+    #expect(ramp.code == body * 0.875)
   }
 
   @Test("the platform default keeps today's body size and line height")
@@ -36,10 +35,10 @@ struct TypeRampTests {
     #if os(macOS)
       #expect(ramp.body == 14)
       #expect(Theme.Typography.proseSize == 15, "the composer keeps its own size")
-      #expect(ramp.code == 12)
+      #expect(ramp.code == 12.25)
     #else
       #expect(ramp.body == 17)
-      #expect(ramp.code == 15)
+      #expect(ramp.code == 14.875)
     #endif
   }
 

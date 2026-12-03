@@ -160,12 +160,11 @@ nonisolated extension MessageTextBuilder {
     let cellInset = MessageTableColumns.cellInset
     tableToolbar(block, in: context)
     hasWideBlocks = true
-    // A grid's cells draw inline code at the body size.
     let header = table.header.map {
-      inline($0, size: ramp.body, weight: .semibold, codeSize: ramp.body, color: context.color)
+      inline($0, size: ramp.body, weight: .semibold, color: context.color)
     }
     let rows = table.rows.map { row in
-      row.map { inline($0, size: ramp.body, codeSize: ramp.body, color: context.color) }
+      row.map { inline($0, size: ramp.body, color: context.color) }
     }
     let all = [header] + rows
     let columns = MessageTableColumns(

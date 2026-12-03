@@ -143,7 +143,7 @@ nonisolated struct MessageTextBuilder {
     }
     guard let level else {
       let content = inline(
-        text, size: ramp.body, codeSize: ramp.code, color: context.color, setsMath: true)
+        text, size: ramp.body, color: context.color, setsMath: true)
       emit(
         Paragraph(
           content: content, lineHeight: ramp.bodyLineHeight, font: palette.font(size: ramp.body),
@@ -153,8 +153,7 @@ nonisolated struct MessageTextBuilder {
     let size = ramp.heading(level)
     let content = NSMutableAttributedString(
       attributedString: inline(
-        text, size: size, weight: .semibold, codeSize: (size * TypeRamp.codeScale).rounded(.down),
-        color: context.color))
+        text, size: size, weight: .semibold, color: context.color))
     content.addAttribute(
       .messageAccessibility, value: MessageAccessibilityMark(.heading(level: level)),
       range: NSRange(location: 0, length: content.length))
@@ -175,8 +174,7 @@ nonisolated struct MessageTextBuilder {
   private mutating func questionQuote(_ text: AttributedString, in context: Context) {
     let size = ramp.questionQuote
     let content = inline(
-      text, size: size, codeSize: (size * TypeRamp.codeScale).rounded(.down),
-      color: palette.secondary)
+      text, size: size, color: palette.secondary)
     emit(
       Paragraph(
         content: content, lineHeight: ramp.questionQuoteLineHeight,
@@ -319,7 +317,7 @@ nonisolated extension MessageTextBuilder {
   /// Formats Markdown runs and citations. Paragraphs typeset inline math, while headings and cells show its text.
   func inline(
     _ linked: AttributedString, size: CGFloat, weight: PlatformFont.Weight = .regular,
-    codeSize: CGFloat, color: PlatformColor, setsMath: Bool = false
+    color: PlatformColor, setsMath: Bool = false
   ) -> NSAttributedString {
     let result = NSMutableAttributedString()
     for run in linked.runs {
@@ -336,7 +334,7 @@ nonisolated extension MessageTextBuilder {
           continue
         }
       } else if intent.contains(.code) {
-        attributes[.font] = palette.inlineCode(size: codeSize, strong: strong)
+        attributes[.font] = palette.inlineCode(size: size * TypeRamp.codeScale, strong: strong)
         attributes[.backgroundColor] = palette.inlineCodeBackground
       } else {
         attributes[.font] = palette.font(

@@ -126,7 +126,7 @@ struct MarkdownTableView: View {
   private func cellView(_ text: AttributedString, column: Int, header: Bool) -> some View {
     let alignment = column < table.alignments.count ? table.alignments[column] : .leading
     let linked = links?.linking(text) ?? text
-    return Text(linked)
+    return Text(ramp.sizingCode(in: linked, size: ramp.code))
       .font(.system(size: ramp.body, weight: header ? .semibold : .regular))
       .linkPointer(LinkGeometry.spans(in: linked))
       .fileCitationMenu(LinkGeometry.fileCitations(in: linked))

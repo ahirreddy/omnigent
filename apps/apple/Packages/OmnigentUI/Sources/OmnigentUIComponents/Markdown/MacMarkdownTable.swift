@@ -139,7 +139,7 @@
             field.lineBreakMode = rowIndex == 0 ? .byClipping : .byWordWrapping
             let text = builder.inline(
               value, size: style.ramp.body, weight: rowIndex == 0 ? .semibold : .regular,
-              codeSize: style.ramp.body, color: palette.text)
+              color: palette.text)
             let alignment = column < table.alignments.count ? table.alignments[column] : .leading
             field.alignment =
               alignment == .center ? .center : (alignment == .trailing ? .right : .left)

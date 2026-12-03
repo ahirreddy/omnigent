@@ -71,6 +71,8 @@
       let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
       let fields = scroll.cells.subviews.compactMap { $0 as? NSTextField }
       #expect(fields.count == 6)
+      let font = try #require(MessageTextFixture.font(at: 0, in: fields[4].attributedStringValue))
+      #expect(font.pointSize == TypeRamp.defaultBody * 0.875)
       #expect(scroll.cells.frame.width >= scroll.contentView.bounds.width)
       #expect(fields[0].frame.minX == MessageTextMetrics.large)
       #expect(abs(fields[2].frame.maxX + MessageTextMetrics.large - scroll.cells.frame.width) < 1)
@@ -217,6 +219,9 @@
       #expect(atRest > field.bounds.width / 2)
     }
 
+  }
+
+  extension MacMarkdownTableTests {
     @Test("A reused grid keeps web links and changes renderer for citations, RTL and Dynamic Type")
     func blockReuse() throws {
       let environment = textCellEnvironment()
