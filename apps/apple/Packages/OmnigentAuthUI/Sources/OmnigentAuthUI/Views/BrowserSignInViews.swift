@@ -289,15 +289,22 @@ public struct ConnectingView: View {
 
   /// The view.
   public var body: some View {
-    AuthCard(
-      systemImage: "network", title: title,
-      subtitle: ServerIdentity.hostLabel(serverUrl), isProgress: true
-    ) {
-      EmptyView()
-    } buttons: {
-      AuthButton(title: "Cancel", kind: .cancel, identifier: "auth.cancel", action: actions.cancel)
-    }
-    .accessibilityIdentifier("auth.connecting")
+    let host = ServerIdentity.hostLabel(serverUrl)
+    #if os(macOS)
+      MacConnectingCard(title: title, host: host, cancel: actions.cancel)
+        .frame(maxWidth: AuthMetrics.cardWidth)
+    #else
+      AuthCard(
+        systemImage: "network", title: title,
+        subtitle: host, isProgress: true
+      ) {
+        EmptyView()
+      } buttons: {
+        AuthButton(
+          title: "Cancel", kind: .cancel, identifier: "auth.cancel", action: actions.cancel)
+      }
+      .accessibilityIdentifier("auth.connecting")
+    #endif
   }
 }
 

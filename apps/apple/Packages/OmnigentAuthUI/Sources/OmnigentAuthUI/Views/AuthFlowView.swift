@@ -49,8 +49,8 @@ struct AuthScreenView: View {
       OnboardingFlowView(
         directory: state.directory, prefill: state.prefillServerUrl, banner: banner,
         localSetup: state.localSetup, validator: validator, actions: actions)
-    case .discovering(let serverUrl):
-      ConnectingView(title: "Connecting\u{2026}", serverUrl: serverUrl, actions: actions)
+    case .discovering, .connecting:
+      progressCard
     case .password(let server, let banner, let isSubmitting):
       PasswordSignInView(
         server: server, banner: banner, isSubmitting: isSubmitting, actions: actions)
@@ -72,13 +72,22 @@ struct AuthScreenView: View {
       SigningInView(server: server, option: option, actions: actions)
     case .awaitingBrowserApproval(let server, let approval):
       BrowserApprovalView(server: server, approval: approval, actions: actions)
-    case .connecting(let server):
-      ConnectingView(
-        title: "Confirming your account\u{2026}", serverUrl: server.baseUrl, actions: actions)
     case .unsupported(let server, let mode):
       UnsupportedModeView(server: server, mode: mode, actions: actions)
     case .signedIn(let account):
       SignedInView(account: account, actions: actions)
+    }
+  }
+
+  /// Discovery can hand directly to confirmation. Keep the same progress controls and keyboard focus.
+  private var progressCard: ConnectingView? {
+    switch screen {
+    case .discovering(let serverUrl):
+      ConnectingView(title: "Connecting\u{2026}", serverUrl: serverUrl, actions: actions)
+    case .connecting(let server):
+      ConnectingView(
+        title: "Confirming your account\u{2026}", serverUrl: server.baseUrl, actions: actions)
+    default: nil
     }
   }
 }
