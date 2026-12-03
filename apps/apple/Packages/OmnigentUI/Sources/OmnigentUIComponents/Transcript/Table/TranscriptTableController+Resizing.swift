@@ -95,7 +95,8 @@
 
     /// The viewport is about to take `size`: a new width keeps the reader where they are now.
     func viewportWillResize(to size: NSSize) {
-      guard isShown, abs(size.width - clipView.bounds.width) >= 0.5 else { return }
+      guard isShown, !tableView.isSettingFrameSize, abs(size.width - clipView.bounds.width) >= 0.5
+      else { return }
       resizeAnchor = resizeAnchor ?? widthAnchor()
     }
 
@@ -103,6 +104,16 @@
     /// hidden tab's rows keep the width they were shown at until it shows again.
     func viewportResized() {
       guard isShown else { return }
+      if tableView.isSettingFrameSize, abs(clipView.bounds.width - model.width) >= 0.5 {
+        // A row-height update can reveal or hide the scroller while AppKit is updating row spans.
+        guard !awaitsScrollbarResize else { return }
+        awaitsScrollbarResize = true
+        MainRunLoop.perform { [weak self] in
+          MainActor.assumeIsolated { self?.takeScrollbarResize() }
+        }
+        return
+      }
+      awaitsScrollbarResize = false
       let anchor = resizeAnchor
       resizeAnchor = nil
       guard syncWidth() else {
@@ -112,6 +123,14 @@
       columnMotionStepped()
       if textStyle.isLiveResizing, heldTextDiffers(at: model.width) { heldTextDiffered = true }
       takeWidth(keeping: anchor)
+    }
+
+    private func takeScrollbarResize() {
+      guard awaitsScrollbarResize else { return }
+      awaitsScrollbarResize = false
+      guard isShown else { return }
+      if !tableView.isSettingFrameSize { resizeAnchor = resizeAnchor ?? widthAnchor() }
+      viewportResized()
     }
 
     /// The window started or ended a live resize.

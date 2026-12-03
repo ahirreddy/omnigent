@@ -107,6 +107,7 @@
     var prewarmAwaited: (id: String, since: CFTimeInterval)?
     /// Where a width change under way keeps the reader, taken before the viewport resized.
     var resizeAnchor: WidthAnchor?
+    var awaitsScrollbarResize = false
     /// Where the reader was when the tab hid, for the width it takes when it shows.
     var hiddenAnchor: WidthAnchor?
     /// A short number for this transcript in loop reports.
