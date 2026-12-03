@@ -14,15 +14,19 @@ public struct PasswordSignInView: View {
   private let isSubmitting: Bool
   private let actions: AuthActions
 
-  @State private var username = ""
-  @State private var password = ""
-  @FocusState private var focus: Field?
   @Environment(\.openURL) private var openURL
 
-  private enum Field: Hashable {
-    case username
-    case password
-  }
+  #if !os(macOS)
+    @State private var username = ""
+    @State private var password = ""
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable {
+      case username
+      case password
+    }
+
+  #endif
 
   /// Creates the form.
   /// - Parameters:
@@ -52,22 +56,32 @@ public struct PasswordSignInView: View {
       if let banner {
         AuthBannerView(banner, title: bannerTitle, retry: actions.retry)
       }
-      fields
-      createAccountLink
+      #if os(macOS)
+        MacPasswordForm(serverURL: server.baseUrl, isSubmitting: isSubmitting, actions: actions)
+      #else
+        fields
+        createAccountLink
+      #endif
     } buttons: {
-      AuthButton(
-        title: "Use Another Server", kind: .cancel, identifier: "auth.cancel",
-        action: actions.cancel)
-      AuthButton(
-        title: isSubmitting ? "Signing In\u{2026}" : "Sign In", kind: .primary,
-        isBusy: isSubmitting, identifier: "auth.sign-in", action: submit
-      )
-      .disabled(
-        !CredentialsInput.canSubmit(
-          username: username, password: password, isSubmitting: isSubmitting))
+      #if os(macOS)
+        EmptyView()
+      #else
+        AuthButton(
+          title: "Use Another Server", kind: .cancel, identifier: "auth.cancel",
+          action: actions.cancel)
+        AuthButton(
+          title: isSubmitting ? "Signing In\u{2026}" : "Sign In", kind: .primary,
+          isBusy: isSubmitting, identifier: "auth.sign-in", action: submit
+        )
+        .disabled(
+          !CredentialsInput.canSubmit(
+            username: username, password: password, isSubmitting: isSubmitting))
+      #endif
     }
-    .defaultFocus($focus, .username)
-    .onDisappear { password = "" }
+    #if !os(macOS)
+      .defaultFocus($focus, .username)
+      .onDisappear { password = "" }
+    #endif
   }
 
   private var bannerTitle: String? {
@@ -78,45 +92,48 @@ public struct PasswordSignInView: View {
     }
   }
 
-  private var fields: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      VStack(alignment: .leading, spacing: AuthMetrics.fieldSpacing) {
-        Text("Username")
-          .font(.callout.weight(.medium))
-          .accessibilityHidden(true)
-        TextField("Username", text: $username)
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .textContentType(.username)
-          .autocorrectionDisabled()
-          #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .submitLabel(.next)
-          #endif
-          .focused($focus, equals: .username)
-          .onSubmit { handleReturn(fromPassword: false) }
-          .accessibilityLabel("Username")
-          .accessibilityIdentifier("auth.username")
+  #if !os(macOS)
+    private var fields: some View {
+      VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: AuthMetrics.fieldSpacing) {
+          Text("Username")
+            .font(.callout.weight(.medium))
+            .accessibilityHidden(true)
+          TextField("Username", text: $username)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .textContentType(.username)
+            .autocorrectionDisabled()
+            #if os(iOS)
+              .textInputAutocapitalization(.never)
+              .submitLabel(.next)
+            #endif
+            .focused($focus, equals: .username)
+            .onSubmit { handleReturn(fromPassword: false) }
+            .accessibilityLabel("Username")
+            .accessibilityIdentifier("auth.username")
+        }
+        VStack(alignment: .leading, spacing: AuthMetrics.fieldSpacing) {
+          Text("Password")
+            .font(.callout.weight(.medium))
+            .accessibilityHidden(true)
+          SecureField("Password", text: $password)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .textContentType(.password)
+            #if os(iOS)
+              .submitLabel(.go)
+            #endif
+            .focused($focus, equals: .password)
+            .onSubmit { handleReturn(fromPassword: true) }
+            .accessibilityLabel("Password")
+            .accessibilityIdentifier("auth.password")
+        }
       }
-      VStack(alignment: .leading, spacing: AuthMetrics.fieldSpacing) {
-        Text("Password")
-          .font(.callout.weight(.medium))
-          .accessibilityHidden(true)
-        SecureField("Password", text: $password)
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .textContentType(.password)
-          #if os(iOS)
-            .submitLabel(.go)
-          #endif
-          .focused($focus, equals: .password)
-          .onSubmit { handleReturn(fromPassword: true) }
-          .accessibilityLabel("Password")
-          .accessibilityIdentifier("auth.password")
-      }
+      .disabled(isSubmitting)
     }
-    .disabled(isSubmitting)
-  }
+
+  #endif
 
   private var setupNotice: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -136,42 +153,41 @@ public struct PasswordSignInView: View {
     }
   }
 
-  /// Registration is by invite: the admin sends a link, which the form below accepts.
-  private var createAccountLink: some View {
-    HStack(spacing: 4) {
-      Text("Have an invite?")
-        .foregroundStyle(.secondary)
-      Button("Create an account") { actions.showAccountForm(.register) }
-        #if os(macOS)
-          .buttonStyle(.link)
-        #else
+  #if !os(macOS)
+    /// Registration is by invite: the admin sends a link, which the form below accepts.
+    private var createAccountLink: some View {
+      HStack(spacing: 4) {
+        Text("Have an invite?")
+          .foregroundStyle(.secondary)
+        Button("Create an account") { actions.showAccountForm(.register) }
           .buttonStyle(.borderless)
-        #endif
-        .accessibilityIdentifier("auth.show-register")
+          .accessibilityIdentifier("auth.show-register")
+      }
+      .font(.callout)
+      .disabled(isSubmitting)
     }
-    .font(.callout)
-    .disabled(isSubmitting)
-  }
 
-  private func handleReturn(fromPassword: Bool) {
-    switch CredentialsInput.returnStep(
-      fromPassword: fromPassword, username: username, password: password,
-      isSubmitting: isSubmitting)
-    {
-    case .submit: submit()
-    case .focusPassword: focus = .password
-    case .focusUsername: focus = .username
-    case .none: break
+    private func handleReturn(fromPassword: Bool) {
+      switch CredentialsInput.returnStep(
+        fromPassword: fromPassword, username: username, password: password,
+        isSubmitting: isSubmitting)
+      {
+      case .submit: submit()
+      case .focusPassword: focus = .password
+      case .focusUsername: focus = .username
+      case .none: break
+      }
     }
-  }
 
-  private func submit() {
-    guard
-      CredentialsInput.canSubmit(username: username, password: password, isSubmitting: isSubmitting)
-    else { return }
-    let credentials = AccountCredentials(username: username, password: password)
-    password = ""
-    focus = .password
-    actions.submitCredentials(credentials)
-  }
+    private func submit() {
+      guard
+        CredentialsInput.canSubmit(
+          username: username, password: password, isSubmitting: isSubmitting)
+      else { return }
+      let credentials = AccountCredentials(username: username, password: password)
+      password = ""
+      focus = .password
+      actions.submitCredentials(credentials)
+    }
+  #endif
 }

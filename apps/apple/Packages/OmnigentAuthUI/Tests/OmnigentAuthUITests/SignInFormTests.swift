@@ -28,19 +28,17 @@
       let spy = AuthSpy()
       let screen = hosted(spy: spy)
       defer { screen.close() }
-      let before = screen.controlFrames.count
+      let before = screen.authControlFrames.count
       try screen.fill(0, " ada ")
-      #expect(screen.controlFrames.count == before, "no password yet: Sign In stays off")
+      #expect(screen.authControlFrames.count == before, "no password yet: Sign In stays off")
       try screen.fill(1, "hunter2")
-      #expect(screen.controlFrames.count == before + 1, "Sign In came on")
+      #expect(screen.authControlFrames.count == before + 1, "Sign In came on")
       try screen.clickFromEnd()
       #expect(spy.credentials.map(\.username) == ["ada"])
       #expect(spy.credentials.map(\.password) == ["hunter2"])
       #expect(screen.fields[1].stringValue.isEmpty, "the password doesn't stay on screen")
     }
 
-    // `@FocusState` doesn't move AppKit's focus offscreen, so Return moving to the password is for
-    // a real flow; `CredentialsInput.returnStep` has unit tests of which step comes next.
     @Test("Return in the password signs in; Return in the username alone doesn't")
     func returnKey() throws {
       let spy = AuthSpy()
@@ -49,6 +47,7 @@
       try screen.fill(0, "ada")
       try screen.pressReturn()
       #expect(spy.credentials.isEmpty, "no password yet")
+      #expect(screen.fields[1].currentEditor() === screen.window.firstResponder)
       try screen.fill(1, "hunter2")
       try screen.pressReturn()
       #expect(spy.credentials.map(\.username) == ["ada"])
@@ -69,7 +68,13 @@
       let spy = AuthSpy()
       let screen = hosted(isSubmitting: true, spy: spy)
       defer { screen.close() }
-      #expect(try screen.shows("Signing In\u{2026}"))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "auth.sign-in"
+        })
+      #expect(button.title == "Signing In\u{2026}" && !button.isEnabled)
+      #expect(
+        screen.allViews.contains { $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor })
       #expect(screen.fields.allSatisfy { !$0.isEnabled })
       #expect(spy.credentials.isEmpty)
     }
@@ -80,7 +85,7 @@
       let screen = hosted(spy: spy)
       defer { screen.close() }
       try screen.clickFromEnd()
-      #expect(spy.log == ["cancel"], "\(screen.controlFrames)")
+      #expect(spy.log == ["cancel"], "\(screen.authControlFrames)")
     }
 
     @Test("Have an invite opens the register form")
@@ -90,7 +95,7 @@
       defer { screen.close() }
       #expect(try screen.shows("Have an invite?"))
       try screen.clickFromEnd(1)
-      #expect(spy.log == ["form register"], "\(screen.controlFrames)")
+      #expect(spy.log == ["form register"], "\(screen.authControlFrames)")
     }
 
     @Test("a server with no admin offers to create one and to open setup")
@@ -103,7 +108,7 @@
       defer { screen.close() }
       #expect(try screen.shows("This server has no administrator yet."))
       #expect(try screen.shows("Open Setup in Browser"))
-      let controls = screen.controlFrames
+      let controls = screen.authControlFrames
       try #require(controls.count >= 2)
       try screen.click(CGPoint(x: controls[0].midX, y: controls[0].midY))
       #expect(spy.log == ["form createAdmin"], "\(controls)")
@@ -145,7 +150,7 @@
       defer { screen.close() }
       #expect(try screen.shows("Retry"))
       try screen.clickControl(at: 0)
-      #expect(spy.log == ["retry"], "\(screen.controlFrames)")
+      #expect(spy.log == ["retry"], "\(screen.authControlFrames)")
     }
 
     @Test("the description never shows a password")
