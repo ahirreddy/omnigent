@@ -70,7 +70,8 @@
     let button = TranscriptTableFoldButton()
     let divider = TranscriptTableRuleView()
     /// The open fold's items.
-    var itemsView: NSView? { toolItems ?? hostedItems as NSView? }
+    var itemsView: NSView? { toolItems ?? mixedItems as NSView? ?? hostedItems as NSView? }
+    private var mixedItems: MacWorkedContent?
     private var toolItems: TranscriptTableFoldToolGroup?
     private var hostedItems: TranscriptTableFoldItemsView?
     private var fold: Fold?
@@ -117,7 +118,9 @@
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       if next == shown, styleSerial == style.serial {
         // A separate fitting cell may still hold the height from before the reader opened a child.
-        if toolItems != nil || button.isExpanded != isExpanded { height = layOut() }
+        if toolItems != nil || mixedItems != nil || button.isExpanded != isExpanded {
+          height = layOut()
+        }
         return
       }
       guard case .segment(let entry) = row.content,
@@ -162,6 +165,7 @@
           x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: itemsHeight)
         bottom += itemsHeight
       } else {
+        removeMixedItems()
         removeToolItems()
         removeHostedItems()
       }
@@ -172,6 +176,7 @@
       if style.usesNativeTableGrid, let row = TranscriptTableRow.toolGroup(in: fold.items),
         let shown
       {
+        removeMixedItems()
         removeHostedItems()
         let view =
           toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: folds.disclosures)
@@ -183,6 +188,20 @@
         view.show(row, version: shown.version, width: width)
         return (view, view.group.idealHeight)
       }
+      if style.usesNativeTableGrid, fold.items.count > 1, let shown {
+        let view = mixedItems ?? MacWorkedContent(style: style, folds: folds)
+        if view.show(fold.items, id: fold.id, version: shown.version, width: width) {
+          removeToolItems()
+          removeHostedItems()
+          if mixedItems == nil {
+            mixedItems = view
+            view.changed = { [weak self] in self?.itemsSizeChanged() }
+            addSubview(view)
+          }
+          return (view, view.height)
+        }
+      }
+      removeMixedItems()
       removeToolItems()
       let view = hostedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
       if hostedItems == nil {
@@ -192,6 +211,12 @@
       }
       view.show(id: fold.id, items: fold.items, decorations: fold.decorations, width: width)
       return (view, view.idealHeight)
+    }
+
+    private func removeMixedItems() {
+      mixedItems?.changed = nil
+      mixedItems?.removeFromSuperview()
+      mixedItems = nil
     }
 
     private func removeHostedItems() {

@@ -5,7 +5,7 @@
   /// A thought inside an open Worked fold. Only the expanded Markdown needs a hosting view.
   final class MobileReasoningFold: UIView {
     private let style: TranscriptCollectionTextStyle
-    private let disclosures: TranscriptDisclosures
+    private var state: TranscriptReasoningState
     private let rule = UIView()
     private let icon = UIImageView(image: UIImage(systemName: "brain"))
     private let title = UILabel()
@@ -13,9 +13,7 @@
     private let live = LoopingLayerHost()
     let toggle = TouchPrimaryActionButton(type: .custom)
     private let detail = TranscriptCollectionHostedContent()
-    private var row: Row?
-    private var startedAt: Date?
-    private var duration: TimeInterval?
+    private var row: Row? { state.row }
     private var detailSource: String?
     private var detailWidth: CGFloat?
     private var detailStreaming = false
@@ -26,7 +24,7 @@
 
     init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
       self.style = style
-      self.disclosures = disclosures
+      state = TranscriptReasoningState(disclosures: disclosures)
       super.init(frame: .zero)
       for view in [rule, icon, title, chevron, toggle] { addSubview(view) }
       for view in [rule, icon, title, chevron, live] { view.isAccessibilityElement = false }
@@ -43,30 +41,15 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ next: Row, width: CGFloat, rightToLeft: Bool) {
-      let previous = row?.id == next.id ? row : nil
-      if previous == nil {
-        startedAt = nil
-        duration = nil
-      }
-      if next.isStreaming, previous?.isStreaming != true {
-        if previous?.isStreaming == false {
-          disclosures.choice("reasoning-\(next.id)").isExpanded = nil
-        }
-        startedAt = Date()
-        duration = nil
-      } else if !next.isStreaming, let startedAt, duration == nil {
-        duration = Date().timeIntervalSince(startedAt)
-      }
-      row = next
+      state.show(next)
       currentWidth = width
       rtl = rightToLeft
       render()
     }
 
     @objc private func disclose() {
-      guard let row, toggle.isEnabled else { return }
-      let choice = disclosures.choice("reasoning-\(row.id)")
-      choice.isExpanded = !(choice.isExpanded ?? row.isStreaming)
+      guard toggle.isEnabled else { return }
+      state.toggle()
       render()
       changed?()
     }
@@ -76,7 +59,7 @@
       let values = style.environment.values ?? EnvironmentValues()
       let source = ReasoningText.text(activity)
       let enabled = row.isStreaming || source != nil
-      let open = enabled && (disclosures.madeChoice("reasoning-\(row.id)") ?? row.isStreaming)
+      let open = enabled && state.isExpanded
       let font = configureHeader(
         row, activity: activity, values: values, enabled: enabled, open: open)
       let headerHeight = layoutHeader(font: font, streaming: row.isStreaming, enabled: enabled)
@@ -90,7 +73,7 @@
           detailWidth = bodyWidth
           detailStreaming = row.isStreaming
           detail.show(
-            MobileReasoningDetail(
+            TranscriptReasoningDetail(
               source: source, streaming: row.isStreaming, environment: style.environment),
             in: self, width: bodyWidth
           ) { [weak self] in
@@ -120,7 +103,7 @@
     ) -> UIFont {
       let preview = ReasoningText.preview(activity, isStreaming: row.isStreaming)
       let heading =
-        preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: duration)
+        preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: state.duration)
       let category = UIContentSizeCategory(values.dynamicTypeSize)
       let traits = UITraitCollection(preferredContentSizeCategory: category)
       let pointSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
@@ -191,18 +174,4 @@
     }
   }
 
-  private struct MobileReasoningDetail: View {
-    let source: String
-    let streaming: Bool
-    let environment: TranscriptTableEnvironment
-
-    var body: some View {
-      let values = environment.values
-      MarkdownView(source, isStreaming: streaming)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { own in if let values { own = values } }
-    }
-  }
 #endif

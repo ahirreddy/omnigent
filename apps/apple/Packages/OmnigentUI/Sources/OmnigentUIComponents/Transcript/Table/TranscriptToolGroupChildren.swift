@@ -31,6 +31,43 @@
     }
   }
 
+  extension TranscriptToolMember {
+    func card(
+      keeping prior: (any TranscriptGroupCard)?, style: TranscriptNativeTextStyle,
+      disclosures: TranscriptDisclosures, changed: @escaping () -> Void
+    ) -> any TranscriptGroupCard {
+
+      switch self {
+      case .execution:
+        #if os(macOS)
+          let tool =
+            prior as? TranscriptToolChildCard
+            ?? TranscriptToolChildCard(
+              style: style, folds: .init(disclosures: disclosures), grouped: true)
+          tool.idealSizeChanged = { _ in changed() }
+        #else
+          let tool =
+            prior as? TranscriptToolChildCard
+            ?? TranscriptToolChildCard(style: style, disclosures: disclosures, grouped: true)
+          tool.sizeChanged = { _ in changed() }
+        #endif
+        return tool
+      case .routing:
+        let routing =
+          prior as? TranscriptRoutingCard
+          ?? TranscriptRoutingCard(style: style, disclosures: disclosures, grouped: true)
+        routing.memberSizeChanged = changed
+        return routing
+      case .outbound:
+        let sent =
+          prior as? TranscriptSentMessageCell
+          ?? TranscriptSentMessageCell(style: style, disclosures: disclosures, grouped: true)
+        sent.memberSizeChanged = changed
+        return sent
+      }
+    }
+  }
+
   /// The expanded body of a tool group. Ordinary members share the standalone native tool cards.
   final class TranscriptToolGroupChildren: LoopingPlatformView {
     private let style: TranscriptNativeTextStyle
@@ -80,38 +117,12 @@
     private func showCards(version: Int) {
       var existing = Dictionary(
         cards.map { ($0.shown?.id, $0) }, uniquingKeysWith: { first, _ in first })
+      let changed: () -> Void = { [weak self] in self?.resized() }
       var next: [any TranscriptGroupCard] = []
       for member in members {
         let prior = existing.removeValue(forKey: member.id)
-        let card: any TranscriptGroupCard
-        switch member {
-        case .execution:
-          #if os(macOS)
-            let tool =
-              prior as? TranscriptToolChildCard
-              ?? TranscriptToolChildCard(
-                style: style, folds: .init(disclosures: disclosures), grouped: true)
-            tool.idealSizeChanged = { [weak self] _ in self?.resized() }
-          #else
-            let tool =
-              prior as? TranscriptToolChildCard
-              ?? TranscriptToolChildCard(style: style, disclosures: disclosures, grouped: true)
-            tool.sizeChanged = { [weak self] _ in self?.resized() }
-          #endif
-          card = tool
-        case .routing:
-          let routing =
-            prior as? TranscriptRoutingCard
-            ?? TranscriptRoutingCard(style: style, disclosures: disclosures, grouped: true)
-          routing.memberSizeChanged = { [weak self] in self?.resized() }
-          card = routing
-        case .outbound:
-          let sent =
-            prior as? TranscriptSentMessageCell
-            ?? TranscriptSentMessageCell(style: style, disclosures: disclosures, grouped: true)
-          sent.memberSizeChanged = { [weak self] in self?.resized() }
-          card = sent
-        }
+        let card = member.card(
+          keeping: prior, style: style, disclosures: disclosures, changed: changed)
         card.show(member, as: .init(id: member.id, version: version, width: cardWidth))
         if prior !== card {
           prior?.removeFromSuperview()

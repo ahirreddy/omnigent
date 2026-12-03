@@ -1,0 +1,174 @@
+#if os(macOS)
+  import AppKit
+  import OmnigentViewTesting
+  import SwiftUI
+  import Testing
+  @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
+
+  @MainActor @Suite(.serialized)
+  struct MacWorkedContentTests {
+    private func thought(_ text: String = "Read the **example** source.", streaming: Bool = false)
+      -> Row
+    {
+      TranscriptFixture.activityRow(
+        .reasoning, id: "thought", summary: "Inspecting the source",
+        details: [.init(id: "summary", title: "Thought", text: text)], isStreaming: streaming)
+    }
+
+    @Test("A mixed Worked fold retains its buttons, Markdown selection and nested tool height")
+    func mixedDisclosures() async throws {
+      let screen = try await textTableScreen([
+        TranscriptFixture.user("question"), thought(),
+        TranscriptFixture.toolCall("first", title: "Read"),
+        TranscriptFixture.toolResult("output", callID: "first", output: "Actual output"),
+        TranscriptFixture.toolCall("second", title: "Find"),
+        TranscriptFixture.answer("answer", "Done."),
+      ])
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
+      #expect(fold.button.accessibilityPerformPress())
+      let content = try #require(fold.itemsView as? MacWorkedContent)
+      let reasoning = try #require(content.subviews.compactMap { $0 as? MacWorkedReasoning }.first)
+      let group = try #require(
+        content.subviews.compactMap { $0 as? TranscriptToolSummaryCell }.first)
+      #expect(group.frame.minY == reasoning.frame.maxY + Theme.Spacing.medium)
+      #expect(reasoning.toggle.accessibilityLabel() == "Thinking: Inspecting the source")
+      try screen.click(reasoning.toggle)
+      screen.settle()
+      #expect(reasoning.toggle.accessibilityValue() as? String == "Expanded")
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.isDescendant(of: reasoning) && $0.stringValue.contains("example") && $0.isSelectable
+        })
+      try screen.click(field)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      editor.selectAll(nil)
+      let selection = editor.selectedRange()
+      #expect(selection.length > 0)
+      group.header.toggle.performClick(nil)
+      screen.settle()
+      let children = try #require(
+        group.subviews.compactMap { $0 as? TranscriptToolGroupChildren }.first)
+      let first = try #require(children.cards.first as? TranscriptToolChildCard)
+      first.header.toggle.performClick(nil)
+      screen.settle()
+      #expect(editor.selectedRange() == selection)
+      #expect(controller.tableView.rect(ofRow: index).height == fold.idealHeight)
+      let sizing = TranscriptTableFoldCell(style: fold.style, folds: fold.folds)
+      sizing.show(controller.model.rows[index], version: 0, width: fold.frame.width)
+      #expect(sizing.idealHeight == fold.idealHeight)
+      #expect(fold.button.accessibilityPerformPress() && fold.itemsView == nil)
+      #expect(fold.button.accessibilityPerformPress())
+      let restored = try #require(fold.itemsView as? MacWorkedContent)
+      #expect(
+        restored.subviews.compactMap { $0 as? MacWorkedReasoning }.first?.toggle
+          .accessibilityValue() as? String == "Expanded")
+      #expect(controller.disclosures.madeChoice("tool-first") == true)
+    }
+
+    @Test("Changing code wrapping inside a thought resizes its AppKit table row")
+    func asynchronousDetailSize() async throws {
+      let defaults = UserDefaults.standard
+      let saved = defaults.object(forKey: codeBlockWordWrapKey)
+      defaults.set(true, forKey: codeBlockWordWrapKey)
+      defer { defaults.set(saved, forKey: codeBlockWordWrapKey) }
+      let longLine = String(repeating: "example ", count: 90)
+      let source = "```swift\n" + longLine + "\n```"
+      let screen = try await textTableScreen([
+        TranscriptFixture.user("question"), thought(source), TranscriptFixture.toolCall("call"),
+        TranscriptFixture.answer("answer", "Done."),
+      ])
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
+      #expect(fold.button.accessibilityPerformPress())
+      let content = try #require(fold.itemsView as? MacWorkedContent)
+      let reason = try #require(content.subviews.compactMap { $0 as? MacWorkedReasoning }.first)
+      reason.toggle.performClick(nil)
+      screen.settle()
+      let wrapped = fold.idealHeight
+      let header = reason.toggle.convert(reason.toggle.bounds, to: screen.host)
+      let region = reason.convert(reason.bounds, to: screen.host)
+      let wrapControl = try #require(
+        screen.controlFrames.first {
+          $0.midY > header.maxY && region.contains(CGPoint(x: $0.midX, y: $0.midY))
+        })
+      try screen.click(CGPoint(x: wrapControl.midX, y: wrapControl.midY))
+      #expect(!defaults.bool(forKey: codeBlockWordWrapKey))
+      #expect(
+        await screen.waitUntil {
+          fold.idealHeight < wrapped - 10
+            && controller.tableView.rect(ofRow: index).height == fold.idealHeight
+        })
+      #expect(
+        fold.itemsView === content && reason.toggle.accessibilityValue() as? String == "Expanded")
+    }
+
+    @Test("Updated and reordered steps preserve identities and specialize each tool")
+    func identityAndFallback() throws {
+      let folds = TranscriptTableFolds()
+      let log = HostLog()
+      let environment = textCellEnvironment {
+        $0.conversationActions.openSession = { log.add($0) }
+        $0.conversationActions.sessionTitle = { _ in "Example" }
+      }
+      let content = MacWorkedContent(style: textCellStyle(environment), folds: folds)
+      let call = TranscriptFixture.toolCall("route", title: "sys_advise_models")
+      let send = TranscriptFixture.toolCall(
+        "send", title: "sys_session_message",
+        details: [
+          .init(
+            id: "session-message-input", title: "Session message",
+            text: #"{"session_id":"target","message":"hello"}"#)
+        ])
+      let route = TranscriptItem.tools(id: "route", entries: [.init(call: call, result: nil)])
+      let outbound = TranscriptItem.tools(id: "send", entries: [.init(call: send, result: nil)])
+      #expect(
+        content.show([.activity(thought()), route, outbound], id: "work", version: 1, width: 360))
+      let routing = try #require(content.subviews.compactMap { $0 as? TranscriptRoutingCard }.first)
+      let sent = try #require(
+        content.subviews.compactMap { $0 as? TranscriptSentMessageCell }.first)
+      sent.header.recipient.performClick(nil)
+      #expect(log.entries == ["target"])
+      let reason = try #require(content.subviews.compactMap { $0 as? MacWorkedReasoning }.first)
+      #expect(
+        content.show(
+          [outbound, .activity(thought("new")), route], id: "work", version: 2, width: 300))
+      #expect(
+        content.subviews.contains { $0 === routing } && content.subviews.contains { $0 === sent })
+      #expect(sent.frame.minY < reason.frame.minY && reason.frame.minY < routing.frame.minY)
+      #expect(
+        !content.show(
+          [route, .activity(TranscriptFixture.activityRow(.terminal))], id: "work", version: 3,
+          width: 300))
+    }
+
+    @Test("A fresh live thought opens, stays closed across deltas, and starts a new stream")
+    func liveChoice() throws {
+      let folds = TranscriptTableFolds()
+      let content = MacWorkedContent(style: textCellStyle(textCellEnvironment()), folds: folds)
+      let tool = TranscriptItem.tools(
+        id: "tool", entries: [.init(call: TranscriptFixture.toolCall("tool"), result: nil)])
+      func show(_ text: String, live: Bool, version: Int) {
+        #expect(
+          content.show(
+            [.activity(thought(text, streaming: live)), tool], id: "work", version: version,
+            width: 360))
+      }
+      show("First word", live: true, version: 1)
+      let reason = try #require(content.subviews.compactMap { $0 as? MacWorkedReasoning }.first)
+      #expect(reason.toggle.accessibilityValue() as? String == "Expanded")
+      reason.toggle.performClick(nil)
+      show("Additional text", live: true, version: 2)
+      #expect(reason.toggle.accessibilityValue() as? String == "Collapsed")
+      show("Final", live: false, version: 3)
+      show("New stream", live: true, version: 4)
+      #expect(reason.toggle.accessibilityValue() as? String == "Expanded")
+      #expect(folds.disclosures.madeChoice("reasoning-thought") == nil)
+    }
+  }
+#endif
