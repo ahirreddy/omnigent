@@ -158,14 +158,7 @@
       let view = live ?? makeLive()
       view.layoutIfNeeded()
       let inText = convert(point, to: view)
-      if let position = view.closestPosition(to: inText),
-        let word = view.tokenizer.rangeEnclosingPosition(
-          position, with: .word, inDirection: .storage(.forward))
-          ?? view.tokenizer.rangeEnclosingPosition(
-            position, with: .word, inDirection: .storage(.backward))
-      {
-        view.selectedTextRange = word
-      }
+      view.selectWord(at: inText)
       view.becomeFirstResponder()
     }
 
@@ -352,6 +345,18 @@
 
     /// What a copy of the selection gives.
     var copiedText: String { attributedText.messageCopyText(in: selectedRange) }
+
+    @discardableResult
+    func selectWord(at point: CGPoint) -> Bool {
+      guard let position = closestPosition(to: point),
+        let word = tokenizer.rangeEnclosingPosition(
+          position, with: .word, inDirection: .storage(.forward))
+          ?? tokenizer.rangeEnclosingPosition(
+            position, with: .word, inDirection: .storage(.backward))
+      else { return false }
+      selectedTextRange = word
+      return true
+    }
 
     override func copy(_ sender: Any?) {
       Pasteboard.copy(copiedText)

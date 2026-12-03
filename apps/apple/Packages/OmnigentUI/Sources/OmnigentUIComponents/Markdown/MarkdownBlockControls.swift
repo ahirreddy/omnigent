@@ -20,6 +20,12 @@ struct MarkdownTableBlock: View {
       } else {
         MarkdownTableView(table: table)
       }
+    #elseif os(iOS)
+      if let grid = MobileMarkdownTable(table, environment: environment) {
+        grid
+      } else {
+        MarkdownTableView(table: table)
+      }
     #else
       MarkdownTableView(table: table)
     #endif
