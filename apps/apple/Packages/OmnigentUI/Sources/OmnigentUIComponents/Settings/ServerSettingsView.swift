@@ -10,7 +10,8 @@ public struct ServerSettingsView: View {
   @Binding private var selectedServer: String?
   private let actions: ServerSettingsActions
   private let hostedPane: (ServerSettingsPane) -> AnyView?
-  private let selectedPane: Binding<ServerSettingsPane?>?
+  @Binding private var hostPane: ServerSettingsPane?
+  private let usesHostPane: Bool
   private let leadingSections: AnyView?
   @State private var localPane: ServerSettingsPane?
 
@@ -33,13 +34,14 @@ public struct ServerSettingsView: View {
   ) {
     self.state = state
     _selectedServer = selectedServer
-    self.selectedPane = selectedPane
+    _hostPane = selectedPane ?? .constant(nil)
+    usesHostPane = selectedPane != nil
     self.actions = actions
     self.leadingSections = leadingSections
     self.hostedPane = hostedPane
   }
 
-  private var pane: Binding<ServerSettingsPane?> { selectedPane ?? $localPane }
+  private var pane: Binding<ServerSettingsPane?> { usesHostPane ? $hostPane : $localPane }
 
   #if os(macOS)
     /// The pane list's width on the Mac's Settings page.
@@ -49,7 +51,8 @@ public struct ServerSettingsView: View {
   #endif
 
   private var shownPane: ServerSettingsPane? {
-    pane.wrappedValue.flatMap { state.panes.contains($0) ? $0 : nil } ?? state.panes.first
+    let selected = usesHostPane ? hostPane : localPane
+    return selected.flatMap { state.panes.contains($0) ? $0 : nil } ?? state.panes.first
   }
 
   /// The settings.
@@ -66,18 +69,10 @@ public struct ServerSettingsView: View {
     /// the window's toolbar, which the Settings page hides.
     private var splitLayout: some View {
       HStack(spacing: 0) {
-        List(selection: pane) {
-          paneSections { pane in
-            Label(pane.title, systemImage: pane.systemImage).tag(pane)
-              .accessibilityIdentifier("server-settings-pane-\(pane.rawValue)")
-          }
-        }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-          serverPicker
-            .labelsHidden()
-            .padding(Theme.Spacing.medium)
-        }
+        MacServerSettingsNavigation(
+          panes: state.panes, selectedPane: shownPane, selectPane: { pane.wrappedValue = $0 },
+          servers: state.servers, selectedServer: $selectedServer
+        )
         .frame(width: Self.paneListWidth)
         Divider()
         paneForm(shownPane).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,48 +106,40 @@ public struct ServerSettingsView: View {
     }
   #endif
 
-  /// The panes in the web's groups: General; Customize (Harnesses and Custom Agents, where the
-  /// server offers custom agents); Admin; Archived.
-  @ViewBuilder
-  private func paneSections<Row: View>(row: @escaping (ServerSettingsPane) -> Row) -> some View {
-    let customize =
-      state.panes.contains(.customAgents)
-      ? state.panes.filter { $0 == .harnesses || $0 == .customAgents } : []
-    Section {
-      ForEach(
-        state.panes.filter { !$0.isAdmin && $0 != .archived && !customize.contains($0) },
-        content: row)
-    } header: {
-      #if os(iOS)
-        Text(serverName)
-      #endif
-    }
-    if !customize.isEmpty {
-      Section("Customize") { ForEach(customize, content: row) }
-    }
-    let admin = state.panes.filter(\.isAdmin)
-    if !admin.isEmpty {
-      Section("Admin") { ForEach(admin, content: row) }
-    }
-    if state.panes.contains(.archived) {
-      Section { row(.archived) }
-    }
-  }
-
   #if os(iOS)
+    @ViewBuilder
+    private func paneSections<Row: View>(row: @escaping (ServerSettingsPane) -> Row) -> some View {
+      let groups = ServerPaneSections(state.panes)
+      Section {
+        ForEach(groups.general, content: row)
+      } header: {
+        Text(serverName)
+      }
+      if !groups.customize.isEmpty {
+        Section("Customize") { ForEach(groups.customize, content: row) }
+      }
+      if !groups.admin.isEmpty {
+        Section("Admin") { ForEach(groups.admin, content: row) }
+      }
+      if groups.hasArchived {
+        Section { row(.archived) }
+      }
+    }
+
     private var serverName: String {
       state.servers.first { $0.id == selectedServer }?.name ?? "Server"
     }
-  #endif
 
-  private var serverPicker: some View {
-    Picker("Server", selection: $selectedServer) {
-      ForEach(state.servers) { server in
-        Text(server.name).tag(Optional(server.id))
+    private var serverPicker: some View {
+      Picker("Server", selection: $selectedServer) {
+        ForEach(state.servers) { server in
+          Text(server.name).tag(Optional(server.id))
+        }
       }
+      .accessibilityIdentifier("server-settings-picker")
     }
-    .accessibilityIdentifier("server-settings-picker")
-  }
+
+  #endif
 
   private func errorLabel(_ error: String) -> some View {
     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -292,4 +279,23 @@ public struct ServerSettingsView: View {
 private struct LoadKey: Hashable {
   let server: String?
   let pane: ServerSettingsPane?
+}
+
+/// The ordered groups offered by the current server and account.
+struct ServerPaneSections {
+  let general: [ServerSettingsPane]
+  let customize: [ServerSettingsPane]
+  let admin: [ServerSettingsPane]
+  let hasArchived: Bool
+
+  init(_ panes: [ServerSettingsPane]) {
+    let hasCustomize = panes.contains(.customAgents)
+    func inCustomize(_ pane: ServerSettingsPane) -> Bool {
+      hasCustomize && (pane == .harnesses || pane == .customAgents)
+    }
+    general = panes.filter { !$0.isAdmin && $0 != .archived && !inCustomize($0) }
+    customize = panes.filter(inCustomize)
+    admin = panes.filter(\.isAdmin)
+    hasArchived = panes.contains(.archived)
+  }
 }

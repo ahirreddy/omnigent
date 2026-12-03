@@ -191,7 +191,16 @@
       defer { screen.close() }
       try await screen.letTasksRun()
       #expect(log.entries == ["load git"])
-      try screen.choose("Two", inPopUp: try #require(screen.popUps.first { $0.title == "One" }))
+      let picker = try #require(
+        screen.allViews.compactMap { $0 as? NSPopUpButton }.first {
+          $0.accessibilityIdentifier() == "server-settings-picker"
+        })
+      #expect(picker.title == "One")
+      try screen.withAccessibilityTree {
+        let element = try screen.accessibilityElement("server-settings-picker")
+        #expect(element.value(forKey: "accessibilityRole") as? String == "AXPopUpButton")
+      }
+      try screen.choose("Two", inPopUp: picker)
       #expect(server.value == "two")
       try await screen.letTasksRun()
       #expect(log.entries == ["load git", "load git"], "the same pane, read from the new server")
@@ -250,5 +259,37 @@
       try await screen.letTasksRun()
       #expect(log.entries == ["load account"])
     }
+  }
+
+  extension SettingsServerViewTests {
+    @Test("keyboard traversal skips headings and VoiceOver selects the pane it names")
+    func paneNavigation() async throws {
+      let screen = screen(state(panes: [.git, .harnesses, .customAgents, .members, .archived]))
+      defer { screen.close() }
+      try await screen.letTasksRun()
+      let table = try #require(screen.list)
+      #expect(screen.activeWindow.makeFirstResponder(table))
+      try screen.press(keyCode: 125, characters: "\u{F701}")
+      try await screen.letTasksRun()
+      #expect(pane.value == .harnesses)
+      #expect(screen.activeWindow.firstResponder === table)
+      try screen.withAccessibilityTree {
+        let row = try #require(
+          try screen.accessibilityElement("server-settings-pane-members")
+            as? any NSAccessibilityProtocol)
+        #expect(row.accessibilityLabel() == ServerSettingsPane.members.title)
+        #expect(row.accessibilityPerformPress())
+      }
+      try await screen.letTasksRun()
+      #expect(pane.value == .members)
+      #expect(log.entries == ["load git", "load harnesses", "load members"])
+      pane.value = .archived
+      try await screen.letTasksRun()
+      #expect(try screen.shows("No archived sessions."))
+      let selected = try #require(
+        table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: false))
+      #expect(selected.accessibilityIdentifier() == "server-settings-pane-archived")
+    }
+
   }
 #endif
