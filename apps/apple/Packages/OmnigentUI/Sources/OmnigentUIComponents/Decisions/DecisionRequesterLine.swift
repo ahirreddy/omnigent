@@ -8,10 +8,7 @@ struct DecisionRequesterLine: View {
 
   var body: some View {
     if card.isMirrored {
-      let name = card.requesterName?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let label =
-        name.flatMap { $0.isEmpty ? nil : "Requested by sub-agent \($0)" }
-        ?? "Requested by a sub-agent"
+      let label = Self.label(for: card)
       if let open = actions.openChild ?? actions.openSession {
         Button {
           open(card.targetSessionId)
@@ -27,5 +24,11 @@ struct DecisionRequesterLine: View {
         Text(verbatim: label).font(.caption).foregroundStyle(.secondary)
       }
     }
+  }
+
+  static func label(for card: DecisionCard) -> String {
+    let name = card.requesterName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.flatMap { $0.isEmpty ? nil : "Requested by sub-agent \($0)" }
+      ?? "Requested by a sub-agent"
   }
 }

@@ -24,6 +24,10 @@ public struct DecisionDock: View {
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(DecisionSurfaces.self) private var surfaces: DecisionSurfaces?
 
+  #if os(macOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  #endif
+
   private var drafts: DecisionDrafts { sharedDrafts ?? localDrafts }
 
   /// Creates the dock.
@@ -212,14 +216,19 @@ public struct DecisionDock: View {
 
   /// Every request, selectable; the selected one shows in full below.
   private func requestList(_ model: DecisionDockModel) -> some View {
-    BoundedScrollView(maxHeight: 156) {
-      VStack(spacing: Theme.Spacing.tiny) {
-        ForEach(model.dockCards) { card in
-          row(card, model: model, showsActions: false)
-            .padding(.vertical, Theme.Spacing.tiny)
+    let cards = model.dockCards
+    let selected = model.selected?.id
+    let rows = cards.map { row($0, model: model, showsActions: false, selected: selected) }
+    return Group {
+      #if os(macOS)
+        if dynamicTypeSize == .large, layoutWidth != .compact {
+          MacDecisionRequestList(rows: rows)
+        } else {
+          scrollingRows(rows)
         }
-      }
-      .padding(Theme.Spacing.extraSmall)
+      #else
+        scrollingRows(rows)
+      #endif
     }
     .cardSurface(cornerRadius: Theme.Radius.large)
     .accessibilityElement(children: .contain)
@@ -227,14 +236,25 @@ public struct DecisionDock: View {
     .accessibilityIdentifier("decision-dock-list")
   }
 
+  private func scrollingRows(_ rows: [DecisionSummaryRow]) -> some View {
+    BoundedScrollView(maxHeight: 156) {
+      VStack(spacing: Theme.Spacing.tiny) {
+        ForEach(rows, id: \.card.id) { row in
+          row.padding(.vertical, Theme.Spacing.tiny)
+        }
+      }
+      .padding(Theme.Spacing.extraSmall)
+    }
+  }
+
   private func row(
-    _ card: DecisionCard, model: DecisionDockModel, showsActions: Bool
-  ) -> some View {
+    _ card: DecisionCard, model: DecisionDockModel, showsActions: Bool, selected: String? = nil
+  ) -> DecisionSummaryRow {
     DecisionSummaryRow(
       card: card, phase: state.phase(of: card),
       context: card.isMirrored ? nil : model.context(for: card),
-      canRespond: model.canRespond(card, hasResponder: actions.respond != nil),
-      showsActions: showsActions, isSelected: !showsActions && model.selected?.id == card.id,
+      canRespond: showsActions && model.canRespond(card, hasResponder: actions.respond != nil),
+      showsActions: showsActions, isSelected: selected == card.id,
       act: { response in respond(card, response) },
       open: {
         if showsActions {

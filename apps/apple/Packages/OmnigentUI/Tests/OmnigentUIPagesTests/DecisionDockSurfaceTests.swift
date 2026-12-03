@@ -26,6 +26,73 @@
       .sample(id: id, detail: "Do \(id)")
     }
 
+    @Test("An expanded selector keeps its focused request as it moves and its response changes")
+    func selectorKeepsFocus() throws {
+      let cards = [request("one"), request("two"), request("three")]
+      let (screen, host) = open(.requests(cards), startsExpanded: true)
+      defer { screen.close() }
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacApprovalSummaryButton }
+          .first { $0.accessibilityIdentifier() == "dock-decision-select-two" })
+      #expect(screen.window.makeFirstResponder(button))
+      try screen.clickElement("dock-decision-select-two")
+      #expect(button.isAccessibilitySelected())
+      host.state = .requests([cards[2], cards[1], cards[0]], phases: ["two": .resolving])
+      screen.settle()
+      #expect(screen.window.firstResponder === button)
+      #expect(
+        screen.allViews.compactMap { $0 as? NSProgressIndicator }
+          .contains { $0.accessibilityLabel() == "Sending your response" })
+      host.state = .requests(
+        [cards[2], .sample(id: "two", detail: "Do two", answered: true), cards[0]],
+        phases: ["two": .answered(summary: "Approved")])
+      screen.settle()
+      #expect(screen.window.firstResponder === button)
+      #expect(button.isAccessibilitySelected())
+      #expect(try screen.shows("Approved"))
+      host.state = .requests([cards[2], cards[0]])
+      screen.settle()
+      #expect(
+        screen.allViews.compactMap { $0 as? MacApprovalSummaryButton }
+          .first { $0.accessibilityIdentifier() == "dock-decision-select-three" }?
+          .isAccessibilitySelected() == true)
+      #expect(log.responses.isEmpty)
+    }
+
+    @Test("Scroll to a mirrored request and open its child without answering or changing selection")
+    func scrollToRequester() throws {
+      var opened: [String] = []
+      var actions = log.actions
+      actions.openChild = { opened.append($0) }
+      let child = DecisionCard.sample(id: "mirror", targetSessionId: "child")
+      let cards = (1...12).map { request(String($0)) } + [child]
+      let host = DecisionDockModelHost(.requests(cards, readOnly: true))
+      let screen = OffscreenWindow(
+        DecisionDockScreen(host: host, actions: actions, startsExpanded: true)
+          .environment(\.conversationActions, actions))
+      defer { screen.close() }
+      screen.settle()
+      let requester = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }
+          .first { $0.accessibilityIdentifier() == "dock-decision-requester-mirror" })
+      let scroll = try #require(requester.enclosingScrollView)
+      let document = try #require(scroll.documentView)
+      #expect(scroll.bounds.height <= 156)
+      #expect(document.bounds.height > scroll.bounds.height)
+      #expect(requester.bounds.width > 0)
+      requester.scrollToVisible(requester.bounds)
+      screen.settle()
+      #expect(
+        scroll.documentVisibleRect.contains(requester.convert(requester.bounds, to: document)))
+      try screen.clickElement("dock-decision-requester-mirror")
+      #expect(opened == ["child"])
+      #expect(
+        screen.allViews.compactMap { $0 as? MacApprovalSummaryButton }
+          .first { $0.accessibilityIdentifier() == "dock-decision-select-1" }?
+          .isAccessibilitySelected() == true)
+      #expect(log.responses.isEmpty)
+    }
+
     // MARK: Inline cards
 
     private func onScreen(_ ids: String...) -> DecisionSurfaces {

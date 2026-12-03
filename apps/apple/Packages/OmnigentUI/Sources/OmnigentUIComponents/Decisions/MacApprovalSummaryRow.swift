@@ -46,7 +46,7 @@
       let id = row.card.id
       let act = row.act
       rtl = environment.layoutDirection == .rightToLeft
-      lead.show(request, environment: environment)
+      lead.show(row, summary: request.summary, codeFont: request.codeFont, environment: environment)
       let decline = MacDecisionActionButton(
         title: String(localized: "Reject"), enabled: row.canRespond, shortcut: false,
         identifier: "\(prefix)approval-decline-\(id)", large: false, prominent: false
@@ -125,6 +125,7 @@
     private var open: (() -> Void)?
     private var rtl = false
     private var hoverColor = NSColor.clear
+    private var selectionColor: NSColor?
     private var hovered = false
 
     override var isFlipped: Bool { true }
@@ -139,7 +140,6 @@
       target = self
       action = #selector(showRequest)
       setAccessibilityElement(true)
-      setAccessibilityHelp(String(localized: "Shows the full request"))
       addTrackingArea(
         NSTrackingArea(
           rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
@@ -149,27 +149,41 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ request: MacApprovalSummaryRow, environment: EnvironmentValues) {
-      let row = request.row
-      let identifier = "\(environment.decisionIDPrefix)decision-open-\(row.card.id)"
+    func show(
+      _ row: DecisionSummaryRow, summary: DecisionSummary, codeFont: MessageCodeFont,
+      environment: EnvironmentValues
+    ) {
+      let action = row.showsActions ? "open" : "select"
+      let identifier = "\(environment.decisionIDPrefix)decision-\(action)-\(row.card.id)"
       if accessibilityIdentifier() != identifier { cancelPress() }
       setAccessibilityIdentifier(identifier)
+      setAccessibilityHelp(
+        row.showsActions
+          ? String(localized: "Shows the full request") : String(localized: "Selects this request"))
+      setAccessibilitySelected(row.isSelected)
+      selectionColor = row.isSelected ? NSColor(ThemeColor.selection.resolve(in: environment)) : nil
       open = row.open
       isEnabled = environment.isEnabled
       rtl = environment.layoutDirection == .rightToLeft
+      configureText(row, summary: summary, codeFont: codeFont, environment: environment)
+    }
+
+    private func configureText(
+      _ row: DecisionSummaryRow, summary: DecisionSummary, codeFont: MessageCodeFont,
+      environment: EnvironmentValues
+    ) {
       let font = NSFont.systemFont(
         ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize,
         weight: environment.legibilityWeight == .bold ? .bold : .medium)
       let text = NSMutableAttributedString(
-        string: request.summary.plain,
+        string: summary.plain,
         attributes: [
           .font: font, .foregroundColor: NSColor.labelColor,
           .paragraphStyle: paragraph(.byTruncatingMiddle),
         ])
-      if let code = request.summary.code {
-        let face = request.codeFont
+      if let code = summary.code {
         text.addAttribute(
-          .font, value: face.font(size: 12, weight: face.isHeavier ? .medium : .regular),
+          .font, value: codeFont.font(size: 12, weight: codeFont.isHeavier ? .medium : .regular),
           range: NSRange(location: text.length - code.utf16.count, length: code.utf16.count))
       }
       headline = text
@@ -178,7 +192,7 @@
       let configuration = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .semibold)
       glyph = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)?
         .withSymbolConfiguration(configuration.applying(.init(paletteColors: [tone])))
-      let secondary = request.summary.subtitle(context: row.context, phase: row.phase)
+      let secondary = summary.subtitle(context: row.context, phase: row.phase)
       subtitle = secondary.map { line in
         let color: NSColor
         if case .failed = row.phase { color = tone } else { color = .secondaryLabelColor }
@@ -192,7 +206,7 @@
       measureText()
       hoverColor = NSColor(ThemeColor.hover.resolve(in: environment))
       setAccessibilityLabel(
-        [request.summary.plain, secondary].compactMap { $0 }.joined(separator: ", "))
+        [summary.plain, secondary].compactMap { $0 }.joined(separator: ", "))
       needsDisplay = true
     }
 
@@ -216,8 +230,8 @@
     }
 
     override func draw(_ dirtyRect: NSRect) {
-      if isEnabled && (hovered || isHighlighted) {
-        hoverColor.setFill()
+      if let fill = isEnabled && (hovered || isHighlighted) ? hoverColor : selectionColor {
+        fill.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
           .fill()
       }
