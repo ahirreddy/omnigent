@@ -52,6 +52,7 @@
       super.init(frame: .zero)
       for row in [engine, bookmarks, agents, advanced] { addSubview(row) }
       popup.setAccessibilityIdentifier(MacBrowserPreferenceRows.engineID)
+      popup.cell?.setAccessibilityIdentifier(MacBrowserPreferenceRows.engineID)
       popup.menu?.delegate = self
       popup.target = self
       popup.action = #selector(changeEngine)
@@ -117,7 +118,9 @@
 
     private func setLabels(locale: Locale) {
       labelsLocale = locale
-      engine.label(String(localized: "Search engine", locale: locale))
+      let title = String(localized: "Search engine", locale: locale)
+      engine.label(title)
+      popup.cell?.setAccessibilityLabel(title)
       bookmarks.label(String(localized: "Show bookmarks bar", locale: locale))
       agents.label(
         String(localized: "Let agents use this browser", locale: locale),
@@ -136,12 +139,14 @@
         addSubview(custom.warning)
         custom.field.delegate = self
         custom.field.setAccessibilityIdentifier("settings.browser.searchTemplate")
+        custom.field.cell?.setAccessibilityIdentifier("settings.browser.searchTemplate")
         custom.warning.font = .preferredFont(forTextStyle: .caption1)
         custom.warning.textColor = .secondaryLabelColor
       }
       let prompt = String(localized: "Search URL with %s", locale: locale)
       custom.field.placeholderString = prompt
       custom.field.setAccessibilityLabel(prompt)
+      custom.field.cell?.setAccessibilityLabel(prompt)
       custom.warning.stringValue = String(
         localized: BrowserSettingsView.invalidTemplate, locale: locale)
       custom.field.isHidden = !isVisible

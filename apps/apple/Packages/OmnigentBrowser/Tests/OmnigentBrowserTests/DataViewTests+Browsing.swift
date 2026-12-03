@@ -32,6 +32,8 @@
         })
       #expect(!warning.isHiddenOrHasHiddenAncestor)
 
+      let field = try #require(screen.fields.first)
+      #expect(field.cell?.accessibilityIdentifier() == "settings.browser.searchTemplate")
       try screen.focusField()
       try screen.type("https://s.example/?q=%s")
       await screen.catchUp()
@@ -71,6 +73,9 @@
       defer { screen.close() }
       await screen.catchUp()
       let popup = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      let cell = try #require(popup.cell)
+      #expect(cell.accessibilityIdentifier() == "settings.browser.searchEngine")
+      #expect(cell.accessibilityLabel() == "Search engine")
       #expect(popup.accessibilityLabel() == "Search engine")
       #expect(screen.window.firstResponder === popup)
       #expect(!popup.visibleRect.isEmpty)
