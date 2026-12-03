@@ -153,6 +153,14 @@ public struct BrowserSettingsView: View {
   private let environment: BrowserEnvironment
   @State private var showsProfiles = false
 
+  static let invalidTemplate: String.LocalizationValue =
+    "Use an http(s) URL with one %s for the query. Google is used until then."
+  static let agentDetail: String.LocalizationValue =
+    "Agents in your own sessions can open and drive tabs here, signed in as you. Sessions shared with others never can, and no other app on this Mac can connect to the browser."
+  static let advancedHelp: String.LocalizationValue =
+    "Allow history, tabs and page input in sessions using the legacy browser relay."
+  @Environment(\.locale) private var locale
+
   /// Creates the settings section.
   public init(environment: BrowserEnvironment) {
     self.environment = environment
@@ -160,32 +168,33 @@ public struct BrowserSettingsView: View {
 
   /// The view body.
   public var body: some View {
-    @Bindable var settings = environment.settings
     Section("Browsing") {
-      Picker("Search engine", selection: $settings.searchEngineID) {
-        ForEach(BrowserSearchEngine.builtIn) { Text($0.name).tag($0.id) }
-        Text("Custom").tag("custom")
-      }
-      .accessibilityIdentifier("settings.browser.searchEngine")
-      .modifier(SearchableSettingsRow("settings.browser.searchEngine"))
-      if settings.searchEngineID == "custom" {
-        TextField("Search URL with %s", text: $settings.customSearchTemplate)
-        if !BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate) {
-          Text("Use an http(s) URL with one %s for the query. Google is used until then.")
-            .font(.caption).foregroundStyle(.secondary)
+      #if os(macOS)
+        MacBrowserPreferenceRows(settings: environment.settings)
+          .id(MacBrowserPreferenceRows.engineID)
+      #else
+        @Bindable var settings = environment.settings
+        Picker("Search engine", selection: $settings.searchEngineID) {
+          ForEach(BrowserSearchEngine.builtIn) { Text($0.name).tag($0.id) }
+          Text("Custom").tag("custom")
         }
-      }
-      Toggle("Show bookmarks bar", isOn: $settings.showsBookmarksBar)
-      Toggle(isOn: $settings.agentDevTools) {
-        Text("Let agents use this browser")
-        Text(
-          "Agents in your own sessions can open and drive tabs here, signed in as you. "
-            + "Sessions shared with others never can, and no other app on this Mac can "
-            + "connect to the browser."
-        )
-      }
-      Toggle("Advanced browser tools for agents", isOn: $settings.advancedAgentTools)
-        .help("Allow history, tabs and page input in sessions using the legacy browser relay.")
+        .accessibilityIdentifier("settings.browser.searchEngine")
+        .modifier(SearchableSettingsRow("settings.browser.searchEngine"))
+        if settings.searchEngineID == "custom" {
+          TextField("Search URL with %s", text: $settings.customSearchTemplate)
+          if !BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate) {
+            Text(String(localized: Self.invalidTemplate, locale: locale))
+              .font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        Toggle("Show bookmarks bar", isOn: $settings.showsBookmarksBar)
+        Toggle(isOn: $settings.agentDevTools) {
+          Text("Let agents use this browser")
+          Text(String(localized: Self.agentDetail, locale: locale))
+        }
+        Toggle("Advanced browser tools for agents", isOn: $settings.advancedAgentTools)
+          .help(String(localized: Self.advancedHelp, locale: locale))
+      #endif
       LabeledContent("Profiles") {
         HStack {
           BrowserProfileChip(profile: environment.profiles.defaultProfile)

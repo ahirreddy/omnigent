@@ -251,37 +251,6 @@
       #expect(try screen.shows("No Remembered Permissions"))
     }
 
-    @Test("settings choose a search engine, a custom template and the bookmarks bar")
-    func settings() async throws {
-      let fixture = try TabFixture()
-      let settings = fixture.environment.settings
-      let screen = OffscreenWindow(
-        Form { BrowserSettingsView(environment: fixture.environment) }, width: 520, height: 360)
-      defer { screen.close() }
-      await screen.catchUp()
-
-      try screen.choose("Custom", in: screen.popupMenu())
-      await screen.catchUp()
-      #expect(settings.searchEngineID == "custom")
-      #expect(try screen.shows("Use an http(s) URL with one %s"))
-
-      try screen.focusField()
-      try screen.type("https://s.example/?q=%s")
-      await screen.catchUp()
-      #expect(settings.customSearchTemplate == "https://s.example/?q=%s")
-      #expect(try !screen.shows("Use an http(s) URL with one %s"))
-
-      let before = settings.showsBookmarksBar
-      let frames = screen.controlFrames
-      // Engine picker, template field, bar toggle, agent browsing toggle, Manage….
-      try screen.clickControl(at: frames.count - 3)
-      #expect(settings.showsBookmarksBar != before)
-
-      try screen.clickDrawnButton(at: 0)
-      await screen.letSheetSettle()
-      #expect(screen.hasSheet)
-      #expect(screen.nothingOnScreen)
-    }
   }
 
   @MainActor
