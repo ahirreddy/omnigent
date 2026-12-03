@@ -214,7 +214,7 @@
     }
 
     @Test("Raster data images decode, others are refused, and each failure says why")
-    func imageSources() throws {
+    func imageSources() async throws {
       #expect(MarkdownImageSource("data:image/png;base64,AAAA") != nil)
       #expect(MarkdownImageSource("DATA:IMAGE/JPEG;BASE64,AAAA") != nil)
       #expect(MarkdownImageSource("data:image/svg+xml;base64,AAAA") == nil)
@@ -224,7 +224,16 @@
       #expect(MarkdownImageSource("images/p.png") == .workspace("images/p.png"))
 
       let oversize = Substring(String(repeating: "A", count: MarkdownImageSource.maxDataBytes * 2))
-      #expect(throws: MarkdownImageError.self) { try MarkdownImageSource.decode(oversize) }
+      await #expect(throws: MarkdownImageError.tooLarge) {
+        try await MarkdownImageSource.decode(oversize)
+      }
+      let bytes = Data(repeating: 0xA5, count: MarkdownImageSource.maxDataBytes)
+      let encoded = bytes.base64EncodedString()
+      #expect(try await MarkdownImageSource.decode(encoded[...]) == bytes)
+      let overLimit = (bytes + Data([1])).base64EncodedString()
+      await #expect(throws: MarkdownImageError.tooLarge) {
+        try await MarkdownImageSource.decode(overLimit[...])
+      }
       for error in [MarkdownImageError.tooLarge, .undecodable, .unavailable] {
         #expect(error.errorDescription?.isEmpty == false)
       }

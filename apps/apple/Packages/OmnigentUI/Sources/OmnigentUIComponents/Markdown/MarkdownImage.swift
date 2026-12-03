@@ -16,7 +16,7 @@ nonisolated enum MarkdownImageSource: Hashable {
   ]
 
   init?(_ source: String) {
-    if source.lowercased().hasPrefix("data:") {
+    if source.prefix(5).lowercased() == "data:" {
       guard let comma = source.firstIndex(of: ","),
         case let header = source[source.index(source.startIndex, offsetBy: 5)..<comma]
           .lowercased(),
@@ -31,10 +31,14 @@ nonisolated enum MarkdownImageSource: Hashable {
   }
 
   /// The decoded bytes of a `data:` URL.
-  static func decode(_ base64: Substring) throws -> Data {
-    guard base64.count / 4 * 3 <= maxDataBytes else { throw MarkdownImageError.tooLarge }
+  @concurrent static func decode(_ base64: Substring) async throws -> Data {
+    try Task.checkCancellation()
+    guard base64.utf8.count <= ((maxDataBytes + 2) / 3) * 4 else {
+      throw MarkdownImageError.tooLarge
+    }
     guard let data = Data(base64Encoded: String(base64), options: .ignoreUnknownCharacters)
     else { throw MarkdownImageError.undecodable }
+    guard data.count <= maxDataBytes else { throw MarkdownImageError.tooLarge }
     return data
   }
 }
@@ -127,7 +131,7 @@ struct MarkdownImageView: View {
 
   private func load() async throws -> Data {
     switch MarkdownImageSource(source) {
-    case .data(_, let base64): return try MarkdownImageSource.decode(base64)
+    case .data(_, let base64): return try await MarkdownImageSource.decode(base64)
     case .workspace(let path):
       guard let links, links.readsImages else { throw MarkdownImageError.unavailable }
       return try await links.image(at: path)

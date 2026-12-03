@@ -50,6 +50,7 @@ nonisolated public struct PullRequestMarkdownAttachment {
   /// Accepts only the provider's canonical UUID asset route.
   public init?(_ source: String) {
     let prefix = "https://github.com/user-attachments/assets/"
+    guard source.utf8.count == prefix.utf8.count + 36 else { return nil }
     let address = source.lowercased()
     guard address.hasPrefix(prefix) else { return nil }
     let id = String(address.dropFirst(prefix.count))
