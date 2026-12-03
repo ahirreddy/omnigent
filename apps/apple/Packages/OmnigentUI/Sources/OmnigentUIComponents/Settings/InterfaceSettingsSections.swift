@@ -13,20 +13,15 @@ public struct LinksAndSessionsSettingsSection: View {
   /// The section.
   public var body: some View {
     Section("Links and Sub-agents") {
-      Toggle(isOn: $openLinksInApp) {
-        Text("Open links in the in-app browser")
-        Text("Open web links from chat and terminals inside Omnigent.")
-      }
-      .accessibilityIdentifier("settings.open-links-in-app")
-      .settingsSearchAnchor("settings.open-links-in-app")
-      Toggle(isOn: $openSubagentsInPanel) {
-        Text("Open sub-agents in a new window")
-        Text(
-          "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a "
-            + "tab beside its session's chat. On iPhone, sub-agents always open in a tab.")
-      }
-      .accessibilityIdentifier("settings.open-subagents-in-panel")
-      .settingsSearchAnchor("settings.open-subagents-in-panel")
+      SettingsSwitchRow(
+        title: "Open links in the in-app browser",
+        detail: "Open web links from chat and terminals inside Omnigent.",
+        identifier: "settings.open-links-in-app", isOn: $openLinksInApp)
+      SettingsSwitchRow(
+        title: "Open sub-agents in a new window",
+        detail:
+          "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a tab beside its session's chat. On iPhone, sub-agents always open in a tab.",
+        identifier: "settings.open-subagents-in-panel", isOn: $openSubagentsInPanel)
     }
   }
 }

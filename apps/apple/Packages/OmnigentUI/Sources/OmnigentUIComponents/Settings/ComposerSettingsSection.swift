@@ -12,23 +12,17 @@ public struct ComposerSettingsSection: View {
   /// The section.
   public var body: some View {
     Section {
-      Toggle(isOn: $submitWithCommandReturn) {
-        Text("Send with Command-Return")
-        Text(
-          submitWithCommandReturn
-            ? "Return inserts a new line; Command-Return sends."
-            : "Return sends; Shift-Return or Option-Return inserts a new line.")
-      }
-      .accessibilityIdentifier("settings.submit-with-command-return")
-      .settingsSearchAnchor("settings.submit-with-command-return")
-      Toggle(isOn: $alwaysSteer) {
-        Text("Always steer")
-        Text(
-          "Send follow-ups straight into the running turn instead of queuing them. The agent "
-            + "folds each one into its current work where the harness supports it.")
-      }
-      .accessibilityIdentifier("settings.always-steer")
-      .settingsSearchAnchor("settings.always-steer")
+      SettingsSwitchRow(
+        title: "Send with Command-Return",
+        detail: submitWithCommandReturn
+          ? "Return inserts a new line; Command-Return sends."
+          : "Return sends; Shift-Return or Option-Return inserts a new line.",
+        identifier: "settings.submit-with-command-return", isOn: $submitWithCommandReturn)
+      SettingsSwitchRow(
+        title: "Always steer",
+        detail:
+          "Send follow-ups straight into the running turn instead of queuing them. The agent folds each one into its current work where the harness supports it.",
+        identifier: "settings.always-steer", isOn: $alwaysSteer)
     } header: {
       Text("Composer")
     }
@@ -50,14 +44,11 @@ public struct SessionSettingsSection: View {
   /// The section.
   public var body: some View {
     Section {
-      Toggle(isOn: $backgroundTitles) {
-        Text("Automatically name new sessions")
-        Text(
-          "Generate a concise title in the background after the first message. Turn this off "
-            + "to keep the default session name.")
-      }
-      .accessibilityIdentifier("settings.background-session-titles")
-      .settingsSearchAnchor("settings.background-session-titles")
+      SettingsSwitchRow(
+        title: "Automatically name new sessions",
+        detail:
+          "Generate a concise title in the background after the first message. Turn this off to keep the default session name.",
+        identifier: "settings.background-session-titles", isOn: $backgroundTitles)
     } header: {
       Text("Sessions")
     }
@@ -75,12 +66,10 @@ public struct ProjectBoardSettingsSection: View {
   /// The section.
   public var body: some View {
     Section {
-      Toggle(isOn: $opensBoard) {
-        Text("Kanban board views")
-        Text("Monitor a project's agents in one view and respond the moment one needs you.")
-      }
-      .accessibilityIdentifier("settings.project-kanban-board")
-      .settingsSearchAnchor("settings.project-kanban-board")
+      SettingsSwitchRow(
+        title: "Kanban board views",
+        detail: "Monitor a project's agents in one view and respond the moment one needs you.",
+        identifier: "settings.project-kanban-board", isOn: $opensBoard)
     } header: {
       Text("Projects")
     }

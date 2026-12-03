@@ -41,7 +41,9 @@
 
     /// Every `Toggle` drawn as a switch or checkbox, in layout order.
     var switches: [NSControl] {
-      views(named: "PlatformSwitch").compactMap { $0 as? NSControl }
+      allViews.compactMap { $0 as? NSControl }.filter {
+        $0 is NSSwitch || String(describing: Swift.type(of: $0)).hasPrefix("PlatformSwitch")
+      }
     }
 
     /// Every `TextField`, in layout order.

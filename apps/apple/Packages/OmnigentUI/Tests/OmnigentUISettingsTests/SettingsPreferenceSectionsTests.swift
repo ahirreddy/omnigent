@@ -39,6 +39,15 @@
       #expect(store.object(forKey: SessionSettingsSection.backgroundTitlesKey) as? Bool == false)
     }
 
+    @Test("clicking the project board label toggles its preference")
+    func projectBoard() throws {
+      let screen = settingsForm(store: store) { ProjectBoardSettingsSection() }
+      defer { screen.close() }
+      let row = try #require(screen.allViews.compactMap { $0 as? SettingsSwitchView }.first)
+      try screen.click(row)
+      #expect(store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false)
+    }
+
     @Test("links and sub-agents each write their own key")
     func links() throws {
       let screen = settingsForm(store: store) { LinksAndSessionsSettingsSection() }
