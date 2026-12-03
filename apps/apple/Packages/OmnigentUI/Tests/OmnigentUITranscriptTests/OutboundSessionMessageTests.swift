@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Messages sent to other sessions")
 struct OutboundSessionMessageTests {
-  private func entry(
+  func entry(
     tool: String = "sys_session_message",
     arguments: String = #"{"session_id":"target","message":"First line\nSecond line"}"#,
     receipt: String? = nil
@@ -138,7 +138,7 @@ struct OutboundSessionMessageTests {
   #endif
 
   extension OutboundSessionMessageTests {
-    private func nativeRow(_ entry: ToolEntry, live: Bool = false) -> TranscriptTableRow {
+    func nativeRow(_ entry: ToolEntry, live: Bool = false) -> TranscriptTableRow {
       let item: TranscriptItem =
         live ? .toolFragment(.execution(entry)) : .tools(id: entry.id, entries: [entry])
       return TranscriptTableRow(

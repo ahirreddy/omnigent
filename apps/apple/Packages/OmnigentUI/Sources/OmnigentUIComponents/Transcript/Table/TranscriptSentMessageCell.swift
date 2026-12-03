@@ -34,6 +34,7 @@
     #if os(macOS)
       private let outline = NSBox()
       private var rich: TranscriptTablePieceView<TranscriptSentDetails>?
+      private var bodyView: MacSentMessageBody?
       var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
       override var isFlipped: Bool { true }
     #else
@@ -157,19 +158,13 @@
         let root = TranscriptSentDetails(
           id: entry.id, message: message, width: width, environment: style.environment)
         #if os(macOS)
-          let host = rich ?? TranscriptTablePieceView(rootView: root)
-          if rich == nil {
-            rich = host
-            host.configure()
-            host.sizeChanged = { [weak self] in self?.resized() }
-            addSubview(host)
-          }
-          host.present(root)
+          showDetails(root)
         #else
           rich.show(root, in: self, width: width) { [weak self] in self?.resized() }
         #endif
       } else {
         #if os(macOS)
+          clearBody()
           rich?.sizeChanged = nil
           rich?.removeFromSuperview()
           rich = nil
@@ -239,8 +234,9 @@
       if memberExpanded {
         let origin = CGPoint(x: header.frame.minX, y: bottom + Theme.Spacing.small)
         #if os(macOS)
-          let height = rich?.idealHeight ?? 0
-          rich?.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
+          let height = bodyView?.fit(width: width) ?? rich?.idealHeight ?? 0
+          let details: NSView? = bodyView ?? (rich as NSView?)
+          details?.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
         #else
           let height = rich.height
           rich.place(at: origin, width: width)
@@ -289,6 +285,39 @@
 #endif
 
 #if os(macOS)
+  extension TranscriptSentMessageCell {
+    fileprivate func clearBody() {
+      bodyView?.close()
+      bodyView?.removeFromSuperview()
+      bodyView = nil
+    }
+
+    fileprivate func showDetails(_ root: TranscriptSentDetails) {
+      if let split = MacSentMessageBody.split(for: root.message.body, style: style) {
+        rich?.sizeChanged = nil
+        rich?.removeFromSuperview()
+        rich = nil
+        let body = bodyView ?? MacSentMessageBody(frame: .zero)
+        if bodyView == nil {
+          bodyView = body
+          body.sizeChanged = { [weak self] in self?.resized() }
+          addSubview(body)
+        }
+        body.show(root.message, pieces: split.pieces, style: style, width: root.width)
+      } else {
+        clearBody()
+        let host = rich ?? TranscriptTablePieceView(rootView: root)
+        if rich == nil {
+          rich = host
+          host.configure()
+          host.sizeChanged = { [weak self] in self?.resized() }
+          addSubview(host)
+        }
+        host.present(root)
+      }
+    }
+  }
+
   extension TranscriptSentMessageCell: TranscriptTableFlashCell {
     func settle() {}
   }
