@@ -17,10 +17,10 @@
     private let badge = NSTextField(labelWithString: "")
     private let picker = PaneMenuButton()
     private let more = PaneMenuButton()
-    private let right = PaneActionButton()
-    private let down = PaneActionButton()
-    private let hide = PaneActionButton()
-    private let close = PaneActionButton()
+    private let right = MacActionButton()
+    private let down = MacActionButton()
+    private let hide = MacActionButton()
+    private let close = MacActionButton()
     private var mirrored = false
     private var visibleButtons: [NSButton] = []
     override var isFlipped: Bool { true }
@@ -192,13 +192,7 @@
     }
   }
 
-  private class PaneActionButton: NSButton {
-    override func accessibilityPerformPress() -> Bool {
-      isEnabled && !isHiddenOrHasHiddenAncestor && sendAction(action, to: target)
-    }
-  }
-
-  private final class PaneMenuButton: PaneActionButton {
+  private final class PaneMenuButton: MacActionButton {
     var provider: (() -> NSMenu?)?
 
     override init(frame: NSRect) {

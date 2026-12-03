@@ -20,86 +20,114 @@ struct SessionlessNewTab: ViewModifier {
           }
         }
       }
-      .sheet(isPresented: $isPresented) {
-        SessionlessNewTabPage(tabs: tabs, close: { isPresented = false })
-      }
+      #if os(macOS)
+        .background {
+          if isPresented {
+            SessionlessNewTabPanel(tabs: tabs, close: { isPresented = false })
+            .frame(width: 0, height: 0)
+          }
+        }
+      #else
+        .sheet(isPresented: $isPresented) {
+          SessionlessNewTabPage(tabs: tabs, close: { isPresented = false })
+        }
+      #endif
   }
 }
 
-struct SessionlessNewTabPage: View {
-  let tabs: WindowTabs
-  let close: () -> Void
-  @State private var search = ""
+struct SessionlessTabOption: Equatable, Identifiable {
+  let id: String
+  let title: String
+  let workspace: String
 
-  private var sessions: [OmnigentCoreFFI.SessionSummary] {
-    tabs.session.connection.sessionList.sessionsByID.values.filter {
-      !$0.isArchived && !$0.id.hasPrefix("temp:") && $0.configuration?.parentId == nil
-        && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
-          || $0.workspace.localizedCaseInsensitiveContains(search)
-          || $0.id.localizedCaseInsensitiveContains(search))
-    }.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+  func matches(_ search: String) -> Bool {
+    search.isEmpty || title.localizedCaseInsensitiveContains(search)
+      || workspace.localizedCaseInsensitiveContains(search)
+      || id.localizedCaseInsensitiveContains(search)
   }
+}
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("New Tab").font(.title2).accessibilityAddTraits(.isHeader)
-        Spacer()
-        Button("Done", action: close).keyboardShortcut(.cancelAction)
-      }
-      Button("New Session", systemImage: "square.and.pencil") {
-        close()
-        tabs.groups.show(.newSession)
-      }
-      Divider()
-      Label("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage)
-        .font(.headline)
-      Text(
-        tabs.session.remoteBrowserLaunchIssue?.detail
-          ?? "Choose the session whose host will stream the browser."
-      )
-      .font(.callout).foregroundStyle(.secondary)
-      TextField("Find a session", text: $search)
-        .textFieldStyle(.roundedBorder)
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 2) {
-          ForEach(sessions, id: \.id) { row in
-            Button {
-              close()
-              tabs.openRemoteBrowserFromPicker(in: row.id)
-            } label: {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(row.title.isEmpty ? "Untitled session" : row.title)
-                Text(row.workspace.isEmpty ? row.id : row.workspace)
-                  .font(.caption).foregroundStyle(.secondary)
+extension SessionlessTabOption {
+  init(_ session: OmnigentCoreFFI.SessionSummary) {
+    self.init(id: session.id, title: session.title, workspace: session.workspace)
+  }
+}
+
+extension WindowTabs {
+  func sessionlessTabOptions(matching search: String = "") -> [SessionlessTabOption] {
+    session.connection.sessionList.sessionsByID.values.filter {
+      !$0.isArchived && !$0.id.hasPrefix("temp:") && $0.configuration?.parentId == nil
+        && (search.isEmpty || SessionlessTabOption($0).matches(search))
+    }.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+      .map(SessionlessTabOption.init)
+  }
+}
+
+#if !os(macOS)
+  struct SessionlessNewTabPage: View {
+    let tabs: WindowTabs
+    let close: () -> Void
+    @State private var search = ""
+
+    var body: some View {
+      let sessions = tabs.sessionlessTabOptions(matching: search)
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          Text("New Tab").font(.title2).accessibilityAddTraits(.isHeader)
+          Spacer()
+          Button("Done", action: close).keyboardShortcut(.cancelAction)
+        }
+        Button("New Session", systemImage: "square.and.pencil") {
+          close()
+          tabs.groups.show(.newSession)
+        }
+        Divider()
+        Label("Remote Browser", systemImage: TabKind.remoteBrowser.systemImage)
+          .font(.headline)
+        Text(
+          tabs.session.remoteBrowserLaunchIssue?.detail
+            ?? "Choose the session whose host will stream the browser."
+        )
+        .font(.callout).foregroundStyle(.secondary)
+        TextField("Find a session", text: $search)
+          .textFieldStyle(.roundedBorder)
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 2) {
+            ForEach(sessions, id: \.id) { row in
+              Button {
+                close()
+                tabs.openRemoteBrowserFromPicker(in: row.id)
+              } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(row.title.isEmpty ? "Untitled session" : row.title)
+                  Text(row.workspace.isEmpty ? row.id : row.workspace)
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+                .contentShape(Rectangle())
               }
-              .lineLimit(1)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(6)
-              .contentShape(Rectangle())
+              .buttonStyle(.plain)
+              .disabled(tabs.session.remoteBrowserLaunchIssue == .missingConnector)
+              .accessibilityIdentifier("newtab-remote-session/" + row.id)
             }
-            .buttonStyle(.plain)
-            .disabled(tabs.session.remoteBrowserLaunchIssue == .missingConnector)
-            .accessibilityIdentifier("newtab-remote-session/" + row.id)
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+          if sessions.isEmpty {
+            Text(
+              search.isEmpty
+                ? "Open or create a session to use its remote browser." : "No matching sessions."
+            )
+            .foregroundStyle(.secondary)
           }
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .overlay {
-        if sessions.isEmpty {
-          Text(
-            search.isEmpty
-              ? "Open or create a session to use its remote browser." : "No matching sessions."
-          )
-          .foregroundStyle(.secondary)
-        }
-      }
+      .padding()
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("newtab-session-picker")
     }
-    .padding()
-    #if os(macOS)
-      .frame(minWidth: 370, idealWidth: 440, minHeight: 320, idealHeight: 420)
-    #endif
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("newtab-session-picker")
   }
-}
+#endif

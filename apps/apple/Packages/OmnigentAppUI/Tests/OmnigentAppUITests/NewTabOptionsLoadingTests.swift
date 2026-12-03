@@ -8,6 +8,11 @@ import Testing
 @testable import OmnigentAppUI
 @testable import OmnigentStores
 
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+#endif
+
 /// What the + menu offers is read when a session shows, without its New Tab page.
 @MainActor
 @Suite("New tab options", .serialized, .timeLimit(.minutes(1)))
@@ -116,11 +121,30 @@ struct NewTabOptionsLoadingTests {
       chooseNewTabSession: { presented = true })
     window.commands.newTab()
     #expect(presented && session.tabs.currentSessionID == nil)
-    let screen = OffscreenWindow(
-      SessionlessNewTabPage(tabs: window, close: { presented = false }), width: 460, height: 430)
-    defer { screen.close() }
-    try await settle(screen, untilShowing: "/work/conv_b")
-    try screen.click(try center(of: "newtab-remote-session/conv_b", in: screen))
+    #if os(macOS)
+      let screen = OffscreenWindow(
+        Color.clear.modifier(
+          SessionlessNewTab(
+            tabs: window, isPresented: Binding(get: { presented }, set: { presented = $0 }))),
+        width: 600, height: 520)
+      defer { screen.close() }
+      try #require(await screen.waitUntil { screen.window.attachedSheet is SessionlessTabPanel })
+      let sheet = try #require(screen.window.attachedSheet as? SessionlessTabPanel)
+      #expect(sheet.sheetParent === screen.window)
+      sheet.search.stringValue = "/WORK/CONV_B"
+      sheet.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      let table = sheet.choices.table
+      #expect(table.numberOfRows == 1)
+      let button = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSButton)
+      #expect(button.accessibilityIdentifier() == "newtab-remote-session/conv_b")
+      #expect(button.accessibilityPerformPress())
+    #else
+      let screen = OffscreenWindow(
+        SessionlessNewTabPage(tabs: window, close: { presented = false }), width: 460, height: 430)
+      defer { screen.close() }
+      try await settle(screen, untilShowing: "/work/conv_b")
+      try screen.click(try center(of: "newtab-remote-session/conv_b", in: screen))
+    #endif
     try await eventually("the chosen session’s streamed tab") {
       guard case .remoteBrowser(sessionID: "conv_b", tabID: _) = session.tabs.selected?.content
       else { return false }
