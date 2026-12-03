@@ -106,16 +106,14 @@
       #if os(iOS)
         .modifier(jumpToTopControl)
       #endif
-      // Outside the transcript's identifier, which would replace the pill's own.
-      .overlay(alignment: .bottom) {
-        TableJumpPill(model: pill) { jumpToLatest() }
-      }
       #if os(iOS)
-        .overlay(alignment: .bottomTrailing) {
-          TranscriptMessageStepper(
-            isShown: keys.hasUserMessages, previous: { controller.step(.previous) },
-            next: { controller.step(.next) })
+        .overlay {
+          MobileTranscriptNavigation(
+            pill: pill, keys: keys, previous: { controller.step(.previous) },
+            next: { controller.step(.next) }, latest: jumpToLatest)
         }
+      #else
+        .overlay(alignment: .bottom) { TableJumpPill(model: pill) { jumpToLatest() } }
       #endif
       .countsRenders("transcript")
     }
@@ -197,18 +195,21 @@
     }
   #endif
 
-  private struct TableJumpPill: View {
-    let model: TranscriptTablePill
-    let jump: () -> Void
+  #if os(macOS)
+    private struct TableJumpPill: View {
+      let model: TranscriptTablePill
+      let jump: () -> Void
 
-    var body: some View {
-      if model.pill.isShown {
-        JumpToLatestPill(pill: model.pill, action: jump)
-          .padding(.bottom, Theme.Spacing.medium)
-          .transition(.opacity.combined(with: .move(edge: .bottom)))
+      var body: some View {
+        if model.pill.isShown {
+          JumpToLatestPill(pill: model.pill, action: jump)
+            .padding(.bottom, Theme.Spacing.medium)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
       }
     }
-  }
+
+  #endif
 
   private struct TranscriptTableRowsContent: View {
     let content: TranscriptTableInputs

@@ -186,7 +186,10 @@
         screen.isReading(anchor),
         "\(String(describing: screen.controller.readingAnchor())) from \(anchor)")
       #expect(screen.controller.follow.pill.isShown)
-      screen.controller.jumpToLatest()
+      let button = try #require(
+        screen.window.views(UIButton.self).first { $0.accessibilityIdentifier == "jump-to-latest" })
+      #expect(button.accessibilityLabel == "Jump to latest message")
+      button.sendActions(for: .primaryActionTriggered)
       // The jump is a short animated scroll; a loaded machine draws it slowly.
       for _ in 0..<20 where !screen.isAtEnd { await screen.settle(.milliseconds(100)) }
       #expect(screen.isAtEnd, "\(screen.offset) of \(screen.controller.maximumOffset)")

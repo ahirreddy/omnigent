@@ -9,6 +9,37 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionScrollingTests {
+    @Test("Native message navigation keeps the arrow order and steps through user messages")
+    func mobileMessageControls() async throws {
+      let screen = try await collectionScreen(collectionSession(turns: 40), renderer: .textKit)
+      defer { screen.window.close() }
+      await screen.drag(to: screen.controller.maximumOffset / 2)
+      let stepper = try #require(
+        screen.window.views(UIView.self).first {
+          $0.accessibilityIdentifier == "transcript-message-stepper"
+        })
+      let buttons = try #require(stepper.accessibilityElements as? [UIButton])
+      #expect(buttons.map(\.accessibilityLabel) == ["Previous user message", "Next user message"])
+      let earlier = try #require(buttons.first)
+      let later = try #require(buttons.last)
+      let navigation = try #require(stepper.superview)
+      let ordered = try #require(navigation.accessibilityElements as? [UIButton])
+      #expect(
+        ordered.map(\.accessibilityLabel) == [
+          "Previous user message", "Next user message", "Jump to latest message",
+        ])
+      let space = CGPoint(x: stepper.frame.midX, y: stepper.frame.minY + earlier.frame.maxY + 1)
+      #expect(navigation.hitTest(space, with: nil) == nil)
+      let before = screen.offset
+      earlier.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(screen.offset < before - 10)
+      let previous = screen.offset
+      later.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(screen.offset > previous + 10)
+    }
+
     @Test("A cached hosted row refreshes its environment on measurement and scrollback")
     func cachedRowEnvironment() throws {
       let source = TranscriptTableEnvironment()
