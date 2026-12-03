@@ -39,7 +39,9 @@
     func menu(
       holding title: String, on screen: OffscreenWindow<AnyView>
     ) throws -> NSMenu {
-      for frame in screen.controlFrames {
+      for frame in screen.controlFrames(including: {
+        ($0 as? MacApprovalMenuButton)?.isEnabled == true
+      }) {
         let opened = try? screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
         if let opened, Self.holds(title, opened) { return opened }
       }

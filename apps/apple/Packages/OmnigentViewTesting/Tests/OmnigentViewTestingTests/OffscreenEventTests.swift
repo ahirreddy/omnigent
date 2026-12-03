@@ -132,6 +132,28 @@
       #expect(log.picked == ["Second"])
     }
 
+    @Test("an anchored AppKit popup is captured for the window that opened it")
+    func anchoredMenu() throws {
+      let anchor = MouseDownRecorder()
+      let log = Log()
+      let target = MenuItemTarget { log.picked.insert($0) }
+      let menu = NSMenu()
+      menu.addItem(
+        withTitle: "Choose", action: #selector(MenuItemTarget.choose(_:)), keyEquivalent: ""
+      ).target = target
+      let screen = OffscreenWindow(
+        VStack {
+          RecorderView(recorder: anchor).frame(height: 10)
+          Button("Open choices") { menu.popUp(positioning: nil, at: .zero, in: anchor) }
+        }, width: 240, height: 160)
+      defer { screen.close() }
+      let frame = try #require(screen.controlFrames.first)
+      let opened = try screen.openMenu(CGPoint(x: frame.midX, y: frame.midY))
+      #expect(opened === menu)
+      try screen.choose("Choose", in: opened)
+      #expect(log.picked == ["Choose"])
+    }
+
     @Test("a list row's context menu comes from the table around it")
     func rowContextMenu() throws {
       let log = Log()

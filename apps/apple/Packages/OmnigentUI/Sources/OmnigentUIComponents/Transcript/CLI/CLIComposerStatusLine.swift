@@ -217,37 +217,16 @@ private struct CLIApprovalModeMenu: View {
   let mode: ApprovalModeOption
   let select: (@MainActor (ApprovalModeOption) -> Void)?
   @Environment(\.cliPalette) private var palette
+  private var fontSize = CLIFontSize()
 
   var body: some View {
     if let select {
-      Menu {
-        ForEach(modes.options.filter(\.isSwitchable)) { option in
-          Button {
-            select(option)
-          } label: {
-            if option.id == mode.id {
-              Label(option.label, systemImage: "checkmark")
-            } else {
-              Text(option.label)
-            }
-          }
-        }
-      } label: {
-        label
-      }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .accessibilityLabel("\(modes.title), \(mode.label)")
-      .accessibilityIdentifier("composer-approval-mode")
+      NativeApprovalMenu(modes: modes, style: .statusLine(points: fontSize.points), select: select)
+        .fixedSize()
     } else {
-      label.fixedSize()
+      Text(verbatim: mode.label)
+        .foregroundStyle(mode.risk == .fullAccess ? palette.needsYou.color : palette.dim.color)
+        .fixedSize()
     }
-  }
-
-  private var label: some View {
-    Text(verbatim: mode.label)
-      .foregroundStyle(mode.risk == .fullAccess ? palette.needsYou.color : palette.dim.color)
   }
 }

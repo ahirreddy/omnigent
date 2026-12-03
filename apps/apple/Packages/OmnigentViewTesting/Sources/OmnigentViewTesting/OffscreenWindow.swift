@@ -121,7 +121,7 @@
     /// Clicks, closing a menu the click opens if it is still tracking `delay` after it opened,
     /// or, for a `delay` of zero, as soon as its tracking loop runs.
     /// - Returns: The menu the click opened, if any, and whether this closed it.
-    private func clickClosingMenus(
+    func clickClosingMenus(
       _ point: CGPoint, clickCount: Int, modifiers: NSEvent.ModifierFlags, after delay: TimeInterval
     ) throws -> (menu: NSMenu, wasClosed: Bool)? {
       nonisolated(unsafe) var opened: NSMenu?
@@ -331,18 +331,6 @@
         throw OffscreenWindowError.notFound("control \(index) of \(frames.count)")
       }
       try click(CGPoint(x: frames[index].midX, y: frames[index].midY))
-    }
-
-    /// Clicks a point that opens a `Menu`, and returns the menu after closing it at once.
-    /// - Parameter point: The point, from the top left of the view.
-    /// - Returns: The menu; pass it to `choose(_:in:)` to run an item.
-    /// - Throws: `OffscreenWindowError` when the click opened no menu.
-    public func openMenu(_ point: CGPoint) throws -> NSMenu {
-      guard let opened = try clickClosingMenus(point, clickCount: 1, modifiers: [], after: 0)
-      else {
-        throw OffscreenWindowError.notFound("a menu")
-      }
-      return opened.menu
     }
 
     /// The menu a right click at a point would open, without opening it.

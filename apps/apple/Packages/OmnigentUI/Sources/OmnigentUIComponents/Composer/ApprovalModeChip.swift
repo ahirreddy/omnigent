@@ -42,93 +42,12 @@ struct ApprovalModeChip: View {
   var isCompact = false
   @Environment(\.composerLayoutStyle) private var layout
 
-  private var risk: ApprovalRisk { modes.selected?.risk ?? .ask }
-  private var name: String { modes.selected?.label ?? "Approvals" }
-
   var body: some View {
-    Menu {
-      Section(modes.title) {
-        ForEach(modes.options) { option in
-          Button {
-            select?(option)
-          } label: {
-            Label {
-              Text(option.label)
-              if let detail = option.detail { Text(detail) }
-            } icon: {
-              Image(
-                systemName: option.id == modes.selectedID ? "checkmark" : option.risk.systemImage)
-            }
-          }
-          .disabled(!option.isSwitchable && option.id != modes.selectedID)
-          .accessibilityIdentifier("composer-approval-mode-\(option.id)")
-        }
-      }
-      Section {
-        Text("Shift-Tab switches modes. The sandbox and model are separate.")
-      }
-    } label: {
-      if layout == .card { footerLabel } else { label }
-    }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
+    NativeApprovalMenu(
+      modes: modes, style: layout == .card ? .footer : .touch(compact: isCompact), select: select
+    )
     .modifier(ComposerControlChrome())
     .disabled(select == nil)
-    .help(help)
-    .accessibilityLabel("Approval mode, \(name)")
-    .accessibilityValue(modes.selected.map(\.risk.accessibilityDescription) ?? "not reported")
-    .accessibilityHint("Shift-Tab switches modes")
-    .accessibilityIdentifier("composer-approval-mode")
-  }
-
-  /// The Mac's row under the pill: the level's symbol in its color, then the mode's name; full
-  /// access keeps its warning color on both.
-  private var footerLabel: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Image(systemName: risk.systemImage)
-        .foregroundStyle(risk.symbolColor)
-        .accessibilityHidden(true)
-      Text(name)
-        .lineLimit(1)
-        .foregroundStyle(
-          risk == .fullAccess ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.primary))
-    }
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .combine)
-  }
-
-  private var label: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      Image(systemName: risk.systemImage)
-        .foregroundStyle(risk.tint)
-        .accessibilityHidden(true)
-      // Compact widths keep a one-word label: a bare glyph does not say which mode.
-      Text(isCompact ? Self.shortName(name) : name)
-        .lineLimit(1)
-        // Its ideal width, capped on touch so one row fits.
-        .frame(
-          maxWidth: layout == .touch ? ComposerBarMetrics.modeWidth : nil, alignment: .leading
-        )
-        .fixedSize(horizontal: layout == .touch, vertical: false)
-        .foregroundStyle(
-          risk == .fullAccess ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.primary))
-      Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-    }
-    .font(.callout)
-    .accessibilityElement(children: .combine)
-  }
-
-  private var help: String {
-    var parts = ["Approval mode: \(name)"]
-    if let selected = modes.selected, let harness = selected.harnessLabel, harness != selected.label
-    {
-      parts.append("(\(harness))")
-    }
-    if let detail = modes.selected?.detail { parts.append("\u{2014} \(detail)") }
-    return parts.joined(separator: " ") + ". Shift-Tab switches modes."
   }
 
   /// The first word: "Auto-edit", "Full", "Ask".
@@ -161,7 +80,7 @@ struct ApprovalModeHUD: View {
 }
 
 /// The approval-mode choice `/permissions` opens: one button per mode the harness can switch
-/// to, as in the chip's menu (which SwiftUI cannot open from code).
+/// to, including when the composer chip is outside the current layout.
 struct ApprovalModePicker: ViewModifier {
   let modes: ApprovalModes?
   let request: Int

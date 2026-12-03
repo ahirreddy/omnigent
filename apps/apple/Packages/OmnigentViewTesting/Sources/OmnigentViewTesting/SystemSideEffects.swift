@@ -262,6 +262,8 @@
       replace(NSApplication.self, "activateIgnoringOtherApps:", with: activateIgnoring)
     }
 
+    static let menuIntercepted = Notification.Name("OmnigentViewTesting.menuIntercepted")
+
     private static func installWindowsAndMenus() {
       // `OffscreenWindow` uses `orderFrontRegardless`, which stays real.
       let show: @convention(c) (NSWindow, Selector, AnyObject?) -> Void = { window, _, _ in
@@ -270,7 +272,14 @@
       }
       replace(NSWindow.self, "makeKeyAndOrderFront:", with: show)
       replace(NSWindow.self, "orderFront:", with: show)
-      let popUp: MenuPopUp = { menu, _, _, _, _ in
+      let popUp: MenuPopUp = { menu, _, _, _, view in
+        nonisolated(unsafe) let opened = menu
+        MainActor.assumeIsolated {
+          if let window = unsafe view?.window {
+            NotificationCenter.default.post(
+              name: Self.menuIntercepted, object: window, userInfo: ["menu": unsafe opened])
+          }
+        }
         Self.note { $0.poppedUpMenuCount += 1 }
         guard let title = Self.state.withLock({ $0.menuChoice }) else { return false }
         return Self.choose(title, in: menu)

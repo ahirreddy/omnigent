@@ -34,6 +34,10 @@
           "Codex approvals", "Auto-edit", "Auto-approve", "Full access",
           "Shift-Tab switches modes. The sandbox and model are separate.",
         ])
+      #expect(item("Auto-approve", in: menu)?.state == .on)
+      #expect(
+        item("Full access", in: menu)?.accessibilityIdentifier()
+          == "composer-approval-mode-full-access")
       try screen.choose("Full access", in: menu)
       #expect(log.events == ["mode:full-access"])
     }
@@ -53,6 +57,29 @@
       #expect(item("Locked", in: menu)?.isEnabled == false)
       #expect(item("Stuck", in: menu)?.isEnabled == true)
       #expect(item("Ask first", in: menu)?.isEnabled == true)
+    }
+
+    @Test(
+      "An already-open approval menu uses the latest mode and rejects an option the harness locked")
+    func changedModeWhileTracking() throws {
+      let model = ComposerScreenModel(
+        state: ComposerViewState(approvalModes: ComposerSamples.codexModes()))
+      let screen = openComposer(model, log.actions)
+      defer { screen.close() }
+      let menu = try screen.chip(0)
+      let button = try #require(screen.allViews.compactMap { $0 as? MacApprovalMenuButton }.first)
+      var changed = try #require(model.state.approvalModes)
+      let index = try #require(changed.options.firstIndex { $0.id == "full-access" })
+      changed.options[index].isSwitchable = false
+      changed.selectedID = "ask-for-approval"
+      model.state.approvalModes = changed
+      screen.settle()
+      try screen.choose("Full access", in: menu)
+      #expect(log.events.isEmpty)
+      #expect(button.accessibilityLabel() == "Approval mode, Auto-edit")
+      let updated = try screen.chip(0)
+      #expect(item("Auto-edit", in: updated)?.state == .on)
+      #expect(item("Full access", in: updated)?.isEnabled == false)
     }
 
     @Test("without a way to switch, the approval chip takes no clicks")
