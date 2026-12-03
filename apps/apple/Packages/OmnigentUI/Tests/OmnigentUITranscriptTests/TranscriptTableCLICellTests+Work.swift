@@ -68,6 +68,48 @@
       ]
     }
 
+    @Test("The live CLI footer keeps selection across elapsed updates as output stops and starts")
+    func liveWorkingFooter() async throws {
+      let conversation = LiveConversation(
+        ConversationViewState(
+          header: TranscriptFixture.header, rows: [TranscriptFixture.user("prompt", "Continue")]))
+      conversation.state.turnStartedAt = Date().addingTimeInterval(-4)
+      conversation.state.header.status = .running
+      let window = transcriptScreen(
+        Host(conversation: conversation).environment(\.composerLayoutStyle, .card), width: 540)
+      defer { window.close() }
+      try await letTasksRun(window)
+      let controller = try #require(TranscriptScrollDriver(screen: window).tableController)
+      let index = try #require(controller.model.index(of: TranscriptTableRow.footerID))
+      let cell = try #require(controller.realizedCell(at: index) as? TranscriptCLIWorkingCell)
+      let caption = try #require(cell.subviews.compactMap { $0 as? NSTextView }.first)
+      #expect(caption.string.hasPrefix("Working ("))
+      #expect(caption.string.hasSuffix("esc to interrupt)"))
+      #expect(caption.accessibilityIdentifier() == WorkingIndicator.identifier)
+      #expect(caption.isSelectable && !caption.isEditable)
+      #expect(controller.model.height(at: index) == cell.idealHeight)
+      caption.setSelectedRange(NSRange(location: 0, length: 7))
+      let row = TranscriptTableRow(
+        .footer(
+          .init(
+            isCLI: true, working: .init(isBlocked: false, startedAt: Date().addingTimeInterval(-20))
+          )))
+      cell.show(row, version: 1, width: 540)
+      #expect(caption.string.contains("20s"))
+      #expect(caption.selectedRange() == NSRange(location: 0, length: 7))
+      let height = cell.idealHeight
+      cell.show(row, version: 1, width: 140)
+      #expect(cell.idealHeight > height)
+      conversation.state.header.status = .idle
+      conversation.state.revision += 1
+      try await letTasksRun(window)
+      #expect(controller.realizedCell(at: index) is TranscriptWorkingFooterView)
+      conversation.state.header.status = .running
+      conversation.state.revision += 1
+      try await letTasksRun(window)
+      #expect(controller.realizedCell(at: index) is TranscriptCLIWorkingCell)
+    }
+
     @Test("While the reader is still, the CLI rows around the viewport are built and measured")
     func idleMeasuring() async throws {
       let conversation = LiveConversation(

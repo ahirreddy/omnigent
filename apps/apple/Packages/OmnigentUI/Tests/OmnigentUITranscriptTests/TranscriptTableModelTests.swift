@@ -265,6 +265,14 @@ extension TranscriptTableModelTests {
     let active = TranscriptTableFooter.Working(isBlocked: false, startedAt: nil)
     #expect(TranscriptTableFooter().usesNativeWorkingLine)
     #expect(TranscriptTableFooter(isCLI: true).usesNativeWorkingLine)
+    #expect(TranscriptTableFooter(isCLI: true, working: active).standaloneCLIWorking == active)
+    #expect(TranscriptTableFooter(working: active).standaloneCLIWorking == nil)
+    #expect(
+      TranscriptTableFooter(isCLI: true, decisions: state(turns: 0), working: active)
+        .standaloneCLIWorking == nil)
+    #expect(
+      TranscriptTableFooter(isCLI: true, working: active, sessionError: "Disconnected")
+        .standaloneCLIWorking == nil)
     #expect(TranscriptTableFooter(working: active).usesNativeWorkingLine)
     for footer in [
       TranscriptTableFooter(isCLI: true, working: active),

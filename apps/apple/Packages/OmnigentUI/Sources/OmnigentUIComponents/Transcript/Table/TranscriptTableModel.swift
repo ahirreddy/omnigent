@@ -1,27 +1,5 @@
 import Foundation
 
-/// What the table transcript's last row shows: requests, the working line and failures.
-nonisolated struct TranscriptTableFooter: Hashable, Sendable {
-  struct Working: Hashable, Sendable {
-    var isBlocked: Bool
-    var startedAt: Date?
-  }
-
-  var isCLI = false
-  /// The unanswered requests, as a conversation with no rows.
-  var decisions: ConversationViewState?
-  var startup: EventSection?
-  var working: Working?
-  var turnFailure: String?
-  var sessionError: String?
-
-  /// More complex footers include interactive requests, startup, failures or CLI styling.
-  var usesNativeWorkingLine: Bool {
-    decisions == nil && startup == nil && turnFailure == nil && sessionError == nil
-      && (working == nil || (!isCLI && working?.isBlocked == false))
-  }
-}
-
 /// One row's content: what its cell renders.
 nonisolated enum TranscriptTableContent: Hashable, Sendable {
   case header(TranscriptTableHeader)

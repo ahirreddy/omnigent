@@ -338,14 +338,18 @@ struct CLIWorkingLine: View {
   var body: some View {
     ElapsedTimeline(start: isBlocked ? nil : startedAt) { now in
       CLIBulletLine(
-        line: line(now: now), marker: isBlocked ? palette.needsYou : palette.marker,
+        line: Self.line(
+          isBlocked: isBlocked, startedAt: startedAt, now: now, layout: layout, palette: palette),
+        marker: isBlocked ? palette.needsYou : palette.marker,
         isLive: !isBlocked)
     }
     .transcriptColumn()
     .accessibilityIdentifier("transcript-working")
   }
 
-  private func line(now: Date) -> CLILineText {
+  static func line(
+    isBlocked: Bool, startedAt: Date?, now: Date, layout: ComposerLayoutStyle, palette: CLIPalette
+  ) -> CLILineText {
     var line = CLILineText()
     if isBlocked {
       line.append("Waiting for your response to the request below.", palette.needsYou)

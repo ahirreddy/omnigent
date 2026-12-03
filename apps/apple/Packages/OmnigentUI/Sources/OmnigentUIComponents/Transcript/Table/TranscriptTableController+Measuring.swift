@@ -31,6 +31,11 @@
     /// The kind of cell row `index` shows in.
     func cellKind(at index: Int) -> TranscriptTableCellKind {
       let row = model.rows[index]
+      if cellStyle == .native, cli.style.isEnabled, textStyle.usesNativeTableGrid,
+        case .footer(let footer) = row.content, footer.standaloneCLIWorking != nil
+      {
+        return .cliText(.footer)
+      }
       if cliText(at: index) != nil { return .cliText(row.kind) }
       if textMessage(at: index) != nil
         || textStyle.streaming.message(for: row, style: textStyle) != nil
@@ -62,7 +67,7 @@
       switch kind {
       case .hosted: makeHostedCell()
       case .text: TranscriptTableTextCell(style: textStyle, folds: folds)
-      case .cliText: TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
+      case .cliText(let row): makeCLICell(for: row)
       case .native(.header):
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
@@ -72,6 +77,11 @@
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()
       }
+    }
+
+    private func makeCLICell(for row: TranscriptTableRowKind) -> any TranscriptTableCell {
+      if row == .footer { return TranscriptCLIWorkingCell(style: cli.style) }
+      return TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
     }
 
     private func makeHostedCell() -> any TranscriptTableCell {
@@ -131,7 +141,8 @@
           if index == 0, shouldMeasureHeaderNow, measureKeeping(index) { noted.insert(index) }
           continue
         }
-        if index == 0 || model.rows[index].kind == .tools || model.rows[index].kind == .answer
+        if index == 0 || model.rows[index].kind == .footer || model.rows[index].kind == .tools
+          || model.rows[index].kind == .answer
           || cell.kind?.isHosted == false,
           cell.kind != cellKind(at: index)
         {
@@ -334,7 +345,8 @@
         if cell.kind != cellKind(at: row) {
           reloaded.insert(row)
         } else if cell is TranscriptTableTextCell || cell is TranscriptTableFoldCell
-          || cell is TranscriptTableCLICell || cell is TranscriptTableShellCell,
+          || cell is TranscriptTableCLICell || cell is TranscriptCLIWorkingCell
+          || cell is TranscriptTableShellCell,
           measure(row, with: cell)
         {
           noted.insert(row)
