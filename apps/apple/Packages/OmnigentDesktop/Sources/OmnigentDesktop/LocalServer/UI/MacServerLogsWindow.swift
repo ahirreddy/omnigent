@@ -36,7 +36,7 @@ final class MacServerLogsWindow: NSWindowController, NSWindowDelegate {
     window.tabbingMode = .disallowed
     window.identifier = NSUserInterfaceItemIdentifier(LocalServerLogsWindow.id)
     window.title = String(localized: "Server Logs")
-    window.contentView = NSHostingView(rootView: LocalServerLogsView(manager: manager))
+    window.contentView = MacServerLogsView(manager: manager)
     window.contentMinSize = NSSize(width: 520, height: 280)
     window.center()
     if window.setFrameAutosaveName(LocalServerLogsWindow.id) {

@@ -5,25 +5,26 @@ public import SwiftUI
 struct LocalStatusDot: View {
   enum Tone {
     case off, busy, good, bad
+
+    var color: NSColor {
+      switch self {
+      case .off: .secondaryLabelColor.withAlphaComponent(0.5)
+      case .busy: .systemOrange
+      case .good: .systemGreen
+      case .bad: .systemRed
+      }
+    }
   }
 
   let tone: Tone
 
   var body: some View {
     Circle()
-      .fill(color)
+      .fill(Color(nsColor: tone.color))
       .frame(width: 8, height: 8)
       .accessibilityHidden(true)
   }
 
-  private var color: Color {
-    switch tone {
-    case .off: .secondary.opacity(0.5)
-    case .busy: .orange
-    case .good: .green
-    case .bad: .red
-    }
-  }
 }
 
 extension LocalServerStatus {

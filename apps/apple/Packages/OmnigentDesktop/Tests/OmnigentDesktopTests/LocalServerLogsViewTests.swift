@@ -45,6 +45,7 @@
       #expect(first.contentMinSize == NSSize(width: 520, height: 280))
       #expect(fixture.desktop.registry.commandWindow(for: first) == nil)
       let content = try #require(first.contentView)
+      #expect(content is MacServerLogsView)
       let field = NSTextField()
       content.addSubview(field)
       #expect(first.makeFirstResponder(field))
@@ -109,7 +110,10 @@
       let text = try screen.allText()
       #expect(text.contains("No Output Yet"))
       #expect(text.contains("once the server starts"))
-      #expect(footerButtons(screen).count == 1, "only Open Log Folder")
+      let footer = screen.allViews.compactMap { $0 as? NSButton }
+      #expect(footer.first { $0.title == "Copy" }?.isEnabled == false)
+      #expect(footer.first { $0.title == "Clear" }?.isEnabled == false)
+      #expect(footer.first { $0.title == "Open Log Folder" }?.isEnabled == true)
     }
 
     @Test("the picker switches between the server's and the host's output")
@@ -171,19 +175,36 @@
     func follow() async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
+      for index in 0..<160 { fixture.manager.serverLog.appendEvent("output line \(index)") }
       let screen = hosted(fixture)
       defer { screen.close() }
       await flush(screen)
+      let output = try #require(screen.allViews.compactMap { $0 as? MacLogOutput }.first)
+      let text = output.textView
+      #expect(output.documentVisibleRect.minY > 0)
+      #expect(output.documentVisibleRect.maxY >= text.bounds.maxY - 16)
       fixture.manager.serverLog.appendEvent("first")
       await flush(screen)
-      let toggle = try #require(screen.allViews.compactMap { $0 as? NSButton }.first)
+      #expect(output.documentVisibleRect.maxY >= text.bounds.maxY - 16)
+      let toggle = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Follow" })
       #expect(toggle.state == .on)
       try screen.click(toggle)
       await flush(screen)
       #expect(toggle.state == .off)
+      let selected = NSRange(try #require(text.string.range(of: "output line 34")), in: text.string)
+      text.setSelectedRange(selected)
+      text.scrollRangeToVisible(selected)
+      let parked = output.documentVisibleRect.minY
       fixture.manager.serverLog.appendEvent("second")
       await flush(screen)
       #expect(try screen.allText().contains("second"))
+      #expect(text.selectedRange() == selected)
+      #expect(abs(output.documentVisibleRect.minY - parked) < 1)
+      try screen.click(toggle)
+      await flush(screen)
+      #expect(output.documentVisibleRect.minY > parked)
+      #expect(output.documentVisibleRect.maxY >= text.bounds.maxY - 16)
     }
 
     @Test("a log past its capacity says how many earlier lines went, and a blank line still shows")
@@ -198,6 +219,39 @@
       defer { screen.close() }
       await flush(screen)
       #expect(try screen.allText().contains("earlier lines not kept"))
+    }
+
+    @Test("trimming a live log keeps a retained selection and reading position")
+    func trimReadingPosition() async throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let screen = hosted(fixture)
+      defer { screen.close() }
+      await flush(screen)
+      let output = try #require(screen.allViews.compactMap { $0 as? MacLogOutput }.first)
+      let log = LocalProcessLog(capacity: 100)
+      for index in 0..<110 { log.appendEvent("line \(index) 🧪") }
+      output.update(log, follow: false)
+      let text = output.textView
+      let selected = NSRange(try #require(text.string.range(of: "line 73 🧪")), in: text.string)
+      text.setSelectedRange(selected)
+      text.scrollRangeToVisible(selected)
+      func topLine() -> Substring {
+        let top = NSPoint(x: text.textContainerOrigin.x, y: output.documentVisibleRect.minY + 1)
+        let string = text.string
+        let offset = text.characterIndexForInsertion(at: top)
+        let index = String.Index(utf16Offset: offset, in: string)
+        return string[string.lineRange(for: index..<index)]
+      }
+      let line = topLine()
+      log.appendEvent("next")
+      output.update(log, follow: false)
+      let after = text.string
+      let selection = try #require(Range(text.selectedRange(), in: after))
+      #expect(after[selection] == "line 73 🧪")
+      #expect(topLine() == line)
+      #expect(after.hasPrefix("11 earlier lines not kept\nline 11 🧪"))
+      #expect(after.hasSuffix("line 109 🧪\nnext"))
     }
   }
 #endif
