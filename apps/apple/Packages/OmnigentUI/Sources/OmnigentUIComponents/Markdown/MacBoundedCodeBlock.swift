@@ -16,7 +16,7 @@
     func updateNSView(_ view: Panel, context: Context) {
       view.show(
         self, style: MessageTextStyle(environment: context.environment, code: codeFont),
-        isEnabled: context.environment.isEnabled)
+        isEnabled: context.environment.isEnabled, direction: context.environment.layoutDirection)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Panel, context: Context) -> CGSize?
@@ -77,7 +77,10 @@
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-      func show(_ block: MacBoundedCodeBlock, style: MessageTextStyle, isEnabled: Bool) {
+      func show(
+        _ block: MacBoundedCodeBlock, style: MessageTextStyle, isEnabled: Bool,
+        direction: LayoutDirection
+      ) {
         let restyle = palette?.style != style
         if restyle {
           let colors = MessageTextPalette(style)
@@ -92,6 +95,7 @@
           layer?.backgroundColor = colors.codeSurface.cgColor
           layer?.borderColor = colors.border.cgColor
         }
+        header?.rightToLeft = direction == .rightToLeft
         setControlsEnabled(isEnabled)
         let changed = code != block.code || language != block.language
         if changed {

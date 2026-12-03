@@ -19,6 +19,7 @@
     private var previews: AttachmentPreviews?
     private(set) var controlsEnabled = true
     private var accessoryLocale: Locale?
+    private var layoutDirection = LayoutDirection.leftToRight
     private var fontContext: Font.Context?
     private(set) var maxWidth = Theme.transcriptWidth
     private(set) var bubble = NSColor.clear
@@ -70,7 +71,8 @@
           || canOpenAttachments != self.canOpenAttachments
           || increasedContrast != self.increasedContrast
           || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
-          || values.locale != accessoryLocale || values.fontResolutionContext != fontContext
+          || values.locale != accessoryLocale || values.layoutDirection != layoutDirection
+          || values.fontResolutionContext != fontContext
           || maxWidth != self.maxWidth
           || bubble != self.bubble || labelSize != self.labelSize
           || values.promptCommands != promptCommands
@@ -88,6 +90,7 @@
       self.isEnabled = isEnabled
       self.usesNativeTableGrid = usesNativeTableGrid
       accessoryLocale = values.locale
+      layoutDirection = values.layoutDirection
       fontContext = values.fontResolutionContext
       layoutWidth = values.layoutWidth
       self.maxWidth = maxWidth

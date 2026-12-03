@@ -26,13 +26,15 @@
     var flashFading: Task<Void, Never>?
     var flashFrame: CGRect { face.frame }
     #if os(macOS)
-      private var raw: TranscriptTablePieceView<RawResponse>?
+      private typealias RawPanel = MacBoundedCodeBlock.Panel
+      private var observingWrap = false
       var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
       override var isFlipped: Bool { true }
     #else
-      private let raw = TranscriptCollectionHostedContent()
+      private typealias RawPanel = MobileBoundedCodeBlock.Panel
       var sizeChanged: ((any TranscriptCollectionRowView) -> Void)?
     #endif
+    private var raw: RawPanel?
 
     private struct Content: Equatable {
       let arguments: String?
@@ -69,7 +71,8 @@
       let rebind = shown?.id != next.id
       let update = rebind || nextContent != content || style.serial != styleSerial
       if rebind, shown != nil {
-        closeRaw()
+        raw?.removeFromSuperview()
+        raw = nil
         face.clearSelection()
       }
       shown = next
@@ -82,7 +85,7 @@
           .read(arguments: nextContent.arguments, output: nextContent.output),
           judging: nextContent.judging, output: nextContent.output, style: style)
       }
-      render()
+      render(updateRaw: update)
       if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
     }
 
@@ -90,45 +93,59 @@
       guard content?.output != nil else { return }
       memberExpanded.toggle()
       disclosures.choice(key).isExpanded = memberExpanded
-      render()
+      render(updateRaw: false)
       notifySize()
     }
 
-    private func render() {
+    private func render(updateRaw: Bool) {
       face.showDisclosure(memberExpanded)
-      if memberExpanded, let output = content?.output, let shown {
-        let width = max(
-          0,
-          style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth - 2
-            * Theme.Spacing.small)
-        let root = RawResponse(output: output, width: width, environment: style.environment)
-        #if os(macOS)
-          let host = raw ?? TranscriptTablePieceView(rootView: root)
-          if raw == nil {
-            raw = host
-            host.configure()
-            host.sizeChanged = { [weak self] in self?.resized() }
-            face.addSubview(host)
-          }
-          host.present(root)
-        #else
-          raw.show(root, in: face, width: width) { [weak self] in self?.resized() }
-        #endif
+      if memberExpanded, let output = content?.output {
+        let panel = raw ?? RawPanel()
+        if updateRaw || raw == nil {
+          #if os(macOS)
+            let environment = style.environment
+            let details = MacToolDetailStyle(
+              environment.values ?? EnvironmentValues(), wrap: environment.toolCodeWrapBinding)
+            details.showCode(output, language: "json", maxLines: 30, in: panel)
+            observeWrap()
+          #else
+            style.showCode(output, language: "json", maxLines: 30, in: panel)
+          #endif
+          raw = panel
+        }
+        if !face.subviews.contains(panel) { face.addSubview(panel) }
       } else {
-        closeRaw()
+        raw?.removeFromSuperview()
+        if updateRaw { raw = nil }
       }
       place()
     }
 
-    private func closeRaw() {
-      #if os(macOS)
-        raw?.sizeChanged = nil
-        raw?.removeFromSuperview()
-        raw = nil
-      #else
-        raw.close()
-      #endif
-    }
+    #if os(macOS)
+      private func observeWrap() {
+        guard !observingWrap else { return }
+        observingWrap = true
+        style.environment.onNextCodeWrapChange { [weak self] in
+          guard let self else { return }
+          self.observingWrap = false
+          guard self.memberExpanded else {
+            self.raw = nil
+            return
+          }
+          guard self.raw != nil else { return }
+          let previous = self.idealHeight
+          self.render(updateRaw: true)
+          if self.idealHeight != previous { self.notifySize() }
+        }
+      }
+    #endif
+
+    #if os(macOS)
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if !memberExpanded, unsafe window == nil { raw = nil }
+      }
+    #endif
 
     private func place() {
       guard let shown else { return }
@@ -138,23 +155,12 @@
       if memberExpanded, content?.output != nil {
         let inset = Theme.Spacing.small
         let inner = max(0, width - 2 * inset)
-        #if os(macOS)
-          let height = raw?.idealHeight ?? 0
-          raw?.frame = CGRect(x: inset, y: bottom, width: inner, height: height)
-        #else
-          let height = raw.height
-          raw.place(at: CGPoint(x: inset, y: bottom), width: inner)
-        #endif
+        let height = raw?.height(for: inner) ?? 0
+        raw?.frame = CGRect(x: inset, y: bottom, width: inner, height: height)
         bottom += height + inset
       }
       face.frame = CGRect(x: metrics.columnX, y: 0, width: width, height: ceil(bottom))
       idealHeight = face.frame.height + (grouped ? 0 : Theme.Spacing.row)
-    }
-
-    private func resized() {
-      let height = idealHeight
-      place()
-      if height != idealHeight { notifySize() }
     }
 
     private func notifySize() {
@@ -167,20 +173,6 @@
     }
   }
 
-  private struct RawResponse: View {
-    let output: String
-    let width: CGFloat
-    let environment: TranscriptTableEnvironment
-
-    var body: some View {
-      CodeBlockView(code: output, language: "json", maxLines: 30)
-        .frame(width: width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .transformEnvironment(\.self) { own in
-          if let values = environment.values { own = values }
-        }
-    }
-  }
 #endif
 
 #if os(macOS)
@@ -191,6 +183,9 @@
   extension TranscriptRoutingCard: TranscriptCollectionFlashRow {
     var rowView: UIView { self }
     func idealHeight(at width: CGFloat) -> CGFloat { idealHeight }
-    func didLeaveScreen() { endFlash() }
+    func didLeaveScreen() {
+      if !memberExpanded { raw = nil }
+      endFlash()
+    }
   }
 #endif

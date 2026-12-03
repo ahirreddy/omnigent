@@ -80,7 +80,7 @@
     @Test(
       "A routing decision retains its controls through judging, selection, raw disclosure and reuse"
     )
-    func decisionAndRaw() throws {
+    func decisionAndRaw() async throws {
       let disclosures = TranscriptDisclosures()
       let cell = TranscriptRoutingCard(style: .init(environment: .init()), disclosures: disclosures)
       #if os(macOS)
@@ -118,6 +118,9 @@
         cell.face.toggle.sendActions(for: .primaryActionTriggered)
       #endif
       #expect(disclosures.madeChoice("routing-raw-route") == true && cell.idealHeight > closed)
+      try await checkRawResponse(cell, in: window) { source, version, width in
+        show(entry("route", output: source), version, width: width)
+      }
       show(entry("route", output: output), 2, width: 200)
       #expect(cell.memberExpanded && cell.face.tasks.first === task && task.rationale === paragraph)
       #if os(iOS)
@@ -129,6 +132,72 @@
       show(entry("route", output: output), 3)
       #expect(cell.memberExpanded && cell.face.unavailable == nil)
     }
+
+    #if os(macOS)
+      private func checkRawResponse(
+        _ cell: TranscriptRoutingCard, in window: OffscreenWindow<Color>,
+        show: (String, Int, CGFloat) -> Void
+      ) async throws {
+        let panel = try #require(
+          cell.face.subviews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+        let text = panel.textView
+        let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
+        #expect(text.string == output && text.isSelectable)
+        #expect(header.downloadButton.accessibilityIdentifier() == "markdown.code.download")
+        let selected = NSRange(location: 2, length: 15)
+        text.setSelectedRange(selected)
+        let updated = output + "\n"
+        show(updated, 2, 260)
+        cell.frame.size = CGSize(width: 260, height: cell.idealHeight)
+        window.settle()
+        #expect(cell.face.subviews.contains(panel) && text.selectedRange() == selected)
+        #expect(text.string == updated)
+        try window.click(header.copyButton)
+        #expect(SystemSideEffects.pasteboard.string(forType: .string) == updated)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+          SystemSideEffects.answer(panel: .cancel)
+          try? FileManager.default.removeItem(at: file)
+        }
+        SystemSideEffects.answer(panel: .OK, panelURL: file)
+        try window.click(header.downloadButton)
+        #expect(await window.waitUntil { FileManager.default.fileExists(atPath: file.path) })
+        #expect(try String(contentsOf: file, encoding: .utf8) == updated)
+        let environment = cell.style.environment
+        var saved: [Bool] = []
+        environment.saveToolCodeWrap = { saved.append($0) }
+        try window.click(header.wrapButton)
+        #expect(saved == [false])
+        #expect(await window.waitUntil { panel.scroll.hasHorizontalScroller })
+        environment.toolCodeWraps = true
+        #expect(await window.waitUntil { !panel.scroll.hasHorizontalScroller && header.wrapsLines })
+        #expect(text.selectedRange() == selected)
+        #expect(cell.face.toggle.accessibilityPerformPress())
+        #expect(!cell.face.subviews.contains(panel))
+        #expect(cell.face.toggle.accessibilityPerformPress())
+        #expect(cell.face.subviews.contains(panel) && text.selectedRange() == selected)
+      }
+    #else
+      private func checkRawResponse(
+        _ cell: TranscriptRoutingCard, in window: InProcessWindow,
+        show: (String, Int, CGFloat) -> Void
+      ) async throws {
+        let panel = try #require(
+          cell.face.subviews.compactMap { $0 as? MobileBoundedCodeBlock.Panel }.first)
+        #expect(panel.text.text == output && panel.text.isSelectable)
+        let selection = NSRange(location: 2, length: 15)
+        panel.text.selectedRange = selection
+        let updated = output + "\n"
+        show(updated, 2, 260)
+        await window.settle()
+        #expect(cell.face.subviews.contains(panel) && panel.text.text == updated)
+        #expect(panel.text.selectedRange == selection)
+        cell.face.toggle.sendActions(for: .primaryActionTriggered)
+        #expect(!cell.face.subviews.contains(panel))
+        cell.face.toggle.sendActions(for: .primaryActionTriggered)
+        #expect(cell.face.subviews.contains(panel) && panel.text.selectedRange == selection)
+      }
+    #endif
 
     private func checkJudgingHeader(_ cell: TranscriptRoutingCard, show: (CGFloat) -> Void) throws {
       #if os(macOS)

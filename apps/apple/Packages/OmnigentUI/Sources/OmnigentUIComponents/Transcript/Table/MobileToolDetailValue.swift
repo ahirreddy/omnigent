@@ -2,6 +2,24 @@
   import SwiftUI
   import UIKit
 
+  extension TranscriptCollectionTextStyle {
+    func showCode(
+      _ source: String, language: String?, maxLines: Int, in panel: MobileBoundedCodeBlock.Panel
+    ) {
+      let values = environment.values ?? EnvironmentValues()
+      let font = MessageCodeFont()
+      panel.semanticContentAttribute =
+        values.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      panel.isUserInteractionEnabled = values.isEnabled
+      panel.show(
+        MobileBoundedCodeBlock(
+          code: source, language: language, maxLines: maxLines,
+          wraps: Binding(get: { self.wrapsCode }, set: { self.setCodeWrap($0) }),
+          isOpen: values.markdownBlockIsOpen, codeFont: font),
+        style: MessageTextStyle(environment: values, code: font))
+    }
+  }
+
   /// The selectable text, grid or bounded code shown for one input or result.
   final class MobileToolDetailValue: UIView {
     enum Content: Equatable {
@@ -35,15 +53,8 @@
         let grid: MobileToolFieldGrid = use { MobileToolFieldGrid() }
         grid.show(fields, style: style)
       case .code(let source, let language, let lines):
-        guard let values = style.environment.values else { return }
         let panel: MobileBoundedCodeBlock.Panel = use { MobileBoundedCodeBlock.Panel() }
-        let font = MessageCodeFont()
-        panel.show(
-          MobileBoundedCodeBlock(
-            code: source, language: language, maxLines: lines,
-            wraps: Binding(get: { style.wrapsCode }, set: { style.setCodeWrap($0) }),
-            isOpen: values.markdownBlockIsOpen, codeFont: font),
-          style: MessageTextStyle(environment: values, code: font))
+        style.showCode(source, language: language, maxLines: lines, in: panel)
       }
       content = next
     }

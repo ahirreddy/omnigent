@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import SwiftUI
 
   /// The expanded body of a tool execution. The field editor and output stay mounted across updates.
@@ -103,13 +102,9 @@
     }
 
     private func observeWrap() {
-      _ = withObservationTracking {
-        environment.toolCodeWraps
-      } onChange: { [weak self] in
-        Task { @MainActor [weak self] in
-          self?.observeWrap()
-          if unsafe self?.superview != nil { self?.refresh() }
-        }
+      environment.onNextCodeWrapChange { [weak self] in
+        self?.observeWrap()
+        if unsafe self?.superview != nil { self?.refresh() }
       }
     }
 
@@ -130,14 +125,8 @@
       guard let entry else { return }
       let raw = disclosures.madeChoice("tool-raw-\(entry.id)") == true
       let values = environment.values ?? EnvironmentValues()
-      let wrap = Binding(
-        get: { [environment] in environment.toolCodeWraps },
-        set: { [environment] value in
-          environment.toolCodeWraps = value
-          environment.saveToolCodeWrap(value)
-        })
-      renderedWrap = wrap.wrappedValue
-      let style = MacToolDetailStyle(values, wrap: wrap)
+      renderedWrap = environment.toolCodeWraps
+      let style = MacToolDetailStyle(values, wrap: environment.toolCodeWrapBinding)
       if let found {
         let panel = preview ?? MacToolDiffPanel()
         if preview == nil {

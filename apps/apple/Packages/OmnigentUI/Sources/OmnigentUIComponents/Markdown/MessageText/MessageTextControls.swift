@@ -17,6 +17,13 @@
     private var reset: Task<Void, Never>?
     /// Wrap was turned on or off.
     var wrapChanged: ((Bool) -> Void)?
+    var rightToLeft = false {
+      didSet {
+        guard oldValue != rightToLeft else { return }
+        languageLabel?.alignment = rightToLeft ? .right : .left
+        needsLayout = true
+      }
+    }
 
     /// Whether long lines wrap; otherwise they scroll sideways.
     var wrapsLines: Bool {
@@ -115,14 +122,17 @@
           ? (button.image?.size.width ?? 0) + Theme.Spacing.extraSmall
             + button.attributedTitle.size().width : 0
         let width = max(target, content)
-        button.frame = CGRect(x: trailing - width, y: top, width: width, height: target)
+        button.frame = CGRect(
+          x: rightToLeft ? bounds.maxX - trailing : trailing - width, y: top, width: width,
+          height: target)
         trailing -= width + Theme.Spacing.small
       }
       if let languageLabel {
         let height = languageLabel.intrinsicContentSize.height
+        let width = max(0, trailing - Theme.Spacing.medium)
         languageLabel.frame = CGRect(
-          x: Theme.Spacing.medium, y: ((bounds.height - height) / 2).rounded(),
-          width: max(0, trailing - Theme.Spacing.medium), height: height)
+          x: rightToLeft ? bounds.maxX - Theme.Spacing.medium - width : Theme.Spacing.medium,
+          y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
       }
     }
 

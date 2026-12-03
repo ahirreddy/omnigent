@@ -120,6 +120,24 @@
       #expect(panel.textView.string == "let x = 1\n")
     }
 
+    @Test("A right-to-left bounded code header leads with its language and keeps JSON selectable")
+    func mirroredBoundedHeader() throws {
+      let code = #"{"answer":42}"#
+      let screen = OffscreenWindow(
+        CodeBlockView(code: code, language: "json", maxLines: 30)
+          .environment(\.layoutDirection, .rightToLeft), width: 400, height: 120)
+      defer { screen.close() }
+      screen.settle()
+      let panel = try #require(
+        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+      let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
+      let language = try #require(header.subviews.compactMap { $0 as? NSTextField }.first)
+      #expect(language.stringValue == "JSON" && language.frame.minX > header.wrapButton.frame.maxX)
+      #expect(header.wrapButton.frame.minX > header.downloadButton.frame.maxX)
+      #expect(header.downloadButton.frame.minX > header.copyButton.frame.maxX)
+      #expect(panel.textView.isSelectable && panel.textView.string == code)
+    }
+
     @Test("copying from a narrow header still copies the code")
     func narrowCopy() throws {
       let screen = header(language: nil, width: 150)

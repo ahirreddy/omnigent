@@ -1,6 +1,26 @@
 #if os(macOS)
   import AppKit
+  import Observation
   import SwiftUI
+
+  extension TranscriptTableEnvironment {
+    var toolCodeWrapBinding: Binding<Bool> {
+      Binding(
+        get: { self.toolCodeWraps },
+        set: {
+          self.toolCodeWraps = $0
+          self.saveToolCodeWrap($0)
+        })
+    }
+
+    func onNextCodeWrapChange(_ action: @escaping @MainActor @Sendable () -> Void) {
+      _ = withObservationTracking {
+        toolCodeWraps
+      } onChange: {
+        Task { @MainActor in action() }
+      }
+    }
+  }
 
   /// The fonts and code controls for the currently expanded tool.
   struct MacToolDetailStyle {
@@ -12,6 +32,15 @@
       self.values = values
       self.wrap = wrap
       text = MessageTextStyle(environment: values, code: MessageCodeFont())
+    }
+
+    func showCode(
+      _ code: String, language: String?, maxLines: Int, in panel: MacBoundedCodeBlock.Panel
+    ) {
+      let block = MacBoundedCodeBlock(
+        code: code, language: language, maxLines: maxLines, wraps: wrap,
+        isOpen: values.markdownBlockIsOpen, codeFont: text.code)
+      panel.show(block, style: text, isEnabled: values.isEnabled, direction: values.layoutDirection)
     }
 
     func label(_ label: NSTextField, _ title: String, font: Font, secondary: Bool) {
@@ -59,10 +88,7 @@
         use(MacToolFieldGrid.self) { MacToolFieldGrid() }.show(fields, style: style)
       case .code(let code):
         let panel = use(MacBoundedCodeBlock.Panel.self) { MacBoundedCodeBlock.Panel() }
-        let block = MacBoundedCodeBlock(
-          code: code, language: language, maxLines: maxLines, wraps: style.wrap,
-          isOpen: style.values.markdownBlockIsOpen, codeFont: style.text.code)
-        panel.show(block, style: style.text, isEnabled: style.values.isEnabled)
+        style.showCode(code, language: language, maxLines: maxLines, in: panel)
       }
     }
 

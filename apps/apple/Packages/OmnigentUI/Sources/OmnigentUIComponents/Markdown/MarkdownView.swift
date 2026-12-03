@@ -309,11 +309,9 @@ struct CodeBlockView: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.markdownBlockIsOpen) private var isOpen
 
-  @Environment(\.layoutDirection) private var direction
-
   var body: some View {
     #if os(macOS)
-      if let maxLines, direction == .leftToRight {
+      if let maxLines {
         MacBoundedCodeBlock(
           code: code, language: language, maxLines: maxLines, wraps: $wrapsLines,
           isOpen: isOpen, codeFont: MessageCodeFont())
