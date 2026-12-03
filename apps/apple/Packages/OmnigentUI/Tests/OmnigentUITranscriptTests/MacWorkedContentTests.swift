@@ -108,6 +108,60 @@
         fold.itemsView === content && reason.toggle.accessibilityValue() as? String == "Expanded")
     }
 
+    @Test("A single thought in history keeps its selectable Markdown and choice on reopen")
+    func singleThought() async throws {
+      let screen = try await textTableScreen([
+        TranscriptFixture.user("question"), thought(), TranscriptFixture.answer("answer", "Done."),
+      ])
+      defer { screen.close() }
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
+      let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
+      #expect(fold.button.accessibilityPerformPress())
+      let first = try #require(screen.allViews.compactMap { $0 as? MacWorkedReasoning }.first)
+      let closed = fold.idealHeight
+      try screen.click(first.toggle)
+      screen.settle()
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.isDescendant(of: first) && $0.stringValue.contains("example") && $0.isSelectable
+        })
+      try screen.click(field)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      editor.selectAll(nil)
+      #expect(editor.selectedRange().length > 0)
+      #expect(
+        fold.idealHeight > closed
+          && controller.tableView.rect(ofRow: index).height == fold.idealHeight)
+      #expect(fold.button.accessibilityPerformPress() && fold.itemsView == nil)
+      #expect(fold.button.accessibilityPerformPress())
+      let reopened = try #require(screen.allViews.compactMap { $0 as? MacWorkedReasoning }.first)
+      #expect(reopened.toggle.accessibilityValue() as? String == "Expanded")
+    }
+
+    @Test("A single live thought stays closed after the reader closes it during streaming")
+    func singleLiveThought() async throws {
+      let conversation = LiveConversation(
+        .init(
+          header: TranscriptFixture.header,
+          rows: [
+            TranscriptFixture.user("question"), thought("First", streaming: true),
+          ]))
+      conversation.state.header.status = .running
+      let screen = transcriptScreen(
+        TextCellTableHost(conversation: conversation), width: textCellWidth)
+      defer { screen.close() }
+      try await letTasksRun(screen)
+      let first = try #require(screen.allViews.compactMap { $0 as? MacWorkedReasoning }.first)
+      #expect(first.toggle.accessibilityValue() as? String == "Expanded")
+      try screen.click(first.toggle)
+      conversation.state.rows[1] = thought("A later update", streaming: true)
+      conversation.state.revision += 1
+      try await letTasksRun(screen)
+      #expect(screen.allViews.compactMap { $0 as? MacWorkedReasoning }.first === first)
+      #expect(first.toggle.accessibilityValue() as? String == "Collapsed")
+    }
+
     @Test("Updated and reordered steps preserve identities and specialize each tool")
     func identityAndFallback() throws {
       let folds = TranscriptTableFolds()

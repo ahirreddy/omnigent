@@ -188,7 +188,9 @@
         view.show(row, version: shown.version, width: width)
         return (view, view.group.idealHeight)
       }
-      if style.usesNativeTableGrid, fold.items.count > 1, let shown {
+      if style.usesNativeTableGrid, fold.items.count > 1 || fold.items.first?.isReasoning == true,
+        let shown
+      {
         let view = mixedItems ?? MacWorkedContent(style: style, folds: folds)
         if view.show(fold.items, id: fold.id, version: shown.version, width: width) {
           removeToolItems()
