@@ -87,6 +87,8 @@
         SessionTerminalView(controller: controller), width: 390, height: 670)
       defer { screen.close() }
       await screen.settle()
+      let mountedGrid = try #require(controller.gridSize)
+      #expect(echo.sizes == [mountedGrid])
       controller.startSearch()
       await screen.settle()
       let find = try #require(screen.views(MobileTerminalFind.self).first)

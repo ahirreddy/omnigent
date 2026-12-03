@@ -63,7 +63,8 @@
       guard controller !== surface else { return }
       unmount()
       controller = surface
-      if !bounds.isEmpty { surface.view.frame = bounds }
+      // The construction frame seeds the renderer. Only a laid-out grid belongs on the wire.
+      if !bounds.isEmpty || surface.gridSize == nil { surface.view.frame = bounds }
       insertSubview(surface.view, at: 0)
       setNeedsLayout()
       setNeedsUpdateProperties()
