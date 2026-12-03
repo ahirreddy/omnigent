@@ -234,12 +234,17 @@ struct SettingsPageWiringTests {
 
   /// A tab becomes a category with the same title, icon, width and pane.
   @Test func aTabIsACategory() {
+    var builds = 0
     let tab = SettingsTabItem("Servers", systemImage: "network", isWide: true) {
-      Text(verbatim: "pane")
+      builds += 1
+      return Text(verbatim: "pane")
     }
     let category = AppSettingsView.category(tab)
     #expect(category.id == "Servers" && category.title == "Servers")
     #expect(category.systemImage == "network")
     #expect(category.isWide)
+    #expect(builds == 0)
+    _ = category.content
+    #expect(builds == 1)
   }
 }

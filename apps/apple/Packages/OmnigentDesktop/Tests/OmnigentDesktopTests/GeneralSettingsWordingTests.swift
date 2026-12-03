@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import OmnigentViewTesting
 import OmnigentViewTextReading
 import SwiftUI
@@ -25,7 +25,10 @@ struct GeneralSettingsWordingTests {
     defer { screen.close() }
     screen.settle()
     #expect(try screen.shows("New windows open on"))
-    #expect(try screen.shows("Server picker"))
+    let popup = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
+    #expect(!popup.visibleRect.isEmpty)
+    #expect(popup.accessibilityLabel() == "New windows open on")
+    #expect(popup.titleOfSelectedItem == "Server picker")
     #expect(try !screen.shows("Connect screen"))
   }
 }

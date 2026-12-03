@@ -13,7 +13,7 @@ public import SwiftUI
 public struct OmnigentSettingsView<BrowserSettings: View, Page: View>: View {
   private let desktop: DesktopController
   private let recentServers: [URL]
-  private let browserSettings: BrowserSettings
+  private let browserSettings: @MainActor () -> BrowserSettings
   private let extraTabs: [SettingsTabItem]
   private let selection: Binding<String>?
   private let page: ([SettingsTabItem], Binding<String>) -> Page
@@ -31,14 +31,14 @@ public struct OmnigentSettingsView<BrowserSettings: View, Page: View>: View {
   public init(
     desktop: DesktopController, recentServers: [URL] = [],
     extraTabs: [SettingsTabItem] = [], selection: Binding<String>? = nil,
-    @ViewBuilder browserSettings: () -> BrowserSettings,
+    @ViewBuilder browserSettings: @escaping @MainActor () -> BrowserSettings,
     @ViewBuilder page: @escaping ([SettingsTabItem], Binding<String>) -> Page
   ) {
     self.desktop = desktop
     self.recentServers = recentServers
     self.extraTabs = extraTabs
     self.selection = selection
-    self.browserSettings = browserSettings()
+    self.browserSettings = browserSettings
     self.page = page
   }
 
@@ -53,7 +53,7 @@ public struct OmnigentSettingsView<BrowserSettings: View, Page: View>: View {
       SettingsTabItem(SettingsTabID.general, systemImage: "gearshape") {
         GeneralSettingsTab(
           preferences: desktop.preferences, managed: desktop.managedPreferences,
-          recentServers: recentServers, browserSettings: browserSettings,
+          recentServers: recentServers, browserSettings: browserSettings(),
           floatingPanel: desktop.floatingPanelShortcut)
       },
       SettingsTabItem(SettingsTabID.notifications, systemImage: "bell.badge") {
@@ -85,7 +85,7 @@ extension OmnigentSettingsView where Page == SettingsTabWindow {
   public init(
     desktop: DesktopController, recentServers: [URL] = [], extraTabs: [SettingsTabItem] = [],
     selection: Binding<String>? = nil,
-    @ViewBuilder browserSettings: () -> BrowserSettings
+    @ViewBuilder browserSettings: @escaping @MainActor () -> BrowserSettings
   ) {
     self.init(
       desktop: desktop, recentServers: recentServers, extraTabs: extraTabs,
@@ -119,33 +119,9 @@ struct GeneralSettingsTab<BrowserSettings: View>: View {
   var body: some View {
     Form {
       Section {
-        Picker("New windows open on", selection: $preferences.defaultServerURL) {
-          Text("Server picker").tag(URL?.none)
-          if !organizationServers.isEmpty {
-            Section("Provided by your organization") {
-              ForEach(organizationServers, id: \.url) { server in
-                Text(server.displayName).tag(Optional(server.url))
-              }
-            }
-          }
-          let recents = ManagedPreferences.excludingManaged(
-            recentServers, managed: organizationServers)
-          if !recents.isEmpty {
-            Section("Recent") {
-              ForEach(recents, id: \.self) { url in
-                Text(url.host(percentEncoded: false) ?? url.absoluteString).tag(Optional(url))
-              }
-            }
-          }
-          if let current = preferences.defaultServerURL, !isListed(current, recents: recents) {
-            Text(current.absoluteString).tag(Optional(current))
-          }
-        }
-        if let managedError {
-          Text("Your organization's server list was ignored: \(managedError.localizedSummary)")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
+        DefaultServerSetting(
+          selection: $preferences.defaultServerURL, managed: organizationServers,
+          recents: recentServers, error: managedError)
       } header: {
         Text("Servers")
       }
@@ -156,10 +132,6 @@ struct GeneralSettingsTab<BrowserSettings: View>: View {
     }
     .formStyle(.grouped)
     .task { readManaged() }
-  }
-
-  private func isListed(_ url: URL, recents: [URL]) -> Bool {
-    recents.contains(url) || organizationServers.contains { $0.url == url }
   }
 
   private func readManaged() {

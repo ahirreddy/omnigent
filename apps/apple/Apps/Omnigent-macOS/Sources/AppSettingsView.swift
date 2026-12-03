@@ -95,6 +95,7 @@ struct AppSettingsView: View {
   /// A tab as a category of the page.
   static func category(_ tab: SettingsTabItem) -> SettingsPageCategory {
     SettingsPageCategory(
-      tab.title, systemImage: tab.systemImage, isWide: tab.isWide, content: tab.content)
+      tab.title, systemImage: tab.systemImage, isWide: tab.isWide
+    ) { tab.content }
   }
 }

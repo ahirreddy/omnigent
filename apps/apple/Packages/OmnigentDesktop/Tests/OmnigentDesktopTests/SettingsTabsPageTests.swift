@@ -32,6 +32,12 @@
     @MainActor
     private final class Seen {
       var tabs: [SettingsTabItem] = []
+      var builds = 0
+
+      func content(_ title: String) -> Text {
+        builds += 1
+        return Text(verbatim: title)
+      }
     }
 
     init() { DesktopSideEffects.reset() }
@@ -40,10 +46,10 @@
     func page() async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
-      let extra = SettingsTabItem("Extra", systemImage: "star", isWide: true) {
-        Text(verbatim: "Extra content")
-      }
       let seen = Seen()
+      let extra = SettingsTabItem("Extra", systemImage: "star", isWide: true) {
+        seen.content("Extra content")
+      }
       let screen = OffscreenWindow(
         OmnigentSettingsView(desktop: fixture.desktop, extraTabs: [extra]) {
           Text(verbatim: "Browser section")
@@ -60,6 +66,7 @@
           == ["gearshape", "bell.badge", "star", "server.rack", "gearshape.2"])
       #expect(seen.tabs.map(\.isWide) == [false, false, true, false, false])
       #expect(try screen.allText().contains("Browser section"), "it opens on General")
+      #expect(seen.builds == 0)
 
       let expected = [
         (1, "A turn finishes"), (2, "Extra content"), (3, "Data directory"),
@@ -70,6 +77,7 @@
         try screen.click(screen.controlFrames[tab])
         await flush(screen)
         #expect(try screen.allText().contains(text), "\(text)")
+        if tab == 2 { #expect(seen.builds > 0) }
       }
     }
 
@@ -82,7 +90,7 @@
       let seen = Seen()
       let screen = OffscreenWindow(
         OmnigentSettingsView(desktop: fixture.desktop, selection: binding) {
-          EmptyView()
+          seen.content("Browser section")
         } page: { tabs, selection in
           ListedPage(tabs: tabs, selection: selection, seen: seen)
         },
@@ -90,6 +98,7 @@
       defer { screen.close() }
       await flush(screen)
       #expect(try screen.allText().contains("Reset Window Position"))
+      #expect(seen.builds == 0)
       try screen.click(screen.controlFrames[1])
       #expect(tab == SettingsTabID.notifications)
     }

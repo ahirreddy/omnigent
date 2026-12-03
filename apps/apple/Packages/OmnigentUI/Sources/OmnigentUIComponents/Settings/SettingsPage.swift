@@ -13,7 +13,8 @@ import OmnigentPlatform
     /// readable column.
     public let isWide: Bool
     /// The pane, usually a grouped `Form`.
-    public let content: AnyView
+    public var content: AnyView { makeContent() }
+    private let makeContent: @MainActor () -> AnyView
 
     /// Creates a category.
     /// - Parameters:
@@ -22,10 +23,18 @@ import OmnigentPlatform
     ///   - isWide: The pane lays itself out over the whole content area.
     ///   - content: The pane.
     public init(_ title: String, systemImage: String, isWide: Bool = false, content: AnyView) {
+      self.init(title, systemImage: systemImage, isWide: isWide) { content }
+    }
+
+    /// Builds the pane when this category is shown.
+    public init(
+      _ title: String, systemImage: String, isWide: Bool = false,
+      content: @escaping @MainActor () -> AnyView
+    ) {
       id = title
       self.systemImage = systemImage
       self.isWide = isWide
-      self.content = content
+      makeContent = content
     }
 
     /// The title.

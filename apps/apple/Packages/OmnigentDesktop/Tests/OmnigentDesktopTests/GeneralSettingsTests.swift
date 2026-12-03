@@ -57,6 +57,34 @@
       #expect(fixture.desktop.preferences.defaultServerURL == nil)
     }
 
+    @Test("servers with the same host keep their distinct destinations")
+    func distinctDestinations() async throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let first = try url("https://recent.test/first")
+      let second = try url("https://recent.test/second")
+      let screen = general(fixture, recents: [first, second])
+      defer { screen.close() }
+      await flush(screen)
+      let popup = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      #expect(popup.numberOfItems == 1)
+      let menu = try pickerMenu(screen)
+      let matches = menu.items.filter { $0.title == "recent.test" }
+      #expect(matches.compactMap { $0.representedObject as? URL } == [first, second])
+      let item = try #require(matches.last)
+      menu.performActionForItem(at: menu.index(of: item))
+      await flush(screen)
+      #expect(fixture.desktop.preferences.defaultServerURL == second)
+      let reopened = try pickerMenu(screen)
+      #expect(popup.selectedItem?.representedObject as? URL == second)
+      try screen.choose("Server picker", in: reopened)
+      await flush(screen)
+      #expect(fixture.desktop.preferences.defaultServerURL == nil)
+      let unlisted = try url("https://gone.test/elsewhere")
+      fixture.desktop.preferences.defaultServerURL = unlisted
+      #expect(await settle(screen) { popup.titleOfSelectedItem == unlisted.absoluteString })
+    }
+
     @Test("organization servers lead the list and aren't repeated as recents")
     func organizationServers() async throws {
       let fixture = try DesktopFixture()

@@ -9,7 +9,8 @@ public struct SettingsTabItem: Identifiable {
   /// An SF Symbol.
   public let systemImage: String
   /// The tab's content, usually a `Form`.
-  public let content: AnyView
+  @MainActor public var content: AnyView { makeContent() }
+  private let makeContent: @MainActor () -> AnyView
   /// The content sizes itself (a split view) instead of taking the form width.
   public let isWide: Bool
 
@@ -21,12 +22,12 @@ public struct SettingsTabItem: Identifiable {
   ///   - content: The tab's content.
   public init(
     _ title: String, systemImage: String, isWide: Bool = false,
-    @ViewBuilder content: () -> some View
+    @ViewBuilder content: @escaping @MainActor () -> some View
   ) {
     self.title = title
     self.systemImage = systemImage
     self.isWide = isWide
-    self.content = AnyView(content())
+    makeContent = { AnyView(content()) }
   }
 
   /// The title.
