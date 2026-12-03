@@ -224,7 +224,11 @@
         width: 580, height: 640)
       defer { screen.close() }
       await flush(screen)
-      try screen.click(try #require(screen.controlFrames.first))
+      try screen.click(
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.title == "Open Notification Settings\u{2026}"
+          }))
       await flush(screen)
       #expect(try screen.allText().contains("Open System Settings > Notifications to change this."))
     }

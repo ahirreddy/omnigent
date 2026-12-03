@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -24,11 +25,6 @@
         width: 580, height: 640)
     }
 
-    /// The tab's switches: turn finished, input, runner offline, then sound.
-    private func switches<Content: View>(_ screen: OffscreenWindow<Content>) -> [CGRect] {
-      screen.controlFrames.filter { $0.width < 40 && $0.height < 20 }
-    }
-
     @Test("each notification switch changes its own preference")
     func notificationSwitches() async throws {
       let fixture = try DesktopFixture()
@@ -38,17 +34,23 @@
       defer { screen.close() }
       await flush(screen)
       #expect(try screen.allText().contains("Unavailable outside the app"))
-      let frames = switches(screen)
-      try #require(frames.count == 4, "\(screen.controlFrames)")
-      try screen.click(frames[0])
+      let toggles = screen.allViews.compactMap { $0 as? NSSwitch }
+      #expect(toggles.count == 4)
+      func toggle(_ title: String) throws -> NSSwitch {
+        try #require(toggles.first { $0.accessibilityLabel() == title })
+      }
+      try screen.click(try toggle("A turn finishes"))
       #expect(!preferences.notifyTurnEnded)
       #expect(preferences.notifyElicitations)
-      try screen.click(frames[1])
+      try screen.click(try toggle("An agent asks for input"))
       #expect(!preferences.notifyElicitations)
-      try screen.click(frames[2])
+      try screen.click(try toggle("A runner goes offline"))
       #expect(!preferences.notifyRunnerOffline)
       #expect(!preferences.soundEnabled)
-      try screen.click(frames[3])
+      let sounds = try #require(screen.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      #expect(!sounds.isEnabled)
+      try screen.click(try toggle("Play sound"))
+      #expect(sounds.isEnabled)
       #expect(preferences.soundEnabled)
     }
 
@@ -84,6 +86,43 @@
       try screen.choose("Tink", in: menu)
       await flush(screen)
       #expect(try screen.allText().contains("Could not play Tink."))
+    }
+
+    @MainActor @Observable final class Search {
+      var request: SettingsRowRequest?
+    }
+
+    @Test("Settings search reveals and refocuses the retained sound switch")
+    func findSound() async throws {
+      let search = Search()
+      let anchor = "settings.notifications.play-sound"
+      search.request = SettingsRowRequest(anchor: anchor)
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let screen = OffscreenWindow(
+        NotificationSettingsTab(
+          preferences: fixture.desktop.preferences, notifications: fixture.desktop.notifications,
+          isAvailable: false
+        )
+        .modifier(
+          SettingsRowScroller(request: Bindable(search).request, markStyle: AnyShapeStyle(.tint))),
+        width: 400, height: 140)
+      defer { screen.close() }
+      let control = try #require(
+        screen.allViews.compactMap { $0 as? NSSwitch }.first {
+          $0.accessibilityIdentifier() == anchor
+        })
+      let scroll = try #require(control.enclosingScrollView)
+      func wasRevealed() -> Bool {
+        search.request == nil && screen.activeWindow.firstResponder === control
+          && scroll.documentVisibleRect.intersects(
+            control.convert(control.bounds, to: scroll.documentView))
+      }
+      #expect(await settle(screen, until: wasRevealed))
+      scroll.contentView.scroll(to: .zero)
+      screen.activeWindow.makeFirstResponder(nil)
+      search.request = SettingsRowRequest(anchor: anchor)
+      #expect(await settle(screen, until: wasRevealed))
     }
 
     @Test("a saved sound that's gone falls back to the default")
@@ -127,11 +166,39 @@
       await flush(screen)
       // This process has no bundle, so reading the permission failed on its own.
       #expect(try screen.allText().contains("Could not read notification permission"))
-      let allow = try #require(screen.controlFrames.first)
+      let allow = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Allow Notifications\u{2026}"
+        })
       try screen.click(allow)
       #expect(
         await settle(screen) {
           (try? screen.allText().contains("Could not request notification permission")) == true
+        })
+    }
+
+    @Test("an authorization change updates the action in the same open pane")
+    func changePermission() async throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let center = fixture.desktop.notifications
+      center.authorization = .denied
+      let screen = notifications(fixture)
+      defer { screen.close() }
+      let action = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Open Notification Settings\u{2026}"
+        })
+      center.authorization = .authorized
+      #expect(
+        await settle(screen) {
+          action.isHiddenOrHasHiddenAncestor || !screen.allViews.contains(action)
+        })
+      center.authorization = .notDetermined
+      #expect(
+        await settle(screen) {
+          screen.allViews.contains(action) && !action.isHiddenOrHasHiddenAncestor
+            && !action.isEnabled && action.title == "Allow Notifications\u{2026}"
         })
     }
 
@@ -143,7 +210,10 @@
       let screen = notifications(fixture, isAvailable: true)
       defer { screen.close() }
       await flush(screen)
-      let open = try #require(screen.controlFrames.first)
+      let open = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.title == "Open Notification Settings\u{2026}"
+        })
       try screen.click(open)
       let opened = try #require(SystemSideEffects.record.openedURLs.first)
       #expect(opened.scheme == "x-apple.systempreferences")

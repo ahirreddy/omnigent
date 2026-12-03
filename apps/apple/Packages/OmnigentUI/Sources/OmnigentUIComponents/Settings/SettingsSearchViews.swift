@@ -54,7 +54,7 @@ extension View {
   /// - Returns: The content.
   public func revealsSettingsRows(_ reveal: Binding<SettingsReveal?>) -> some View {
     modifier(
-      SettingsRowScroller(request: reveal, markStyle: AnyShapeStyle(Theme.accent.opacity(0.18))))
+      SettingsRowScroller(request: reveal, markColor: Theme.accent.opacity(0.18)))
   }
 }
 

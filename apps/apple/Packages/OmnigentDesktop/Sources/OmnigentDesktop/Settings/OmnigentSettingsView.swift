@@ -182,48 +182,31 @@ struct NotificationSettingsTab: View {
   @State private var errorMessage: String?
 
   var body: some View {
-    Form {
-      Section {
-        LabeledContent("Permission", value: permissionLabel)
-        switch notifications.authorization {
-        case .notDetermined, .unknown:
-          Button("Allow Notifications\u{2026}") { Task { await requestAuthorization() } }
-            .disabled(!isAvailable)
-        case .denied, .provisional:
-          Button("Open Notification Settings\u{2026}") { openSystemNotificationSettings() }
-        case .authorized:
-          EmptyView()
-        }
-      }
-      Section {
-        Toggle("A turn finishes", isOn: $preferences.notifyTurnEnded)
-        Toggle("An agent asks for input", isOn: $preferences.notifyElicitations)
-        Toggle("A runner goes offline", isOn: $preferences.notifyRunnerOffline)
-      } header: {
-        Text("Notify when")
-      } footer: {
-        Text("The conversation you are viewing in the frontmost window never notifies.")
-      }
-      Section {
-        Toggle("Play sound", isOn: $preferences.soundEnabled)
-          .accessibilityIdentifier("settings.notifications.play-sound")
-          .modifier(SearchableSettingsRow("settings.notifications.play-sound"))
-        Picker("Sound", selection: $preferences.soundName) {
-          ForEach(soundNames, id: \.self) { Text($0).tag($0) }
-        }
-        .disabled(!preferences.soundEnabled || soundNames.isEmpty)
-        .onChange(of: preferences.soundName) { preview() }
-      } header: {
-        Text("Sound")
-      }
-      if let errorMessage {
-        Text(errorMessage).font(.callout).foregroundStyle(.red)
-      }
-    }
-    .formStyle(.grouped)
+    NotificationSettingsForm(
+      permission: permissionLabel, permissionAction: permissionAction,
+      turnEnded: $preferences.notifyTurnEnded, asksForInput: $preferences.notifyElicitations,
+      runnerOffline: $preferences.notifyRunnerOffline, playSound: $preferences.soundEnabled,
+      sound: $preferences.soundName, choices: soundNames, error: errorMessage
+    )
+    .onChange(of: preferences.soundName) { preview() }
     .task {
       loadSounds()
       await refreshAuthorization()
+    }
+  }
+
+  private var permissionAction: NotificationSettingsForm.PermissionAction? {
+    switch notifications.authorization {
+    case .notDetermined, .unknown:
+      .init(title: "Allow Notifications\u{2026}", enabled: isAvailable) {
+        Task { await requestAuthorization() }
+      }
+    case .denied, .provisional:
+      .init(
+        title: "Open Notification Settings\u{2026}", enabled: true,
+        perform: openSystemNotificationSettings)
+    case .authorized:
+      nil
     }
   }
 
