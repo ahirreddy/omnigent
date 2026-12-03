@@ -7,7 +7,7 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  @MainActor @Suite struct MacExpandedTableTests {
+  @MainActor @Suite(.serialized) struct MacExpandedTableTests {
     @Test("The table title stays above the scrolling rows and its link keeps the chat route")
     func pinnedHeader() throws {
       let url = try #require(URL(string: "https://example.org/guide"))
@@ -57,6 +57,33 @@
       try screen.click(expand)
       try screen.press(keyCode: 53, characters: "\u{1b}")
       #expect(screen.activeWindow === screen.window)
+    }
+
+    @Test("Copy and Download export the expanded table while it stays open")
+    func expandedExports() async throws {
+      SystemSideEffects.reset()
+      let table = MarkdownTable(header: ["City"], rows: [["Portland, OR"]], alignments: [.leading])
+      let screen = OffscreenWindow(MarkdownTableControlsRow(table: table))
+      defer { screen.close() }
+      let expand = try #require(button("expand", in: screen))
+      try screen.click(expand)
+      let panel = try #require(screen.activeWindow as? MacExpandedMarkdownTable)
+      let root = try #require(panel.contentView)
+      func menu(_ name: String) throws -> NSMenu {
+        let control = try #require(button(name, in: screen))
+        let rect = control.convert(control.bounds, to: root)
+        return try screen.openMenu(CGPoint(x: rect.midX, y: rect.midY))
+      }
+      let expected = "City\n\"Portland, OR\"\n"
+      try screen.choose("Copy as CSV", in: menu("copy"))
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == expected)
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: url) }
+      SystemSideEffects.answer(panel: .OK, panelURL: url)
+      try screen.choose("Download CSV", in: menu("download"))
+      #expect(await screen.waitUntil { FileManager.default.fileExists(atPath: url.path) })
+      #expect(try String(contentsOf: url, encoding: .utf8) == expected)
+      #expect(screen.activeWindow === panel)
     }
 
     @Test("Expanded file citations keep their Markdown renderer")
