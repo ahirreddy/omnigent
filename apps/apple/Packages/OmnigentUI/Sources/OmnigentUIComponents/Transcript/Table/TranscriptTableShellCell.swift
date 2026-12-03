@@ -1,9 +1,8 @@
 #if os(macOS)
   import AppKit
   import OmnigentPlatform
-  import SwiftUI
 
-  /// A standalone tool call in live or historical chat. Only opening its rich output needs a host.
+  /// A standalone tool call in live or historical chat. The expanded body is retained across disclosure changes.
   final class TranscriptTableShellCell: NSView, TranscriptTableFlashCell {
     let header = TranscriptTableShellHeader()
     private(set) var shown: TranscriptTableShown?
@@ -26,7 +25,6 @@
     private var presentation: TranscriptShellPresentation?
     private var diff: (summary: DiffSummary, isInput: Bool)?
     private var styleSerial = -1
-    private var details: TranscriptTablePieceView<TranscriptShellDetails>?
     private var nativeDetails: MacToolDetails?
     private var ticking: Task<Void, Never>?
 
@@ -115,13 +113,8 @@
 
     private func updateDetails() {
       guard let entry, let shown else { return }
-      if header.expanded, entry.call?.attachments.isEmpty ?? true,
-        entry.result?.attachments.isEmpty ?? true
-      {
-        removeHostedDetails()
-        let view =
-          nativeDetails
-          ?? MacToolDetails(environment: style.environment, disclosures: folds.disclosures)
+      if header.expanded {
+        let view = nativeDetails ?? MacToolDetails(style: style, disclosures: folds.disclosures)
         if nativeDetails == nil {
           nativeDetails = view
           view.sizeChanged = { [weak self] in self?.resizeDetails() }
@@ -131,34 +124,10 @@
           entry, diff: diff,
           width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
           styleSerial: style.serial)
-        placeContent()
-        return
-      }
-      nativeDetails?.removeFromSuperview()
-      if header.expanded {
-        nativeDetails = nil
-        let root = TranscriptShellDetails(
-          entry: entry, diff: diff,
-          width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
-          environment: style.environment, disclosures: folds.disclosures)
-        let view = details ?? TranscriptTablePieceView(rootView: root)
-        if details == nil {
-          view.configure()
-          addSubview(view)
-          details = view
-          view.sizeChanged = { [weak self] in self?.resizeDetails() }
-        }
-        view.present(root)
       } else {
-        removeHostedDetails()
+        nativeDetails?.removeFromSuperview()
       }
       placeContent()
-    }
-
-    private func removeHostedDetails() {
-      details?.sizeChanged = nil
-      details?.removeFromSuperview()
-      details = nil
     }
 
     private func resizeDetails() {
@@ -179,10 +148,6 @@
           x: metrics.columnX, y: bottom, width: metrics.columnWidth,
           height: nativeDetails.idealHeight)
         bottom = nativeDetails.frame.maxY
-      } else if let details {
-        details.frame = CGRect(
-          x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: details.idealHeight)
-        bottom = details.frame.maxY
       }
       idealHeight = ceil(bottom + (grouped ? 0 : Theme.Spacing.row))
       if flashingRowID != nil { flashView?.frame = flashFrame }

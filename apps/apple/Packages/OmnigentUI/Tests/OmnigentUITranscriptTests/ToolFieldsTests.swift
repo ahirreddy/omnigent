@@ -69,16 +69,18 @@ extension ToolFieldsTests {
       ]
     }
 
-    private func toolScreen(_ rows: [Row], defaults: UserDefaults = .standard) -> OffscreenWindow<
-      AnyView
-    > {
+    private func toolScreen(
+      _ rows: [Row], defaults: UserDefaults = .standard, actions: ConversationActions = .init(),
+      previews: AttachmentPreviews? = nil
+    ) -> OffscreenWindow<AnyView> {
       let state = ConversationViewState(header: TranscriptFixture.header, rows: rows)
       return transcriptScreen(
         TableTranscriptView(
-          state: state, liveRows: nil, actions: .init(), scrollToLatestRequest: 0
+          state: state, liveRows: nil, actions: actions, scrollToLatestRequest: 0
         )
+        .environment(\.attachmentPreviews, previews)
         .defaultAppStorage(defaults),
-        width: 620, height: 850)
+        actions: actions, width: 620, height: 850)
     }
 
     private struct OpenTool {
@@ -191,6 +193,89 @@ extension ToolFieldsTests {
       try screen.click(shell.header.toggle)
       try await letOpeningEnd(screen)
       #expect(screen.allViews.contains { $0 === panel } && text.selectedRange() == selected)
+    }
+
+    @Test(
+      "Tool attachments open in call/result order and resize the expanded table row after loading")
+    func attachmentsInToolDetails() async throws {
+      let bytes = try #require(TranscriptFixture.samplePNG)
+      var pending: CheckedContinuation<Data, Never>?
+      defer { pending?.resume(returning: Data()) }
+      let previews = AttachmentPreviews { _ in await withCheckedContinuation { pending = $0 } }
+      let call = TranscriptFixture.toolCall(
+        "call",
+        attachments: [.init(id: "file", kind: .file, title: "Input.txt", reference: "input")])
+      var result = TranscriptFixture.toolResult("result", callID: "call", output: "Created")
+      result.attachments = [
+        .init(id: "file", kind: .file, title: "Output.txt", reference: "output"),
+        .init(id: "image", kind: .image, title: "View.png", reference: "view"),
+      ]
+      var opened: [String] = []
+      let screen = toolScreen(
+        [TranscriptFixture.user("user"), call, result],
+        actions: .init(openAttachment: { opened.append($0.title) }), previews: previews)
+      defer { screen.close() }
+      let tool = try await openTool(in: screen)
+      let cards = try #require(screen.allViews.compactMap { $0 as? TranscriptTableFileCards }.first)
+      let buttons = cards.subviews.compactMap { $0 as? TranscriptAttachmentButton }
+      #expect(buttons.compactMap { $0.file?.title } == ["Input.txt", "Output.txt"])
+      let output = try #require(buttons.last)
+      try screen.click(output)
+      #expect(opened == ["Output.txt"])
+      let loadingHeight = tool.height
+      try #require(await screen.waitUntil { pending != nil })
+      pending?.resume(returning: bytes)
+      pending = nil
+      #expect(await screen.waitUntil { tool.height < loadingHeight && tool.height > tool.closed })
+      try screen.click(tool.shell.header.toggle)
+      try await letOpeningEnd(screen)
+      #expect(abs(tool.height - tool.closed) <= 1)
+      try screen.click(tool.shell.header.toggle)
+      try await letOpeningEnd(screen)
+      #expect(screen.allViews.contains { $0 === output } && tool.height < loadingHeight)
+    }
+
+    @Test("Tool file cards wrap in a narrow pane and retire after a result changes")
+    func toolAttachmentReflow() throws {
+      let environment = TranscriptTableEnvironment()
+      var values = EnvironmentValues()
+      environment.values = values
+      let style = TranscriptTableTextStyle(environment: environment)
+      _ = style.refresh()
+      let cell = TranscriptTableShellCell(style: style, folds: .init())
+      let screen = OffscreenWindow(Color.clear, width: 510, height: 320)
+      cell.frame = screen.host.bounds
+      screen.host.addSubview(cell)
+      defer { screen.close() }
+      var result = TranscriptFixture.toolResult("result", callID: "call", output: "Files")
+      result.attachments = (1...3).map {
+        .init(id: "file-\($0)", kind: .file, title: "Document \($0).txt")
+      }
+      var entry = ToolEntry(call: TranscriptFixture.toolCall("call"), result: result)
+      func show(_ width: CGFloat, version: Int = 0) {
+        cell.show(entry, as: .init(id: entry.id, version: version, width: width))
+        screen.settle()
+      }
+      show(510)
+      try screen.click(cell.header.toggle)
+      let wideHeight = cell.idealHeight
+      let cards = try #require(screen.allViews.compactMap { $0 as? TranscriptTableFileCards }.first)
+      let buttons = cards.subviews.compactMap { $0 as? TranscriptAttachmentButton }
+      try #require(buttons.count == 3)
+      show(180)
+      #expect(cell.idealHeight > wideHeight && buttons[2].frame.minY > buttons[0].frame.minY)
+      show(510)
+      #expect(cell.idealHeight == wideHeight && cards.subviews.first === buttons[0])
+      values.legibilityWeight = .bold
+      environment.values = values
+      _ = style.refresh()
+      show(510, version: 1)
+      #expect(screen.allViews.contains { $0 is TranscriptTableAccessoryView })
+      #expect(!screen.allViews.contains { $0 === cards })
+      entry.result?.attachments = []
+      show(510, version: 2)
+      #expect(!screen.allViews.contains { $0 is TranscriptTableAccessoryView })
+      #expect(cell.idealHeight < wideHeight)
     }
 
     @Test("Raw keeps duplicate section IDs and limits each group")

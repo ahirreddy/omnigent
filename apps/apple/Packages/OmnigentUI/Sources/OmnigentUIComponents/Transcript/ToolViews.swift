@@ -319,8 +319,7 @@ struct ToolRowDetails: View {
       } else {
         ToolRawSections(entry: entry, showsInput: found?.isInput != true)
       }
-      AttachmentStrip(
-        attachments: (entry.call?.attachments ?? []) + (entry.result?.attachments ?? []))
+      AttachmentStrip(attachments: entry.attachments)
     }
     .padding(.horizontal, Theme.Spacing.medium)
     .padding(.bottom, Theme.Spacing.medium)

@@ -8,6 +8,8 @@ nonisolated struct ToolEntry: Hashable, Sendable, Identifiable {
 
   var id: String { call?.id ?? result?.id ?? "" }
 
+  var attachments: [Attachment] { (call?.attachments ?? []) + (result?.attachments ?? []) }
+
   var primary: Row? { call ?? result }
 
   var isRunning: Bool {

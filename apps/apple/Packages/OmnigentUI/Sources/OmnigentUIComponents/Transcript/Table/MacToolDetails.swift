@@ -5,7 +5,8 @@
 
   /// The expanded body of a tool execution. The field editor and output stay mounted across updates.
   final class MacToolDetails: NSView {
-    private let environment: TranscriptTableEnvironment
+    private let textStyle: TranscriptTableTextStyle
+    private var environment: TranscriptTableEnvironment { textStyle.environment }
     private let disclosures: TranscriptDisclosures
     let picker = NSSegmentedControl(
       labels: [String(localized: "Fields"), String(localized: "Raw")], trackingMode: .selectOne,
@@ -15,8 +16,11 @@
     private var result: ToolFieldOutput?
     private var sections: [Section] = []
     private var rawSections: MacToolRawSections?
+    private var attachments: TranscriptTableAccessory?
+    private var fileCards: (any TranscriptTableAccessorySurface)?
     private var preview: MacToolDiffPanel?
     private var found: (summary: DiffSummary, isInput: Bool)?
+    private var isPlacing = false
     private var width: CGFloat = 0
     private var styleSerial = -1
     private var renderedWrap = true
@@ -46,8 +50,8 @@
     }
     override var isFlipped: Bool { true }
 
-    init(environment: TranscriptTableEnvironment, disclosures: TranscriptDisclosures) {
-      self.environment = environment
+    init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
+      textStyle = style
       self.disclosures = disclosures
       super.init(frame: .zero)
       picker.controlSize = .small
@@ -85,6 +89,8 @@
       if entry?.call != next.call || found?.isInput != diff?.isInput {
         input = diff?.isInput == true ? [] : next.inputFields
       }
+      let files = next.attachments
+      attachments = files.isEmpty ? nil : .attachments(files)
       found = diff
       if input.isEmpty {
         result = nil
@@ -224,9 +230,38 @@
   }
 
   extension MacToolDetails {
+    private func attachmentCards(width: CGFloat) -> (any TranscriptTableAccessorySurface)? {
+      guard let attachments, let entry else {
+        fileCards?.removeFromSuperview()
+        fileCards = nil
+        return nil
+      }
+      let renderer = TranscriptTableAccessoryRenderer(attachments, style: textStyle, width: width)
+      let cards: any TranscriptTableAccessorySurface
+      if let existing = fileCards, renderer.accepts(existing) {
+        cards = existing
+      } else {
+        fileCards?.removeFromSuperview()
+        cards = renderer.make(style: textStyle)
+        fileCards = cards
+        addSubview(cards)
+        cards.sizeChanged = { [weak self] in
+          guard let self else { return }
+          let previous = idealHeight
+          place()
+          if idealHeight != previous { sizeChanged?() }
+        }
+      }
+      cards.show(attachments, rowID: entry.id, width: width)
+      return cards
+    }
+
     private var innerWidth: CGFloat { max(0, width - 2 * Theme.Spacing.medium) }
 
     private func place() {
+      guard !isPlacing else { return }
+      isPlacing = true
+      defer { isPlacing = false }
       let left = Theme.Spacing.medium
       let inner = innerWidth
       let rawHeight = rawSections?.place(width: inner) ?? 0
@@ -263,6 +298,11 @@
       if let rawSections {
         rawSections.frame = CGRect(x: left, y: top, width: inner, height: rawHeight)
         top += rawHeight
+      }
+      if let cards = attachmentCards(width: inner) {
+        if top > Theme.Spacing.tiny { top += Theme.Spacing.medium }
+        cards.frame = CGRect(origin: CGPoint(x: left, y: top), size: cards.idealSize)
+        top = cards.frame.maxY
       }
       idealHeight = ceil(top + Theme.Spacing.medium)
     }
