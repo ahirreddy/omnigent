@@ -12,6 +12,7 @@ struct ComposerPullRequestChip: View {
 
   @State private var hovering = false
   @State private var showsPreview = false
+  @State private var insidePreview = false
 
   var body: some View {
     let status = status ?? .unknown
@@ -30,24 +31,30 @@ struct ComposerPullRequestChip: View {
     .accessibilityValue(status.title)
     .accessibilityHint("Shows the Pull Requests tab")
     .accessibilityIdentifier("composer-pull-requests")
-    .onHover { inside in
-      hovering = inside
+    .onHover { hovering = $0 }
+    .task(id: hovering || insidePreview) {
       guard !preview.isEmpty else { return }
-      if inside {
-        Task {
-          // A short delay, so passing over the chip does not open the preview.
-          try? await Task.sleep(for: Theme.Timing.pause(.milliseconds(350)))
-          if hovering { showsPreview = true }
-        }
-      } else {
-        showsPreview = false
+      if hovering && !showsPreview {
+        try? await Task.sleep(for: Theme.Timing.pause(.milliseconds(350)))
+        if !Task.isCancelled { showsPreview = true }
+      } else if !hovering && !insidePreview && showsPreview {
+        // Allow the pointer to cross the space between the chip and the popover.
+        try? await Task.sleep(for: .milliseconds(220))
+        if !Task.isCancelled { showsPreview = false }
       }
     }
     .popover(isPresented: $showsPreview, arrowEdge: .top) {
-      ComposerPullRequestPreview(pullRequests: preview) { url in
-        showsPreview = false
-        if let openOne { openOne(url) } else { open?() }
-      }
+      ComposerPullRequestPreview(pullRequests: preview, open: selectRequest)
+        .onHover { insidePreview = $0 }
+        .onDisappear { insidePreview = false }
+    }
+  }
+
+  private var selectRequest: (@MainActor (String) -> Void)? {
+    guard openOne != nil || open != nil else { return nil }
+    return { url in
+      showsPreview = false
+      if let openOne { openOne(url) } else { open?() }
     }
   }
 }
@@ -65,45 +72,16 @@ struct ComposerPullRequestPreview: View {
         .padding(.horizontal, Theme.Spacing.medium)
         .padding(.vertical, Theme.Spacing.small)
       Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          ForEach(pullRequests) { request in
-            Button {
-              open?(request.url)
-            } label: {
-              row(request)
-            }
-            .buttonStyle(.plain)
-            .disabled(open == nil)
-            .accessibilityHint("Shows this pull request in the Pull Requests tab")
-            .accessibilityIdentifier("composer-pr-\(request.id)")
-          }
-        }
-        .padding(Theme.Spacing.medium)
-      }
-      .frame(maxHeight: 320)
+      list.frame(maxHeight: 320)
     }
     .frame(width: 360)
   }
 
-  private func row(_ request: PullRequestSummary) -> some View {
-    HStack(alignment: .top, spacing: Theme.Spacing.small) {
-      PullRequestStatusIcon(status: request.status)
-      VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-        HStack(alignment: .firstTextBaseline) {
-          Text("\(request.repo) \(request.numberLabel)")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-          Spacer(minLength: Theme.Spacing.small)
-          Text(request.status.title)
-            .font(.caption)
-            .foregroundStyle(PullRequestStatusIcon.color(request.status))
-        }
-        Text(request.title).font(.callout.weight(.medium)).lineLimit(1)
-      }
-    }
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .combine)
+  @ViewBuilder private var list: some View {
+    #if os(macOS)
+      MacComposerPullRequestList(pullRequests: pullRequests, open: open)
+    #else
+      MobileComposerPullRequestList(pullRequests: pullRequests, open: open)
+    #endif
   }
 }

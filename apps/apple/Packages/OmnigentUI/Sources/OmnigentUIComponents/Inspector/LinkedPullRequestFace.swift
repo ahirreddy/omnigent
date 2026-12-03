@@ -156,6 +156,10 @@ extension LinkedPullRequestFace {
         uniqueKeysWithValues: tones.map { ($0, PlatformColor($0.resolve(in: environment))) })
     }
 
+    func tint(_ status: PullRequestSummary.Status) -> PlatformColor {
+      colors[PullRequestStatusIcon.color(status)] ?? secondary
+    }
+
     func text(_ value: String, caption: Bool = true) -> NSAttributedString {
       NSAttributedString(
         string: value,

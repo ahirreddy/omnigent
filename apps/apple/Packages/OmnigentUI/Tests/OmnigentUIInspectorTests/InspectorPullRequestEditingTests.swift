@@ -193,7 +193,12 @@
           }),
         width: 400, height: 200)
       defer { screen.close() }
-      try screen.clickControl(at: 0)
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier().hasPrefix("composer-pr-")
+        })
+      let frame = button.convert(button.bounds, to: screen.activeWindow.contentView)
+      try screen.click(CGPoint(x: frame.midX, y: frame.midY))
       #expect(opened == [PullRequestFixture.url])
     }
   }

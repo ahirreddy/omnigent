@@ -217,4 +217,98 @@
       #expect(SystemSideEffects.record.alertMessages.isEmpty)
     }
   }
+
+  extension ComposerIndicatorTaskTests {
+    @Test("Scrolling, replacing and disabling the linked PRs keeps each row's current action")
+    func reusablePullRequestPreview() throws {
+      var requests = (0..<80).map { index in
+        PullRequestSummary(
+          id: "request-\(index)", number: index, title: "Change \(index)",
+          repo: "example/project", url: "https://example.com/pull/\(index)", status: .open)
+      }
+      var chosen: [String] = []
+      let screen = OffscreenWindow(
+        ComposerPullRequestPreview(pullRequests: requests) { chosen.append($0) },
+        width: 360, height: 300)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? LinkedRequestTable }.first)
+      #expect(table.numberOfRows == requests.count)
+      let index = 70
+      table.scrollRowToVisible(index)
+      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+      _ = screen.window.makeFirstResponder(table)
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(chosen == [requests[index].url])
+      let id = "composer-pr-\(requests[index].id)"
+      func currentButton() throws -> NSButton {
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == id
+          })
+      }
+      let button = try currentButton()
+      #expect(button.accessibilityLabel()?.contains(requests[index].title) == true)
+      requests[index].title = "Updated change"
+      requests[index].url = "https://example.com/review/updated"
+      screen.host.rootView = ComposerPullRequestPreview(pullRequests: requests) {
+        chosen.append($0)
+      }
+      screen.settle()
+      #expect(try currentButton() === button)
+      #expect(button.accessibilityLabel()?.contains("Updated change") == true)
+      #expect(button.accessibilityPerformPress())
+      #expect(chosen.last == requests[index].url)
+      screen.host.rootView = ComposerPullRequestPreview(pullRequests: requests)
+      screen.settle()
+      #expect(try !currentButton().isEnabled)
+      try screen.press(keyCode: 49, characters: " ")
+      #expect(chosen.count == 2)
+    }
+
+    @Test("Inserting and reordering linked pull requests keeps the reader and keyboard selection")
+    func previewKeepsReadingPosition() throws {
+      var requests = (0..<100).map { index in
+        PullRequestSummary(
+          id: "request-\(index)", number: index, title: "Change \(index)",
+          repo: "example/project", url: "https://example.com/pull/\(index)", status: .open)
+      }
+      var chosen: [String] = []
+      let screen = OffscreenWindow(
+        ComposerPullRequestPreview(pullRequests: requests) { chosen.append($0) },
+        width: 360, height: 300)
+      defer { screen.close() }
+      let table = try #require(screen.allViews.compactMap { $0 as? LinkedRequestTable }.first)
+      let clip = try #require(table.enclosingScrollView?.contentView)
+      let anchor = requests[42]
+      let selection = requests[46]
+      clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: 42).minY + 7))
+      table.selectRowIndexes(IndexSet(integer: 46), byExtendingSelection: false)
+      _ = screen.window.makeFirstResponder(table)
+      screen.settle()
+      func offset() throws -> CGFloat {
+        let index = try #require(requests.firstIndex { $0.id == anchor.id })
+        return table.rect(ofRow: index).minY - table.visibleRect.minY
+      }
+      let initial = try offset()
+      func check() throws {
+        screen.host.rootView = ComposerPullRequestPreview(pullRequests: requests) {
+          chosen.append($0)
+        }
+        screen.settle()
+        let updated = try offset()
+        #expect(abs(updated - initial) < 0.5)
+        let index = try #require(requests.firstIndex { $0.id == selection.id })
+        #expect(table.selectedRow == index)
+      }
+      var older = requests[0]
+      older.id = "older"
+      requests.insert(older, at: 0)
+      try check()
+      let oldIndex = try #require(requests.firstIndex { $0.id == selection.id })
+      requests.insert(requests.remove(at: oldIndex), at: 12)
+      try check()
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(chosen == [selection.url])
+    }
+  }
 #endif
