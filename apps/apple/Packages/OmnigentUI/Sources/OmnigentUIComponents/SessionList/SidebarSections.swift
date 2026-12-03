@@ -184,14 +184,13 @@ nonisolated enum SidebarSections {
   private static func dateSections(
     _ sessions: [SessionSummary], state: SidebarViewState, calendar: Calendar
   ) -> [Section] {
-    let now = state.list.now ?? Date()
+    let dates = DateBuckets(now: state.list.now ?? Date(), calendar: calendar)
     let prefix = state.display.groupBy.title
     let isCreated = state.display.groupBy == .created
     // Created follows the family's head; Updated its first member in the list's order.
     let buckets = buckets(sessions, rule: isCreated ? .head : .first, state: state) { session in
       let stamp = isCreated ? state.createdAt(session) : session.updatedAt
-      return dateBucket(
-        Date(timeIntervalSince1970: TimeInterval(stamp)), now: now, calendar: calendar)
+      return dates.bucket(for: Date(timeIntervalSince1970: TimeInterval(stamp)))
     }
     return withMenu(
       dateBuckets.compactMap { bucket in
@@ -200,15 +199,27 @@ nonisolated enum SidebarSections {
   }
 
   /// The web's `dateBucket`: by local calendar day relative to `now`.
-  static func dateBucket(_ date: Date, now: Date, calendar: Calendar) -> String {
-    let midnight = { (daysAgo: Int) in
-      calendar.date(byAdding: .day, value: -daysAgo, to: calendar.startOfDay(for: now)) ?? now
+  struct DateBuckets {
+    private let today: Date
+    private let yesterday: Date
+    private let week: Date
+    private let month: Date
+
+    init(now: Date, calendar: Calendar) {
+      let midnight = calendar.startOfDay(for: now)
+      today = midnight
+      yesterday = calendar.date(byAdding: .day, value: -1, to: midnight) ?? now
+      week = calendar.date(byAdding: .day, value: -7, to: midnight) ?? now
+      month = calendar.date(byAdding: .day, value: -30, to: midnight) ?? now
     }
-    if date >= midnight(0) { return "today" }
-    if date >= midnight(1) { return "yesterday" }
-    if date >= midnight(7) { return "in the last 7 days" }
-    if date >= midnight(30) { return "in the last 30 days" }
-    return "earlier"
+
+    func bucket(for date: Date) -> String {
+      if date >= today { return "today" }
+      if date >= yesterday { return "yesterday" }
+      if date >= week { return "in the last 7 days" }
+      if date >= month { return "in the last 30 days" }
+      return "earlier"
+    }
   }
 
   /// Drops empty sections (but `keepEmpty`) and puts the display menu on the first.

@@ -1,6 +1,7 @@
 #if os(macOS)
   /// Project disclosure and selection can update the table while its session sections stay intact.
   @MainActor final class MacSidebarSectionLayouts {
+    let groups = MacSidebarGroups()
     private var state: SidebarViewState?
     private var setCollapsed: (@MainActor (String, Bool) -> Void)?
     private var layouts: [String: (rows: [SessionSummary], layout: SidebarFamilyLayout)] = [:]

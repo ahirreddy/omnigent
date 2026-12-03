@@ -53,7 +53,7 @@ struct SidebarSectionsTests {
     let daysAgo = { (days: Int) in
       calendar.date(byAdding: .day, value: -days, to: calendar.startOfDay(for: now)) ?? now
     }
-    let bucket = { (date: Date) in SidebarSections.dateBucket(date, now: now, calendar: calendar) }
+    let bucket = SidebarSections.DateBuckets(now: now, calendar: calendar).bucket(for:)
     #expect(bucket(daysAgo(0)) == "today")
     #expect(bucket(daysAgo(0).addingTimeInterval(-1)) == "yesterday")
     #expect(bucket(daysAgo(7)) == "in the last 7 days")
@@ -62,3 +62,49 @@ struct SidebarSectionsTests {
     #expect(bucket(daysAgo(30).addingTimeInterval(-1)) == "earlier")
   }
 }
+
+#if os(macOS)
+  extension SidebarSectionsTests {
+    @Test("The table reuses grouped rows until a row, status or local date changes")
+    @MainActor func retainedGrouping() throws {
+      let groups = MacSidebarGroups()
+      let behavior = SidebarBehavior()
+      var state = FamilyFixture.state()
+      var calendar = Calendar(identifier: .gregorian)
+      calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+      func current() -> MacSidebarGroups.Snapshot {
+        let next = groups.snapshot(state, behavior: behavior, calendar: calendar)
+        #expect(
+          next.sections == SidebarSections.sections(behavior.holding(state), calendar: calendar))
+        return next
+      }
+
+      state.display.groupBy = .status
+      let status = current()
+      state.collapsedFamilies.insert("coord")
+      #expect(current() === status)
+      state.list.unreadIds.insert("solo")
+      let unread = current()
+      #expect(unread !== status)
+      #expect(
+        unread.sections.first(where: { $0.title == "Unread" })?.sessions.contains(
+          FamilyFixture.solo) == true)
+
+      state.display.groupBy = .updated
+      state.list.now = Date(timeIntervalSince1970: 1_000_000)
+      let dated = current()
+      state.list.now = try #require(state.list.now).addingTimeInterval(60)
+      #expect(current() === dated)
+      state.list.now = try #require(state.list.now).addingTimeInterval(86_400)
+      #expect(current() !== dated)
+      calendar.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+      let local = current()
+      state.list.sessions[0].updatedAt += 1
+      #expect(current() !== local)
+      state.display.groupBy = .harness
+      let harness = current()
+      state.rowInfo["solo", default: .init()].harness = "codex"
+      #expect(current() !== harness)
+    }
+  }
+#endif

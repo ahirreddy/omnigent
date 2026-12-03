@@ -1,15 +1,6 @@
 import SwiftUI
 
 extension SidebarView {
-  func displayedSections(holding behavior: SidebarBehavior) -> [SidebarSections.Section] {
-    #if os(macOS)
-      if usesAppKitSidebarRows && state.display.groupBy == .default {
-        return projectSections.sections
-      }
-    #endif
-    return SidebarSections.sections(behavior.holding(state))
-  }
-
   func deleteSelection() {
     guard !isBulkSelecting, let id = selection?.sessionID, let session = current(id),
       session.canArchive, let setArchived = actions.sessions.setArchived

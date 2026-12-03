@@ -10,10 +10,6 @@ public struct SidebarView: View {
   let actions: SidebarActions
   #if os(macOS)
     @Environment(\.usesAppKitSidebarRows) var usesAppKitSidebarRows
-    @State private var defaultSections = MacSidebarDefaultSections()
-    var projectSections: MacSidebarDefaultSections.Snapshot {
-      defaultSections.snapshot(state, behavior: behavior)
-    }
     @Environment(\.openGadgets) var openGadgets
     @Environment(\.openCommandPalette) var openCommandPalette
     @State private var showsGrids = true
@@ -63,18 +59,10 @@ public struct SidebarView: View {
 
   /// The sidebar.
   public var body: some View {
-    let sections = displayedSections(holding: behavior)
-    let groups = drawnGroups.shown(sections, projects: state.projects, selection: selection)
-    sidebarList(sections, listed: listSelection(in: groups.selected))
+    sidebarList
       .onHover { behavior.pointer(inside: $0, sessions: state.list.sessions) }
       .onChange(of: searchText.isEmpty) { _, isEmpty in
         if !isEmpty { behavior.searchCollapsed = [] }
-      }
-      .onChange(of: sections.first(where: \.isPinned)?.sessions.map(\.id) ?? []) { old, new in
-        // A new pin opens Pinned, so it can't hide in a collapsed section.
-        if SidebarBehavior.addsPin(old, new), !expansion(of: "Pinned").wrappedValue {
-          expansion(of: "Pinned").wrappedValue = true
-        }
       }
       .listStyle(.sidebar)
       .font(.callout)
@@ -102,8 +90,6 @@ public struct SidebarView: View {
       #endif
       .pagePaletteActions { paletteControls.sidebarCommands }
       .onChange(of: state.display.show) { bulk.end() }
-      // After the update that drew them, so a selection that waited on a new group is told late.
-      .task(id: groups.all) { drawnGroups.settle(groups.all) }
       .onChange(of: expandedProjectIDs, initial: true) {
         actions.setOpenProjects?(expandedProjects)
       }
@@ -132,43 +118,57 @@ public struct SidebarView: View {
     if bulk.isActive { bulk.end() }
   }
 
-  @ViewBuilder private func sidebarList(
-    _ sections: [SidebarSections.Section], listed: Binding<SidebarDestination?>
-  ) -> some View {
+  @ViewBuilder private var sidebarList: some View {
     #if os(macOS)
       if usesAppKitSidebarRows {
         sidebarTable(
-          sections, selection: listed, gridsExpanded: $showsGrids,
+          behavior: behavior,
+          selection: Binding(get: { bulk.isActive ? nil : selection }, set: select),
+          gridsExpanded: $showsGrids,
           sessionInputs: .init(
             state: state, selection: selection,
             actions: .init(actions),
             bulk: bulk, editingID: inlineEdit.session?.id, harness: harnessIcon, search: searchText)
         )
+        .onChange(of: state.list.sessions, expandNewPins)
       } else {
-        standardList(sections, listed: listed)
+        groupedList
       }
     #else
-      standardList(sections, listed: listed)
+      groupedList
     #endif
   }
 
-  /// The list's selection, a session's once its group is drawn (``SidebarListSelection``). While
-  /// selecting sessions a click checks the row instead (Shift extends from the last one).
-  private func listSelection(in selectedGroup: String?) -> Binding<SidebarDestination?> {
-    Binding(
-      get: { bulk.isActive ? nil : drawnGroups.listed(selection, group: selectedGroup) },
+  private var groupedList: some View {
+    let sections = SidebarSections.sections(behavior.holding(state))
+    let groups = drawnGroups.shown(sections, projects: state.projects, selection: selection)
+    let listed = Binding(
+      get: { bulk.isActive ? nil : drawnGroups.listed(selection, group: groups.selected) },
       set: { destination in
-        guard bulk.isActive else {
-          if destination != nil || !drawnGroups.isHoldingBack { selection = destination }
-          return
-        }
-        if let id = destination?.sessionID {
-          bulk.toggle(id, extending: SidebarBulkSelection.isExtending, order: visibleSessionIDs)
-        } else if let destination {
-          bulk.end()
-          selection = destination
-        }
+        if bulk.isActive || destination != nil || !drawnGroups.isHoldingBack { select(destination) }
       })
+    return standardList(sections, listed: listed)
+      .onChange(of: sections.first(where: \.isPinned)?.sessions.map(\.id) ?? []) { old, new in
+        // A new pin opens Pinned, so it can't hide in a collapsed section.
+        if SidebarBehavior.addsPin(old, new), !expansion(of: "Pinned").wrappedValue {
+          expansion(of: "Pinned").wrappedValue = true
+        }
+      }
+      // After the update that drew them, so a selection that waited on a new group is told late.
+      .task(id: groups.all) { drawnGroups.settle(groups.all) }
+  }
+
+  private func select(_ destination: SidebarDestination?) {
+    guard bulk.isActive else {
+      selection = destination
+      return
+    }
+    if let id = destination?.sessionID {
+      bulk.toggle(id, extending: SidebarBulkSelection.isExtending, order: visibleSessionIDs)
+    } else if let destination {
+      bulk.end()
+      selection = destination
+    }
   }
 
   /// The session rows on screen, top to bottom, for a Shift-click range.

@@ -339,9 +339,9 @@ final class FamilyCallLog {
       "Default sections reuse their ordering across disclosures and follow current group inputs")
     func retainedDefaultSections() {
       var state = FamilyFixture.state()
-      let cache = MacSidebarDefaultSections()
+      let cache = MacSidebarGroups()
       let behavior = SidebarBehavior()
-      func snapshot() -> MacSidebarDefaultSections.Snapshot {
+      func snapshot() -> MacSidebarGroups.Snapshot {
         let current = cache.snapshot(state, behavior: behavior)
         #expect(current.sections == SidebarSections.sections(behavior.holding(state)))
         return current

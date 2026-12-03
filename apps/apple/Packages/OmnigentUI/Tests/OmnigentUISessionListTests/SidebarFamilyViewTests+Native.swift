@@ -40,6 +40,40 @@
         child.face.labels.frame.minX == head.face.labels.frame.minX + SessionFamilyMetrics.step)
     }
 
+    @Test("A collapsed automation folder keeps new runs hidden until opened")
+    func collapsedAutomationRuns() async throws {
+      let spy = SidebarSpy(FamilyFixture.state())
+      var folder = SessionProject(id: "runs", name: "Omnigent Automation", sessionIds: ["solo"])
+      folder.isPlaceholder = true
+      spy.state.projects = [folder]
+      spy.selection = .session("coord")
+      let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).defaultAppStorage(defaults).environment(
+          \.usesAppKitSidebarRows, true),
+        width: 320, height: 850)
+      defer { screen.close() }
+      await screen.settleTasks()
+      let table = try #require(screen.list as? MacSidebarListView)
+      let coordinator = try #require(table.delegate as? MacSidebarTable.Coordinator)
+      #expect(screen.window.makeFirstResponder(table))
+      spy.state.list.sessions.append(SessionSummary(id: "new-run", title: "New run"))
+      spy.state.projects[0].sessionIds.append("new-run")
+      await screen.settleTasks()
+      #expect(!coordinator.outline.destinations.contains(.session("solo")))
+      #expect(!coordinator.outline.destinations.contains(.session("new-run")))
+      #expect(screen.window.firstResponder === table)
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sidebar-project-toggle-runs"
+        })
+      try screen.click(button)
+      await screen.settleTasks()
+      #expect(coordinator.outline.destinations.contains(.session("solo")))
+      #expect(coordinator.outline.destinations.contains(.session("new-run")))
+      #expect(spy.selection == .session("coord"))
+    }
+
     @Test("Native family rows select members and disclose their scope", arguments: [false, true])
     func nativeFamilyRows(inProject: Bool) async throws {
       let spy = SidebarSpy(FamilyFixture.state())

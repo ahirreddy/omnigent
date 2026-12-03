@@ -2,35 +2,43 @@
   import SwiftUI
 
   extension SidebarView {
+    func expandNewPins(from previous: [SessionSummary], to current: [SessionSummary]) {
+      let pinned = expansion(of: "Pinned")
+      guard !pinned.wrappedValue,
+        !SidebarFamilies.pinnedIDs(current).isSubset(of: SidebarFamilies.pinnedIDs(previous))
+      else { return }
+      pinned.wrappedValue = true
+    }
+
     func sidebarTable(
-      _ sections: [SidebarSections.Section], selection listed: Binding<SidebarDestination?>,
+      behavior: SidebarBehavior, selection: Binding<SidebarDestination?>,
       gridsExpanded: Binding<Bool>, sessionInputs: MacSidebarSessionInputs
     ) -> some View {
-      // The native table resolves the destination against its installed rows immediately.
-      let tableSelection = Binding(
-        get: { isBulkSelecting ? nil : selection }, set: { listed.wrappedValue = $0 })
-      return MacSidebarTable(
-        makeOutline: { tableOutline(sections, gridsExpanded: gridsExpanded, layouts: $0) },
-        selection: tableSelection, rename: renameOnDoubleClick, delete: deleteSelection,
+      MacSidebarTable(
+        makeOutline: { layouts in
+          let groups = layouts.groups.snapshot(state, behavior: behavior)
+          return tableOutline(groups, gridsExpanded: gridsExpanded, layouts: layouts)
+        },
+        selection: selection, rename: renameOnDoubleClick, delete: deleteSelection,
         cancel: cancelSelection, sessionInputs: sessionInputs)
     }
 
     private func tableOutline(
-      _ sections: [SidebarSections.Section], gridsExpanded: Binding<Bool>,
+      _ groups: MacSidebarGroups.Snapshot, gridsExpanded: Binding<Bool>,
       layouts: MacSidebarSectionLayouts
     ) -> MacSidebarOutline {
       layouts.update(state, setCollapsed: actions.setFamilyCollapsed)
       var rows = MacSidebarOutline()
       rows.append(navigationTableRows)
       appendGrids(to: &rows, expanded: gridsExpanded)
-      for section in sections {
+      for section in groups.sections {
         let expanded = expansion(of: section.title)
         rows.append([
           .init(id: .heading(section.title), heading: { heading(section, expanded: expanded) })
         ])
         guard expanded.wrappedValue else { continue }
         if section.isProjects {
-          rows.append(projectTableRows)
+          rows.append(projectTableRows(index: groups.projectIndex))
           continue
         }
         let layout = layouts.layout(section, state: state)
@@ -49,7 +57,7 @@
               })
           })
       }
-      let paging = pagingControls(sections)
+      let paging = pagingControls(groups.sections)
       let commands = paging.commands(palette: openCommandPalette)
       if commands.search != nil || commands.nextPage != nil {
         rows.append([.init(id: .paging, paging: commands) { AnyView(paging) }])
@@ -87,11 +95,10 @@
         })
     }
 
-    private var projectTableRows: [MacSidebarTable.Row] {
+    private func projectTableRows(index: SidebarFamilies.Index) -> [MacSidebarTable.Row] {
       guard !state.projects.isEmpty else {
         return [.init(id: .noProjects, notice: .noProjects) { AnyView(EmptyView()) }]
       }
-      let index = projectSections.projectIndex
       let expanded = expandedProjects
       let selected = selection
       return state.projects.flatMap { project in
