@@ -57,8 +57,8 @@
       #expect(screen.window.makeFirstResponder(find))
       #expect(screen.window.firstResponder === find)
       let menu = try screen.openMenu(server)
-      menu.update()
-      #expect(menu.items.dropFirst().first { $0.title == managed.name }?.isEnabled == false)
+      try checkServerMenu(
+        menu, server: server, screen: screen, managed: managed, recent: recent)
       try screen.choose(recent.name, in: menu)
       #expect(spy.calls == ["new session", "search", "settings", "switch design"])
       screen.window.setContentSize(CGSize(width: 420, height: 100))
@@ -70,7 +70,7 @@
       #expect(spy.calls.last == "server settings")
     }
 
-    private func control<Content: View>(_ id: String, in screen: OffscreenWindow<Content>) throws
+    func control<Content: View>(_ id: String, in screen: OffscreenWindow<Content>) throws
       -> NSButton
     {
       _ = try screen.withAccessibilityTree { try screen.accessibilityElement(id) }

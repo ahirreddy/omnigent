@@ -4,7 +4,7 @@
 
   /// The pull-down's first item supplies its closed face. The other items are built on opening.
   final class MacSidebarServerButton: NSPopUpButton {
-    private var makeMenu: (() -> NSMenu)?
+    private var source: SidebarServerMenu?
     private var connectedColor: NSColor?
 
     override init(frame: NSRect, pullsDown: Bool) {
@@ -57,19 +57,34 @@
     }
 
     func updateMenu(_ header: MacSidebarHeader, environment: EnvironmentValues) {
-      makeMenu = {
-        NSHostingMenu(
-          rootView: SidebarServerMenuItems(state: header.state, actions: header.actions)
-            .environment(\.self, environment))
-      }
+      source = SidebarServerMenu(
+        state: header.state, actions: header.actions, locale: environment.locale,
+        openSettingsScreen: environment.openSettingsScreen,
+        openAppearanceSettings: environment.openAppearanceSettings,
+        openNotificationSettings: environment.openNotificationSettings)
     }
 
     @objc private func prepareMenu() {
-      guard let contents = makeMenu?(), let face = item(at: 0)?.copy() as? NSMenuItem else {
-        return
-      }
+      guard let source, let face = item(at: 0)?.copy() as? NSMenuItem else { return }
+      let contents = NSMenu.sidebarMenu()
       face.isEnabled = false
-      contents.insertItem(face, at: 0)
+      contents.addItem(face)
+      for group in source.groups where !group.items.isEmpty {
+        if let title = group.title {
+          contents.addItem(.sectionHeader(title: title))
+        } else if contents.numberOfItems > 1 {
+          contents.addItem(.separator())
+        }
+        for item in group.items {
+          contents.sidebarAction(
+            item.title, symbol: item.symbol, checked: item.checked, enabled: item.enabled,
+            identifier: item.identifier
+          ) { [weak self] in
+            guard let self, isEnabled, !isHidden, let latest = self.source else { return }
+            item.perform(latest)
+          }
+        }
+      }
       menu = contents
       synchronizeTitleAndSelectedItem()
     }

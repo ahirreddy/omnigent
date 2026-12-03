@@ -90,7 +90,7 @@
   }
 
   extension NSMenu {
-    fileprivate static func sidebarMenu(_ title: String = "") -> NSMenu {
+    static func sidebarMenu(_ title: String = "") -> NSMenu {
       let menu = NSMenu(title: title)
       menu.autoenablesItems = false
       return menu
@@ -115,9 +115,9 @@
       }
     }
 
-    fileprivate func sidebarAction(
+    func sidebarAction(
       _ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true,
-      perform: @escaping @MainActor () -> Void
+      identifier: String? = nil, perform: @escaping @MainActor () -> Void
     ) {
       let target = TranscriptMenuAction(perform)
       let item = addItem(
@@ -125,6 +125,7 @@
         keyEquivalent: "")
       item.representedObject = target
       item.target = target
+      if let identifier { item.setAccessibilityIdentifier(identifier) }
       item.state = checked ? .on : .off
       item.isEnabled = enabled
       if let symbol {
