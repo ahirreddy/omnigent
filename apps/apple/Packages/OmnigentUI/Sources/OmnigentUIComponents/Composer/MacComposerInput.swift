@@ -7,6 +7,12 @@
       let measurement = ComposerDraftMeasurement()
       var placeholder: NSAttributedString?
       weak var owner: Coordinator?
+      var focusBinding: MacComposerFocusBinding?
+
+      override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { focusBinding?.save(self) }
+        super.viewWillMove(toWindow: newWindow)
+      }
 
       override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

@@ -56,6 +56,9 @@ struct ServerWindowRoot: View {
           .serverWindowLifetime(id.instance, registry: desktop.registry)
       }
     }
+    .restoresWorkspaceComposer(workspace.composerFocus) {
+      workspace.settings.isPresented ? nil : workspace.session?.tabs.current?.selectedID
+    }
     .appearanceSettings(services.theme)
     // Controls take the theme's accent, or the system's under Use system accent.
     .omnigentAppearance(services.theme)

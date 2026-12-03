@@ -51,6 +51,12 @@
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+      if let input = scroll.documentView as? Input {
+        var binding =
+          context.environment.isActiveTabPane ? context.environment.workspaceComposerFocus : nil
+        binding?.owner = context.environment.workspaceComposerOwner
+        input.focusBinding = binding
+      }
       context.coordinator.parent = self
       context.coordinator.update(enabled: context.environment.isEnabled)
     }
@@ -165,6 +171,7 @@
             guard let self else { return }
             self.focusScheduled = false
             guard let input = self.input, let window = unsafe input.window else { return }
+            if input.focusBinding?.restore(input, in: window) == true { return }
             if self.parent.focus && input.isEditable {
               if window.firstResponder !== input { window.makeFirstResponder(input) }
             } else if window.firstResponder === input {

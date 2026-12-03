@@ -123,9 +123,10 @@ struct ConversationContainer: View {
       actions: routed(forkable(actions)), composerActions: composerActions,
       extras: extras(sharing: shareStore),
       liveRows: ConversationAdapter.liveRows(conversation, projection: rowProjection)
-    ) {
-      harnessTerminal
-    }
+    ) { harnessTerminal }
+    #if os(macOS)
+      .workspaceComposerOwner(conversation)
+    #endif
     .modifier(ChatPullRequestEnvironment(panel: panel, conversation: conversation))
     .modifier(
       MessageMediaEnvironment(

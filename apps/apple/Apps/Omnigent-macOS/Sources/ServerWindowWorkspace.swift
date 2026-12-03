@@ -8,6 +8,7 @@ import SwiftUI
 /// The live workspace belonging to one server window across content-host replacements.
 @Observable
 final class ServerWindowWorkspace {
+  let composerFocus = MacWorkspaceComposerFocus()
   var session: ServerSession?
   var selection: SidebarDestination?
   let settings = SettingsNavigator()
