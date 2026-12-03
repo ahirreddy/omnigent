@@ -7,7 +7,7 @@ import Testing
 @MainActor
 func makeEnvironment(
   directory: URL? = nil, provider: FakeProvider = FakeProvider(),
-  engine: BrowserEngineKind = .chromium
+  engine: BrowserEngineKind = .chromium, extensions: BrowserExtensionStore? = nil
 ) throws -> (BrowserEnvironment, FakeProvider) {
   #if os(macOS)
     SystemSideEffects.install()
@@ -21,7 +21,7 @@ func makeEnvironment(
   let environment = BrowserEnvironment(
     directory: try directory ?? temporaryDirectory(), provider: provider,
     preferences: BrowserPreferences(defaults: defaults, defaultEngine: engine),
-    presenter: presenter, defaults: defaults)
+    presenter: presenter, defaults: defaults, extensions: extensions)
   return (environment, provider)
 }
 

@@ -34,11 +34,10 @@
           if store.extensions.isEmpty {
             Text("No extensions. Add one unpacked or import it from Google Chrome.")
               .foregroundStyle(.secondary)
-          }
-          ForEach(store.extensions) { item in
-            BrowserExtensionRow(
-              item: item, enabled: enabledBinding(store, item.id),
-              showDetails: { details = item }, remove: { removing = item })
+          } else {
+            MacInstalledExtensions(
+              items: store.extensions, showDetails: { details = $0 }, remove: { removing = $0 },
+              setEnabled: { store.setEnabled($0, $1) })
           }
           controls(store)
         } header: {
@@ -122,12 +121,6 @@
       Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
     }
 
-    private func enabledBinding(_ store: BrowserExtensionStore, _ id: String) -> Binding<Bool> {
-      Binding(
-        get: { store.extension(id: id)?.record.enabled ?? false },
-        set: { store.setEnabled(id, $0) })
-    }
-
     private func agentsBinding(_ store: BrowserExtensionStore) -> Binding<Bool> {
       Binding(
         get: { store.agentsMayUseExtensions },
@@ -195,52 +188,6 @@
       switch source {
       case .unpacked: "Loaded unpacked from \(folder.path)"
       case .chrome(let profile): "Imported from Google Chrome (\(profile))"
-      }
-    }
-  }
-
-  /// One installed extension: icon, name, version, where it came from, a menu and its switch.
-  struct BrowserExtensionRow: View {
-    let item: BrowserExtension
-    let enabled: Binding<Bool>
-    let showDetails: () -> Void
-    let remove: () -> Void
-
-    var body: some View {
-      HStack(spacing: 10) {
-        BrowserExtensionIcon(url: item.iconURL, size: 24)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(item.name)
-          Text(subtitle).font(.caption).foregroundStyle(.secondary)
-          if let problem = item.problem {
-            Text(problem).font(.caption).foregroundStyle(.red)
-          }
-        }
-        Spacer()
-        Menu {
-          Button("Details…", action: showDetails).disabled(item.manifest == nil)
-          Button("Remove…", role: .destructive, action: remove)
-        } label: {
-          Label("More", systemImage: "ellipsis.circle")
-        }
-        .labelStyle(.iconOnly)
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        Toggle("Enabled", isOn: enabled)
-          .labelsHidden()
-          .toggleStyle(.switch)
-          .disabled(item.manifest == nil)
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("settings.extensions.\(item.id)")
-    }
-
-    private var subtitle: String {
-      let version = item.manifest.map { "Version \($0.version)" } ?? "Unavailable"
-      switch item.record.source {
-      case .unpacked: return "\(version) · Unpacked"
-      case .chrome(let profile): return "\(version) · From Google Chrome (\(profile))"
       }
     }
   }
@@ -377,8 +324,10 @@
     let url: URL?
     let size: CGFloat
 
+    static func image(at url: URL?) -> NSImage? { url.flatMap { NSImage(contentsOf: $0) } }
+
     var body: some View {
-      if let url, let image = NSImage(contentsOf: url) {
+      if let image = Self.image(at: url) {
         Image(nsImage: image).resizable().interpolation(.high)
           .frame(width: size, height: size)
           .accessibilityHidden(true)
