@@ -28,6 +28,33 @@ struct LaunchDecisionTests {
     #expect(OmnigentMacApp.newWindowServerURL(demo: demo, desktop: desktop) == demo)
   }
 
+  @Test func onlyAnOrdinaryAppLaunchOpensAnInitialWorkspace() {
+    let key = NSApplication.launchIsDefaultUserInfoKey
+    let name = NSApplication.didFinishLaunchingNotification
+    let ordinary = Notification(name: name, userInfo: [key: true])
+    let restoringOrOpeningURL = Notification(name: name, userInfo: [key: false])
+    let opens = OmnigentMacAppDelegate.opensWorkspaceOnLaunch
+    #expect(opens(ordinary, false))
+    #expect(!opens(ordinary, true))
+    #expect(!opens(restoringOrOpeningURL, false))
+    #expect(!opens(Notification(name: name), false))
+  }
+
+  @Test func reopeningRequiresALiveWorkspaceWindow() {
+    let registry = ServerWindowRegistry()
+    let id = ServerWindowID.newWindow(serverURL: nil)
+    let window = NSWindow(
+      contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    registry.attach(window, to: id.instance)
+    #expect(registry.workspaceToReopen(in: []) === window)
+    window.close()
+    registry.update(id, isReady: false, viewedSessionID: nil, unreadCount: 0)
+    let utility = NSWindow(
+      contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    #expect(registry.workspaceToReopen(in: [utility]) == nil)
+  }
+
   /// Only a person's real launch brings back the windows it left.
   @Test func aRealLaunchRestoresItsWindows() {
     let ignores = OmnigentMacAppDelegate.ignoresSavedWindows

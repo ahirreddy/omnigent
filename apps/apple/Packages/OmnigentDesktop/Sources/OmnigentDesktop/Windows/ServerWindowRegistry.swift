@@ -102,7 +102,9 @@ public final class ServerWindowRegistry {
   }
 
   /// Finds the frontmost workspace, or the last active one when none is showing.
-  func workspaceToReopen(in orderedWindows: [NSWindow]) -> NSWindow? {
+  /// - Parameter orderedWindows: AppKit's front-to-back windows.
+  /// - Returns: An attached workspace, including a minimized one.
+  public func workspaceToReopen(in orderedWindows: [NSWindow]) -> NSWindow? {
     let attached = windows.values.compactMap(\.window)
     let front = orderedWindows.first { window in
       window.isVisible && !window.isMiniaturized && attached.contains { $0 === window }

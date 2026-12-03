@@ -103,8 +103,8 @@ struct OmnigentMacApp: App {
         DebugCommands()
       }
     }
-    // Hosting unit tests, the app opens no window of its own (see `isTestHost`).
-    .defaultLaunchBehavior(OmnigentMacAppDelegate.isTestHost ? .suppressed : .automatic)
+    // AppKit opens the first workspace. Keep this scene for windows saved by previous releases.
+    .defaultLaunchBehavior(.suppressed)
 
     OmnigentMenuBarExtra(
       desktop: desktop, sessions: services.menuBar,
@@ -279,6 +279,30 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     finishLaunching(notification, isTestHost: Self.isTestHost, startUpdates: startUpdates)
+    if Self.opensWorkspaceOnLaunch(notification, isTestHost: Self.isTestHost) {
+      openInitialWorkspaceIfNeeded()
+    }
+  }
+
+  static func opensWorkspaceOnLaunch(_ notification: Notification, isTestHost: Bool) -> Bool {
+    !isTestHost && notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true
+  }
+
+  override func applicationShouldHandleReopen(
+    _ sender: NSApplication, hasVisibleWindows flag: Bool
+  ) -> Bool {
+    guard !Self.isTestHost, openInitialWorkspaceIfNeeded() else {
+      return super.applicationShouldHandleReopen(sender, hasVisibleWindows: flag)
+    }
+    return false
+  }
+
+  @discardableResult
+  private func openInitialWorkspaceIfNeeded() -> Bool {
+    guard desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) == nil else { return false }
+    let server = OmnigentMacApp.newWindowServerURL(demo: Self.demoServerURL, desktop: desktop)
+    openPrimaryWindow(.newWindow(serverURL: server))
+    return true
   }
 
   /// The work that finishes a launch.
