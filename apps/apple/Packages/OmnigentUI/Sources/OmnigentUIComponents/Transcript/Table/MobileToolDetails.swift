@@ -20,6 +20,8 @@
     private var pageKeys: [Page: [Key]] = [:]
     private var entry: ToolEntry?
     private var fields: [ToolField] = []
+    private var files: [Attachment] = []
+    private var fileCards: TranscriptCollectionFileCards?
     private var output: ToolFieldOutput?
     private let style: TranscriptCollectionTextStyle
     private let disclosures: TranscriptDisclosures
@@ -41,8 +43,7 @@
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     static func supports(_ entry: ToolEntry) -> Bool {
-      guard entry.call?.attachments.isEmpty != false, entry.result?.attachments.isEmpty != false
-      else { return false }
+      guard !entry.attachments.contains(where: { $0.previewableImage != nil }) else { return false }
       return ![entry.rawInputSections, entry.rawResultSections].contains { parts in
         parts.prefix(DetailSectionsView.defaultLimit).contains {
           $0.isCode && DiffSummary.parse($0.text) != nil
@@ -69,6 +70,7 @@
       } else if !hadFields || entry?.result != next.result {
         output = next.outputToCopy.map(ToolFieldOutput.init)
       }
+      if entry != next { updateFiles(next.attachments) }
       entry = next
       styleSerial = style.serial
       semanticContentAttribute =
@@ -102,6 +104,7 @@
       pageKeys[page] = order
       accessibilityElements =
         (picker.isHidden ? [] : [picker as UIView]) + order.compactMap { sections[$0] }
+        + [fileCards].compactMap { $0 }
     }
 
     private func add(
@@ -191,7 +194,44 @@
         section.frame = CGRect(x: inset, y: top, width: content, height: height)
         top += height
       }
+      if fileCards != nil {
+        if !order.isEmpty || !picker.isHidden { top += Theme.Spacing.medium }
+        top += placeFiles(width: content, inset: inset, top: top)
+      }
       idealHeight = ceil(top + inset)
+    }
+  }
+
+  extension MobileToolDetails: UIContextMenuInteractionDelegate {
+    private func updateFiles(_ next: [Attachment]) {
+      guard files != next else { return }
+      files = next
+      if files.isEmpty {
+        fileCards?.retire()
+        fileCards?.removeFromSuperview()
+        fileCards = nil
+      } else if fileCards == nil {
+        let cards = TranscriptCollectionFileCards()
+        cards.addInteraction(UIContextMenuInteraction(delegate: self))
+        addSubview(cards)
+        fileCards = cards
+      }
+    }
+
+    private func placeFiles(width: CGFloat, inset: CGFloat, top: CGFloat) -> CGFloat {
+      guard let fileCards else { return 0 }
+      let size = fileCards.show(files, width: width, style: style)
+      let left = style.layoutDirection == .rightToLeft ? inset + width - size.width : inset
+      fileCards.frame = CGRect(origin: CGPoint(x: left, y: top), size: size)
+      return size.height
+    }
+
+    func contextMenuInteraction(
+      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+      guard let fileCards, interaction.view === fileCards, let menu = fileCards.menu(at: location)
+      else { return nil }
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
     }
   }
 

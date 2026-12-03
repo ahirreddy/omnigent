@@ -3,7 +3,7 @@
   import SwiftUI
   import UIKit
 
-  final class TranscriptCollectionFileCard: UIButton {
+  final class TranscriptCollectionFileCard: TouchPrimaryActionButton {
     private(set) var file: Attachment?
     private weak var style: TranscriptCollectionTextStyle?
     private let icon = UIImageView()

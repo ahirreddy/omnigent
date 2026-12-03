@@ -11,10 +11,12 @@
   struct MobileToolDetailsTests {
     private let path = "Sources/Example.swift"
 
-    private func toolScreen(_ session: LiveConversation) async throws -> CollectionScreen {
+    private func toolScreen(_ session: LiveConversation, actions: ConversationActions = .init())
+      async throws -> CollectionScreen
+    {
       let regular = UIDevice.current.userInterfaceIdiom == .pad
       return try await collectionScreen(
-        session, size: CGSize(width: regular ? 720 : 390, height: 800),
+        session, actions: actions, size: CGSize(width: regular ? 720 : 390, height: 800),
         layoutWidth: regular ? .regular : .compact)
     }
 
@@ -120,7 +122,81 @@
       #expect(UIPasteboard.general.string == source)
     }
 
-    @Test func richResultsKeepTheirDiffAndAttachmentPresentation() async throws {
+    @Test func attachedFilesKeepTheirOrderAndActionsAcrossUpdatesAndPages() async throws {
+      let session = collectionSession(turns: 0)
+      var input = call()
+      let report = Attachment(
+        id: "report", kind: .file, title: "Results.pdf", reference: "files/results")
+      let draft = Attachment(id: "input", kind: .file, title: "Input.txt", reference: "files/input")
+      let embedded = Attachment(id: "video", kind: .video, title: "Recording", isEmbedded: true)
+      input.attachments = [draft]
+      var output = TranscriptFixture.toolResult("result", callID: "read", output: "Two files")
+      output.attachments = [report, embedded]
+      session.state.rows = [input, output]
+      var opened: [OmnigentUIComponents.Attachment] = []
+      var actions = ConversationActions()
+      actions.openAttachment = { opened.append($0) }
+      let screen = try await toolScreen(session, actions: actions)
+      defer { screen.window.close() }
+      try await screen.window.activate("tool-toggle-read")
+      let strip = try #require(screen.window.views(TranscriptCollectionFileCards.self).first)
+      let cards = try #require(strip.accessibilityElements as? [TranscriptCollectionFileCard])
+      #expect(cards.compactMap(\.file) == [draft, report, embedded])
+      let reportCard = try #require(cards.first { $0.file == report })
+      try await screen.window.activate("attachment-report")
+      #expect(opened == [report])
+      #expect(!cards[2].accessibilityActivate() && !cards[2].isEnabled)
+      try checkCopy(in: strip, card: reportCard, embedded: cards[2], reference: "files/results")
+      let text = try #require(screen.window.views(UITextView.self).first { $0.text == path })
+      text.selectedRange = NSRange(location: 0, length: 7)
+      output.attachments[0].reference = "files/revised"
+      output.attachments.reverse()
+      session.state.rows[1] = output
+      session.state.revision += 1
+      await screen.settle()
+      let reordered = try #require(strip.accessibilityElements as? [TranscriptCollectionFileCard])
+      #expect(reordered.last === reportCard)
+      #expect(text.selectedRange == NSRange(location: 0, length: 7))
+      try await screen.window.activate("attachment-report")
+      #expect(opened.last?.reference == "files/revised")
+      let picker = try #require(screen.window.views(UISegmentedControl.self).first)
+      picker.selectedSegmentIndex = 1
+      picker.sendActions(for: .valueChanged)
+      await screen.settle()
+      #expect(reportCard.isDescendant(of: strip) && strip.window != nil)
+      try checkCopy(in: strip, card: reportCard, embedded: cards[2], reference: "files/revised")
+      output.attachments = []
+      session.state.rows[1] = output
+      session.state.revision += 1
+      await screen.settle()
+      #expect(!reportCard.accessibilityActivate() && reportCard.file == nil)
+    }
+
+    private func checkCopy(
+      in strip: TranscriptCollectionFileCards, card: TranscriptCollectionFileCard,
+      embedded: TranscriptCollectionFileCard, reference: String
+    ) throws {
+      let interaction = try #require(
+        strip.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+      let owner = try #require(interaction.delegate)
+      #expect(
+        owner.contextMenuInteraction(interaction, configurationForMenuAtLocation: card.center)
+          != nil)
+      #expect(
+        owner.contextMenuInteraction(interaction, configurationForMenuAtLocation: embedded.center)
+          == nil)
+      #expect(card.accessibilityCustomActions?.first?.name == "Copy Reference")
+      let command = try #require(strip.menu(at: card.center)?.children.first as? UIAction)
+      #expect(command.title == "Copy Reference")
+      let saved = UIPasteboard.general.items
+      defer { UIPasteboard.general.items = saved }
+      let sender = UIControl()
+      sender.addAction(command, for: .primaryActionTriggered)
+      sender.sendActions(for: .primaryActionTriggered)
+      #expect(UIPasteboard.general.string == reference)
+    }
+
+    @Test func richResultsKeepTheirDiffAndImagePresentation() async throws {
       let session = collectionSession(turns: 0)
       var result = TranscriptFixture.toolResult("result", callID: "read")
       session.state.rows = [call(), result]
@@ -138,7 +214,9 @@
       #expect(screen.window.views(MobileToolDetails.self).isEmpty)
       #expect(row.subviews.contains { $0 is any UIContentView })
       result = TranscriptFixture.toolResult("result", callID: "read")
-      result.attachments = [Attachment(id: "report", kind: .file, title: "example.txt")]
+      result.attachments = [
+        Attachment(id: "photo", kind: .image, title: "Photo", reference: "files/image")
+      ]
       session.state.rows[1] = result
       session.state.revision += 1
       await screen.settle()

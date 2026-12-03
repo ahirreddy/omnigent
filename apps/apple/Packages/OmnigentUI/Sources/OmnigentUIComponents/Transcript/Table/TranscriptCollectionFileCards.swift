@@ -74,6 +74,7 @@
     private var files: [Attachment] = []
     private var layout: TranscriptCollectionPromptLayout?
     private var styleSerial = -1
+    private var measuredWidth: CGFloat?
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -83,6 +84,19 @@
 
     required init?(coder: NSCoder) { nil }
 
+    func show(_ files: [Attachment], width: CGFloat, style: TranscriptCollectionTextStyle) -> CGSize
+    {
+      if measuredWidth == width, self.files == files, styleSerial == style.serial, let layout {
+        return layout.size
+      }
+      guard let values = style.environment.values else { return .zero }
+      let layout = TranscriptCollectionPromptLayout(
+        files: files, width: width, metrics: TranscriptCollectionFileMetrics(values))
+      show(files, layout: layout, style: style)
+      measuredWidth = width
+      return layout.size
+    }
+
     func show(
       _ files: [Attachment], layout: TranscriptCollectionPromptLayout,
       style: TranscriptCollectionTextStyle
@@ -90,6 +104,7 @@
       guard self.files != files || self.layout != layout || styleSerial != style.serial,
         let values = style.environment.values
       else { return }
+      measuredWidth = nil
       self.files = files
       self.layout = layout
       styleSerial = style.serial
