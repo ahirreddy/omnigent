@@ -7,7 +7,7 @@
 
   @testable import OmnigentUIComponents
 
-  @MainActor @Suite struct MobileMarkdownTableTests {
+  @MainActor @Suite(.serialized) struct MobileMarkdownTableTests {
     @Observable fileprivate final class Report {
       var table = MarkdownTable(
         header: (0..<8).map { AttributedString("Column \($0)") },
@@ -36,6 +36,11 @@
       var link = AttributedString("Reference")
       link.link = URL(string: "https://example.test/report")
       table.rows[0][0] = link
+      #expect(supported(table))
+      table.rows[0][0] = AttributedString("See ") + link
+      #expect(!supported(table))
+      link.link = URL(string: "file:///example")
+      table.rows[0][0] = link
       #expect(!supported(table))
       var citation = AttributedString("Sources/report.swift")
       citation[WorkspacePathAttribute.self] = "Sources/report.swift"
@@ -49,6 +54,56 @@
       #expect(!supported(table))
       let compact = MarkdownTable(header: ["Name"], rows: [["Field"]], alignments: [.leading])
       #expect(!supported(compact))
+    }
+
+    @Test func wholeCellLinksOpenAndStaySelectable() async throws {
+      let report = Report()
+      let first = try #require(URL(string: "https://example.test/first"))
+      let second = try #require(URL(string: "https://example.test/second"))
+      report.table.rows[0][1] = MarkdownAutolink.link("Read report", to: first)
+      var visits: [URL] = []
+      let window = try InProcessWindow(
+        Screen(report: report).environment(
+          \.openURL,
+          OpenURLAction {
+            visits.append($0)
+            return .handled
+          }),
+        width: 390, height: 520)
+      defer { window.close() }
+      await window.settle()
+      let grid = try #require(window.views(MobileMarkdownTable.Scroll.self).first)
+      let link = try #require(
+        grid.subviews.compactMap { $0 as? UILabel }.first { $0.text == "Read report" })
+      #expect(link.accessibilityTraits.contains(.link))
+      #expect(
+        link.attributedText?.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int
+          == NSUnderlineStyle.single.rawValue)
+      grid.scrollRectToVisible(link.frame, animated: false)
+      await window.settle()
+      let center = CGPoint(x: link.frame.midX, y: link.frame.midY)
+      #expect(grid.openLink(at: center))
+      #expect(!grid.openLink(at: CGPoint(x: link.frame.minX + 2, y: center.y)))
+      #expect(link.accessibilityActivate())
+      report.table.rows[0][1] = MarkdownAutolink.link("Read report", to: second)
+      await window.settle()
+      #expect(link.becomeFirstResponder())
+      let key = try #require(link.keyCommands?.first { $0.input == "\r" })
+      let action = try #require(key.action)
+      #expect(UIApplication.shared.sendAction(action, to: nil, from: key, for: nil))
+      #expect(visits == [first, first, second])
+      let select = try #require(link.accessibilityCustomActions?.first { $0.name == "Select Text" })
+      #expect(select.actionHandler?(select) == true)
+      let field = try #require(window.views(MessageTextSelectionView.self).first)
+      #expect(field.isFirstResponder && field.copiedText == "Read report")
+      report.table.rows[0][1] = "Read report"
+      await window.settle()
+      #expect(field.copiedText == "Read report")
+      #expect(field.attributedText.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
+      #expect(field.resignFirstResponder())
+      #expect(!link.accessibilityTraits.contains(.link))
+      #expect(!grid.openLink(at: center))
+      #expect(visits.count == 3)
     }
 
     @Test func wideTableRetainsSelectionOffsetAndToolbar() async throws {

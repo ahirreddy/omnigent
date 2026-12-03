@@ -7,6 +7,7 @@
     private static let maximumCells = 200
     let table: MarkdownTable
     let columns: [CGFloat]
+    let hasLinks: Bool
 
     init?(_ table: MarkdownTable, environment: EnvironmentValues) {
       let ramp = environment.typeRamp
@@ -16,13 +17,15 @@
       let count = table.header.count
       guard count > 0, table.rows.count < Self.maximumCells / count else { return nil }
       let rows = [table.header] + table.rows
+      var containsLinks = false
       var widths = Array(repeating: MessageTableColumns.minimum, count: count)
       for (index, row) in rows.enumerated() {
         guard row.count == count else { return nil }
         let font = UIFont.systemFont(
           ofSize: ramp.body, weight: ramp.weight(index == 0 ? .semibold : .regular))
         for (column, value) in row.enumerated() {
-          guard value.runs.allSatisfy({ $0.attributes == AttributeContainer() }) else { return nil }
+          guard Self.supports(value) else { return nil }
+          containsLinks = containsLinks || value.link != nil
           let text = String(value.characters)
           guard !text.contains(where: \.isNewline) else { return nil }
           let scale = max(1, environment.displayScale)
@@ -36,11 +39,27 @@
       }
       self.table = table
       columns = widths
+      hasLinks = containsLinks
+    }
+
+    /// Mixed links and other rich spans keep their independent actions in the Markdown grid.
+    private static func supports(_ value: AttributedString) -> Bool {
+      var supported = AttributeContainer()
+      if let url = value.link {
+        guard MarkdownParser.safeURL(url.absoluteString) != nil else { return false }
+        supported.link = url
+        if let underline = value.underlineStyle {
+          guard underline == .single else { return false }
+          supported.underlineStyle = underline
+        }
+      }
+      return value.runs.allSatisfy { $0.attributes == supported }
     }
 
     func makeUIView(context: Context) -> Scroll { Scroll() }
 
     func updateUIView(_ view: Scroll, context: Context) {
+      view.openURL = context.environment.openURL
       view.show(
         self, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
     }
@@ -57,6 +76,8 @@
       private let header = CALayer()
       private let rules = CAShapeLayer()
       private weak var activeCell: Cell?
+      var openURL: OpenURLAction?
+      private var linkTap: UITapGestureRecognizer?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
       private var columns: [CGFloat] = []
@@ -92,6 +113,7 @@
         let previous = table
         let styleChanged = self.style != style
         guard previous != value.table || styleChanged else { return }
+        updateLinkGesture(enabled: value.hasLinks)
         self.style = style
         table = value.table
         let rows = [value.table.header] + value.table.rows
@@ -120,7 +142,7 @@
             let alignment =
               column < value.table.alignments.count ? value.table.alignments[column] : .leading
             cells[row * count + column].show(
-              String(text.characters), heading: row == 0,
+              text, heading: row == 0,
               alignment: alignment, style: style)
           }
         }
@@ -181,7 +203,34 @@
         if contentOffset.x != clamped { contentOffset.x = clamped }
       }
 
+      private func updateLinkGesture(enabled: Bool) {
+        if enabled && linkTap == nil {
+          let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+          tap.delegate = self
+          addGestureRecognizer(tap)
+          linkTap = tap
+        } else if !enabled, let linkTap {
+          removeGestureRecognizer(linkTap)
+          self.linkTap = nil
+        }
+      }
+
+      private func linkCell(at point: CGPoint) -> Cell? {
+        guard let cell = hitTest(point, with: nil) as? Cell,
+          cell.containsLink(at: convert(point, to: cell))
+        else { return nil }
+        return cell
+      }
+
+      @discardableResult
+      func openLink(at point: CGPoint) -> Bool { linkCell(at: point)?.openLink() ?? false }
+
+      @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        openLink(at: gesture.location(in: self))
+      }
+
       override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture === linkTap { return linkCell(at: gesture.location(in: self)) != nil }
         guard gesture is UILongPressGestureRecognizer else {
           return super.gestureRecognizerShouldBegin(gesture)
         }
@@ -204,153 +253,11 @@
         cell.selectWord(at: gesture.location(in: cell))
       }
 
-      fileprivate func selecting(_ cell: Cell) {
+      func selecting(_ cell: Cell) {
         if activeCell !== cell { activeCell?.endSelection() }
         activeCell = cell
       }
     }
   }
 
-  extension MobileMarkdownTable {
-    fileprivate final class Cell: UILabel {
-      private var selection: MessageTextSelectionView?
-      fileprivate weak var scroll: Scroll?
-
-      override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = true
-        isAccessibilityElement = true
-        accessibilityRespondsToUserInteraction = true
-        accessibilityCustomActions = [
-          UIAccessibilityCustomAction(name: "Select Text") { [weak self] _ in
-            self?.accessibilityActivate() ?? false
-          }
-        ]
-      }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-      override var canBecomeFocused: Bool { true }
-      override var canBecomeFirstResponder: Bool { true }
-
-      func show(
-        _ value: String, heading: Bool, alignment: MarkdownAlignment, style: MessageTextStyle
-      ) {
-        text = value
-        font = .systemFont(
-          ofSize: style.ramp.body, weight: style.ramp.weight(heading ? .semibold : .regular))
-        textAlignment = alignment == .center ? .center : alignment == .trailing ? .right : .left
-        textColor = .label
-        accessibilityLabel = value
-        accessibilityTraits = heading ? [.header, .staticText] : .staticText
-        if let selection { configure(selection) }
-      }
-
-      private var textFrame: CGRect {
-        let height = ceil(font.lineHeight)
-        return CGRect(
-          x: MessageTextMetrics.large, y: (bounds.height - height) / 2,
-          width: max(0, bounds.width - MessageTableColumns.spacing), height: height)
-      }
-
-      override func drawText(in rect: CGRect) {
-        if selection == nil { super.drawText(in: textFrame) }
-      }
-
-      override func layoutSubviews() {
-        super.layoutSubviews()
-        selection?.frame = textFrame
-      }
-
-      func selectWord(at point: CGPoint) {
-        let field = selectable()
-        field.layoutIfNeeded()
-        let location = convert(point, to: field)
-        guard field.becomeFirstResponder(), field.selectWord(at: location) else { return }
-        let menu =
-          field.interactions.compactMap { $0 as? UIEditMenuInteraction }
-          .first { $0.delegate == nil } ?? UIEditMenuInteraction(delegate: nil)
-        if menu.view == nil { field.addInteraction(menu) }
-        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
-      }
-
-      override func accessibilityActivate() -> Bool {
-        let selected = selectText()
-        if selected { UIAccessibility.post(notification: .layoutChanged, argument: selection) }
-        return selected
-      }
-
-      override var keyCommands: [UIKeyCommand] {
-        if selection?.isFirstResponder == true {
-          let all = UIKeyCommand(
-            input: "a", modifierFlags: .command, action: #selector(selectFromKeyboard))
-          all.wantsPriorityOverSystemBehavior = true
-          return [all]
-        }
-        return [UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(selectFromKeyboard))]
-      }
-
-      override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.contains(where: {
-          $0.type == .select || $0.key?.keyCode == .keyboardReturnOrEnter
-        }) {
-          _ = selectText()
-        } else {
-          super.pressesEnded(presses, with: event)
-        }
-      }
-
-      @objc private func selectFromKeyboard() { _ = selectText() }
-
-      private func selectText() -> Bool {
-        let field = selectable()
-        guard field.becomeFirstResponder() else { return false }
-        field.selectAll(nil)
-        return true
-      }
-
-      private func selectable() -> MessageTextSelectionView {
-        if let selection { return selection }
-        scroll?.selecting(self)
-        let field = MessageTextSelectionView(usingTextLayoutManager: false)
-        field.isScrollEnabled = false
-        field.isEditable = false
-        field.isSelectable = true
-        field.isAccessibilityElement = true
-        field.backgroundColor = .clear
-        field.textContainerInset = .zero
-        field.textContainer.lineFragmentPadding = 0
-        configure(field)
-        field.frame = textFrame
-        addSubview(field)
-        field.resigned = { [weak self] in self?.endSelection() }
-        selection = field
-        setNeedsDisplay()
-        isAccessibilityElement = false
-        accessibilityElements = [field]
-        return field
-      }
-
-      private func configure(_ field: UITextView) {
-        if field.text != text { field.text = text }
-        if field.font != font { field.font = font }
-        field.textAlignment = textAlignment
-        field.textColor = textColor
-        field.accessibilityLabel = text
-        field.accessibilityTraits = accessibilityTraits
-      }
-
-      fileprivate func endSelection() {
-        guard let field = selection else { return }
-        selection = nil
-        field.resigned = nil
-        if field.isFirstResponder { field.resignFirstResponder() }
-        field.removeFromSuperview()
-        setNeedsDisplay()
-        accessibilityElements = nil
-        isAccessibilityElement = true
-      }
-    }
-  }
 #endif
