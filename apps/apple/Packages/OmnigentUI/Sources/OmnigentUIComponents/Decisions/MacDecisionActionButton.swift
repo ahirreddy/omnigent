@@ -15,11 +15,14 @@
     let action: () -> Void
 
     func makeNSView(context: Context) -> MacDecisionButton {
-      let button = MacDecisionButton(frame: .zero)
-      return button
+      MacDecisionButton(frame: .zero)
     }
 
     func updateNSView(_ button: MacDecisionButton, context: Context) {
+      configure(button, environment: context.environment)
+    }
+
+    func configure(_ button: MacDecisionButton, environment: EnvironmentValues) {
       button.secondary = borderless
       button.onPress = { _ in action() }
       let size: NSControl.ControlSize = large ? .large : .regular
@@ -31,8 +34,8 @@
         button.keyEquivalent = key
         button.keyEquivalentModifierMask = .command
       }
-      let tint = prominent ? NSColor(Theme.accent.resolve(in: context.environment)) : nil
-      button.applyTint(tint, enabled: enabled && context.environment.isEnabled)
+      let tint = prominent ? NSColor(Theme.accent.resolve(in: environment)) : nil
+      button.applyTint(tint, enabled: enabled && environment.isEnabled)
       if button.accessibilityHelp() != hint { button.setAccessibilityHelp(hint) }
       let help = shortcut ? "\(title) (Command-Return)" : title
       if button.toolTip != help { button.toolTip = help }
@@ -42,7 +45,11 @@
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacDecisionButton, context: Context)
       -> CGSize?
     {
-      let size = nsView.intrinsicContentSize
+      idealSize(of: nsView)
+    }
+
+    func idealSize(of button: MacDecisionButton) -> CGSize {
+      let size = button.intrinsicContentSize
       return CGSize(
         width: borderless ? size.width + 8 : max(80, size.width + 24),
         height: max(large ? 32 : 24, size.height + 6))

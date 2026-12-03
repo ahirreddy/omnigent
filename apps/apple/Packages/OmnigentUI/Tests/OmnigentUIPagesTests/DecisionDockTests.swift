@@ -38,6 +38,7 @@
     var surfaces: DecisionSurfaces?
     var drafts: DecisionDrafts?
     var owner: CommandReturnOwner?
+    var width: CGFloat? = 800
 
     var body: some View {
       DecisionDock(state: host.state, actions: actions)
@@ -46,7 +47,7 @@
         .environment(\.commandReturnOwner, owner)
         .environment(surfaces)
         .environment(drafts)
-        .frame(width: 800, height: 600, alignment: .top)
+        .frame(width: width, height: 600, alignment: .top)
     }
   }
 
@@ -156,6 +157,52 @@
       }
       for identifier in identifiers { try screen.clickElement(identifier) }
       #expect(log.responses == options.map { "focus:Answered: \($0)" })
+    }
+
+    @Test(
+      "The focused approval action follows the same request through reflow and retry",
+      arguments: [false, true])
+    func nativeApprovalReflow(rightToLeft: Bool) throws {
+      let cards = [request("one"), request("two")]
+      let host = DecisionDockModelHost(.requests(cards))
+      let screen = OffscreenWindow(
+        DecisionDockScreen(host: host, actions: log.actions, width: nil)
+          .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight), width: 800,
+        height: 600)
+      defer { screen.close() }
+      screen.settle()
+      let approveID = "dock-approval-approve-two"
+      let leadID = "dock-decision-open-two"
+      func button(_ id: String) throws -> NSButton {
+        try #require(
+          screen.allViews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == id
+          })
+      }
+      let lead = try button(leadID)
+      let approve = try button(approveID)
+      #expect(
+        screen.allViews.contains { $0 is MacApprovalSummaryView && lead.isDescendant(of: $0) })
+      #expect(lead.frame.midY == approve.frame.midY)
+      #expect(
+        rightToLeft ? approve.frame.maxX <= lead.frame.minX : lead.frame.maxX <= approve.frame.minX)
+      #expect(screen.window.makeFirstResponder(approve))
+      screen.window.setContentSize(CGSize(width: 210, height: 600))
+      host.state = .requests(cards, phases: ["two": .failed(message: "Try again")])
+      screen.settle()
+      #expect(try button(approveID) === approve)
+      #expect(screen.window.firstResponder === approve)
+      #expect(approve.frame.minY >= lead.frame.maxY)
+      #expect(try screen.shows("Try again"))
+      let before = log.responses.count
+      try screen.clickElement(approveID)
+      #expect(Array(log.responses.dropFirst(before)) == ["two:Approved"])
+      host.state = .requests(cards, phases: ["two": .resolving])
+      screen.settle()
+      #expect(
+        screen.allViews.compactMap { $0 as? NSButton }.allSatisfy {
+          $0.accessibilityIdentifier() != approveID || $0.isHiddenOrHasHiddenAncestor
+        })
     }
 
     @Test("An answered request sinks below a pending one and the headline counts them apart")

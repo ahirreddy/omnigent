@@ -167,6 +167,7 @@
       controlFrames { view in
         (view as? ComposerActionButton)?.isEnabled == true
           || (view as? MacDecisionButton)?.isEnabled == true
+          || (view as? MacApprovalSummaryButton)?.isEnabled == true
           || ((view as? MacPressButton)?.accessibilityIdentifier().hasPrefix("draft-attachment-")
             == true)
       }

@@ -18,29 +18,47 @@ struct DecisionSummaryRow: View {
   @Environment(\.decisionShortcutIsLive) private var shortcutIsLive
   @Environment(\.layoutWidth) private var layoutWidth
 
+  #if os(macOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  #endif
+
   private var summary: DecisionSummary { DecisionSummary(card) }
 
   var body: some View {
     let summary = summary
     VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: Theme.Spacing.medium) {
-          lead(summary)
-          trailing(summary)
-            .fixedSize(horizontal: true, vertical: false)
+      #if os(macOS)
+        if showsActions, summary.answersInline, case .approval = card.kind, !card.needsBrowser,
+          phase == .pending || isFailed, dynamicTypeSize == .large, layoutWidth != .compact
+        {
+          MacApprovalSummaryRow(row: self, summary: summary, codeFont: MessageCodeFont())
+        } else {
+          adaptiveRow(summary)
         }
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          lead(summary)
-          HStack(spacing: Theme.Spacing.small) {
-            Spacer(minLength: 0)
-            trailing(summary)
-          }
-        }
-      }
+      #else
+        adaptiveRow(summary)
+      #endif
       DecisionRequesterLine(card: card)
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("\(idPrefix)decision-row-\(card.id)")
+  }
+
+  private func adaptiveRow(_ summary: DecisionSummary) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: Theme.Spacing.medium) {
+        lead(summary)
+        trailing(summary)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+        lead(summary)
+        HStack(spacing: Theme.Spacing.small) {
+          Spacer(minLength: 0)
+          trailing(summary)
+        }
+      }
+    }
   }
 
   private func lead(_ summary: DecisionSummary) -> some View {
