@@ -104,7 +104,7 @@
       private var rules: [NSRect] = []
       private var naturalWidths: [CGFloat] = []
       private var laidOutWidth: CGFloat?
-      private var headerHeight: CGFloat = 0
+      private(set) var headerHeight: CGFloat = 0
       private var headerFill = NSColor.clear
       private var border = NSColor.separatorColor
 
@@ -113,6 +113,12 @@
       }
 
       override var isFlipped: Bool { true }
+
+      /// The expanded grid scrolls the header sideways with the columns and pins it vertically.
+      func installPinnedHeader(_ header: NSView) {
+        addSubview(header)
+        for field in fields.prefix(table?.header.count ?? 0) { header.addSubview(field) }
+      }
 
       func show(_ table: MarkdownTable, style: MessageTextStyle) {
         guard self.table != table || self.style != style else { return }

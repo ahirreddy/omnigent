@@ -346,8 +346,8 @@
       #expect(await screen.waitUntil { FileManager.default.fileExists(atPath: csv.path) })
       #expect(try String(contentsOf: csv, encoding: .utf8) == "Name,Value\nCold grid,120\n")
       try screen.click(point("expand"))
-      #expect(screen.activeWindow !== screen.window)
-      try screen.clickControl(at: screen.controlFrames.count - 1)
+      #expect(screen.activeWindow is MacExpandedMarkdownTable)
+      try screen.press(keyCode: 53, characters: "\u{1b}")
       #expect(screen.activeWindow === screen.window)
     }
   }

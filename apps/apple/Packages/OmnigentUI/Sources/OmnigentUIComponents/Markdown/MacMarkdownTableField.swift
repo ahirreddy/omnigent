@@ -9,7 +9,7 @@
     }
 
     fileprivate var openURL: ((URL) -> Void)? {
-      (unsafe superview as? MacMarkdownTable.Cells)?.openURL
+      (unsafe enclosingScrollView?.documentView as? MacMarkdownTable.Cells)?.openURL
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {

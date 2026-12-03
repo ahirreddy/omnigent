@@ -22,7 +22,9 @@ struct MarkdownTableControls {
 
     func updateNSView(_ view: MessageTableControlsView, context: Context) {
       view.table = table
-      view.onExpand = { isExpanded = true }
+      view.onExpand = { [weak view, values = context.environment] in
+        if view?.presentNativeTable(in: values) != true { isExpanded = true }
+      }
       view.direction = context.environment.layoutDirection
       view.showsExpand = !isExpanded
     }

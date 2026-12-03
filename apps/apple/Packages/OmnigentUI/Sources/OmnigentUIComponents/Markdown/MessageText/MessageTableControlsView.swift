@@ -95,11 +95,21 @@
       }
     }
 
+    func presentNativeTable(in values: EnvironmentValues?) -> Bool {
+      guard let parent = unsafe window, let table, let values,
+        values.layoutDirection == .leftToRight, values.dynamicTypeSize == .large,
+        MacMarkdownTable.supports(table)
+      else { return false }
+      parent.beginSheet(MacExpandedMarkdownTable(table: table, values: values, owner: parent))
+      return true
+    }
+
     @objc private func openTable() {
       if let onExpand {
         onExpand()
         return
       }
+      if presentNativeTable(in: environment?.values) { return }
       guard let table, let parent = unsafe window else { return }
       let sheet = NSWindow()
       let content = ExpandedTable(table: table) { [weak parent, weak sheet] in

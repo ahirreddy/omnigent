@@ -148,7 +148,11 @@
       #expect(view.activeWindow !== view.window)
       #expect(try view.shows("Name"))
       #expect(try view.shows("Size"))
-      try view.clickControl(at: view.controlFrames.count - 1)
+      let done = try #require(
+        view.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "markdown.table.done"
+        })
+      try view.click(done)
       #expect(view.activeWindow === view.window)
     }
 
