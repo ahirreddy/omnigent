@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -48,6 +49,75 @@
       #expect(centers.count == 1, "\(controls)")
       let tallest = try #require(controls.map(\.height).max())
       #expect(tallest <= Theme.Control.target + 1, "\(controls)")
+    }
+
+    @Test("Expanded tool output keeps selection, scrolls both axes and copies the newest result")
+    func boundedToolOutput() throws {
+      let domain = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: domain))
+      defer { defaults.removePersistentDomain(forName: domain) }
+      defaults.set(true, forKey: codeBlockWordWrapKey)
+      func result(_ text: String) -> some View {
+        ToolFieldsBody(input: [], output: text)
+          .defaultAppStorage(defaults)
+          .frame(maxHeight: .infinity, alignment: .top)
+      }
+      let first = "🐈\t" + String(repeating: "long line ", count: 45)
+      let output = ([first] + (1...72).map { "line \($0)" }).joined(separator: "\n")
+      let screen = OffscreenWindow(result(output), width: 280, height: 700)
+      defer { screen.close() }
+      let panel = try #require(
+        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+      let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
+      let text = panel.textView
+      let visible = panel.scroll.contentView
+      #expect(text.string == output && text.isSelectable && !text.isEditable)
+      #expect(panel.frame.height < text.frame.height)
+      #expect(abs(text.frame.width - visible.bounds.width) < 1)
+      try screen.click(header.wrapButton)
+      #expect(!defaults.bool(forKey: codeBlockWordWrapKey))
+      #expect(text.frame.width > 2 * visible.bounds.width)
+      #expect(text.frame.width < CGFloat(first.utf16.count) * 32)
+      visible.scroll(to: CGPoint(x: 120, y: 90))
+      #expect(visible.bounds.minX > 0 && visible.bounds.minY > 0)
+      try screen.click(header.wrapButton)
+      #expect(visible.bounds.minX == 0 && header.wrapsLines)
+      let selection = NSRange(location: 0, length: 2)
+      text.setSelectedRange(selection)
+      let updated = output + "\u{301}\ncomplete"
+      screen.host.rootView = result(updated)
+      screen.settle()
+      #expect(screen.allViews.contains(panel) && text.string == updated)
+      #expect(text.selectedRange() == selection)
+      text.copy(nil)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == "🐈")
+      try screen.click(header.copyButton)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == updated)
+      #expect(header.copyButton.accessibilityLabel() == "Copied")
+      screen.host.rootView = result("different\nresult")
+      screen.settle()
+      #expect(text.selectedRange().length == 0 && text.string == "different\nresult")
+    }
+
+    @Test("A short bounded block fits its source, including a final empty line")
+    func boundedHeight() throws {
+      let screen = OffscreenWindow(
+        CodeBlockView(code: "let x = 1", language: "swift", maxLines: 12),
+        width: 150, height: 500)
+      defer { screen.close() }
+      let panel = try #require(
+        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+      let header = try #require(panel.subviews.compactMap { $0 as? MessageCodeHeaderView }.first)
+      let firstHeight = panel.height(for: 150)
+      #expect(header.copyButton.imagePosition == .imageOnly)
+      let container = try #require(unsafe panel.textView.textContainer)
+      let laidOut = container.containerSize
+      _ = panel.height(for: 60)
+      #expect(container.containerSize == laidOut)
+      screen.host.rootView = CodeBlockView(code: "let x = 1\n", language: "swift", maxLines: 12)
+      screen.settle()
+      #expect(panel.height(for: 150) > firstHeight)
+      #expect(panel.textView.string == "let x = 1\n")
     }
 
     @Test("copying from a narrow header still copies the code")

@@ -281,6 +281,32 @@
     }
   }
   extension ToolRowTitleTests {
+    @Test("Opening a shell result mounts a selectable code panel only for its expanded row")
+    func expandedShellResult() throws {
+      let output = (1...60).map { "line \($0)" }.joined(separator: "\n")
+      let entry = ToolEntry(
+        call: call("Bash", arguments: #"{"command":"pwd"}"#),
+        result: Row(id: "result", role: .tool, text: output))
+      let cell = TranscriptTableShellCell(style: .init(environment: .init()), folds: .init())
+      let screen = mount(cell, width: 320)
+      defer { screen.close() }
+      cell.show(row(.execution(entry)), version: 0, width: 320)
+      #expect(!screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
+      cell.layoutSubtreeIfNeeded()
+      screen.settle()
+      try screen.click(cell.header.toggle)
+      try #require(cell.header.expanded)
+      let panel = try #require(
+        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+      #expect(panel.textView.string == output)
+      #expect(
+        panel.scroll.contentSize.height > 0
+          && panel.textView.frame.height > panel.scroll.contentSize.height)
+      try screen.click(cell.header.toggle)
+      #expect(
+        !cell.header.expanded && !screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
+    }
+
     @Test("The native header paints the current command and timing alongside its disclosure")
     func headerMetadata() throws {
       let cell = TranscriptTableShellCell(

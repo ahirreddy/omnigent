@@ -309,7 +309,23 @@ struct CodeBlockView: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.markdownBlockIsOpen) private var isOpen
 
+  @Environment(\.layoutDirection) private var direction
+
   var body: some View {
+    #if os(macOS)
+      if let maxLines, direction == .leftToRight {
+        MacBoundedCodeBlock(
+          code: code, language: language, maxLines: maxLines, wraps: $wrapsLines,
+          isOpen: isOpen, codeFont: MessageCodeFont())
+      } else {
+        codeBlock
+      }
+    #else
+      codeBlock
+    #endif
+  }
+
+  private var codeBlock: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: Theme.Spacing.small) {
         Text(verbatim: CodeLanguageName.label(for: language))

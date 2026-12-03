@@ -10,8 +10,9 @@
     let wrapButton: NSButton
     let downloadButton: NSButton
     let copyButton: MessageHoverButton
-    private let code: String
-    private let language: String?
+    private var code: String
+    private var language: String?
+    private let languageLabel: NSTextField?
     private let palette: MessageTextPalette
     private var reset: Task<Void, Never>?
     /// Wrap was turned on or off.
@@ -26,7 +27,10 @@
       }
     }
 
-    init(language: String?, code: String, palette: MessageTextPalette) {
+    init(language: String?, code: String, palette: MessageTextPalette, showsLanguage: Bool = false)
+    {
+      languageLabel =
+        showsLanguage ? NSTextField(labelWithString: CodeLanguageName.label(for: language)) : nil
       self.code = code
       self.language = language
       self.palette = palette
@@ -59,6 +63,13 @@
       for button in [wrapButton, downloadButton] { button.contentTintColor = palette.secondary }
       showWrap()
       showCopied(false)
+      if let languageLabel {
+        languageLabel.font = labelFont
+        languageLabel.textColor = palette.secondary
+        languageLabel.lineBreakMode = .byTruncatingTail
+        languageLabel.maximumNumberOfLines = 1
+        addSubview(languageLabel)
+      }
       addSubview(wrapButton)
       addSubview(downloadButton)
       addSubview(copyButton)
@@ -87,16 +98,42 @@
       let target = Theme.Control.target
       let top = ((bounds.height - target) / 2).rounded()
       var trailing = bounds.maxX - Theme.Spacing.medium
+      if let languageLabel {
+        let remaining =
+          bounds.width - 2 * Theme.Spacing.medium - 2 * target - 3 * Theme.Spacing.small
+        let compact =
+          remaining < languageLabel.intrinsicContentSize.width
+          + copyButton.attributedTitle.size().width
+          + (copyButton.image?.size.width ?? 0) + Theme.Spacing.extraSmall
+        let position: NSControl.ImagePosition = compact ? .imageOnly : .imageLeading
+        if copyButton.imagePosition != position { copyButton.imagePosition = position }
+      }
       for button in [copyButton, downloadButton, wrapButton] {
         // Copy is as wide as its icon, the gap and its title, unrounded, as SwiftUI lays it out.
         let content =
-          button === copyButton
+          button === copyButton && button.imagePosition != .imageOnly
           ? (button.image?.size.width ?? 0) + Theme.Spacing.extraSmall
             + button.attributedTitle.size().width : 0
         let width = max(target, content)
         button.frame = CGRect(x: trailing - width, y: top, width: width, height: target)
         trailing -= width + Theme.Spacing.small
       }
+      if let languageLabel {
+        let height = languageLabel.intrinsicContentSize.height
+        languageLabel.frame = CGRect(
+          x: Theme.Spacing.medium, y: ((bounds.height - height) / 2).rounded(),
+          width: max(0, trailing - Theme.Spacing.medium), height: height)
+      }
+    }
+
+    /// Reused and streaming blocks keep their controls and copy the current source.
+    func setContent(code: String, language: String?) {
+      guard self.code != code || self.language != language else { return }
+      self.code = code
+      self.language = language
+      languageLabel?.stringValue = CodeLanguageName.label(for: language)
+      reset?.cancel()
+      showCopied(false)
     }
 
     @objc private func toggleWrap() {

@@ -102,7 +102,7 @@ nonisolated extension MessageTextBuilder {
         lineBreak: .byTruncatingTail, spacesUnderGlyphs: false, isPlaceholder: true),
       in: context)
     let font = palette.codeFont
-    let colored = highlighted(code, language: language, font: font)
+    let colored = palette.highlighted(code, language: language, plain: codeIsPlain)
     let lines = Self.lineRanges(in: colored.string)
     for (index, range) in lines.enumerated() {
       let isLast = index == lines.count - 1
@@ -117,22 +117,6 @@ nonisolated extension MessageTextBuilder {
     }
   }
 
-  /// `code` in the code font, colored as ``CodeHighlightCache`` colors it.
-  private func highlighted(_ code: String, language: String?, font: PlatformFont)
-    -> NSMutableAttributedString
-  {
-    let colored = NSMutableAttributedString(
-      string: code, attributes: [.font: font, .foregroundColor: palette.text])
-    guard !codeIsPlain, CodeHighlighting.supports(language) else { return colored }
-    for span in CodeSpanCache.shared.spans(code, language: language) {
-      let range = NSRange(location: span.range.lowerBound, length: span.range.count)
-      // A span past the end would raise; the tokenizer's spans stay inside the code.
-      guard range.location >= 0, NSMaxRange(range) <= colored.length else { continue }
-      colored.addAttribute(.foregroundColor, value: palette.color(span.token), range: range)
-    }
-    return colored
-  }
-
   /// Each line of `text`, without its line break, in UTF-16 offsets.
   static func lineRanges(in text: String) -> [NSRange] {
     var ranges: [NSRange] = []
@@ -143,6 +127,24 @@ nonisolated extension MessageTextBuilder {
       location += length + 1
     }
     return ranges
+  }
+}
+
+nonisolated extension MessageTextPalette {
+  /// `code` in the code font, colored as ``CodeHighlightCache`` colors it.
+  func highlighted(_ code: String, language: String?, plain: Bool)
+    -> NSMutableAttributedString
+  {
+    let colored = NSMutableAttributedString(
+      string: code, attributes: [.font: codeFont, .foregroundColor: text])
+    guard !plain, CodeHighlighting.supports(language) else { return colored }
+    for span in CodeSpanCache.shared.spans(code, language: language) {
+      let range = NSRange(location: span.range.lowerBound, length: span.range.count)
+      // A span past the end would raise; the tokenizer's spans stay inside the code.
+      guard range.location >= 0, NSMaxRange(range) <= colored.length else { continue }
+      colored.addAttribute(.foregroundColor, value: color(span.token), range: range)
+    }
+    return colored
   }
 }
 
