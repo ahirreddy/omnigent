@@ -9,6 +9,45 @@
   @testable import OmnigentUITestSupport
 
   extension InspectorWorkspaceTests {
+    @Test("Independent workspace windows keep their own Files table and selection")
+    func separateFilesWindows() async throws {
+      let source = SampleWorkspaceDataSource()
+      let firstTree = FileTreeModel(source: source)
+      let otherTree = FileTreeModel(source: source)
+      await firstTree.loadRoot()
+      await otherTree.loadRoot()
+      func make(_ host: WorkspaceHost, tree: FileTreeModel) -> OffscreenWindow<AnyView> {
+        workspacePanel(host) { _ in
+          var slots = WorkspaceSlots.filled
+          slots.files = AnyView(FileTreeView(model: tree, source: source, actions: .none))
+          return slots
+        }
+      }
+      let firstHost = WorkspaceHost()
+      let otherHost = WorkspaceHost()
+      let first = make(firstHost, tree: firstTree)
+      let other = make(otherHost, tree: otherTree)
+      defer {
+        first.close()
+        other.close()
+      }
+      await first.settleTasks()
+      await other.settleTasks()
+      let left = try #require(first.workspaceFilesTable)
+      let right = try #require(other.workspaceFilesTable)
+      #expect(left !== right)
+      left.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+      right.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+      let firstID = try #require(firstTree.selection)
+      let otherID = try #require(otherTree.selection)
+      #expect(firstID != otherID)
+      firstHost.tab = .agents
+      await first.settleTasks()
+      #expect(other.workspaceFilesTable === right && otherTree.selection == otherID)
+      firstHost.tab = .files
+      await first.settleTasks()
+      #expect(first.workspaceFilesTable === left && firstTree.selection == firstID)
+    }
     @Test("A retained Files host receives fresh slot content and independent environment changes")
     func filesEnvironment() throws {
       let host = WorkspaceHost()

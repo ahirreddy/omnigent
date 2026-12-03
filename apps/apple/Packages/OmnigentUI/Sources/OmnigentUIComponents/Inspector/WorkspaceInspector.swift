@@ -51,7 +51,7 @@ public struct WorkspaceInspector: View {
         retainsFiles: slots.showsWorkspaceFiles && slots.files != nil, commands: commands,
         sections: slots.openNew?() ?? [], isMaximized: maximized?.wrappedValue == true,
         heading: showsDocument ? nil : label(for: shownTab),
-        panel: content
+        panel: macPanel
       )
       .environment(\.conversationActions, actions)
     #else
@@ -89,6 +89,13 @@ public struct WorkspaceInspector: View {
       .environment(\.conversationActions, actions)
     #endif
   }
+
+  #if os(macOS)
+    private var macPanel: AnyView {
+      if !showsDocument, shownTab == .files, let files = slots.files { return files }
+      return AnyView(content)
+    }
+  #endif
 
   /// Shows a fixed tab, setting aside any open file or diff.
   private func select(_ item: InspectorTab) {
