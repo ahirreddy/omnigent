@@ -268,6 +268,28 @@ public nonisolated enum AccountFormInput {
     return nil
   }
 
+  static func request(
+    username: String, password: String, confirmation: String,
+    requiresInvite: Bool, invite: String?
+  ) -> AccountCreationRequest? {
+    guard
+      canSubmit(
+        username: username, password: password, confirmation: confirmation,
+        requiresInvite: requiresInvite, invite: invite)
+    else { return nil }
+    let kind: AccountCreationRequest.Kind
+    if requiresInvite {
+      guard let invite else { return nil }
+      kind = .invited(token: invite)
+    } else {
+      kind = .firstAdmin
+    }
+    return AccountCreationRequest(
+      kind: kind,
+      credentials: AccountCredentials(
+        username: normalizedUsername(username), password: password))
+  }
+
   /// Whether Create Account is enabled.
   /// - Parameters:
   ///   - username: The username.

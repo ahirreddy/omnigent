@@ -6,21 +6,30 @@ public import SwiftUI
 /// Usernames are lowercased as typed, as the server stores them. The passwords are cleared once
 /// submitted and when the form goes away, and never logged.
 public struct CreateAccountView: View {
+  static let usernameHint =
+    "Lowercase letters, digits, dots, hyphens and underscores, or an email address."
+  static let invalidInviteMessage = "That isn\u{2019}t an invite link."
+
   private let server: ServerIdentity
   private let form: AccountForm
   private let banner: AuthBanner?
   private let isSubmitting: Bool
   private let actions: AuthActions
 
-  @State private var inviteLink = ""
-  @State private var username = ""
-  @State private var password = ""
-  @State private var confirmation = ""
-  @FocusState private var focus: Field?
+  #if os(macOS)
+    private let initialInvite: String
+  #else
+    @State private var inviteLink = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var confirmation = ""
+    @FocusState private var focus: Field?
 
-  private enum Field: Hashable {
-    case invite, username, password, confirmation
-  }
+    private enum Field: Hashable {
+      case invite, username, password, confirmation
+    }
+
+  #endif
 
   /// Creates the form.
   /// - Parameters:
@@ -39,7 +48,11 @@ public struct CreateAccountView: View {
     self.banner = banner
     self.isSubmitting = isSubmitting
     self.actions = actions
-    _inviteLink = State(initialValue: inviteLink ?? "")
+    #if os(macOS)
+      initialInvite = inviteLink ?? ""
+    #else
+      _inviteLink = State(initialValue: inviteLink ?? "")
+    #endif
   }
 
   private var isInvited: Bool { form == .register }
@@ -57,104 +70,111 @@ public struct CreateAccountView: View {
       if let banner {
         AuthBannerView(banner, title: "Couldn\u{2019}t create the account", retry: actions.retry)
       }
-      fields
+      #if os(macOS)
+        MacCreateAccountForm(
+          serverURL: server.baseUrl, invited: isInvited, initialInvite: initialInvite,
+          isSubmitting: isSubmitting, actions: actions)
+      #else
+        fields
+      #endif
     } buttons: {
-      AuthButton(
-        title: "Sign In Instead", kind: .cancel, identifier: "auth.sign-in-instead",
-        action: { actions.showAccountForm(.signIn) })
-      AuthButton(
-        title: isSubmitting ? "Creating\u{2026}" : "Create Account", kind: .primary,
-        isBusy: isSubmitting, identifier: "auth.create-account", action: submit
-      )
-      .disabled(!canSubmit)
+      #if os(macOS)
+        EmptyView()
+      #else
+        AuthButton(
+          title: "Sign In Instead", kind: .cancel, identifier: "auth.sign-in-instead",
+          action: { actions.showAccountForm(.signIn) })
+        AuthButton(
+          title: isSubmitting ? "Creating\u{2026}" : "Create Account", kind: .primary,
+          isBusy: isSubmitting, identifier: "auth.create-account", action: submit
+        )
+        .disabled(!canSubmit)
+      #endif
     }
-    .defaultFocus($focus, isInvited ? .invite : .username)
-    .onDisappear {
+    #if !os(macOS)
+      .defaultFocus($focus, isInvited ? .invite : .username)
+      .onDisappear {
+        password = ""
+        confirmation = ""
+      }
+    #endif
+  }
+
+  #if !os(macOS)
+    private var inviteToken: String? {
+      isInvited ? actions.inviteToken(inviteLink) : nil
+    }
+
+    private var canSubmit: Bool {
+      !isSubmitting
+        && AccountFormInput.canSubmit(
+          username: username, password: password, confirmation: confirmation,
+          requiresInvite: isInvited, invite: inviteToken)
+    }
+
+    private var fields: some View {
+      VStack(alignment: .leading, spacing: 12) {
+        if isInvited {
+          LabeledField(label: "Invite link") {
+            TextField(
+              "Invite link", text: $inviteLink,
+              prompt: Text(verbatim: "https://omnigent.example.com/register?invite=\u{2026}")
+            )
+            .textContentType(.URL)
+            .focused($focus, equals: .invite)
+            .onSubmit { focus = .username }
+            .accessibilityIdentifier("auth.invite-link")
+          }
+          if !inviteLink.isEmpty && inviteToken == nil {
+            FieldMessage(text: Self.invalidInviteMessage, isError: true)
+          }
+        }
+        LabeledField(label: "Username") {
+          TextField("Username", text: $username)
+            .textContentType(.username)
+            .focused($focus, equals: .username)
+            .onChange(of: username) { _, newValue in
+              let lowered = newValue.lowercased()
+              if lowered != newValue { username = lowered }
+            }
+            .onSubmit { focus = .password }
+            .accessibilityIdentifier("auth.new-username")
+        }
+        FieldMessage(
+          text: Self.usernameHint,
+          isError: false)
+        LabeledField(label: "Password") {
+          SecureField("Password", text: $password)
+            .textContentType(.newPassword)
+            .focused($focus, equals: .password)
+            .onSubmit { focus = .confirmation }
+            .accessibilityIdentifier("auth.new-password")
+        }
+        LabeledField(label: "Confirm password") {
+          SecureField("Confirm password", text: $confirmation)
+            .textContentType(.newPassword)
+            .focused($focus, equals: .confirmation)
+            .onSubmit(submit)
+            .accessibilityIdentifier("auth.confirm-password")
+        }
+        if let problem = AccountFormInput.problem(password: password, confirmation: confirmation) {
+          FieldMessage(text: problem, isError: true)
+        }
+      }
+      .disabled(isSubmitting)
+    }
+
+    private func submit() {
+      guard !isSubmitting,
+        let request = AccountFormInput.request(
+          username: username, password: password, confirmation: confirmation,
+          requiresInvite: isInvited, invite: inviteToken)
+      else { return }
       password = ""
       confirmation = ""
+      actions.createAccount(request)
     }
-  }
-
-  private var inviteToken: String? {
-    isInvited ? actions.inviteToken(inviteLink) : nil
-  }
-
-  private var canSubmit: Bool {
-    !isSubmitting
-      && AccountFormInput.canSubmit(
-        username: username, password: password, confirmation: confirmation,
-        requiresInvite: isInvited, invite: inviteToken)
-  }
-
-  private var fields: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if isInvited {
-        LabeledField(label: "Invite link") {
-          TextField(
-            "Invite link", text: $inviteLink,
-            prompt: Text(verbatim: "https://omnigent.example.com/register?invite=\u{2026}")
-          )
-          .textContentType(.URL)
-          .focused($focus, equals: .invite)
-          .onSubmit { focus = .username }
-          .accessibilityIdentifier("auth.invite-link")
-        }
-        if !inviteLink.isEmpty && inviteToken == nil {
-          FieldMessage(text: "That isn\u{2019}t an invite link.", isError: true)
-        }
-      }
-      LabeledField(label: "Username") {
-        TextField("Username", text: $username)
-          .textContentType(.username)
-          .focused($focus, equals: .username)
-          .onChange(of: username) { _, newValue in
-            let lowered = newValue.lowercased()
-            if lowered != newValue { username = lowered }
-          }
-          .onSubmit { focus = .password }
-          .accessibilityIdentifier("auth.new-username")
-      }
-      FieldMessage(
-        text: "Lowercase letters, digits, dots, hyphens and underscores, or an email address.",
-        isError: false)
-      LabeledField(label: "Password") {
-        SecureField("Password", text: $password)
-          .textContentType(.newPassword)
-          .focused($focus, equals: .password)
-          .onSubmit { focus = .confirmation }
-          .accessibilityIdentifier("auth.new-password")
-      }
-      LabeledField(label: "Confirm password") {
-        SecureField("Confirm password", text: $confirmation)
-          .textContentType(.newPassword)
-          .focused($focus, equals: .confirmation)
-          .onSubmit(submit)
-          .accessibilityIdentifier("auth.confirm-password")
-      }
-      if let problem = AccountFormInput.problem(password: password, confirmation: confirmation) {
-        FieldMessage(text: problem, isError: true)
-      }
-    }
-    .disabled(isSubmitting)
-  }
-
-  private func submit() {
-    guard canSubmit else { return }
-    let kind: AccountCreationRequest.Kind
-    if isInvited {
-      guard let token = inviteToken else { return }
-      kind = .invited(token: token)
-    } else {
-      kind = .firstAdmin
-    }
-    let request = AccountCreationRequest(
-      kind: kind,
-      credentials: AccountCredentials(
-        username: AccountFormInput.normalizedUsername(username), password: password))
-    password = ""
-    confirmation = ""
-    actions.createAccount(request)
-  }
+  #endif
 }
 
 /// A form field with its label above, as the sign-in screens lay fields out.

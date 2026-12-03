@@ -290,7 +290,13 @@
       #expect(spy.log == ["form signIn"], "\(screen.controlFrames)")
       let busy = hosted(form: .createAdmin, isSubmitting: true, spy: spy)
       defer { busy.close() }
-      #expect(try busy.shows("Creating\u{2026}"))
+      let create = try #require(
+        busy.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "auth.create-account"
+        })
+      #expect(create.title == "Creating\u{2026}" && !create.isEnabled)
+      #expect(
+        busy.allViews.contains { $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor })
       #expect(busy.fields.allSatisfy { !$0.isEnabled })
     }
   }

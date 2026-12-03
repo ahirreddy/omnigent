@@ -27,17 +27,17 @@
 
   extension MacPasswordForm {
     final class Form: NSView, NSTextFieldDelegate {
-      private let username = NSTextField()
-      private let password = NSSecureTextField()
-      private let usernameLabel = NSTextField(labelWithString: String(localized: "Username"))
-      private let passwordLabel = NSTextField(labelWithString: String(localized: "Password"))
+      private let username = MacCredentialField(
+        String(localized: "Username"), identifier: "auth.username", contentType: .username)
+      private let password = MacCredentialField(
+        String(localized: "Password"), identifier: "auth.password", contentType: .password)
       private let invite = NSTextField(labelWithString: String(localized: "Have an invite?"))
       private let register = NSButton(
         title: String(localized: "Create an account"), target: nil, action: nil)
-      private let cancel = NSButton(
-        title: String(localized: "Use Another Server"), target: nil, action: nil)
-      private let signIn = NSButton(title: String(localized: "Sign In"), target: nil, action: nil)
-      private var progress: NSProgressIndicator?
+      private let footer = MacCredentialFooter(
+        primary: String(localized: "Sign In"), busyTitle: String(localized: "Signing In\u{2026}"),
+        primaryID: "auth.sign-in", cancel: String(localized: "Use Another Server"),
+        cancelID: "auth.cancel")
       private var input: MacPasswordForm?
       private var compact = false
       private var enabled = true
@@ -49,25 +49,16 @@
 
       override init(frame: CGRect) {
         super.init(frame: frame)
-        configureCredentialFields()
-        for (button, identifier, action) in [
-          (register, "auth.show-register", #selector(openRegistration)),
-          (cancel, "auth.cancel", #selector(leaveServer)),
-          (signIn, "auth.sign-in", #selector(submit)),
-        ] {
-          button.target = self
-          button.action = action
-          button.setAccessibilityIdentifier(identifier)
-          button.cell?.setAccessibilityIdentifier(identifier)
-          addSubview(button)
-        }
-        for button in [cancel, signIn] {
-          button.bezelStyle = .rounded
-          button.controlSize = .large
-          button.keyEquivalentModifierMask = []
-        }
-        signIn.keyEquivalent = "\r"
-        cancel.keyEquivalent = "\u{1b}"
+        username.install(in: self, delegate: self)
+        password.install(in: self, delegate: self)
+        footer.submit = { [weak self] in self?.submit() }
+        footer.leave = { [weak self] in self?.leaveServer() }
+        addSubview(footer)
+        register.target = self
+        register.action = #selector(openRegistration)
+        register.setAccessibilityIdentifier("auth.show-register")
+        register.cell?.setAccessibilityIdentifier("auth.show-register")
+        addSubview(register)
         register.bezelStyle = .inline
         register.isBordered = false
         register.attributedTitle = NSAttributedString(
@@ -83,38 +74,12 @@
         addSubview(invite)
       }
 
-      private func configureCredentialFields() {
-        username.contentType = .username
-        password.contentType = .password
-        for (field, label, identifier) in [
-          (username, usernameLabel, "auth.username"), (password, passwordLabel, "auth.password"),
-        ] {
-          label.font = .systemFont(
-            ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
-          label.setAccessibilityElement(false)
-          label.cell?.setAccessibilityElement(false)
-          field.bezelStyle = .roundedBezel
-          field.usesSingleLineMode = true
-          field.placeholderString = label.stringValue
-          field.delegate = self
-          field.setAccessibilityLabel(label.stringValue)
-          field.cell?.setAccessibilityLabel(label.stringValue)
-          field.setAccessibilityIdentifier(identifier)
-          field.cell?.setAccessibilityIdentifier(identifier)
-          addSubview(label)
-          addSubview(field)
-        }
-      }
-
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let window = unsafe window, username.isEnabled, window.firstResponder === window
-        else { return }
-        window.initialFirstResponder = username
-        if window.isKeyWindow { window.makeFirstResponder(username) }
+        unsafe username.focusInitially(in: window)
       }
 
       func update(
@@ -124,32 +89,15 @@
         let previous = input
         if let previous, previous.serverURL != new.serverURL {
           clearPassword()
-          setText("", in: username)
+          username.replace("")
         }
         input = new
         self.enabled = enabled
         let editable = enabled && !new.isSubmitting
-        for control in [username, password, register] as [NSControl]
+        for control in [username.field, password.field, register] as [NSControl]
         where control.isEnabled != editable { control.isEnabled = editable }
-        cancel.isEnabled = enabled
-        if previous?.isSubmitting != new.isSubmitting {
-          signIn.title =
-            new.isSubmitting
-            ? String(localized: "Signing In\u{2026}") : String(localized: "Sign In")
-          if new.isSubmitting {
-            let spinner = NSProgressIndicator()
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.setAccessibilityElement(false)
-            addSubview(spinner)
-            spinner.startAnimation(nil)
-            progress = spinner
-          } else {
-            progress?.stopAnimation(nil)
-            progress?.removeFromSuperview()
-            progress = nil
-          }
-        }
+        footer.update(
+          busy: new.isSubmitting, enabled: enabled, compact: compact, direction: direction)
         if self.compact != compact || userInterfaceLayoutDirection != direction
           || previous?.isSubmitting != new.isSubmitting
         {
@@ -161,34 +109,19 @@
         refreshSubmit()
       }
 
-      private func text(in field: NSTextField) -> String {
-        field.currentEditor()?.string ?? field.stringValue
-      }
-
-      private func setText(_ text: String, in field: NSTextField) {
-        if let editor = field.currentEditor() {
-          if let textView = editor as? NSTextView, textView.hasMarkedText() {
-            textView.unmarkText()
-          }
-          editor.string = text
-          editor.selectedRange = NSRange(location: text.utf16.count, length: 0)
-        }
-        field.stringValue = text
-      }
-
-      func clearPassword() { setText("", in: password) }
+      func clearPassword() { password.replace("") }
 
       private func refreshSubmit() {
         let allowed =
           enabled
           && CredentialsInput.canSubmit(
-            username: text(in: username),
-            password: text(in: password), isSubmitting: input?.isSubmitting != false)
-        if signIn.isEnabled != allowed { signIn.isEnabled = allowed }
+            username: username.text,
+            password: password.text, isSubmitting: input?.isSubmitting != false)
+        if footer.primary.isEnabled != allowed { footer.primary.isEnabled = allowed }
       }
 
       func controlTextDidBeginEditing(_ notification: Notification) {
-        if let editor = username.currentEditor() as? NSTextView {
+        if let editor = username.field.currentEditor() as? NSTextView {
           editor.isAutomaticSpellingCorrectionEnabled = false
           editor.isAutomaticTextReplacementEnabled = false
         }
@@ -204,32 +137,23 @@
         }
         guard enabled, let input else { return true }
         switch CredentialsInput.returnStep(
-          fromPassword: control === password, username: text(in: username),
-          password: text(in: password), isSubmitting: input.isSubmitting)
+          fromPassword: control === password.field, username: username.text,
+          password: password.text, isSubmitting: input.isSubmitting)
         {
         case .submit: submit()
-        case .focusPassword: unsafe window?.makeFirstResponder(password)
-        case .focusUsername: unsafe window?.makeFirstResponder(username)
+        case .focusPassword: unsafe window?.makeFirstResponder(password.field)
+        case .focusUsername: unsafe window?.makeFirstResponder(username.field)
         case .none: break
         }
         return true
       }
 
-      override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if enabled, event.charactersIgnoringModifiers == ".",
-          event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
-        {
-          leaveServer()
-          return true
-        }
-        return super.performKeyEquivalent(with: event)
-      }
-
-      @objc private func submit() {
-        guard enabled, let input, (username.currentEditor() as? NSTextView)?.hasMarkedText() != true
+      private func submit() {
+        guard enabled, let input,
+          (username.field.currentEditor() as? NSTextView)?.hasMarkedText() != true
         else { return }
-        let user = text(in: username)
-        let secret = text(in: password)
+        let user = username.text
+        let secret = password.text
         guard
           CredentialsInput.canSubmit(
             username: user, password: secret, isSubmitting: input.isSubmitting)
@@ -237,11 +161,11 @@
         let credentials = AccountCredentials(username: user, password: secret)
         clearPassword()
         refreshSubmit()
-        unsafe window?.makeFirstResponder(password)
+        unsafe window?.makeFirstResponder(password.field)
         input.actions.submitCredentials(credentials)
       }
 
-      @objc private func leaveServer() {
+      private func leaveServer() {
         clearPassword()
         refreshSubmit()
         input?.actions.cancel()
@@ -265,15 +189,9 @@
       max(invite.intrinsicContentSize.height, register.intrinsicContentSize.height)
     }
     private var actionsTop: CGFloat {
-      usernameLabel.intrinsicContentSize.height + username.intrinsicContentSize.height
-        + passwordLabel.intrinsicContentSize.height
-        + password.intrinsicContentSize.height + 2 * AuthMetrics.fieldSpacing + 12 + 2
-        * AuthMetrics.sectionSpacing + inviteHeight
+      username.height + password.height + 12 + 2 * AuthMetrics.sectionSpacing + inviteHeight
     }
-    var formHeight: CGFloat {
-      actionsTop + signIn.intrinsicContentSize.height
-        + (compact ? 10 + cancel.intrinsicContentSize.height : 0)
-    }
+    var formHeight: CGFloat { actionsTop + footer.height }
 
     private func arrangeControls() {
       let width = bounds.width
@@ -284,16 +202,10 @@
         CGRect(
           x: rtl ? width - offset - itemWidth : offset, y: top, width: itemWidth, height: height)
       }
-      var top: CGFloat = 0
-      for (label, field) in [(usernameLabel, username), (passwordLabel, password)] {
-        label.alignment = rtl ? .right : .left
-        label.frame = CGRect(x: 0, y: top, width: width, height: label.intrinsicContentSize.height)
-        field.frame = CGRect(
-          x: 0, y: label.frame.maxY + AuthMetrics.fieldSpacing, width: width,
-          height: field.intrinsicContentSize.height)
-        top = field.frame.maxY + 12
-      }
-      let inviteY = password.frame.maxY + AuthMetrics.sectionSpacing
+      username.place(top: 0, width: width, direction: userInterfaceLayoutDirection)
+      password.place(
+        top: username.height + 12, width: width, direction: userInterfaceLayoutDirection)
+      let inviteY = password.field.frame.maxY + AuthMetrics.sectionSpacing
       let linkWidth = min(width, register.intrinsicContentSize.width)
       let labelWidth = max(0, min(width - linkWidth - 4, invite.intrinsicContentSize.width))
       invite.frame = rect(
@@ -303,22 +215,7 @@
         fromLeading: labelWidth + 4,
         top: inviteY + (inviteHeight - register.intrinsicContentSize.height) / 2, width: linkWidth,
         height: register.intrinsicContentSize.height)
-      let primary = signIn.intrinsicContentSize
-      let secondary = cancel.intrinsicContentSize
-      let extra: CGFloat = input?.isSubmitting == true ? 20 : 0
-      let primaryWidth = compact ? width : min(width, primary.width + 12 + extra)
-      let cancelWidth =
-        compact ? width : min(max(0, width - primaryWidth - 10), secondary.width + 12)
-      signIn.frame = rect(
-        fromLeading: width - primaryWidth, top: actionsTop, width: primaryWidth,
-        height: primary.height)
-      cancel.frame = rect(
-        fromLeading: compact ? 0 : width - primaryWidth - 10 - cancelWidth,
-        top: compact ? signIn.frame.maxY + 10 : actionsTop, width: cancelWidth,
-        height: secondary.height)
-      progress?.frame = rect(
-        fromLeading: width - primaryWidth / 2 - primary.width / 2 - 8,
-        top: actionsTop + (primary.height - 12) / 2, width: 12, height: 12)
+      footer.frame = CGRect(x: 0, y: actionsTop, width: width, height: footer.height)
     }
   }
 #endif

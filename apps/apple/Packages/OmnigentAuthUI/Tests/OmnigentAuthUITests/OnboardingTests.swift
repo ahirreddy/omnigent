@@ -107,6 +107,18 @@ struct RecentStatusTests {
 }
 
 struct AccountFormTests {
+  @Test func creationRequestUsesTheValidatedAccountKindAndNormalizedUsername() {
+    func request(invited: Bool, token: String?) -> AccountCreationRequest? {
+      AccountFormInput.request(
+        username: "  Member  ", password: "sample input", confirmation: "sample input",
+        requiresInvite: invited, invite: token)
+    }
+    #expect(request(invited: true, token: nil) == nil)
+    #expect(request(invited: true, token: "sample")?.kind == .invited(token: "sample"))
+    let admin = request(invited: false, token: nil)
+    #expect(admin?.kind == .firstAdmin && admin?.credentials.username == "member")
+  }
+
   @Test func usernamesAreTrimmedAndLowercased() {
     #expect(AccountFormInput.normalizedUsername("  Ada.L ") == "ada.l")
   }
