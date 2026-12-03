@@ -32,6 +32,7 @@ public final class ServerWindowRegistry {
   @ObservationIgnored private let reportIssue: DesktopIssueReporter
   @ObservationIgnored private var lastUnreadTotal = 0
   @ObservationIgnored private var routeHandlers: [UUID: (DeepLinkRoute) -> Void] = [:]
+  @ObservationIgnored var attachments: [UUID: ServerWindowAttachment.Reference] = [:]
   /// The windows' Settings pages, for Omnigent > Settings and the menu bar.
   @ObservationIgnored let settingsPages = WindowSettingsPages()
 

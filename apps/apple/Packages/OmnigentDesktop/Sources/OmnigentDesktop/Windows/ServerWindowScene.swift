@@ -101,11 +101,13 @@ struct ServerWindowModifier: ViewModifier {
   let onRoute: (DeepLinkRoute) -> Void
 
   @Environment(\.openWindow) private var openWindow
-  @Environment(\.appearsActive) private var appearsActive
 
   func body(content: Content) -> some View {
     let registry = desktop.registry
     content
+      .background(
+        ServerWindowAttachment(instance: id.instance, registry: registry).frame(width: 0, height: 0)
+      )
       .focusedSceneValue(\.serverWindow, FocusedServerWindow(id: id, actions: actions))
       .onAppear {
         // Routes reach the window through the registry, not an observed redraw that can be missed.
@@ -119,9 +121,6 @@ struct ServerWindowModifier: ViewModifier {
       .onChange(of: isReady) { report() }
       .onChange(of: viewedSessionID) { report() }
       .onChange(of: unreadCount) { report() }
-      .onChange(of: appearsActive, initial: true) {
-        registry.setKey(id.instance, isKey: appearsActive)
-      }
   }
 
   private func report() {

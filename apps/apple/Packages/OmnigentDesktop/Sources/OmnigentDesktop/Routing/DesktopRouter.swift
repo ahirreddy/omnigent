@@ -135,7 +135,7 @@ public final class DesktopRouter {
       return
     }
     front.page.setShown(toggling ? !front.page.isShown() : true)
-    if let entry = registry.entry(front.instance) { openWindow?(entry.id) }
+    if let entry = registry.entry(front.instance) { present(entry.id) }
   }
 
   /// Shows Settings in the server window `instance`, bringing it forward; with no such window,
@@ -148,7 +148,7 @@ public final class DesktopRouter {
       return
     }
     page.setShown(true)
-    openWindow?(entry.id)
+    present(entry.id)
   }
 
   private func drain() {
@@ -257,7 +257,7 @@ public final class DesktopRouter {
         return
       }
       registry.deliver(route, to: instance)
-      openWindow?(entry.id)
+      present(entry.id)
     case .openKnownServer:
       guard let serverURL = known[origin] else {
         reportIssue(.routingFailed("no known URL for \(origin)"))
@@ -275,6 +275,12 @@ public final class DesktopRouter {
       }
       rememberServer(serverURL)
       openNewWindow(serverURL, route: route)
+    }
+  }
+
+  private func present(_ id: ServerWindowID) {
+    if registry.attachments[id.instance]?.attachment?.present() != true {
+      openWindow?(id)
     }
   }
 

@@ -15,7 +15,7 @@
     init() { DesktopSideEffects.reset() }
 
     /// A window's content whose state a test changes by swapping the root view.
-    private struct Content: View {
+    struct Content: View {
       let id: Binding<ServerWindowID>
       let desktop: DesktopController
       var isReady = false
