@@ -142,7 +142,7 @@ final class AppServices {
     tabPersistence = Self.openTabs(
       directory: defaults.string(forKey: Self.tabsDirectoryKey), isDemo: isDemo, logger: logger,
       applicationSupport: applicationSupportTabs)
-    desktop.registry.windowDidClose = { [weak self] instance in self?.windowClosed(instance) }
+    observeWorkspaceLifetime()
   }
 
   /// The saved tabs under Application Support.
@@ -201,6 +201,7 @@ final class AppServices {
   /// - Parameter window: The window's instance.
   func windowClosed(_ window: UUID) {
     windowTabCommands[window] = nil
+    windowWorkspaces[window]?.tabRestoration.stop()
     guard !isTerminating else { return }
     windowWorkspaces[window] = nil
     tabPersistence?.windowClosed(window)

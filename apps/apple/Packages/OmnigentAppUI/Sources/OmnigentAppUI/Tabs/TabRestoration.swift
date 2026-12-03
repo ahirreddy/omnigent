@@ -15,119 +15,31 @@ struct TabRestoration: ViewModifier {
   /// Applies the window's saved page (unless the host already chose one) once bound.
   let restored: @MainActor (SidebarDestination?) -> Void
 
-  private struct Scope: Equatable {
-    var server: String
-    var viewerID: String
-    var confirmedSingleUser: Bool
+  @State private var bound: TabRestorationBinding.Scope?
+  #if os(macOS)
+    @Environment(\.windowOwnsTabRestoration) private var windowOwnsTabRestoration
+  #endif
+
+  @ViewBuilder func body(content: Content) -> some View {
+    #if os(macOS)
+      if windowOwnsTabRestoration { content } else { restoring(content) }
+    #else
+      restoring(content)
+    #endif
   }
 
-  @State private var bound: Scope?
-
-  /// The connected server, or the one whose saved sessions show offline.
-  private var scope: Scope? {
-    let connection = session.connection
-    if let server = connection.connectedServer {
-      return Scope(
-        server: server.baseUrl, viewerID: server.userId,
-        confirmedSingleUser: server.mode == .localSingleUser)
-    }
-    guard let server = connection.savedListServerURL, server == connection.shownServerURL,
-      let viewer = connection.savedListViewerID
-    else { return nil }
-    return Scope(server: server, viewerID: viewer, confirmedSingleUser: false)
-  }
-
-  func body(content: Content) -> some View {
-    content
-      .onChange(of: scope, initial: true) { bind() }
+  private func restoring(_ content: Content) -> some View {
+    let binding = TabRestorationBinding(session: session, context: context, restored: restored)
+    return
+      content
+      .onChange(of: binding.scope, initial: true) {
+        var current = bound
+        binding.bind(&current)
+        bound = current
+      }
       .onChange(of: session.tabs.liveSessionIDs, initial: true) { _, wanted in
         session.keepOpen(wanted)
       }
-  }
-
-  private func bind() {
-    // Offline and then connected to the same server keeps its tabs.
-    guard let scope else {
-      if session.connection.showsSessions {
-        unbind()
-        bound = nil
-      }
-      return
-    }
-    guard scope != bound else { return }
-    let server = scope.server
-    let viewer = scope.viewerID
-    let tabs = session.tabs
-    let browser = context.browser
-    let window = context.window
-    let persistence = context.persistence
-    let remoteBrowsers = session.remoteBrowsers
-    let adopted = persistence?.adoptSingleUserHistory(
-      server: server, viewerID: viewer, confirmed: scope.confirmedSingleUser)
-    if let old = bound, old.server == server, old.viewerID == viewer {
-      if adopted == true { tabs.restoreUntouchedGroups() }
-      bound = scope
-      return
-    }
-    if let old = tabs.savedTabAccount, old.server != server || old.viewer != viewer {
-      unbind()
-    }
-    tabs.savedTabAccount = (server, viewer)
-    tabs.willClose = { tab in
-      Self.closeRemoteTab(
-        Self.closePage(of: tab, in: browser, persistence: persistence),
-        in: remoteBrowsers, persistence: persistence)
-    }
-    tabs.pageInUse = { [weak browser] id in browser?.isPageShown(id, outside: window) ?? false }
-    browser?.attach(window: window, tabs: tabs)
-    browser?.attachDesignRequests(window: window, outbox: session.designOutbox)
-    bound = scope
-    restored(persistence.flatMap { register($0, for: scope) })
-  }
-
-  private func unbind() {
-    let tabs = session.tabs
-    guard let old = tabs.savedTabAccount else { return }
-    tabs.onChange = nil
-    tabs.shareTabs = nil
-    tabs.loadSaved = nil
-    tabs.onRemove = nil
-    context.persistence?.unregister(
-      window: context.window, server: old.server, keepRecord: true, viewerID: old.viewer)
-    tabs.reset()
-    tabs.savedTabAccount = nil
-  }
-
-  private func register(_ persistence: TabPersistence, for scope: Scope) -> SidebarDestination? {
-    let server = scope.server
-    let viewer = scope.viewerID
-    let tabs = session.tabs
-    let browser = context.browser
-    let window = context.window
-    let remoteBrowsers = session.remoteBrowsers
-    let saved = persistence.claim(window: window, server: server, viewerID: viewer)
-    tabs.loadSaved = {
-      persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewer)
-    }
-    tabs.onRemove = { persistence.removeSessions($0, server: server, viewerID: viewer) }
-    let session = session
-    persistence.register(
-      window: window, server: server, viewerID: viewer,
-      snapshot: { try Self.state(tabs, session: session, browser: browser) },
-      group: { sessionID in
-        Self.groupState(sessionID, of: tabs, session: session, browser: browser)
-      })
-    let release: @MainActor (AppTab) -> Void = { [weak persistence] tab in
-      if case .remoteBrowser(let sessionID, let tabID) = tab.content {
-        remoteBrowsers?.detach(sessionID: sessionID, tabID: tabID)
-      } else {
-        _ = Self.closePage(of: tab, in: browser, persistence: persistence)
-      }
-    }
-    persistence.connectTabs(
-      tabs, window: window, server: server, viewerID: viewer, release: release)
-    tabs.restoreUntouchedGroups()
-    return saved
   }
 
   /// Saves each window's view, refreshing cached titles and browser states for edited groups.

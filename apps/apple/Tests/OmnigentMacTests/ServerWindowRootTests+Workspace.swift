@@ -43,6 +43,11 @@ extension ServerWindowRootTests {
     screen.host.rootView = AnyView(Color.clear)
     await screen.settleTasks()
     #expect(registry.entry(instance)?.isReady == false)
+    first.tabs.agentHeldSessions = ["demo-design"]
+    #expect(try await waitFor { first.openSessionIDs.contains("demo-design") })
+    first.tabs.agentHeldSessions = []
+    #expect(try await waitFor { !first.openSessionIDs.contains("demo-design") })
+    #expect(first.tabs.current === tabs)
     screen.host.rootView = root()
     try #require(try await waitFor { registry.entry(instance)?.isReady == true })
     #expect(sessions.count == 1)
@@ -52,6 +57,49 @@ extension ServerWindowRootTests {
     #expect(first.connection.conversation("demo-notes")?.composer.text == "Unsent draft")
 
     try await checkDetachedLinkAndClose(screen, root: root, scratch: scratch, instance: instance)
+  }
+
+  @Test func quittingRestoresEachWindowsOwnTabs() async throws {
+    let scratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
+    defer { scratch.remove() }
+    let url = URL(string: ServerSession.demoServerURL)
+    let first = WindowBinding(ServerWindowID(serverURL: url))
+    let second = WindowBinding(ServerWindowID(serverURL: url))
+    let notes = OffscreenWindow(Host(binding: first, services: scratch.services))
+    let design = OffscreenWindow(Host(binding: second, services: scratch.services))
+    defer {
+      notes.close()
+      design.close()
+    }
+    let registry = scratch.desktop.registry
+    registry.deliver(.conversation(sessionID: "demo-notes"), to: first.id.instance)
+    registry.deliver(.conversation(sessionID: "demo-design"), to: second.id.instance)
+    try #require(
+      try await waitFor { registry.entry(first.id.instance)?.viewedSessionID == "demo-notes" })
+    try #require(
+      try await waitFor { registry.entry(second.id.instance)?.viewedSessionID == "demo-design" })
+    let old = try #require(scratch.services.workspace(for: first.id.instance).session?.tabs.current)
+    try arrange(old)
+    let snapshot = old.snapshot
+    scratch.services.willTerminate()
+    notes.window.close()
+    design.window.close()
+
+    let desktop = scratch.isolation.makeDesktop()
+    let reopened = scratch.isolation.makeServices(
+      desktop: desktop, launchArguments: ["-OmnigentDemo"])
+    let other = OffscreenWindow(Host(binding: second, services: reopened))
+    defer { other.close() }
+    let original = OffscreenWindow(Host(binding: first, services: reopened))
+    defer { original.close() }
+    let restored = desktop.registry
+    try #require(
+      try await waitFor { restored.entry(first.id.instance)?.viewedSessionID == "demo-notes" })
+    try #require(
+      try await waitFor { restored.entry(second.id.instance)?.viewedSessionID == "demo-design" })
+    let tabs = try #require(reopened.workspace(for: first.id.instance).session?.tabs.current)
+    #expect(tabs.splitState == old.splitState)
+    #expect(tabs.snapshot.tabs.map(\.id) == snapshot.tabs.map(\.id))
   }
 
   private func arrange(_ tabs: TabStore) throws {

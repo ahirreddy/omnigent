@@ -86,6 +86,7 @@ struct ServerWindowRoot: View {
       tabContext: services.tabContext(for: id.instance, settings: settings),
       serverSwitching: serverSwitching(session, openSettingsAt: .settingsPage(settings))
     )
+    .windowRestoresTabs()
     .modifier(HostManagerPresentation(server: isReady ? id.serverURL : nil))
     .environment(\.useThisMachine, useThisMachine)
     .remoteHostLaunching(
@@ -135,6 +136,7 @@ struct ServerWindowRoot: View {
   /// Creates the window's session once and binds its sign-in to the window.
   /// - Returns: The window's session.
   private func start() -> ServerSession {
+    defer { services.restoreTabs(in: id.instance) }
     if let session = workspace.session {
       if !configured { configure(session) }
       configured = true

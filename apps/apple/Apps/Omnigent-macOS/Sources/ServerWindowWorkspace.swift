@@ -8,11 +8,17 @@ import SwiftUI
 /// The live workspace belonging to one server window across content-host replacements.
 @Observable
 final class ServerWindowWorkspace {
+  @ObservationIgnored let tabRestoration = WindowTabRestoration()
+  @ObservationIgnored var attached = false
   let composerFocus = MacWorkspaceComposerFocus()
   var session: ServerSession?
   var selection: SidebarDestination?
   let settings = SettingsNavigator()
   var showsCoreDebug = false
+
+  func restorePage(_ saved: SidebarDestination?) {
+    session?.restoreTabPage(saved, current: selection) { selection = $0 }
+  }
 }
 
 extension ServerWindowRoot {
@@ -58,5 +64,26 @@ extension ServerWindowRoot {
   var selection: SidebarDestination? {
     get { workspace.selection }
     nonmutating set { workspace.selection = newValue }
+  }
+}
+
+extension AppServices {
+  func observeWorkspaceLifetime() {
+    desktop.registry.windowDidAttach = { [weak self] id in
+      guard let self else { return }
+      workspace(for: id).attached = true
+      restoreTabs(in: id)
+    }
+    desktop.registry.windowDidClose = { [weak self] instance in self?.windowClosed(instance) }
+  }
+
+  /// The window and its session may arrive in either order.
+  func restoreTabs(in id: UUID) {
+    let owner = workspace(for: id)
+    guard owner.attached, let session = owner.session else { return }
+    let context = tabContext(for: id, settings: owner.settings)
+    owner.tabRestoration.start(session: session, context: context) { [weak owner] saved in
+      owner?.restorePage(saved)
+    }
   }
 }

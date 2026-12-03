@@ -34,6 +34,8 @@ public final class ServerWindowRegistry {
   @ObservationIgnored private var lastUnreadTotal = 0
   @ObservationIgnored private var routeHandlers: [UUID: (DeepLinkRoute) -> Void] = [:]
   @ObservationIgnored private var mountedContent: [UUID: UUID] = [:]
+  /// Called when a new AppKit window is attached to its workspace.
+  @ObservationIgnored public var windowDidAttach: (UUID) -> Void = { _ in }
   /// Runs when AppKit closes the server window, including while its content is unmounted.
   @ObservationIgnored public var windowDidClose: (UUID) -> Void = { _ in }
   @ObservationIgnored private(set) var windows: [UUID: AppKitServerWindow] = [:]
@@ -110,6 +112,7 @@ public final class ServerWindowRegistry {
     guard windows[instance]?.window !== window else { return }
     let owner = AppKitServerWindow(window, instance: instance, registry: self)
     windows[instance] = owner
+    windowDidAttach(instance)
     owner.reportFocus()
   }
 

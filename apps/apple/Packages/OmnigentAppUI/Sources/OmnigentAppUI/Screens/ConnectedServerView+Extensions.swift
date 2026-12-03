@@ -36,7 +36,7 @@ extension ConnectedServerView {
   /// The window's saved page applies unless the host already chose one (a deep link, a new
   /// window for a session).
   func restore(_ saved: SidebarDestination?) {
-    if selectionBinding.wrappedValue == nil, let saved { selectionBinding.wrappedValue = saved }
-    session.tabs.show(selectionBinding.wrappedValue)
+    let selection = selectionBinding
+    session.restoreTabPage(saved, current: selection.wrappedValue) { selection.wrappedValue = $0 }
   }
 }
