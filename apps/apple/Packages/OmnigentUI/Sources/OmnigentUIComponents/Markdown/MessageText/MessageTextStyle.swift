@@ -38,10 +38,12 @@ nonisolated struct MessageTextStyle: Hashable, Sendable {
   var ramp: TypeRamp
   var code: MessageCodeFont
   var isDark: Bool
+  var isRightToLeft: Bool
   var link: Color.Resolved
   /// A sent prompt's leading command (``PromptCommand``), in the composer's tint.
   var accent: Color.Resolved
   var codeSurface: Color.Resolved
+  var tableColors: MessageTableColors
   var hover: Color.Resolved
   var border: Color.Resolved
   /// The display's pixels per point, which SwiftUI rounds a line's baseline to.
@@ -61,12 +63,14 @@ nonisolated struct MessageTextStyle: Hashable, Sendable {
     self.code = code
     scale = environment.displayScale
     isDark = environment.colorScheme == .dark
+    isRightToLeft = environment.layoutDirection == .rightToLeft
     func resolved(_ color: ThemeColor) -> Color.Resolved {
       color.resolve(in: environment).resolve(in: environment)
     }
     link = resolved(.link)
     accent = resolved(.controlTint)
     codeSurface = resolved(.codeSurface)
+    tableColors = MessageTableColors(environment: environment)
     hover = resolved(.hover)
     border = resolved(.border)
   }

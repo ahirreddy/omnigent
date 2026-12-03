@@ -93,6 +93,7 @@ nonisolated final class MessageBlockMark: NSObject {
     /// The band a code block's language label and Copy button sit on.
     case codeHeader
     case codeLine(isLast: Bool)
+    case tableToolbar(MessageTableColors, rightToLeft: Bool)
     case tableRow(isHeader: Bool, isLast: Bool, width: CGFloat)
     case rule
   }
@@ -102,7 +103,10 @@ nonisolated final class MessageBlockMark: NSObject {
   /// The block's leading edge.
   let indent: CGFloat
 
-  init(block: Int, role: Role, indent: CGFloat) {
+  let tableColumns: MessageTableColumns?
+
+  init(block: Int, role: Role, indent: CGFloat, tableColumns: MessageTableColumns? = nil) {
+    self.tableColumns = tableColumns
     self.block = block
     self.role = role
     self.indent = indent

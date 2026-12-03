@@ -13,7 +13,7 @@ nonisolated extension MessageTextBuilder {
   fileprivate mutating func appendTopLevel(
     _ block: MarkdownBlock, after previous: MarkdownBlock?, isLast: Bool
   ) {
-    pendingGap += TypeRamp.spacing(above: block, after: previous)
+    pendingGap += ramp.spacing(above: block, after: previous)
     if isLast {
       tailStart = output.length
       codeIsPlain = lastBlockIsOpen

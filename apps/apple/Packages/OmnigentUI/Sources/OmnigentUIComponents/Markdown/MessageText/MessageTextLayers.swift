@@ -1,4 +1,5 @@
 import QuartzCore
+import SwiftUI
 
 #if os(macOS)
   import AppKit
@@ -30,6 +31,8 @@ extension MessageTextShape {
         x: 0, y: MessageTextBuilder.codeHeaderHeight, width: rect.width, height: 1)
       rule.backgroundColor = palette.separator.cgColor
       layer.sublayers = [header, rule]
+    case .table(let table):
+      return table.layer()
     case .image(let image, let rect):
       layer.frame = rect
       layer.contents = image
@@ -44,6 +47,31 @@ extension MessageTextShape {
         layer.cornerRadius = 1.5
       }
     }
+    return layer
+  }
+}
+
+extension MessageTableBackdrop {
+  fileprivate func layer() -> CALayer {
+    let layer = CALayer()
+    layer.frame = self.frame
+    layer.cornerRadius = MessageTextMetrics.tableCardRadius
+    layer.backgroundColor = self.colors.card.cgColor
+    layer.borderColor = self.colors.border.cgColor
+    layer.borderWidth = 1
+    let grid = CALayer()
+    grid.frame = self.grid.offsetBy(dx: -self.frame.minX, dy: -self.frame.minY)
+    grid.cornerRadius = MessageTextMetrics.tableGridRadius
+    grid.masksToBounds = true
+    grid.borderWidth = 1
+    grid.borderColor = self.colors.border.cgColor
+    grid.backgroundColor = self.colors.grid.cgColor
+    let header = CALayer()
+    header.frame = CGRect(
+      x: 0, y: 0, width: grid.bounds.width, height: self.headerBottom - self.gridTop)
+    header.backgroundColor = self.colors.header.cgColor
+    grid.addSublayer(header)
+    layer.addSublayer(grid)
     return layer
   }
 }

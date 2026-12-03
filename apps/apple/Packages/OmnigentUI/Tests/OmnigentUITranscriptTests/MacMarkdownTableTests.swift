@@ -44,23 +44,32 @@
       var code = AttributedString("inline code")
       code.inlinePresentationIntent = .code
       let table = MarkdownTable(
-        header: ["Empty", "Code", "Mixed"].map { AttributedString($0) },
+        header: ["Empty", "Code", "Repository or workspace responsible for this update"].map {
+          AttributedString($0)
+        },
         rows: [[AttributedString(""), code, AttributedString("東京 👩🏽‍💻\nsecond line")]],
         alignments: [.leading, .center, .trailing])
-      let window = OffscreenWindow(MacMarkdownTable(table: table), width: 400, height: 160)
+      let window = OffscreenWindow(MacMarkdownTable(table: table), width: 760, height: 160)
       defer { window.close() }
       let scroll = try #require(window.allViews.compactMap { $0 as? MacMarkdownTable.Scroll }.first)
       let fields = scroll.cells.subviews.compactMap { $0 as? NSTextField }
       #expect(fields.count == 6)
+      #expect(scroll.cells.frame.width >= scroll.contentView.bounds.width)
+      #expect(fields[0].frame.minX == MessageTextMetrics.large)
+      #expect(abs(fields[2].frame.maxX + MessageTextMetrics.large - scroll.cells.frame.width) < 1)
+      #expect(fields[4].fittingSize.width > fields[0].fittingSize.width + 8)
+      #expect(abs(fields[0].frame.width - fields[1].frame.width) < 1)
+      #expect(fields[2].frame.width > fields[0].frame.width)
       for column in 0..<3 {
         let cells = [fields[column], fields[column + 3]]
         let fitted = cells.map { $0.fittingSize.width.rounded(.up) }.max() ?? 0
         let width = min(MessageTableColumns.maximum, max(MessageTableColumns.minimum, fitted))
-        #expect(cells.allSatisfy { $0.frame.width == width })
+        #expect(cells[0].frame.width >= width - 1)
+        #expect(cells[0].frame.width == cells[1].frame.width)
       }
     }
 
-    @Test("A four-column timetable fits a narrow chat without hiding its last column")
+    @Test("A narrow timetable keeps the header unwrapped and its last column reachable")
     func narrowTable() throws {
       let table = MarkdownTable(
         header: ["Route", "Departure", "Arrival", "Changes"].map { AttributedString($0) },
@@ -73,7 +82,13 @@
         scroll.cells.subviews.compactMap { $0 as? NSTextField }.first {
           $0.stringValue == "Changes"
         })
-      #expect(last.frame.maxX == scroll.cells.frame.width)
+      #expect(last.usesSingleLineMode)
+      #expect(abs(last.frame.maxX + MessageTextMetrics.large - scroll.cells.frame.width) < 1)
+      var edge = scroll.contentView.bounds
+      edge.origin.x = scroll.cells.frame.width
+      scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(edge).origin)
+      scroll.reflectScrolledClipView(scroll.contentView)
+      window.settle()
       #expect(scroll.contentView.bounds.contains(last.frame))
     }
 
@@ -193,9 +208,9 @@
       let plain = MarkdownBlock.table(
         MarkdownTable(header: ["Title"], rows: [["Text"]], alignments: [.leading]))
       let grid = try #require(
-        cell.blockView(showing: plain, reusing: nil) as? TranscriptTableGridView)
-      #expect(cell.blockView(showing: plain, reusing: grid) === grid)
-      grid.show(plain, piece: 0, width: 20)
+        cell.blockView(showing: plain, piece: 0, width: 20, reusing: nil)
+          as? TranscriptTableGridView)
+      #expect(cell.blockView(showing: plain, piece: 0, width: 20, reusing: grid) === grid)
       grid.grid.scrollerStyle = .overlay
       let overlayHeight = grid.idealHeight
       grid.grid.scrollerStyle = .legacy
@@ -206,16 +221,16 @@
       link.link = URL(string: "https://example.com/guide")
       let linked = MarkdownBlock.table(
         MarkdownTable(header: ["Title"], rows: [[link]], alignments: [.leading]))
-      let hosted = cell.blockView(showing: linked, reusing: grid)
+      let hosted = cell.blockView(showing: linked, piece: 0, width: 20, reusing: grid)
       #expect(hosted is TranscriptTableBlockView)
       #expect(unsafe grid.superview == nil)
       environment.values?.layoutDirection = .rightToLeft
       #expect(style.refresh())
-      #expect(cell.blockView(showing: plain, reusing: hosted) === hosted)
+      #expect(cell.blockView(showing: plain, piece: 0, width: 20, reusing: hosted) === hosted)
       environment.values?.layoutDirection = .leftToRight
       environment.values?.dynamicTypeSize = .accessibility2
       style.refresh()
-      #expect(cell.blockView(showing: plain, reusing: hosted) === hosted)
+      #expect(cell.blockView(showing: plain, piece: 0, width: 20, reusing: hosted) === hosted)
     }
 
     @Test("Interactive links, workspace citations and inline math retain their Markdown controls")
@@ -293,6 +308,14 @@
         $0.isDescendant(of: block) && $0.accessibilityIdentifier().hasPrefix("markdown.table.")
       }
       #expect(buttons.count == 3)
+      let buttonFrames = buttons.map { $0.convert($0.bounds, to: block) }
+      let gridFrame = block.grid.convert(block.grid.bounds, to: block)
+      #expect(
+        buttonFrames.allSatisfy { $0.maxY <= gridFrame.minY - MessageTextMetrics.small })
+      #expect(abs((buttonFrames.map(\.maxX).max() ?? 0) - gridFrame.maxX) < 1)
+      #expect(gridFrame.minX == MessageTextMetrics.small)
+      #expect(block.gridContainer.layer?.borderWidth == 1 && block.layer?.borderWidth == 1)
+      #expect(block.gridContainer.layer?.masksToBounds == true)
       func point(_ id: String) throws -> CGPoint {
         let button = try #require(
           buttons.first { $0.accessibilityIdentifier() == "markdown.table.\(id)" })

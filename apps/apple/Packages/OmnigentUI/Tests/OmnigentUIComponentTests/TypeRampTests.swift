@@ -9,14 +9,18 @@ import Testing
 struct TypeRampTests {
   nonisolated static let bodies: [CGFloat] = [12, 13, 15, 17, 19, 24, 31]
 
-  @Test("headings step down to the body size, never below it", arguments: bodies)
+  @Test("chat headings follow all six web levels at the chosen reading size", arguments: bodies)
   func headings(body: CGFloat) {
     let ramp = TypeRamp(body: body)
-    let sizes = (1...4).map(ramp.heading)
-    #expect(sizes == sizes.sorted(by: >), "\(sizes)")
-    #expect(sizes.last == body)
-    #expect(ramp.heading(6) == body, "deeper levels use H4")
-    #expect(sizes.first ?? 0 >= body * 1.35)
+    let scales: [CGFloat] = [1.65, 1.4, 1.2, 1.05, 1, 1]
+    for (index, scale) in scales.enumerated() {
+      let size = body * scale
+      #expect(ramp.heading(index + 1) == size)
+      #expect(ramp.headingLineHeight(index + 1) == size * 1.35)
+    }
+    #expect(ramp.heading(0) == ramp.heading(1))
+    #expect(ramp.heading(7) == ramp.heading(6))
+    #expect(ramp.bodyLineHeight == body * 1.6)
   }
 
   @Test("code reads smaller than prose", arguments: bodies)
@@ -26,46 +30,32 @@ struct TypeRampTests {
     #expect(ramp.code >= body * 0.8)
   }
 
-  @Test("line heights and gaps sit on the platform's grid", arguments: bodies)
-  func grid(body: CGFloat) {
-    let ramp = TypeRamp(body: body)
-    let lines = [ramp.bodyLineHeight, ramp.codeLineHeight] + (1...4).map(ramp.headingLineHeight)
-    let gaps = [
-      TypeRamp.paragraphSpacing, TypeRamp.listSpacing, TypeRamp.headingAbove,
-      TypeRamp.headingBelow,
-    ]
-    for value in lines + gaps {
-      #expect(value.truncatingRemainder(dividingBy: TypeRamp.grid) == 0, "\(value)")
-    }
-    #expect(ramp.bodyLineHeight > body)
-    #expect((1...4).allSatisfy { ramp.headingLineHeight($0) >= ramp.heading($0) })
-  }
-
   @Test("the platform default keeps today's body size and line height")
   func platformDefault() {
     let ramp = TypeRamp(body: TypeRamp.defaultBody)
     #if os(macOS)
       #expect(ramp.body == 14)
       #expect(Theme.Typography.proseSize == 15, "the composer keeps its own size")
-      #expect(ramp.bodyLineHeight == 22)
-      #expect((1...4).map(ramp.heading) == [19.5, 17.5, 15.5, 14])
       #expect(ramp.code == 12)
     #else
       #expect(ramp.body == 17)
-      #expect(ramp.bodyLineHeight == 24)
       #expect(ramp.code == 15)
     #endif
   }
 
-  @Test("a heading has more space above it than below it")
-  func headingRhythm() {
+  @Test(
+    "heading margins use the heading's own em and collapse between adjacent headings",
+    arguments: bodies)
+  func headingRhythm(body: CGFloat) {
+    let ramp = TypeRamp(body: body)
     let paragraph = MarkdownBlock.paragraph(AttributedString("Text"))
-    let heading = MarkdownBlock.heading(level: 3, text: AttributedString("Title"))
-    #expect(TypeRamp.spacing(above: heading, after: nil) == 0)
-    #expect(TypeRamp.spacing(above: heading, after: paragraph) == TypeRamp.headingAbove)
-    #expect(TypeRamp.spacing(above: paragraph, after: heading) == TypeRamp.headingBelow)
-    #expect(TypeRamp.spacing(above: paragraph, after: paragraph) == TypeRamp.paragraphSpacing)
-    #expect(TypeRamp.headingAbove > TypeRamp.headingBelow)
+    let title = MarkdownBlock.heading(level: 1, text: AttributedString("Title"))
+    let subtitle = MarkdownBlock.heading(level: 3, text: AttributedString("Subtitle"))
+    #expect(ramp.spacing(above: title, after: nil) == 0)
+    #expect(ramp.spacing(above: title, after: paragraph) == ramp.heading(1) * 1.6)
+    #expect(ramp.spacing(above: subtitle, after: title) == ramp.heading(3) * 1.6)
+    #expect(ramp.spacing(above: paragraph, after: subtitle) == ramp.heading(3) * 0.6)
+    #expect(ramp.spacing(above: paragraph, after: paragraph) == TypeRamp.paragraphSpacing)
   }
 
   @Test("inline code takes the code size, keeping bold")

@@ -154,7 +154,7 @@
       let container = NSTextContainer(size: CGSize(width: width, height: 10_000_000))
       container.lineFragmentPadding = 0
       manager.textContainer = container
-      storage.textStorage?.setAttributedString(run.text)
+      storage.textStorage?.setAttributedString(run.text(for: width))
       return measure(manager, width: width, topInset: run.topInset)
     }
   }

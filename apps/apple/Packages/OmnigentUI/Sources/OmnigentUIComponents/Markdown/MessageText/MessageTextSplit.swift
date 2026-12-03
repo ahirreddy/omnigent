@@ -27,7 +27,7 @@ nonisolated struct MessageTextSplit {
       run = []
     }
     for (index, block) in blocks.enumerated() {
-      let gap = TypeRamp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
+      let gap = ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
       if Self.drawsAsText(block, ramp: ramp) {
         if run.isEmpty { runGap = gap }
         run.append(block)

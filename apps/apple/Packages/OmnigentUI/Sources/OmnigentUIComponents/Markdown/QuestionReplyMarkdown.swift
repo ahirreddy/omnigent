@@ -86,5 +86,5 @@ nonisolated extension TypeRamp {
   var questionQuote: CGFloat { (body * Self.questionQuoteScale).rounded() }
 
   /// A reply's quoted question's line height.
-  var questionQuoteLineHeight: CGFloat { Self.snapped(questionQuote * Self.headingLeading) }
+  var questionQuoteLineHeight: CGFloat { Self.snapped(questionQuote * 1.25) }
 }

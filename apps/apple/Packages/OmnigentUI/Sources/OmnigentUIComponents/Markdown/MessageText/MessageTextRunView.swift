@@ -55,7 +55,13 @@
 
     /// Shows `raster`, a drawing of this view's run; the controls it has no view for are made.
     func show(_ raster: MessageTextRaster) {
+      let widthChanged = self.raster.width != raster.width
       self.raster = raster
+      if widthChanged, let live, run.chrome.values.contains(.table) {
+        let selection = live.selectedRange
+        setSelectableText(in: live)
+        live.selectedRange = selection
+      }
       isReleased = false
       image.show(raster.surface, scale: raster.scale)
       refreshChrome()
@@ -172,6 +178,14 @@
       view.removeFromSuperview()
     }
 
+    private func setSelectableText(in view: MessageTextSelectionView) {
+      let text = NSMutableAttributedString(attributedString: run.text(for: raster.width))
+      let whole = NSRange(location: 0, length: text.length)
+      text.removeAttribute(.link, range: whole)
+      text.addAttribute(.foregroundColor, value: UIColor.clear, range: whole)
+      view.attributedText = text
+    }
+
     /// The run's text laid out as the raster lays it out, its glyphs and links' styling clear,
     /// so the selection draws over the drawing and links open from this view's taps.
     private func makeLive() -> MessageTextSelectionView {
@@ -182,11 +196,7 @@
       view.backgroundColor = .clear
       view.textContainerInset = UIEdgeInsets(top: raster.topInset, left: 0, bottom: 0, right: 0)
       view.textContainer.lineFragmentPadding = 0
-      let text = NSMutableAttributedString(attributedString: run.text)
-      let whole = NSRange(location: 0, length: text.length)
-      text.removeAttribute(.link, range: whole)
-      text.addAttribute(.foregroundColor, value: UIColor.clear, range: whole)
-      view.attributedText = text
+      setSelectableText(in: view)
       view.delegate = self
       view.resigned = { [weak self] in self?.endSelecting() }
       view.frame = CGRect(x: 0, y: 0, width: raster.width, height: bounds.height)
@@ -261,8 +271,8 @@
           if let controls = chromeViews[block] { built.append(controls) }
           built += item.children.dropFirst().map(element)
         case .table(let block):
-          built += item.children.map(element)
           if let controls = chromeViews[block] { built.append(controls) }
+          built += item.children.map(element)
         case .text:
           built.append(element(item))
           built += item.children.map(element)
@@ -313,7 +323,7 @@
       let container = NSTextContainer(size: CGSize(width: width, height: 10_000_000))
       container.lineFragmentPadding = 0
       manager.textContainer = container
-      storage.textStorage?.setAttributedString(run.text)
+      storage.textStorage?.setAttributedString(run.text(for: width))
       manager.ensureLayout(for: manager.documentRange)
       topInset = run.topInset
     }

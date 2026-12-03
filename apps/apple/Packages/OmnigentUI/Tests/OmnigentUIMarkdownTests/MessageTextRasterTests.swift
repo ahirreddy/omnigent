@@ -66,6 +66,24 @@
       #expect(!drawn.chromeFrames.isEmpty, "the code block's header has a place")
     }
 
+    @Test("Table toolbar and inset grid align with live selectable text at both widths")
+    func tableCard() throws {
+      let document = MessageTextFixture.document(
+        "| Name | State |\n| --- | --- |\n| Alpha | [Ready](https://example.com) |")
+      for width: CGFloat in [320, 550] {
+        let drawn = raster(document, width: width, scale: 2)
+        let live = MessageTextContentView(document: document)
+        let measured = live.measurement(for: width)
+        let buttonFrame = try #require(drawn.chromeFrames.values.first)
+        let link = try #require(drawn.links.first)
+        #expect(buttonFrame.maxX == width - MessageTextMetrics.small)
+        #expect(buttonFrame.maxY < link.rect.minY)
+        #expect(live.linkRects.first?.rect == link.rect && drawn.size.height == measured.height)
+        #expect(try alpha(at: CGPoint(x: 2, y: buttonFrame.midY), in: drawn) > 0)
+        #expect(try alpha(at: CGPoint(x: width - 16, y: link.rect.midY), in: drawn) > 0)
+      }
+    }
+
     @Test("Only cited glyphs offer Copy Path, including before a file is verified")
     func copyFileCitation() throws {
       let document = MessageTextFixture.document(

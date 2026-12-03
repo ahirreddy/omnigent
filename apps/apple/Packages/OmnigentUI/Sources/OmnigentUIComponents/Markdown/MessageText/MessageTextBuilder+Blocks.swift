@@ -151,11 +151,15 @@ nonisolated extension MessageTextPalette {
 // MARK: Tables
 
 nonisolated extension MessageTextBuilder {
-  /// A row per line, cells on tab stops, with room for the rules and the Copy menu.
+  /// Reserve the toolbar above the table, then put each selectable row on shared tab stops.
   mutating func table(_ table: MarkdownTable, in context: Context) {
     lastBlock += 1
     let block = lastBlock
     chrome[block] = .table(table)
+    let padding = MessageTextMetrics.small
+    let cellInset = MessageTableColumns.cellInset
+    tableToolbar(block, in: context)
+    hasWideBlocks = true
     // A grid's cells draw inline code at the body size.
     let header = table.header.map {
       inline($0, size: ramp.body, weight: .semibold, codeSize: ramp.body, color: context.color)
@@ -166,7 +170,7 @@ nonisolated extension MessageTextBuilder {
     let all = [header] + rows
     let columns = MessageTableColumns(
       widths: MessageTableColumns.widths(of: all), alignments: table.alignments,
-      indent: context.indent)
+      indent: context.indent + cellInset)
     let tab = NSAttributedString(string: "\t", attributes: [.font: palette.font(size: ramp.body)])
     for (index, cells) in all.enumerated() {
       let isHeader = index == 0
@@ -178,26 +182,45 @@ nonisolated extension MessageTextBuilder {
       }
       let rule: CGFloat = isLast ? 0 : 1
       let role = MessageBlockMark.Role.tableRow(
-        isHeader: isHeader, isLast: isLast, width: columns.width)
+        isHeader: isHeader, isLast: isLast, width: columns.width + 2 * cellInset)
       emit(
         Paragraph(
           content: content, lineHeight: ramp.bodyLineHeight,
           font: palette.font(size: ramp.body, weight: isHeader ? .semibold : .regular),
-          indent: context.indent, before: MessageTextMetrics.tableRowPadding,
+          indent: context.indent + cellInset, before: MessageTextMetrics.tableRowPadding,
           after: MessageTextMetrics.tableRowPadding + rule
-            + (isLast ? Self.tableControlsHeight : 0),
+            + (isLast ? padding : 0),
           tabs: columns.tabs,
-          mark: MessageBlockMark(block: block, role: role, indent: context.indent),
+          mark: MessageBlockMark(
+            block: block, role: role, indent: context.indent, tableColumns: columns),
           lineBreak: .byClipping), in: context)
     }
   }
+  private mutating func tableToolbar(_ block: Int, in context: Context) {
+    let padding = MessageTextMetrics.small
+    let font = palette.font(size: ramp.body)
+    emit(
+      Paragraph(
+        content: space(font),
+        lineHeight: MessageTextMetrics.tableControlsHeight + padding,
+        font: font,
+        indent: context.indent, after: padding,
+        mark: MessageBlockMark(
+          block: block,
+          role: .tableToolbar(palette.style.tableColors, rightToLeft: palette.style.isRightToLeft),
+          indent: context.indent),
+        spacesUnderGlyphs: false, isPlaceholder: true),
+      in: context)
+  }
+
 }
 
 /// Column widths and spacing shared by the selectable grid and the text renderer.
 nonisolated struct MessageTableColumns {
   static let minimum: CGFloat = 40
   static let maximum: CGFloat = 360
-  static let spacing = MessageTextMetrics.large
+  static let cellInset = MessageTextMetrics.small + MessageTextMetrics.large
+  static let spacing = 2 * MessageTextMetrics.large
   /// The widest table drawn as text; a wider one stays a grid that scrolls sideways.
   static let widest: CGFloat = 600
 
@@ -208,7 +231,14 @@ nonisolated struct MessageTableColumns {
   /// All columns and their gaps.
   let width: CGFloat
 
+  private let widths: [CGFloat]
+  private let alignments: [MarkdownAlignment]
+  private let indent: CGFloat
+
   init(widths: [CGFloat], alignments: [MarkdownAlignment], indent: CGFloat) {
+    self.widths = widths
+    self.alignments = alignments
+    self.indent = indent
     var tabs: [NSTextTab] = []
     var start = indent
     for (column, width) in widths.enumerated() {
@@ -224,6 +254,28 @@ nonisolated struct MessageTableColumns {
     if !leadsWithTab, !tabs.isEmpty { tabs.removeFirst() }
     self.tabs = tabs
     width = Self.totalWidth(for: widths)
+  }
+
+  /// Share a wide grid's space between its columns, keeping each cell wide enough for its text.
+  func tabs(filling lineWidth: CGFloat) -> [NSTextTab] {
+    let available = lineWidth - indent - Self.cellInset
+    guard available > width else { return tabs }
+    let fitted = Self.fittedWidths(widths, filling: available)
+    return Self(widths: fitted, alignments: alignments, indent: indent).tabs
+  }
+
+  /// The grid width includes the gaps between columns and excludes the outside padding.
+  static func fittedWidths(_ widths: [CGFloat], filling available: CGFloat) -> [CGFloat] {
+    guard !widths.isEmpty, available > totalWidth(for: widths) else { return widths }
+    var remaining = available - CGFloat(widths.count - 1) * spacing
+    var count = widths.count
+    var share = remaining / CGFloat(count)
+    for minimum in widths.sorted(by: >) where minimum > share {
+      remaining -= minimum
+      count -= 1
+      share = remaining / CGFloat(count)
+    }
+    return widths.map { max($0, share) }
   }
 
   static func totalWidth(for widths: [CGFloat]) -> CGFloat {

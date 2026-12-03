@@ -145,7 +145,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     drawnChrome = drawn
     surface = Self.draw(
       Drawing(fragments: fragments, shapes: collector.shapes, stamps: stamps),
-      size: CGSize(width: width, height: textHeight), scale: scale, style: style)
+      size: CGSize(width: width, height: size.height - run.topInset), scale: scale, style: style)
   }
 
   /// Lays `run` out on a TextKit stack of its own `width` wide, then draws it.
@@ -159,7 +159,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     container.lineFragmentPadding = 0
     manager.textContainer = container
     storage.textStorage?.setAttributedString(
-      linksStyled(run.text, links: run.links, style: style))
+      linksStyled(run.text(for: width), links: run.links, style: style))
     return MessageTextRaster(run, manager: manager, width: width, scale: scale, style: style)
   }
 
@@ -311,6 +311,8 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
       context.setStrokeColor(style.border)
       context.setLineWidth(1)
       context.strokePath()
+    case .table(let table):
+      table.draw(in: context)
     case .image(let image, let rect):
       drawImage(image, in: rect, context: context)
     case .fill(let rect, let fill):

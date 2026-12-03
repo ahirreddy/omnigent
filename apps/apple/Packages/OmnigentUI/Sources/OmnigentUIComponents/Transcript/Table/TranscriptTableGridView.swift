@@ -2,9 +2,49 @@
   import AppKit
   import SwiftUI
 
+  /// The scroll view redraws its own backing layer, so a plain view owns each panel.
+  class TranscriptTablePanel: NSView {
+    enum Surface { case card, grid }
+
+    private let surface: Surface
+    private var colors: MessageTableColors?
+
+    init(_ surface: Surface) {
+      self.surface = surface
+      super.init(frame: .zero)
+      wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func apply(_ colors: MessageTableColors) {
+      guard self.colors != colors else { return }
+      self.colors = colors
+      style(layer)
+    }
+
+    override func makeBackingLayer() -> CALayer {
+      let backing = super.makeBackingLayer()
+      style(backing)
+      return backing
+    }
+
+    private func style(_ layer: CALayer?) {
+      guard let colors, let layer else { return }
+      layer.cornerRadius =
+        surface == .card ? MessageTextMetrics.tableCardRadius : MessageTextMetrics.tableGridRadius
+      layer.masksToBounds = true
+      layer.borderWidth = 1
+      layer.backgroundColor = (surface == .card ? colors.card : colors.grid).cgColor
+      layer.borderColor = colors.border.cgColor
+    }
+  }
+
   /// A plain transcript table keeps its selectable grid when the measured row enters the window.
-  final class TranscriptTableGridView: NSView, TranscriptTableBlockSurface {
+  final class TranscriptTableGridView: TranscriptTablePanel, TranscriptTableBlockSurface {
     private let style: TranscriptTableTextStyle
+    let gridContainer = TranscriptTablePanel(.grid)
     let grid = MacMarkdownTable.Scroll(measurement: nil)
     private let controls: MessageTableControlsView
     private var width: CGFloat = 0
@@ -17,8 +57,9 @@
     init(style: TranscriptTableTextStyle) {
       self.style = style
       controls = MessageTableControlsView(environment: style.environment)
-      super.init(frame: .zero)
-      addSubview(grid)
+      super.init(.card)
+      addSubview(gridContainer)
+      gridContainer.addSubview(grid)
       addSubview(controls)
       grid.scrollerStyleChanged = { [weak self] in self?.sizeChanged?() }
     }
@@ -30,18 +71,29 @@
       guard case .table(let table) = block, let textStyle = style.style else { return }
       self.piece = piece
       self.width = width
+      apply(textStyle.tableColors)
+      gridContainer.apply(textStyle.tableColors)
       grid.cells.show(table, style: textStyle)
       controls.table = table
     }
 
     var idealHeight: CGFloat {
-      let gridHeight = grid.size(fitting: width).height
-      let band = Theme.Control.target
-      let gridFrame = NSRect(x: 0, y: 0, width: width, height: gridHeight)
-      let footerFrame = NSRect(x: 0, y: gridHeight, width: width, height: band)
-      if grid.frame != gridFrame { grid.frame = gridFrame }
-      if controls.frame != footerFrame { controls.frame = footerFrame }
-      return gridHeight + band
+      let inset = MessageTextMetrics.small
+      let innerWidth = max(0, width - 2 * inset)
+      let gridSize = grid.size(fitting: innerWidth)
+      let target = Theme.Control.target
+      let controlsWidth = min(
+        innerWidth, MarkdownTableControl.expand.frame(in: .zero, rightToLeft: false).maxX)
+      let rtl = style.environment.values?.layoutDirection == .rightToLeft
+      let controlsFrame = NSRect(
+        x: rtl ? inset : width - inset - controlsWidth, y: inset, width: controlsWidth,
+        height: target)
+      let gridFrame = NSRect(
+        origin: NSPoint(x: inset, y: controlsFrame.maxY + inset), size: gridSize)
+      if gridContainer.frame != gridFrame { gridContainer.frame = gridFrame }
+      if grid.frame != gridContainer.bounds { grid.frame = gridContainer.bounds }
+      if controls.frame != controlsFrame { controls.frame = controlsFrame }
+      return gridFrame.maxY + inset
     }
 
   }

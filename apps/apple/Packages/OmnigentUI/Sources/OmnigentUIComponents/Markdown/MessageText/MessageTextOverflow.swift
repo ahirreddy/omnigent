@@ -32,7 +32,7 @@ nonisolated struct MessageTextBlockSpan: Equatable {
       switch mark.role {
       case .codeHeader, .codeLine: kind = .code
       case .tableRow(_, _, let width): kind = .table(width: width)
-      case .rule: return
+      case .tableToolbar, .rule: return
       }
       if let span = spans[mark.block] {
         spans[mark.block]?.range = NSUnionRange(span.range, range)

@@ -23,14 +23,16 @@ nonisolated enum MessageTextMetrics {
   static let large: CGFloat = 16
   static let extraLarge: CGFloat = 24
   /// `MarkdownTableView.rowPadding`.
-  static let tableRowPadding: CGFloat = 10
+  static let tableRowPadding = small
+  static let tableCardRadius: CGFloat = 8
+  static let tableGridRadius: CGFloat = 6
   /// A code block's header band: a control's height and the padding around it, then a rule.
   static let codeHeaderHeight = controlTarget + 2 * extraSmall
   /// Inside a code block, around its code.
   static let codePadding = large
-  /// Under a table, its controls' row.
+  /// Height of the native table toolbar.
   static let tableControlsHeight = controlTarget
-  static let tableControlsWidth = max(120, 3 * controlTarget + 2 * extraSmall)
+  static let tableButtonWidth = 3 * controlTarget + 2 * extraSmall
   static let quoteBarWidth: CGFloat = 3
 }
 
@@ -38,6 +40,7 @@ nonisolated enum MessageTextMetrics {
 nonisolated enum MessageTextShape: Equatable {
   /// A code block: its rounded surface, header band and the rule under the header.
   case codeBlock(CGRect)
+  case table(MessageTableBackdrop)
   /// A rule, a table's rule or a quote's bar.
   case fill(CGRect, Fill)
   /// Typeset inline math, over its clear attachment.
@@ -70,6 +73,7 @@ nonisolated struct MessageTextLayerCollector {
   private(set) var chromeFrames: [Int: CGRect] = [:]
   /// Each table's rows, from the header's line to under the last row.
   private var tables: [Int: CGRect] = [:]
+  private var tableBackdrops: [Int: MessageTableBackdrop] = [:]
   /// The lowest point any layer or control reaches.
   private(set) var bottom: CGFloat = 0
 
@@ -86,7 +90,8 @@ nonisolated struct MessageTextLayerCollector {
               x: bar.leading, y: bar.top, width: MessageTextMetrics.quoteBarWidth,
               height: bar.bottom - bar.top), .quoteBar)
         }
-      } + fills + images
+      } + tableBackdrops.keys.sorted().compactMap { tableBackdrops[$0].map(MessageTextShape.table) }
+      + fills + images
   }
 
   mutating func add(_ fragment: NSTextLayoutFragment) {
@@ -175,22 +180,32 @@ nonisolated struct MessageTextLayerCollector {
       let middle = ((top + bottom) / 2).rounded(.down)
       fills.append(.fill(CGRect(x: mark.indent, y: middle, width: span, height: 1), .separator))
       return bottom
-    case .tableRow(let isHeader, let isLast, let tableWidth):
+    case .tableToolbar(let colors, let rightToLeft):
+      let padding = MessageTextMetrics.small
+      let toolbarWidth = min(max(0, span - 2 * padding), MessageTextMetrics.tableButtonWidth)
+      let toolbar = CGRect(
+        x: rightToLeft ? mark.indent + padding : width - padding - toolbarWidth, y: top + padding,
+        width: toolbarWidth, height: MessageTextMetrics.tableControlsHeight)
+      chromeFrames[mark.block] = toolbar
+      tableBackdrops[mark.block] = MessageTableBackdrop(
+        frame: CGRect(x: mark.indent, y: top, width: span, height: 0),
+        gridTop: toolbar.maxY + padding, headerBottom: bottom, colors: colors)
+      return bottom
+    case .tableRow(let isHeader, let isLast, _):
       let below = bottom + MessageTextMetrics.tableRowPadding
       let start = isHeader ? top : tables[mark.block]?.minY ?? top
       tables[mark.block] = CGRect(x: mark.indent, y: start, width: span, height: below - start)
-      guard !isLast else {
-        let controls = CGRect(
-          x: mark.indent, y: below,
-          width: min(span, max(tableWidth, MessageTextMetrics.tableControlsWidth)),
-          height: MessageTextMetrics.tableControlsHeight)
-        chromeFrames[mark.block] = controls
-        return controls.maxY
+      let padding = MessageTextMetrics.small
+      if isHeader { tableBackdrops[mark.block]?.headerBottom = below }
+      if isLast, let top = tableBackdrops[mark.block]?.frame.minY {
+        let end = below + padding
+        tableBackdrops[mark.block]?.frame.size.height = end - top
+        return end
       }
       fills.append(
         .fill(
-          CGRect(x: mark.indent, y: below, width: min(span, tableWidth), height: 1),
-          isHeader ? .border : .hover))
+          CGRect(x: mark.indent + padding, y: below, width: max(0, span - 2 * padding), height: 1),
+          .border))
       return below + 1
     }
   }

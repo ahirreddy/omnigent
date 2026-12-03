@@ -18,6 +18,31 @@ nonisolated struct MessageTextRun: @unchecked Sendable {
   var fileCitations: [(range: NSRange, path: String)] = []
   /// Each block's controls, by block.
   var chrome: [Int: MessageTextRunChrome] = [:]
+
+  /// Tab stops depend on the row's current width. The shared document keeps its natural widths.
+  func text(for width: CGFloat) -> NSAttributedString {
+    #if os(iOS)
+      guard chrome.values.contains(.table) else { return text }
+      var result: NSMutableAttributedString?
+      var stops: [Int: [NSTextTab]] = [:]
+      let whole = NSRange(location: 0, length: text.length)
+      unsafe text.enumerateAttribute(.messageBlock, in: whole) { value, range, _ in
+        guard let mark = value as? MessageBlockMark, let columns = mark.tableColumns,
+          let style = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+            as? NSParagraphStyle,
+          let replacement = style.mutableCopy() as? NSMutableParagraphStyle
+        else { return }
+        let tabs = stops[mark.block] ?? columns.tabs(filling: width)
+        stops[mark.block] = tabs
+        replacement.tabStops = tabs
+        if result == nil { result = NSMutableAttributedString(attributedString: text) }
+        result?.addAttribute(.paragraphStyle, value: replacement, range: range)
+      }
+      return result ?? text
+    #else
+      return text
+    #endif
+  }
 }
 
 /// The controls a block of a drawn run has: a code block's header or a table's row.

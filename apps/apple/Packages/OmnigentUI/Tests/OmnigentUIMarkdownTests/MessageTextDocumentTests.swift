@@ -25,9 +25,8 @@
       let body = MessageTextFixture.offset(of: "Some", in: text)
       let bodyStyle = try #require(MessageTextFixture.paragraph(at: body, in: text))
       // The gap, with the heading's extra line height traded for the body's (see `emit`).
-      #expect(
-        bodyStyle.paragraphSpacingBefore
-          == TypeRamp.headingBelow + headingStyle.lineSpacing - bodyStyle.lineSpacing)
+      let expectedGap = ramp.heading(1) * 0.6 + headingStyle.lineSpacing - bodyStyle.lineSpacing
+      #expect(abs(bodyStyle.paragraphSpacingBefore - expectedGap) < 0.001)
       #expect(bodyStyle.maximumLineHeight + bodyStyle.lineSpacing == ramp.bodyLineHeight)
       #expect(bodyStyle.lineSpacing > 0, "a body line's extra height is under its glyphs")
       let bold = try #require(MessageTextFixture.font(at: "bold", in: text))
@@ -127,8 +126,11 @@
       let markdown = "| Step | Owner | Latency |\n| --- | :---: | ---: |\n| 1 | team-a | 40 |"
       let document = MessageTextFixture.document(markdown)
       let text = document.text
-      #expect(text.string == "Step\tOwner\tLatency\n1\tteam-a\t40")
-      let header = try #require(MessageTextFixture.font(at: 0, in: text))
+      #expect(
+        text.messageCopyText(in: NSRange(location: 0, length: text.length))
+          == "Step\tOwner\tLatency\n1\tteam-a\t40")
+      let header = try #require(
+        MessageTextFixture.font(at: MessageTextFixture.offset(of: "Step", in: text), in: text))
       #expect(abs(MessageTextFixture.weight(of: header) - NSFont.Weight.semibold.rawValue) < 0.01)
       let row = try #require(
         MessageTextFixture.paragraph(

@@ -14,8 +14,7 @@
     /// A code header's stamp is this wide: wider than its controls, which keep to its trailing
     /// edge, so it fits any header.
     static let codeWidth: CGFloat = 240
-    /// A table's row is at least this wide (``MessageTextLayerCollector``).
-    static let tableWidth: CGFloat = 120
+    static let tableWidth = MessageTextMetrics.tableButtonWidth
 
     struct Stamps {
       var code: MessageTextChromeStamp?

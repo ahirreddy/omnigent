@@ -124,8 +124,8 @@
       defer { view.close() }
       for text in ["Name", "Size", "a", "2"] { #expect(try view.shows(text), "\(text)") }
 
-      let frames = view.controlFrames
-      #expect(frames.count == 3)
+      let frames = tableControls(in: view)
+      try #require(frames.count == 3)
       let copyMenu = try view.openMenu(center(frames[0]))
       #expect(titles(of: copyMenu) == ["Copy as Markdown", "Copy as CSV", "Copy as TSV"])
       try view.choose("Copy as CSV", in: copyMenu)
@@ -139,13 +139,15 @@
       #expect(titles(of: downloadMenu) == ["Download CSV", "Download Markdown"])
     }
 
-    @Test("Expand shows the table on its own, and Done goes back")
+    @Test("Expand shows the table on its own, and Close returns to the message")
     func expandedTable() throws {
       let view = screen("| Name | Size |\n| --- | ---: |\n| a | 1 |")
       defer { view.close() }
-      try view.clickControl(at: view.controlFrames.count - 1)
+      let expand = try #require(tableControls(in: view).last)
+      try view.click(center(expand))
       #expect(view.activeWindow !== view.window)
-      #expect(try view.shows("Table"))
+      #expect(try view.shows("Name"))
+      #expect(try view.shows("Size"))
       try view.clickControl(at: view.controlFrames.count - 1)
       #expect(view.activeWindow === view.window)
     }
@@ -277,7 +279,14 @@
       #expect(try unnamed.shows("Image"))
     }
 
-    private func center(_ frame: CGRect) -> CGPoint {
+  }
+
+  extension MarkdownViewInteractionTests {
+    fileprivate func tableControls(in view: OffscreenWindow<AnyView>) -> [CGRect] {
+      view.controlFrames { ($0 as? NSButton)?.accessibilityIdentifier() == "markdown.table.expand" }
+    }
+
+    fileprivate func center(_ frame: CGRect) -> CGPoint {
       CGPoint(x: frame.midX, y: frame.midY)
     }
   }

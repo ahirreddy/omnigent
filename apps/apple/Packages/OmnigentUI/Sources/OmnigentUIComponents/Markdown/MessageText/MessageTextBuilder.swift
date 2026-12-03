@@ -46,8 +46,6 @@ nonisolated struct MessageTextBuilder {
   static let codeHeaderControlsWidth =
     MessageTextMetrics.medium + 4.5 * MessageTextMetrics.controlTarget
     + 3 * MessageTextMetrics.small
-  /// Under a table, its controls' row.
-  static let tableControlsHeight = MessageTextMetrics.controlTarget
   static let quoteBarWidth: CGFloat = 3
 
   var ramp: TypeRamp { palette.style.ramp }
@@ -96,7 +94,7 @@ nonisolated struct MessageTextBuilder {
 
   mutating func append(_ blocks: [MarkdownBlock], in context: Context) {
     for (index, block) in blocks.enumerated() {
-      pendingGap += TypeRamp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
+      pendingGap += ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
       append(block, in: context)
     }
   }

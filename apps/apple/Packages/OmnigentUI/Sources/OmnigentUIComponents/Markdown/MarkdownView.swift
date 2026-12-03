@@ -85,19 +85,19 @@ struct MarkdownBlocksView: View {
   var precedingBlock: MarkdownBlock?
   /// The last block is still being streamed.
   var lastIsOpen = false
+  @Environment(\.typeRamp) private var ramp
   @Environment(\.markdownFillsWidth) private var fillsWidth
 
   var body: some View {
     let openIndex = lastIsOpen ? blocks.lastSourceIndex : nil
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+        let previous = index > 0 ? blocks[index - 1] : precedingBlock
         MarkdownBlockView(block: block)
           .transformEnvironment(\.markdownBlockIsOpen) { isOpen in
             if index == openIndex { isOpen = true }
           }
-          .padding(
-            .top,
-            TypeRamp.spacing(above: block, after: index > 0 ? blocks[index - 1] : precedingBlock))
+          .padding(.top, ramp.spacing(above: block, after: previous))
       }
     }
     .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
@@ -210,86 +210,6 @@ private struct MarkdownListView: View {
       Text(verbatim: "\u{2022}")
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
-    }
-  }
-}
-
-struct MarkdownTableView: View {
-  let table: MarkdownTable
-  @Environment(\.workspaceFileLinks) private var links
-  @Environment(\.typeRamp) private var ramp
-
-  /// Above and below a cell's text.
-  static let rowPadding: CGFloat = 10
-
-  var body: some View {
-    SidewaysScrollView {
-      // Open rows set apart by rules: no frame, fill or stripes. The header's rule is the
-      // stronger one.
-      Grid(alignment: .leading, horizontalSpacing: MessageTableColumns.spacing, verticalSpacing: 0)
-      {
-        GridRow {
-          ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
-            cellView(cell, column: column)
-              .font(.system(size: ramp.body, weight: .semibold))
-          }
-        }
-        rule(ThemeColor.border)
-        ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
-          if index > 0 { rule(ThemeColor.hover) }
-          GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-              cellView(cell, column: column)
-                .font(.system(size: ramp.body))
-            }
-          }
-        }
-      }
-    }
-    .scrollIndicators(.automatic)
-  }
-
-  private func rule(_ color: ThemeColor) -> some View {
-    Rectangle().fill(color).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-  }
-
-  private func cellView(_ text: AttributedString, column: Int) -> some View {
-    let alignment = column < table.alignments.count ? table.alignments[column] : .leading
-    let linked = links?.linking(text) ?? text
-    return Text(linked)
-      .linkPointer(LinkGeometry.spans(in: linked))
-      .fileCitationMenu(LinkGeometry.fileCitations(in: linked))
-      .textSelection(.enabled)
-      .multilineTextAlignment(textAlignment(alignment))
-      .frame(
-        minWidth: MessageTableColumns.minimum, maxWidth: MessageTableColumns.maximum,
-        alignment: frameAlignment(alignment)
-      )
-      .padding(.vertical, Self.rowPadding)
-      .gridColumnAlignment(horizontalAlignment(alignment))
-  }
-
-  private func textAlignment(_ alignment: MarkdownAlignment) -> TextAlignment {
-    switch alignment {
-    case .leading: .leading
-    case .center: .center
-    case .trailing: .trailing
-    }
-  }
-
-  private func frameAlignment(_ alignment: MarkdownAlignment) -> Alignment {
-    switch alignment {
-    case .leading: .leading
-    case .center: .center
-    case .trailing: .trailing
-    }
-  }
-
-  private func horizontalAlignment(_ alignment: MarkdownAlignment) -> HorizontalAlignment {
-    switch alignment {
-    case .leading: .leading
-    case .center: .center
-    case .trailing: .trailing
     }
   }
 }

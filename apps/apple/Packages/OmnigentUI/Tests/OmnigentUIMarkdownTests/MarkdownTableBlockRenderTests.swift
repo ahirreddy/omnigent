@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentViewTesting
   import SwiftUI
   import Testing
 
@@ -20,21 +21,65 @@
       Done.
       """
 
-    @Test("a table sits in the text with no card behind it", arguments: [ColorScheme.light, .dark])
-    func noCard(scheme: ColorScheme) throws {
+    @Test(
+      "a table paints a full-width card, inset grid and shaded header",
+      arguments: [ColorScheme.light, .dark])
+    func cardAndGrid(scheme: ColorScheme) throws {
       let rendered = try RenderSupport.render(
         MarkdownView(Self.reply).padding(), width: 720, scheme: scheme, layout: .regular)
       try RenderSupport.write(
         rendered, name: "markdown-table-\(scheme == .dark ? "dark" : "light")")
       let image = rendered.image
       let background = try #require(image.colorAt(x: 1, y: 1))
-      // The narrow table leaves the right edge of the reply empty; a card would fill it.
-      let column = image.pixelsWide - image.pixelsWide / 20
-      let painted = (0..<image.pixelsHigh).filter { row in
-        guard let color = image.colorAt(x: column, y: row) else { return true }
-        return Self.distance(color, background) > 0.02
+      // Sample beside all glyphs, once inside the panel padding and once inside the grid.
+      let edge = image.pixelsWide / 36
+      let column = image.pixelsWide * 7 / 10
+      var panelRows = 0
+      var insetRows = 0
+      var tones: [NSColor] = []
+      for row in 0..<image.pixelsHigh {
+        let margin = try #require(image.colorAt(x: edge, y: row))
+        let interior = try #require(image.colorAt(x: column, y: row))
+        if Self.distance(margin, background) > 0.005 { panelRows += 1 }
+        if Self.distance(margin, interior) > 0.009 { insetRows += 1 }
+        if !tones.contains(where: { Self.distance($0, interior) < 0.009 }) {
+          tones.append(interior)
+        }
       }
-      #expect(painted.isEmpty, "\(painted.count) rows painted at x=\(column)")
+      #expect(panelRows > 40)
+      #expect(insetRows > 15)
+      #expect(tones.count >= 4)
+    }
+
+    @Test("The expanded table keeps its actions available above the two-axis scroll area")
+    func expandedScroll() throws {
+      var closed = false
+      let wide = AttributedString(String(repeating: "Column ", count: 12))
+      let table = MarkdownTable(
+        header: [wide, wide, wide],
+        rows: (0..<30).map { [AttributedString("Entry \($0)"), "Middle", "Last"] },
+        alignments: [.leading, .center, .trailing])
+      let window = OffscreenWindow(
+        ExpandedTable(table: table) { closed = true }, width: 420, height: 260)
+      defer { window.close() }
+      let scroll = try #require(
+        window.allViews.compactMap { $0 as? NSScrollView }.first {
+          guard let document = $0.documentView else { return false }
+          return document.frame.width > $0.contentView.bounds.width + 100
+            && document.frame.height > $0.contentView.bounds.height + 100
+        })
+      let copy = try #require(
+        window.allViews.compactMap { $0 as? NSPopUpButton }.first {
+          $0.accessibilityIdentifier() == "markdown.table.copy"
+        })
+      let toolbarFrame = copy.convert(copy.bounds, to: nil)
+      scroll.contentView.scroll(to: CGPoint(x: 110, y: 260))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      window.settle()
+      #expect(scroll.contentView.bounds.minX > 70 && scroll.contentView.bounds.minY > 100)
+      #expect(copy.convert(copy.bounds, to: nil) == toolbarFrame)
+      try window.clickControl(at: window.controlFrames.count - 1)
+      #expect(closed)
     }
 
     private static func distance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {

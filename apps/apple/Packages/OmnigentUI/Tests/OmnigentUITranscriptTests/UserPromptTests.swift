@@ -77,8 +77,9 @@ struct UserPromptTests {
     #expect(String(quote.characters) == "\u{21AA} Re: Color?")
     let answers = MarkdownParser.parse("Blue") + MarkdownParser.parse("**Large**")
     #expect(Array(blocks.dropFirst()) == answers)
-    #expect(TypeRamp.spacing(above: blocks[1], after: blocks[0]) == TypeRamp.questionQuoteBelow)
-    #expect(TypeRamp.spacing(above: blocks[2], after: blocks[1]) == TypeRamp.paragraphSpacing)
+    let ramp = TypeRamp(body: TypeRamp.defaultBody)
+    #expect(ramp.spacing(above: blocks[1], after: blocks[0]) == TypeRamp.questionQuoteBelow)
+    #expect(ramp.spacing(above: blocks[2], after: blocks[1]) == TypeRamp.paragraphSpacing)
     let marksQuote = MarkdownParser.parse(shown).contains { block in
       guard case .paragraph(let text) = block else { return false }
       return text.isQuestionReplyQuote

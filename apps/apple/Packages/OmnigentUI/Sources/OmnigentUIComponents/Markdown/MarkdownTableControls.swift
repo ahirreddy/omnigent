@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The action strip below an inline table and beside Done on the expanded table.
+/// The actions above the grid, shared with the expanded table.
 struct MarkdownTableControls {
   let table: MarkdownTable
   @Binding var isExpanded: Bool

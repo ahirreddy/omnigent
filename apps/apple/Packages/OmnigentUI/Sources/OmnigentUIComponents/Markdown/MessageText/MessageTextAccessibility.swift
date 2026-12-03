@@ -15,7 +15,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     case image
     /// A code block, by its block; its controls go between its label and its code.
     case codeBlock(block: Int)
-    /// A table, by its block; its controls follow it.
+    /// A table and its native toolbar share a block identifier.
     case table(block: Int)
   }
 
@@ -72,7 +72,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
             Self(
               role: .table(block: mark?.block ?? 0), range: paragraph, children: cells))
         }
-      case .rule:
+      case .tableToolbar, .rule:
         continue
       case nil:
         items += prose(in: paragraph, of: text)
@@ -291,7 +291,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
         let controls = (chromeViews[block] as? MessageTableControlsView)
         let read = unsafe NSAccessibility.unignoredChildren(
           from: controls?.subviews ?? [])
-        return [element] + read
+        return read + [element]
       case .text:
         element.showLinks(children)
         return [element]

@@ -22,6 +22,61 @@
       return (controls, window)
     }
 
+    @Test("Wide cells keep their space and each column keeps its alignment")
+    func tableAlignedStops() {
+      let columns = MessageTableColumns(
+        widths: [200, 50, 50], alignments: [.leading, .center, .trailing],
+        indent: MessageTableColumns.cellInset)
+      let constrained = columns.tabs(filling: 380)
+      #expect(constrained == columns.tabs)
+      let filled = columns.tabs(filling: 440)
+      #expect(filled.map(\.alignment) == [.center, .right])
+      #expect(filled.map(\.location) == [288, 416])
+    }
+
+    @Test("Table links, selection and accessibility share the grid columns at each layout width")
+    func tableColumnsAfterResize() throws {
+      var visited: [URL] = []
+      let style = textRowStyle { values in
+        values.openURL = OpenURLAction { url in
+          visited.append(url)
+          return .handled
+        }
+      }
+      let source =
+        "| Source | Target |\n| --- | --- |\n| [Alpha](https://example.com/a) | [Delta](https://example.com/b) |"
+      let (row, window) = try shownTextRow(TranscriptFixture.answer("grid", source), style: style)
+      defer { window.close() }
+      let run = try #require(row.runView)
+      let document = try #require(row.document)
+      let palette = try #require(style.rasterStyle)
+      let original = NSAttributedString(attributedString: document.text)
+      for width: CGFloat in [312, 672] {
+        let raster = MessageTextRaster.make(document.run, width: width, scale: 2, style: palette)
+        row.adopt(document, raster: raster)
+        run.frame.size = CGSize(width: width, height: raster.size.height)
+        run.layoutIfNeeded()
+        let first = try #require(raster.links.first)
+        let second = try #require(raster.links.last)
+        let columnWidth = (width - 2 * MessageTextMetrics.small) / 2
+        #expect(abs(second.rect.minX - first.rect.minX - columnWidth) < 1)
+        let point = CGPoint(x: second.rect.midX, y: second.rect.midY + raster.topInset)
+        if run.live == nil {
+          run.tap(at: point)
+          #expect(visited == [second.url])
+          run.beginSelecting(at: point)
+        }
+        let live = try #require(run.live)
+        let selection = try #require(live.selectedTextRange)
+        #expect(live.copiedText == "Delta")
+        #expect(abs(live.firstRect(for: selection).minX - second.rect.minX) < 1)
+        let range = try #require(document.links.last?.range)
+        let frame = MessageTextRunFrames(document.run, width: width).frame(of: range)
+        #expect(frame.contains(point))
+      }
+      #expect(document.text.isEqual(to: original))
+    }
+
     @Test("An expanded table keeps its two export controls and updates the copied content")
     func expandedExportControls() throws {
       let (controls, window) = try inlineTable()

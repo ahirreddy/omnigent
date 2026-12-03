@@ -78,9 +78,15 @@
         measurement.cells = cells
       }
 
+      override func layout() {
+        super.layout()
+        cells.fit(minimumWidth: contentView.bounds.width)
+      }
+
       func size(fitting proposedWidth: CGFloat?) -> CGSize {
+        let width = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil } ?? cells.naturalWidth
+        cells.fit(minimumWidth: width)
         let ideal = cells.frame.size
-        let width = proposedWidth.flatMap { $0.isFinite ? $0 : nil } ?? ideal.width
         let showsScroller = scrollerStyle == .legacy && ideal.width > width + 0.5
         let bar =
           showsScroller ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
@@ -93,8 +99,15 @@
       private var style: MessageTextStyle?
       private var fields: [NSTextField] = []
       private var rules: [NSRect] = []
-      private var headerRule = NSColor.separatorColor
-      private var bodyRule = NSColor.separatorColor
+      private var naturalWidths: [CGFloat] = []
+      private var laidOutWidth: CGFloat?
+      private var headerHeight: CGFloat = 0
+      private var headerFill = NSColor.clear
+      private var border = NSColor.separatorColor
+
+      var naturalWidth: CGFloat {
+        MessageTableColumns.totalWidth(for: naturalWidths) + 2 * MessageTextMetrics.large
+      }
 
       override var isFlipped: Bool { true }
 
@@ -104,8 +117,8 @@
         self.style = style
         let palette = MessageTextPalette(style)
         let builder = MessageTextBuilder(palette: palette)
-        headerRule = palette.border
-        bodyRule = palette.hover
+        headerFill = NSColor(Color(style.tableColors.header))
+        border = NSColor(Color(style.tableColors.border))
         let rows = [table.header] + table.rows
         var widths = Array(
           repeating: MessageTableColumns.minimum, count: rows.map(\.count).max() ?? 0)
@@ -113,6 +126,8 @@
         for (rowIndex, row) in rows.enumerated() {
           for (column, value) in row.enumerated() {
             let field = field(at: index)
+            field.usesSingleLineMode = rowIndex == 0
+            field.lineBreakMode = rowIndex == 0 ? .byClipping : .byWordWrapping
             let text = builder.inline(
               value, size: style.ramp.body, weight: rowIndex == 0 ? .semibold : .regular,
               codeSize: style.ramp.body, color: palette.text)
@@ -124,12 +139,17 @@
             // The field has no width constraints. Its cell includes the label insets and
             // supplies the same natural width without an Auto Layout pass per grid cell.
             let measured = field.cell?.cellSize.width ?? field.fittingSize.width
-            let natural = min(MessageTableColumns.maximum, measured.rounded(.up))
+            let natural =
+              rowIndex == 0
+              ? measured.rounded(.up)
+              : min(MessageTableColumns.maximum, measured.rounded(.up))
             widths[column] = max(widths[column], natural)
             index += 1
           }
         }
-        place(rows: rows, widths: widths)
+        naturalWidths = widths
+        laidOutWidth = nil
+        fit(minimumWidth: enclosingScrollView?.contentView.bounds.width ?? 0)
       }
 
       /// The label draws its attributed text, while the shared field editor reads the control's alignment.
@@ -146,14 +166,22 @@
         return displayed
       }
 
-      private func place(rows: [[AttributedString]], widths: [CGFloat]) {
-        let width = MessageTableColumns.totalWidth(for: widths)
+      func fit(minimumWidth: CGFloat) {
+        let width = max(naturalWidth, minimumWidth)
+        guard laidOutWidth != width, let table else { return }
+        laidOutWidth = width
+        let widths = MessageTableColumns.fittedWidths(
+          naturalWidths, filling: width - 2 * MessageTextMetrics.large)
+        place(rows: [table.header] + table.rows, widths: widths, width: width)
+      }
+
+      private func place(rows: [[AttributedString]], widths: [CGFloat], width: CGFloat) {
         let padding = MarkdownTableView.rowPadding
         var next = 0
         var rowTop: CGFloat = 0
         rules.removeAll(keepingCapacity: true)
         for (rowIndex, row) in rows.enumerated() {
-          var columnLeft: CGFloat = 0
+          var columnLeft = MessageTextMetrics.large
           var rowHeight: CGFloat = 0
           let start = next
           for column in row.indices {
@@ -173,6 +201,7 @@
             field.frame.origin.y += ((rowHeight - field.frame.height) / 2).rounded(.down)
           }
           rowTop += rowHeight + 2 * padding
+          if rowIndex == 0 { headerHeight = rowTop }
           if rowIndex < rows.count - 1 {
             rules.append(NSRect(x: 0, y: rowTop, width: width, height: 1))
             rowTop += 1
@@ -194,8 +223,10 @@
       }
 
       override func draw(_ dirtyRect: NSRect) {
-        for (index, rule) in rules.enumerated() where dirtyRect.intersects(rule) {
-          (index == 0 ? headerRule : bodyRule).setFill()
+        headerFill.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: headerHeight).intersection(dirtyRect).fill()
+        border.setFill()
+        for rule in rules where dirtyRect.intersects(rule) {
           rule.fill()
         }
       }

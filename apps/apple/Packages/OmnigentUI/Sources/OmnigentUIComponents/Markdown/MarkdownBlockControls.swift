@@ -2,7 +2,7 @@ import OmnigentPlatform
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A Markdown table sitting in the text, with its controls in a row under it: Copy (as
+/// A Markdown table sitting in the text, with its controls above the grid: Copy (as
 /// Markdown, CSV or TSV), Download (CSV or Markdown) and Expand, which shows the table on its
 /// own, scrolling both ways.
 struct MarkdownTableBlock: View {
@@ -11,6 +11,7 @@ struct MarkdownTableBlock: View {
     var measurement: MacMarkdownTable.Measurement?
   #endif
   @Environment(\.layoutDirection) private var direction
+  @Environment(\.self) private var environment
 
   @ViewBuilder private var grid: some View {
     #if os(macOS)
@@ -25,16 +26,25 @@ struct MarkdownTableBlock: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
+    let colors = MessageTableColors(environment: environment)
+    let panel = RoundedRectangle(cornerRadius: MessageTextMetrics.tableCardRadius)
+    let inset = RoundedRectangle(cornerRadius: MessageTextMetrics.tableGridRadius)
+    VStack(alignment: .trailing, spacing: MessageTextMetrics.small) {
+      MarkdownTableControlsRow(table: table)
       grid
         .frame(maxWidth: .infinity, alignment: .leading)
-      MarkdownTableControlsRow(table: table)
+        .background(Color(colors.grid))
+        .clipShape(inset)
+        .overlay { inset.strokeBorder(Color(colors.border), lineWidth: 1).allowsHitTesting(false) }
     }
+    .padding(MessageTextMetrics.small)
+    .background(Color(colors.card), in: panel)
+    .overlay { panel.strokeBorder(Color(colors.border), lineWidth: 1).allowsHitTesting(false) }
   }
 }
 
-/// A table's controls row, which shows the table on its own when Expand is chosen: under a
-/// SwiftUI table, and under one a message's TextKit text draws.
+/// A table's controls row, which shows the table on its own when Expand is chosen: above a
+/// SwiftUI table or a table drawn by TextKit.
 struct MarkdownTableControlsRow: View {
   let table: MarkdownTable
   @State private var isExpanded = false
@@ -44,6 +54,112 @@ struct MarkdownTableControlsRow: View {
       .expandedPresentation(isPresented: $isExpanded) {
         ExpandedTable(table: table)
       }
+  }
+}
+
+struct MarkdownTableView: View {
+  let table: MarkdownTable
+  var expanded = false
+  @Environment(\.workspaceFileLinks) private var links
+  @Environment(\.typeRamp) private var ramp
+  @Environment(\.self) private var environment
+  @State private var viewportWidth: CGFloat = 0
+
+  static let rowPadding = MessageTextMetrics.tableRowPadding
+
+  var body: some View {
+    Group {
+      if expanded {
+        ScrollView([.horizontal, .vertical]) {
+          grid.overlay {
+            Rectangle().strokeBorder(Color(colors.border), lineWidth: 1).allowsHitTesting(false)
+          }
+        }
+        .defaultScrollAnchor(.topLeading)
+      } else {
+        SidewaysScrollView { grid }
+      }
+    }
+    .scrollIndicators(.automatic)
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      viewportWidth = $0
+    }
+  }
+
+  private var colors: MessageTableColors { MessageTableColors(environment: environment) }
+
+  private var grid: some View {
+    let colors = self.colors
+    return Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+      GridRow {
+        ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
+          cellView(cell, column: column, header: true)
+            .background(Color(colors.header))
+            .visualEffect { content, geometry in
+              content.offset(
+                y: expanded ? max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY) : 0)
+            }
+            .zIndex(1)
+        }
+      }
+      ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+        Rectangle().fill(Color(colors.border)).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+        GridRow {
+          ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
+            cellView(cell, column: column, header: false)
+          }
+        }
+      }
+    }
+    .frame(minWidth: viewportWidth, alignment: .leading)
+    .background(Color(colors.grid))
+  }
+
+  private func cellView(_ text: AttributedString, column: Int, header: Bool) -> some View {
+    let alignment = column < table.alignments.count ? table.alignments[column] : .leading
+    let linked = links?.linking(text) ?? text
+    return Text(linked)
+      .font(.system(size: ramp.body, weight: header ? .semibold : .regular))
+      .linkPointer(LinkGeometry.spans(in: linked))
+      .fileCitationMenu(LinkGeometry.fileCitations(in: linked))
+      .textSelection(.enabled)
+      .multilineTextAlignment(textAlignment(alignment))
+      .fixedSize(horizontal: header, vertical: true)
+      .frame(
+        minWidth: MessageTableColumns.minimum,
+        maxWidth: header ? .infinity : MessageTableColumns.maximum,
+        alignment: frameAlignment(alignment)
+      )
+      .padding(.horizontal, MessageTextMetrics.large)
+      .padding(.vertical, Self.rowPadding)
+      .frame(maxWidth: .infinity, alignment: frameAlignment(alignment))
+      .gridColumnAlignment(horizontalAlignment(alignment))
+  }
+
+  private func textAlignment(_ alignment: MarkdownAlignment) -> TextAlignment {
+    switch alignment {
+    case .leading: .leading
+    case .center: .center
+    case .trailing: .trailing
+    }
+  }
+
+  private func frameAlignment(_ alignment: MarkdownAlignment) -> Alignment {
+    switch alignment {
+    case .leading: .leading
+    case .center: .center
+    case .trailing: .trailing
+    }
+  }
+
+  private func horizontalAlignment(_ alignment: MarkdownAlignment) -> HorizontalAlignment {
+    switch alignment {
+    case .leading: .leading
+    case .center: .center
+    case .trailing: .trailing
+    }
   }
 }
 
@@ -77,28 +193,34 @@ struct ExpandedTable: View {
   var close: (() -> Void)?
   @Environment(\.dismiss) private var dismiss
 
+  @Environment(\.self) private var environment
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text("Table")
-          .font(.headline)
-        Spacer()
+    let colors = MessageTableColors(environment: environment)
+    VStack(alignment: .trailing, spacing: 0) {
+      HStack(spacing: MessageTextMetrics.extraSmall) {
         MarkdownTableControls(table: table, isExpanded: .constant(true))
-        Button("Done") {
+        Button {
           if let close { close() } else { dismiss() }
+        } label: {
+          Image(systemName: "xmark")
+            .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
         .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("Exit fullscreen")
+        .help("Exit fullscreen")
         .accessibilityIdentifier("markdown.table.done")
       }
-      .padding(Theme.Spacing.medium)
-      Divider()
-      ScrollView([.vertical, .horizontal]) {
-        MarkdownTableView(table: table)
-          .padding(Theme.Spacing.medium)
-      }
+      .padding(MessageTextMetrics.large)
+      MarkdownTableView(table: table, expanded: true)
+        .padding([.horizontal, .bottom], MessageTextMetrics.large)
     }
+    .background(Color(colors.grid))
     #if os(macOS)
-      .frame(minWidth: 640, idealWidth: 960, minHeight: 420, idealHeight: 640)
+      .frame(minWidth: 320, idealWidth: 960, minHeight: 240, idealHeight: 640)
     #endif
   }
 }
