@@ -10,6 +10,23 @@
   @Suite("Selectable transcript tables", .serialized)
   @MainActor
   struct MacMarkdownTableTests {
+    @Test("Header and body rows follow the conversation's line height when text size changes")
+    func rowLineHeight() throws {
+      let cells = MacMarkdownTable.Cells()
+      let table = MarkdownTable(
+        header: ["Source"], rows: [["Docs"], ["Notes"]], alignments: [.leading])
+      for bodySize: CGFloat in [14, 20] {
+        var values = EnvironmentValues()
+        values.typeRamp = TypeRamp(body: bodySize)
+        cells.show(table, style: MessageTextStyle(environment: values, code: MessageCodeFont()))
+        let height = ceil(values.typeRamp.bodyLineHeight) + 2 * MarkdownTableView.rowPadding
+        #expect(cells.headerHeight == height)
+        #expect(cells.frame.height == 3 * height + 2)
+        let field = try #require(cells.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(abs(field.frame.midY - height / 2) <= 0.5)
+      }
+    }
+
     @Test("Only a sizing grid hands its selectable fields to the next presentation")
     func measuredFields() throws {
       let measurement = MacMarkdownTable.Measurement()

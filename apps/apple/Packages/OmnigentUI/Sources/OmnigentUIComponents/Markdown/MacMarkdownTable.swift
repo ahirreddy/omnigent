@@ -177,21 +177,25 @@
 
       func fit(minimumWidth: CGFloat) {
         let width = max(naturalWidth, minimumWidth)
-        guard laidOutWidth != width, let table else { return }
+        guard laidOutWidth != width, let table, let style else { return }
         laidOutWidth = width
         let widths = MessageTableColumns.fittedWidths(
           naturalWidths, filling: width - 2 * MessageTextMetrics.large)
-        place(rows: [table.header] + table.rows, widths: widths, width: width)
+        place(
+          rows: [table.header] + table.rows, widths: widths, width: width,
+          lineHeight: style.ramp.bodyLineHeight.rounded(.up))
       }
 
-      private func place(rows: [[AttributedString]], widths: [CGFloat], width: CGFloat) {
+      private func place(
+        rows: [[AttributedString]], widths: [CGFloat], width: CGFloat, lineHeight: CGFloat
+      ) {
         let padding = MarkdownTableView.rowPadding
         var next = 0
         var rowTop: CGFloat = 0
         rules.removeAll(keepingCapacity: true)
         for (rowIndex, row) in rows.enumerated() {
           var columnLeft = MessageTextMetrics.large
-          var rowHeight: CGFloat = 0
+          var rowHeight = lineHeight
           let start = next
           for column in row.indices {
             let field = fields[next]
