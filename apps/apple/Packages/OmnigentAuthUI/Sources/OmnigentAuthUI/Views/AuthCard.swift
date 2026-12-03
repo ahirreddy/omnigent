@@ -27,7 +27,7 @@ struct AuthCard<Content: View, Buttons: View>: View {
     VStack(alignment: .leading, spacing: AuthMetrics.sectionSpacing) {
       header
       content
-      buttonRow
+      if Buttons.self != EmptyView.self { buttonRow }
     }
     .frame(maxWidth: AuthMetrics.cardWidth, alignment: .leading)
   }

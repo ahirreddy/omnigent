@@ -63,15 +63,7 @@ public nonisolated struct ServerURLValidator: Sendable {
   ///   - revealed: Whether the user has submitted or left the field.
   /// - Returns: The hint and whether it is an error.
   public func hint(for raw: String, revealed: Bool) -> (text: String, isError: Bool)? {
-    switch check(raw) {
-    case .empty:
-      return nil
-    case .invalid(let message):
-      return revealed ? (message, true) : nil
-    case .valid(let normalized):
-      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      return normalized == trimmed ? nil : ("Connects to \(normalized)", false)
-    }
+    check(raw).hint(for: raw, revealed: revealed)
   }
 
   /// A stand-in for previews, snapshots and tests only. It approximates the release policy
@@ -151,5 +143,19 @@ public nonisolated enum CredentialsInput {
     let hasUsername = !trimmedUsername(username).isEmpty
     if !fromPassword { return hasUsername ? .focusPassword : .none }
     return hasUsername ? .none : .focusUsername
+  }
+}
+
+nonisolated extension ServerURLCheck {
+  func hint(for raw: String, revealed: Bool) -> (text: String, isError: Bool)? {
+    switch self {
+    case .empty:
+      return nil
+    case .invalid(let message):
+      return revealed ? (message, true) : nil
+    case .valid(let normalized):
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      return normalized == trimmed ? nil : ("Connects to \(normalized)", false)
+    }
   }
 }

@@ -20,8 +20,7 @@
       try screen.click(screen.landingButtons[1])
       await flush(screen)
       #expect(try screen.allText().contains("Server URL"))
-      let back = try #require(screen.controlFrames.last)
-      try screen.click(back)
+      try screen.clickFromEnd()
       await flush(screen)
       #expect(try screen.allText().contains("Meet Omnigent"))
     }

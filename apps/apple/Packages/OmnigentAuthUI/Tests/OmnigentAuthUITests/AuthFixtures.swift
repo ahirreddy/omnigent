@@ -62,6 +62,23 @@
         .sorted { $0.convert($0.bounds, to: host).minY < $1.convert($1.bounds, to: host).minY }
     }
 
+    /// Visible actions in the auth screen, including native picker controls.
+    var authControlFrames: [CGRect] {
+      let frames = controlFrames(including: { view in
+        guard let button = view as? NSButton, button.isEnabled, button.alphaValue > 0 else {
+          return false
+        }
+        return button.accessibilityIdentifier().hasPrefix("auth.")
+      })
+      let disabled = allViews.compactMap { view -> CGRect? in
+        guard let button = view as? NSButton, !button.isEnabled,
+          button.accessibilityIdentifier().hasPrefix("auth.")
+        else { return nil }
+        return button.convert(button.bounds, to: host)
+      }
+      return frames.filter { !disabled.contains($0) }
+    }
+
     /// Clicks into the field at `index` and types into it.
     func fill(_ index: Int, _ text: String) throws {
       let all = fields
@@ -77,7 +94,7 @@
 
     /// Clicks the control at `index` from the end of the reading order.
     func clickFromEnd(_ index: Int = 0) throws {
-      let frames = controlFrames
+      let frames = authControlFrames
       guard frames.count > index else {
         throw OffscreenWindowError.notFound("control \(index) from the end of \(frames.count)")
       }
@@ -88,14 +105,14 @@
     /// The full-width rows of a server list, top to bottom: wide controls below the URL field.
     var serverRows: [CGRect] {
       let fieldBottom = fields.first.map { $0.convert($0.bounds, to: host).maxY } ?? 0
-      return controlFrames.filter { $0.width > 300 && $0.minY > fieldBottom }
+      return authControlFrames.filter { $0.width > 300 && $0.minY > fieldBottom }
     }
 
     /// The controls above the first field, where a form's banner puts Retry.
     var controlsAboveFields: [CGRect] {
       guard let first = fields.first else { return [] }
       let fieldTop = first.convert(first.bounds, to: host).minY
-      return controlFrames.filter { $0.maxY < fieldTop }
+      return authControlFrames.filter { $0.maxY < fieldTop }
     }
 
     /// Clicks the middle of a frame.

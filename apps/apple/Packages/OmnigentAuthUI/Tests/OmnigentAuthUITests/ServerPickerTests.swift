@@ -42,9 +42,9 @@
       let spy = AuthSpy()
       let screen = hosted(picker(spy: spy))
       defer { screen.close() }
-      let before = screen.controlFrames.count
+      let before = screen.authControlFrames.count
       try screen.fill(0, "agents.example.com/")
-      #expect(screen.controlFrames.count == before + 1, "Connect came on")
+      #expect(screen.authControlFrames.count == before + 1, "Connect came on")
       #expect(try screen.allText().contains("Connects to https://agents.example.com"))
       try screen.clickFromEnd()
       #expect(spy.log == ["connect https://agents.example.com"])
@@ -192,15 +192,27 @@
       defer { screen.close() }
       try await settledOnProbes(screen)
       let row = screen.serverRows[1]
-      try screen.hover(CGPoint(x: row.midX, y: row.midY))
+      let button = screen.allViews.compactMap { $0 as? NSButton }.first {
+        $0.accessibilityIdentifier() == "auth.recent-server"
+          && $0.convert($0.bounds, to: screen.host) == row
+      }
+      if let trackingOwner = unsafe button?.superview {
+        trackingOwner.mouseEntered(with: NSEvent())
+      } else {
+        try screen.hover(CGPoint(x: row.midX, y: row.midY))
+      }
       await flush(screen)
       let forget = try #require(
-        screen.controlFrames.first {
+        screen.authControlFrames.first {
           $0.width < 40 && $0.midY > row.minY && $0.midY < row.maxY
         })
       try screen.click(forget)
       #expect(spy.log == ["forget https://two.example.com"], "the row itself didn't connect")
-      try screen.endHover()
+      if let trackingOwner = unsafe button?.superview {
+        trackingOwner.mouseExited(with: NSEvent())
+      } else {
+        try screen.endHover()
+      }
     }
 
     @Test("a recent server's context menu forgets it")
@@ -226,7 +238,7 @@
       #expect(wentBack == 1)
       let plain = hosted(picker(spy: spy))
       defer { plain.close() }
-      #expect(plain.controlFrames.count == screen.controlFrames.count - 1)
+      #expect(plain.authControlFrames.count == screen.authControlFrames.count - 1)
     }
 
     @Test("a flow's join replaces connecting, for the question about where agents run")
@@ -249,7 +261,7 @@
       let screen = hosted(picker(banner: .error(failure), spy: spy))
       defer { screen.close() }
       #expect(try screen.allText().contains("Couldn\u{2019}t reach the server."))
-      let retry = try #require(screen.controlFrames.first)
+      let retry = try #require(screen.authControlFrames.first)
       try screen.click(retry)
       #expect(spy.log == ["retry"])
     }
@@ -262,7 +274,7 @@
       #expect(try screen.allText().contains("You\u{2019}re signed out."))
       let plain = hosted(picker(spy: spy))
       defer { plain.close() }
-      #expect(screen.controlFrames.count == plain.controlFrames.count)
+      #expect(screen.authControlFrames.count == plain.authControlFrames.count)
     }
   }
 
