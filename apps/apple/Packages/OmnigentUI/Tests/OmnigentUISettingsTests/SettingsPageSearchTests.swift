@@ -168,6 +168,33 @@
       #expect(screen.list === table && table.selectedRow == 1)
     }
 
+    @Test("An empty search result keeps the field and the mounted pane")
+    func searchingOnlyUpdatesSidebar() throws {
+      let log = ActionLog()
+      let general = SettingsPageCategory("General", systemImage: "gearshape") {
+        log.record("build")
+        return AnyView(Text("General pane"))
+      }
+      let screen = OffscreenWindow(
+        SettingsPage(
+          categories: [general], selection: selection.binding,
+          search: .init(entries: [], focusRequest: focusRequest.binding, openServerPane: { _ in }),
+          back: { log.record("back") }), width: 900, height: 600)
+      defer { screen.close() }
+      let field = try #require(screen.searchFields.first)
+      let mounted = log.entries
+      #expect(!mounted.isEmpty)
+      try type("missing", in: screen)
+      #expect(try screen.shows("No Results for “missing”"))
+      #expect(screen.searchFields.first === field && field.currentEditor() != nil)
+      #expect(log.entries == mounted)
+      try screen.press(keyCode: 53, characters: "\u{1B}")
+      screen.settle()
+      #expect(try !screen.shows("No Results for “missing”"))
+      #expect(screen.list?.numberOfRows == 1)
+      #expect(log.entries == mounted)
+    }
+
     @Test("VoiceOver can read a shortcut's keys and open its sheet from the results")
     func accessibleShortcut() throws {
       let entry = SettingsSearchEntry(

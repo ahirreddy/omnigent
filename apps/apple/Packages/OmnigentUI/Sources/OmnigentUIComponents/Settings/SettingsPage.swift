@@ -49,7 +49,6 @@ import OmnigentPlatform
     @Binding private var selection: String
     private let back: @MainActor () -> Void
     private let search: SettingsSearchConfiguration?
-    @State private var query = ""
     @State private var reveal: SettingsReveal?
     @State private var showsShortcuts = false
 
@@ -83,20 +82,9 @@ import OmnigentPlatform
             guard selection != category else { return }
             reveal = nil
             selection = category
-          }, back: back,
-          search: search.map { search in
-            SettingsSidebarSearch(
-              query: $query, focusRequest: search.focusRequest,
-              results: SettingsSearchIndex.results(query, in: search.entries), pick: pick)
-          })
+          }, back: back, search: search, pick: pick,
+          beginSearch: { if reveal != nil { reveal = nil } })
         pane
-      }
-      .onChange(of: query.isEmpty) { _, empty in
-        if !empty { reveal = nil }
-      }
-      .task(id: query.isEmpty) {
-        guard !query.isEmpty, !Task.isCancelled else { return }
-        await search?.loadServerPanes()
       }
       .themeCanvas()
       .sheet(isPresented: $showsShortcuts) { KeyboardShortcutsSheet() }
@@ -107,7 +95,6 @@ import OmnigentPlatform
     /// Opens a result's category or pane and scrolls to its row; a shortcut opens the
     /// Keyboard Shortcuts sheet.
     private func pick(_ entry: SettingsSearchEntry) {
-      query = ""
       switch entry.target {
       case .category(let category): selection = category
       case .serverPane(let pane): search?.openServerPane(pane)
@@ -145,14 +132,6 @@ import OmnigentPlatform
     }
   }
 
-  /// The sidebar's search: the field's text and focus, the results and what picking one does.
-  struct SettingsSidebarSearch {
-    let query: Binding<String>
-    let focusRequest: Binding<Bool>
-    let results: [SettingsSearchEntry]
-    let pick: @MainActor (SettingsSearchEntry) -> Void
-  }
-
   /// The Settings page's sizes.
   enum SettingsPageMetrics {
     /// The widest a form pane's column gets, so its rows stay readable in a wide window.
@@ -168,35 +147,44 @@ import OmnigentPlatform
     let shownID: String?
     let select: @MainActor (String) -> Void
     let back: @MainActor () -> Void
-    var search: SettingsSidebarSearch?
-    /// Bumped to put the keyboard in the search field.
+    let search: SettingsSearchConfiguration?
+    let pick: @MainActor (SettingsSearchEntry) -> Void
+    let beginSearch: @MainActor () -> Void
+    @Environment(\.locale) private var locale
+    @State private var query = ""
     @State private var searchFocus = 0
 
-    /// Typing in the search field lists results in place of the categories.
-    private var isSearching: Bool { search.map { !$0.query.wrappedValue.isEmpty } ?? false }
-
     var body: some View {
-      // The header stays put while the list under it swaps between categories and results, so
-      // the search field keeps the keyboard.
-      VStack(spacing: 0) {
-        header
-        let query = search?.query.wrappedValue ?? ""
-        let rows: [MacSettingsNavigation.Row] =
-          query.isEmpty
-          ? categories.map { .category($0.id, symbol: $0.systemImage) }
-          : (search?.results.map(MacSettingsNavigation.Row.result) ?? [])
-        MacSettingsNavigation(rows: rows, query: query, shownCategory: shownID) { row in
-          switch row {
-          case .category(let id, _): select(id)
-          case .result(let entry): search?.pick(entry)
-          }
+      let activeQuery = search == nil ? "" : query
+      let results =
+        activeQuery.isEmpty
+        ? [] : SettingsSearchIndex.results(activeQuery, in: search?.entries ?? [])
+      let rows: [MacSettingsNavigation.Row] =
+        activeQuery.isEmpty
+        ? categories.map { .category($0.id, symbol: $0.systemImage) }
+        : results.map(MacSettingsNavigation.Row.result)
+      MacSettingsNavigation(
+        rows: rows, query: activeQuery, shownCategory: shownID, back: back,
+        search: search.map { _ in
+          MacSearchField(
+            text: $query, placeholder: String(localized: "Search Settings", locale: locale),
+            identifier: "settings-search",
+            focusToken: searchFocus, submit: { if let first = results.first { open(first) } })
         }
-        .overlay {
-          if !query.isEmpty, rows.isEmpty { ContentUnavailableView.search(text: query) }
+      ) { row in
+        switch row {
+        case .category(let id, _): select(id)
+        case .result(let entry): open(entry)
         }
       }
+      .onChange(of: query.isEmpty) { _, empty in
+        if !empty { beginSearch() }
+      }
+      .task(id: query.isEmpty) {
+        guard !query.isEmpty, !Task.isCancelled else { return }
+        await search?.loadServerPanes()
+      }
       .task(id: search?.focusRequest.wrappedValue) {
-        // After the page appears, so the keyboard lands in the field and stays there.
         guard let request = search?.focusRequest, request.wrappedValue else { return }
         searchFocus += 1
         request.wrappedValue = false
@@ -213,42 +201,9 @@ import OmnigentPlatform
       .padding([.horizontal, .bottom], Theme.Spacing.small)
     }
 
-    private var header: some View {
-      VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-        Button(action: back) {
-          Label("Back", systemImage: "chevron.backward")
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        // While searching, Escape clears the field first.
-        .keyboardShortcut(isSearching ? nil : .cancelAction)
-        .help("Back (Esc)")
-        .accessibilityIdentifier("settings-back")
-        // The page's name, where the session sidebar has the wordmark.
-        Text("Settings")
-          .font(.headline.weight(.semibold))
-          .accessibilityAddTraits(.isHeader)
-        if let search {
-          MacSearchField(
-            text: search.query, placeholder: "Search Settings", identifier: "settings-search",
-            focusToken: searchFocus,
-            submit: { if let first = search.results.first { search.pick(first) } })
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, Theme.Spacing.large)
-      .padding(.vertical, Theme.Spacing.small)
-      .background { closeShortcut }
-    }
-
-    /// Command-W leaves Settings: the key reaches the page before File > Close Tab, which would
-    /// close a tab of the content the page covers.
-    private var closeShortcut: some View {
-      Button("Close Settings", action: back)
-        .keyboardShortcut(AppShortcuts.closeTab)
-        .opacity(0)
-        .frame(width: 0, height: 0)
-        .accessibilityHidden(true)
+    private func open(_ entry: SettingsSearchEntry) {
+      query = ""
+      pick(entry)
     }
   }
 #endif

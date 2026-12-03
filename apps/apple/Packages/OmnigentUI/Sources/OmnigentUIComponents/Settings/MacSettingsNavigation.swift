@@ -26,12 +26,17 @@
     let rows: [Row]
     let query: String
     let shownCategory: String?
+    let back: @MainActor () -> Void
+    let search: MacSearchField?
     let activate: @MainActor (Row) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func makeNSView(context: Context) -> MacSettingsSidebarView {
+      MacSettingsSidebarView(scroll: context.coordinator.scroll)
+    }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ view: MacSettingsSidebarView, context: Context) {
+      view.apply(self, environment: context.environment)
       context.coordinator.apply(self, environment: context.environment)
     }
 

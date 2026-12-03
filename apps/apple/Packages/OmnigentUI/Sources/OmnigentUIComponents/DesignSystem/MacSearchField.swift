@@ -16,20 +16,29 @@
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> Field {
+      makeField(coordinator: context.coordinator)
+    }
+
+    func makeField(coordinator: Coordinator) -> Field {
       let field = Field()
       field.placeholderString = placeholder
       field.sendsSearchStringImmediately = true
-      field.delegate = context.coordinator
+      field.delegate = coordinator
       field.setAccessibilityIdentifier(identifier)
-      context.coordinator.focusToken = focusOnInsertion ? nil : focusToken
+      coordinator.focusToken = focusOnInsertion ? nil : focusToken
       return field
     }
 
     func updateNSView(_ field: Field, context: Context) {
-      context.coordinator.parent = self
+      update(field, coordinator: context.coordinator)
+    }
+
+    func update(_ field: Field, coordinator: Coordinator) {
+      coordinator.parent = self
+      if field.placeholderString != placeholder { field.placeholderString = placeholder }
       if field.stringValue != text { field.stringValue = text }
-      guard context.coordinator.focusToken != focusToken else { return }
-      context.coordinator.focusToken = focusToken
+      guard coordinator.focusToken != focusToken else { return }
+      coordinator.focusToken = focusToken
       field.requestFocus()
     }
 
@@ -49,9 +58,11 @@
       private func focusWhenMounted() {
         guard needsKeyboard, unsafe window != nil else { return }
         RunLoop.main.perform { [weak self] in
-          guard let self, self.needsKeyboard, let window = unsafe self.window else { return }
-          self.needsKeyboard = false
-          window.makeFirstResponder(self)
+          MainActor.assumeIsolated {
+            guard let self, self.needsKeyboard, let window = unsafe self.window else { return }
+            self.needsKeyboard = false
+            window.makeFirstResponder(self)
+          }
         }
       }
     }
