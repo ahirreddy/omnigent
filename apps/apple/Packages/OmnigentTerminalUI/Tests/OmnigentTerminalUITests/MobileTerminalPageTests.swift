@@ -98,14 +98,29 @@
       await screen.settle()
       #expect(controller.view.bounds.width > narrow && controller.search?.needle == "kept")
       #expect(screen.views(MobileTerminalFind.self).first === find && find.field.isFirstResponder)
+      let drag = ScriptedPan()
+      drag.phase = .began
+      controller.view.panned(drag)
+      drag.moved = CGPoint(x: 0, y: 65)
+      drag.phase = .changed
+      controller.view.panned(drag)
+      drag.phase = .ended
+      controller.view.panned(drag)
+      #expect(controller.view.lastPan == drag.moved && find.field.isFirstResponder)
       screen.controller.traitOverrides.horizontalSizeClass = .compact
       screen.window.frame.size.width = 390
       await screen.settle()
       #expect(abs(controller.view.bounds.width - narrow) < 1)
       let close = try #require(
         screen.views(UIButton.self).first { $0.accessibilityLabel == "Close find" })
+      var fieldRemovalAnimations: [Bool] = []
+      find.field.addAction(
+        UIAction { _ in fieldRemovalAnimations.append(UIView.areAnimationsEnabled) },
+        for: .editingDidEnd)
+      let pageAnimations = UIView.areAnimationsEnabled
       close.sendActions(for: .primaryActionTriggered)
       await screen.settle()
+      #expect(fieldRemovalAnimations == [false] && UIView.areAnimationsEnabled == pageAnimations)
       #expect(controller.search == nil && !controller.view.isFirstResponder)
     }
 

@@ -143,7 +143,8 @@
             if restoresSurfaceFocus, window?.isKeyWindow == true {
               controller.view.becomeFirstResponder()
             } else {
-              finder.field.resignFirstResponder()
+              // The field disappears with Find. Keep its keyboard from animating the next page.
+              UIView.performWithoutAnimation { finder.field.resignFirstResponder() }
             }
           }
           finder.detach()
