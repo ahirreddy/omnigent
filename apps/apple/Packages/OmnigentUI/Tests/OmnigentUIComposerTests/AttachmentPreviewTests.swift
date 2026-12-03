@@ -10,13 +10,6 @@ import Testing
 struct AttachmentPreviewTests {
   static let bytes = Data([1, 2, 3])
 
-  /// A 96x60 PNG: a blue field with a lighter band.
-  static let samplePNG = Data(
-    base64Encoded:
-      "iVBORw0KGgoAAAANSUhEUgAAAGAAAAA8CAIAAAAWtijjAAAAcUlEQVR42u3XMREAIAwAsWpCE2JRUhvgoBtLm7tXkO1j7aOiQ"
-      + "AAIECBAgAABAiRAgAABAgQIECABAgQIECBALYAyr4oAAQIECBAgQIAACRCgH0B21M0DAgQIECBAgAQIECBAgAABAiR"
-      + "AgAABAgQI0IAeBoIvrGrehNsAAAAASUVORK5CYII=")
-
   private final class Reads {
     var references: [String] = []
   }
@@ -82,7 +75,7 @@ struct AttachmentPreviewTests {
       "a user message shows its uploaded or embedded image above the text",
       arguments: [false, true])
     func render(embedded: Bool) async throws {
-      let png = try #require(Self.samplePNG)
+      let png = try #require(TranscriptFixture.samplePNG)
       let reference = embedded ? "message-image/user/0" : "file_1"
       let previews = AttachmentPreviews { _ in png }
       _ = try await previews.data(for: reference)

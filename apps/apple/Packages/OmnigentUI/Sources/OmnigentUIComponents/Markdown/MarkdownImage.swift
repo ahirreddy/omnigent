@@ -226,7 +226,7 @@ struct ImageLightbox: View {
   var body: some View {
     NavigationStack {
       GeometryReader { geometry in
-        let fitted = fittedSize(in: geometry.size)
+        let fitted = ChatImageZoom.fitted(size, in: geometry.size)
         ScrollView([.horizontal, .vertical]) {
           image.resizable().scaledToFit()
             .frame(width: fitted.width * scale, height: fitted.height * scale)
@@ -235,18 +235,22 @@ struct ImageLightbox: View {
         .gesture(
           MagnifyGesture()
             .updating($pinch) { value, state, _ in state = value.magnification }
-            .onEnded { value in zoom = clamped(zoom * value.magnification) })
+            .onEnded { value in zoom = ChatImageZoom.clamped(zoom * value.magnification) })
       }
       .navigationTitle(title.isEmpty ? "Image" : title)
       .toolbar {
         ToolbarItemGroup {
           if let document { SaveChatImageButton(document: document) }
-          Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = clamped(zoom / 1.5) }
-            .keyboardShortcut("-", modifiers: .command)
+          Button("Zoom Out", systemImage: "minus.magnifyingglass") {
+            zoom = ChatImageZoom.clamped(zoom / 1.5)
+          }
+          .keyboardShortcut("-", modifiers: .command)
           Button("Fit to Window", systemImage: "arrow.down.right.and.arrow.up.left") { zoom = 1 }
             .keyboardShortcut("0", modifiers: .command)
-          Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = clamped(zoom * 1.5) }
-            .keyboardShortcut("=", modifiers: .command)
+          Button("Zoom In", systemImage: "plus.magnifyingglass") {
+            zoom = ChatImageZoom.clamped(zoom * 1.5)
+          }
+          .keyboardShortcut("=", modifiers: .command)
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
@@ -259,12 +263,17 @@ struct ImageLightbox: View {
     #endif
   }
 
-  private var scale: CGFloat { clamped(zoom * pinch) }
+  private var scale: CGFloat { ChatImageZoom.clamped(zoom * pinch) }
 
-  private func clamped(_ value: CGFloat) -> CGFloat { min(max(value, 0.25), 8) }
+}
 
-  /// The image's size fitted inside `bounds`, never upscaled past its pixels.
-  private func fittedSize(in bounds: CGSize) -> CGSize {
+nonisolated enum ChatImageZoom {
+  static let minimum: CGFloat = 0.25
+  static let maximum: CGFloat = 8
+
+  static func clamped(_ value: CGFloat) -> CGFloat { min(max(value, minimum), maximum) }
+
+  static func fitted(_ size: CGSize, in bounds: CGSize) -> CGSize {
     guard size.width > 0, size.height > 0 else { return bounds }
     let ratio = min(bounds.width / size.width, bounds.height / size.height, 1)
     return CGSize(width: size.width * ratio, height: size.height * ratio)

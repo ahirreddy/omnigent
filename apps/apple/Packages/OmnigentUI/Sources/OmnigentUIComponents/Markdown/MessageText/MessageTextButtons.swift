@@ -63,6 +63,10 @@
   @MainActor
   enum MessageTextExport {
     static func save(_ text: String, name: String, type: UTType? = nil, from view: NSView) {
+      save(Data(text.utf8), name: name, type: type, from: view)
+    }
+
+    static func save(_ data: Data, name: String, type: UTType?, from view: NSView) {
       let panel = NSSavePanel()
       panel.nameFieldStringValue = name
       let named = UTType(filenameExtension: URL(filePath: name).pathExtension)
@@ -73,7 +77,7 @@
       let finish: (NSApplication.ModalResponse) -> Void = { response in
         guard response == .OK, let url = panel.url else { return }
         do {
-          try Data(text.utf8).write(to: url, options: .atomic)
+          try data.write(to: url, options: .atomic)
         } catch {
           showFailure(error, in: window)
         }

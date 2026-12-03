@@ -3,10 +3,17 @@
   import OmnigentPlatform
   import SwiftUI
 
-  /// Document, audio and video attachments in a settled message. Inline images use their preview loader.
+  protocol TranscriptAttachmentCard: NSView {
+    var file: Attachment? { get }
+    func show(_ file: Attachment, style: TranscriptTableTextStyle, fill: NSColor)
+    func size(width: CGFloat) -> CGSize
+    func retire()
+  }
+
+  /// A wrapping strip of message attachments. Only visible image cards load preview bytes.
   final class TranscriptTableFileCards: NSView, TranscriptTableAccessorySurface {
     private let style: TranscriptTableTextStyle
-    private var buttons: [TranscriptAttachmentButton] = []
+    private var cards: [any TranscriptAttachmentCard] = []
     private var rowID: String?
     private var shownWidth: CGFloat = -1
     private var styleSerial = -1
@@ -25,9 +32,18 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    static func measure(_ files: [Attachment], width: CGFloat) -> CGSize {
+    static func measure(_ files: [Attachment], width: CGFloat, previews: AttachmentPreviews? = nil)
+      -> CGSize
+    {
       var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.small)
-      for file in files { _ = cursor.place(TranscriptAttachmentButton.size(file, width: width)) }
+      for file in files {
+        if let previews, let reference = file.previewableImage {
+          _ = cursor.place(
+            TranscriptAttachmentImage.size(previews.geometry.cached(reference), width: width))
+        } else {
+          _ = cursor.place(TranscriptAttachmentButton.size(file, width: width))
+        }
+      }
       return cursor.size
     }
 
@@ -39,43 +55,56 @@
         self.rowID != rowID || self.accessory != accessory || shownWidth != width
           || styleSerial != style.serial
       else { return }
+      let fill = NSColor(Color(ThemeColor.surface.resolve(in: values).resolve(in: values)))
+      if self.rowID != rowID || self.accessory != accessory || styleSerial != style.serial {
+        var available = Dictionary(grouping: cards.reversed()) { $0.file?.id }
+        cards = files.map { file in
+          let showsImage = values.attachmentPreviews != nil && file.previewableImage != nil
+          let view: any TranscriptAttachmentCard
+          let kept = self.rowID == rowID ? available[file.id]?.popLast() : nil
+          if let kept, (kept is TranscriptAttachmentImage) == showsImage {
+            view = kept
+          } else {
+            kept?.retire()
+            if showsImage {
+              let image = TranscriptAttachmentImage()
+              image.sizeChanged = { [weak self] in self?.placeCards(notify: true) }
+              view = image
+            } else {
+              view = TranscriptAttachmentButton(frame: .zero)
+            }
+            addSubview(view)
+          }
+          view.show(file, style: style, fill: fill)
+          return view
+        }
+        for retired in available.values.joined() { retired.retire() }
+        setAccessibilityChildren(cards)
+      }
+      self.rowID = rowID
+      self.accessory = accessory
       shownWidth = width
       styleSerial = style.serial
-      if self.rowID != rowID || self.accessory != accessory {
-        var available = Dictionary(grouping: buttons.reversed()) { $0.file?.id }
-        buttons = files.map { file in
-          if self.rowID == rowID, let button = available[file.id]?.popLast() { return button }
-          let button = TranscriptAttachmentButton(frame: .zero)
-          button.open = { [weak style] file in
-            style?.environment.values?.conversationActions.openAttachment?(file)
-          }
-          addSubview(button)
-          return button
-        }
-        for retired in available.values.joined() {
-          retired.isEnabled = false
-          retired.open = nil
-          retired.removeFromSuperview()
-        }
-        self.rowID = rowID
-        self.accessory = accessory
-        setAccessibilityChildren(buttons)
-      }
-      let fill = NSColor(Color(ThemeColor.surface.resolve(in: values).resolve(in: values)))
-      var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.small)
-      for (button, file) in zip(buttons, files) {
-        let size = TranscriptAttachmentButton.size(file, width: width)
+      placeCards(notify: false)
+    }
+
+    private func placeCards(notify: Bool) {
+      var cursor = FlowLayout.Cursor(width: shownWidth, spacing: Theme.Spacing.small)
+      for card in cards {
+        let size = card.size(width: shownWidth)
         let frame = CGRect(origin: cursor.place(size), size: size)
-        button.show(file, style: style, fill: fill)
-        if button.frame != frame { button.frame = frame }
+        if card.frame != frame { card.frame = frame }
       }
-      idealSize = cursor.size
+      if idealSize != cursor.size {
+        idealSize = cursor.size
+        if notify { sizeChanged?() }
+      }
     }
   }
 
-  final class TranscriptAttachmentButton: MacPressButton {
+  final class TranscriptAttachmentButton: MacPressButton, TranscriptAttachmentCard {
     private(set) var file: Attachment?
-    var open: ((Attachment) -> Void)?
+    private weak var style: TranscriptTableTextStyle?
     private static let nameFont = NSFont.preferredFont(forTextStyle: .callout)
     private static let detailFont = NSFont.preferredFont(forTextStyle: .caption2)
     private static var symbols: [AttachmentKind: NSImage] = [:]
@@ -131,6 +160,7 @@
     }
 
     func show(_ next: Attachment, style: TranscriptTableTextStyle, fill: NSColor) {
+      self.style = style
       let changed = file != next
       if changed {
         cancelPress()
@@ -163,9 +193,19 @@
       needsDisplay = true
     }
 
+    func size(width: CGFloat) -> CGSize {
+      file.map { Self.size($0, width: width) } ?? .zero
+    }
+
+    func retire() {
+      isEnabled = false
+      style = nil
+      removeFromSuperview()
+    }
+
     @objc private func activate() {
       guard isEnabled, let file, file.copyableReference != nil else { return }
-      open?(file)
+      style?.environment.values?.conversationActions.openAttachment?(file)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

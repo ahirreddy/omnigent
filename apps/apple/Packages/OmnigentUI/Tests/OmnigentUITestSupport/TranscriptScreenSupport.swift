@@ -149,6 +149,13 @@
 
   /// Rows of each kind, with only what a test cares about spelled out.
   nonisolated enum TranscriptFixture {
+    /// A 96x60 PNG: a blue field with a lighter band.
+    static let samplePNG = Data(
+      base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAGAAAAA8CAIAAAAWtijjAAAAcUlEQVR42u3XMREAIAwAsWpCE2JRUhvgoBtLm7tXkO1j7aOiQ"
+        + "AAIECBAgAABAiRAgAABAgQIECABAgQIECBALYAyr4oAAQIECBAgQIAACRCgH0B21M0DAgQIECBAgAQIECBAgAABAiR"
+        + "AgAABAgQI0IAeBoIvrGrehNsAAAAASUVORK5CYII=")
+
     static let header = SessionHeader(id: "session-1", title: "A session")
 
     static func activityRow(

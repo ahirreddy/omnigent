@@ -16,6 +16,8 @@
     private(set) var usesNativeTableGrid = false
     private(set) var canOpenAttachments = false
     private(set) var increasedContrast = false
+    private var previews: AttachmentPreviews?
+    private(set) var controlsEnabled = true
     private var accessoryLocale: Locale?
     private var fontContext: Font.Context?
     private(set) var maxWidth = Theme.transcriptWidth
@@ -64,6 +66,7 @@
       let labelSize = values.typeRamp.body
       guard
         style != self.style || isEnabled != self.isEnabled
+          || values.attachmentPreviews !== previews || values.isEnabled != controlsEnabled
           || canOpenAttachments != self.canOpenAttachments
           || increasedContrast != self.increasedContrast
           || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
@@ -78,6 +81,8 @@
       }
       self.style = style
       self.ramp = style.ramp
+      previews = values.attachmentPreviews
+      controlsEnabled = values.isEnabled
       self.canOpenAttachments = canOpenAttachments
       self.increasedContrast = increasedContrast
       self.isEnabled = isEnabled

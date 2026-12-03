@@ -8,6 +8,10 @@ public final class AttachmentPreviews {
   private let cache = ScopedImageCache.shared
   private let page: ScopedImageCache.Page
 
+  #if os(macOS)
+    var geometry = BoundedCache<String, TranscriptAttachmentImage.Geometry>(limit: 256)
+  #endif
+
   /// Previews over the owning session's authorized attachment reader.
   /// - Parameter read: The bytes of one attachment, by session file or message reference.
   public init(read: @escaping @MainActor (String) async throws -> Data) {
@@ -18,7 +22,12 @@ public final class AttachmentPreviews {
   isolated deinit { cache.release(page) }
 
   /// Stop pending reads and release the session’s cached bytes when its view goes away.
-  public func invalidate() { cache.release(page) }
+  public func invalidate() {
+    cache.release(page)
+    #if os(macOS)
+      geometry.removeAll { _, _ in true }
+    #endif
+  }
 
   /// The bytes of the attachment `reference` names.
   func data(for reference: String) async throws -> Data {

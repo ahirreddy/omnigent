@@ -5,6 +5,7 @@
   import Testing
 
   @testable import OmnigentUIComponents
+  @testable import OmnigentUITestSupport
 
   extension TranscriptTableTextCellGapsTests {
     private func menuEvent(in window: NSWindow) throws -> NSEvent {
@@ -72,7 +73,184 @@
       #expect(button.menu(for: event) == nil)
       first.kind = .image
       show([first], version: 3, width: 190)
-      #expect(cell.accessoryViews.first is TranscriptTableAccessoryView)
+      #expect(try fileButton(in: cell, id: first.id) === button)
+      #expect(button.accessibilityLabel() == "Image attachment, Updated result")
+    }
+
+    @Test("Mixed image and document history loads only on display and preserves focus on resize")
+    func mixedImageAndFile() async throws {
+      let bytes = try #require(TranscriptFixture.samplePNG)
+      var reads: [String] = []
+      let previews = AttachmentPreviews { reference in
+        reads.append(reference)
+        return bytes
+      }
+      let image = OmnigentUIComponents.Attachment(
+        id: "image", kind: .image, title: "View.png", reference: "screenshot")
+      let files = [image, Self.attachment]
+      let environment = textCellEnvironment { $0.attachmentPreviews = previews }
+      let style = textCellStyle(environment)
+      let cell = TranscriptTableTextCell(style: style)
+      let row = textCellRow(Row(id: "mixed", role: .user, text: "Look here", attachments: files))
+      let estimate = TranscriptTableFileCards.measure(files, width: 190, previews: previews)
+      cell.show(row, version: 0, width: 480)
+      #expect(reads.isEmpty)
+      let cards = try #require(cell.accessoryViews.first as? TranscriptTableFileCards)
+      let screen = OffscreenWindow(Color.clear, width: 480, height: 300)
+      defer { screen.close() }
+      screen.host.addSubview(cell)
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "chat-image-preview"
+        })
+      #expect(await screen.waitUntil { button.image != nil })
+      #expect(reads == ["screenshot"] && button.image?.size == CGSize(width: 96, height: 60))
+      #expect(button.accessibilityLabel() == image.title)
+      let save = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "chat-image-save" && !$0.isHidden
+        })
+      let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: output) }
+      SystemSideEffects.answer(panel: .OK, panelURL: output)
+      #expect(save.accessibilityPerformPress())
+      #expect(await screen.waitUntil { FileManager.default.fileExists(atPath: output.path) })
+      #expect(try Data(contentsOf: output) == bytes)
+      #expect(
+        TranscriptTableFileCards.measure(files, width: 190, previews: previews).height
+          < estimate.height)
+      #expect(screen.window.makeFirstResponder(button))
+      cell.show(row, version: 0, width: 190)
+      #expect(screen.window.firstResponder === button)
+      #expect(try fileButton(in: cell, id: Self.attachment.id).frame.minY > 0)
+      try await checkEnlargedImage(button, in: screen)
+      #expect(
+        cards.subviews.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= cards.frame.width })
+    }
+
+    private func checkEnlargedImage(_ button: NSButton, in screen: OffscreenWindow<Color>)
+      async throws
+    {
+      #expect(button.accessibilityPerformPress())
+      let sheet = try #require(screen.window.attachedSheet)
+      #expect(sheet is MacChatImagePanel && sheet.title == "View.png")
+      let scroll = try #require(screen.allViews.compactMap { $0 as? NSScrollView }.first)
+      #expect(
+        scroll.allowsMagnification
+          && scroll.documentView?.frame.size == CGSize(width: 96, height: 60))
+      let zoom = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.keyEquivalent == "=" })
+      let fit = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.keyEquivalent == "0" })
+      #expect(
+        zoom.keyEquivalentModifierMask == .command && fit.keyEquivalentModifierMask == .command)
+      #expect(zoom.accessibilityPerformPress())
+      #expect(scroll.magnification == 1.5)
+      #expect(fit.accessibilityPerformPress())
+      #expect(scroll.magnification == 1)
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(await screen.waitUntil { screen.window.attachedSheet == nil })
+      #expect(button.accessibilityPerformPress())
+      try screen.press(keyCode: 53, characters: "\u{1b}")
+      #expect(await screen.waitUntil { screen.window.attachedSheet == nil })
+    }
+
+    @Test("A reused image reference immediately discards the previous session's preview")
+    func imageReaderChanges() async throws {
+      let bytes = try #require(TranscriptFixture.samplePNG)
+      let first = AttachmentPreviews { _ in bytes }
+      let second = AttachmentPreviews { _ in Data([0]) }
+      var opened: [String] = []
+      let environment = textCellEnvironment {
+        $0.attachmentPreviews = first
+        $0.conversationActions.openAttachment = { opened.append($0.id) }
+      }
+      let style = textCellStyle(environment)
+      var file = Self.attachment
+      file.kind = .image
+      let row = textCellRow(Row(id: "same", role: .user, attachments: [file]))
+      let cell = TranscriptTableTextCell(style: style)
+      let screen = OffscreenWindow(Color.clear, width: 480, height: 240)
+      defer { screen.close() }
+      screen.host.addSubview(cell)
+      cell.show(row, version: 0, width: 480)
+      let preview = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "chat-image-preview"
+        })
+      #expect(await screen.waitUntil { preview.image != nil })
+      var values = try #require(environment.values)
+      values.attachmentPreviews = second
+      environment.values = values
+      #expect(style.refresh())
+      cell.show(row, version: 0, width: 480)
+      #expect(preview.image == nil && preview.isHidden)
+      #expect(
+        await screen.waitUntil {
+          screen.allViews.contains { $0 is TranscriptAttachmentButton }
+        })
+      let fallback = try #require(
+        screen.allViews.compactMap { $0 as? TranscriptAttachmentButton }.first)
+      #expect(fallback.toolTip == WorkspaceImageError.notAnImage.localizedDescription)
+      #expect(fallback.accessibilityPerformPress())
+      #expect(opened == [file.id])
+      #expect(second.geometry.cached("file-1") == nil)
+    }
+
+    @Test("An old image read finishing after its row is reused cannot replace the new attachment")
+    func lateImageRead() async throws {
+      let bytes = try #require(TranscriptFixture.samplePNG)
+      var pending: CheckedContinuation<Data, Never>?
+      defer { pending?.resume(returning: bytes) }
+      let previews = AttachmentPreviews { reference in
+        if reference == "old" { return await withCheckedContinuation { pending = $0 } }
+        return Data([0])
+      }
+      let style = textCellStyle(textCellEnvironment { $0.attachmentPreviews = previews })
+      let cell = TranscriptTableTextCell(style: style)
+      let screen = OffscreenWindow(Color.clear, width: 480, height: 240)
+      defer { screen.close() }
+      screen.host.addSubview(cell)
+      func show(_ reference: String, version: Int) {
+        let file = OmnigentUIComponents.Attachment(
+          id: "image", kind: .image, title: "Photo", reference: reference)
+        cell.show(
+          textCellRow(Row(id: "same", role: .user, attachments: [file])), version: version,
+          width: 480)
+      }
+      show("old", version: 0)
+      #expect(await screen.waitUntil { pending != nil })
+      show("new", version: 1)
+      #expect(
+        await screen.waitUntil {
+          screen.allViews.compactMap { $0 as? TranscriptAttachmentButton }.first?.file?.reference
+            == "new"
+        })
+      pending?.resume(returning: bytes)
+      pending = nil
+      await screen.settleTasks(limit: .milliseconds(100))
+      #expect(
+        !screen.allViews.contains {
+          $0.accessibilityIdentifier() == "chat-image-preview" && !$0.isHidden
+        })
+      #expect(previews.geometry.cached("old") == nil)
+    }
+
+    @Test("Inline decoding bounds the bitmap while preserving the full photo dimensions")
+    func largeImagePreview() async throws {
+      let size = CGSize(width: 2400, height: 1200)
+      let image = NSImage(size: size, flipped: false) { rect in
+        NSColor.systemBlue.setFill()
+        rect.fill()
+        return true
+      }
+      let bytes = try #require(image.tiffRepresentation)
+      let thumbnail = try #require(await ChatImageThumbnail.decode(bytes))
+      #expect(thumbnail.natural.width >= 2400)
+      #expect(thumbnail.pixels.width <= 1120 && thumbnail.pixels.height <= 512)
+      #expect(thumbnail.pixels.width == 2 * thumbnail.pixels.height)
+      let fitted = ChatImageZoom.fitted(thumbnail.natural, in: CGSize(width: 300, height: 250))
+      #expect(fitted == CGSize(width: 300, height: 150))
     }
 
     @Test("Document cards wrap to the same height as the hosted strip when measured offscreen")

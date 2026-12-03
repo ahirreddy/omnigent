@@ -315,7 +315,7 @@
     }
 
     @Test(
-      "A reused status updates the delivery text and identifier, then yields to a hosted attachment"
+      "A reused status updates the delivery text and identifier, then yields to an attachment card"
     )
     func nativeDeliveryAndReuse() throws {
       let environment = textCellEnvironment()
@@ -341,7 +341,7 @@
       image.kind = .image
       row.attachments = [image]
       cell.show(textCellRow(row), version: 2, width: textCellWidth)
-      #expect(cell.accessoryViews.first is TranscriptTableAccessoryView)
+      #expect(cell.accessoryViews.first is TranscriptTableFileCards)
       #expect(!cell.subviews.contains(label))
     }
 

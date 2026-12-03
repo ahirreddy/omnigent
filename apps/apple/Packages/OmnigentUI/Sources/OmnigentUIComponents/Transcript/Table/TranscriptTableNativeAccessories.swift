@@ -16,7 +16,7 @@
         return
       }
       switch accessory {
-      case .attachments(let files) where files.allSatisfy({ $0.kind != .image }):
+      case .attachments:
         self = .fileAttachments
       case .mentions:
         self = .mentions

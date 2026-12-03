@@ -91,7 +91,8 @@
       let renderer = TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
       switch (renderer, accessory) {
       case (.fileAttachments, .attachments(let files)):
-        return TranscriptTableFileCards.measure(files, width: width)
+        return TranscriptTableFileCards.measure(
+          files, width: width, previews: style.environment.values?.attachmentPreviews)
       case (.mentions, .mentions(let mentions)):
         return TranscriptTableMentionChips.measure(mentions, width: width)
       default:
