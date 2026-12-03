@@ -10,6 +10,7 @@
     private let tooltip = UIToolTipInteraction()
     private let rule = UIView()
     private let details = TranscriptCollectionHostedContent()
+    private var reasoning: MobileReasoningFold?
     private var toolItems: TranscriptTableFoldToolGroup?
     private var toolRow: TranscriptTableRow?
     private var items: [TranscriptItem] = []
@@ -58,7 +59,10 @@
         return
       }
       if row.id != shown?.id || version != shown?.version {
-        if row.id != shown?.id { removeToolItems() }
+        if row.id != shown?.id {
+          removeToolItems()
+          removeReasoning()
+        }
         self.items = items
         toolRow = TranscriptTableRow.toolGroup(in: items)
         decorations = entry.decorations
@@ -114,7 +118,12 @@
     }
 
     private func showDetails(width: CGFloat, id: String) {
-      if expanded, toolRow != nil {
+      if expanded, items.count == 1, case .activity(let row) = items[0],
+        row.activity?.kind == .reasoning
+      {
+        showReasoning(row, width: width)
+      } else if expanded, toolRow != nil {
+        removeReasoning()
         details.close()
         if toolItems == nil {
           let view = TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
@@ -128,6 +137,7 @@
         }
         if let toolItems, toolItems.superview == nil { addSubview(toolItems) }
       } else if expanded {
+        removeReasoning()
         removeToolItems()
         let content = TranscriptTableFoldItemsRoot(
           id: id, items: items, decorations: decorations,
@@ -138,15 +148,37 @@
           self.sizeChanged?(self)
         }
       } else {
+        removeReasoning()
         details.close()
         // A visible fold may reopen immediately; discard its parked cards when it leaves the viewport.
         if window == nil { removeToolItems() } else { toolItems?.removeFromSuperview() }
       }
     }
 
+    private func showReasoning(_ row: Row, width: CGFloat) {
+      details.close()
+      removeToolItems()
+      let thought = reasoning ?? MobileReasoningFold(style: style, disclosures: disclosures)
+      if reasoning == nil {
+        reasoning = thought
+        addSubview(thought)
+        thought.changed = { [weak self] in
+          guard let self else { return }
+          self.placeDetails()
+          self.sizeChanged?(self)
+        }
+      }
+      thought.show(row, width: width, rightToLeft: rtl)
+    }
+
     private var detailsTop: CGFloat { rule.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
     private var contentHeight: CGFloat {
-      detailsTop + (expanded ? toolItems?.frame.height ?? details.height : 0)
+      detailsTop + (expanded ? reasoning?.height ?? toolItems?.frame.height ?? details.height : 0)
+    }
+
+    private func removeReasoning() {
+      reasoning?.removeFromSuperview()
+      reasoning = nil
     }
 
     private func removeToolItems() {
@@ -157,7 +189,10 @@
 
     private func placeDetails() {
       let origin = CGPoint(x: rule.frame.minX, y: detailsTop)
-      if expanded, let toolItems, let toolRow, let shown {
+      if expanded, let reasoning {
+        reasoning.frame = CGRect(
+          origin: origin, size: CGSize(width: rule.frame.width, height: reasoning.height))
+      } else if expanded, let toolItems, let toolRow, let shown {
         toolItems.show(toolRow, version: shown.version, width: rule.frame.width, rightToLeft: rtl)
         toolItems.frame = CGRect(
           origin: origin, size: CGSize(width: rule.frame.width, height: toolItems.group.idealHeight)
