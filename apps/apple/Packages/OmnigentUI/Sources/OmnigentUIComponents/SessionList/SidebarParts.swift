@@ -60,7 +60,11 @@ struct SidebarHeader: View {
     SidebarHeaderLayout(spacing: Theme.Spacing.small) {
       wordmark
       if !state.servers.isEmpty || actions.addServer != nil {
-        ServerSwitcherMenu(state: state, actions: actions)
+        #if os(iOS)
+          MobileSidebarServerMenu(state: state, actions: actions)
+        #else
+          ServerSwitcherMenu(state: state, actions: actions)
+        #endif
       }
       HStack(spacing: Theme.Spacing.tiny) {
         if let openPalette {
@@ -98,40 +102,43 @@ struct SidebarHeader: View {
   }
 }
 
-/// The server switcher, as the web's server picker: the organization's servers, Recents,
-/// Connect to new server and Sign out, then the native server and app settings.
-private struct ServerSwitcherMenu: View {
-  let state: SidebarViewState
-  let actions: SidebarActions
-  private var serverName: String { state.currentServer?.name ?? "none" }
+#if !os(iOS)
+  /// The server switcher, as the web's server picker: the organization's servers, Recents,
+  /// Connect to new server and Sign out, then the native server and app settings.
+  private struct ServerSwitcherMenu: View {
+    let state: SidebarViewState
+    let actions: SidebarActions
+    private var serverName: String { state.currentServer?.name ?? "none" }
 
-  var body: some View {
-    Menu {
-      SidebarServerMenuItems(state: state, actions: actions)
-    } label: {
-      HStack(spacing: Theme.Spacing.extraSmall) {
-        Circle()
-          .fill(state.currentServer?.isConnected == false ? ThemeColor.secondary : Theme.success)
-          .frame(width: 6, height: 6)
-        Text(state.currentServer?.name ?? "Server")
-          .font(.caption)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .frame(maxWidth: Theme.Control.serverNameWidth)
+    var body: some View {
+      Menu {
+        SidebarServerMenuItems(state: state, actions: actions)
+      } label: {
+        HStack(spacing: Theme.Spacing.extraSmall) {
+          Circle()
+            .fill(state.currentServer?.isConnected == false ? ThemeColor.secondary : Theme.success)
+            .frame(width: 6, height: 6)
+          Text(state.currentServer?.name ?? "Server")
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: Theme.Control.serverNameWidth)
+        }
+        .accessibilityElement(children: .combine)
       }
-      .accessibilityElement(children: .combine)
+      .menuStyle(.button)
+      .buttonStyle(.borderless)
+      .tint(.secondary)
+      .help("Server: \(serverName). Switch server or open its settings")
+      .accessibilityLabel("Server: \(serverName)")
+      .accessibilityValue(state.currentServer?.isConnected == false ? "Disconnected" : "Connected")
+      .accessibilityHint("Switches the server, connects another, or opens server settings")
+      .accessibilityIdentifier("server-switcher")
     }
-    .menuStyle(.button)
-    .buttonStyle(.borderless)
-    .tint(.secondary)
-    .help("Server: \(serverName). Switch server or open its settings")
-    .accessibilityLabel("Server: \(serverName)")
-    .accessibilityValue(state.currentServer?.isConnected == false ? "Disconnected" : "Connected")
-    .accessibilityHint("Switches the server, connects another, or opens server settings")
-    .accessibilityIdentifier("server-switcher")
+
   }
 
-}
+#endif
 
 struct QuickFilterRow: View {
   let filter: SessionFilter
