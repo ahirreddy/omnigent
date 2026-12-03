@@ -83,6 +83,54 @@ struct SettingsSwitchRowTests {
   }
 
   #if os(macOS)
+    @Test("General search scrolls to an offscreen switch and edits the pane's defaults")
+    func groupedGeneralForm() async throws {
+      let name = "general-switches-\(UUID())"
+      let store = try #require(UserDefaults(suiteName: name))
+      defer { store.removePersistentDomain(forName: name) }
+      let selection = EditedValue<SettingsReveal?>(nil)
+      let screen = OffscreenWindow(
+        Form {
+          MacGeneralPreferenceSections()
+          Text("Other settings").frame(height: 1200)
+        }.formStyle(.grouped)
+          .defaultAppStorage(store)
+          .revealsSettingsRows(selection.binding), width: 450, height: 220)
+      defer { screen.close() }
+      try await screen.letTasksRun()
+      let toggles = screen.allViews.compactMap { $0 as? NSSwitch }
+      #expect(toggles.count == 6)
+      let anchor = "settings.open-subagents-in-panel"
+      let last = try #require(toggles.first { $0.accessibilityIdentifier() == anchor })
+      #expect(!last.visibleRect.intersects(last.bounds))
+      selection.value = SettingsReveal(anchor: anchor)
+      try await screen.letTasksRun()
+      #expect(screen.window.firstResponder === last)
+      #expect(last.visibleRect.intersects(last.bounds))
+      try screen.withAccessibilityTree {
+        for toggle in toggles {
+          _ = try screen.accessibilityElement(toggle.accessibilityIdentifier())
+        }
+      }
+      try screen.click(last)
+      #expect(store.bool(forKey: InterfacePreferences.openSubagentsInPanelKey))
+      #expect(selection.value == nil)
+      let scroll = try #require(last.enclosingScrollView)
+      let document = try #require(scroll.documentView)
+      let end = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY
+      document.scrollToVisible(CGRect(x: 0, y: end, width: 1, height: 1))
+      try await screen.letTasksRun()
+      let firstAnchor = "settings.submit-with-command-return"
+      selection.value = SettingsReveal(anchor: firstAnchor)
+      try await screen.letTasksRun()
+      let first = try #require(screen.window.firstResponder as? NSSwitch)
+      #expect(first.accessibilityIdentifier() == firstAnchor)
+      #expect(first.visibleRect.intersects(first.bounds))
+      try screen.click(first)
+      #expect(store.bool(forKey: ComposerPreferences.submitWithCommandReturnKey))
+      #expect(selection.value == nil)
+    }
+
     @Test("Picking a search result focuses its native switch")
     func searchFocus() async throws {
       let selection = EditedValue<SettingsReveal?>(nil)

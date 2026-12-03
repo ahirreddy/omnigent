@@ -48,10 +48,7 @@ struct AppSettingsView: View {
       ],
       selection: Bindable(navigator).tab
     ) {
-      ComposerSettingsSection()
-      ProjectBoardSettingsSection()
-      SessionSettingsSection()
-      LinksAndSessionsSettingsSection()
+      MacGeneralPreferenceSections()
       BrowserEngineSettingsView(
         preferences: services.browserPreferences, provider: services.browserProvider)
       BrowserSettingsView(environment: services.browser)

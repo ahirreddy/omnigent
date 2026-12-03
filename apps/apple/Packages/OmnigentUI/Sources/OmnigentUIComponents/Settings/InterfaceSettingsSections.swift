@@ -3,27 +3,13 @@ public import SwiftUI
 
 /// Settings › General › Links and Sub-agents: in-app links and sub-agents in a new window.
 public struct LinksAndSessionsSettingsSection: View {
-  @AppStorage(InterfacePreferences.openLinksInAppKey) private var openLinksInApp = false
-  @AppStorage(InterfacePreferences.openSubagentsInPanelKey) private var openSubagentsInPanel =
-    false
+  private var preferences = LinkPreferenceRows()
 
   /// Creates the section.
   public init() {}
 
   /// The section.
-  public var body: some View {
-    Section("Links and Sub-agents") {
-      SettingsSwitchRow(
-        title: "Open links in the in-app browser",
-        detail: "Open web links from chat and terminals inside Omnigent.",
-        identifier: "settings.open-links-in-app", isOn: $openLinksInApp)
-      SettingsSwitchRow(
-        title: "Open sub-agents in a new window",
-        detail:
-          "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a tab beside its session's chat. On iPhone, sub-agents always open in a tab.",
-        identifier: "settings.open-subagents-in-panel", isOn: $openSubagentsInPanel)
-    }
-  }
+  public var body: some View { preferences.group.section }
 }
 
 /// Settings › Appearance extras, as the web's: the new-session picker, the session list's
