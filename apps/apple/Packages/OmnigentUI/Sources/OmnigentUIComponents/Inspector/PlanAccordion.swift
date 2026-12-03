@@ -56,14 +56,9 @@ public struct PlanAccordion: View {
       .accessibilityIdentifier("plan-accordion-toggle")
       if isExpanded {
         Divider()
-        BoundedScrollView(maxHeight: 240) {
-          VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-            ForEach(todos) { todo in
-              TodoRow(todo: todo)
-            }
-          }
-          .padding(Theme.Spacing.medium)
-        }
+        PlanChecklist(
+          todos: todos, maxHeight: 240, horizontalInset: Theme.Spacing.medium,
+          verticalInset: Theme.Spacing.medium)
       }
     }
     .cardSurface(cornerRadius: Theme.Radius.large)
@@ -84,11 +79,11 @@ struct TodoRow: View {
       Group {
         switch todo.state {
         case .completed:
-          Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.running)
+          Image(systemName: todo.state.symbolName).foregroundStyle(Theme.running)
         case .inProgress:
-          Image(systemName: "circle.dotted.circle").foregroundStyle(.primary)
+          Image(systemName: todo.state.symbolName).foregroundStyle(.primary)
         case .pending:
-          Image(systemName: "circle").foregroundStyle(.tertiary)
+          Image(systemName: todo.state.symbolName).foregroundStyle(.tertiary)
         }
       }
       .accessibilityHidden(true)
@@ -100,15 +95,7 @@ struct TodoRow: View {
         .fixedSize(horizontal: false, vertical: true)
     }
     .accessibilityElement(children: .combine)
-    .accessibilityValue(stateLabel)
-  }
-
-  private var stateLabel: String {
-    switch todo.state {
-    case .completed: "Done"
-    case .inProgress: "In progress"
-    case .pending: "Not started"
-    }
+    .accessibilityValue(todo.state.accessibilityValue)
   }
 }
 

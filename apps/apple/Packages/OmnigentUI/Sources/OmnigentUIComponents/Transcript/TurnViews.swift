@@ -167,13 +167,8 @@ struct PlanCard: View {
     let todos = SectionReading.todos(section)
     let done = todos.count { $0.state == .completed }
     DisclosureGroup(isExpanded: disclosure.binding(disclosureKey)) {
-      BoundedScrollView(maxHeight: 150) {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-          ForEach(todos) { TodoRow(todo: $0) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, Theme.Spacing.small)
-      }
+      PlanChecklist(
+        todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: Theme.Spacing.small)
     } label: {
       Label("Plan (\(done)/\(todos.count))", systemImage: "checklist")
         .font(Theme.Typography.label)
