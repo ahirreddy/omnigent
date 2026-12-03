@@ -11,8 +11,9 @@
     let downloadButton = UIButton(type: .system)
     let copyButton = UIButton(type: .system)
     /// What Copy and Download give.
-    let code: String
-    private let language: String?
+    private(set) var code: String
+    private var language: String?
+    private var copied = false
     private var reset: Task<Void, Never>?
 
     init(
@@ -22,14 +23,22 @@
       self.code = code
       self.language = language
       super.init(frame: .zero)
-      let size = palette.style.ramp.body
-      let symbol = UIImage.SymbolConfiguration(pointSize: size)
-      wrapButton.show(wrapped: true, symbol: symbol) { _ in unwrap() }
-      downloadButton.setImage(
-        UIImage(systemName: "arrow.down.circle", withConfiguration: symbol), for: .normal)
+      wrapButton.show(wrapped: true, symbol: .init(pointSize: palette.style.ramp.body)) { _ in
+        unwrap()
+      }
       downloadButton.accessibilityLabel = "Download code"
       downloadButton.accessibilityIdentifier = "markdown.code.download"
       downloadButton.addTarget(self, action: #selector(download), for: .primaryActionTriggered)
+      copyButton.addTarget(self, action: #selector(copyCode), for: .primaryActionTriggered)
+      for button in [wrapButton, downloadButton, copyButton] { addSubview(button) }
+      apply(palette)
+    }
+
+    func apply(_ palette: MessageTextPalette) {
+      let size = palette.style.ramp.body
+      let symbol = UIImage.SymbolConfiguration(pointSize: size)
+      downloadButton.setImage(
+        UIImage(systemName: "arrow.down.circle", withConfiguration: symbol), for: .normal)
       var copy = UIButton.Configuration.plain()
       copy.imagePadding = Theme.Spacing.extraSmall
       copy.preferredSymbolConfigurationForImage = symbol
@@ -40,15 +49,20 @@
         return attributes
       }
       copyButton.configuration = copy
-      copyButton.addTarget(self, action: #selector(copyCode), for: .primaryActionTriggered)
       for button in [wrapButton, downloadButton, copyButton] {
         button.tintColor = palette.secondary
-        addSubview(button)
       }
-      showCopied(false)
+      showCopied(copied)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func setContent(code: String, language: String?) {
+      self.code = code
+      self.language = language
+      reset?.cancel()
+      showCopied(false)
+    }
 
     override func layoutSubviews() {
       super.layoutSubviews()
@@ -62,6 +76,11 @@
         x: copyButton.frame.minX - Theme.Spacing.small - target, y: top, width: target,
         height: target)
       wrapButton.frame = downloadButton.frame.offsetBy(dx: -target - Theme.Spacing.small, dy: 0)
+      if effectiveUserInterfaceLayoutDirection == .rightToLeft {
+        for button in [wrapButton, downloadButton, copyButton] {
+          button.frame.origin.x = bounds.width - button.frame.maxX
+        }
+      }
     }
 
     // Only the buttons take touches: the rest of the header is the run's text.
@@ -71,6 +90,7 @@
     }
 
     private func showCopied(_ copied: Bool) {
+      self.copied = copied
       copyButton.configuration?.title = copied ? "Copied" : "Copy code"
       copyButton.configuration?.image = UIImage(systemName: copied ? "checkmark" : "doc.on.doc")
       copyButton.accessibilityLabel = copied ? "Copied" : "Copy code"

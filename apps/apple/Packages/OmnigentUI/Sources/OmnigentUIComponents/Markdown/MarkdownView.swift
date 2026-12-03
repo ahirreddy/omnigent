@@ -320,6 +320,8 @@ struct CodeBlockView: View {
       } else {
         codeBlock
       }
+    #elseif os(iOS)
+      mobileBlock(wraps: $wrapsLines, isOpen: isOpen) { codeBlock }
     #else
       codeBlock
     #endif
