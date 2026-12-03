@@ -52,11 +52,7 @@ struct DiffView: View {
       #if os(macOS)
         MacToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
       #else
-        if wrapsLines {
-          lines
-        } else {
-          SidewaysScrollView { lines }
-        }
+        MobileToolDiffLines(lines: diff.lines.prefix(maxLines), font: codeFont, wraps: wrapsLines)
       #endif
       if diff.lines.count > maxLines {
         if let showAll {
@@ -73,39 +69,6 @@ struct DiffView: View {
     }
   }
 
-  #if !os(macOS)
-    private var lines: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(diff.lines.prefix(maxLines).enumerated()), id: \.offset) { _, line in
-          Text(verbatim: line.text.isEmpty ? " " : line.text)
-            .font(codeFont)
-            .foregroundStyle(foreground(line.kind))
-            .padding(.horizontal, Theme.Spacing.medium)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(background(line.kind))
-        }
-      }
-      .textSelection(.enabled)
-      .padding(.vertical, Theme.Spacing.small)
-    }
-
-    private func foreground(_ kind: DiffLineKind) -> ThemeColor {
-      switch kind {
-      case .added: ThemeColor.diffAdded
-      case .removed: ThemeColor.diffRemoved
-      case .header: ThemeColor.secondary
-      case .context: ThemeColor.primary
-      }
-    }
-
-    private func background(_ kind: DiffLineKind) -> ThemeColor {
-      switch kind {
-      case .added: ThemeColor.diffAdded.opacity(0.1)
-      case .removed: ThemeColor.diffRemoved.opacity(0.1)
-      case .header, .context: ThemeColor.system(.clear)
-      }
-    }
-  #endif
 }
 
 /// A run of tool calls. One call renders alone; several share a container whose header names

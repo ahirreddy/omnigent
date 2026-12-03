@@ -52,18 +52,12 @@
         _ lines: ArraySlice<DiffSummary.Line>, font: Font, wraps: Bool,
         environment: EnvironmentValues
       ) {
-        let selection = text.selectedRange()
-        let selected =
-          selection.length > 0 && NSMaxRange(selection) <= document.storage.length
-          ? document.storage.attributedSubstring(from: selection).string : nil
-        let changed = document.show(lines, font: font, in: environment)
-        guard changed || self.wraps != wraps else { return }
-        if let selected, NSMaxRange(selection) <= document.storage.length,
-          document.storage.attributedSubstring(from: selection).string == selected,
-          text.selectedRange() != selection
-        {
-          text.setSelectedRange(selection)
+        let changed = document.show(
+          lines, font: font, in: environment, selection: text.selectedRange()
+        ) { [text] range in
+          if text.selectedRange() != range { text.setSelectedRange(range) }
         }
+        guard changed || self.wraps != wraps else { return }
         self.wraps = wraps
         hasHorizontalScroller = !wraps
         needsLayout = true
