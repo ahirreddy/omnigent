@@ -15,18 +15,20 @@
     private weak var style: TranscriptTableTextStyle?
     private weak var reader: AttachmentPreviews?
     private var request: Task<Void, Never>?
+    private var pendingIndicator: Task<Void, Never>?
     private var failure: String?
     private var original: Data?
     private var document: ChatImageExport?
     private weak var sheet: NSWindow?
     private let preview = MacPressButton()
     private let save = MacPressButton()
-    private let progress = NSProgressIndicator()
+    private let progress: NSProgressIndicator
     private var fallback: TranscriptAttachmentButton?
     private var fill = NSColor.controlBackgroundColor
     override var isFlipped: Bool { true }
 
-    init() {
+    init(progress: NSProgressIndicator = NSProgressIndicator()) {
+      self.progress = progress
       super.init(frame: .zero)
       setAccessibilityElement(false)
       preview.isBordered = false
@@ -98,7 +100,7 @@
       if unsafe window == nil {
         request?.cancel()
         request = nil
-        progress.stopAnimation(nil)
+        stopLoadingIndicator()
       } else {
         loadIfVisible()
       }
@@ -108,7 +110,12 @@
       guard unsafe window != nil, let reader, let reference = file?.previewableImage,
         preview.image == nil, failure == nil, request == nil
       else { return }
-      progress.startAnimation(nil)
+      // Cached previews usually finish before an animated indicator needs to appear.
+      pendingIndicator = Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled, let self, unsafe window != nil, request != nil else { return }
+        progress.startAnimation(nil)
+      }
       request = Task { [weak self] in
         do {
           let data = try await reader.data(for: reference)
@@ -126,7 +133,12 @@
           reader.geometry.store(
             Geometry(natural: image.size, canSave: document != nil), for: reference)
         } catch {
-          guard !Task.isCancelled, !(error is CancellationError) else { return }
+          guard !Task.isCancelled else { return }
+          if error is CancellationError {
+            self?.request = nil
+            self?.stopLoadingIndicator()
+            return
+          }
           self?.failure = error.localizedDescription
         }
         self?.request = nil
@@ -135,11 +147,17 @@
       }
     }
 
+    private func stopLoadingIndicator() {
+      pendingIndicator?.cancel()
+      pendingIndicator = nil
+      progress.stopAnimation(nil)
+    }
+
     private func updateControls() {
       guard let style, let file else { return }
       let loading = preview.image == nil && failure == nil
       progress.isHidden = !loading
-      if !loading { progress.stopAnimation(nil) }
+      if !loading { stopLoadingIndicator() }
       progress.setAccessibilityLabel("Loading image \(file.title)")
       preview.isHidden = preview.image == nil
       preview.setAccessibilityLabel(file.title.isEmpty ? "Image" : file.title)
@@ -201,6 +219,7 @@
     }
 
     private func resetPreview() {
+      stopLoadingIndicator()
       request?.cancel()
       request = nil
       preview.cancelPress()

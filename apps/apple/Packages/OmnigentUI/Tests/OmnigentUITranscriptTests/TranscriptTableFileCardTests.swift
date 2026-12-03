@@ -197,6 +197,28 @@
       #expect(second.geometry.cached("file-1") == nil)
     }
 
+    @Test("The loading indicator starts for a slow preview and stops when its reader is closed")
+    func slowImageIndicator() async throws {
+      var finishRead: CheckedContinuation<Data, Never>?
+      defer { finishRead?.resume(returning: Data()) }
+      let previews = AttachmentPreviews { _ in
+        await withCheckedContinuation { finishRead = $0 }
+      }
+      let style = textCellStyle(textCellEnvironment { $0.attachmentPreviews = previews })
+      let screen = OffscreenWindow(Color.clear, width: 480, height: 240)
+      defer { screen.close() }
+      let indicator = RecordingProgressIndicator()
+      let card = TranscriptAttachmentImage(progress: indicator)
+      let photo = OmnigentUIComponents.Attachment(
+        id: "photo", kind: .image, title: "Photo", reference: "photo")
+      card.show(photo, style: style, fill: .controlBackgroundColor)
+      screen.host.addSubview(card)
+      #expect(!indicator.animating)
+      #expect(await screen.waitUntil { indicator.animating && finishRead != nil })
+      previews.invalidate()
+      #expect(await screen.waitUntil { !indicator.animating })
+    }
+
     @Test("An old image read finishing after its row is reused cannot replace the new attachment")
     func lateImageRead() async throws {
       let bytes = try #require(TranscriptFixture.samplePNG)
@@ -271,6 +293,20 @@
         #expect(native.idealSize == TranscriptTableFileCards.measure(files, width: width))
         #expect(native.subviews.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= width })
       }
+    }
+  }
+
+  private final class RecordingProgressIndicator: NSProgressIndicator {
+    private(set) var animating = false
+
+    override func startAnimation(_ sender: Any?) {
+      animating = true
+      super.startAnimation(sender)
+    }
+
+    override func stopAnimation(_ sender: Any?) {
+      animating = false
+      super.stopAnimation(sender)
     }
   }
 #endif
