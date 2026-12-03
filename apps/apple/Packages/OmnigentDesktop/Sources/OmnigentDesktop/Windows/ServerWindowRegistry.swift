@@ -34,6 +34,9 @@ public final class ServerWindowRegistry {
   @ObservationIgnored private var lastUnreadTotal = 0
   @ObservationIgnored private var routeHandlers: [UUID: (DeepLinkRoute) -> Void] = [:]
   @ObservationIgnored private var mountedContent: [UUID: UUID] = [:]
+  /// The shared frame to restore when the first primary window attaches. Set before launch.
+  @ObservationIgnored public var frameAutosaveName: String?
+  @ObservationIgnored private(set) weak var frameOwner: AppKitServerWindow?
   /// Called when a new AppKit window is attached to its workspace.
   @ObservationIgnored public var windowDidAttach: (UUID) -> Void = { _ in }
   /// Runs when AppKit closes the server window, including while its content is unmounted.
@@ -110,8 +113,12 @@ public final class ServerWindowRegistry {
 
   func attach(_ window: NSWindow, to instance: UUID) {
     guard windows[instance]?.window !== window else { return }
+    if let previous = windows[instance], previous === frameOwner { previous.endFrameSaving() }
     let owner = AppKitServerWindow(window, instance: instance, registry: self)
     windows[instance] = owner
+    if frameOwner == nil || frameOwner?.instance == instance {
+      claimFrame(for: owner, restoring: true)
+    }
     windowDidAttach(instance)
     owner.reportFocus()
   }
@@ -120,7 +127,22 @@ public final class ServerWindowRegistry {
     guard windows[instance] === window else { return }
     windows[instance] = nil
     remove(instance)
+    if frameOwner === window {
+      window.endFrameSaving()
+      frameOwner = nil
+      if let survivor = workspaceToReopen(in: NSApp.orderedWindows),
+        let next = windows.values.first(where: { $0.window === survivor })
+      {
+        claimFrame(for: next, restoring: false)
+      }
+    }
     windowDidClose(instance)
+  }
+
+  private func claimFrame(for owner: AppKitServerWindow, restoring: Bool) {
+    guard let frameAutosaveName else { return }
+    frameOwner = owner
+    owner.beginFrameSaving(named: frameAutosaveName, restoring: restoring)
   }
 
   func registerContent(

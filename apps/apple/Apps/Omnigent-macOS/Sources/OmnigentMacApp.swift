@@ -150,6 +150,9 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     let isolation = Self.isolationForLaunch(isTestHost: Self.isTestHost)
     testHostIsolation = isolation
     super.init(desktop: Self.makeDesktop(isolation: isolation))
+    if isolation == nil {
+      desktop.registry.frameAutosaveName = ServerWindowMetrics.frameAutosaveName
+    }
   }
 
   /// The test host's private store. Failing to make one ends the run: the alternative is running

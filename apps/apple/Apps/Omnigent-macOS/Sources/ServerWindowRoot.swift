@@ -124,7 +124,6 @@ struct ServerWindowRoot: View {
       session.connection, serverURL: isReady ? id.serverURL : nil, instance: id.instance,
       in: services.menuBar
     )
-    .windowFrameAutosave()
     .background { UnsavedEditsWindowAccessor(session: session).frame(width: 0, height: 0) }
     .onChange(of: id.serverURL) { _, url in
       // Back on the server list: show the servers connected to since the window opened.

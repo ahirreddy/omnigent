@@ -3,9 +3,12 @@ import AppKit
 /// Tracks one server window and its sheets independently of mounted workspace views.
 final class AppKitServerWindow: NSObject {
   weak var window: NSWindow?
-  private let instance: UUID
+  let instance: UUID
   private weak var registry: ServerWindowRegistry?
   private weak var keyMember: NSWindow?
+  private var frameName: String?
+  private var pendingRestore = false
+  private var savedFrame: NSRect?
 
   init(_ window: NSWindow, instance: UUID, registry: ServerWindowRegistry) {
     self.window = window
@@ -34,6 +37,49 @@ final class AppKitServerWindow: NSObject {
     guard let window else { return false }
     window.presentWithSheets()
     return true
+  }
+
+  func beginFrameSaving(named name: String, restoring: Bool) {
+    guard let window else { return }
+    frameName = name
+    pendingRestore = restoring
+    savedFrame = window.frame
+    let center = NotificationCenter.default
+    if restoring {
+      DispatchQueue.main.async { [weak self] in self?.restoreFrame() }
+    }
+    center.addObserver(
+      self, selector: #selector(frameChanged), name: NSWindow.didMoveNotification, object: window)
+    center.addObserver(
+      self, selector: #selector(frameChanged), name: NSWindow.didResizeNotification, object: window)
+    center.addObserver(
+      self, selector: #selector(frameChanged), name: NSWindow.didEndLiveResizeNotification,
+      object: window)
+  }
+
+  func endFrameSaving() {
+    guard let window, frameName != nil else { return }
+    frameChanged()
+    let center = NotificationCenter.default
+    center.removeObserver(self, name: NSWindow.didResizeNotification, object: window)
+    center.removeObserver(self, name: NSWindow.didMoveNotification, object: window)
+    center.removeObserver(self, name: NSWindow.didEndLiveResizeNotification, object: window)
+    frameName = nil
+  }
+
+  private func restoreFrame() {
+    guard let window, let frameName, pendingRestore else { return }
+    pendingRestore = false
+    _ = window.setFrameUsingName(frameName)
+    savedFrame = window.frame
+  }
+
+  @objc private func frameChanged() {
+    guard !pendingRestore, let window, let frameName, !window.styleMask.contains(.fullScreen),
+      !window.inLiveResize, window.frame != savedFrame
+    else { return }
+    savedFrame = window.frame
+    window.saveFrame(usingName: frameName)
   }
 
   @objc private func keyChanged(_ notification: Notification) {
