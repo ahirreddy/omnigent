@@ -28,18 +28,7 @@
         let view = TranscriptCollectionFoldView(style: textStyle, disclosures: disclosures)
         view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
         return view
-      case .sentMessage:
-        let view = TranscriptSentMessageCell(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
-        return view
-      case .toolSummary:
-        let view = TranscriptToolSummaryCell(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
-        return view
-      case .native(.tools):
-        let view = TranscriptCollectionShellView(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
-        return view
+      case .smartRouting, .sentMessage, .toolSummary, .native(.tools): return makeToolHost(kind)
       case .text: return makeTextView()
       default: return makeHost()
       }

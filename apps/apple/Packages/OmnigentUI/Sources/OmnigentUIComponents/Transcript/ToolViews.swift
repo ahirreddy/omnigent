@@ -164,7 +164,7 @@ struct ToolRowView: View {
     case .outbound(let message):
       OutboundSessionMessageRow(entry: entry, message: message)
     case .routing(let call):
-      let output = entry.result?.activity?.detail("output") ?? entry.result?.text
+      let output = entry.outputToCopy
       SmartRoutingCardView(
         plan: .read(arguments: call.detail("arguments"), output: output),
         isJudging: entry.isRunning, output: output)

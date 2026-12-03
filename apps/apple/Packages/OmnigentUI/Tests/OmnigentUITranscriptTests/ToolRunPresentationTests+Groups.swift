@@ -95,7 +95,7 @@
       #expect(second.frame.maxY == first.frame.minY)
       let rich = ToolEntry(call: TranscriptFixture.toolCall("route", title: "sys_advise_models"))
       show([entries[0], rich], version: 2)
-      #expect(children.cards.isEmpty && children.subviews.count == 1)
+      #expect(children.cards.first === first && children.cards.last is TranscriptRoutingCard)
       show(entries, version: 3)
       #expect(children.cards.count == 2 && children.idealHeight == height)
     }

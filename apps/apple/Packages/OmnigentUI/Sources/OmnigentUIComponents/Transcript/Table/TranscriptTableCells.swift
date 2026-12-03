@@ -216,6 +216,7 @@
     case cliText(TranscriptTableRowKind)
     case native(TranscriptTableRowKind)
     case toolSummary
+    case smartRouting
     case sentMessage
 
     /// A SwiftUI row, whose height takes a layout to know.

@@ -26,6 +26,7 @@
       switch toolMember {
       case .execution: return .native(.tools)
       case .outbound: return .sentMessage
+      case .routing: return .smartRouting
       case nil: return nil
       }
     }
@@ -35,18 +36,20 @@
     case execution(ToolEntry)
     case outbound(ToolEntry, OutboundSessionMessage)
 
-    init?(_ entry: ToolEntry) {
+    case routing(ToolEntry, Activity)
+
+    init(_ entry: ToolEntry) {
       switch entry.specializedCard {
       case nil: self = .execution(entry)
       case .outbound(let message): self = .outbound(entry, message)
-      default: return nil
+      case .routing(let call): self = .routing(entry, call)
       }
     }
 
     var id: String {
       switch self {
       case .execution(let entry): entry.id
-      case .outbound(let entry, _): entry.id
+      case .outbound(let entry, _), .routing(let entry, _): entry.id
       }
     }
 
@@ -54,6 +57,7 @@
       switch self {
       case .execution: "tool-\(id)"
       case .outbound: "outbound-\(id)"
+      case .routing: "routing-raw-\(id)"
       }
     }
   }

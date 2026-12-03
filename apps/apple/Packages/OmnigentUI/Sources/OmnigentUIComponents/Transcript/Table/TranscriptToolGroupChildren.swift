@@ -36,7 +36,6 @@
     private let style: TranscriptNativeTextStyle
     private let disclosures: TranscriptDisclosures
     private var group: TranscriptTableShown?
-    private var entries: [ToolEntry] = []
     private var members: [TranscriptToolMember] = []
     private var width: CGFloat = 0
     private var updating = false
@@ -45,17 +44,16 @@
     var sizeChanged: (() -> Void)?
     #if os(macOS)
       private let divider = NSBox()
-      private var rich: TranscriptTablePieceView<TranscriptToolSummaryDetails>?
       override var isFlipped: Bool { true }
     #else
       private let divider = UIView()
-      private let rich = TranscriptCollectionHostedContent()
     #endif
 
     init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
       self.style = style
       self.disclosures = disclosures
       super.init(frame: .zero)
+      addSubview(divider)
       #if os(macOS)
         divider.boxType = .separator
         divider.setAccessibilityElement(false)
@@ -70,28 +68,11 @@
     func show(_ entries: [ToolEntry], group next: TranscriptTableShown, width: CGFloat) {
       updating = true
       if group?.id != next.id || group?.version != next.version {
-        members = entries.compactMap(TranscriptToolMember.init)
-        if members.count != entries.count { members = [] }
+        members = entries.map(TranscriptToolMember.init)
       }
       self.width = width
       group = next
-      self.entries = entries
-      if !members.isEmpty {
-        #if os(macOS)
-          rich?.sizeChanged = nil
-          rich?.removeFromSuperview()
-          rich = nil
-        #else
-          rich.close()
-        #endif
-        if !subviews.contains(divider) { addSubview(divider) }
-        showCards(version: next.version)
-      } else {
-        for card in cards { card.removeFromSuperview() }
-        setCards([])
-        divider.removeFromSuperview()
-        showRich()
-      }
+      showCards(version: next.version)
       updating = false
       place()
     }
@@ -118,6 +99,12 @@
             tool.sizeChanged = { [weak self] _ in self?.resized() }
           #endif
           card = tool
+        case .routing:
+          let routing =
+            prior as? TranscriptRoutingCard
+            ?? TranscriptRoutingCard(style: style, disclosures: disclosures, grouped: true)
+          routing.memberSizeChanged = { [weak self] in self?.resized() }
+          card = routing
         case .outbound:
           let sent =
             prior as? TranscriptSentMessageCell
@@ -161,50 +148,23 @@
       if changed { resized() }
     }
 
-    private func showRich() {
-      let root = TranscriptToolSummaryDetails(
-        entries: entries, width: width, environment: style.environment, disclosures: disclosures)
-      #if os(macOS)
-        let host = rich ?? TranscriptTablePieceView(rootView: root)
-        if rich == nil {
-          rich = host
-          host.configure()
-          host.sizeChanged = { [weak self] in self?.resized() }
-          addSubview(host)
-        }
-        host.present(root)
-      #else
-        rich.show(root, in: self, width: width) { [weak self] in self?.resized() }
-      #endif
-    }
-
     private var cardWidth: CGFloat { max(0, width - Theme.Spacing.large) }
 
     private func place() {
-      if !members.isEmpty {
-        let values = style.environment.values
-        let rtl = values?.layoutDirection == .rightToLeft
-        let thickness = 1 / max(1, values?.displayScale ?? 1)
-        let dividerIndent = min(width, Theme.Spacing.section)
-        divider.frame = CGRect(
-          x: rtl ? 0 : dividerIndent, y: 0, width: width - dividerIndent, height: thickness)
-        var top = thickness
-        for card in cards {
-          let height = card.memberHeight
-          card.frame = CGRect(
-            x: rtl ? 0 : width - cardWidth, y: top, width: cardWidth, height: height)
-          top += height
-        }
-        idealHeight = top
-      } else {
-        #if os(macOS)
-          idealHeight = rich?.idealHeight ?? 0
-          rich?.frame = CGRect(x: 0, y: 0, width: width, height: idealHeight)
-        #else
-          idealHeight = rich.height
-          rich.place(at: .zero, width: width)
-        #endif
+      let values = style.environment.values
+      let rtl = values?.layoutDirection == .rightToLeft
+      let thickness = 1 / max(1, values?.displayScale ?? 1)
+      let dividerIndent = min(width, Theme.Spacing.section)
+      divider.frame = CGRect(
+        x: rtl ? 0 : dividerIndent, y: 0, width: width - dividerIndent, height: thickness)
+      var top = thickness
+      for card in cards {
+        let height = card.memberHeight
+        card.frame = CGRect(
+          x: rtl ? 0 : width - cardWidth, y: top, width: cardWidth, height: height)
+        top += height
       }
+      idealHeight = top
     }
 
     private func resized() {
@@ -212,6 +172,45 @@
       let previous = idealHeight
       place()
       if idealHeight != previous { sizeChanged?() }
+    }
+  }
+#endif
+
+#if os(macOS)
+  extension TranscriptTableController {
+    func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptTableCell {
+      switch kind {
+      case .smartRouting: TranscriptRoutingCard(style: textStyle, disclosures: folds.disclosures)
+      case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: folds.disclosures)
+      case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: folds.disclosures)
+      default: TranscriptTableShellCell(style: textStyle, folds: folds)
+      }
+    }
+  }
+#elseif os(iOS)
+  extension TranscriptCollectionController {
+    func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptCollectionRowView {
+      let resized: (any TranscriptCollectionRowView) -> Void = { [weak self] in
+        self?.scheduleRemeasure($0)
+      }
+      switch kind {
+      case .smartRouting:
+        let view = TranscriptRoutingCard(style: textStyle, disclosures: disclosures)
+        view.sizeChanged = resized
+        return view
+      case .sentMessage:
+        let view = TranscriptSentMessageCell(style: textStyle, disclosures: disclosures)
+        view.sizeChanged = resized
+        return view
+      case .toolSummary:
+        let view = TranscriptToolSummaryCell(style: textStyle, disclosures: disclosures)
+        view.sizeChanged = resized
+        return view
+      default:
+        let view = TranscriptCollectionShellView(style: textStyle, disclosures: disclosures)
+        view.sizeChanged = resized
+        return view
+      }
     }
   }
 #endif

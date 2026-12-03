@@ -44,6 +44,14 @@ nonisolated struct SmartRoutingPlan: Hashable, Sendable {
       tasks: tasks, isSized: recommendations != nil, sizedCount: recommendations?.count ?? 0)
   }
 
+  func status(judging: Bool) -> String {
+    let noun = tasks.count == 1 ? "task" : "tasks"
+    if judging { return "Weighing \(tasks.count) \(noun)…" }
+    return isSized ? "· sized \(sizedCount) \(noun)" : "· unavailable"
+  }
+
+  static let missingDecision = "No routing decision was recorded for this fan-out."
+
   /// "haiku", "sonnet" or "opus" where the model is one, else its name without `databricks-`.
   static func shortModelName(_ model: String) -> String {
     let lower = model.lowercased()
@@ -120,13 +128,11 @@ struct SmartRoutingCardView: View {
 
   @State private var showsRaw = false
 
-  private var taskNoun: String { plan.tasks.count == 1 ? "task" : "tasks" }
-
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       header
       if !isJudging, !plan.isSized {
-        Text(output ?? "No routing decision was recorded for this fan-out.")
+        Text(output ?? SmartRoutingPlan.missingDecision)
           .font(.callout)
           .foregroundStyle(.secondary)
           .textSelection(.enabled)
@@ -148,15 +154,8 @@ struct SmartRoutingCardView: View {
     HStack(spacing: Theme.Spacing.extraSmall) {
       Image(systemName: "brain").foregroundStyle(.secondary).accessibilityHidden(true)
       Text("Smart routing").fontWeight(.medium)
-      if isJudging {
-        Text("Weighing \(plan.tasks.count) \(taskNoun)\u{2026}").foregroundStyle(.secondary)
-        ProgressView().controlSize(.mini)
-      } else {
-        Text(
-          plan.isSized ? "\u{00B7} sized \(plan.sizedCount) \(taskNoun)" : "\u{00B7} unavailable"
-        )
-        .foregroundStyle(.secondary)
-      }
+      Text(plan.status(judging: isJudging)).foregroundStyle(.secondary)
+      if isJudging { ProgressView().controlSize(.mini) }
       Spacer(minLength: 0)
       if output != nil {
         Button {

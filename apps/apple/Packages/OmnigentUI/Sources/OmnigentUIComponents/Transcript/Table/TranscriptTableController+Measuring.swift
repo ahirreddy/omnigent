@@ -71,9 +71,7 @@
       case .native(.header):
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
-      case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: folds.disclosures)
-      case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: folds.disclosures)
-      case .native(.tools): TranscriptTableShellCell(style: textStyle, folds: folds)
+      case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()
       }
