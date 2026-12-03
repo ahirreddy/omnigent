@@ -5,8 +5,10 @@
     let disclosure = NSButton()
     let downloadButton = NSButton()
     private let icon = NSImageView()
-    private let name = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
+    private let name = NSTextFieldCell(textCell: "")
+    private var nameFrame = NSRect.zero
+    private let detail = NSTextFieldCell(textCell: "")
+    private var detailFrame = NSRect.zero
     private(set) var row: FileTreeModel.Row?
     var open: ((WorkspaceEntry) -> Void)?
     var toggle: ((String) -> Void)?
@@ -37,9 +39,9 @@
       name.textColor = .labelColor
       detail.textColor = .tertiaryLabelColor
       for label in [name, detail] {
-        label.maximumNumberOfLines = 1
-        label.setAccessibilityElement(false)
-        addSubview(label)
+        label.isBordered = false
+        label.drawsBackground = false
+        label.usesSingleLineMode = true
       }
       setAccessibilityElement(true)
       setAccessibilityRole(.button)
@@ -92,6 +94,7 @@
       ]
       .filter { !$0.isEmpty }.joined(separator: ", ")
       setAccessibilityValue(value)
+      needsDisplay = true
       needsLayout = true
     }
 
@@ -168,31 +171,45 @@
       if let entry = row?.entry, !entry.kind.isDirectory { download?(entry.path) }
     }
 
+    override var backgroundStyle: NSView.BackgroundStyle {
+      didSet {
+        name.backgroundStyle = backgroundStyle
+        detail.backgroundStyle = backgroundStyle
+        needsDisplay = true
+      }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      super.draw(dirtyRect)
+      if nameFrame.intersects(dirtyRect) { name.drawInterior(withFrame: nameFrame, in: self) }
+      if detailFrame.intersects(dirtyRect) { detail.drawInterior(withFrame: detailFrame, in: self) }
+    }
+
     override func layout() {
       super.layout()
       guard let row else { return }
-      func place(_ view: NSView, leading: CGFloat, width: CGFloat, height: CGFloat) {
-        view.frame = CGRect(
+      func frame(leading: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
+        CGRect(
           x: userInterfaceLayoutDirection == .rightToLeft
             ? bounds.width - leading - width : leading,
           y: floor((bounds.height - height) / 2), width: max(0, width), height: height)
       }
       let indent = min(CGFloat(row.depth) * 14 + 8, max(8, bounds.width - 52))
-      place(disclosure, leading: indent, width: 12, height: 21)
-      place(icon, leading: indent + 16, width: 16, height: 16)
+      disclosure.frame = frame(leading: indent, width: 12, height: 21)
+      icon.frame = frame(leading: indent + 16, width: 16, height: 16)
       let leading = indent + 36
       let end = bounds.width - (downloadButton.isHidden ? 10 : 28)
-      place(downloadButton, leading: bounds.width - 22, width: 20, height: 20)
+      downloadButton.frame = frame(leading: bounds.width - 22, width: 20, height: 20)
       let available = max(0, end - leading)
-      let measured = ceil(detail.intrinsicContentSize.width)
+      let measured = ceil(detail.cellSize.width)
       if case .match = row.content {
-        let title = min(available, ceil(name.intrinsicContentSize.width))
-        place(name, leading: leading, width: title, height: 17)
-        place(detail, leading: leading + title + 4, width: available - title - 4, height: 15)
+        let title = min(available, ceil(name.cellSize.width))
+        nameFrame = frame(leading: leading, width: title, height: 17)
+        detailFrame = frame(leading: leading + title + 4, width: available - title - 4, height: 15)
       } else {
         let detailWidth = min(measured, available)
-        place(name, leading: leading, width: available - detailWidth - 4, height: 17)
-        place(detail, leading: end - detailWidth, width: detailWidth, height: 15)
+        nameFrame = frame(leading: leading, width: available - detailWidth - 4, height: 17)
+        detailFrame = frame(leading: end - detailWidth, width: detailWidth, height: 15)
       }
     }
   }
