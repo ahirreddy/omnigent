@@ -251,6 +251,23 @@ extension ToolEntry {
     return text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
   }
 
+  var inputFields: [ToolField] {
+    call?.activity?.detail("arguments").map(ToolFieldValue.fields(json:)) ?? []
+  }
+
+  var rawInputSections: [DetailSection] {
+    guard let activity = call?.activity else { return [] }
+    let sections = activity.details.filter { !OutboundSessionMessage.isMetadata($0.id) }
+    if sections.isEmpty, !activity.summary.isEmpty {
+      return [DetailSection(id: "summary", title: "Input", text: activity.summary, isCode: true)]
+    }
+    return sections
+  }
+
+  var rawResultSections: [DetailSection] {
+    result?.activity?.details.filter { !OutboundSessionMessage.isMetadata($0.id) } ?? []
+  }
+
   /// The edit the call's arguments describe, else a diff in its output.
   var cardDiff: (summary: DiffSummary, isInput: Bool)? {
     let output = result?.activity?.detail("output")
@@ -273,14 +290,14 @@ struct ToolRowDetails: View {
     VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
       if let diff = found?.summary { DiffView(diff: diff) }
       // An edit's diff stands in for its raw arguments.
-      let fields = found?.isInput == true ? [] : inputFields
+      let fields = found?.isInput == true ? [] : entry.inputFields
       if !fields.isEmpty { bodyViewPicker }
       if !fields.isEmpty, !showsRaw {
         ToolFieldsBody(
           input: fields,
           output: entry.result?.activity?.detail("output") ?? entry.result?.text)
       } else {
-        rawSections(showsInput: found?.isInput != true)
+        ToolRawSections(entry: entry, showsInput: found?.isInput != true)
       }
       AttachmentStrip(
         attachments: (entry.call?.attachments ?? []) + (entry.result?.attachments ?? []))
@@ -288,11 +305,6 @@ struct ToolRowDetails: View {
     .padding(.horizontal, Theme.Spacing.medium)
     .padding(.bottom, Theme.Spacing.medium)
     .padding(.top, Theme.Spacing.tiny)
-  }
-
-  /// The input as labeled fields, the web's default view, when it is a JSON object.
-  private var inputFields: [ToolField] {
-    entry.call?.activity?.detail("arguments").map(ToolFieldValue.fields(json:)) ?? []
   }
 
   /// Fields or the exact payloads, as the web's tool card switches them.
@@ -311,20 +323,19 @@ struct ToolRowDetails: View {
     .frame(maxWidth: .infinity, alignment: .trailing)
   }
 
-  /// The input's and result's sections as the tool reported them.
-  @ViewBuilder private func rawSections(showsInput: Bool) -> some View {
-    if let call = entry.call?.activity, showsInput {
-      let details = call.details.filter { !OutboundSessionMessage.isMetadata($0.id) }
-      DetailSectionsView(
-        sections: details.isEmpty && !call.summary.isEmpty
-          ? [DetailSection(id: "summary", title: "Input", text: call.summary, isCode: true)]
-          : details,
-        rowID: entry.call?.id ?? entry.id)
+}
+
+/// Input and result sections with their original copy and diff controls.
+struct ToolRawSections: View {
+  let entry: ToolEntry
+  let showsInput: Bool
+
+  var body: some View {
+    if showsInput, let call = entry.call, call.activity != nil {
+      DetailSectionsView(sections: entry.rawInputSections, rowID: call.id)
     }
-    if let result = entry.result?.activity {
-      DetailSectionsView(
-        sections: result.details.filter { !OutboundSessionMessage.isMetadata($0.id) },
-        rowID: entry.result?.id ?? entry.id)
+    if let result = entry.result, result.activity != nil {
+      DetailSectionsView(sections: entry.rawResultSections, rowID: result.id)
     } else if entry.call != nil, !entry.isRunning {
       Text("No output recorded.").font(.caption).foregroundStyle(.secondary)
     }

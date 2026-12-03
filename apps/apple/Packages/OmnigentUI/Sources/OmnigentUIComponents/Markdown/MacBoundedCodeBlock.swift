@@ -15,7 +15,8 @@
 
     func updateNSView(_ view: Panel, context: Context) {
       view.show(
-        self, style: MessageTextStyle(environment: context.environment, code: codeFont))
+        self, style: MessageTextStyle(environment: context.environment, code: codeFont),
+        isEnabled: context.environment.isEnabled)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Panel, context: Context) -> CGSize?
@@ -76,7 +77,7 @@
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-      func show(_ block: MacBoundedCodeBlock, style: MessageTextStyle) {
+      func show(_ block: MacBoundedCodeBlock, style: MessageTextStyle, isEnabled: Bool) {
         let restyle = palette?.style != style
         if restyle {
           let colors = MessageTextPalette(style)
@@ -91,6 +92,7 @@
           layer?.backgroundColor = colors.codeSurface.cgColor
           layer?.borderColor = colors.border.cgColor
         }
+        setControlsEnabled(isEnabled)
         let changed = code != block.code || language != block.language
         if changed {
           header?.setContent(code: block.code, language: block.language)
@@ -125,6 +127,13 @@
           needsLayout = true
           invalidateIntrinsicContentSize()
         }
+      }
+
+      private func setControlsEnabled(_ enabled: Bool) {
+        guard let header else { return }
+        header.wrapButton.isEnabled = enabled
+        header.downloadButton.isEnabled = enabled
+        header.copyButton.isEnabled = enabled
       }
 
       private func updateDocument(

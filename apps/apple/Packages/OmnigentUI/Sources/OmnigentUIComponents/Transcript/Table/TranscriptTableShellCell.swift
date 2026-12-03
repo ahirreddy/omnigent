@@ -27,6 +27,7 @@
     private var diff: (summary: DiffSummary, isInput: Bool)?
     private var styleSerial = -1
     private var details: TranscriptTablePieceView<TranscriptShellDetails>?
+    private var nativeDetails: MacToolDetails?
     private var ticking: Task<Void, Never>?
 
     init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds, grouped: Bool = false) {
@@ -71,6 +72,10 @@
         presentation = TranscriptShellPresentation(entry, diff: diff?.summary)
       }
       guard let presentation else { return }
+      if self.entry?.id != entry.id {
+        nativeDetails?.removeFromSuperview()
+        nativeDetails = nil
+      }
       self.entry = entry
       shown = next
       kind = .native(.tools)
@@ -110,7 +115,27 @@
 
     private func updateDetails() {
       guard let entry, let shown else { return }
+      if header.expanded, diff == nil, entry.call?.attachments.isEmpty ?? true,
+        entry.result?.attachments.isEmpty ?? true
+      {
+        removeHostedDetails()
+        let view =
+          nativeDetails
+          ?? MacToolDetails(environment: style.environment, disclosures: folds.disclosures)
+        if nativeDetails == nil {
+          nativeDetails = view
+          view.sizeChanged = { [weak self] in self?.resizeDetails() }
+        }
+        if unsafe view.superview == nil { addSubview(view) }
+        view.show(
+          entry, width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
+          styleSerial: style.serial)
+        placeContent()
+        return
+      }
+      nativeDetails?.removeFromSuperview()
       if header.expanded {
+        nativeDetails = nil
         let root = TranscriptShellDetails(
           entry: entry, diff: diff,
           width: style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth,
@@ -120,20 +145,25 @@
           view.configure()
           addSubview(view)
           details = view
-          view.sizeChanged = { [weak self] in
-            guard let self else { return }
-            let previous = idealHeight
-            placeContent()
-            if abs(idealHeight - previous) >= 0.5 { idealSizeChanged?(self) }
-          }
+          view.sizeChanged = { [weak self] in self?.resizeDetails() }
         }
         view.present(root)
-      } else if let details {
-        details.sizeChanged = nil
-        details.removeFromSuperview()
-        self.details = nil
+      } else {
+        removeHostedDetails()
       }
       placeContent()
+    }
+
+    private func removeHostedDetails() {
+      details?.sizeChanged = nil
+      details?.removeFromSuperview()
+      details = nil
+    }
+
+    private func resizeDetails() {
+      let previous = idealHeight
+      placeContent()
+      if abs(idealHeight - previous) >= 0.5 { idealSizeChanged?(self) }
     }
 
     private func placeContent() {
@@ -143,7 +173,12 @@
         x: metrics.columnX, y: 0, width: metrics.columnWidth,
         height: header.idealHeight + (grouped ? Theme.Spacing.tiny : 0))
       var bottom = header.frame.maxY
-      if let details {
+      if header.expanded, let nativeDetails {
+        nativeDetails.frame = CGRect(
+          x: metrics.columnX, y: bottom, width: metrics.columnWidth,
+          height: nativeDetails.idealHeight)
+        bottom = nativeDetails.frame.maxY
+      } else if let details {
         details.frame = CGRect(
           x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: details.idealHeight)
         bottom = details.frame.maxY
@@ -154,6 +189,7 @@
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      if unsafe window == nil, !header.expanded { nativeDetails = nil }
       updateClock()
     }
 

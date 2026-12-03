@@ -307,6 +307,67 @@
         !cell.header.expanded && !screen.allViews.contains { $0 is MacBoundedCodeBlock.Panel })
     }
 
+    @Test("Fields and Raw reuse the same picker, preserve output selection and restore the choice")
+    func nativeDetailModes() throws {
+      let arguments = #"{"command":"pwd","options":{"depth":2,"empty":null}}"#
+      let output = "before\nafter"
+      let command = call("Bash", arguments: arguments)
+      var entry = ToolEntry(
+        call: command,
+        result: TranscriptFixture.toolResult("result", callID: "call", output: output))
+      let environment = TranscriptTableEnvironment()
+      let choices = TranscriptTableFolds()
+      let cell = TranscriptTableShellCell(style: .init(environment: environment), folds: choices)
+      let screen = mount(cell, width: 450)
+      defer { screen.close() }
+      cell.show(row(.execution(entry)), version: 0, width: 450)
+      cell.layoutSubtreeIfNeeded()
+      screen.settle()
+      try screen.click(cell.header.toggle)
+      let details = try #require(screen.allViews.compactMap { $0 as? MacToolDetails }.first)
+      #expect(details.picker.selectedSegment == 0)
+      #expect(
+        screen.allViews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "null" })
+      let document = try #require(
+        screen.allViews.compactMap { $0 as? MacBoundedCodeBlock.Panel }.first)
+      document.textView.setSelectedRange(NSRange(location: 1, length: 4))
+      entry.result?.activity?.details[0].text += "\nnext"
+      cell.show(row(.execution(entry)), version: 1, width: 280)
+      screen.settle()
+      #expect(document.textView.string == output + "\nnext")
+      #expect(document.textView.selectedRange() == NSRange(location: 1, length: 4))
+      #expect(!screen.allViews.contains { $0 is TranscriptTablePieceView<TranscriptShellDetails> })
+      try screen.click(segment: 1, of: details.picker)
+      #expect(choices.disclosures.madeChoice("tool-raw-call") == true)
+      let raw = screen.allViews.compactMap { ($0 as? MacBoundedCodeBlock.Panel)?.textView.string }
+      #expect(raw.contains(arguments) && raw.contains(output + "\nnext"))
+      try screen.click(cell.header.toggle)
+      try screen.click(cell.header.toggle)
+      let reopened = try #require(screen.allViews.compactMap { $0 as? MacToolDetails }.first)
+      #expect(reopened === details && reopened.picker.selectedSegment == 1)
+      try screen.click(segment: 0, of: reopened.picker)
+      #expect(choices.disclosures.madeChoice("tool-raw-call") == false)
+      try checkDisabledRTL(reopened, entry: entry, environment: environment, screen: screen)
+    }
+
+    private func checkDisabledRTL(
+      _ reopened: MacToolDetails, entry: ToolEntry, environment: TranscriptTableEnvironment,
+      screen: OffscreenWindow<Color>
+    ) throws {
+      var values = EnvironmentValues()
+      values.layoutDirection = .rightToLeft
+      values.isEnabled = false
+      environment.values = values
+      reopened.show(entry, width: 450, styleSerial: 2)
+      screen.settle()
+      let labels = screen.allViews.compactMap { $0 as? NSTextField }
+      let name = try #require(labels.first { $0.stringValue == "command" })
+      let value = try #require(labels.first { $0.stringValue == "pwd" })
+      #expect(name.convert(name.bounds, to: nil).minX >= value.convert(value.bounds, to: nil).maxX)
+      let controls = try #require(screen.allViews.compactMap { $0 as? MessageCodeHeaderView }.first)
+      #expect(!reopened.picker.isEnabled && !controls.wrapButton.isEnabled)
+    }
+
     @Test("The native header paints the current command and timing alongside its disclosure")
     func headerMetadata() throws {
       let cell = TranscriptTableShellCell(

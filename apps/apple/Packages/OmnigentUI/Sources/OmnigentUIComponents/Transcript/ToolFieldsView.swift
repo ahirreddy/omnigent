@@ -66,6 +66,28 @@ nonisolated struct ToolField: Hashable, Sendable, Identifiable {
   var id: String { key }
 }
 
+/// How the Fields tab presents a result, keeping the original bytes for code and copying.
+nonisolated enum ToolFieldOutput: Equatable {
+  case grid([ToolField])
+  case empty
+  case text(String)
+  case code(String)
+
+  init(_ output: String) {
+    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fields = ToolFieldValue.fields(json: trimmed)
+    if !fields.isEmpty {
+      self = .grid(fields)
+    } else if trimmed.isEmpty {
+      self = .empty
+    } else if !trimmed.contains("\n"), trimmed.count <= 200 {
+      self = .text(trimmed)
+    } else {
+      self = .code(output)
+    }
+  }
+}
+
 /// The labeled values of an input or result.
 struct ToolFieldsGrid: View {
   let fields: [ToolField]
@@ -121,16 +143,11 @@ struct ToolFieldsBody: View {
   }
 
   @ViewBuilder private func result(_ output: String) -> some View {
-    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-    let fields = ToolFieldValue.fields(json: trimmed)
-    if !fields.isEmpty {
-      ToolFieldsGrid(fields: fields)
-    } else if trimmed.isEmpty {
-      Text("No output").font(.callout).foregroundStyle(.secondary)
-    } else if !trimmed.contains("\n"), trimmed.count <= 200 {
-      Text(verbatim: trimmed).font(.callout).textSelection(.enabled)
-    } else {
-      CodeBlockView(code: output, language: nil, maxLines: 30)
+    switch ToolFieldOutput(output) {
+    case .grid(let fields): ToolFieldsGrid(fields: fields)
+    case .empty: Text("No output").font(.callout).foregroundStyle(.secondary)
+    case .text(let text): Text(verbatim: text).font(.callout).textSelection(.enabled)
+    case .code(let code): CodeBlockView(code: code, language: nil, maxLines: 30)
     }
   }
 

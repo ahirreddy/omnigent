@@ -257,7 +257,8 @@ struct ActivityStatusView: View {
 struct DetailSectionsView: View {
   let sections: [DetailSection]
   let rowID: String
-  var maxSections = 24
+  static let defaultLimit = 24
+  var maxSections = Self.defaultLimit
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.medium) {

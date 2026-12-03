@@ -25,6 +25,10 @@
         }
       }
     #else
+      var toolCodeWraps = true
+      @ObservationIgnored var saveToolCodeWrap: (Bool) -> Void = { value in
+        UserDefaults.standard.set(value, forKey: codeBlockWordWrapKey)
+      }
       var values: EnvironmentValues?
     #endif
   }

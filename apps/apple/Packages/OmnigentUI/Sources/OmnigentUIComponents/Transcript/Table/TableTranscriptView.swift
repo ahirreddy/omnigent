@@ -286,9 +286,9 @@
   private struct TranscriptTableEnvironmentFeed {
     let controller: TranscriptListController
     @Environment(\.layoutWidth) private var layoutWidth
+    @AppStorage(codeBlockWordWrapKey) private var wrapsCode = true
     #if os(iOS)
       @Environment(\.locale) private var locale
-      @AppStorage(codeBlockWordWrapKey) private var wrapsCode = true
     #endif
 
     func cellEnvironment(_ source: EnvironmentValues) -> EnvironmentValues {
@@ -317,6 +317,11 @@
         // A hidden tab's cells keep the environment they were shown in: neither hiding nor
         // showing the tab again renders them. A new environment always would, as its closures
         // compare unequal.
+        let preference = $wrapsCode
+        controller.environment.saveToolCodeWrap = { preference.wrappedValue = $0 }
+        if controller.environment.toolCodeWraps != wrapsCode {
+          controller.environment.toolCodeWraps = wrapsCode
+        }
         if context.environment.isTabContentHidden {
           context.coordinator.skippedWhileHidden = true
           return
