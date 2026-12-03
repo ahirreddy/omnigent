@@ -170,9 +170,15 @@
       defer { fixture.cleanUp() }
       let screen = hosted(fixture)
       defer { screen.close() }
+      let workspace = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 320, height: 220), styleMask: [.titled],
+        backing: .buffered, defer: false)
+      workspace.isReleasedWhenClosed = false
+      defer { workspace.close() }
+      workspace.title = "Menu bar workspace"
+      fixture.desktop.registry.attach(workspace, to: UUID())
       try screen.click(try row(3, screen))
-      #expect(SystemSideEffects.record.activationCount == 1)
-      #expect(!SystemSideEffects.record.shownWindowTitles.isEmpty)
+      #expect(SystemSideEffects.record.shownWindowTitles.last == workspace.title)
     }
 
     @Test("New Session opens home on the local or default server")

@@ -140,8 +140,7 @@
     func openOmnigentWithNoWindows() async throws {
       let fixture = try DesktopFixture()
       defer { fixture.cleanUp() }
-      var panel = OmnigentMenuBarContent(desktop: fixture.desktop, sessions: nil)
-      panel.openWindows = { [] }
+      let panel = OmnigentMenuBarContent(desktop: fixture.desktop, sessions: nil)
       let screen = OffscreenWindow(panel, width: 340, height: 720)
       defer { screen.close() }
       await flush(screen)

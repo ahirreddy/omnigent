@@ -112,8 +112,6 @@ public struct OmnigentMenuBarContent: View {
   private let showSettings: (() -> Void)?
   @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
-  /// The app's windows; Open Omnigent brings one forward, or opens one when none is showing.
-  var openWindows: () -> [NSWindow] = { NSApplication.shared.windows }
 
   /// Creates the panel.
   /// - Parameters:
@@ -226,13 +224,12 @@ public struct OmnigentMenuBarContent: View {
   }
 
   private func openOmnigent() {
-    activate()
-    let windows = openWindows().filter { $0.canBecomeMain && $0.isVisible }
-    if let window = windows.first {
-      window.makeKeyAndOrderFront(nil)
-    } else {
-      openWindow(value: ServerWindowID.newWindow(serverURL: desktop.preferences.defaultServerURL))
+    if let workspace = desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) {
+      workspace.presentWithSheets()
+      return
     }
+    activate()
+    openWindow(value: ServerWindowID.newWindow(serverURL: desktop.preferences.defaultServerURL))
   }
 
   private func activate() {

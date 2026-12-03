@@ -52,6 +52,23 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
     Task { await localServer.launch() }
   }
 
+  /// Restores an existing workspace on Dock reopen once every window has been minimized.
+  /// - Parameters:
+  ///   - sender: The running app.
+  ///   - flag: Whether the app already has a visible window.
+  /// - Returns: Whether AppKit should continue its normal reopen handling.
+  open func applicationShouldHandleReopen(
+    _ sender: NSApplication, hasVisibleWindows flag: Bool
+  ) -> Bool {
+    let ordered = sender.orderedWindows
+    // A minimized workspace can still count as a visible window in the reopen event.
+    guard !flag || !ordered.contains(where: \.isVisible),
+      let workspace = desktop.registry.workspaceToReopen(in: ordered), workspace.isMiniaturized
+    else { return true }
+    workspace.presentWithSheets()
+    return false
+  }
+
   /// Delays quitting until the server and host the app started have stopped. Adopted processes
   /// keep running.
   /// - Parameter sender: The app.

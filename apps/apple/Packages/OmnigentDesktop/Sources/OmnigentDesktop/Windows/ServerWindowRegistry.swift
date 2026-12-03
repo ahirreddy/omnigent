@@ -96,6 +96,16 @@ public final class ServerWindowRegistry {
     return windows.first { $0.value.window === window }?.key
   }
 
+  /// Finds the frontmost workspace, or the last active one when none is showing.
+  func workspaceToReopen(in orderedWindows: [NSWindow]) -> NSWindow? {
+    let attached = windows.values.compactMap(\.window)
+    let front = orderedWindows.first { window in
+      window.isVisible && !window.isMiniaturized && attached.contains { $0 === window }
+    }
+    let recent = settingsPages.recency.reversed().lazy.compactMap { self.windows[$0]?.window }.first
+    return front ?? recent ?? attached.first
+  }
+
   func attach(_ window: NSWindow, to instance: UUID) {
     guard windows[instance]?.window !== window else { return }
     let owner = AppKitServerWindow(window, instance: instance, registry: self)

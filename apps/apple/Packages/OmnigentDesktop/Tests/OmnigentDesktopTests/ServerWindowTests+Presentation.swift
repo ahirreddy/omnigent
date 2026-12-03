@@ -88,6 +88,33 @@
       override func deminiaturize(_ sender: Any?) { restoreRequests += 1 }
     }
 
+    @Test("Dock reopen restores one remembered workspace and preserves other visible windows")
+    func dockReopen() throws {
+      let fixture = try DesktopFixture()
+      defer { fixture.cleanUp() }
+      let registry = fixture.desktop.registry
+      let delegate = OmnigentDesktopAppDelegate(desktop: fixture.desktop)
+      #expect(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+      let older = MinimizedWindow()
+      let recent = MinimizedWindow()
+      older.isReleasedWhenClosed = false
+      recent.isReleasedWhenClosed = false
+      defer {
+        older.close()
+        recent.close()
+      }
+      for window in [older, recent] {
+        let id = ServerWindowID.newWindow(serverURL: nil)
+        registry.attach(window, to: id.instance)
+        registry.setKey(id.instance, isKey: true)
+      }
+      #expect(!delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+      #expect(recent.restoreRequests == 1)
+      #expect(older.restoreRequests == 0)
+      #expect(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
+      #expect(recent.restoreRequests == 1)
+    }
+
     @Test("Settings restores its minimized AppKit window once")
     func minimizedWindow() {
       SystemSideEffects.install()

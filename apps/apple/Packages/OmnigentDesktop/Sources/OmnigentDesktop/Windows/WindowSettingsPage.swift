@@ -22,7 +22,7 @@ public struct WindowSettingsPage {
 final class WindowSettingsPages {
   private var pages: [UUID: WindowSettingsPage] = [:]
   /// The windows from back to front: one that becomes key, or opens, goes last.
-  private var recency: [UUID] = []
+  private(set) var recency: [UUID] = []
   /// Settings was asked for with no window open; the next window shows it.
   private(set) var awaitsWindow = false
 
