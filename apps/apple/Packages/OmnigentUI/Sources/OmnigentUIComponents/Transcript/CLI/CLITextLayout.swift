@@ -41,6 +41,8 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
   let text: MessageTextDocument
   let width: CGFloat
   let height: CGFloat
+  /// The width at which all lines fit naturally and the document can follow a changing column.
+  let unwrappedWidth: CGFloat?
   let decorations: [CLITextDecoration]
   /// Tables wider than the text, which scroll sideways.
   let overflows: [CLITextOverflow]
@@ -49,12 +51,13 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
 
   init(
     text: MessageTextDocument, width: CGFloat, height: CGFloat,
-    decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
+    unwrappedWidth: CGFloat?, decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
     regionLabels: [String: String] = [:]
   ) {
     self.text = text
     self.width = width
     self.height = height
+    self.unwrappedWidth = unwrappedWidth
     self.decorations = decorations
     self.overflows = overflows
     self.regionLabels = regionLabels
@@ -70,7 +73,8 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
       text: laidOut.text, palette: palette, chrome: [:], hasWideBlocks: false,
       topInset: laidOut.topInset)
     return CLITextDocument(
-      text: document, width: width, height: laidOut.height, decorations: laidOut.decorations,
+      text: document, width: width, height: laidOut.height, unwrappedWidth: laidOut.unwrappedWidth,
+      decorations: laidOut.decorations,
       overflows: laidOut.overflows, regionLabels: build.labels)
   }
 }
@@ -141,10 +145,11 @@ nonisolated enum CLITextLayout {
     /// Each text's top and its lines, for tests.
     var tops: [CGFloat]
     var lines: [Int]
+    var unwrappedWidth: CGFloat?
   }
 
   static func layOut(_ build: CLITextBuild, width: CGFloat, metrics: CLITextMetrics) -> LaidOut {
-    let lines = lineCounts(build, width: width)
+    let (lines, naturalWidth) = measureLines(build, width: width)
     var geometry = Geometry(units: build.units, lines: lines, metrics: metrics, width: width)
     let height = geometry.place(build.root, at: 0)
     let text = NSMutableAttributedString(attributedString: build.text)
@@ -166,7 +171,7 @@ nonisolated enum CLITextLayout {
     return LaidOut(
       text: text, topInset: geometry.tops.first ?? 0, height: height,
       decorations: geometry.decorations, overflows: overflows, tops: geometry.tops,
-      lines: lines)
+      lines: lines, unwrappedWidth: naturalWidth)
   }
 
   /// A wide table's rows, copied for the view that scrolls them and left unseen in `text`, where
@@ -188,10 +193,14 @@ nonisolated enum CLITextLayout {
       frame: table.frame, text: copy, contentWidth: table.contentWidth, rules: table.rules)
   }
 
-  /// How many lines each text takes `width` wide.
-  static func lineCounts(_ build: CLITextBuild, width: CGFloat) -> [Int] {
+  /// Counts lines and measures the natural width when this simple stack has no soft wraps.
+  private static func measureLines(_ build: CLITextBuild, width: CGFloat) -> ([Int], CGFloat?) {
     var lines = [Int](repeating: 0, count: build.units.count)
-    guard !build.units.isEmpty else { return lines }
+    guard !build.units.isEmpty else { return (lines, nil) }
+    var naturalWidth: CGFloat?
+    #if os(macOS)
+      naturalWidth = build.root.followsTextWidth ? 0 : nil
+    #endif
     let storage = NSTextContentStorage()
     let manager = NSTextLayoutManager()
     storage.addTextLayoutManager(manager)
@@ -206,10 +215,26 @@ nonisolated enum CLITextLayout {
       while unit + 1 < build.units.count, build.units[unit + 1].range.location <= offset {
         unit += 1
       }
-      lines[unit] += max(1, fragment.textLineFragments.count)
+      let fragments = fragment.textLineFragments
+      lines[unit] += max(1, fragments.count)
+      if let previous = naturalWidth {
+        if fragments.count == 1, let line = fragments.first {
+          naturalWidth = max(
+            previous, fragment.layoutFragmentFrame.minX + line.typographicBounds.maxX)
+        } else {
+          naturalWidth = nil
+        }
+      }
       return true
     }
-    return lines
+    // Tabs, bidi text and trailing whitespace can position glyphs using the offered width.
+    guard let naturalWidth, naturalWidth < width,
+      build.text.string.utf8.allSatisfy({ $0 == 10 || (32..<127).contains($0) }),
+      !build.text.string.split(separator: "\n", omittingEmptySubsequences: false).contains(where: {
+        $0.last == " "
+      })
+    else { return (lines, nil) }
+    return (lines, ceil(naturalWidth) + 1)
   }
 
   /// SwiftUI's frames for a build's texts: where each text's first line starts, and what is

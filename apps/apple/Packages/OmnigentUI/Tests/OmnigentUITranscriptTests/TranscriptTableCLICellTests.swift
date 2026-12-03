@@ -317,4 +317,57 @@
       #expect(try color(of: "Large") == palette.userText.platformColor)
     }
   }
+  extension TranscriptTableCLICellTests {
+    @Test("A CLI line that still fits retains its live selection while the column changes")
+    func widthAndSelection() throws {
+      let style = style(environment())
+      style.textStyle.surface = .raster
+      style.textStyle.refresh()
+      style.textStyle.setScale(2)
+      let cell = TranscriptTableCLICell(style: style)
+      let row = message(
+        TranscriptFixture.answer(
+          "answer", "Open the [design](https://example.test/design) to look at the current plan."))
+      cell.show(row, version: 1, width: 880)
+      let doc = try #require(cell.document)
+      let view = try #require(cell.run?.view as? MessageTextRasterView)
+      let live = view.activate()
+      live.textView.setSelectedRange(NSRange(location: 0, length: 4))
+      let rightClick = try #require(
+        NSEvent.mouseEvent(
+          with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+      let titles = try #require(cell.menu(for: rightClick)).items.map(\.title)
+      #expect(titles.contains("Copy Message ID"))
+      let firstHeight = cell.idealHeight
+      for width: CGFloat in [760, 920, 680] {
+        _ = style.textStyle.setLiveResizing(width != 680)
+        cell.show(row, version: 1, width: width)
+        #expect(cell.document === doc && cell.run?.view === view && view.live === live)
+        #expect(live.textView.selectedRange() == NSRange(location: 0, length: 4))
+        #expect(cell.textFrame.width == style.column(width: width).width)
+        #expect(cell.idealHeight == firstHeight)
+        #expect(cell.menu(for: rightClick)?.items.map(\.title) == titles)
+      }
+      cell.show(row, version: 1, width: 180)
+      #expect(cell.document !== doc && cell.idealHeight > firstHeight)
+      let edited = message(TranscriptFixture.answer("answer", "Revised"))
+      cell.show(edited, version: 2, width: 900)
+      #expect(cell.document?.text.text.string == "Revised")
+    }
+
+    @Test("Width-dependent CLI text keeps measuring at each new column width")
+    func widthSensitiveLayouts() throws {
+      let style = style(environment())
+      for source in ["> a quotation", "| A | B |\n| - | - |\n| one | two |", "שלום", "A\tB"] {
+        let cell = TranscriptTableCLICell(style: style)
+        let row = message(TranscriptFixture.answer("answer", source))
+        cell.show(row, version: 0, width: 840)
+        let first = try #require(cell.document)
+        cell.show(row, version: 0, width: 600)
+        #expect(cell.document !== first, "\(source)")
+        #expect(cell.document?.width == style.column(width: 600).width)
+      }
+    }
+  }
 #endif

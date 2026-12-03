@@ -15,6 +15,7 @@
     /// The tool work the reader opened, shared by the table's cells.
     let expansions: CLIWorkExpansions
     private var styleSerial = -1
+    private var contentSerial = -1
     /// The row shown, to show again once the reader opens or closes its work.
     private(set) var shownRow: TranscriptTableRow?
     private(set) var block: TranscriptTableCLIText?
@@ -69,7 +70,7 @@
       guard let palette = style.text?.palette,
         let block = TranscriptTableCLIText.make(
           row, rendering: style.rendering, palette: palette, expansions: expansions),
-        let document = style.document(for: block.spec, width: column.width)
+        let document = document(for: block, shown: next, width: column.width)
       else {
         releaseContent()
         return
@@ -78,6 +79,7 @@
       shownRow = row
       kind = .cliText(row.kind)
       styleSerial = style.serial
+      contentSerial = style.contentSerial
       self.block = block
       self.document = document
       if let context = style.prewarmContext(width: column.width) {
@@ -94,6 +96,19 @@
       identify(block)
       refreshActions()
       if isRestyle, abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
+    }
+
+    /// Keeps the same glyphs, hit regions and live selection while unwrapped text still fits.
+    private func document(
+      for block: TranscriptTableCLIText, shown next: TranscriptTableShown, width: CGFloat
+    ) -> CLITextDocument? {
+      if next.id == shown?.id, next.version == shown?.version, contentSerial == style.contentSerial,
+        block.spec == self.block?.spec, let document, let minimum = document.unwrappedWidth,
+        width >= minimum
+      {
+        return document
+      }
+      return style.document(for: block.spec, width: width)
     }
 
     /// Shows `document` as its drawing when one is kept or it is short enough to draw now, else

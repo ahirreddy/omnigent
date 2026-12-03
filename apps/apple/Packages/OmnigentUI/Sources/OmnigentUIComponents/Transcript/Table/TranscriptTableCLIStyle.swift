@@ -36,7 +36,8 @@
     /// The documents' style: the links in the CLI's color.
     private(set) var palette: MessageTextPalette?
     private(set) var rasterStyle: MessageTextRasterStyle?
-    private var ownSerial = 0
+    /// The CLI content and column style, independent of the surrounding window entering live resize.
+    private(set) var contentSerial = 0
     let setting: TranscriptTableCLITextSetting
 
     init(
@@ -49,7 +50,7 @@
     }
 
     /// Rises with this style's changes and the chat style's (the scale, a live resize).
-    var serial: Int { ownSerial &* 1_000_003 &+ textStyle.serial }
+    var serial: Int { contentSerial &* 1_000_003 &+ textStyle.serial }
 
     /// Reads the environment again.
     /// - Returns: Whether the style changed.
@@ -86,7 +87,7 @@
       rendering = appearance.outputRendering
       layoutWidth = values.layoutWidth
       self.maxWidth = maxWidth
-      ownSerial += 1
+      contentSerial += 1
       return true
     }
 

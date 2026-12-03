@@ -68,6 +68,17 @@ nonisolated indirect enum CLITextNode: Sendable {
   case background(Self, leading: CGFloat, color: SRGB, opacity: Double)
 }
 
+extension CLITextNode {
+  /// Plain stacks need only their text's width. Other nodes also place controls, bands or rules.
+  nonisolated var followsTextWidth: Bool {
+    switch self {
+    case .text: true
+    case .stack(let items): items.allSatisfy { $0.node.followsTextWidth }
+    default: false
+    }
+  }
+}
+
 /// A node in a stack and the gap above it.
 nonisolated struct CLITextStackItem: Sendable {
   var gap: CGFloat
