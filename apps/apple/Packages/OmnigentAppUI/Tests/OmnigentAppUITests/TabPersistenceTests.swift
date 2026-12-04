@@ -142,6 +142,45 @@ struct TabPersistenceTests {
     #expect(saved?.selectedID == right.current?.tabs.first?.id)
   }
 
+  @Test(
+    "Unavailable layouts survive relaunch and only return for listed sessions in the same account")
+  func unavailableAcrossLaunches() throws {
+    let folder = directory()
+    defer { remove(folder) }
+    let window = UUID()
+    let viewer = "viewer"
+    let writer = TabPersistence(directory: folder, debounce: .seconds(60))
+    let groups = SessionTabGroups()
+    bind(groups, window: window, to: writer, viewerID: viewer)
+    groups.onUnavailable = { writer.suspendSessions($0, server: server, viewerID: viewer) }
+    let group = groups.group("returning")
+    let page = group.open(.browser(browserID: UUID()), browserState: Data("history".utf8))
+    for id in ["absent", "archived", "deleted"] {
+      groups.group(id).open(.browser(browserID: UUID()))
+    }
+    groups.suspendSessions(["returning", "absent", "archived", "deleted"])
+    groups.suspendSessions(["returning"])
+    writer.removeSessions(["deleted"], server: server, viewerID: viewer)
+    writer.flush()
+
+    let next = TabPersistence(directory: folder)
+    func restored(_ id: String) -> TabWindowSnapshot? {
+      next.savedTabs(session: id, server: server, for: window, viewerID: viewer)
+    }
+    #expect(restored("returning") == nil)
+    #expect(!next.reconcileUnavailable(["returning": false], server: server, viewerID: "other"))
+    #expect(restored("returning") == nil)
+    #expect(
+      next.reconcileUnavailable(
+        ["returning": false, "archived": true, "deleted": false], server: server, viewerID: viewer))
+    #expect(restored("returning")?.selectedID == page.id)
+    #expect(restored("returning")?.tabs.last?.browserState == page.browserState)
+    #expect(restored("absent") == nil)
+    #expect(!next.reconcileUnavailable(["archived": false], server: server, viewerID: viewer))
+    #expect(restored("archived") == nil)
+    #expect(restored("deleted") == nil)
+  }
+
   @Test("Archived or deleted sessions lose their saved tabs")
   func removal() throws {
     let folder = directory()

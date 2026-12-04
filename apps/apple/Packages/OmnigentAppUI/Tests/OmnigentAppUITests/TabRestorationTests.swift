@@ -88,7 +88,7 @@ struct TabRestorationTests {
     let browser = FakeBrowserHost()
     let context = TabWindowContext(persistence: persistence, browser: browser)
     let restored = Restored()
-    let view = Color.clear.modifier(
+    let view = Color.clear.modifier(SessionTabsLifecycle(session: session)).modifier(
       TabRestoration(session: session, context: context) { restored.pages.append($0) })
     let screen = OffscreenWindow(AnyView(view), width: 300, height: 200)
     try await settle(screen, until: "the binding") { !restored.pages.isEmpty }
@@ -298,6 +298,61 @@ struct TabRestorationTests {
 }
 
 extension TabRestorationTests {
+  @Test("A live list disappearance detaches browser pages and restores the selected tab on return")
+  func browserTabsSurviveListLoss() async throws {
+    let bound = try await bound()
+    defer {
+      bound.screen.close()
+      remove(bound.directory)
+    }
+    let connection = bound.session.connection
+    let rows = Array(connection.sessionList.sessionsByID.values)
+    let tabs = bound.session.tabs
+    tabs.show(.session("conv_a"))
+    let localID = UUID()
+    let page = try #require(tabs.open(.browser(browserID: localID), browserState: Data("old".utf8)))
+    let remote = try #require(
+      tabs.open(.remoteBrowser(sessionID: "conv_a", tabID: "remote"), select: false))
+    bound.browser.snapshotState = Data("last navigation".utf8)
+
+    connection.apply(.sessionListChanged(change: .remove(ids: rows.map(\.id))))
+    try await settle(bound.screen, until: "the unavailable group to detach") {
+      tabs.groups["conv_a"] == nil
+    }
+    #expect(tabs.current == nil)
+    #expect(bound.browser.closed == [localID])
+    connection.apply(.sessionListChanged(change: .reset(sessions: rows)))
+    try await settle(bound.screen, until: "the selected browser to return") {
+      tabs.selected?.id == page.id
+    }
+    #expect(tabs.selected?.browserState == bound.browser.snapshotState)
+    #expect(tabs.current?.tab(remote.id)?.content == remote.content)
+
+    // A stream closure can reach the view between two identical list reads.
+    connection.apply(.sessionClosed(sessionId: "conv_a"))
+    try await settle(bound.screen, until: "the closed stream to release its tabs") {
+      tabs.current == nil
+    }
+    connection.apply(.sessionListLoaded)
+    try await settle(bound.screen, until: "the fresh list to confirm the same row") {
+      tabs.selected?.id == page.id
+    }
+
+    connection.apply(.sessionListChanged(change: .remove(ids: rows.map(\.id))))
+    try await settle(bound.screen, until: "a second disappearance") { tabs.current == nil }
+    tabs.show(.inbox)
+    connection.apply(.sessionListChanged(change: .reset(sessions: rows)))
+    try await settle(bound.screen, until: "the session to be available") {
+      guard let server = connection.connectedServer else { return false }
+      return bound.persistence.savedTabs(
+        session: "conv_a", server: server.baseUrl, for: bound.context.window,
+        viewerID: server.userId)?.selectedID == page.id
+    }
+    #expect(tabs.page == .inbox)
+    tabs.show(.session("conv_a"))
+    #expect(tabs.selected?.id == page.id)
+  }
+
   @Test("Two mounted windows share a live group until one changes accounts on the same server")
   func mountedPeers() async throws {
     let first = try await bound()

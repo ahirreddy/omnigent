@@ -12,6 +12,9 @@ nonisolated struct TabFile: Codable, Sendable {
   /// Each session's tabs, by session id; a session showing just its chat has none.
   var sessions: [String: TabGroupRecord]
 
+  /// Groups removed from the live list, available again only after the server lists the session.
+  var unavailable: [String: TabGroupRecord] = [:]
+
   init(
     version: Int, server: String, windows: [TabWindowRecord] = [],
     sessions: [String: TabGroupRecord] = [:]
@@ -23,7 +26,7 @@ nonisolated struct TabFile: Codable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case version, server, windows, sessions, adoptedLegacy
+    case version, server, windows, sessions, unavailable, adoptedLegacy
   }
 
   func write(to url: URL) throws {
@@ -42,6 +45,8 @@ nonisolated struct TabFile: Codable, Sendable {
       (windows, sessions) = TabMigration.migrate(legacy)
       return
     }
+    unavailable =
+      try container.decodeIfPresent([String: TabGroupRecord].self, forKey: .unavailable) ?? [:]
     windows = try container.decodeIfPresent([TabWindowRecord].self, forKey: .windows) ?? []
     sessions =
       try container.decodeIfPresent([String: TabGroupRecord].self, forKey: .sessions) ?? [:]

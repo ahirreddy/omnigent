@@ -42,6 +42,79 @@ extension TabPersistence {
     return true
   }
 
+  /// Forgets sessions' tabs: the sessions were archived or deleted.
+  /// - Parameters:
+  ///   - sessionIDs: The sessions.
+  ///   - server: The server's URL.
+  ///   - viewerID: The owner of the saved tabs.
+  public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
+    let key = Self.key(server, viewerID: viewerID)
+    let now = Date()
+    for id in sessionIDs { removedAt["\(key)/\(id)"] = now }
+    guard var file = load(key, server: server) else { return }
+    let before = file.sessions.count + file.unavailable.count
+    for id in sessionIDs {
+      file.sessions[id] = nil
+      file.unavailable[id] = nil
+    }
+    files[key] = file
+    if file.sessions.count + file.unavailable.count != before {
+      scheduleSave(server: server, viewerID: viewerID)
+    }
+  }
+
+  /// Captures the affected pages before their live views detach, including pending edits in other windows.
+  func suspendSessions(_ ids: Set<String>, server: String, viewerID: String) {
+    let key = Self.key(server, viewerID: viewerID)
+    guard var file = load(key, server: server) else { return }
+    var changed = false
+    for id in ids where file.unavailable[id] == nil {
+      for (window, provider) in groupProviders[key] ?? [:] {
+        guard let group = provider(id) else { continue }
+        merge(group, of: id, into: &file, key: key)
+        let view = TabWindowView(group.snapshot)
+        if let index = file.windows.firstIndex(where: { $0.window == window }) {
+          file.windows[index].views[id] = view
+        } else {
+          file.windows.append(
+            TabWindowRecord(
+              window: window, launch: launch, savedAt: Date(),
+              page: nil, views: [id: view]))
+        }
+      }
+      if let record = file.sessions.removeValue(forKey: id) {
+        file.unavailable[id] = record
+        changed = true
+      }
+    }
+    guard changed else { return }
+    files[key] = file
+    scheduleSave(server: server, viewerID: viewerID)
+  }
+
+  /// Reconciles saved groups only against this account's live rows. An archived session stays closed.
+  @discardableResult
+  func reconcileUnavailable(_ listed: [String: Bool], server: String, viewerID: String) -> Bool {
+    let key = Self.key(server, viewerID: viewerID)
+    guard var file = load(key, server: server), !file.unavailable.isEmpty else { return false }
+    var changed = false
+    for (id, record) in file.unavailable {
+      guard let archived = listed[id] else { continue }
+      file.unavailable[id] = nil
+      if archived {
+        removedAt["\(key)/\(id)"] = Date()
+      } else {
+        file.sessions[id] = record
+      }
+      changed = true
+    }
+    if changed {
+      files[key] = file
+      scheduleSave(server: server, viewerID: viewerID)
+    }
+    return changed
+  }
+
   /// A file name for a server: a digest of its normalized URL.
   static func key(_ server: String, viewerID: String? = nil) -> String {
     var text = server.lowercased()

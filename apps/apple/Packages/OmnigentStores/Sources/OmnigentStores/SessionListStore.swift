@@ -49,6 +49,8 @@ public final class SessionListStore {
   public private(set) var needsResponse: [SessionSummary] = []
   /// Whether the first list read finished.
   public private(set) var isLoaded = false
+  /// Completed list reads, including a refresh that confirms the same membership.
+  public private(set) var loadRevision = 0
   /// Search text, matched by the core.
   public var searchText = "" {
     didSet { if searchText != oldValue { queryChanged() } }
@@ -366,6 +368,7 @@ extension SessionListStore {
   }
 
   func loaded() {
+    loadRevision &+= 1
     isLoaded = true
     lastError = nil
   }

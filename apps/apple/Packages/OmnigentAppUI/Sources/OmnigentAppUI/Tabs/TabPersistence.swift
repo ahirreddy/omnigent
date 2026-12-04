@@ -74,19 +74,19 @@ public final class TabPersistence {
   @ObservationIgnored private let persist: Write
   @ObservationIgnored private let writer = DispatchQueue(
     label: "ai.omnigent.tabs.writer", qos: .utility)
-  @ObservationIgnored private let launch = UUID()
+  @ObservationIgnored let launch = UUID()
   @ObservationIgnored var files: [String: TabFile] = [:]
   @ObservationIgnored private var unreadable: Set<String> = []
   @ObservationIgnored private var providers: [String: [UUID: Provider]] = [:]
   @ObservationIgnored var sharedReceivers:
     [String: [UUID: @MainActor (String, SharedTabChange) -> Void]] = [:]
-  @ObservationIgnored private var groupProviders: [String: [UUID: GroupProvider]] = [:]
+  @ObservationIgnored var groupProviders: [String: [UUID: GroupProvider]] = [:]
   @ObservationIgnored private var pending: [String: (server: String, task: Task<Void, Never>)] =
     [:]
   @ObservationIgnored private var claimed: Set<UUID> = []
   @ObservationIgnored private var servers: [String: String] = [:]
   /// Sessions archived or deleted this launch, and when, so a window's older copy is not saved.
-  @ObservationIgnored private var removedAt: [String: Date] = [:]
+  @ObservationIgnored var removedAt: [String: Date] = [:]
   /// When each session's saved tabs last changed, by file and session, also for those saved as
   /// none (just the chat), so an older copy in another window never wins.
   @ObservationIgnored private var mergedAt: [String: Date] = [:]
@@ -141,12 +141,14 @@ public final class TabPersistence {
     -> TabWindowSnapshot?
   {
     let key = Self.key(server, viewerID: viewerID)
+    let stored = load(key, server: server)
+    guard stored?.unavailable[sessionID] == nil else { return nil }
     // A session saved as just its chat, or removed, counts with no tabs.
     let cleared = [mergedAt["\(key)/\(sessionID)"], removedAt["\(key)/\(sessionID)"]].compactMap(
       \.self
     ).max()
     var newest: (snapshot: TabWindowSnapshot?, date: Date)? = cleared.map { (nil, $0) }
-    if var file = load(key, server: server), let record = file.sessions[sessionID],
+    if var file = stored, let record = file.sessions[sessionID],
       record.savedAt >= newest?.date ?? .distantPast
     {
       newest = (record.snapshot, record.savedAt)
@@ -210,22 +212,6 @@ public final class TabPersistence {
       files[key] = file
       write(key, server: server)
     }
-  }
-
-  /// Forgets sessions' tabs: the sessions were archived or deleted.
-  /// - Parameters:
-  ///   - sessionIDs: The sessions.
-  ///   - server: The server's URL.
-  ///   - viewerID: The owner of the saved tabs.
-  public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
-    let key = Self.key(server, viewerID: viewerID)
-    let now = Date()
-    for id in sessionIDs { removedAt["\(key)/\(id)"] = now }
-    guard var file = load(key, server: server) else { return }
-    let before = file.sessions.count
-    for id in sessionIDs { file.sessions[id] = nil }
-    files[key] = file
-    if file.sessions.count != before { scheduleSave(server: server, viewerID: viewerID) }
   }
 
   /// Saves `server`'s windows after the debounce interval.
@@ -329,13 +315,15 @@ extension TabPersistence {
         continue
       }
       var views = file.windows.first { $0.window == window }?.views ?? [:]
-      for (id, group) in state.groups { views[id] = TabWindowView(group.snapshot) }
+      for (id, group) in state.groups where file.unavailable[id] == nil {
+        views[id] = TabWindowView(group.snapshot)
+      }
       file.windows.removeAll { $0.window == window }
       file.windows.append(
         TabWindowRecord(
           window: window, launch: launch, savedAt: now,
           page: state.page.map(AppTabContent.init), views: views))
-      for (sessionID, group) in state.groups {
+      for (sessionID, group) in state.groups where file.unavailable[sessionID] == nil {
         merge(group, of: sessionID, into: &file, key: key)
       }
     }
@@ -344,7 +332,12 @@ extension TabPersistence {
         .dropFirst(Self.sessionLimit).map(\.key)
       for id in oldest { file.sessions[id] = nil }
     }
-    let retained = Set(file.sessions.keys)
+    if file.unavailable.count > Self.sessionLimit {
+      let oldest = file.unavailable.sorted { $0.value.savedAt > $1.value.savedAt }.dropFirst(
+        Self.sessionLimit)
+      for (id, _) in oldest { file.unavailable[id] = nil }
+    }
+    let retained = Set(file.sessions.keys).union(file.unavailable.keys)
     for index in file.windows.indices {
       file.windows[index].views = file.windows[index].views.filter { retained.contains($0.key) }
     }
@@ -364,7 +357,7 @@ extension TabPersistence {
 
   /// Saves a window's group when it changed after the saved one; a group showing just its chat
   /// leaves no record.
-  private func merge(
+  func merge(
     _ group: TabGroupState, of sessionID: String, into file: inout TabFile, key: String
   ) {
     let merged = "\(key)/\(sessionID)"

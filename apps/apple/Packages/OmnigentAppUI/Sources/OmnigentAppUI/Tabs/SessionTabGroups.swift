@@ -88,6 +88,9 @@ public final class SessionTabGroups {
   @ObservationIgnored var releaseOnReset: (@MainActor (AppTab) -> Void)?
   /// Called with sessions whose groups left (archived or deleted), so their saved tabs go too.
   @ObservationIgnored public var onRemove: (@MainActor (Set<String>) -> Void)?
+  @ObservationIgnored var displacedSession: String?
+  @ObservationIgnored var onUnavailable: (@MainActor (Set<String>) -> Void)?
+  @ObservationIgnored var onListed: (@MainActor ([String: Bool]) -> Bool)?
   /// See ``TabStore/willClose``; applies to every group.
   @ObservationIgnored public var willClose: (@MainActor (AppTab) -> AppTab)? {
     didSet { for group in groups.values { group.willClose = willClose } }
@@ -134,6 +137,7 @@ public final class SessionTabGroups {
   public func show(_ destination: SidebarDestination?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
     guard page != destination else { return }
+    displacedSession = nil
     if let page { history.leave(page) }
     present(destination)
   }
@@ -257,10 +261,16 @@ public final class SessionTabGroups {
   /// A removed shown session gives way to the most recently shown other one.
   /// - Parameter sessionIDs: The sessions.
   public func removeSessions(_ sessionIDs: Set<String>) {
+    if let displacedSession, sessionIDs.contains(displacedSession) { self.displacedSession = nil }
     trimGrids(removing: sessionIDs)
+    discardGroups(sessionIDs, release: retire)
+    onRemove?(sessionIDs)
+  }
+
+  func discardGroups(_ sessionIDs: Set<String>, release: (TabStore) -> Void) {
     for sessionID in sessionIDs {
       readingPlaces[sessionID] = nil
-      if let group = groups.removeValue(forKey: sessionID) { retire(group) }
+      if let group = groups.removeValue(forKey: sessionID) { release(group) }
     }
     recentSessions.removeAll(where: sessionIDs.contains)
     history.remove(sessions: sessionIDs)
@@ -270,7 +280,6 @@ public final class SessionTabGroups {
       page = recentSessions.first.map(SidebarDestination.session)
       onChange?(nil)
     }
-    onRemove?(sessionIDs)
   }
 
   func forgetGrid(_ id: String, from account: String) {
@@ -284,6 +293,7 @@ public final class SessionTabGroups {
     #if os(iOS)
       previews.clear()
     #endif
+    displacedSession = nil
     let previous = groups
     groups = [:]
     for group in previous.values { releaseGroup(group) }

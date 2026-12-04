@@ -1,15 +1,10 @@
 import OmnigentCoreFFI
 import OmnigentStores
+import OmnigentUIComponents
 import SwiftUI
 
-/// Removes a session's tabs, its primary chat among them, once the session is archived or
-/// deleted, here or on another device. It is the only way a primary chat leaves a window
-/// besides closing the window. A session this app is archiving, deleting or leaving keeps its
-/// tabs until the server answers, though its row has left the list.
-///
-/// Only changes between two loaded lists count, so a session that was never in the list (a
-/// sub-agent opened from its parent) or one opened from the Archived filter keeps its tabs.
-/// A tab saved before its session was deleted leaves when the server says the session is missing.
+/// Releases live pages when their session leaves the list. Only confirmed archives and explicit
+/// user removals forget the saved layout. Returning sessions can recover their tabs.
 struct SessionTabsLifecycle: ViewModifier {
   let session: ServerSession
 
@@ -17,14 +12,36 @@ struct SessionTabsLifecycle: ViewModifier {
 
   func body(content: Content) -> some View {
     content.onChange(of: presence, initial: true) { _, latest in
-      let current = latest.holding(known)
+      let current = latest.account == known.account ? latest.holding(known) : latest
       defer { known = current }
-      guard known.isLoaded, current.isLoaded else { return }
+      let tabs = session.tabs
+      guard current.isLoaded, let account = current.account,
+        account.server == tabs.savedTabAccount?.server,
+        account.viewer == tabs.savedTabAccount?.viewer
+      else { return }
+      if current.live {
+        let returned =
+          known.live && known.account == account && known.loadRevision == current.loadRevision
+          ? current.archivedByID.filter { known.archivedByID[$0.key] != $0.value }
+          : current.archivedByID
+        if !returned.isEmpty {
+          tabs.reconcileListed(returned.filter { !current.departing.contains($0.key) })
+        }
+      }
+      guard known.isLoaded, known.account == account else { return }
       let gone = Self.departed(previous: known.archivedByID, current: current.archivedByID)
-      if !gone.isEmpty { session.tabs.removeSessions(gone) }
+      let archived = gone.filter { current.archivedByID[$0] == true }
+      if !archived.isEmpty { tabs.removeSessions(archived) }
+      let absent = gone.subtracting(archived)
+      if !absent.isEmpty { tabs.suspendSessions(absent) }
     }
     .onChange(of: missingSessions, initial: true) { _, missing in
-      if !missing.isEmpty { session.tabs.removeSessions(missing) }
+      let connection = session.connection
+      guard !missing.isEmpty, let server = connection.connectedServer,
+        server.baseUrl == session.tabs.savedTabAccount?.server,
+        server.userId == session.tabs.savedTabAccount?.viewer
+      else { return }
+      session.tabs.suspendSessions(missing)
     }
   }
 
@@ -63,8 +80,14 @@ struct SessionTabsLifecycle: ViewModifier {
   private var presence: SessionPresence {
     let list = session.connection.sessionList
     guard list.isLoaded else { return SessionPresence() }
+    let connection = session.connection
+    let account = connection.connectedServer.map {
+      SessionPresence.Account(server: $0.baseUrl, viewer: $0.userId)
+    }
     return SessionPresence(
-      isLoaded: true, archivedByID: list.sessionsByID.mapValues(\.isArchived),
+      account: account, live: !connection.isShowingSavedList && !connection.isOffline,
+      isLoaded: true, loadRevision: list.loadRevision,
+      archivedByID: list.sessionsByID.mapValues(\.isArchived),
       departing: list.departing)
   }
 
@@ -93,7 +116,14 @@ struct SessionAnswer: Equatable {
 
 /// The session list as far as tabs care: whether it has loaded, and which sessions are archived.
 struct SessionPresence: Equatable {
+  struct Account: Equatable {
+    var server: String
+    var viewer: String
+  }
+  var account: Account?
+  var live = false
   var isLoaded = false
+  var loadRevision = 0
   var archivedByID: [String: Bool] = [:]
   /// Sessions leaving the list whose archive, delete or leave the server has not answered.
   var departing: Set<String> = []
@@ -104,5 +134,23 @@ struct SessionPresence: Equatable {
     var held = self
     for id in departing { held.archivedByID[id] = known.archivedByID[id] }
     return held
+  }
+}
+
+extension SessionTabGroups {
+  /// A list removal can be transient. Release live pages and keep their account-scoped restore state.
+  func suspendSessions(_ sessionIDs: Set<String>) {
+    onUnavailable?(sessionIDs)
+    let shown = page?.sessionID
+    if let grid = currentGrid, !sessionIDs.isDisjoint(with: grid.sessions) { show(nil) }
+    discardGroups(sessionIDs, release: releaseGroup)
+    if page == nil, let shown, sessionIDs.contains(shown) { displacedSession = shown }
+  }
+
+  func reconcileListed(_ listed: [String: Bool]) {
+    if onListed?(listed) == true { restoreUntouchedGroups() }
+    guard let id = displacedSession, let archived = listed[id] else { return }
+    displacedSession = nil
+    if page == nil, !archived { show(.session(id)) }
   }
 }

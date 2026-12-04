@@ -76,6 +76,8 @@ struct TabRestorationBinding {
     tabs.onChange = nil
     tabs.shareTabs = nil
     tabs.loadSaved = nil
+    tabs.onUnavailable = nil
+    tabs.onListed = nil
     tabs.onRemove = nil
     context.persistence?.unregister(
       window: context.window, server: old.server, keepRecord: true, viewerID: old.viewer)
@@ -91,9 +93,20 @@ struct TabRestorationBinding {
     let window = context.window
     let remoteBrowsers = session.remoteBrowsers
     let saved = persistence.claim(window: window, server: server, viewerID: viewer)
+    let connection = session.connection
+    if let connected = connection.connectedServer, connected.baseUrl == server,
+      connected.userId == viewer,
+      connection.sessionList.isLoaded, !connection.isShowingSavedList, !connection.isOffline
+    {
+      persistence.reconcileUnavailable(
+        connection.sessionList.sessionsByID.mapValues(\.isArchived), server: server,
+        viewerID: viewer)
+    }
     tabs.loadSaved = {
       persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewer)
     }
+    tabs.onUnavailable = { persistence.suspendSessions($0, server: server, viewerID: viewer) }
+    tabs.onListed = { persistence.reconcileUnavailable($0, server: server, viewerID: viewer) }
     tabs.onRemove = { persistence.removeSessions($0, server: server, viewerID: viewer) }
     let session = session
     persistence.register(
