@@ -178,7 +178,7 @@ struct SessionChromeParts: ViewModifier {
         state: chrome?.state ?? Self.noSession, actions: chrome?.actions ?? ConversationActions(),
         slots: chrome?.extras.slots ?? WorkspaceSlots(),
         isPresented: panelShown ?? chrome?.showsInspector ?? $noPanel,
-        tab: chrome?.inspectorTab ?? $noTab,
+        tab: chrome?.inspectorTab ?? $noTab, hasSession: chrome != nil,
         holdsTabSize: isOwn
       )
       .background { if isOwn, let chrome { ShownTabOnly { windowTitle(chrome) } } }

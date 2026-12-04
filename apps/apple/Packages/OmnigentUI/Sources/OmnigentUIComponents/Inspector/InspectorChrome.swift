@@ -10,17 +10,19 @@ extension View {
   ///   - slots: The panel's content.
   ///   - isPresented: Whether the panel shows; hiding it leaves full screen.
   ///   - tab: The panel's fixed tab.
+  ///   - hasSession: Whether the window has a session whose inspector can be shown.
   ///   - holdsTabSize: The view is one tab's content, which keeps its size while its tab is
   ///     hidden; a window's panel, beside every tab, holds none.
   /// - Returns: The view with the panel.
   func workspaceInspector(
     state: ConversationViewState, actions: ConversationActions, slots: WorkspaceSlots,
-    isPresented: Binding<Bool>, tab: Binding<InspectorTab>, holdsTabSize: Bool = true
+    isPresented: Binding<Bool>, tab: Binding<InspectorTab>, hasSession: Bool = true,
+    holdsTabSize: Bool = true
   ) -> some View {
     modifier(
       WorkspaceInspectorPresentation(
         state: state, actions: actions, slots: slots, shows: isPresented, tab: tab,
-        holdsTabSize: holdsTabSize))
+        hasSession: hasSession, holdsTabSize: holdsTabSize))
   }
 }
 
@@ -134,6 +136,7 @@ private struct WorkspaceInspectorPresentation: ViewModifier {
   let slots: WorkspaceSlots
   @Binding var shows: Bool
   @Binding var tab: InspectorTab
+  let hasSession: Bool
   let holdsTabSize: Bool
   @Environment(\.isActiveTabPane) private var handlesShortcuts
   @Environment(\.isTabContentHidden) private var isHiddenTab
@@ -163,7 +166,16 @@ private struct WorkspaceInspectorPresentation: ViewModifier {
           ) { maximized = false }
         }
       }
-      .modifier(InspectorColumn(isPresented: sideColumnPresented) { panel })
+      .modifier(
+        InspectorColumn(isPresented: sideColumnPresented) {
+          #if os(macOS)
+            // AppKit can request the collapsed column before the window has a session.
+            if hasSession || isPresented { panel }
+          #else
+            panel
+          #endif
+        }
+      )
       .onChange(of: isPresented) { _, isShowing in
         if !isShowing { maximized = false }
       }

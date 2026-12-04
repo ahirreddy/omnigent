@@ -317,6 +317,24 @@
       #expect(panel(screen) == nil, "the chat shows no panel")
     }
 
+    @Test("An initial page skips the inspector controls until the window has a session")
+    func firstPageInspector() async throws {
+      let model = ChromeModel()
+      model.hasSession = false
+      model.shownID = "page"
+      let screen = try await window(model)
+      defer { screen.close() }
+      #expect(try screen.shows("a page"))
+      #expect(!screen.allViews.contains { $0 is MacWorkspaceInspectorHeader })
+
+      model.hasSession = true
+      #expect(await screen.waitUntil { labels(screen).contains("Right panel") })
+      try click("toggle-inspector", in: screen)
+      #expect(try await screen.waitUntil { try screen.shows("files slot") })
+      #expect(await screen.waitUntil { panel(screen) != nil })
+      #expect(screen.allViews.contains { $0 is MacWorkspaceInspectorHeader })
+    }
+
     @Test("A page without a session has no controls, no panel and no fork")
     func noSession() async throws {
       let model = ChromeModel()
