@@ -28,7 +28,6 @@
     private var rows: [Row] = []
     private var entryRows: [String: Int] = [:]
     private var results: PaletteResultList?
-    private var environment = EnvironmentValues()
     private var selectionColor = NSColor.clear
 
     override init() {
@@ -57,7 +56,6 @@
     func update(_ next: PaletteResultList, environment: EnvironmentValues) {
       let previous = results
       results = next
-      self.environment = environment
       let color = NSColor(ThemeColor.selection.resolve(in: environment))
       let colorChanged = color != selectionColor
       selectionColor = color
@@ -105,18 +103,14 @@
         rows.removeLast()
         table.removeRows(at: IndexSet(integer: rows.count), withAnimation: [])
       } else if let next,
-        let host = table.view(atColumn: 0, row: rows.count - 1, makeIfNecessary: false)
-          as? NSHostingView<AnyView>
+        let cell = table.view(atColumn: 0, row: rows.count - 1, makeIfNecessary: false)
+          as? MacPaletteStatusCell
       {
-        host.rootView = statusView(next)
+        cell.show(next)
+        if old?.content != next.content {
+          table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: rows.count - 1))
+        }
       }
-    }
-
-    private func statusView(_ status: PaletteSearchStatus) -> AnyView {
-      AnyView(
-        status.padding(.horizontal, Theme.Spacing.medium).frame(
-          maxWidth: .infinity, alignment: .leading
-        ).environment(\.self, environment))
     }
 
     private func mark(_ id: String?, selected: Bool) {
@@ -171,7 +165,13 @@
         return cell
       case .status:
         guard let status = results?.status else { return nil }
-        return NSHostingView(rootView: statusView(status))
+        let key = NSUserInterfaceItemIdentifier("palette-status")
+        let cell =
+          tableView.makeView(withIdentifier: key, owner: nil) as? MacPaletteStatusCell
+          ?? MacPaletteStatusCell()
+        cell.identifier = key
+        cell.show(status)
+        return cell
       }
     }
   }

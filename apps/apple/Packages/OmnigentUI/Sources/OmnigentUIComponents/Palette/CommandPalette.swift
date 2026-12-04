@@ -250,12 +250,14 @@ public struct CommandPalette: View {
 
 extension CommandPalette {
   private var searchStatus: PaletteSearchStatus? {
-    guard !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping,
-      isSearching || found.failure != nil || found.hasMore
+    guard !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping
     else { return nil }
-    return PaletteSearchStatus(
-      isSearching: isSearching, found: found, retry: { searchAttempt += 1 },
-      showMore: { searchLimit += PaletteResults.searchPageSize })
+    if isSearching { return PaletteSearchStatus(content: .searching) }
+    if let failure = found.failure {
+      return PaletteSearchStatus(content: .failure(failure)) { searchAttempt += 1 }
+    }
+    guard found.hasMore else { return nil }
+    return PaletteSearchStatus(content: .more) { searchLimit += PaletteResults.searchPageSize }
   }
 
   private var isTyping: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

@@ -25,7 +25,7 @@
       tableView.backgroundColor = .clear
       tableView.accessibilityIdentifier = "palette-results"
       tableView.register(MobilePaletteCell.self, forCellReuseIdentifier: "result")
-      tableView.register(UITableViewCell.self, forCellReuseIdentifier: "status")
+      tableView.register(MobilePaletteStatusCell.self, forCellReuseIdentifier: "status")
       tableView.rowHeight = UITableView.automaticDimension
       tableView.estimatedRowHeight = 56
       tableView.selectionFollowsFocus = false
@@ -93,8 +93,8 @@
           {
             cell.mark(next.selection == entry.id, color: selectionColor)
           }
-        } else if let status = next.status {
-          show(status, in: cell)
+        } else if let cell = cell as? MobilePaletteStatusCell, let status = next.status {
+          cell.show(status)
         }
       }
     }
@@ -134,14 +134,10 @@
         return cell
       }
       let cell = tableView.dequeueReusableCell(withIdentifier: "status", for: indexPath)
-      if let status = results?.status { show(status, in: cell) }
+      if let status = results?.status, let cell = cell as? MobilePaletteStatusCell {
+        cell.show(status)
+      }
       return cell
-    }
-
-    private func show(_ status: PaletteSearchStatus, in cell: UITableViewCell) {
-      cell.backgroundColor = .clear
-      cell.selectionStyle = .none
-      cell.contentConfiguration = UIHostingConfiguration { status }.background(.clear)
     }
 
     private func configure(_ cell: MobilePaletteCell, _ entry: PaletteEntry) {

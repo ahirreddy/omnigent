@@ -90,6 +90,11 @@
         _ = try screen.element(id)
       }
       try await wait(for: "palette-search-retry")
+      let retry = try #require(
+        screen.views(UIButton.self).first {
+          $0.accessibilityIdentifier == "palette-search-retry"
+        })
+      #expect(retry.title(for: .normal) == "Retry")
       try await screen.activate("palette-search-retry")
       try await wait(for: "palette-show-more")
       #expect(screen.shows("palette-result-server"))

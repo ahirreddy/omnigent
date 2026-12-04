@@ -277,8 +277,11 @@
       try #require(try await comesToShow("Couldn\u{2019}t load sessions.", screen))
       #expect(try screen.shows("Offline"))
       spy.answer = PaletteSearchResults(titles: [entry("far", "zzq found")])
-      let retry = try #require(screen.controlFrames.last)
-      try screen.click(CGPoint(x: retry.midX, y: retry.midY))
+      let retry = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-search-retry"
+        })
+      try screen.click(retry)
       #expect(try await comesToShow("zzq found", screen))
       #expect(spy.searches == ["zzq 10", "zzq 10"])
     }
@@ -293,7 +296,10 @@
       screen.settle()
       try screen.type("zzq")
       try #require(try await comesToShow("zzq found", screen))
-      let more = try #require(screen.plainButtons.last)
+      let more = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-show-more"
+        })
       try screen.click(more)
       #expect(try await comesTrue(screen) { spy.searches.count == 2 })
       #expect(spy.searches == ["zzq 10", "zzq 20"])

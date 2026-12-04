@@ -9,45 +9,36 @@ nonisolated struct PaletteSearchRequest: Hashable {
   let attempt: Int
 }
 
-/// The server search's state below the results, as the web's palette: "Searching…", the
-/// failure with Retry, or Show more when the server has more matches.
-struct PaletteSearchStatus: View {
-  let isSearching: Bool
-  let found: PaletteSearchResults
-  let retry: () -> Void
-  let showMore: () -> Void
+/// Presentation and actions for the server search row in both native palettes.
+struct PaletteSearchStatus {
+  enum Content: Equatable {
+    case searching
+    case failure(String)
+    case more
 
-  var body: some View {
-    Group {
-      if isSearching {
-        HStack(spacing: Theme.Spacing.small) {
-          ProgressView().controlSize(.small)
-          Text("Searching\u{2026}")
-        }
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("palette-searching")
-      } else if let failure = found.failure {
-        HStack(spacing: Theme.Spacing.small) {
-          Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: Theme.Spacing.tiny) {
-            Text("Couldn\u{2019}t load sessions.")
-            Text(failure).font(.caption).lineLimit(2)
-          }
-          Spacer()
-          Button("Retry", action: retry)
-            .accessibilityIdentifier("palette-search-retry")
-        }
-        .foregroundStyle(.secondary)
-      } else if found.hasMore {
-        Button("Show more", action: showMore)
-          .buttonStyle(.borderless)
-          .accessibilityIdentifier("palette-show-more")
+    var message: String? {
+      switch self {
+      case .searching: String(localized: "Searching…")
+      case .failure: String(localized: "Couldn’t load sessions.")
+      case .more: nil
       }
     }
-    .font(.callout)
-    .padding(.vertical, Theme.Spacing.small)
-    .listRowBackground(Color.clear)
+
+    var failure: String? {
+      if case .failure(let detail) = self { detail } else { nil }
+    }
+
+    var button: (title: String, identifier: String)? {
+      switch self {
+      case .searching: nil
+      case .failure: (String(localized: "Retry"), "palette-search-retry")
+      case .more: (String(localized: "Show more"), "palette-show-more")
+      }
+    }
   }
+
+  let content: Content
+  var action: (() -> Void)?
 }
 
 extension PaletteSearch {
