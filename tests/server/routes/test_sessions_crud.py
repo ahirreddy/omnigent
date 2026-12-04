@@ -254,13 +254,18 @@ async def test_list_sessions_overlaps_independent_cold_bundles(
         artifacts.put(
             harness,
             build_agent_bundle(
-                name=harness, executor={"type": "omnigent", "config": {"harness": harness}}
+                name=harness,
+                executor={"type": "omnigent", "config": {"harness": harness}},
+                sub_agents=[{"name": "reviewer", "executor": {"config": {"harness": "codex"}}}],
             ),
         )
         agents.create(agent_id, name=harness, bundle_location=harness)
-        for override in (None, None, "pi"):
-            row = conversations.create_conversation(agent_id=agent_id, harness_override=override)
-            expected[row.id] = override or harness
+        parent = conversations.create_conversation(agent_id=agent_id)
+        child = conversations.create_conversation(
+            agent_id=agent_id, sub_agent_name="reviewer", parent_conversation_id=parent.id
+        )
+        override = conversations.create_conversation(agent_id=agent_id, harness_override="pi")
+        expected.update({parent.id: harness, child.id: "codex", override.id: "pi"})
     missing_agent = generate_agent_id()
     agents.create(missing_agent, name="missing", bundle_location="missing")
     expected[conversations.create_conversation(agent_id=missing_agent).id] = None
@@ -276,7 +281,8 @@ async def test_list_sessions_overlaps_independent_cold_bundles(
         return original_get(store, key)
 
     monkeypatch.setattr(LocalArtifactStore, "get", read)
-    responses = await asyncio.gather(client.get("/v1/sessions"), client.get("/v1/sessions"))
+    page = "/v1/sessions?visibility=all&kind=any"
+    responses = await asyncio.gather(client.get(page), client.get(page))
     for response in responses:
         assert response.status_code == 200, response.text
         assert {row["id"]: row.get("harness") for row in response.json()["data"]} == expected
