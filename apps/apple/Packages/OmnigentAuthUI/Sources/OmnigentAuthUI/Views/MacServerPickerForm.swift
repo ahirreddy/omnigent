@@ -5,6 +5,7 @@
   struct MacServerPickerForm: NSViewRepresentable {
     let directory: ServerDirectory
     let prefill: String
+    let banner: AuthBanner?
     let validator: ServerURLValidator
     let actions: AuthActions
     let back: (() -> Void)?
@@ -26,6 +27,7 @@
 
   extension MacServerPickerForm {
     final class Form: NSView, NSTextFieldDelegate {
+      private let header = MacServerPickerHeader(frame: .zero)
       private let label = NSTextField(labelWithString: String(localized: "Server URL"))
       private let field = NSTextField()
       private let hint = NSTextField(wrappingLabelWithString: "")
@@ -75,7 +77,7 @@
           button.setAccessibilityIdentifier(identifier)
           button.cell?.setAccessibilityIdentifier(identifier)
         }
-        for child in [label, field, hint, hintIcon, servers, back, connect] as [NSView] {
+        for child in [header, label, field, hint, hintIcon, servers, back, connect] as [NSView] {
           addSubview(child)
         }
         hint.isHidden = true
@@ -100,8 +102,11 @@
         let newDirection: NSUserInterfaceLayoutDirection =
           environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
         let layoutChanged =
-          input?.directory != current.directory || compact != newCompact
+          input?.banner != current.banner || input?.directory != current.directory
+          || compact != newCompact
           || back.isHidden != (current.back == nil) || userInterfaceLayoutDirection != newDirection
+        header.update(
+          banner: current.banner, retry: current.actions.retry, environment: environment)
         input = current
         enabled = environment.isEnabled
         field.isEnabled = enabled
@@ -233,7 +238,8 @@
 
       private func directoryTop(width: CGFloat) -> CGFloat {
         var top =
-          label.intrinsicContentSize.height + AuthMetrics.fieldSpacing
+          header.height(for: width) + AuthMetrics.sectionSpacing + label.intrinsicContentSize.height
+          + AuthMetrics.fieldSpacing
           + field.intrinsicContentSize.height
         if !hint.isHidden {
           top += AuthMetrics.fieldSpacing + hintHeight(width)
@@ -256,7 +262,10 @@
         super.layout()
         let width = bounds.width
         let rtl = userInterfaceLayoutDirection == .rightToLeft
-        label.frame = CGRect(x: 0, y: 0, width: width, height: label.intrinsicContentSize.height)
+        header.frame = CGRect(x: 0, y: 0, width: width, height: header.height(for: width))
+        label.frame = CGRect(
+          x: 0, y: header.frame.maxY + AuthMetrics.sectionSpacing, width: width,
+          height: label.intrinsicContentSize.height)
         label.alignment = rtl ? .right : .left
         field.frame = CGRect(
           x: 0, y: label.frame.maxY + AuthMetrics.fieldSpacing, width: width,

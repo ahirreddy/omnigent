@@ -7,6 +7,10 @@ public import SwiftUI
 /// picking this Mac's stopped local install starts it. Recent servers can be forgotten from their
 /// context menu or the trailing button.
 public struct ServerPickerView: View {
+  static let heading = String(localized: "Join your team")
+  static let subtitle = String(
+    localized: "Pick a server, or enter the URL of your team’s Omnigent server.")
+
   private let directory: ServerDirectory
   private let prefill: String
   private let banner: AuthBanner?
@@ -62,21 +66,12 @@ public struct ServerPickerView: View {
   /// The picker.
   public var body: some View {
     #if os(macOS)
-      AuthCard(
-        systemImage: "server.rack", title: "Join your team",
-        subtitle: "Pick a server, or enter the URL of your team\u{2019}s Omnigent server."
-      ) {
-        if let banner { AuthBannerView(banner, retry: actions.retry) }
-        MacServerPickerForm(
-          directory: directory, prefill: prefill, validator: validator,
-          actions: actions, back: back, join: joinServer, startLocalIfNeeded: startLocalIfNeeded)
-      } buttons: {
-        EmptyView()
-      }
+      MacServerPickerForm(
+        directory: directory, prefill: prefill, banner: banner, validator: validator,
+        actions: actions, back: back, join: joinServer, startLocalIfNeeded: startLocalIfNeeded)
     #else
       AuthCard(
-        systemImage: "server.rack", title: "Join your team",
-        subtitle: "Pick a server, or enter the URL of your team\u{2019}s Omnigent server."
+        systemImage: "server.rack", title: Self.heading, subtitle: Self.subtitle
       ) {
         if let banner {
           AuthBannerView(banner, retry: actions.retry)

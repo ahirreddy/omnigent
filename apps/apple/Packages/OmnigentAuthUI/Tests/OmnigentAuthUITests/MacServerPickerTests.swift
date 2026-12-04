@@ -92,6 +92,45 @@
       #expect(returns == 1 && spy.log.isEmpty)
     }
 
+    @Test(
+      "A connection error fits above the active URL editor and keeps the server reason selectable")
+    func bannerAndDraft() throws {
+      let spy = AuthSpy()
+      let current = "https://team.example.com"
+      func picker(_ banner: AuthBanner?) -> ServerPickerView {
+        ServerPickerView(
+          directory: .init(), prefill: current, banner: banner, validator: .preview,
+          actions: spy.actions())
+      }
+      let screen = OffscreenWindow(picker(nil), width: 300, height: 700)
+      defer { screen.close() }
+      let field = try #require(screen.fields.first)
+      try screen.click(field)
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      let selection = NSRange(location: 8, length: 4)
+      editor.setSelectedRange(selection)
+      let source = "**Access** \u{202E}denied\nAsk the server owner for an invitation."
+      screen.host.rootView = picker(
+        .error(.init(category: .auth, message: "Sign-in refused.", serverReason: source)))
+      screen.settle()
+      let reason = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.accessibilityIdentifier() == "auth.server-reason"
+        })
+      #expect(reason.isSelectable && !reason.isEditable)
+      #expect(reason.stringValue == ServerText.escaped(source))
+      let font = try #require(reason.font)
+      #expect(reason.frame.height > font.pointSize * 2)
+      let reasonFrame = reason.convert(reason.bounds, to: screen.host)
+      let fieldFrame = field.convert(field.bounds, to: screen.host)
+      #expect(!reasonFrame.intersects(fieldFrame))
+      #expect(editor === field.currentEditor() && editor.selectedRange() == selection)
+      screen.host.rootView = picker(nil)
+      screen.settle()
+      #expect(unsafe reason.window == nil)
+      #expect(editor === field.currentEditor() && editor.string == current)
+    }
+
     @Test("An incoming prefill waits for active composition and then replaces the draft")
     func prefillDuringComposition() async throws {
       let spy = AuthSpy()

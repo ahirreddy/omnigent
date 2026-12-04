@@ -148,7 +148,11 @@
       let spy = AuthSpy()
       let screen = hosted(banner: .error(error), spy: spy)
       defer { screen.close() }
-      #expect(try screen.shows("Retry"))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "auth.retry" && !$0.isHiddenOrHasHiddenAncestor
+        })
+      #expect(button.title == "Retry" && button.isEnabled)
       try screen.clickControl(at: 0)
       #expect(spy.log == ["retry"], "\(screen.authControlFrames)")
     }
@@ -262,7 +266,11 @@
       let error = SignInError(category: .transport, message: "Couldn\u{2019}t reach the server.")
       let screen = hosted(form: .createAdmin, banner: .error(error), spy: spy)
       defer { screen.close() }
-      #expect(try screen.shows("Retry"))
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "auth.retry" && !$0.isHiddenOrHasHiddenAncestor
+        })
+      #expect(button.title == "Retry" && button.isEnabled)
       let retry = try #require(screen.controlsAboveFields.first)
       try screen.click(retry)
       #expect(spy.log == ["retry"])

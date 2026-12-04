@@ -91,14 +91,8 @@
         needsLayout = true
       }
 
-      private func height(of label: NSTextField, width: CGFloat) -> CGFloat {
-        let space = CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
-        return ceil(
-          label.cell?.cellSize(forBounds: space).height ?? label.intrinsicContentSize.height)
-      }
-
       func height(for width: CGFloat) -> CGFloat {
-        36 + 10 + height(of: heading, width: width) + 10 + height(of: hostname, width: width)
+        36 + 10 + heading.authHeight(at: width) + 10 + hostname.authHeight(at: width)
           + AuthMetrics.sectionSpacing + button.intrinsicContentSize.height
       }
 
@@ -110,9 +104,9 @@
         progress.frame = CGRect(
           x: rtl ? width - indicator.width : 0, y: (36 - indicator.height) / 2,
           width: indicator.width, height: indicator.height)
-        heading.frame = CGRect(x: 0, y: 46, width: width, height: height(of: heading, width: width))
+        heading.frame = CGRect(x: 0, y: 46, width: width, height: heading.authHeight(at: width))
         hostname.frame = CGRect(
-          x: 0, y: heading.frame.maxY + 10, width: width, height: height(of: hostname, width: width)
+          x: 0, y: heading.frame.maxY + 10, width: width, height: hostname.authHeight(at: width)
         )
         let size = button.intrinsicContentSize
         let buttonWidth = stacked ? width : min(width, size.width + 12)
