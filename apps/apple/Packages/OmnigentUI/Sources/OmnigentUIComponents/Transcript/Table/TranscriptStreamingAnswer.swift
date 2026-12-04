@@ -10,6 +10,8 @@
       var source: String?
       var serial = -1
       var split: MessageTextSplit?
+      // Only the last prose piece is still growing. Earlier pieces can reuse their finished documents.
+      var closed: [Int: (blocks: [MarkdownBlock], document: MessageTextDocument)] = [:]
       var builder: MessageTextStreamBuilder?
       var document: MessageTextDocument?
     }
@@ -46,32 +48,61 @@
       if stream.source != text || stream.serial != serial {
         let blocks = stream.memo.blocks(for: text, isStreaming: true)
         let next = MessageTextSplit(blocks, ramp: ramp)
-        if next.pieces.count == 1, let piece = next.pieces.first,
-          case .text = piece.content, piece.inlineMath.isEmpty
-        {
-          stream.split = next
-        } else {
-          stream.split = nil
+        let oldCount = stream.split?.pieces.count ?? 0
+        stream.split = !next.pieces.isEmpty && next.pieces.allSatisfy(Self.supports) ? next : nil
+        if stream.serial != serial || stream.split == nil {
+          stream.builder = nil
+          stream.closed.removeAll()
+        } else if next.pieces.count < oldCount, !stream.closed.isEmpty {
+          stream.closed = stream.closed.filter { $0.key < next.pieces.count - 1 }
         }
-        if stream.serial != serial || stream.split == nil { stream.builder = nil }
         stream.source = text
         stream.serial = serial
         stream.document = nil
       }
-      guard let split = stream.split, let piece = split.pieces.first else { return nil }
+      guard let split = stream.split else { return nil }
       return TranscriptTableTextMessage(
         role: .answer, row: message, decoration: decoration, markdown: text, split: split,
-        entries: [.piece(piece), .accessory(.responding)])
+        entries: split.pieces.map(TranscriptTableTextMessage.Entry.piece) + [
+          .accessory(.responding)
+        ])
     }
 
-    func document(for message: TranscriptTableTextMessage, palette: MessageTextPalette)
-      -> MessageTextDocument
-    {
+    private static func supports(_ piece: MessageTextPiece) -> Bool {
+      switch piece.content {
+      case .text: return piece.inlineMath.isEmpty
+      #if os(macOS)
+        case .block(.table(let table)): return MacMarkdownTable.supports(table)
+      #endif
+      case .block: return false
+      }
+    }
+
+    #if os(iOS)
+      func document(for message: TranscriptTableTextMessage, palette: MessageTextPalette)
+        -> MessageTextDocument
+      {
+        let run = message.runs[0]
+        return document(for: run.blocks, piece: run.id, in: message, palette: palette)
+      }
+    #endif
+
+    func document(
+      for blocks: [MarkdownBlock], piece: Int, in message: TranscriptTableTextMessage,
+      palette: MessageTextPalette
+    ) -> MessageTextDocument {
       let stream = streams[message.row.id]
+      if piece != message.split.pieces.last?.id {
+        if let cached = stream?.closed[piece], cached.blocks == blocks { return cached.document }
+        var builder = MessageTextBuilder(palette: palette)
+        let made = builder.document(blocks)
+        stream?.closed[piece] = (blocks, made)
+        return made
+      }
       if let document = stream?.document { return document }
       let builder = stream?.builder ?? MessageTextStreamBuilder(palette: palette)
       stream?.builder = builder
-      let made = builder.document(message.runs[0].blocks)
+      let made = builder.document(blocks)
       stream?.document = made
       return made
     }

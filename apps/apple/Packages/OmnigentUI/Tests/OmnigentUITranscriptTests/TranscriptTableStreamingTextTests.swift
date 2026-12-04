@@ -174,9 +174,11 @@
       defer { screen.close() }
       try await letTasksRun(screen)
       let controller = try tableController(of: screen)
+      let grid = "| File | Status |\n| --- | --- |\n| source | Ready |"
       for (text, expected) in [
         ("Sending text", TranscriptTableCellKind.text(.answer)),
         ("Sending text\n\n```mermaid\ngraph TD\nA --> B\n```", .hosted(.answer)),
+        (grid, .text(.answer)),
         ("Rewritten as text", .text(.answer)),
       ] {
         let answer = streamingAnswer(text)
@@ -186,8 +188,69 @@
         let index = try #require(controller.model.index(of: answer.id))
         let realized = try #require(controller.realizedCell(at: index))
         #expect(realized.kind == expected)
+        if text == grid {
+          let cell = try #require(realized as? TranscriptTableTextCell)
+          #expect(cell.runs.count == 1 && cell.runs.first?.view is TranscriptTableGridView)
+        }
         #expect(controller.model.height(at: index) == realized.idealHeight)
       }
+    }
+
+    @Test(
+      "Streaming tables preserve the reader's text selection and horizontal scroll through settlement"
+    )
+    func streamingMarkdownGrid() async throws {
+      let introduction = "Build results"
+      let conversation = LiveConversation(
+        ConversationViewState(
+          header: TranscriptFixture.header, rows: [streamingAnswer(introduction)]))
+      let screen = transcriptScreen(
+        TextCellTableHost(conversation: conversation), width: 520, height: 820)
+      defer { screen.close() }
+      try await letTasksRun(screen)
+      let cell = try textCell("a-stream-native", in: screen)
+      let intro = try #require(cell.texts.first)
+      let selection = NSRange(location: 0, length: 5)
+      intro.textView.setSelectedRange(selection)
+      func show(_ text: String, streaming: Bool = true) async throws -> TranscriptTableTextCell {
+        var row = streamingAnswer(text)
+        row.isStreaming = streaming
+        conversation.state.rows = [row]
+        conversation.state.revision += 1
+        try await letTasksRun(screen)
+        return try textCell(row.id, in: screen)
+      }
+      let heading = String(repeating: "Wide heading ", count: 8)
+      let table = "| \(heading) | Second |\n| --- | --- |\n| item | one |"
+      let prefix = introduction + "\n\n" + table
+      let mixed = try await show(prefix)
+      let grid = try #require(mixed.runs.compactMap { $0.view as? TranscriptTableGridView }.first)
+      #expect(mixed.texts.first === intro)
+      let horizontal = grid.grid
+      horizontal.contentView.scroll(to: NSPoint(x: 48, y: 0))
+      horizontal.reflectScrolledClipView(horizontal.contentView)
+      let offset = horizontal.contentView.bounds.minX
+      #expect(offset > 0)
+      let extra = prefix + "\n| second | two |\n\nNotes follow."
+      let appended = try await show(extra)
+      #expect(appended.runs.count == 3)
+      #expect(appended.runs[1].view === grid)
+      #expect(grid.markdownTable?.rows.count == 2)
+      #expect(horizontal.contentView.bounds.minX == offset)
+      #expect(intro.textView.selectedRange() == selection)
+      let tail = try #require(appended.texts.last)
+      #expect(tail !== intro)
+      tail.textView.setSelectedRange(selection)
+      let status = try #require(appended.accessoryViews.first as? TranscriptRespondingView)
+      #expect(status.accessory == .responding)
+      let settled = try await show(extra, streaming: false)
+      #expect(settled.runs[1].view === grid)
+      #expect(horizontal.contentView.bounds.minX == offset)
+      #expect(settled.texts.first === intro && settled.texts.last === tail)
+      #expect(!intro.isStreaming && !tail.isStreaming)
+      #expect(tail.textView.selectedRange() == selection)
+      #expect(settled.accessoryViews.isEmpty)
+
     }
 
     private func streamingAnswer(_ text: String, id: String = "a-stream-native") -> Row {
