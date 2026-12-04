@@ -125,28 +125,47 @@ public struct ConnectHostSheet: View {
 
   private var historySection: some View {
     Section("Activity on this server") {
-      ForEach(records) { record in
-        HStack {
-          VStack(alignment: .leading) {
-            Text(record.displayName).fontWeight(.medium)
-            Text(
-              [
-                record.operation.label, record.operation.detail,
-                record.status(active: source?.history.terminals[record.id] != nil),
-              ]
-              .compactMap { $0 }.joined(separator: " · ")
-            )
-            .font(.callout).foregroundStyle(.secondary)
-            Text(record.date.formatted(date: .abbreviated, time: .shortened))
-              .font(.caption).foregroundStyle(.secondary)
-          }
-          Spacer()
-          if let live = source?.history.terminals[record.id] {
-            Button("Open Terminal") { show(live) }
+      let items = records
+      #if os(macOS)
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(items) { record in
+            activityRow(record)
+              .padding(.vertical, 10)
+              .overlay(alignment: .bottom) {
+                if record.id != items.last?.id { Divider() }
+              }
           }
         }
-      }
+        // Match the grouped form's row insets while keeping each estimated row the same height.
+        .padding(.vertical, -10)
+      #else
+        ForEach(items) { record in activityRow(record) }
+      #endif
     }
+  }
+
+  private func activityRow(_ record: RemoteHostRecord) -> some View {
+    let terminal = source?.history.terminals[record.id]
+    let summary = [
+      record.operation.label, record.operation.detail, record.status(active: terminal != nil),
+    ]
+    .compactMap { $0 }.joined(separator: " · ")
+    let date = record.date.formatted(date: .abbreviated, time: .shortened)
+    #if os(macOS)
+      return MacHostActivityRow(
+        name: record.displayName, summary: summary, date: date,
+        open: terminal.map { live in { show(live) } })
+    #else
+      return HStack {
+        VStack(alignment: .leading) {
+          Text(record.displayName).fontWeight(.medium)
+          Text(summary).font(.callout).foregroundStyle(.secondary)
+          Text(date).font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if let terminal { Button("Open Terminal") { show(terminal) } }
+      }
+    #endif
   }
 
   private func reloadProvider() {
