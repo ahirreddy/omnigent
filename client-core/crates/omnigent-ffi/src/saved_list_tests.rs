@@ -176,6 +176,29 @@ fn a_launch_shows_the_saved_list_and_folders_before_any_read_answers() {
 }
 
 #[test]
+fn a_removal_before_the_first_live_page_survives_a_restart() {
+    let folder = TempFolder::new("saved-list-early-removal");
+    saved_on_first_launch(&folder);
+    {
+        let mut second = server(&folder, "Alpha", "f1");
+        let _page = second.http.hold("/v1/sessions");
+        connect(&mut second);
+        assert!(second.events.take().contains(&saved_list_shown()));
+        second.core.sessions().remove_sessions(&["a".into()]);
+        second.pump();
+        second.core.flush_message_cache();
+    }
+
+    let mut third = server(&folder, "Alpha", "f1");
+    let _manifest = third.http.hold("/.well-known/omnigent.json");
+    let core = Arc::clone(&third.core);
+    let _connection = third.start(async move { core.connect(SERVER.into(), None).await });
+    let events = third.events.take();
+    assert!(events.contains(&saved_list_shown()));
+    assert_eq!(resets(&events), [["f1"]]);
+}
+
+#[test]
 fn a_timed_out_first_page_retries_once_and_keeps_the_saved_list_until_replaced() {
     let folder = TempFolder::new("saved-list-timeout");
     saved_on_first_launch(&folder);
