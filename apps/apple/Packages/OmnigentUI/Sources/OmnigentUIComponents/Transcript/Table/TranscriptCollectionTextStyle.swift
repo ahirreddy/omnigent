@@ -7,6 +7,7 @@
   /// A change to ``serial`` makes visible rows check their renderer and layout again.
   @MainActor
   final class TranscriptCollectionTextStyle {
+    let images = TranscriptCollectionImageSizes()
     let streaming = TranscriptTableStreamingText()
     let environment: TranscriptTableEnvironment
     private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
@@ -65,6 +66,7 @@
     /// - Returns: Whether the style changed.
     @discardableResult
     func refresh(from values: EnvironmentValues, wrapsCode: Bool) -> Bool {
+      let readerChanged = images.refresh(values)
       let appearance = values.transcriptAppearance
       let traits = UITraitCollection(
         preferredContentSizeCategory: UIContentSizeCategory(values.dynamicTypeSize))
@@ -82,7 +84,7 @@
       let bubbleColor = ThemeColor.userBubble.resolve(in: values).resolve(in: values)
       let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       guard
-        style != self.style || cli != self.cli || isEnabled != self.isEnabled
+        readerChanged || style != self.style || cli != self.cli || isEnabled != self.isEnabled
           || wrapsCode != self.wrapsCode
           || values.layoutWidth != layoutWidth || values.layoutDirection != layoutDirection
           || values.locale != locale || maxWidth != self.maxWidth
@@ -141,6 +143,7 @@
         streaming.message(for: row, ramp: ramp, serial: serial)
         ?? TranscriptTableTextMessage.make(row, ramp: ramp, commands: promptCommands)
       let drawn = made.flatMap { message in
+        if message.collectionImage != nil { return message }
         if message.usesProseEditor { return message.supportsProseEditor ? message : nil }
         return Self.draws(message) || message.promptAccessory != nil || message.hasTrailingFigures
           ? message : nil

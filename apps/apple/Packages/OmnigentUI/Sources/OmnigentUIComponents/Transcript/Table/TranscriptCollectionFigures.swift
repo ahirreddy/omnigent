@@ -5,7 +5,7 @@
   extension TranscriptTableTextMessage {
     /// Only a single settled drawing can be measured without mounting any of the row's views.
     var usesDrawingHeight: Bool {
-      !usesProseEditor && (entries.count == 1 || promptAccessory != nil)
+      !usesProseEditor && (entries.count == 1 || promptAccessory != nil) && collectionImage == nil
     }
 
     /// Prose followed by figures. Other arrangements keep their full Markdown renderer.

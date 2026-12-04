@@ -112,14 +112,17 @@
   func collectionScreen(
     _ conversation: LiveConversation, actions: ConversationActions = ConversationActions(),
     size: CGSize = CGSize(width: 393, height: 852), layoutWidth: LayoutWidth = .compact,
-    renderer: MessageTextRenderer = .launchValue, readingPlace: TranscriptReadingPlace? = nil
+    renderer: MessageTextRenderer = .launchValue, readingPlace: TranscriptReadingPlace? = nil,
+    imageLinks: WorkspaceFileLinks? = nil
   ) async throws -> CollectionScreen {
     let surroundings = CollectionSurroundings()
     surroundings.layoutWidth = layoutWidth
     surroundings.renderer = renderer
     let window = try InProcessWindow(
       CollectionHost(conversation: conversation, surroundings: surroundings, actions: actions)
-        .environment(\.transcriptReadingPlace, readingPlace),
+        .environment(\.transcriptReadingPlace, readingPlace)
+        .environment(\.workspaceFileLinks, imageLinks)
+        .environment(\.workspaceImageLinks, imageLinks),
       width: size.width, height: size.height,
       horizontalSizeClass: layoutWidth == .regular ? .regular : .compact)
     await window.settle(.milliseconds(300))

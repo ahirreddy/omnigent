@@ -29,6 +29,10 @@
         view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
         return view
       case .smartRouting, .sentMessage, .toolSummary, .native(.tools): return makeToolHost(kind)
+      case .native(.answer):
+        let cell = TranscriptCollectionImageCell(style: textStyle)
+        cell.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+        return cell
       case .text: return makeTextView()
       default: return makeHost()
       }

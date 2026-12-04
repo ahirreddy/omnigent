@@ -30,6 +30,15 @@ nonisolated enum MarkdownImageSource: Hashable {
     self = .workspace(path)
   }
 
+  @MainActor static func failureTarget(
+    _ source: String, viewer: WorkspaceFileLinks?, reader: WorkspaceFileLinks?
+  ) -> WorkspaceFileTarget? {
+    guard let viewer, viewer === reader, let path = Self(source)?.suggestedName,
+      WorkspacePaths.isFileDestination(source)
+    else { return nil }
+    return viewer.imageTarget(path)
+  }
+
   /// The decoded bytes of a `data:` URL.
   @concurrent static func decode(_ base64: Substring) async throws -> Data {
     try Task.checkCancellation()
@@ -102,9 +111,8 @@ struct MarkdownImageView: View {
   }
 
   @ViewBuilder private func unavailable(_ reason: String) -> some View {
-    if let viewer, viewer === links, let path = MarkdownImageSource(source)?.suggestedName,
-      WorkspacePaths.isFileDestination(source),
-      let target = viewer.imageTarget(path)
+    if let target = MarkdownImageSource.failureTarget(source, viewer: viewer, reader: links),
+      let viewer
     {
       Button {
         viewer.open(target)

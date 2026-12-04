@@ -83,6 +83,21 @@
       view.show(nil, image: nil, title: "", enabled: false)
     }
 
+    struct Geometry {
+      let natural: CGSize
+      let save: CGSize?
+
+      static func size(_ geometry: Self?, in proposal: ProposedViewSize) -> CGSize {
+        let width = max(0, proposal.width ?? 640)
+        guard let geometry else { return CGSize(width: min(width, 160), height: 120) }
+        let reserved = geometry.save.map { min(width, $0.width + Theme.Spacing.extraSmall) } ?? 0
+        let fitted = ChatImageZoom.inlineSize(geometry.natural, width: width, reserved: reserved)
+        let height = proposal.height.map { max(28, min($0, 256)) } ?? fitted.height
+        let controlWidth = min(width, max(28, min(geometry.natural.width, 560)) + reserved)
+        return CGSize(width: controlWidth, height: max(height, geometry.save?.height ?? 0))
+      }
+    }
+
     final class Row: UIView {
       let preview = TouchPrimaryActionButton(type: .custom)
       let save = TouchPrimaryActionButton(type: .system)
@@ -120,8 +135,7 @@
 
       func show(_ next: MobileChatPhoto?, image: UIImage?, title: String, enabled: Bool) {
         if photo !== next {
-          viewer?.dismiss(animated: false)
-          viewer = nil
+          closePreview()
           photo = next
         }
         thumbnail.image = image
@@ -152,15 +166,11 @@
         save.isHidden ? 0 : min(width, saveSize.width + Theme.Spacing.extraSmall)
       }
 
-      func size(in proposal: ProposedViewSize) -> CGSize {
-        let width = max(0, proposal.width ?? 640)
-        guard let photo else { return CGSize(width: min(width, 160), height: 120) }
-        let reserved = reservation(width)
-        let fitted = ChatImageZoom.inlineSize(photo.natural, width: width, reserved: reserved)
-        let height = proposal.height.map { max(28, min($0, 256)) } ?? fitted.height
-        let controlWidth = min(width, max(28, min(photo.natural.width, 560)) + reserved)
-        return CGSize(width: controlWidth, height: max(height, saveSize.height))
+      var geometry: Geometry? {
+        photo.map { Geometry(natural: $0.natural, save: save.isHidden ? nil : saveSize) }
       }
+
+      func size(in proposal: ProposedViewSize) -> CGSize { Geometry.size(geometry, in: proposal) }
 
       override func layoutSubviews() {
         super.layoutSubviews()
@@ -179,6 +189,11 @@
         let width = min(bounds.width, saveSize.width)
         save.frame = CGRect(
           x: rtl ? 0 : bounds.width - width, y: 0, width: width, height: saveSize.height)
+      }
+
+      func closePreview() {
+        viewer?.dismiss(animated: false)
+        viewer = nil
       }
 
       @objc private func enlarge() {

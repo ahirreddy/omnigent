@@ -30,7 +30,8 @@
         return .native(.worked)
       }
       if let kind = row.nativeToolKind { return kind }
-      return textMessage(at: index) != nil ? .text(row.kind) : .hosted(row.kind)
+      guard let message = textMessage(at: index) else { return .hosted(row.kind) }
+      return message.collectionImage == nil ? .text(row.kind) : .native(.answer)
     }
 
     func makeTextView() -> TranscriptCollectionTextView {
@@ -139,12 +140,13 @@
     func syncTextStyle(_ values: EnvironmentValues, wrapsCode: Bool) {
       let previousCLI = textStyle.cli
       let wasEnabled = textStyle.isEnabled
+      let imageGeneration = textStyle.images.generation
       let wasWrapped = textStyle.wrapsCode
       guard textStyle.refresh(from: values, wrapsCode: wrapsCode) else { return }
       prewarmed = [:]
       textStyle.notePrewarms(width: model.width)
       if textStyle.isEnabled != wasEnabled || textStyle.wrapsCode != wasWrapped
-        || previousCLI != textStyle.cli
+        || previousCLI != textStyle.cli || imageGeneration != textStyle.images.generation
       {
         textKindsChanged = true
       }
