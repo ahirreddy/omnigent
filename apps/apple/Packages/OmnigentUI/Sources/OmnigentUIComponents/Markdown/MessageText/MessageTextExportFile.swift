@@ -7,13 +7,17 @@
       .weakToStrongObjects()
     let url: URL
 
-    init(_ export: TextExport) throws {
+    convenience init(_ export: TextExport) throws {
+      try self.init(data: Data(export.text.utf8), filename: export.name)
+    }
+
+    init(data: Data, filename: String) throws {
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString, isDirectory: true)
-      url = directory.appendingPathComponent(export.name)
+      url = directory.appendingPathComponent(filename)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       do {
-        try Data(export.text.utf8).write(to: url)
+        try data.write(to: url)
       } catch {
         try? FileManager.default.removeItem(at: directory)
         throw error
@@ -47,9 +51,17 @@
 
   extension UIView {
     func presentTextExport(_ export: TextExport) {
+      presentExport { try MessageTextExportFile(export) }
+    }
+
+    func presentImageExport(_ document: ChatImageExport) {
+      presentExport { try MessageTextExportFile(data: document.data, filename: document.filename) }
+    }
+
+    private func presentExport(_ prepare: () throws -> MessageTextExportFile) {
       guard window?.rootViewController != nil else { return }
       do {
-        presentFromFront(try MessageTextExportFile(export).picker())
+        presentFromFront(try prepare().picker())
       } catch {
         let alert = UIAlertController(
           title: "Could Not Save", message: error.localizedDescription, preferredStyle: .alert)

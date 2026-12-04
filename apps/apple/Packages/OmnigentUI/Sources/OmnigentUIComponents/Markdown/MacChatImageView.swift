@@ -97,11 +97,7 @@
       let width = max(width, 0)
       guard let geometry else { return CGSize(width: min(160, width), height: 120) }
       let reserved = geometry.canSave ? min(width, saveWidth + gap) : 0
-      let imageWidth = min(max(width - reserved, 0), 560)
-      let ratio = min(imageWidth / geometry.natural.width, 256 / geometry.natural.height, 1)
-      return CGSize(
-        width: min(width, max(28, ceil(geometry.natural.width * ratio)) + reserved),
-        height: max(28, ceil(geometry.natural.height * ratio)))
+      return ChatImageZoom.inlineSize(geometry.natural, width: width, reserved: reserved)
     }
 
     override func layout() {

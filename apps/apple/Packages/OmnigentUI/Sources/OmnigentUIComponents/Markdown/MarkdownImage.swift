@@ -149,15 +149,13 @@ struct LoadedImageView<Unavailable: View>: View {
   let load: @MainActor () async throws -> Data
   @ViewBuilder let unavailable: (String) -> Unavailable
   @State private var result: (id: String, phase: Phase)?
-  #if !os(macOS)
-    @State private var showsLightbox = false
-  #endif
+  @Environment(\.displayScale) private var displayScale
 
   private enum Phase {
     #if os(macOS)
       case loaded(MacChatPhoto)
     #else
-      case loaded(Image, CGSize, ChatImageExport?)
+      case loaded(MobileChatPhoto)
     #endif
     case failed(String)
   }
@@ -173,29 +171,7 @@ struct LoadedImageView<Unavailable: View>: View {
       #if os(macOS)
         case .loaded(let photo): MacMarkdownImagePreview(photo: photo, title: alt)
       #else
-        case .loaded(let image, let size, let document):
-          HStack(alignment: .top, spacing: Theme.Spacing.extraSmall) {
-            Button {
-              showsLightbox = true
-            } label: {
-              image.resizable().scaledToFit()
-                .frame(maxWidth: min(size.width, 560), maxHeight: 256, alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
-                .frame(minWidth: 28, minHeight: 28)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Click to enlarge")
-            .accessibilityLabel(alt.isEmpty ? "Image" : alt)
-            .accessibilityHint("Opens the image larger")
-            .accessibilityIdentifier("chat-image-preview")
-            if let document {
-              SaveChatImageButton(document: document).labelStyle(.iconOnly).buttonStyle(.bordered)
-            }
-          }
-          .sheet(isPresented: $showsLightbox) {
-            ImageLightbox(image: image, size: size, title: alt, document: document)
-          }
+        case .loaded(let photo): MobileMarkdownImagePreview(photo: photo, title: alt)
       #endif
       case .failed(let reason):
         unavailable(reason)
@@ -218,15 +194,10 @@ struct LoadedImageView<Unavailable: View>: View {
         try Task.checkCancellation()
         result = (id, .loaded(MacChatPhoto(data: data, image: image, suggestedName: suggestedName)))
       #else
-        guard let decoded = WorkspacePlatform.image(from: data) else {
-          throw WorkspaceImageError.notAnImage
-        }
+        let photo = try await MobileChatPhoto(
+          data: data, suggestedName: suggestedName, scale: displayScale)
         try Task.checkCancellation()
-        result = (
-          id,
-          .loaded(
-            decoded.image, decoded.size, ChatImageExport(data: data, suggestedName: suggestedName))
-        )
+        result = (id, .loaded(photo))
       #endif
     } catch is CancellationError {
       // Scrolled away mid-read; the next appearance reads again.
@@ -296,6 +267,14 @@ nonisolated enum ChatImageZoom {
   static let maximum: CGFloat = 8
 
   static func clamped(_ value: CGFloat) -> CGFloat { min(max(value, minimum), maximum) }
+
+  static func inlineSize(_ natural: CGSize, width: CGFloat, reserved: CGFloat) -> CGSize {
+    let available = CGSize(width: min(max(width - reserved, 0), 560), height: 256)
+    let image = fitted(natural, in: available)
+    return CGSize(
+      width: min(width, max(28, ceil(image.width)) + reserved),
+      height: max(28, ceil(image.height)))
+  }
 
   static func fitted(_ size: CGSize, in bounds: CGSize) -> CGSize {
     guard size.width > 0, size.height > 0 else { return bounds }

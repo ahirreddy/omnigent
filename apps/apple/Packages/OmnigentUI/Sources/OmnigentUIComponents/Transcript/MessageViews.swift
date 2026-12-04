@@ -216,6 +216,9 @@ struct AttachmentStrip: View {
               AttachmentChip(attachment: attachment, open: actions.openAttachment)
                 .help(reason)
             }
+            #if os(iOS)
+              .id(ObjectIdentifier(previews))
+            #endif
           } else {
             AttachmentChip(attachment: attachment, open: actions.openAttachment)
           }
