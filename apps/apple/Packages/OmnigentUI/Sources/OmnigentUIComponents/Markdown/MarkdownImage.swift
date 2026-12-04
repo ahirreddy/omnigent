@@ -179,23 +179,29 @@ struct LoadedImageView<Unavailable: View>: View {
   }
 
   @ViewBuilder private var content: some View {
-    if let result, result.id == id {
-      switch result.phase {
-      #if os(macOS)
-        case .loaded(let photo): MacMarkdownImagePreview(photo: photo, title: alt)
-      #else
-        case .loaded(let photo): MobileMarkdownImagePreview(photo: photo, title: alt)
-      #endif
-      case .failed(let reason):
+    #if os(iOS)
+      let phase = result.flatMap { $0.id == id ? $0.phase : nil }
+      if case .failed(let reason) = phase {
         unavailable(reason)
+      } else {
+        let photo: MobileChatPhoto? = if case .loaded(let photo) = phase { photo } else { nil }
+        MobileMarkdownImagePreview(photo: photo, title: alt, image: photo?.preview)
       }
-    } else {
-      RoundedRectangle(cornerRadius: Theme.Radius.small)
-        .fill(ThemeColor.hover)
-        .frame(width: 160, height: 120)
-        .overlay { ProgressView().controlSize(.small) }
-        .accessibilityLabel("Loading image \(alt)")
-    }
+    #else
+      if let result, result.id == id {
+        switch result.phase {
+        case .loaded(let photo): MacMarkdownImagePreview(photo: photo, title: alt)
+        case .failed(let reason):
+          unavailable(reason)
+        }
+      } else {
+        RoundedRectangle(cornerRadius: Theme.Radius.small)
+          .fill(ThemeColor.hover)
+          .frame(width: 160, height: 120)
+          .overlay { ProgressView().controlSize(.small) }
+          .accessibilityLabel("Loading image \(alt)")
+      }
+    #endif
   }
 
   private func read() async {
@@ -207,10 +213,11 @@ struct LoadedImageView<Unavailable: View>: View {
         try Task.checkCancellation()
         result = (id, .loaded(MacChatPhoto(data: data, image: image, suggestedName: suggestedName)))
       #else
-        let photo = try await MobileChatPhoto(
+        let photo = try MobileChatPhoto(
           data: data, suggestedName: suggestedName, scale: displayScale)
         try Task.checkCancellation()
         result = (id, .loaded(photo))
+        try await photo.preparePreview()
       #endif
     } catch is CancellationError {
       // Scrolled away mid-read; the next appearance reads again.
