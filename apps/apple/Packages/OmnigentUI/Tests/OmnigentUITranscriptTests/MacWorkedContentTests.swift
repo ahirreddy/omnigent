@@ -30,7 +30,7 @@
       let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
       let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
       #expect(fold.button.accessibilityPerformPress())
-      let content = try #require(fold.itemsView as? MacWorkedContent)
+      let content = try #require(fold.itemsView as? TranscriptWorkedContent)
       let reasoning = try #require(content.subviews.compactMap { $0 as? MacWorkedReasoning }.first)
       let group = try #require(
         content.subviews.compactMap { $0 as? TranscriptToolSummaryCell }.first)
@@ -62,7 +62,7 @@
       #expect(sizing.idealHeight == fold.idealHeight)
       #expect(fold.button.accessibilityPerformPress() && fold.itemsView == nil)
       #expect(fold.button.accessibilityPerformPress())
-      let restored = try #require(fold.itemsView as? MacWorkedContent)
+      let restored = try #require(fold.itemsView as? TranscriptWorkedContent)
       #expect(
         restored.subviews.compactMap { $0 as? MacWorkedReasoning }.first?.toggle
           .accessibilityValue() as? String == "Expanded")
@@ -86,18 +86,16 @@
       let index = try #require(controller.model.rows.firstIndex { $0.kind == .worked })
       let fold = try #require(controller.realizedCell(at: index) as? TranscriptTableFoldCell)
       #expect(fold.button.accessibilityPerformPress())
-      let content = try #require(fold.itemsView as? MacWorkedContent)
+      let content = try #require(fold.itemsView as? TranscriptWorkedContent)
       let reason = try #require(content.subviews.compactMap { $0 as? MacWorkedReasoning }.first)
       reason.toggle.performClick(nil)
       screen.settle()
       let wrapped = fold.idealHeight
-      let header = reason.toggle.convert(reason.toggle.bounds, to: screen.host)
-      let region = reason.convert(reason.bounds, to: screen.host)
-      let wrapControl = try #require(
-        screen.controlFrames.first {
-          $0.midY > header.maxY && region.contains(CGPoint(x: $0.midX, y: $0.midY))
+      let wrapButton = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.isDescendant(of: reason) && $0.accessibilityLabel() == "Wrap code lines"
         })
-      try screen.click(CGPoint(x: wrapControl.midX, y: wrapControl.midY))
+      try screen.click(wrapButton)
       #expect(!defaults.bool(forKey: codeBlockWordWrapKey))
       #expect(
         await screen.waitUntil {
@@ -170,7 +168,8 @@
         $0.conversationActions.openSession = { log.add($0) }
         $0.conversationActions.sessionTitle = { _ in "Example" }
       }
-      let content = MacWorkedContent(style: textCellStyle(environment), folds: folds)
+      let content = TranscriptWorkedContent(
+        style: textCellStyle(environment), disclosures: folds.disclosures)
       let call = TranscriptFixture.toolCall("route", title: "sys_advise_models")
       let send = TranscriptFixture.toolCall(
         "send", title: "sys_session_message",
@@ -204,7 +203,8 @@
     @Test("A fresh live thought opens, stays closed across deltas, and starts a new stream")
     func liveChoice() throws {
       let folds = TranscriptTableFolds()
-      let content = MacWorkedContent(style: textCellStyle(textCellEnvironment()), folds: folds)
+      let content = TranscriptWorkedContent(
+        style: textCellStyle(textCellEnvironment()), disclosures: folds.disclosures)
       let tool = TranscriptItem.tools(
         id: "tool", entries: [.init(call: TranscriptFixture.toolCall("tool"), result: nil)])
       func show(_ text: String, live: Bool, version: Int) {

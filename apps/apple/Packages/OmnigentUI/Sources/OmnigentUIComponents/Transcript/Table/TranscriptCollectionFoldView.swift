@@ -10,6 +10,7 @@
     private let tooltip = UIToolTipInteraction()
     private let rule = UIView()
     private let details = TranscriptCollectionHostedContent()
+    private var mixed: TranscriptWorkedContent?
     private var reasoning: MobileReasoningFold?
     private var toolItems: TranscriptTableFoldToolGroup?
     private var toolRow: TranscriptTableRow?
@@ -55,12 +56,13 @@
       let rtl = style.environment.values?.layoutDirection == .rightToLeft
       guard shown != next || styleSerial != style.serial || expanded != open || self.rtl != rtl
       else {
-        if expanded, toolItems != nil { placeDetails() }
+        if expanded, toolItems != nil || mixed != nil { placeDetails() }
         return
       }
       if row.id != shown?.id || version != shown?.version {
         if row.id != shown?.id {
           removeToolItems()
+          removeMixed()
           removeReasoning()
         }
         self.items = items
@@ -114,15 +116,30 @@
         x: metrics.columnX, y: button.frame.maxY + Theme.Spacing.small, width: width,
         height: 1 / max(1, style.scale))
       showDetails(width: width, id: shown.id)
-      placeDetails()
+      placeDetails(refreshMixed: false)
     }
 
     private func showDetails(width: CGFloat, id: String) {
-      if expanded, items.count == 1, case .activity(let row) = items[0],
+      guard expanded else {
+        removeReasoning()
+        details.close()
+        // A visible fold may reopen immediately; discard its parked cards when it leaves the viewport.
+        if window == nil {
+          removeToolItems()
+          removeMixed()
+        } else {
+          toolItems?.removeFromSuperview()
+          mixed?.removeFromSuperview()
+        }
+        return
+      }
+      if items.count == 1, case .activity(let row) = items[0],
         row.activity?.kind == .reasoning
       {
+        removeMixed()
         showReasoning(row, width: width)
-      } else if expanded, toolRow != nil {
+      } else if toolRow != nil {
+        removeMixed()
         removeReasoning()
         details.close()
         if toolItems == nil {
@@ -136,9 +153,11 @@
           toolItems = view
         }
         if let toolItems, toolItems.superview == nil { addSubview(toolItems) }
-      } else if expanded {
+      } else {
         removeReasoning()
         removeToolItems()
+        if showMixed(width: width, id: id) { return }
+        removeMixed()
         let content = TranscriptTableFoldItemsRoot(
           id: id, items: items, decorations: decorations,
           width: width, environment: style.environment)
@@ -147,12 +166,27 @@
           self.placeDetails()
           self.sizeChanged?(self)
         }
-      } else {
-        removeReasoning()
-        details.close()
-        // A visible fold may reopen immediately; discard its parked cards when it leaves the viewport.
-        if window == nil { removeToolItems() } else { toolItems?.removeFromSuperview() }
       }
+    }
+
+    private func showMixed(width: CGFloat, id: String) -> Bool {
+      guard items.count > 1, let shown else { return false }
+      let view = mixed ?? TranscriptWorkedContent(style: style, disclosures: disclosures)
+      guard view.show(items, id: id, version: shown.version, width: width, rightToLeft: rtl) else {
+        return false
+      }
+      details.close()
+      if mixed == nil {
+        mixed = view
+        view.changed = { [weak self] in
+          guard let self else { return }
+          let previous = mixed?.frame.height
+          placeDetails()
+          if previous != mixed?.height { sizeChanged?(self) }
+        }
+      }
+      if view.superview == nil { addSubview(view) }
+      return true
     }
 
     private func showReasoning(_ row: Row, width: CGFloat) {
@@ -173,12 +207,20 @@
 
     private var detailsTop: CGFloat { rule.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
     private var contentHeight: CGFloat {
-      detailsTop + (expanded ? reasoning?.height ?? toolItems?.frame.height ?? details.height : 0)
+      detailsTop
+        + (expanded
+          ? reasoning?.height ?? mixed?.height ?? toolItems?.frame.height ?? details.height : 0)
     }
 
     private func removeReasoning() {
       reasoning?.removeFromSuperview()
       reasoning = nil
+    }
+
+    private func removeMixed() {
+      mixed?.changed = nil
+      mixed?.removeFromSuperview()
+      mixed = nil
     }
 
     private func removeToolItems() {
@@ -187,11 +229,18 @@
       toolItems = nil
     }
 
-    private func placeDetails() {
+    private func placeDetails(refreshMixed: Bool = true) {
       let origin = CGPoint(x: rule.frame.minX, y: detailsTop)
       if expanded, let reasoning {
         reasoning.frame = CGRect(
           origin: origin, size: CGSize(width: rule.frame.width, height: reasoning.height))
+      } else if expanded, let mixed, let shown {
+        if refreshMixed {
+          _ = mixed.show(
+            items, id: shown.id, version: shown.version, width: rule.frame.width, rightToLeft: rtl)
+        }
+        mixed.frame = CGRect(
+          origin: origin, size: CGSize(width: rule.frame.width, height: mixed.height))
       } else if expanded, let toolItems, let toolRow, let shown {
         toolItems.show(toolRow, version: shown.version, width: rule.frame.width, rightToLeft: rtl)
         toolItems.frame = CGRect(
@@ -205,7 +254,10 @@
 
     func idealHeight(at width: CGFloat) -> CGFloat { ceil(contentHeight + Theme.Spacing.row) }
     func didLeaveScreen() {
-      if !expanded { removeToolItems() }
+      if !expanded {
+        removeToolItems()
+        removeMixed()
+      }
       endFlash()
     }
   }

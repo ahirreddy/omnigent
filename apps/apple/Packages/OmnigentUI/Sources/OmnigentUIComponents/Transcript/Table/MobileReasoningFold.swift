@@ -5,6 +5,10 @@
   /// A thought inside an open Worked fold. Only the expanded Markdown needs a hosting view.
   final class MobileReasoningFold: UIView {
     private let style: TranscriptCollectionTextStyle
+    private let showsLeadingRule: Bool
+    private var leadingInset: CGFloat {
+      showsLeadingRule ? min(currentWidth, Theme.Spacing.medium) : 0
+    }
     private var state: TranscriptReasoningState
     private let rule = UIView()
     private let icon = UIImageView(image: UIImage(systemName: "brain"))
@@ -22,12 +26,17 @@
     private(set) var height: CGFloat = 0
     var changed: (() -> Void)?
 
-    init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
+    init(
+      style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures,
+      showsLeadingRule: Bool = true
+    ) {
+      self.showsLeadingRule = showsLeadingRule
       self.style = style
       state = TranscriptReasoningState(disclosures: disclosures)
       super.init(frame: .zero)
       for view in [rule, icon, title, chevron, toggle] { addSubview(view) }
       for view in [rule, icon, title, chevron, live] { view.isAccessibilityElement = false }
+      rule.isHidden = !showsLeadingRule
       rule.backgroundColor = .separator
       icon.tintColor = .secondaryLabel
       chevron.tintColor = .tertiaryLabel
@@ -64,7 +73,7 @@
         row, activity: activity, values: values, enabled: enabled, open: open)
       let headerHeight = layoutHeader(font: font, streaming: row.isStreaming, enabled: enabled)
       let inset = Theme.Spacing.small
-      let bodyX = min(currentWidth, Theme.Spacing.medium) + Theme.Spacing.section
+      let bodyX = leadingInset + Theme.Spacing.section
       let bodyWidth = max(0, currentWidth - bodyX - inset)
       if open, let source {
         if source != detailSource || detailWidth != bodyWidth || detailStreaming != row.isStreaming
@@ -146,7 +155,7 @@
 
     private func layoutHeader(font: UIFont, streaming: Bool, enabled: Bool) -> CGFloat {
       let inset = Theme.Spacing.small
-      let leading = min(currentWidth, Theme.Spacing.medium)
+      let leading = leadingInset
       let iconWidth = Theme.Control.icon
       let textX = leading + 2 * inset + iconWidth
       let indicatorWidth = streaming ? LiveIndicator.size.width + inset : 0

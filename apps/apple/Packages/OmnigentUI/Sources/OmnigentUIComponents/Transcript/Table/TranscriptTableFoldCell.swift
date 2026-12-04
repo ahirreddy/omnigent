@@ -71,7 +71,7 @@
     let divider = TranscriptTableRuleView()
     /// The open fold's items.
     var itemsView: NSView? { toolItems ?? mixedItems as NSView? ?? hostedItems as NSView? }
-    private var mixedItems: MacWorkedContent?
+    private var mixedItems: TranscriptWorkedContent?
     private var toolItems: TranscriptTableFoldToolGroup?
     private var hostedItems: TranscriptTableFoldItemsView?
     private var fold: Fold?
@@ -191,7 +191,8 @@
       if style.usesNativeTableGrid, fold.items.count > 1 || fold.items.first?.isReasoning == true,
         let shown
       {
-        let view = mixedItems ?? MacWorkedContent(style: style, folds: folds)
+        let view =
+          mixedItems ?? TranscriptWorkedContent(style: style, disclosures: folds.disclosures)
         if view.show(fold.items, id: fold.id, version: shown.version, width: width) {
           removeToolItems()
           removeHostedItems()

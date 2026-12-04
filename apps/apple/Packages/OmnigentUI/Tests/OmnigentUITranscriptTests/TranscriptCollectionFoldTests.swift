@@ -223,4 +223,81 @@
       #expect(view.button.accessibilityValue == "Expanded")
     }
   }
+
+  extension TranscriptCollectionFoldTests {
+    @Test("Mixed steps mirror their leading rule and keep rich fallback on rebinding")
+    func mixedFallback() throws {
+      let style = textRowStyle { $0.layoutDirection = .rightToLeft }
+      let fold = TranscriptCollectionFoldView(style: style, disclosures: TranscriptDisclosures())
+      let first = TranscriptItem.activity(TranscriptFixture.activityRow(.reasoning, id: "one"))
+      func row(with next: ActivityKind) -> TranscriptTableRow {
+        let second = TranscriptItem.activity(TranscriptFixture.activityRow(next, id: "two"))
+        return TranscriptTableRow(
+          .segment(
+            .init(
+              segment: .worked(
+                id: "fold", responseID: "reply", items: [first, second], isLive: true),
+              decorations: [:], duration: nil)))
+      }
+      fold.show(row(with: .reasoning), version: 1, width: 320)
+      let content = try #require(fold.subviews.compactMap { $0 as? TranscriptWorkedContent }.first)
+      let thought = try #require(content.subviews.compactMap { $0 as? MobileReasoningFold }.first)
+      #expect(thought.frame.minX == 0)
+      #expect(content.bounds.width - thought.frame.maxX == Theme.Spacing.medium)
+      fold.show(row(with: .error), version: 2, width: 834)
+      #expect(content.superview == nil)
+      #expect(fold.subviews.contains { $0 is any UIContentView })
+    }
+
+    @Test(
+      "A mixed Worked fold keeps its ordered native controls and nested disclosures",
+      arguments: [393, 834])
+    func mixedWorked(width: Int) async throws {
+      let session = collectionSession(turns: 0)
+      var rows = completedToolRows
+      rows.insert(
+        TranscriptFixture.activityRow(
+          .reasoning, id: "thought", summary: "Checking the inputs",
+          details: [.init(id: "summary", title: "Thought", text: "Read the **example** source.")]),
+        at: 1)
+      session.state.rows = rows
+      let screen = try await collectionScreen(
+        session, size: CGSize(width: CGFloat(width), height: 840),
+        layoutWidth: width < 500 ? .compact : .regular)
+      defer { screen.window.close() }
+      let fold = try #require(screen.window.views(TranscriptCollectionFoldView.self).first)
+      fold.button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      let content = try #require(fold.subviews.compactMap { $0 as? TranscriptWorkedContent }.first)
+      let thought = try #require(screen.window.views(MobileReasoningFold.self).first)
+      let group = try #require(screen.window.views(TranscriptToolSummaryCell.self).first)
+      let elements = try #require(content.accessibilityElements as? [UIView])
+      #expect(elements.count == 2 && elements.first === thought && elements.last === group)
+      #expect(thought.toggle.accessibilityIdentifier == "reasoning-toggle-thought")
+      #expect(group.header.toggle.accessibilityIdentifier == "tool-group-toggle-first")
+      let collapsed = content.height
+      try #require(thought.toggle.accessibilityActivate())
+      await screen.settle()
+      #expect(thought.toggle.accessibilityValue == "Expanded" && content.height > collapsed)
+      group.header.toggle.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      let tool = try #require(
+        screen.window.views(TranscriptCollectionShellView.self).first {
+          $0.header.toggle.accessibilityIdentifier == "tool-toggle-first"
+        })
+      tool.header.toggle.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(tool.header.expanded)
+      #expect(
+        tool.header.toggle.accessibilityCustomActions?.contains { $0.name == "Copy Output" } == true
+      )
+      let height = fold.idealHeight(at: CGFloat(width))
+      fold.button.sendActions(for: .primaryActionTriggered)
+      #expect(content.window == nil)
+      fold.button.sendActions(for: .primaryActionTriggered)
+      await screen.settle()
+      #expect(content.superview === fold && thought.toggle.accessibilityValue == "Expanded")
+      #expect(tool.header.expanded && fold.idealHeight(at: CGFloat(width)) == height)
+    }
+  }
 #endif
