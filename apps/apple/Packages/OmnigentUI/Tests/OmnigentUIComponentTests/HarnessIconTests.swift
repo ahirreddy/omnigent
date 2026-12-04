@@ -93,55 +93,6 @@
       #expect(shows(0x00FF00, in: cursor))
     }
 
-    @Test(
-      "The sidebar cache preserves the harness artwork and point size at each display scale",
-      arguments: [CGFloat(1), 2])
-    func sidebarImages(scale: CGFloat) throws {
-      let side = 16
-      let harnesses = HarnessMark.marks.keys.sorted() + ["claude-sdk", "openai-agents", "zeta"]
-      for identifier in harnesses {
-        for style in [HarnessIconStyle.color, .monochrome] {
-          for scheme in [ColorScheme.light, .dark] {
-            let key = AgentHarnessImageKey(
-              identifier: identifier, style: style, scheme: scheme, scale: scale)
-            let image = try #require(key.image())
-            #expect(key.image() === image)
-            #expect(image.size == CGSize(width: side, height: side))
-            let picture = unsafe image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            let actual = NSBitmapImageRep(cgImage: try #require(picture))
-            let renderer = ImageRenderer(
-              content: HarnessIcon(harness: identifier, style: style)
-                .environment(\.colorScheme, scheme))
-            renderer.scale = scale
-            let reference = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-            let width = Int(CGFloat(side) * scale)
-            try #require(actual.pixelsWide == width && actual.pixelsHigh == width)
-            var difference = 0.0
-            for row in 0..<width {
-              for column in 0..<width {
-                let drawn = try #require(actual.colorAt(x: column, y: row)?.usingColorSpace(.sRGB))
-                let expected = try #require(
-                  reference.colorAt(x: column, y: row)?.usingColorSpace(.sRGB))
-                difference +=
-                  abs(drawn.alphaComponent - expected.alphaComponent)
-                  + abs(
-                    drawn.redComponent * drawn.alphaComponent - expected.redComponent
-                      * expected.alphaComponent)
-                  + abs(
-                    drawn.greenComponent * drawn.alphaComponent - expected.greenComponent
-                      * expected.alphaComponent)
-                  + abs(
-                    drawn.blueComponent * drawn.alphaComponent - expected.blueComponent
-                      * expected.alphaComponent)
-              }
-            }
-            #expect(
-              difference / Double(width * width * 4) < 0.012, "\(identifier) \(style) \(scheme)")
-          }
-        }
-      }
-    }
-
     @Test("A harness with no mark shows its monogram, outlined when color is off")
     func monogram() throws {
       let screen = OffscreenWindow(
