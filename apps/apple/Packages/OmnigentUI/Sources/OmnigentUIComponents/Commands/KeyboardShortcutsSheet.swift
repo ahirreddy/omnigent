@@ -8,7 +8,9 @@ public struct KeyboardShortcutsSheet: View {
   private let nestedAgents: Bool
   private let terminalSplit: Bool
   private let quickPick: Bool
-  #if os(iOS)
+  #if os(macOS)
+    private var panelDismissed: (() -> Void)?
+  #else
     @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
 
@@ -38,43 +40,51 @@ public struct KeyboardShortcutsSheet: View {
 
   /// The shortcut reference.
   public var body: some View {
-    NavigationStack {
-      List {
-        ForEach(groups) { group in
-          Section {
-            ForEach(group.rows) { shortcut($0) }
-          } header: {
-            if let note = group.note {
-              Text("\(group.title) · \(note)")
-            } else {
-              Text(group.title)
-            }
+    Group {
+      #if os(macOS)
+        if let panelDismissed {
+          MacAttachedPanel { close in
+            MacShortcutPanel { close(nil) }
+          } update: { [groups] panel, environment in
+            panel.guide.show(groups, locale: environment.locale)
+          } dismissed: {
+            panelDismissed()
           }
+          .frame(width: 0, height: 0)
+        } else {
+          MacShortcutGuide(groups: groups) { dismiss() }
+            .frame(idealWidth: 540, idealHeight: 620)
         }
-        #if !os(macOS)
-          Text("With a touch keyboard, Return inserts a new line.")
-            .font(.caption).foregroundStyle(.secondary)
-        #endif
-      }
-      .navigationTitle("Keyboard shortcuts")
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { dismiss() }
-            .accessibilityIdentifier("shortcuts-done")
-        }
-      }
+      #else
+        MobileShortcutGuide(groups: groups) { dismiss() }
+          .frame(idealWidth: 540, idealHeight: 620)
+      #endif
     }
-    .frame(idealWidth: 540, idealHeight: 620)
-    .accessibilityIdentifier("keyboard-shortcuts")
     .commandReturnPreference($submitWithCommandReturn)
   }
 
-  private func shortcut(_ row: ShortcutRow) -> some View {
-    HStack {
-      Text(row.title)
-      Spacer(minLength: Theme.Spacing.large)
-      Text(row.keys).font(.callout.monospaced()).foregroundStyle(.secondary)
+  #if os(macOS)
+    fileprivate func attached(dismissed: @escaping () -> Void) -> Self {
+      var sheet = self
+      sheet.panelDismissed = dismissed
+      return sheet
     }
-    .accessibilityElement(children: .combine)
+  #endif
+}
+
+extension View {
+  /// Evaluates the window's available shortcuts when its reference sheet opens.
+  func keyboardShortcutSheet(
+    isPresented: Binding<Bool>, guide: @escaping () -> KeyboardShortcutsSheet
+  ) -> some View {
+    #if os(macOS)
+      background {
+        if isPresented.wrappedValue {
+          guide().attached { isPresented.wrappedValue = false }
+        }
+      }
+    #else
+      sheet(isPresented: isPresented, content: guide)
+    #endif
   }
 }

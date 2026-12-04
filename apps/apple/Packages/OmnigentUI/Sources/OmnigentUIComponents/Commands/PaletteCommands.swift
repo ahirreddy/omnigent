@@ -146,9 +146,9 @@ private struct PalettePresentation: ViewModifier {
           palette = nil
         }
       }
-      .sheet(isPresented: $showsShortcuts) {
+      .keyboardShortcutSheet(isPresented: $showsShortcuts) {
         let state = state()
-        KeyboardShortcutsSheet(
+        return KeyboardShortcutsSheet(
           nestedAgents: state.offersNestedAgents, terminalSplit: state.offersTerminalSplit,
           quickPick: state.quickPickAvailable && state.usesFuzzySearch)
       }

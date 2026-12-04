@@ -87,7 +87,7 @@ import OmnigentPlatform
         pane
       }
       .themeCanvas()
-      .sheet(isPresented: $showsShortcuts) { KeyboardShortcutsSheet() }
+      .keyboardShortcutSheet(isPresented: $showsShortcuts) { KeyboardShortcutsSheet() }
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("settings-page")
     }
