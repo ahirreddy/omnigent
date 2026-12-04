@@ -42,6 +42,9 @@
       {
         return .text(row.kind)
       }
+      if row.answeredDecision != nil, cellStyle == .native, textStyle.usesNativeTableGrid {
+        return .native(.activity)
+      }
       // Other text sizes and right-to-left tool headers use SwiftUI's adaptive layout.
       if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
         return .hosted(row.kind)
@@ -72,6 +75,7 @@
         TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
       case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
+      case .native(.activity): MacAnsweredDecisionCell(style: textStyle, folds: folds)
       case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
       case .native: TranscriptTableSpacerCell()
       }
@@ -140,7 +144,7 @@
           continue
         }
         if index == 0 || model.rows[index].kind == .footer || model.rows[index].kind == .tools
-          || model.rows[index].kind == .answer
+          || model.rows[index].kind == .answer || model.rows[index].answeredDecision != nil
           || cell.kind?.isHosted == false,
           cell.kind != cellKind(at: index)
         {
@@ -348,7 +352,7 @@
           reloaded.insert(row)
         } else if cell is TranscriptTableTextCell || cell is TranscriptTableFoldCell
           || cell is TranscriptTableCLICell || cell is TranscriptCLIWorkingCell
-          || cell is TranscriptTableShellCell,
+          || cell is TranscriptTableShellCell || cell is MacAnsweredDecisionCell,
           measure(row, with: cell)
         {
           noted.insert(row)
