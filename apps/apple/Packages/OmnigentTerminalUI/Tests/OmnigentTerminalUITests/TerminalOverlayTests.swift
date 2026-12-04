@@ -132,6 +132,13 @@
       return screen
     }
 
+    private func button<Content: View>(_ label: String, in screen: OffscreenWindow<Content>) throws
+      -> NSButton
+    {
+      try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == label })
+    }
+
     @Test("the bar counts matches, moves with its buttons and Return, and Close ends the search")
     func findBarControls() async throws {
       let surface = try NeverShownSurface()
@@ -152,7 +159,7 @@
       #expect(try screen.shows("3 matches"))
 
       // Down, then Return: each moves on, and the label says where.
-      try screen.clickControl(at: 1)
+      try screen.click(button("Next match", in: screen))
       #expect(await eventually { controller.search?.selected != nil })
       screen.settle()
       let first = try #require(controller.search?.selected)
@@ -160,11 +167,85 @@
       try screen.press(keyCode: 36, characters: "\r")
       #expect(await eventually { controller.search?.selected != first })
       let second = try #require(controller.search?.selected)
-      try screen.clickControl(at: 0)
+      try screen.click(button("Previous match", in: screen))
       #expect(await eventually { controller.search?.selected != second })
 
-      try screen.clickControl(at: 2)
+      try screen.click(button("Close find", in: screen))
       #expect(await eventually { controller.search == nil })
+    }
+
+    @Test("live match counts preserve the field editor and Escape returns typing to this terminal")
+    func editingWhileResultsArrive() async throws {
+      let surface = try NeverShownSurface()
+      let controller = surface.controller
+      #expect(await surface.ready())
+      let screen = OffscreenWindow(
+        SessionTerminalView(controller: controller), width: 480, height: 240)
+      defer { screen.close() }
+      screen.settle()
+      controller.startSearch()
+      screen.settle()
+      try screen.type("find this")
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first {
+          $0.accessibilityLabel() == "Find in terminal"
+        })
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      let selection = NSRange(location: 2, length: 3)
+      editor.setSelectedRange(selection)
+      controller.search = TerminalSearch(needle: "find this", total: 5, selected: 2)
+      screen.settle()
+      #expect(try screen.shows("3 of 5"))
+      #expect(field.currentEditor() === editor)
+      #expect(editor.selectedRange() == selection)
+      try screen.press(keyCode: 53, characters: "\u{1b}")
+      screen.settle()
+      #expect(controller.search == nil)
+      let window = try #require(unsafe controller.view.window)
+      #expect(window.firstResponder === controller.view)
+
+      controller.startSearch()
+      screen.settle()
+      #expect(window.makeFirstResponder(controller.view))
+      #expect(controller.search != nil)
+      try screen.press(keyCode: 53, characters: "\u{1b}")
+      screen.settle()
+      #expect(controller.search == nil)
+      #expect(window.firstResponder === controller.view)
+
+      controller.startSearch()
+      screen.settle()
+      #expect(window.makeFirstResponder(try button("Next match", in: screen)))
+      try screen.press(keyCode: 53, characters: "\u{1b}")
+      screen.settle()
+      #expect(controller.search == nil)
+      #expect(window.firstResponder === controller.view)
+    }
+
+    @Test("the find field and navigation buttons fit a narrow pane and mirror their order")
+    func narrowBarInBothDirections() throws {
+      let surface = try NeverShownSurface()
+      surface.controller.search = TerminalSearch(needle: "needle", total: 42, selected: 1)
+      for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+        let screen = OffscreenWindow(
+          TerminalFindBar(controller: surface.controller).environment(\.layoutDirection, direction),
+          width: 260, height: 40)
+        defer { screen.close() }
+        screen.settle()
+        let previous = try button("Previous match", in: screen)
+        let close = try button("Close find", in: screen)
+        let query = try #require(
+          screen.allViews.compactMap { $0 as? NSTextField }.first {
+            $0.accessibilityLabel() == "Find in terminal"
+          })
+        let regions = [query, previous, close].map { $0.convert($0.bounds, to: screen.host) }
+        #expect(regions.allSatisfy { !$0.isEmpty && screen.host.bounds.contains($0) })
+        if direction == .leftToRight {
+          #expect(regions[0].maxX <= regions[1].minX && regions[1].maxX <= regions[2].minX)
+        } else {
+          #expect(regions[2].maxX <= regions[1].minX && regions[1].maxX <= regions[0].minX)
+        }
+      }
     }
 
     @Test("a find bar that reappears, as on switching tabs and back, keeps its count and needle")

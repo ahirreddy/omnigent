@@ -152,9 +152,7 @@
 
     func show(_ search: TerminalSearch) {
       if field.markedTextRange == nil && field.text != search.needle { field.text = search.needle }
-      count.text = search.total.map {
-        TerminalFindBar.matchText(total: $0, selected: search.selected)
-      }
+      count.text = search.matchText
       count.isHidden = count.text == nil
     }
 
