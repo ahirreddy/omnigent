@@ -265,65 +265,6 @@ struct ProjectFolderClick: ViewModifier {
   }
 }
 
-/// A project's menu in the web's order: New session, Rename, Project settings, Move, Delete;
-/// and how its sessions sort.
-struct ProjectMenu {
-  let project: SessionProject
-  let projects: [SessionProject]
-  /// How its sessions sort now.
-  let sort: SessionGroupSort
-  let actions: SidebarActions
-  let rename: () -> Void
-  let confirmDelete: () -> Void
-  /// Whether the open folder lists every session; offered where the folder sets it.
-  var showAll: Binding<Bool>?
-
-  @ViewBuilder var items: some View {
-    if let newSession = actions.newSessionInProject {
-      Button("New session", systemImage: "plus.bubble") { newSession(project) }
-    }
-    if actions.renameProject != nil {
-      Button("Rename project\u{2026}", systemImage: "pencil", action: rename)
-    }
-    ProjectMuteButton(project: project, actions: actions)
-    if let settings = actions.openProjectSettings {
-      Button("Project settings\u{2026}", systemImage: "slider.horizontal.3") { settings(project) }
-    }
-    if let setSort = actions.setGroupSort {
-      GroupSortPicker(sort: sort) { setSort(.project(project.id), $0) }
-    }
-    if let showAll {
-      Toggle("Show All Sessions", isOn: showAll)
-    }
-    if let reorder = actions.reorderProjects, projects.count > 1 {
-      MoveMenu(items: { projects }, id: project.id, save: reorder)
-    }
-    if actions.deleteProject != nil {
-      Divider()
-      Button("Delete project\u{2026}", systemImage: "trash", role: .destructive) {
-        confirmDelete()
-      }
-    }
-  }
-}
-
-/// The viewer's mute control, shared by the sidebar and the project board.
-struct ProjectMuteButton: View {
-  let project: SessionProject
-  let actions: SidebarActions
-
-  var body: some View {
-    if let setMuted = actions.setProjectMuted {
-      Button(
-        project.isMuted ? "Unmute project" : "Mute project",
-        systemImage: project.isMuted ? "bell" : "bell.slash"
-      ) {
-        setMuted(project, !project.isMuted)
-      }
-    }
-  }
-}
-
 /// The Projects header's "…" menu: Sort projects by, Expand all, Collapse all and Select
 /// sessions, each shown only when it would do something.
 struct ProjectsHeaderMenu: View {

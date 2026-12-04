@@ -157,7 +157,7 @@
 
     private func projectMenu() -> NSMenu? {
       guard let source = actionSource, !source.project.isPlaceholder else { return nil }
-      return NSHostingMenu(rootView: source.menu.items.environment(\.self, environment))
+      return source.menu.nativeMenu(in: environment)
     }
 
     @objc private func showMenu() {

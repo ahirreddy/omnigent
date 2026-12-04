@@ -54,15 +54,18 @@
           "New session", "Rename project\u{2026}", "Project settings\u{2026}",
           "Sort sessions by", "Show All Sessions", "Move", "Delete project\u{2026}",
         ])
+      if native { #expect(type(of: menu) == NSMenu.self) }
       try screen.choose("New session", in: menu)
       try screen.choose("Project settings\u{2026}", in: menu)
       #expect(spy.calls == ["new in p1", "project settings p1"])
     }
 
-    @Test("Move reorders projects, and the top one can't move up")
-    func moveMenu() throws {
+    @Test("Move reorders projects, and the top one can't move up", arguments: [false, true])
+    func moveMenu(native: Bool) throws {
       let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: workRow))
       let move = try #require(menu.item(named: "Move")?.submenu)
@@ -80,10 +83,12 @@
       #expect(spy.calls == ["reorder p2,p1"])
     }
 
-    @Test("Delete project asks first and runs only on confirmation")
-    func deleteProject() throws {
+    @Test("Delete project asks first and runs only on confirmation", arguments: [false, true])
+    func deleteProject(native: Bool) throws {
       let spy = spy()
-      let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 300,
+        height: 800)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: workRow))
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
@@ -109,7 +114,7 @@
       let items = ProjectMenu(
         project: home, projects: [home], sort: .recent,
         actions: SidebarActions(sessions: SessionListActions()), rename: {}, confirmDelete: {})
-      _ = items.items
+      #expect(items.nativeMenu(in: EnvironmentValues()).numberOfItems == 0)
     }
 
     @Test("expanding a folder reads its first page and remembers it")
@@ -328,6 +333,22 @@
   }
 
   extension SessionListProjectTests {
+    @Test("An open menu keeps its folder while the table rebinds its rows")
+    func openProjectTarget() throws {
+      let spy = spy()
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, true), width: 300, height: 800
+      )
+      defer { screen.close() }
+      let original = try #require(try screen.menu(ofRow: workRow))
+      spy.state.projects = [home, work]
+      screen.settle()
+      let current = try #require(try screen.menu(ofRow: workRow))
+      try screen.choose("New session", in: original)
+      try screen.choose("New session", in: current)
+      #expect(spy.calls == ["new in p1", "new in p2"])
+    }
+
     @Test("Expanded AppKit project rows keep their box through paging, selection and collapse")
     func nativeProjectSessions() async throws {
       let spy = spy()

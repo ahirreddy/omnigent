@@ -170,12 +170,16 @@
       #expect(asked(spy) == ["sort pinned name"], "choosing the sort in effect asks nothing")
     }
 
-    @Test("A project's menu sorts that project's sessions, and no other group's")
-    func projectMenu() throws {
+    @Test(
+      "A project's menu sorts that project's sessions, and no other group's",
+      arguments: [false, true])
+    func projectMenu(native: Bool) throws {
       let spy = GroupSortFixture.openSpy {
         $0.groupSorts.chosen[SessionGroup.project("home").key] = .name
       }
-      let screen = sidebar(spy)
+      let screen = OffscreenWindow(
+        SidebarHarness(spy: spy).environment(\.usesAppKitSidebarRows, native), width: 320,
+        height: 900)
       defer { screen.close() }
       let menu = try #require(try screen.menu(ofRow: GroupSortFixture.workFolder))
       let sorts = try #require(menu.item(named: "Sort sessions by")?.submenu)

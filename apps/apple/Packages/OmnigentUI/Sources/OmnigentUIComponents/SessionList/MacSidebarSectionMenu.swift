@@ -107,7 +107,7 @@
       return submenu
     }
 
-    fileprivate func addSidebarChoices<Value: Equatable>(
+    func addSidebarChoices<Value: Equatable>(
       _ choices: [(Value, String)], selection: Binding<Value>, enabled: Bool = true
     ) {
       let current = selection.wrappedValue

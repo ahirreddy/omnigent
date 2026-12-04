@@ -200,6 +200,30 @@
       #expect(spy.calls == ["rename project p1 Work -"])
     }
 
+    @Test("Folder commands honor the disabled environment and the live Show All setting")
+    func folderMenuState() throws {
+      _ = NSApplication.shared
+      let spy = spy()
+      var allSessions = false
+      let folder = ProjectMenu(
+        project: work, projects: [work, home], sort: .recent, actions: spy.actions, rename: {},
+        confirmDelete: {}, showAll: Binding(get: { allSessions }, set: { allSessions = $0 }))
+      var disabled = EnvironmentValues()
+      disabled.isEnabled = false
+      let inactive = folder.nativeMenu(in: disabled)
+      #expect(inactive.items.allSatisfy { !$0.isEnabled })
+      let move = try #require(inactive.item(withTitle: "Move")?.submenu)
+      #expect(move.items.allSatisfy { !$0.isEnabled })
+      let active = folder.nativeMenu(in: EnvironmentValues())
+      let toggle = try #require(active.item(withTitle: "Show All Sessions"))
+      #expect(toggle.state == .off)
+      active.performActionForItem(at: active.index(of: toggle))
+      #expect(allSessions)
+      #expect(
+        folder.nativeMenu(in: EnvironmentValues()).item(withTitle: "Show All Sessions")?.state
+          == .on)
+    }
+
     @Test("Cancel leaves the name sheet with nothing done")
     func cancelSheet() throws {
       let spy = spy()
