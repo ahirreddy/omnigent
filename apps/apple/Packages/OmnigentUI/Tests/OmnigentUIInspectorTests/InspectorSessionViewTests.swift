@@ -60,7 +60,8 @@
     func copyID() throws {
       let screen = inspectorPanel()
       defer { screen.close() }
-      try screen.clickControl(at: 0)
+      let copy = try #require(screen.allViews.compactMap { $0 as? MacToolCopyButton }.first)
+      try screen.click(copy)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "sess-1")
     }
 

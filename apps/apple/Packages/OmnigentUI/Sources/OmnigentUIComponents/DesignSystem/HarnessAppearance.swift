@@ -71,6 +71,8 @@ nonisolated public struct HarnessAppearance: Hashable, Sendable {
   /// Codex and OpenAI Agents use the web's vertical gradient.
   var usesCodexGradient: Bool { identifier == "codex" || identifier == "openai-agents" }
 
+  static let codexGradient = [Color(hex: 0xB1A7FF), Color(hex: 0x7A9DFF), Color(hex: 0x3941FF)]
+
   /// A one- or two-letter monogram.
   public var monogram: String {
     switch identifier {
@@ -104,7 +106,7 @@ struct HarnessGlyph: View {
         } else if appearance.usesCodexGradient {
           shape.fill(
             LinearGradient(
-              colors: [Color(hex: 0xB1A7FF), Color(hex: 0x7A9DFF), Color(hex: 0x3941FF)],
+              colors: HarnessAppearance.codexGradient,
               startPoint: .top, endPoint: .bottom))
         } else if let tint = appearance.tint {
           shape.fill(tint)

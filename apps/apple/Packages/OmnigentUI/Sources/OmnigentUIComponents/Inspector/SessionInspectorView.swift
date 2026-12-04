@@ -59,58 +59,35 @@ public struct SessionInspectorView: View {
   }
 
   private var sessionSection: some View {
-    let header = state.header
-    let settings = header.settings
+    let facts = SessionInspectorFact.rows(state)
     return Section("Session") {
-      LabeledContent("Status") {
-        let status = StatusPresentation.turn(header, pending: state.pendingDecisions.count)
-        Label(status.label, systemImage: status.systemImage).foregroundStyle(status.tint)
-      }
-      if let settings {
-        LabeledContent("Harness") {
-          HStack(spacing: Theme.Spacing.small) {
-            HarnessGlyph(harness: settings.harness, size: 16)
-            Text(HarnessAppearance(harness: settings.harness).label)
+      #if os(macOS)
+        MacSessionInspectorFacts(facts: facts)
+      #else
+        ForEach(facts) { fact in
+          LabeledContent(fact.title) {
+            switch fact.face {
+            case .text: Text(fact.value)
+            case .status(let status):
+              Label(fact.value, systemImage: status.systemImage).foregroundStyle(status.tint)
+            case .harness(let harness):
+              HStack(spacing: Theme.Spacing.small) {
+                HarnessGlyph(harness: harness, size: 16)
+                Text(fact.value)
+              }
+            case .dot(let tint):
+              Label(fact.value, systemImage: "circle.fill").labelStyle(
+                StatusDotLabelStyle(color: tint))
+            case .failure: Text(fact.value).foregroundStyle(Theme.failure).textSelection(.enabled)
+            case .sessionID:
+              HStack(spacing: Theme.Spacing.extraSmall) {
+                Text(fact.value).font(Theme.codeFont).lineLimit(1).truncationMode(.middle)
+                CopyButton(text: fact.value, label: "Copy session ID")
+              }
+            }
           }
         }
-        LabeledContent("Model", value: settings.modelLabel)
-        LabeledContent(
-          "Reasoning", value: state.effortTitle ?? reported(settings.reasoningEffort))
-        if let routing = settings.routingMode {
-          LabeledContent("Routing", value: routing.capitalized)
-        }
-        LabeledContent("Host") {
-          Label(
-            settings.hostOnline == true
-              ? "Online" : settings.hostOnline == false ? "Offline" : "Unknown",
-            systemImage: "circle.fill"
-          )
-          .labelStyle(StatusDotLabelStyle(color: dotColor(settings.hostOnline)))
-        }
-        LabeledContent("Runner") {
-          Label(runnerLabel(settings), systemImage: "circle.fill")
-            .labelStyle(StatusDotLabelStyle(color: dotColor(settings.runnerOnline)))
-        }
-      }
-      ForEach(["permission", "approval", "collaboration"], id: \.self) { id in
-        if let section = state.section(id) {
-          LabeledContent(
-            section.title,
-            value: id == "collaboration"
-              ? section.summary : state.approvalModeTitle ?? section.summary)
-        }
-      }
-      if let failure = header.failureMessage {
-        LabeledContent("Last failure") {
-          Text(failure).foregroundStyle(Theme.failure).textSelection(.enabled)
-        }
-      }
-      LabeledContent("Session ID") {
-        HStack(spacing: Theme.Spacing.extraSmall) {
-          Text(header.id).font(Theme.codeFont).lineLimit(1).truncationMode(.middle)
-          CopyButton(text: header.id, label: "Copy session ID")
-        }
-      }
+      #endif
     }
   }
 
@@ -242,33 +219,6 @@ public struct SessionInspectorView: View {
           }
         }
       }
-    }
-  }
-
-  private func reported(_ value: ReportedValue) -> String {
-    switch value {
-    case .notReported: "Not reported"
-    case .harnessDefault: "Harness default"
-    case .value(let value): value.capitalized
-    }
-  }
-
-  private func runnerLabel(_ settings: SessionSettings) -> String {
-    if settings.runnerBound == false { return "Not bound" }
-    switch settings.runnerOnline {
-    case true?: return "Online"
-    case false?: return "Offline"
-    case nil: return "Unknown"
-    }
-  }
-
-  // `online` mirrors the core's `Option<bool>`; `nil` is "not reported".
-  // swiftlint:disable:next discouraged_optional_boolean
-  private func dotColor(_ online: Bool?) -> ThemeColor {
-    switch online {
-    case true?: Theme.running
-    case false?: Theme.failure
-    case nil: Theme.secondary
     }
   }
 
