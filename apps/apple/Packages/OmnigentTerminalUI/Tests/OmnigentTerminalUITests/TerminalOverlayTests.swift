@@ -7,6 +7,21 @@
 
   @testable import OmnigentTerminalUI
 
+  struct TerminalStatusFixture: NSViewRepresentable {
+    let state: TerminalConnectionState
+    var wasAttached = false
+    let retry: () -> Void
+
+    func makeNSView(context: Context) -> MacTerminalStatusView {
+      MacTerminalStatusView(frame: .zero)
+    }
+
+    func updateNSView(_ view: MacTerminalStatusView, context: Context) {
+      view.isRetryEnabled = context.environment.isEnabled
+      view.show(state, wasAttached: wasAttached, retry: retry)
+    }
+  }
+
   /// Counts retries from the overlay's button.
   @MainActor
   private final class RetryCounter {
@@ -18,11 +33,11 @@
     _ state: TerminalConnectionState, wasAttached: Bool = false,
     retries: RetryCounter = RetryCounter()
   )
-    -> OffscreenWindow<TerminalStatusOverlay>
+    -> OffscreenWindow<TerminalStatusFixture>
   {
     SystemSideEffects.install()
     let screen = OffscreenWindow(
-      TerminalStatusOverlay(state: state, wasAttached: wasAttached) { retries.count += 1 },
+      TerminalStatusFixture(state: state, wasAttached: wasAttached) { retries.count += 1 },
       width: 500, height: 320)
     screen.settle()
     return screen
@@ -30,11 +45,11 @@
 
   @Suite("The dead-terminal card and connection status", .serialized)
   struct TerminalStatusOverlayTests {
-    private func buttons(in screen: OffscreenWindow<TerminalStatusOverlay>) -> [NSButton] {
+    private func buttons(in screen: OffscreenWindow<TerminalStatusFixture>) -> [NSButton] {
       screen.allViews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
-    private func clickRetry(in screen: OffscreenWindow<TerminalStatusOverlay>) throws {
+    private func clickRetry(in screen: OffscreenWindow<TerminalStatusFixture>) throws {
       let button = try #require(buttons(in: screen).first)
       let frame = button.convert(button.bounds, to: screen.host)
       try screen.click(CGPoint(x: frame.midX, y: frame.midY))

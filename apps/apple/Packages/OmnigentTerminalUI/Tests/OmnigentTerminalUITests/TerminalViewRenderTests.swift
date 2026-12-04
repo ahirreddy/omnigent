@@ -36,7 +36,7 @@
         ]
       }
       for state in states {
-        #expect(OffscreenRender.draw(TerminalStatusOverlay(state: state) {}, settle: 0) > 0)
+        #expect(OffscreenRender.draw(TerminalStatusFixture(state: state) {}, settle: 0) > 0)
       }
     }
 
@@ -45,7 +45,7 @@
     func hugeRetryDelay() {
       let state = TerminalConnectionState.reconnecting(
         failures: 1, retryInMilliseconds: .max, reason: "lost")
-      #expect(OffscreenRender.draw(TerminalStatusOverlay(state: state) {}, settle: 0) > 0)
+      #expect(OffscreenRender.draw(TerminalStatusFixture(state: state) {}, settle: 0) > 0)
     }
 
     @Test("banners, badges and the unavailable view draw hostile text")
@@ -202,9 +202,9 @@
     @Test("a shell gone with its host reads as that, and other failures keep their message")
     func shellGoneText() {
       #expect(
-        TerminalStatusOverlay.shellIsGone(
+        TerminalStatusCard.shellIsGone(
           "the server could not attach the terminal: runner attach factory failed"))
-      #expect(!TerminalStatusOverlay.shellIsGone("the server could not attach the terminal: busy"))
+      #expect(!TerminalStatusCard.shellIsGone("the server could not attach the terminal: busy"))
     }
   }
 #endif
