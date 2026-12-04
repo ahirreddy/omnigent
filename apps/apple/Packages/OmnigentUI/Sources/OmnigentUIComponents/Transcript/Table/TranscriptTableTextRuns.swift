@@ -56,6 +56,14 @@
         let target = math ?? TranscriptTableMathView(frame: .zero)
         target.show(equation, piece: piece, width: width, tint: style.palette?.text)
         view = target
+      } else if let link = MacPullRequestImage.unscoped(block, style: style),
+        let values = style.environment.values
+      {
+        let target = kept as? MacPullRequestImage.Card ?? MacPullRequestImage.Card(frame: .zero)
+        target.piece = piece
+        target.offeredWidth = width
+        target.show(link, in: values, ramp: style.ramp)
+        view = target
       } else if let shown, let image = TranscriptTableImageView.Image(block) {
         let target = kept as? TranscriptTableImageView ?? TranscriptTableImageView(frame: .zero)
         target.show(

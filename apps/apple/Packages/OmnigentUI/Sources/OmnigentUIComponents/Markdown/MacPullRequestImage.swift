@@ -1,0 +1,336 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  /// A provider attachment is an ordinary link outside an authorized pull request page.
+  struct MacPullRequestImage: NSViewRepresentable {
+    let attachment: PullRequestMarkdownAttachment
+    let alt: String
+    let reader: PullRequestImageReader?
+    var title: String { alt.isEmpty ? String(localized: "View attachment") : alt }
+
+    static func unscoped(_ block: MarkdownBlock, style: TranscriptTableTextStyle) -> Self? {
+      guard case .image(let source, let alt) = block,
+        style.environment.values?.pullRequestImageReader == nil,
+        let attachment = PullRequestMarkdownAttachment(source)
+      else { return nil }
+      return Self(attachment: attachment, alt: alt, reader: nil)
+    }
+
+    func linkSize(width: CGFloat, ramp: TypeRamp) -> CGSize {
+      Self.textSize(title, width: width, ramp: ramp)
+    }
+
+    static func linkHeight(_ block: MarkdownBlock, width: CGFloat, style: TranscriptTableTextStyle)
+      -> CGFloat?
+    {
+      unscoped(block, style: style)?.linkSize(width: width, ramp: style.ramp).height
+    }
+
+    static func textSize(_ text: String, width: CGFloat, ramp: TypeRamp) -> CGSize {
+      let font = NSFont.systemFont(ofSize: ramp.body)
+      let lineHeight = ceil(ramp.bodyLineHeight)
+      let room = max(0, width)
+      let natural = ceil(text.size(withAttributes: [.font: font]).width)
+      if natural <= room || room == 0 {
+        return CGSize(width: min(natural, room), height: lineHeight)
+      }
+      let line = NSLayoutManager().defaultLineHeight(for: font)
+      let rect = text.boundingRect(
+        with: CGSize(width: room, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+      return CGSize(width: room, height: max(1, (rect.height / line).rounded()) * lineHeight)
+    }
+
+    func makeNSView(context: Context) -> Card { Card(frame: .zero) }
+    func updateNSView(_ view: Card, context: Context) {
+      view.show(self, in: context.environment, ramp: context.environment.typeRamp)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Card, context: Context) -> CGSize? {
+      nsView.size(width: proposal.width ?? .greatestFiniteMagnitude)
+    }
+    static func dismantleNSView(_ nsView: Card, coordinator: Void) { nsView.retire() }
+
+    private struct Identity: Equatable {
+      let address: URL
+      let scope: [String]
+      let generation: UUID?
+    }
+    private enum Phase {
+      case link, loading
+      case failed(String)
+      case ready
+    }
+  }
+
+  extension MacPullRequestImage {
+    final class Card: NSView, TranscriptTableBlockSurface {
+      var offeredWidth: CGFloat = 0
+      var piece = -1
+      var markdownTable: MarkdownTable? { nil }
+      var sizeChanged: (() -> Void)?
+      var idealHeight: CGFloat { size(width: offeredWidth).height }
+      override var isFlipped: Bool { true }
+
+      private let link = MacPressButton()
+      private var progress: NSProgressIndicator?
+      private var retry: MacPressButton?
+      private var photo: MacChatImageView?
+      private var task: Task<Void, Never>?
+      private var identity: Identity?
+      private var content: MacPullRequestImage?
+      private var openURL: ((URL) -> Void)?
+      private var phase = Phase.link
+      private var ramp = TypeRamp(body: TypeRamp.defaultBody)
+      private var loadingFill = NSColor.clear
+      private var rightToLeft = false
+      private var enabled = true
+
+      override init(frame: CGRect) {
+        super.init(frame: frame)
+        link.cell = MacPressButton.AccessibleCell()
+        link.isBordered = false
+        link.cell?.wraps = true
+        link.cell?.lineBreakMode = .byWordWrapping
+        link.setAccessibilityRole(.link)
+        link.target = self
+        link.action = #selector(openLink)
+        addSubview(link)
+      }
+
+      @available(*, unavailable)
+      required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+      func show(_ content: MacPullRequestImage, in values: EnvironmentValues, ramp: TypeRamp) {
+        let reader = content.reader
+        let usable = reader?.isCurrent() == true
+        let next = Identity(
+          address: content.attachment.url, scope: usable ? reader?.scope ?? [] : [],
+          generation: usable ? reader?.generation : nil)
+        self.content = content
+        self.ramp = ramp
+        loadingFill = NSColor(ThemeColor.hover.resolve(in: values))
+        rightToLeft = values.layoutDirection == .rightToLeft
+        enabled = values.isEnabled
+        openURL = TranscriptTableTextCell.openURL(in: values)
+        link.alignment = rightToLeft ? .right : .left
+        let tint = NSColor(Theme.link.resolve(in: values))
+        if link.title != content.title || link.font?.pointSize != ramp.body
+          || link.contentTintColor != tint
+        {
+          link.title = content.title
+          link.font = .systemFont(ofSize: ramp.body)
+          link.contentTintColor = tint
+          link.setAccessibilityLabel(content.title)
+        }
+        if identity != next {
+          reset()
+          identity = next
+          phase = usable ? .loading : .link
+        }
+        updateControls()
+        readIfVisible()
+      }
+
+      func size(width: CGFloat) -> CGSize {
+        guard let content else { return .zero }
+        switch phase {
+        case .ready:
+          let geometry = photo?.photo.map {
+            MacChatImageView.Geometry(natural: $0.image.size, canSave: $0.document != nil)
+          }
+          return MacChatImageView.size(geometry, width: width)
+        case .loading:
+          return MacChatImageView.size(nil, width: width)
+        case .link, .failed:
+          let reserve = retryWidth(width) + retryGap
+          let linkSize = content.linkSize(width: max(0, width - reserve), ramp: ramp)
+          return CGSize(width: min(width, linkSize.width + reserve), height: linkSize.height)
+        }
+      }
+
+      override var intrinsicContentSize: CGSize {
+        size(width: bounds.width > 0 ? bounds.width : .greatestFiniteMagnitude)
+      }
+
+      private var retryGap: CGFloat { retry?.isHidden == false ? Theme.Spacing.small : 0 }
+      private func retryWidth(_ width: CGFloat) -> CGFloat {
+        guard let retry, !retry.isHidden else { return 0 }
+        return min(width, ceil(retry.intrinsicContentSize.width))
+      }
+
+      override func layout() {
+        super.layout()
+        let size = size(width: bounds.width)
+        let edge = rightToLeft ? bounds.width - size.width : 0
+        let reserved = retryWidth(size.width)
+        let linkWidth = max(0, size.width - reserved - retryGap)
+        link.frame = CGRect(
+          x: rightToLeft ? edge + size.width - linkWidth : edge, y: 0, width: linkWidth,
+          height: size.height)
+        retry?.frame = CGRect(
+          x: rightToLeft ? edge : edge + size.width - reserved, y: 0, width: reserved,
+          height: size.height)
+        photo?.frame = CGRect(origin: CGPoint(x: edge, y: 0), size: size)
+        if let progress {
+          progress.setFrameOrigin(
+            CGPoint(
+              x: edge + (size.width - progress.frame.width) / 2,
+              y: (size.height - progress.frame.height) / 2))
+        }
+      }
+
+      override func draw(_ dirtyRect: NSRect) {
+        guard case .loading = phase else { return }
+        loadingFill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
+          .fill()
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if unsafe window == nil {
+          task?.cancel()
+          task = nil
+          progress?.stopAnimation(nil)
+          photo?.closePreview()
+        } else if content?.reader?.isCurrent() == false {
+          revoke()
+        } else {
+          readIfVisible()
+        }
+      }
+
+      private func updateControls() {
+        let failure: String?
+        switch phase {
+        case .failed(let reason): failure = reason
+        default: failure = nil
+        }
+        let offersRetry = failure != nil && content?.reader?.readsThroughHost == true
+        if offersRetry, retry == nil {
+          let button = MacPressButton(
+            title: String(localized: "Try Again"), target: self, action: #selector(tryAgain))
+          button.isBordered = false
+          button.setAccessibilityLabel(button.title)
+          addSubview(button)
+          retry = button
+        }
+        retry?.isHidden = !offersRetry
+        retry?.isEnabled = enabled
+        switch phase {
+        case .link, .failed: link.isHidden = false
+        case .loading, .ready: link.isHidden = true
+        }
+        link.isEnabled = enabled
+        link.toolTip = failure
+        if !link.isHidden || photo?.photo != nil {
+          progress?.stopAnimation(nil)
+          progress?.isHidden = true
+        }
+        photo?.rightToLeft = rightToLeft
+        if let photo, let current = photo.photo {
+          photo.show(current, title: content?.alt ?? "", enabled: enabled)
+        }
+        needsDisplay = true
+        needsLayout = true
+      }
+
+      private func changed() {
+        updateControls()
+        invalidateIntrinsicContentSize()
+        sizeChanged?()
+      }
+
+      @objc private func openLink() {
+        guard enabled, let address = content?.attachment.url else { return }
+        openURL?(address)
+      }
+
+      @objc private func tryAgain() {
+        guard enabled, case .failed = phase, let content, let reader = content.reader,
+          reader.readsThroughHost, reader.isCurrent()
+        else { return }
+        reader.forget?(content.attachment.url.absoluteString)
+        phase = .loading
+        changed()
+        readIfVisible()
+      }
+
+      private func revoke() {
+        reset()
+        identity = nil
+        phase = .link
+        changed()
+      }
+
+      private func reset() {
+        task?.cancel()
+        task = nil
+        progress?.stopAnimation(nil)
+        photo?.show(nil, title: "", enabled: false)
+      }
+
+      func retire() {
+        reset()
+        content = nil
+        identity = nil
+        openURL = nil
+      }
+    }
+  }
+  extension MacPullRequestImage.Card {
+    private func readIfVisible() {
+      guard case .loading = phase, unsafe window != nil, task == nil,
+        let content, let reader = content.reader, reader.isCurrent(), let identity
+      else { return }
+      let indicator = progress ?? NSProgressIndicator()
+      if progress == nil {
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.sizeToFit()
+        addSubview(indicator)
+        progress = indicator
+      }
+      indicator.isHidden = false
+      indicator.setAccessibilityLabel("Loading image \(content.alt)")
+      indicator.startAnimation(nil)
+      task = Task { [weak self] in
+        do {
+          let bytes = try await reader.read(identity.address.absoluteString)
+          try Task.checkCancellation()
+          guard reader.isCurrent() else { throw CancellationError() }
+          let raster = try await MacChatPhoto.preview(from: bytes)
+          guard !Task.isCancelled, let self, self.identity == identity else { return }
+          guard reader.isCurrent() else {
+            revoke()
+            return
+          }
+          let view = photo ?? MacChatImageView(frame: .zero)
+          if photo == nil {
+            addSubview(view)
+            photo = view
+          }
+          view.allowsPhotoAction = { [weak self] in self?.identity == identity && reader.isCurrent()
+          }
+          view.show(
+            MacChatPhoto(data: bytes, image: raster, suggestedName: nil),
+            title: self.content?.alt ?? "", enabled: enabled)
+          phase = .ready
+        } catch {
+          guard !Task.isCancelled, let self, self.identity == identity else { return }
+          task = nil
+          if !reader.isCurrent() {
+            revoke()
+            return
+          }
+          if error is CancellationError { return }
+          phase = .failed(error.localizedDescription)
+        }
+        self?.task = nil
+        self?.changed()
+      }
+    }
+
+  }
+#endif

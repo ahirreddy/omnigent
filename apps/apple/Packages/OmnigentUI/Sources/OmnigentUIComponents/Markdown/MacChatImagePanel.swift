@@ -8,6 +8,7 @@
   final class MacChatImagePanel: NSPanel {
     private let scroll = ImageScrollView()
     private let document: ChatImageExport?
+    var allowsSave: (() -> Bool)?
 
     init(
       image: NSImage, natural: CGSize, title: String, document: ChatImageExport?, owner: NSWindow
@@ -89,9 +90,10 @@
     }
 
     @objc private func saveOriginal() {
-      guard let document else { return }
+      guard allowsSave?() != false, let document else { return }
       MessageTextExport.save(
-        document.data, name: document.filename, type: document.type, from: scroll)
+        document.data, name: document.filename, type: document.type, from: scroll,
+        allowsWrite: allowsSave)
     }
 
     @objc private func fit() { scroll.magnification = 1 }

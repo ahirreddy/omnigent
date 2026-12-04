@@ -203,6 +203,35 @@
     }
 
     @Test(
+      "An unscoped provider attachment opens the configured destination and keeps neighboring text selected"
+    )
+    func providerLink() async throws {
+      let address =
+        "https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc"
+      var opened: [URL] = []
+      var actions = ConversationActions()
+      actions.openURL = { opened.append($0) }
+      let screen = try await textTableScreen([content(address)], actions: actions)
+      defer { screen.close() }
+      let cell = try textCell("image", in: screen)
+      let shown = try #require(cell.shown)
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.index(of: "image"))
+      let block = try #require(cell.subviews.compactMap { $0 as? MacPullRequestImage.Card }.first)
+      let link = try #require(block.subviews.compactMap { $0 as? NSButton }.first)
+      #expect(link.accessibilityRole() == .link && link.accessibilityLabel() == "A chart")
+      #expect(block.idealHeight == ceil(cell.style.ramp.bodyLineHeight))
+      #expect(cell.subviews.allSatisfy { !($0 is TranscriptTableBlockView) })
+      #expect(try measurements(cell) == cell.idealHeight)
+      try screen.click(link)
+      #expect(opened.map(\.absoluteString) == [address])
+      try checkSelection(
+        cell, row: controller.model.rows[index], version: shown.version, in: screen)
+      #expect(try measurements(cell) == cell.idealHeight)
+      #expect(!block.subviews.contains { $0 is MacChatImageView })
+    }
+
+    @Test(
       "Embedded images retain their natural size, while provider attachments keep their scoped route"
     )
     func embedded() async throws {

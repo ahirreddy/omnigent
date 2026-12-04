@@ -104,29 +104,35 @@ struct PullRequestMarkdownImage: View {
   let alt: String
   @Environment(\.pullRequestImageReader) private var reader
 
-  @State private var attempt = 0
+  #if !os(macOS)
+    @State private var attempt = 0
+  #endif
 
   var body: some View {
-    if let reader {
-      let address = attachment.url.absoluteString
-      LoadedImageView(
-        id: address, alt: alt, load: { try await reader.read(address) },
-        unavailable: { reason in
-          HStack {
-            link.help(reason)
-            if reader.readsThroughHost {
-              Button("Try Again") {
-                reader.forget?(address)
-                attempt += 1
-              }.buttonStyle(.borderless)
+    #if os(macOS)
+      MacPullRequestImage(attachment: attachment, alt: alt, reader: reader)
+    #else
+      if let reader {
+        let address = attachment.url.absoluteString
+        LoadedImageView(
+          id: address, alt: alt, load: { try await reader.read(address) },
+          unavailable: { reason in
+            HStack {
+              link.help(reason)
+              if reader.readsThroughHost {
+                Button("Try Again") {
+                  reader.forget?(address)
+                  attempt += 1
+                }.buttonStyle(.borderless)
+              }
             }
           }
-        }
-      )
-      .id(reader.scope + [reader.generation?.uuidString ?? "", address, String(attempt)])
-    } else {
-      link
-    }
+        )
+        .id(reader.scope + [reader.generation?.uuidString ?? "", address, String(attempt)])
+      } else {
+        link
+      }
+    #endif
   }
 
   private var link: some View {

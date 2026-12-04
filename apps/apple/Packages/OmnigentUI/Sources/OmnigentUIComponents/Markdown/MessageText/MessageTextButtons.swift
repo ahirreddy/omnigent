@@ -66,7 +66,9 @@
       save(Data(text.utf8), name: name, type: type, from: view)
     }
 
-    static func save(_ data: Data, name: String, type: UTType?, from view: NSView) {
+    static func save(
+      _ data: Data, name: String, type: UTType?, from view: NSView, allowsWrite: (() -> Bool)? = nil
+    ) {
       let panel = NSSavePanel()
       panel.nameFieldStringValue = name
       let named = UTType(filenameExtension: URL(filePath: name).pathExtension)
@@ -75,7 +77,7 @@
       // AppKit declares `window` unowned(unsafe); it is only used to present the panel.
       let window = unsafe view.window
       let finish: (NSApplication.ModalResponse) -> Void = { response in
-        guard response == .OK, let url = panel.url else { return }
+        guard response == .OK, allowsWrite?() != false, let url = panel.url else { return }
         do {
           try data.write(to: url, options: .atomic)
         } catch {

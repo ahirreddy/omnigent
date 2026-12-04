@@ -34,6 +34,7 @@
     private static let saveWidth: CGFloat = 28
     private static let gap = Theme.Spacing.extraSmall
     private(set) var photo: MacChatPhoto?
+    var allowsPhotoAction: (() -> Bool)?
     private var imageTitle = ""
     private weak var sheet: NSWindow?
     let preview = MacPressButton()
@@ -115,20 +116,22 @@
     }
 
     @objc private func enlarge() {
-      guard let photo, let image = NSImage(data: photo.original),
+      guard allowsPhotoAction?() != false, let photo, let image = NSImage(data: photo.original),
         let parent = unsafe window, parent.attachedSheet == nil
       else { return }
       let sheet = MacChatImagePanel(
         image: image, natural: photo.image.size, title: imageTitle, document: photo.document,
         owner: parent)
+      sheet.allowsSave = allowsPhotoAction
       self.sheet = sheet
       parent.beginSheet(sheet)
     }
 
     @objc private func saveOriginal() {
-      guard let document = photo?.document else { return }
+      guard allowsPhotoAction?() != false, let document = photo?.document else { return }
       MessageTextExport.save(
-        document.data, name: document.filename, type: document.type, from: self)
+        document.data, name: document.filename, type: document.type, from: self,
+        allowsWrite: allowsPhotoAction)
     }
 
   }

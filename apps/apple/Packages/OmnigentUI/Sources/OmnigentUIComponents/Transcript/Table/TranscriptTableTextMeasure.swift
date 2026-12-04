@@ -49,6 +49,7 @@
             let height =
               equation?.height(width: textWidth, scroller: NSScroller.preferredScrollerStyle)
               ?? MacMermaidCard.cachedHeight(for: block, style: style, width: textWidth)
+              ?? MacPullRequestImage.linkHeight(block, width: textWidth, style: style)
               ?? style.markdownImages.height(
                 for: block, key: .init(row: message.row.id, version: version, piece: piece.id),
                 width: textWidth, environment: style.environment)
