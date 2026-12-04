@@ -173,24 +173,31 @@
     override func layout() {
       super.layout()
       let content = bounds.insetBy(dx: Theme.Spacing.medium, dy: 0)
-      let iconWidth = ceil(symbolSize * 1.4)
+      guard !content.isEmpty else {
+        glyph.frame = .zero
+        name.frame = .zero
+        count.frame = .zero
+        return
+      }
+      let iconWidth = min(ceil(symbolSize * 1.4), content.width)
       let badgeWidth =
         count.stringValue.isEmpty
         ? 0
         : min(
-          content.width / 2,
+          content.width / 2, content.width - iconWidth,
           count.intrinsicContentSize.width + (source?.toggle == nil ? 0 : 2 * Theme.Spacing.small))
       let spacing = Theme.Spacing.small
       let reverse = style?.direction == .rightToLeft
       func rect(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSRect {
-        NSRect(
+        let height = min(height, content.height)
+        return NSRect(
           x: reverse ? content.maxX - leading - width : content.minX + leading,
           y: floor(content.midY - height / 2), width: width, height: height)
       }
       glyph.frame = rect(0, iconWidth, iconWidth)
       name.alignment = reverse ? .right : .left
       name.frame = rect(
-        iconWidth + spacing,
+        min(iconWidth + spacing, content.width),
         max(0, content.width - iconWidth - spacing - badgeWidth - (badgeWidth > 0 ? spacing : 0)),
         name.intrinsicContentSize.height)
       count.frame = rect(content.width - badgeWidth, badgeWidth, count.intrinsicContentSize.height)
@@ -215,17 +222,23 @@
       needsDisplay = true
     }
 
-    override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: Theme.Spacing.medium, dy: 1) }
+    override var focusRingMaskBounds: NSRect {
+      let rect = bounds.insetBy(dx: Theme.Spacing.medium, dy: 1)
+      return rect.isEmpty ? .zero : rect
+    }
 
     override func drawFocusRingMask() {
+      let rect = focusRingMaskBounds
+      guard !rect.isEmpty else { return }
       NSBezierPath(
-        roundedRect: focusRingMaskBounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
+        roundedRect: rect, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
       ).fill()
     }
 
     override func draw(_ dirtyRect: NSRect) {
       guard let source, let style else { return }
       let rect = bounds.insetBy(dx: 2 * Theme.Spacing.medium, dy: 1)
+      guard !rect.isEmpty else { return }
       let radius = Theme.Radius.small
       let fill = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
       if source.selected {
