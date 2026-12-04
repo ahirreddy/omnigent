@@ -59,6 +59,18 @@
         screen.allViews.compactMap { $0 as? NSTextField }.contains {
           $0.isEditable && $0.stringValue == "Beta"
         })
+      let actions = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-show-actions"
+        })
+      try screen.click(actions)
+      #expect(try screen.shows("Actions for “Beta”"))
+      let back = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-back"
+        })
+      try screen.click(back)
+      #expect(try screen.shows("Beta"))
       try screen.press(keyCode: 36, characters: "\r", modifiers: .command)
       try screen.type("archive")
       try screen.press(keyCode: 36, characters: "\r")

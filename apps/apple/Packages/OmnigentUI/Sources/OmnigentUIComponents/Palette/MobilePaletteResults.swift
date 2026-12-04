@@ -2,19 +2,6 @@
   import SwiftUI
   import UIKit
 
-  struct MobilePaletteResults: UIViewControllerRepresentable {
-    let content: PaletteResultList
-
-    func makeUIViewController(context: Context) -> MobilePaletteController {
-      MobilePaletteController(style: .plain)
-    }
-
-    func updateUIViewController(_ controller: MobilePaletteController, context: Context) {
-      controller.update(
-        content, color: UIColor(ThemeColor.selection.resolve(in: context.environment)))
-    }
-  }
-
   final class MobilePaletteController: UITableViewController {
     private var results: PaletteResultList?
     private var selectionColor = UIColor.clear

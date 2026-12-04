@@ -86,13 +86,17 @@
       let sheet = try #require(screen.window.attachedSheet?.contentView)
       let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
       let search = try #require(fields.first)
-      let searchFrame = search.convert(search.bounds, to: sheet)
-      // Close sits at the end of the search field's row, once the sheet has slid in.
       let close = try #require(
-        screen.restingControlFrames().first {
-          abs($0.midY - searchFrame.midY) < 12 && $0.minX >= searchFrame.maxX - 1
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-close"
         })
-      try screen.click(CGPoint(x: close.midX, y: close.midY))
+      screen.settle()
+      let searchFrame = search.convert(search.bounds, to: sheet)
+      let closeFrame = close.convert(close.bounds, to: sheet)
+      #expect(abs(closeFrame.midY - searchFrame.midY) < 12)
+      #expect(closeFrame.minX >= searchFrame.maxX - 1)
+      #expect(sheet.bounds.contains(closeFrame) && !closeFrame.isEmpty)
+      try screen.click(close)
       #expect(MainLoop.settle(until: { screen.window.attachedSheet == nil }))
       #expect(log.performed.isEmpty)
     }

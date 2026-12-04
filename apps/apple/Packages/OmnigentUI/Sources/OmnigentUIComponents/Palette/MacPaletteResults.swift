@@ -2,17 +2,6 @@
   import AppKit
   import SwiftUI
 
-  struct MacPaletteResults: NSViewRepresentable {
-    let content: PaletteResultList
-
-    func makeCoordinator() -> MacPaletteTable { MacPaletteTable() }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
-
-    func updateNSView(_ view: NSScrollView, context: Context) {
-      context.coordinator.update(content, environment: context.environment)
-    }
-  }
-
   private final class PaletteTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
   }

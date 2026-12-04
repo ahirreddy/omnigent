@@ -1,6 +1,6 @@
-import SwiftUI
+import Foundation
 
-struct PaletteResultList: View {
+struct PaletteResultList {
   let sections: [PaletteSection]
   let query: String
   let quickPick: Bool
@@ -9,11 +9,4 @@ struct PaletteResultList: View {
   let highlighted: (PaletteEntry) -> (title: AttributedString, detail: AttributedString)
   let activate: (PaletteEntry) -> Void
 
-  var body: some View {
-    #if os(iOS)
-      MobilePaletteResults(content: self)
-    #else
-      MacPaletteResults(content: self)
-    #endif
-  }
 }

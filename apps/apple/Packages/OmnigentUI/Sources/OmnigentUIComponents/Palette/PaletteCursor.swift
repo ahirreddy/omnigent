@@ -27,7 +27,7 @@ final class PaletteCursor {
   }
 }
 
-/// Observe the highlight only in the table and action hint, so key repeats reuse the ranked rows.
+/// Observe the highlight after ranking so key repeats reuse the displayed rows.
 struct PaletteHighlight<Content: View>: View {
   let cursor: PaletteCursor
   @ViewBuilder let content: (String?) -> Content

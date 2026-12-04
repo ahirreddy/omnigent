@@ -56,22 +56,35 @@ struct SearchField {
 #if os(macOS)
   extension SearchField: NSViewRepresentable {
     func makeNSView(context: Context) -> MacSearchField.Field {
+      makeTextField(delegate: context.coordinator)
+    }
+
+    func makeTextField(delegate: Coordinator) -> MacSearchField.Field {
       let view = MacSearchField.Field()
       view.placeholderString = prompt
-      view.delegate = context.coordinator
+      view.delegate = delegate
       view.setContentHuggingPriority(.defaultLow, for: .horizontal)
       if let identifier { view.setAccessibilityIdentifier(identifier) }
       return view
     }
 
     func updateNSView(_ view: MacSearchField.Field, context: Context) {
-      context.coordinator.field = self
+      update(
+        view, coordinator: context.coordinator, enabled: context.environment.isEnabled,
+        size: Self.controlSize(context.environment.controlSize))
+    }
+
+    func update(
+      _ view: MacSearchField.Field, coordinator: Coordinator, enabled: Bool,
+      size: NSControl.ControlSize
+    ) {
+      coordinator.field = self
       if view.stringValue != text, (view.currentEditor() as? NSTextView)?.hasMarkedText() != true {
         view.stringValue = text
       }
       if view.placeholderString != prompt { view.placeholderString = prompt }
-      view.controlSize = Self.controlSize(context.environment.controlSize)
-      view.isEnabled = context.environment.isEnabled
+      if view.controlSize != size { view.controlSize = size }
+      if view.isEnabled != enabled { view.isEnabled = enabled }
       guard isFocused?.wrappedValue == true, view.currentEditor() == nil else { return }
       view.requestFocus()
     }
@@ -145,10 +158,14 @@ struct SearchField {
     }
 
     func updateUIView(_ view: UISearchTextField, context: Context) {
-      context.coordinator.field = self
+      update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled)
+    }
+
+    func update(_ view: UISearchTextField, coordinator: Coordinator, enabled: Bool) {
+      coordinator.field = self
       if view.text != text, view.markedTextRange == nil { view.text = text }
       if view.placeholder != prompt { view.placeholder = prompt }
-      view.isEnabled = context.environment.isEnabled
+      if view.isEnabled != enabled { view.isEnabled = enabled }
       guard isFocused?.wrappedValue == true, !view.isFirstResponder else { return }
       // The field may not be in its window yet on the update that asks for the keyboard.
       Task { @MainActor [weak view] in

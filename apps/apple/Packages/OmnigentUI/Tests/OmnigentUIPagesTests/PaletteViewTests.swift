@@ -192,6 +192,13 @@
       let screen = palette(spy)
       defer { screen.close() }
       let scope = try #require(screen.allViews.lazy.compactMap { $0 as? NSSegmentedControl }.first)
+      let surface = try #require(screen.allViews.lazy.compactMap { $0 as? MacCommandPalette }.first)
+      let search = try field(screen)
+      let table = try #require(screen.list)
+      #expect(scope.isDescendant(of: surface))
+      #expect(search.isDescendant(of: surface))
+      #expect(table.isDescendant(of: surface))
+      #expect(table.visibleRect.height >= table.rowHeight)
       scope.selectedSegment = 2
       scope.sendAction(scope.action, to: scope.target)
       screen.settle()
@@ -200,6 +207,8 @@
       scope.sendAction(scope.action, to: scope.target)
       screen.settle()
       #expect(try field(screen).placeholderString == "Search sessions by name")
+      #expect(try field(screen) === search)
+      #expect(screen.list === table)
     }
 
     @Test("clicking a result runs it, and a disabled action does nothing")
@@ -228,7 +237,11 @@
       let screen = palette(spy)
       defer { screen.close() }
       screen.settle()
-      try screen.clickControl(at: 0)
+      let close = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "palette-close"
+        })
+      try screen.click(close)
       try screen.press(keyCode: 53, characters: "\u{1B}")
       #expect(spy.performed.isEmpty)
     }

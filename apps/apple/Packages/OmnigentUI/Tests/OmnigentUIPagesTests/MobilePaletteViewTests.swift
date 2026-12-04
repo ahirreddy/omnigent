@@ -127,6 +127,47 @@
       #expect(!screen.shows("palette-show-more"))
     }
 
+    @Test("Scope and session actions keep the mounted search field and restore its query")
+    func navigation() async throws {
+      let state = PaletteViewState(scope: "Local", sessions: sessions())
+      let palette = CommandPalette(
+        state: state, commands: [], findsSessions: true, initialQuery: "Release",
+        sessionActions: { _ in [] }, perform: { _ in })
+      let screen = try InProcessWindow(
+        palette.dynamicTypeSize(.accessibility2), width: 320, height: 852,
+        horizontalSizeClass: .compact)
+      defer { screen.close() }
+      await draw(screen)
+      let field = try #require(screen.views(UISearchTextField.self).first)
+      let table = try #require(screen.views(UITableView.self).first)
+      let controller = try #require(table.delegate as? MobilePaletteController)
+      #expect(controller.parent is MobileCommandPalette)
+      let actions = try #require(
+        screen.views(UIButton.self).first {
+          $0.accessibilityIdentifier == "palette-show-actions"
+        })
+      #expect(!actions.isHidden && actions.bounds.height >= 44)
+      #expect(actions.accessibilityActivate())
+      await draw(screen)
+      #expect(screen.views(UISearchTextField.self).first === field)
+      #expect(field.isFirstResponder && field.text?.isEmpty == true)
+      let empty = try #require(screen.views(UIContentUnavailableView.self).first)
+      #expect(
+        (empty.configuration as? UIContentUnavailableConfiguration)?.text
+          == "No actions for this session")
+      try await screen.activate("palette-back")
+      await draw(screen)
+      #expect(field.isFirstResponder && field.text == "Release")
+      #expect(screen.views(UIContentUnavailableView.self).isEmpty)
+      let scope = try #require(screen.views(UISegmentedControl.self).first)
+      scope.selectedSegmentIndex = try #require(PaletteScope.allCases.firstIndex(of: .servers))
+      scope.sendActions(for: .valueChanged)
+      await draw(screen)
+      #expect(field.placeholder == "Find a server")
+      #expect(field.text == "Release")
+      #expect(screen.views(UIContentUnavailableView.self).count == 1)
+    }
+
     private func sessions() -> [PaletteEntry] {
       var sessions = (0..<240).map { index in
         PaletteEntry(

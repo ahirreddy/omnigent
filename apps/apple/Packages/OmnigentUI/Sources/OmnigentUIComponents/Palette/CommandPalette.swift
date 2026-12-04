@@ -24,6 +24,7 @@ public struct CommandPalette: View {
   @State private var cursor = PaletteCursor()
   @State private var searchFocused = true
   @Environment(\.paletteRecentSessions) private var recentSwitch
+  @Environment(\.locale) private var locale
   @Environment(\.dismiss) private var dismiss
 
   /// Creates the palette with resolved, window-local actions.
@@ -105,164 +106,142 @@ public struct CommandPalette: View {
       cursor.selectAfterEditing(query, in: current)
       return current
     }
-    return VStack(spacing: 0) {
-      HStack(spacing: Theme.Spacing.small) {
-        if !parents.isEmpty {
-          Button("Back", systemImage: "chevron.backward", action: back).labelStyle(.iconOnly)
-            .buttonStyle(.plain).accessibilityIdentifier("palette-back")
-        }
-        SearchField(
-          placeholder,
-          text: Binding(
-            get: { query },
-            set: {
-              guard query != $0 else { return }
-              query = $0
-              cursor.editedQuery = $0
-              searchLimit = PaletteResults.searchPageSize
-            }), identifier: "palette-search", isFocused: $searchFocused,
-          submit: {
-            if let entry = keyboardResults().first(where: { $0.id == cursor.id }) {
-              activate(entry)
-            }
-          },
-          escape: {
-            if parents.isEmpty { dismiss() } else { back() }
-            return true
-          }
-        )
-        .controlSize(.large)
-        .onKeyPress(keys: ["[", "]"]) { key in
-          guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch != nil,
-            key.modifiers == .control
-          else { return .ignored }
-          perform(.recentSessions(holdingDirection: key.key == "]" ? 1 : -1))
-          return .handled
-        }
-        .onKeyPress(keys: [.return], phases: .down) { key in
-          guard key.modifiers == .command || key.modifiers == .control, page == .root,
-            sessionActions != nil,
-            let selected = keyboardResults().first(where: { $0.id == cursor.id }),
-            case .session = selected.target
-          else { return .ignored }
-          openActions(selected)
-          return .handled
-        }
-        Button("Close", systemImage: "xmark") { dismiss() }
-          .labelStyle(.iconOnly).buttonStyle(.plain)
-          .accessibilityIdentifier("palette-close")
+    let field = SearchField(
+      placeholder,
+      text: Binding(
+        get: { query },
+        set: {
+          guard query != $0 else { return }
+          query = $0
+          cursor.editedQuery = $0
+          searchLimit = PaletteResults.searchPageSize
+        }), identifier: "palette-search", isFocused: $searchFocused,
+      submit: {
+        if let entry = keyboardResults().first(where: { $0.id == cursor.id }) { activate(entry) }
+      },
+      escape: {
+        if parents.isEmpty { dismiss() } else { back() }
+        return true
+      })
+    let status = searchStatus
+    let empty = emptyState(hasResults: !results.isEmpty)
+    let unavailable = unavailableAction(in: results)
+    let displayedScope: PaletteScope? = page == .root ? scope : nil
+    let backAction: (() -> Void)? = parents.isEmpty ? nil : { back() }
+    let closePalette: () -> Void = { dismiss() }
+    let changeScope: (PaletteScope) -> Void = { scope = $0 }
+    func surface(_ selection: String?) -> PaletteSurface {
+      let list = PaletteResultList(
+        sections: sections, query: query,
+        quickPick: state.quickPickAvailable && state.usesFuzzySearch,
+        selection: selection, status: status,
+        highlighted: {
+          PaletteResults.highlighted($0, query: query, state: state, index: searchIndex)
+        }, activate: activate)
+      return PaletteSurface(
+        searchField: field, list: list, scope: displayedScope,
+        contextTitle: state.scope, unavailableAction: unavailable, empty: empty,
+        back: backAction, dismiss: closePalette, changeScope: changeScope,
+        showActions: actions(in: results, selection: selection), locale: locale)
+    }
+    return PaletteHighlight(cursor: cursor, content: surface)
+      .onKeyPress(keys: ["[", "]"]) { key in
+        guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch != nil,
+          key.modifiers == .control
+        else { return .ignored }
+        perform(.recentSessions(holdingDirection: key.key == "]" ? 1 : -1))
+        return .handled
       }
-      .padding(Theme.Spacing.large)
-      HStack {
-        if page == .root {
-          Picker("Search scope", selection: $scope) {
-            ForEach(PaletteScope.allCases) { Text($0.rawValue).tag($0) }
-          }
-          .pickerStyle(.segmented).tint(Theme.secondary).labelsHidden().fixedSize()
-          .accessibilityIdentifier("palette-scope")
-        } else if case .actions(_, let title, let verb?) = page,
-          !results.contains(where: verb.matches), query.isEmpty
+      .onKeyPress(keys: [.return], phases: .down) { key in
+        guard key.modifiers == .command || key.modifiers == .control,
+          let action = actions(in: keyboardResults(), selection: cursor.id)
+        else { return .ignored }
+        action()
+        return .handled
+      }
+      .frame(idealWidth: 620, maxWidth: 720, minHeight: 360, idealHeight: 480)
+      .themeCanvas()
+      .presentationDetents([.large])
+      .onAppear {
+        cursor.id = results.first(where: \.isEnabled)?.id
+      }
+      .onChange(of: results) {
+        if case .actions(_, _, let verb?) = page, query.isEmpty, cursor.id == nil,
+          !results.contains(where: verb.matches)
         {
-          Text("This action is unavailable for “\(title)”.").font(.caption)
+          return
         }
-        Spacer()
-        Text(state.scope).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-      }
-      .padding(.horizontal, Theme.Spacing.large)
-      .padding(.bottom, Theme.Spacing.small)
-      Divider()
-      PaletteHighlight(cursor: cursor) { selection in
-        PaletteResultList(
-          sections: sections, query: query,
-          quickPick: state.quickPickAvailable && state.usesFuzzySearch,
-          selection: selection, status: searchStatus,
-          highlighted: {
-            PaletteResults.highlighted($0, query: query, state: state, index: searchIndex)
-          },
-          activate: activate
-        )
-      }
-      .overlay {
-        if results.isEmpty, !isSearching, found.failure == nil {
-          if showsActions, !isTyping {
-            ContentUnavailableView("No actions for this session", systemImage: "ellipsis.circle")
-          } else if pullRequestLookup {
-            ContentUnavailableView(
-              "No session found for that pull request", systemImage: "magnifyingglass",
-              description: Text("Search checks the linked pull requests of loaded sessions."))
-          } else {
-            ContentUnavailableView.search(text: query)
-          }
+        if !results.contains(where: { $0.id == cursor.id && ($0.isEnabled || showsActions) }) {
+          resetSelection(results)
         }
       }
-      Divider()
-      HStack {
-        Text(
-          parents.isEmpty
-            ? "↑ ↓  Navigate     Return  Open     Esc  Close"
-            : "↑ ↓  Navigate     Return  Open     Esc  Back")
-        Spacer()
-        PaletteHighlight(cursor: cursor) { selection in
-          if page == .root, sessionActions != nil,
-            let entry = results.first(where: { $0.id == selection }), case .session = entry.target
-          {
-            Button("Show actions  ⌘↵") { openActions(entry) }
-              .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
-              .accessibilityIdentifier("palette-show-actions")
-          } else {
-            Text("⌘K")
-          }
-        }
-      }
-      .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.medium)
-    }
-    .frame(idealWidth: 620, maxWidth: 720, minHeight: 360, idealHeight: 480)
-    .themeCanvas()
-    .presentationDetents([.large])
-    .onAppear {
-      cursor.id = results.first(where: \.isEnabled)?.id
-    }
-    .onChange(of: results) {
-      if case .actions(_, _, let verb?) = page, query.isEmpty, cursor.id == nil,
-        !results.contains(where: verb.matches)
-      {
-        return
-      }
-      if !results.contains(where: { $0.id == cursor.id && ($0.isEnabled || showsActions) }) {
-        resetSelection(results)
-      }
-    }
 
-    .task(id: PaletteSearchRequest(query: query, limit: searchLimit, attempt: searchAttempt)) {
-      await searchServer()
-    }
-    .task(id: recentLimit) {
-      guard let limit = recentLimit, let recent else { return }
-      let rows = await recent(limit)
-      guard !Task.isCancelled else { return }
-      recentSessions = rows
-    }
-    .onChange(of: query) { cursor.selectAfterEditing(query, in: results) }
-    .onChange(of: scope) { resetSelection(results) }
-    .onKeyPress(.downArrow) {
-      cursor.move(forward: true, in: keyboardResults())
-      return .handled
-    }
-    .onKeyPress(.upArrow) {
-      cursor.move(forward: false, in: keyboardResults())
-      return .handled
-    }
-    .onKeyPress(.escape) {
-      if parents.isEmpty { dismiss() } else { back() }
-      return .handled
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("command-palette")
+      .task(id: PaletteSearchRequest(query: query, limit: searchLimit, attempt: searchAttempt)) {
+        await searchServer()
+      }
+      .task(id: recentLimit) {
+        guard let limit = recentLimit, let recent else { return }
+        let rows = await recent(limit)
+        guard !Task.isCancelled else { return }
+        recentSessions = rows
+      }
+      .onChange(of: query) { cursor.selectAfterEditing(query, in: results) }
+      .onChange(of: scope) { resetSelection(results) }
+      .onKeyPress(.downArrow) {
+        cursor.move(forward: true, in: keyboardResults())
+        return .handled
+      }
+      .onKeyPress(.upArrow) {
+        cursor.move(forward: false, in: keyboardResults())
+        return .handled
+      }
+      .onKeyPress(.escape) {
+        if parents.isEmpty { dismiss() } else { back() }
+        return .handled
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("command-palette")
   }
 
 }
 
 extension CommandPalette {
+  private func actions(in results: [PaletteEntry], selection: String?) -> (() -> Void)? {
+    guard page == .root, sessionActions != nil,
+      let entry = results.first(where: { $0.id == selection }), case .session = entry.target
+    else { return nil }
+    return { openActions(entry) }
+  }
+
+  private func unavailableAction(in results: [PaletteEntry]) -> String? {
+    guard case .actions(_, let title, let verb?) = page, query.isEmpty,
+      !results.contains(where: verb.matches)
+    else { return nil }
+    return String(localized: "This action is unavailable for “\(title)”.", locale: locale)
+  }
+
+  private func emptyState(hasResults: Bool) -> PaletteEmptyState? {
+    guard !hasResults, !isSearching, found.failure == nil else { return nil }
+    if showsActions, !isTyping {
+      return .init(
+        title: String(localized: "No actions for this session", locale: locale),
+        detail: nil, symbol: "ellipsis.circle")
+    }
+    if pullRequestLookup {
+      return .init(
+        title: String(localized: "No session found for that pull request", locale: locale),
+        detail: String(
+          localized: "Search checks the linked pull requests of loaded sessions.", locale: locale),
+        symbol: "magnifyingglass")
+    }
+    return .init(
+      title: query.isEmpty
+        ? String(localized: "No Results", locale: locale)
+        : String(localized: "No Results for “\(query)”", locale: locale),
+      detail: String(localized: "Check the spelling or try a new search.", locale: locale),
+      symbol: "magnifyingglass")
+  }
+
   private var searchStatus: PaletteSearchStatus? {
     guard !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping
     else { return nil }
