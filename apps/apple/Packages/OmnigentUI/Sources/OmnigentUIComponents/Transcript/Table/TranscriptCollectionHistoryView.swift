@@ -3,9 +3,16 @@
   import SwiftUI
   import UIKit
 
-  /// The history action or progress at the top of a populated collection transcript.
+  /// The history action or progress at the top of a collection transcript.
   final class TranscriptCollectionHistoryView: UIView, TranscriptCollectionRowView {
     private typealias History = TranscriptTableHeader.History
+    static func supports(_ header: TranscriptTableHeader) -> Bool {
+      if header.historyControl != nil { return true }
+      return !header.isCLI && header.history == .none && header.plan == nil
+        && header.superseded == nil && header.empty?.isHydrating == true
+    }
+
+    private var hydration: TranscriptCollectionLoadingCaption?
     private let style: TranscriptCollectionTextStyle
     private let loadOlder: () -> Void
     private var history = History.none
@@ -67,27 +74,26 @@
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || styleSerial != style.serial,
-        case .header(let header) = row.content, let control = header.historyControl
+        case .header(let header) = row.content, Self.supports(header)
       else { return }
       shown = next
       styleSerial = style.serial
-      if control != history {
-        switch history {
-        case .offersOlder: button.removeFromSuperview()
-        case .loading:
-          spinner.stopAnimating()
-          progress.removeFromSuperview()
-        case .none: break
-        }
-        history = control
-      }
+      setHistory(header.history)
       height = TranscriptTableHeaderView.topPadding(isCLI: header.isCLI)
-      guard history != .none else { return }
+      let hydrating = header.empty != nil
+      if !hydrating {
+        hydration?.removeFromSuperview()
+        guard history != .none else { return }
+      }
       let available = header.isCLI ? max(0, width) : style.metrics(width: width).columnWidth
       let category =
         style.environment.values.map { UIContentSizeCategory($0.dynamicTypeSize) }
         ?? traitCollection.preferredContentSizeCategory
       let traits = UITraitCollection(preferredContentSizeCategory: category)
+      if hydrating {
+        showHydration(width: width, available: available, traits: traits)
+        return
+      }
       let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
       let view: UIView
       let size: CGSize
@@ -113,6 +119,31 @@
         x: floor((width - size.width) / 2), y: height, width: size.width, height: ceil(size.height))
       height = view.frame.maxY + TranscriptTableHeaderView.rowGap(isCLI: header.isCLI)
       updateAnimation()
+    }
+
+    private func showHydration(width: CGFloat, available: CGFloat, traits: UITraitCollection) {
+      let caption = hydration ?? TranscriptCollectionLoadingCaption()
+      hydration = caption
+      let size = caption.arrange(width: available, traits: traits)
+      if caption.superview == nil { addSubview(caption) }
+      caption.frame = CGRect(
+        x: floor((width - available) / 2), y: height + EmptyTranscriptView.loadingPadding,
+        width: available, height: size)
+      height =
+        caption.frame.maxY + EmptyTranscriptView.loadingPadding
+        + TranscriptTableHeaderView.rowGap(isCLI: false)
+    }
+
+    private func setHistory(_ control: History) {
+      guard control != history else { return }
+      switch history {
+      case .offersOlder: button.removeFromSuperview()
+      case .loading:
+        spinner.stopAnimating()
+        progress.removeFromSuperview()
+      case .none: break
+      }
+      history = control
     }
 
     @objc private func requestPage() {

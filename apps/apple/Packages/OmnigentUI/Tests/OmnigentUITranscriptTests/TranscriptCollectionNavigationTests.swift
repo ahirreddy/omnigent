@@ -223,13 +223,60 @@
       #expect(button.superview === view && progress.superview == nil)
       #expect(button.bounds.width <= view.bounds.width)
       #expect(button.bounds.height > 44)
-      screen.list.semanticContentAttribute = .forceRightToLeft
+      screen.list.traitOverrides.layoutDirection = .rightToLeft
       screen.list.layoutIfNeeded()
       #expect(button.effectiveUserInterfaceLayoutDirection == .rightToLeft)
       conversation.state.rows = []
       conversation.state.revision += 1
       await screen.settle()
       #expect(controller.cellKind(at: 0) == .hosted(.header))
+    }
+
+    @Test(
+      "The initial read hands its native progress header to populated history",
+      arguments: [false, true])
+    func restoringHeader(regular: Bool) async throws {
+      let conversation = collectionSession(turns: 0)
+      let messages = conversation.state.rows
+      conversation.state.rows = []
+      conversation.state.isHydrating = true
+      #expect(
+        !TranscriptCollectionHistoryView.supports(.init(isCLI: true, empty: conversation.state)))
+      #expect(
+        !TranscriptCollectionHistoryView.supports(
+          .init(history: .offersOlder, empty: conversation.state)))
+      let screen = try await collectionScreen(
+        conversation, actions: pagingActions,
+        size: CGSize(width: regular ? 834 : 320, height: 840),
+        layoutWidth: regular ? .regular : .compact)
+      defer { screen.window.close() }
+      let controller = screen.controller
+      let view = try #require(controller.realizedHost(at: 0) as? TranscriptCollectionHistoryView)
+      let indicator = try #require(
+        try screen.window.element("transcript-loading") as? UIActivityIndicatorView)
+      #expect(
+        indicator.isAccessibilityElement
+          && indicator.accessibilityLabel == EmptyTranscriptView.loadingTitle)
+      #expect(indicator.isAnimating)
+      for typeSize in [DynamicTypeSize.large, .accessibility5] {
+        screen.surroundings.typeSize = typeSize
+        await screen.settle()
+        let width = controller.model.width
+        let reference = controller.makeHost()
+        reference.show(
+          controller.model.rows[0], version: controller.model.version(at: 0), width: width)
+        #expect(abs(reference.idealHeight(at: width) - view.idealHeight(at: width)) <= 1)
+        #expect(indicator.frame.width <= width)
+      }
+      conversation.state.isHydrating = false
+      conversation.state.rows = messages
+      conversation.state.hasMoreHistory = true
+      conversation.state.revision += 1
+      await screen.settle()
+      #expect(try screen.window.element("load-older-messages") is UIButton)
+      #expect(indicator.window == nil && !indicator.isAnimating)
+      #expect(controller.realizedHost(at: 0) === view)
+
     }
 
     @Test("Scrolling up reveals Jump to first message and two older pages land together")

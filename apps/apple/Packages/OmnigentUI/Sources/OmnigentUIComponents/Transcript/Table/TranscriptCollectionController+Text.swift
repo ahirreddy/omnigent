@@ -20,7 +20,7 @@
         return .cliText(row.kind)
       }
       if row.kind == .cliFooter, textStyle.cli != nil { return .native(.cliFooter) }
-      if case .header(let header) = row.content, header.historyControl != nil {
+      if case .header(let header) = row.content, TranscriptCollectionHistoryView.supports(header) {
         return .native(.header)
       }
       if case .footer(let footer) = row.content, footer.usesNativeWorkingLine {

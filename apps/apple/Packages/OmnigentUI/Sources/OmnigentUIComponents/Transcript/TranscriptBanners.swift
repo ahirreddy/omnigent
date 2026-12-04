@@ -27,11 +27,15 @@ struct EmptyTranscriptView: View {
     !state.isLoadingHistory && !state.isHydrating && state.turnStartedAt == nil
   }
 
+  static let loadingTitle = "Loading conversation\u{2026}"
+  static let loadingIdentifier = "transcript-loading"
+  static let loadingPadding = Theme.Spacing.section * 2
+
   private var loading: some View {
-    LoadingCaption(title: "Loading conversation\u{2026}")
+    LoadingCaption(title: Self.loadingTitle)
       .frame(maxWidth: .infinity)
-      .padding(.vertical, Theme.Spacing.section * 2)
-      .accessibilityIdentifier("transcript-loading")
+      .padding(.vertical, Self.loadingPadding)
+      .accessibilityIdentifier(Self.loadingIdentifier)
   }
 
   private var content: some View {
