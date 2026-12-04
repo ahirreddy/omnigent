@@ -51,8 +51,8 @@
       #expect(reused.accessibilityActivate())
       #expect(opened == [.session("120")])
 
-      let field = try #require(screen.views(UITextField.self).first)
-      field.becomeFirstResponder()
+      let field = try #require(screen.views(UISearchTextField.self).first)
+      #expect(field.isFirstResponder)
       field.insertText("Release")
       await draw(screen)
       #expect(table.numberOfRows(inSection: 0) == 2)
@@ -63,6 +63,26 @@
       let controller = try #require(table.delegate as? MobilePaletteController)
       controller.tableView(table, performPrimaryActionForRowAt: IndexPath(row: 0, section: 0))
       #expect(opened == [.session("120"), .session("0")])
+    }
+
+    @Test("The native search field keeps marked text while matches change")
+    func composedSearch() async throws {
+      let state = PaletteViewState(scope: "Local", sessions: sessions())
+      let screen = try InProcessWindow(
+        CommandPalette(state: state, commands: [], findsSessions: true) { _ in })
+      defer { screen.close() }
+      await draw(screen)
+      let field = try #require(screen.views(UISearchTextField.self).first)
+      #expect(field.accessibilityIdentifier == "palette-search")
+      field.insertText("Rel")
+      field.setMarkedText("ease", selectedRange: NSRange(location: 4, length: 0))
+      await draw(screen)
+      #expect(field.text(in: try #require(field.markedTextRange)) == "ease")
+      field.unmarkText()
+      await draw(screen)
+      #expect(field.isFirstResponder)
+      #expect(field.text == "Release")
+      #expect(screen.shows("palette-result-s0"))
     }
 
     @Test("Server results share retry and paging actions with the palette")

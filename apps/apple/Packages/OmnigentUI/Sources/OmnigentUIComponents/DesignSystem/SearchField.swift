@@ -55,8 +55,8 @@ struct SearchField {
 
 #if os(macOS)
   extension SearchField: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSSearchField {
-      let view = NSSearchField()
+    func makeNSView(context: Context) -> MacSearchField.Field {
+      let view = MacSearchField.Field()
       view.placeholderString = prompt
       view.delegate = context.coordinator
       view.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -64,7 +64,7 @@ struct SearchField {
       return view
     }
 
-    func updateNSView(_ view: NSSearchField, context: Context) {
+    func updateNSView(_ view: MacSearchField.Field, context: Context) {
       context.coordinator.field = self
       if view.stringValue != text, (view.currentEditor() as? NSTextView)?.hasMarkedText() != true {
         view.stringValue = text
@@ -73,11 +73,7 @@ struct SearchField {
       view.controlSize = Self.controlSize(context.environment.controlSize)
       view.isEnabled = context.environment.isEnabled
       guard isFocused?.wrappedValue == true, view.currentEditor() == nil else { return }
-      // The field may not be in its window yet on the update that asks for the keyboard.
-      Task { @MainActor [weak view] in
-        guard let view, view.currentEditor() == nil, let window = unsafe view.window else { return }
-        window.makeFirstResponder(view)
-      }
+      view.requestFocus()
     }
 
     private static func controlSize(_ size: ControlSize) -> NSControl.ControlSize {
@@ -150,7 +146,7 @@ struct SearchField {
 
     func updateUIView(_ view: UISearchTextField, context: Context) {
       context.coordinator.field = self
-      if view.text != text { view.text = text }
+      if view.text != text, view.markedTextRange == nil { view.text = text }
       if view.placeholder != prompt { view.placeholder = prompt }
       view.isEnabled = context.environment.isEnabled
       guard isFocused?.wrappedValue == true, !view.isFirstResponder else { return }

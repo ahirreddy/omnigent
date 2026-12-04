@@ -85,10 +85,25 @@
       let screen = palette(spy)
       defer { screen.close() }
       screen.settle()
+      let search = try #require(try field(screen) as? NSSearchField)
       try screen.type("inbox")
+      #expect(screen.activeWindow.firstResponder === search.currentEditor())
+      #expect(search.stringValue == "inbox")
       #expect(try screen.shows("Go to Inbox"))
       #expect(try !screen.shows("Alpha"))
       try screen.press(keyCode: 36, characters: "\r")
+      #expect(spy.performed == [.inbox])
+    }
+
+    @Test("Return immediately after an edit uses the new query")
+    func submitBeforeRedraw() throws {
+      let spy = PaletteSpy()
+      let screen = palette(spy)
+      defer { screen.close() }
+      screen.settle()
+      let editor = try #require(try field(screen).currentEditor() as? NSTextView)
+      editor.insertText("inbox", replacementRange: editor.selectedRange())
+      editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
       #expect(spy.performed == [.inbox])
     }
 

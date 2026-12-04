@@ -91,7 +91,7 @@
       try screen.type("rename")
       try screen.press(keyCode: 36, characters: "\r")
       #expect(performed.last == .sessionCommand(source: source, session: "a", id: "rename"))
-      #expect(searches > initial)
+      #expect(searches == initial + "rename".count)
     }
 
     @Test("A verb-first search remembers the verb and requires confirming the chosen action")

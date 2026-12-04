@@ -3,6 +3,14 @@ import SwiftUI
 @Observable
 final class PaletteCursor {
   var id: String?
+  @ObservationIgnored var editedQuery: String?
+
+  /// Both the next draw and a key delivered before it can resolve the new selection.
+  func selectAfterEditing(_ query: String, in results: [PaletteEntry]) {
+    guard editedQuery == query else { return }
+    editedQuery = nil
+    id = results.first(where: \.isEnabled)?.id
+  }
 
   func move(forward: Bool, in results: [PaletteEntry]) {
     let selected = id

@@ -22,7 +22,7 @@ public struct CommandPalette: View {
   @State private var isSearching = false
   @State private var scope: PaletteScope
   @State private var cursor = PaletteCursor()
-  @FocusState private var searchFocused: Bool
+  @State private var searchFocused = true
   @Environment(\.paletteRecentSessions) private var recentSwitch
   @Environment(\.dismiss) private var dismiss
 
@@ -101,30 +101,37 @@ public struct CommandPalette: View {
     let results = sections.flatMap(\.entries)
     let searchContext = (query, scope, page)
     func keyboardResults() -> [PaletteEntry] {
-      searchContext == (query, scope, page) ? results : self.results
+      let current = searchContext == (query, scope, page) ? results : self.results
+      cursor.selectAfterEditing(query, in: current)
+      return current
     }
     return VStack(spacing: 0) {
       HStack(spacing: Theme.Spacing.small) {
         if !parents.isEmpty {
           Button("Back", systemImage: "chevron.backward", action: back).labelStyle(.iconOnly)
             .buttonStyle(.plain).accessibilityIdentifier("palette-back")
-        } else {
-          Image(systemName: "magnifyingglass").accessibilityHidden(true)
         }
-        TextField(
+        SearchField(
           placeholder,
           text: Binding(
             get: { query },
             set: {
               guard query != $0 else { return }
               query = $0
-              resetSelection(self.results)
+              cursor.editedQuery = $0
               searchLimit = PaletteResults.searchPageSize
-            })
+            }), identifier: "palette-search", isFocused: $searchFocused,
+          submit: {
+            if let entry = keyboardResults().first(where: { $0.id == cursor.id }) {
+              activate(entry)
+            }
+          },
+          escape: {
+            if parents.isEmpty { dismiss() } else { back() }
+            return true
+          }
         )
-        .textFieldStyle(.plain)
-        .font(.title3)
-        .focused($searchFocused)
+        .controlSize(.large)
         .onKeyPress(keys: ["[", "]"]) { key in
           guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch != nil,
             key.modifiers == .control
@@ -141,10 +148,6 @@ public struct CommandPalette: View {
           openActions(selected)
           return .handled
         }
-        .onSubmit {
-          if let entry = keyboardResults().first(where: { $0.id == cursor.id }) { activate(entry) }
-        }
-        .accessibilityIdentifier("palette-search")
         Button("Close", systemImage: "xmark") { dismiss() }
           .labelStyle(.iconOnly).buttonStyle(.plain)
           .accessibilityIdentifier("palette-close")
@@ -217,7 +220,6 @@ public struct CommandPalette: View {
     .themeCanvas()
     .presentationDetents([.large])
     .onAppear {
-      searchFocused = true
       cursor.id = results.first(where: \.isEnabled)?.id
     }
     .onChange(of: results) {
@@ -240,6 +242,7 @@ public struct CommandPalette: View {
       guard !Task.isCancelled else { return }
       recentSessions = rows
     }
+    .onChange(of: query) { cursor.selectAfterEditing(query, in: results) }
     .onChange(of: scope) { resetSelection(results) }
     .onKeyPress(.downArrow) {
       cursor.move(forward: true, in: keyboardResults())
@@ -344,6 +347,7 @@ extension CommandPalette {
     parents.append(
       PaletteReturnPoint(
         page: page, query: query, selection: cursor.id, matches: found, limit: searchLimit))
+    cursor.editedQuery = nil
     page = destination
     query = ""
     found = PaletteSearchResults()
@@ -354,6 +358,7 @@ extension CommandPalette {
 
   private func back() {
     guard let previous = parents.popLast() else { return }
+    cursor.editedQuery = nil
     page = previous.page
     query = previous.query
     found = previous.matches
