@@ -13,6 +13,10 @@
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> MacOverviewSheetContent {
+      makeContent(coordinator: context.coordinator)
+    }
+
+    func makeContent(coordinator: Coordinator) -> MacOverviewSheetContent {
       let scroll = MacOverviewScrollView()
       scroll.hasVerticalScroller = true
       scroll.autohidesScrollers = true
@@ -26,25 +30,31 @@
       collection.isSelectable = true
       collection.allowsMultipleSelection = false
       collection.backgroundColors = [.clear]
-      collection.delegate = context.coordinator
+      collection.delegate = coordinator
       collection.register(MacOverviewItem.self, forItemWithIdentifier: MacOverviewItem.reuseID)
       collection.registerForDraggedTypes([Coordinator.dragType])
       collection.setDraggingSourceOperationMask(.move, forLocal: true)
       collection.setDraggingSourceOperationMask([], forLocal: false)
       scroll.documentView = collection
-      context.coordinator.attach(collection)
+      coordinator.attach(collection)
       let content = MacOverviewSheetContent(scroll: scroll)
-      content.search.delegate = context.coordinator
-      content.done.target = context.coordinator
+      content.search.delegate = coordinator
+      content.done.target = coordinator
       content.done.action = #selector(Coordinator.finish)
       return content
     }
 
     func updateNSView(_ content: MacOverviewSheetContent, context: Context) {
-      content.localize(context.environment.locale)
+      show(content, coordinator: context.coordinator, environment: context.environment)
+    }
+
+    func show(
+      _ content: MacOverviewSheetContent, coordinator: Coordinator, environment: EnvironmentValues
+    ) {
+      content.localize(environment.locale)
       content.empty.isHidden =
         !state.tabs.isEmpty || (!state.recentlyClosed.isEmpty && actions.reopenClosed != nil)
-      context.coordinator.update(self, environment: context.environment)
+      coordinator.update(self, environment: environment)
     }
 
     @MainActor

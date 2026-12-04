@@ -1,14 +1,73 @@
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
+  import SwiftUI
   import Testing
 
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
   @MainActor
-  @Suite("Mac tab overview collection")
+  @Suite("Mac tab overview collection", .serialized)
   struct MacTabOverviewCollectionTests {
+    @Observable fileprivate final class WindowTabs {
+      var shown = false
+      var state = TabFixture.pair
+      let spy = TabSpy()
+    }
+
+    private struct Entry: View {
+      let tabs: WindowTabs
+
+      var body: some View {
+        Color.clear.tabOverview(
+          isPresented: Bindable(tabs).shown, state: tabs.state, actions: tabs.spy.actions)
+      }
+    }
+
+    @Test("The attached overview keeps the search, current actions and owning window")
+    func attachedOverview() async throws {
+      let tabs = WindowTabs()
+      let other = WindowTabs()
+      let first = OffscreenWindow(Entry(tabs: tabs), width: 800, height: 600)
+      defer { first.close() }
+      let second = OffscreenWindow(Entry(tabs: other), width: 800, height: 600)
+      defer { second.close() }
+      tabs.shown = true
+      #expect(await first.waitUntil { first.window.attachedSheet != nil })
+      let sheet = try #require(first.window.attachedSheet)
+      let content = try #require(sheet.contentView as? MacOverviewSheetContent)
+      #expect(content.search.currentEditor() != nil)
+      #expect(content.frame.size == NSSize(width: 470, height: 420))
+      #expect(!sheet.styleMask.contains(.resizable))
+      #expect(second.window.attachedSheet == nil)
+
+      let collection = try #require(first.allViews.compactMap { $0 as? NSCollectionView }.first)
+      func card(_ id: String) -> MacOverviewCard? {
+        collection.visibleItems().compactMap { ($0 as? MacOverviewItem)?.card }.first {
+          $0.accessibilityIdentifier() == "tab-overview-row-\(id)"
+        }
+      }
+      #expect(await first.waitUntil { card("one")?.isAccessibilitySelected() == true })
+      try first.type("notes")
+      tabs.state = TabsState(
+        tabs: [TabFixture.tab("notes"), TabFixture.tab("two")], selectedID: "notes")
+      #expect(await first.waitUntil { card("notes") != nil })
+      #expect(content.search.stringValue == "notes")
+      #expect(
+        await first.waitUntil { collection.numberOfItems(inSection: 0) == 2 && card("two") == nil })
+      let notes = try #require(card("notes"))
+      #expect(notes.isAccessibilitySelected())
+      other.shown = true
+      #expect(await second.waitUntil { second.window.attachedSheet != nil })
+      #expect(notes.accessibilityPerformPress())
+      #expect(await first.waitUntil { !tabs.shown && first.window.attachedSheet == nil })
+      #expect(tabs.spy.calls == ["select notes"] && other.spy.calls.isEmpty)
+      #expect(other.shown && second.window.attachedSheet != nil)
+      try second.press(keyCode: 53, characters: "\u{1b}")
+      #expect(await second.waitUntil { !other.shown && second.window.attachedSheet == nil })
+    }
+
     @Test("Filtered tabs and recently closed entries have stable, separate identities")
     func sections() {
       var newest = TabFixture.tab("one")

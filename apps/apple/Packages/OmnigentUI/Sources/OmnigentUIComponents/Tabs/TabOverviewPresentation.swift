@@ -2,6 +2,8 @@ public import SwiftUI
 
 #if os(iOS)
   import UIKit
+#elseif os(macOS)
+  import AppKit
 #endif
 
 extension View {
@@ -87,8 +89,20 @@ struct TabOverviewPresentation: ViewModifier {
 
   #else
     func body(content: Content) -> some View {
-      content.sheet(isPresented: $isPresented) {
-        TabOverviewSheet(state: state, actions: actions) { isPresented = false }
+      content.background {
+        if isPresented {
+          let overview = MacTabOverviewCollection(state: state, actions: actions) {
+            isPresented = false
+          }
+          MacAttachedPanel { _ in
+            MacTabOverviewPanel(overview)
+          } update: { panel, environment in
+            overview.show(panel.overview, coordinator: panel.coordinator, environment: environment)
+          } dismissed: {
+            isPresented = false
+          }
+          .frame(width: 0, height: 0)
+        }
       }
     }
   #endif
@@ -126,5 +140,31 @@ struct TabOverviewPresentation: ViewModifier {
         reference.window = window
       }
     }
+  }
+#endif
+
+#if os(macOS)
+  /// The window's Show All Tabs sheet, backed directly by its searchable AppKit collection.
+  final class MacTabOverviewPanel: NSPanel {
+    let coordinator: MacTabOverviewCollection.Coordinator
+    let overview: MacOverviewSheetContent
+
+    init(_ source: MacTabOverviewCollection) {
+      coordinator = source.makeCoordinator()
+      overview = source.makeContent(coordinator: coordinator)
+      let size = NSSize(width: 470, height: 420)
+      super.init(
+        contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .docModalWindow],
+        backing: .buffered, defer: false)
+      isReleasedWhenClosed = false
+      isRestorable = false
+      contentView = overview
+      // The first collection snapshot needs the viewport width to lay out its cards.
+      overview.layoutSubtreeIfNeeded()
+      defaultButtonCell = overview.done.cell as? NSButtonCell
+      initialFirstResponder = overview.search
+    }
+
+    override func cancelOperation(_ sender: Any?) { sheetParent?.endSheet(self) }
   }
 #endif
