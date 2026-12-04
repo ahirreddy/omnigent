@@ -56,6 +56,12 @@
         let target = math ?? TranscriptTableMathView(frame: .zero)
         target.show(equation, piece: piece, width: width, tint: style.palette?.text)
         view = target
+      } else if let shown, let image = TranscriptTableImageView.Image(block) {
+        let target = kept as? TranscriptTableImageView ?? TranscriptTableImageView(frame: .zero)
+        target.show(
+          image, key: .init(row: shown.id, version: shown.version, piece: piece), width: width,
+          style: style)
+        view = target
       } else if let shown,
         let diagram = diagramView(block, piece: piece, shown: shown, width: width, kept: kept)
       {

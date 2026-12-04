@@ -8,6 +8,7 @@
   @MainActor
   final class TranscriptTableTextStyle {
     let environment: TranscriptTableEnvironment
+    let markdownImages = TranscriptTableImageSizes()
     let streaming = TranscriptTableStreamingText()
     private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
     private(set) var style: MessageTextStyle?
@@ -50,6 +51,7 @@
     @discardableResult
     func refresh() -> Bool {
       guard let values = environment.values else { return false }
+      let imageScopeChanged = markdownImages.refreshScope(values)
       let appearance = values.transcriptAppearance
       var reading = values
       reading.typeRamp = TypeRamp(body: CGFloat(appearance.chatFontSize))
@@ -66,7 +68,7 @@
       let bubble = NSColor(Color(ThemeColor.userBubble.resolve(in: values).resolve(in: values)))
       let labelSize = values.typeRamp.body
       guard
-        style != self.style || isEnabled != self.isEnabled
+        imageScopeChanged || style != self.style || isEnabled != self.isEnabled
           || values.attachmentPreviews !== previews || values.isEnabled != controlsEnabled
           || canOpenAttachments != self.canOpenAttachments
           || increasedContrast != self.increasedContrast

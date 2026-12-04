@@ -10,12 +10,14 @@
     ///   - message: The message.
     ///   - style: The style text cells draw in.
     ///   - width: The table's width.
+    ///   - version: The row content version used to size any retained Markdown images.
     ///   - blockHeight: A block's height at a width, for blocks only SwiftUI draws.
     ///   - accessorySize: A part beside the text's size, offered a width, for message
     ///     `rowID`; `nil` measures each in a view of its own.
     /// - Returns: The height; `nil` before the style is known.
     static func measuredHeight(
       of message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat,
+      version: Int = 0,
       blockHeight: (MarkdownBlock, Int, CGFloat) -> CGFloat,
       accessorySize: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)? = nil
     ) -> CGFloat? {
@@ -47,6 +49,9 @@
             let height =
               equation?.height(width: textWidth, scroller: NSScroller.preferredScrollerStyle)
               ?? MacMermaidCard.cachedHeight(for: block, style: style, width: textWidth)
+              ?? style.markdownImages.height(
+                for: block, key: .init(row: message.row.id, version: version, piece: piece.id),
+                width: textWidth, environment: style.environment)
               ?? blockHeight(block, piece.id, textWidth)
             return CGSize(width: textWidth, height: height)
           }

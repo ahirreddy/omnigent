@@ -200,7 +200,8 @@
           return measureKeeping(index)
         }
         if let height = TranscriptTableTextCell.measuredHeight(
-          of: message, style: textStyle, width: model.width, blockHeight: measuredBlockHeight,
+          of: message, style: textStyle, width: model.width, version: model.version(at: index),
+          blockHeight: measuredBlockHeight,
           accessorySize: measuredAccessorySize)
         {
           measurements += 1

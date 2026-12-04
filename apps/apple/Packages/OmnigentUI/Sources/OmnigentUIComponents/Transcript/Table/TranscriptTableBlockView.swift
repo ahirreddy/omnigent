@@ -10,12 +10,15 @@
     var width: CGFloat
     let environment: TranscriptTableEnvironment
     var gridMeasurement: MacMarkdownTable.Measurement?
+    var imageFailure: String?
     var mermaid: MermaidBlockView?
 
     var body: some View {
       let values = environment.values
       Group {
-        if let mermaid {
+        if let imageFailure, case .image(let source, let alt) = block {
+          MarkdownImageView(source: source, alt: alt, failure: imageFailure)
+        } else if let mermaid {
           mermaid
         } else if case .table(let table) = block {
           MarkdownTableBlock(table: table, measurement: gridMeasurement)
@@ -129,10 +132,13 @@
     }
 
     /// Shows piece `piece`'s `block` at `width`, unless it shows it already.
-    func show(_ block: MarkdownBlock, piece: Int, width: CGFloat, mermaid: MermaidBlockView? = nil)
-    {
+    func show(
+      _ block: MarkdownBlock, piece: Int, width: CGFloat, mermaid: MermaidBlockView? = nil,
+      imageFailure: String? = nil
+    ) {
       guard
-        block != rootView.block || width != rootView.width || piece != self.piece
+        imageFailure != rootView.imageFailure || block != rootView.block || width != rootView.width
+          || piece != self.piece
           || mermaid?.presentation?.key != rootView.mermaid?.presentation?.key
           || mermaid?.presentation?.showsCode != rootView.mermaid?.presentation?.showsCode
       else {
@@ -140,7 +146,8 @@
       }
       self.piece = piece
       var root = TranscriptTableBlockRoot(
-        block: block, width: width, environment: rootView.environment, mermaid: mermaid)
+        block: block, width: width, environment: rootView.environment, imageFailure: imageFailure,
+        mermaid: mermaid)
       if case .table = block {
         root.gridMeasurement = rootView.gridMeasurement ?? MacMarkdownTable.Measurement()
       }

@@ -79,8 +79,7 @@
       if photo?.image !== next?.image {
         preview.cancelPress()
         save.cancelPress()
-        if let sheet { sheet.sheetParent?.endSheet(sheet) }
-        self.sheet = nil
+        closePreview()
         preview.image = next?.image
         needsLayout = true
       }
@@ -108,6 +107,11 @@
       let saveWidth = min(bounds.width, Self.saveWidth)
       save.frame = CGRect(
         x: rightToLeft ? 0 : bounds.width - saveWidth, y: 0, width: saveWidth, height: 28)
+    }
+
+    func closePreview() {
+      if let sheet { sheet.sheetParent?.endSheet(sheet) }
+      sheet = nil
     }
 
     @objc private func enlarge() {

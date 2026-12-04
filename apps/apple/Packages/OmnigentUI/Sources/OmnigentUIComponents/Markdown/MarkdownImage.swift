@@ -78,11 +78,14 @@ nonisolated enum MarkdownImageError: LocalizedError {
 struct MarkdownImageView: View {
   let source: String
   let alt: String
+  var failure: String?
   @Environment(\.workspaceFileLinks) private var viewer
   @Environment(\.workspaceImageLinks) private var links
 
   var body: some View {
-    if let attachment = PullRequestMarkdownAttachment(source) {
+    if let failure {
+      unavailable(failure)
+    } else if let attachment = PullRequestMarkdownAttachment(source) {
       PullRequestMarkdownImage(attachment: attachment, alt: alt)
     } else {
       localImage
@@ -91,28 +94,32 @@ struct MarkdownImageView: View {
 
   private var localImage: some View {
     LoadedImageView(
-      id: links?.imageKey(source) ?? source, alt: alt, suggestedName: savedName, load: load
-    ) { reason in
-      if let viewer, viewer === links, let path = savedName,
-        WorkspacePaths.isFileDestination(source),
-        let target = viewer.imageTarget(path)
-      {
-        Button {
-          viewer.open(target)
-        } label: {
-          imageLabel(URL(filePath: target.path).lastPathComponent)
-        }
-        .buttonStyle(.plain)
-        .help(reason)
-        .accessibilityLabel("Open \(target.path)")
-        .accessibilityIdentifier("chat-image-open-file")
-      } else {
-        imageLabel(alt.isEmpty ? "Image" : alt)
-          .help(reason)
-          .accessibilityLabel("\(alt.isEmpty ? "Image" : alt), not shown: \(reason)")
-      }
-    }
+      id: links?.imageKey(source) ?? source, alt: alt,
+      suggestedName: MarkdownImageSource(source)?.suggestedName,
+      load: { try await MarkdownImageSource.read(source, using: links) }, unavailable: unavailable
+    )
     .id(links.map(ObjectIdentifier.init))
+  }
+
+  @ViewBuilder private func unavailable(_ reason: String) -> some View {
+    if let viewer, viewer === links, let path = MarkdownImageSource(source)?.suggestedName,
+      WorkspacePaths.isFileDestination(source),
+      let target = viewer.imageTarget(path)
+    {
+      Button {
+        viewer.open(target)
+      } label: {
+        imageLabel(URL(filePath: target.path).lastPathComponent)
+      }
+      .buttonStyle(.plain)
+      .help(reason)
+      .accessibilityLabel("Open \(target.path)")
+      .accessibilityIdentifier("chat-image-open-file")
+    } else {
+      imageLabel(alt.isEmpty ? "Image" : alt)
+        .help(reason)
+        .accessibilityLabel("\(alt.isEmpty ? "Image" : alt), not shown: \(reason)")
+    }
   }
 
   private func imageLabel(_ title: String) -> some View {
@@ -124,14 +131,20 @@ struct MarkdownImageView: View {
       .background(ThemeColor.hover, in: .rect(cornerRadius: Theme.Radius.small))
   }
 
-  private var savedName: String? {
-    if case .workspace(let path) = MarkdownImageSource(source) { return path }
+}
+
+// The session-scoped byte reader shared by hosted Markdown and retained transcript images.
+extension MarkdownImageSource {
+  var suggestedName: String? {
+    if case .workspace(let path) = self { return path }
     return nil
   }
 
-  private func load() async throws -> Data {
-    switch MarkdownImageSource(source) {
-    case .data(_, let base64): return try await MarkdownImageSource.decode(base64)
+  @MainActor static func read(_ source: String, using links: WorkspaceFileLinks?) async throws
+    -> Data
+  {
+    switch Self(source) {
+    case .data(_, let base64): return try await Self.decode(base64)
     case .workspace(let path):
       guard let links, links.readsImages else { throw MarkdownImageError.unavailable }
       return try await links.image(at: path)
