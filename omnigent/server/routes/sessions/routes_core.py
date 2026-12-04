@@ -3472,6 +3472,9 @@ def register_core_routes(
             nonlocal last_send_monotonic
             if watched:
                 items = await _fetch_watched_items(watched, user_id)
+                if not items and len(last_sent) > 1:
+                    # Confirm a complete loss of previously visible rows before publishing it.
+                    items = await _fetch_watched_items(watched, user_id)
                 current = {item["id"]: item for item in items}
                 changed = [dump for cid, dump in current.items() if last_sent.get(cid) != dump]
                 # Removed = a still-watched id that no longer resolves (lost

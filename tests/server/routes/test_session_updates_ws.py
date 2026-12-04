@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import omnigent.server.routes.sessions as sessions_routes
+from omnigent.entities import Conversation, SessionPermission
 from omnigent.server.auth import LEVEL_OWNER, LEVEL_READ, UnifiedAuthProvider
 from omnigent.server.routes.sessions import SessionLiveness, create_sessions_router
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
@@ -98,6 +99,7 @@ def comment_store(db_uri: str) -> SqlAlchemyCommentStore:
 
 @pytest.fixture
 def app(
+    request: pytest.FixtureRequest,
     stores: tuple[SqlAlchemyConversationStore, SqlAlchemyAgentStore, SqlAlchemyPermissionStore],
     liveness_state: dict[str, SessionLiveness],
     comment_store: SqlAlchemyCommentStore,
@@ -115,13 +117,14 @@ def app(
             for sid in ids
         }
 
+    local = getattr(request, "param", None) == "local"
     app = FastAPI()
     app.include_router(
         create_sessions_router(
             conversation_store=conversation_store,
             agent_store=agent_store,
-            auth_provider=UnifiedAuthProvider(source="header"),
-            permission_store=permission_store,
+            auth_provider=None if local else UnifiedAuthProvider(source="header"),
+            permission_store=None if local else permission_store,
             liveness_lookup=_liveness_lookup,
             comment_store=comment_store,
         ),
@@ -516,6 +519,81 @@ def test_delete_pushes_removed_frame(app: FastAPI, stores, fast_rescan: None) ->
         assert next(frame["ids"] for frame in frames if frame["type"] == "removed") == [s1]
         snapshot = next(frame for frame in frames if frame["type"] == "snapshot")
         assert [item["id"] for item in snapshot["items"]] == [s2]
+
+
+@pytest.mark.parametrize(
+    ("revoked_count", "fail_confirmation"), [(1, False), (1, True), (2, False)]
+)
+def test_confirm_empty_rescan_before_removing_every_watched_row(
+    app: FastAPI,
+    stores,
+    fast_rescan: None,
+    monkeypatch: pytest.MonkeyPatch,
+    revoked_count: int,
+    fail_confirmation: bool,
+) -> None:
+    """Confirm the actual access loss, even when its first confirmation raises."""
+    permissions = stores[2]
+    visible = [_seed_session(stores, owner=ALICE, title=title) for title in ("first", "second")]
+    private = _seed_session(stores, owner=BOB, title="private")
+    load = permissions.list_for_sessions
+    scans = 0
+
+    def read_grants(ids: list[str]) -> dict[str, list[SessionPermission]]:
+        nonlocal scans
+        scans += 1
+        if scans == 2:
+            # The first read populated the snapshot. Revoke access on the first rescan.
+            for session_id in visible[:revoked_count]:
+                permissions.revoke(ALICE, session_id)
+            if revoked_count < len(visible):
+                return {}
+        if scans == 3 and fail_confirmation:
+            raise RuntimeError("confirmation read failed")
+        return load(ids)
+
+    monkeypatch.setattr(permissions, "list_for_sessions", read_grants)
+    with TestClient(app).websocket_connect(
+        "/v1/sessions/updates",
+        headers={"X-Forwarded-Email": ALICE},
+    ) as ws:
+        ws.send_json({"type": "watch", "session_ids": [*visible, private]})
+        snapshot = _recv_until(ws, {"snapshot"})
+        assert [item["id"] for item in snapshot["items"]] == visible
+        frame = _recv_until(ws, {"changed", "removed"})
+        assert frame["type"] == "removed"
+        assert frame["ids"] == visible[:revoked_count]
+        assert scans >= (4 if fail_confirmation else 3)
+
+
+@pytest.mark.parametrize("app", ["local"], indirect=True)
+def test_local_empty_conversation_scan_retains_visible_rows(
+    app: FastAPI,
+    stores,
+    fast_rescan: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conversations = stores[0]
+    visible = [_seed_session(stores, owner=ALICE, title=title) for title in ("first", "second")]
+    load = conversations.get_conversations
+    scans = 0
+
+    def read_rows(ids: list[str]) -> dict[str, Conversation]:
+        nonlocal scans
+        scans += 1
+        return {} if scans == 2 else load(ids)
+
+    monkeypatch.setattr(conversations, "get_conversations", read_rows)
+    with TestClient(app).websocket_connect("/v1/sessions/updates") as ws:
+        ws.send_json({"type": "watch", "session_ids": visible})
+        snapshot = _recv_until(ws, {"snapshot"})
+        assert [item["id"] for item in snapshot["items"]] == visible
+        conversations.update_conversation(visible[0], title="updated")
+        frame = _recv_until(ws, {"changed", "removed"})
+        assert frame["type"] == "changed"
+        assert [(item["id"], item["title"]) for item in frame["items"]] == [
+            (visible[0], "updated")
+        ]
 
 
 def test_other_users_session_is_not_visible(app: FastAPI, stores, fast_rescan: None) -> None:
