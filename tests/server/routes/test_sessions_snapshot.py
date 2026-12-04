@@ -327,15 +327,13 @@ async def test_session_snapshot_uses_child_spec_metadata(
 
     class _AgentCache:
         @staticmethod
-        def load_spec(agent_id: str, bundle_location: str, *, expand_env: bool = False) -> Any:
-            return _AgentCache.load(agent_id, bundle_location, expand_env=expand_env).spec
-
-        @staticmethod
-        def load(agent_id: str, bundle_location: str, *, expand_env: bool = False) -> Any:
+        def load_spec(
+            agent_id: str, bundle_location: str, *, expand_env: bool = False
+        ) -> AgentSpec:
             assert (agent_id, bundle_location) == ("ag_advisor", "bundle")
             cache_loads.append(expand_env)
             cache_loads_on_loop.append(threading.get_ident() == event_loop_thread)
-            return type("LoadedAgent", (), {"spec": parent_spec})()
+            return parent_spec
 
     monkeypatch.setattr("omnigent.runtime.get_runner_client", lambda: None)
     monkeypatch.setattr("omnigent.runtime.get_runner_router", lambda: None)

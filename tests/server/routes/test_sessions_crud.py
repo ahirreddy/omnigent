@@ -239,7 +239,7 @@ async def test_list_sessions_after_create(
 async def test_list_sessions_overlaps_independent_cold_bundles(
     client: httpx.AsyncClient, db_uri: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Distinct cold bundles load together while each session retains its own harness."""
+    """A restored conversation and overlapping sidebar pages share cold agent bundles."""
     from threading import Barrier
 
     from omnigent.stores.artifact_store.local import LocalArtifactStore
@@ -271,18 +271,34 @@ async def test_list_sessions_overlaps_independent_cold_bundles(
     expected[conversations.create_conversation(agent_id=missing_agent).id] = None
 
     readers = Barrier(2, timeout=5)
+    snapshot_read_started = asyncio.Event()
+    loop = asyncio.get_running_loop()
     reads: list[str] = []
     original_get = LocalArtifactStore.get
 
     def read(store: LocalArtifactStore, key: str) -> bytes:
         reads.append(key)
+        if key == "claude-sdk":
+            loop.call_soon_threadsafe(snapshot_read_started.set)
         if key != "missing":
             readers.wait()
         return original_get(store, key)
 
     monkeypatch.setattr(LocalArtifactStore, "get", read)
     page = "/v1/sessions?visibility=all&kind=any"
-    responses = await asyncio.gather(client.get(page), client.get(page))
+
+    async def sidebar_page() -> httpx.Response:
+        await asyncio.wait_for(snapshot_read_started.wait(), timeout=5)
+        return await client.get(page)
+
+    selected = next(session for session, harness in expected.items() if harness == "claude-sdk")
+    snapshot, *responses = await asyncio.gather(
+        client.get(f"/v1/sessions/{selected}", params={"include_items": "false"}),
+        sidebar_page(),
+        sidebar_page(),
+    )
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["harness"] == snapshot.json()["agent_name"] == "claude-sdk"
     for response in responses:
         assert response.status_code == 200, response.text
         assert {row["id"]: row.get("harness") for row in response.json()["data"]} == expected

@@ -141,9 +141,10 @@ class AgentCache:
         """
         cached = self._specs.get(agent_id)
         if cached is not None and cached[0] == bundle_location:
+            self._check_cached_handlers(cached[1], expand_env=expand_env)
             return cached[1]
 
-        # Overlapping sidebar pages can ask for the same cold bundle at once.
+        # A session snapshot and its sidebar pages can request the same cold bundle.
         key = (agent_id, bundle_location, expand_env)
         read: Future[AgentSpec] = Future()
         with self._pending_specs_lock:

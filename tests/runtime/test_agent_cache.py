@@ -1109,6 +1109,8 @@ def test_memory_hit_revalidates_handler_for_tenant_load(
 
     with pytest.raises(OmnigentError, match="not a registered policy handler"):
         agent_cache.load("handler-warm", loc, expand_env=False)
+    with pytest.raises(OmnigentError, match="not a registered policy handler"):
+        agent_cache.load_spec("handler-warm", loc, expand_env=False)
 
 
 def test_operator_bundle_keeps_custom_handler(

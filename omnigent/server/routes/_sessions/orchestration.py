@@ -15903,19 +15903,16 @@ async def _get_session_snapshot(
             if agent is not None:
                 agent_name = agent.name
                 if agent.bundle_location is not None:
-                    # Offload to a worker thread: on a cold cache this fetches
-                    # the bundle from the artifact store and parses the spec —
-                    # blocking IO that would otherwise stall the single-worker
-                    # event loop on every page-load snapshot.
-                    loaded = await asyncio.to_thread(
-                        agent_cache.load,
+                    # A cold snapshot can share its bundle read with the sidebar.
+                    spec = await asyncio.to_thread(
+                        agent_cache.load_spec,
                         agent.id,
                         agent.bundle_location,
                         expand_env=agent.operator_authored,
                     )
-                    resolved_spec: AgentSpec | None = loaded.spec
+                    resolved_spec: AgentSpec | None = spec
                     if conv.sub_agent_name:
-                        _sub_spec = _find_spec_by_name(loaded.spec, conv.sub_agent_name)
+                        _sub_spec = _find_spec_by_name(spec, conv.sub_agent_name)
                         if _sub_spec is None:
                             # Unresolvable sub_agent_name — fall back to parent spec. A native
                             # sub-agent (e.g. Claude Code's general-purpose) is named by the
