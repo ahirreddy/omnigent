@@ -202,7 +202,9 @@ struct TabPersistenceTests {
     #expect(reader.claim(window: UUID(), server: server) == nil, "the closed window is gone")
     #expect(reader.savedTabs(session: "s", server: server, for: UUID())?.tabs.count == 2)
   }
+}
 
+extension TabPersistenceTests {
   @Test("Debounced saves land after the interval")
   func debounce() async throws {
     let folder = directory()
@@ -221,6 +223,32 @@ struct TabPersistenceTests {
       saved = TabPersistence(directory: folder).claim(window: window, server: server)
     }
     #expect(saved == .usage, "the debounced save never landed")
+  }
+
+  @Test("A page change during an autosave survives an immediate lifecycle flush")
+  func flushDuringAutosave() async throws {
+    let folder = directory()
+    defer { remove(folder) }
+    let (started, signal) = AsyncStream<Bool>.makeStream()
+    let resume = DispatchSemaphore(value: 0)
+    let store = TabPersistence(directory: folder, debounce: .milliseconds(1)) { file, url in
+      if file.windows.first?.page == .inbox {
+        signal.yield(Thread.isMainThread)
+        guard resume.wait(timeout: .now() + 5) == .success else { throw CocoaError(.userCancelled) }
+      }
+      try file.write(to: url)
+    }
+    let window = UUID()
+    var page = SidebarDestination.inbox
+    store.register(window: window, server: server) { TabWindowState(page: page) }
+    var starts = started.makeAsyncIterator()
+    #expect(await starts.next() == false)
+    page = .usage
+    store.scheduleSave(server: server)
+    resume.signal()
+    store.flush()
+    #expect(store.issue == nil)
+    #expect(TabPersistence(directory: folder).claim(window: window, server: server) == .usage)
   }
 
   @Test("Format-1 windows are grouped by session, an unknown tab skipped and reported")

@@ -26,6 +26,12 @@ nonisolated struct TabFile: Codable, Sendable {
     case version, server, windows, sessions, adoptedLegacy
   }
 
+  func write(to url: URL) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONEncoder.tabs.encode(self).write(to: url, options: .atomic)
+  }
+
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     adoptedLegacy = try container.decodeIfPresent(Bool.self, forKey: .adoptedLegacy) ?? false
@@ -247,7 +253,7 @@ nonisolated private struct LenientTab: Decodable {
   }
 }
 
-extension JSONEncoder {
+nonisolated extension JSONEncoder {
   static var tabs: JSONEncoder {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

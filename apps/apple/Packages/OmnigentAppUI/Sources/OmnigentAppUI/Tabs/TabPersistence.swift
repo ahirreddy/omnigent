@@ -70,6 +70,10 @@ public final class TabPersistence {
 
   @ObservationIgnored private let directory: URL
   @ObservationIgnored private let debounce: Duration
+  typealias Write = @Sendable (TabFile, URL) throws -> Void
+  @ObservationIgnored private let persist: Write
+  @ObservationIgnored private let writer = DispatchQueue(
+    label: "ai.omnigent.tabs.writer", qos: .utility)
   @ObservationIgnored private let launch = UUID()
   @ObservationIgnored var files: [String: TabFile] = [:]
   @ObservationIgnored private var unreadable: Set<String> = []
@@ -87,34 +91,15 @@ public final class TabPersistence {
   /// none (just the chat), so an older copy in another window never wins.
   @ObservationIgnored private var mergedAt: [String: Date] = [:]
 
-  /// Creates the store.
-  /// - Parameters:
-  ///   - directory: Where the per-server files go.
-  ///   - debounce: How long changes collect before a write.
-  public init(directory: URL, debounce: Duration = .milliseconds(400)) {
+  /// Saves per-server files in `directory` after changes settle for `debounce`.
+  public convenience init(directory: URL, debounce: Duration = .milliseconds(400)) {
+    self.init(directory: directory, debounce: debounce) { try $0.write(to: $1) }
+  }
+
+  init(directory: URL, debounce: Duration, persist: @escaping Write) {
     self.directory = directory
     self.debounce = debounce
-  }
-
-  /// The store under `Application Support/<bundle id>`.
-  /// - Parameters:
-  ///   - bundleID: The app's bundle id.
-  ///   - isDemo: The app runs the offline demo server.
-  /// - Returns: The store.
-  /// - Throws: When Application Support cannot be located.
-  public static func applicationSupport(bundleID: String, isDemo: Bool = false) throws
-    -> TabPersistence
-  {
-    let base = try FileManager.default.url(
-      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-    return TabPersistence(directory: directory(in: base, bundleID: bundleID, isDemo: isDemo))
-  }
-
-  /// `<base>/<bundle id>/Tabs`, or `Demo Tabs` for the demo: its server URL is the local
-  /// server's, whose saved tabs it must neither restore nor overwrite.
-  static func directory(in base: URL, bundleID: String, isDemo: Bool) -> URL {
-    base.appending(path: bundleID, directoryHint: .isDirectory)
-      .appending(path: isDemo ? "Demo Tabs" : "Tabs", directoryHint: .isDirectory)
+    self.persist = persist
   }
 
   /// Claims a saved window for `window` on `server`: its own record if there is one, otherwise
@@ -258,7 +243,21 @@ public final class TabPersistence {
         // Cancelled by a newer change, which schedules its own write.
         return
       }
-      self?.write(key, server: server)
+      guard let self, !Task.isCancelled else { return }
+      guard let snapshot = snapshotForWrite(key, server: server) else {
+        pending[key] = nil
+        return
+      }
+      let url = fileURL(key)
+      let result = await withCheckedContinuation { continuation in
+        writer.async { [persist] in
+          continuation.resume(returning: Result { try persist(snapshot.file, url) })
+        }
+      }
+      // A newer save or lifecycle flush owns the result for this account.
+      guard !Task.isCancelled else { return }
+      pending[key] = nil
+      didWrite(result, complete: snapshot.complete)
     }
     pending[key] = (server, task)
   }
@@ -275,14 +274,11 @@ public final class TabPersistence {
 
   /// Writes every pending change now, for example when the app quits or moves to the background.
   public func flush() {
-    for (key, entry) in pending {
-      entry.task.cancel()
-      write(key, server: entry.server)
-    }
-    pending = [:]
+    for (key, entry) in pending { write(key, server: entry.server) }
   }
+}
 
-  // MARK: Files
+extension TabPersistence {
 
   func load(_ key: String, server: String) -> TabFile? {
     if let file = files[key] { return file }
@@ -311,8 +307,16 @@ public final class TabPersistence {
   }
 
   private func write(_ key: String, server: String) {
-    pending[key] = nil
-    guard !unreadable.contains(key), var file = load(key, server: server) else { return }
+    pending.removeValue(forKey: key)?.task.cancel()
+    guard let snapshot = snapshotForWrite(key, server: server) else { return }
+    let url = fileURL(key)
+    // The final snapshot must reach disk after any autosave already submitted.
+    let result = writer.sync { [persist] in Result { try persist(snapshot.file, url) } }
+    didWrite(result, complete: snapshot.complete)
+  }
+
+  private func snapshotForWrite(_ key: String, server: String) -> (file: TabFile, complete: Bool)? {
+    guard !unreadable.contains(key), var file = load(key, server: server) else { return nil }
     let now = Date()
     var complete = true
     for (window, provider) in providers[key] ?? [:] {
@@ -346,12 +350,14 @@ public final class TabPersistence {
     }
     file.version = Self.version
     files[key] = file
-    do {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let data = try JSONEncoder.tabs.encode(file)
-      try data.write(to: fileURL(key), options: .atomic)
+    return (file, complete)
+  }
+
+  private func didWrite(_ result: Result<Void, any Error>, complete: Bool) {
+    switch result {
+    case .success:
       if complete, issueIsFromSaving { issue = nil }
-    } catch {
+    case .failure(let error):
       report("Tabs could not be saved: \(error.localizedDescription)", saving: true)
     }
   }
@@ -389,5 +395,4 @@ public final class TabPersistence {
   func fileURL(_ key: String) -> URL {
     directory.appending(path: "\(key).json", directoryHint: .notDirectory)
   }
-
 }
