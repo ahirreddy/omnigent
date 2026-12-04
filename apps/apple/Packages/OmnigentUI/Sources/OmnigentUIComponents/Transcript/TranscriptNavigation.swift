@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// Where previous and next user message go, from the rows on screen (web `UserMessageNav`).
@@ -161,16 +162,82 @@ struct MessageNavigationKeys: ViewModifier {
   }
 }
 
-/// Where the reader is, for the jump-to-top pill: kept out of view state so scrolling does not
-/// re-render anything until the pill's visibility changes.
+/// The reader's own scrolling and pointer position control the transient jump-to-top button.
 @MainActor
-private final class ScrollTopTracker {
-  var lastOffset: CGFloat = 0
-  var isScrolling = false
-  /// The latest scroll up, which the pill stays for ``JumpToTopReveal/scrollReveal`` after.
-  var lastRevealAt = ContinuousClock.now
-  /// One wait for a whole run of scrolls up: each moves the wait's end, not the task.
-  var hideTask: Task<Void, Never>?
+@Observable
+final class ScrollTopTracker {
+  @ObservationIgnored private var lastOffset: CGFloat = 0
+  @ObservationIgnored private var isScrolling = false
+  @ObservationIgnored private var lastRevealAt = ContinuousClock.now
+  @ObservationIgnored private var hideTask: Task<Void, Never>?
+  private var isHovering = false
+  private var scrolledUp = false
+  private var isAtTop = true
+
+  func isShown(hasMoreHistory: Bool) -> Bool {
+    (isHovering || scrolledUp) && (hasMoreHistory || !isAtTop)
+  }
+
+  func hover(_ hovering: Bool) {
+    guard hovering != isHovering else { return }
+    if hovering { updateIsAtTop() }
+    isHovering = hovering
+  }
+
+  func phaseChanged(_ scrolling: Bool) {
+    isScrolling = scrolling
+    if !scrolling { updateIsAtTop() }
+  }
+
+  /// Reveals the pill while the reader scrolls up, and hides it once they stop or turn back.
+  func scrolled(to offset: CGFloat) {
+    let delta = offset - lastOffset
+    lastOffset = offset
+    // A layout pass moved the offset, not the reader: no state, so no further pass.
+    guard isScrolling else { return }
+    let atTop = updateIsAtTop()
+    switch ScrollTopReveal.change(delta: delta, isAtTop: atTop, isRevealed: scrolledUp) {
+    case .reveal:
+      if !scrolledUp { scrolledUp = true }
+      lastRevealAt = .now
+      if hideTask == nil { hideTask = Task { await hideOnceStill() } }
+    case .hide:
+      hideTask?.cancel()
+      hideTask = nil
+      scrolledUp = false
+    case .unchanged:
+      break
+    }
+  }
+
+  /// Hides the pill ``scrollReveal`` after the latest scroll up, waiting on while scrolls up
+  /// during the wait move its end.
+  private func hideOnceStill() async {
+    var since = lastRevealAt
+    var end = since + Theme.Timing.pause(JumpToTopReveal.scrollReveal)
+    while end > .now {
+      do {
+        try await Task.sleep(until: end, clock: .continuous)
+      } catch {
+        return  // The reader turned back down, which hid the pill already.
+      }
+      guard lastRevealAt != since else { break }
+      since = lastRevealAt
+      end = since + Theme.Timing.pause(JumpToTopReveal.scrollReveal)
+    }
+    hideTask = nil
+    scrolledUp = false
+  }
+
+  /// Reads the last offset into ``isAtTop``: while scrolling, when a scroll ends, and when the
+  /// pointer reaches the top band.
+  /// - Returns: Whether the transcript is at its top.
+  @discardableResult
+  private func updateIsAtTop() -> Bool {
+    let atTop = ScrollTopReveal.isAtTop(lastOffset, wasAtTop: isAtTop)
+    if atTop != isAtTop { isAtTop = atTop }
+    return atTop
+  }
 }
 
 /// What a scroll does to the "Jump to top" pill. Only the reader's own scrolling (or a jump)
@@ -203,9 +270,6 @@ struct JumpToTopReveal: ViewModifier {
   let jump: () -> Void
   /// The table transcript's scrolls, which no SwiftUI scroll view reports.
   var feed: TranscriptScrollFeed?
-  @State private var isHovering = false
-  @State private var scrolledUp = false
-  @State private var isAtTop = true
   @State private var tracker = ScrollTopTracker()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -214,14 +278,11 @@ struct JumpToTopReveal: ViewModifier {
   /// How long the pill stays after the reader stops scrolling up.
   static let scrollReveal: Duration = .seconds(2)
 
-  private var isShown: Bool { (isHovering || scrolledUp) && (hasMoreHistory || !isAtTop) }
+  private var isShown: Bool { tracker.isShown(hasMoreHistory: hasMoreHistory) }
 
   func body(content: Content) -> some View {
-    feed?.offsetChanged = { scrolled(to: $0) }
-    feed?.scrollPhaseChanged = { isScrolling in
-      tracker.isScrolling = isScrolling
-      if !isScrolling { updateIsAtTop() }
-    }
+    feed?.offsetChanged = tracker.scrolled
+    feed?.scrollPhaseChanged = tracker.phaseChanged
     return
       content
       .onContinuousHover { phase in
@@ -230,20 +291,17 @@ struct JumpToTopReveal: ViewModifier {
           case .active(let location): location.y < Self.band
           case .ended: false
           }
-        guard hovering != isHovering else { return }
-        if hovering { updateIsAtTop() }
-        isHovering = hovering
+        tracker.hover(hovering)
       }
       // Over the table the feed reports the scrolls: a scroll view here is some row's own.
       .onScrollGeometryChange(for: CGFloat.self) { geometry in
         geometry.contentOffset.y + geometry.contentInsets.top
       } action: { _, offset in
-        if feed == nil { scrolled(to: offset) }
+        if feed == nil { tracker.scrolled(to: offset) }
       }
       .onScrollPhaseChange { _, phase in
         guard feed == nil else { return }
-        tracker.isScrolling = phase.isScrolling
-        if !phase.isScrolling { updateIsAtTop() }
+        tracker.phaseChanged(phase.isScrolling)
       }
       .overlay(alignment: .top) { pill }
       .accessibilityAction(named: "Jump to the first message", jump)
@@ -274,53 +332,4 @@ struct JumpToTopReveal: ViewModifier {
       reduceMotion ? nil : Theme.Motion.animation(.easeOut(duration: 0.15)), value: isShown)
   }
 
-  /// Reveals the pill while the reader scrolls up, and hides it once they stop or turn back.
-  private func scrolled(to offset: CGFloat) {
-    let delta = offset - tracker.lastOffset
-    tracker.lastOffset = offset
-    // A layout pass moved the offset, not the reader: no state, so no further pass.
-    guard tracker.isScrolling else { return }
-    let atTop = updateIsAtTop()
-    switch ScrollTopReveal.change(delta: delta, isAtTop: atTop, isRevealed: scrolledUp) {
-    case .reveal:
-      if !scrolledUp { scrolledUp = true }
-      tracker.lastRevealAt = .now
-      if tracker.hideTask == nil { tracker.hideTask = Task { await hideOnceStill() } }
-    case .hide:
-      tracker.hideTask?.cancel()
-      tracker.hideTask = nil
-      scrolledUp = false
-    case .unchanged:
-      break
-    }
-  }
-
-  /// Hides the pill ``scrollReveal`` after the latest scroll up, waiting on while scrolls up
-  /// during the wait move its end.
-  private func hideOnceStill() async {
-    var since = tracker.lastRevealAt
-    var end = since + Theme.Timing.pause(Self.scrollReveal)
-    while end > .now {
-      do {
-        try await Task.sleep(until: end, clock: .continuous)
-      } catch {
-        return  // The reader turned back down, which hid the pill already.
-      }
-      guard tracker.lastRevealAt != since else { break }
-      since = tracker.lastRevealAt
-      end = since + Theme.Timing.pause(Self.scrollReveal)
-    }
-    tracker.hideTask = nil
-    scrolledUp = false
-  }
-
-  /// Reads the last offset into ``isAtTop``: while scrolling, when a scroll ends, and when the
-  /// pointer reaches the top band.
-  /// - Returns: Whether the transcript is at its top.
-  @discardableResult
-  private func updateIsAtTop() -> Bool {
-    let atTop = ScrollTopReveal.isAtTop(tracker.lastOffset, wasAtTop: isAtTop)
-    if atTop != isAtTop { isAtTop = atTop }
-    return atTop
-  }
 }

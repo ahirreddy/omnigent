@@ -73,7 +73,7 @@
       .task(id: state.header.id) { pacer.release() }
       #if os(macOS)
         .overlay { TableMessageKeys(keys: keys, controller: controller) }
-        .modifier(jumpToTopControl)
+        .accessibilityAction(named: "Jump to the first message") { controller.jumpToTop() }
         .transcriptSelectionPopup(
           reply: actions.replyWithSelection, ask: actions.askInSideChat,
           feed: controller.scrollFeed)
@@ -113,7 +113,13 @@
             next: { controller.step(.next) }, latest: jumpToLatest)
         }
       #else
-        .overlay(alignment: .bottom) { TableJumpPill(model: pill) { jumpToLatest() } }
+        .overlay {
+          MacTranscriptNavigation(
+            model: pill, feed: controller.scrollFeed,
+            hasMoreHistory: state.hasMoreHistory && actions.loadOlder != nil,
+            isLoading: state.isLoadingHistory, first: { controller.jumpToTop() },
+            latest: jumpToLatest)
+        }
       #endif
       .countsRenders("transcript")
     }
@@ -193,22 +199,6 @@
               next: { controller.step(.next) }))
       }
     }
-  #endif
-
-  #if os(macOS)
-    private struct TableJumpPill: View {
-      let model: TranscriptTablePill
-      let jump: () -> Void
-
-      var body: some View {
-        if model.pill.isShown {
-          JumpToLatestPill(pill: model.pill, action: jump)
-            .padding(.bottom, Theme.Spacing.medium)
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-        }
-      }
-    }
-
   #endif
 
   private struct TranscriptTableRowsContent: View {

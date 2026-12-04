@@ -259,4 +259,48 @@
       #expect(controller.follow.follows)
     }
   }
+
+  extension TranscriptTableRowStateTests {
+    @Test("Scrolling up reveals native jump controls without covering the selected transcript text")
+    func nativeJumpControls() async throws {
+      let conversation = session(turns: 12)
+      let (driver, controller) = try await screen(conversation)
+      let window = driver.screen
+      defer { window.close() }
+      let scroll = try #require(driver.scrollView)
+      let controls = try #require(
+        window.allViews.compactMap { $0 as? MacTranscriptNavigation.Buttons }.first)
+      func button(_ id: String) -> NSButton? {
+        controls.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == id
+        }
+      }
+      #expect(button("jump-to-latest")?.isHidden ?? true)
+      window.liveScroll(scroll, began: true)
+      driver.move(to: driver.maximumOffset / 2)
+      window.liveScroll(scroll, began: false)
+      try await letTasksRun(window)
+      let top = try #require(button("transcript-jump-top"))
+      let latest = try #require(button("jump-to-latest"))
+      #expect(!top.isHidden && top.isEnabled && !latest.isHidden)
+      #expect(top.accessibilityLabel() == "Jump to the first message")
+      #expect(top.frame.midX == controls.bounds.midX)
+      #expect(latest.frame.height >= Theme.Control.target)
+      let middle = controls.convert(
+        NSPoint(x: controls.bounds.midX, y: controls.bounds.midY), to: unsafe controls.superview)
+      #expect(controls.hitTest(middle) == nil)
+      conversation.append(TranscriptFixture.answer("new-answer", "Another reply"))
+      #expect(await window.waitUntil { controller.follow.pill.hasUnseenOutput })
+      try window.withAccessibilityTree {
+        let element = try window.accessibilityElement("jump-to-latest")
+        #expect(element.value(forKey: "accessibilityValue") as? String == "New output")
+      }
+      try window.clickElement("transcript-jump-top")
+      #expect(await window.waitUntil { abs(driver.offset - controller.minimumOffset) < 1 })
+      #expect(await window.waitUntil { !top.isEnabled })
+      try window.clickElement("jump-to-latest")
+      #expect(await window.waitUntil { abs(driver.offset - driver.maximumOffset) < 1 })
+      #expect(await window.waitUntil { latest.isHidden })
+    }
+  }
 #endif
