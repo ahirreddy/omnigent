@@ -66,6 +66,12 @@ nonisolated public struct HunkNavigator: Hashable, Sendable {
     return current
   }
 
+  mutating func resize(to total: Int) {
+    let previous = current
+    self = Self(total: total)
+    if let previous, total > 0 { current = min(previous, total - 1) }
+  }
+
   /// "Change 2 of 5".
   public var label: String {
     guard total > 0 else { return "No changes" }
@@ -129,58 +135,75 @@ public struct DiffViewerView: View {
         return .handled
       }
     }
+    #if os(macOS)
+      .onChange(of: diff.hunks.count) { _, total in navigator.resize(to: total) }
+    #endif
     .accessibilityIdentifier("workspace.diff")
   }
 
-  private var header: some View {
-    DocumentHeader(symbol: changeSymbol, name: WorkspacePaths.name(of: diff.path), path: subtitle) {
-      LineCounts(added: diff.added, removed: diff.removed)
-      Text(navigator.label)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-      navigationControls
-      Menu {
-        PathMenu(path: diff.path, source: source, actions: actions)
-      } label: {
-        Image(systemName: "ellipsis.circle")
-          .accessibilityLabel("File actions")
+  @ViewBuilder private var header: some View {
+    #if os(macOS)
+      MacDiffHeader(
+        symbol: changeSymbol, name: WorkspacePaths.name(of: diff.path), path: subtitle,
+        added: diff.added, removed: diff.removed, navigator: navigator, mode: $mode,
+        move: move(forward:),
+        fileMenu: {
+          PathMenu(path: diff.path, source: source, actions: actions).macMenu
+        })
+    #else
+      DocumentHeader(symbol: changeSymbol, name: WorkspacePaths.name(of: diff.path), path: subtitle)
+      {
+        LineCounts(added: diff.added, removed: diff.removed)
+        Text(navigator.label)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+        navigationControls
+        Menu {
+          PathMenu(path: diff.path, source: source, actions: actions)
+        } label: {
+          Image(systemName: "ellipsis.circle")
+            .accessibilityLabel("File actions")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
       }
-      .menuStyle(.button)
-      .buttonStyle(.borderless)
-      .fixedSize()
-    }
+    #endif
   }
 
-  @ViewBuilder private var navigationControls: some View {
-    ControlGroup {
-      Button {
-        move(forward: false)
-      } label: {
-        Image(systemName: "chevron.up")
-          .accessibilityLabel("Previous change")
+  #if !os(macOS)
+    @ViewBuilder private var navigationControls: some View {
+      ControlGroup {
+        Button {
+          move(forward: false)
+        } label: {
+          Image(systemName: "chevron.up")
+            .accessibilityLabel("Previous change")
+        }
+        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+        .help("Previous change")
+        Button {
+          move(forward: true)
+        } label: {
+          Image(systemName: "chevron.down")
+            .accessibilityLabel("Next change")
+        }
+        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+        .help("Next change")
       }
-      .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-      .help("Previous change")
-      Button {
-        move(forward: true)
-      } label: {
-        Image(systemName: "chevron.down")
-          .accessibilityLabel("Next change")
+      .disabled(diff.hunks.isEmpty)
+      .fixedSize()
+      Picker("Layout", selection: $mode) {
+        ForEach(DiffLayoutMode.allCases) { mode in
+          Text(mode.title).tag(mode)
+        }
       }
-      .keyboardShortcut(.downArrow, modifiers: [.option, .command])
-      .help("Next change")
+      .labelsHidden()
+      .fixedSize()
     }
-    .disabled(diff.hunks.isEmpty)
-    .fixedSize()
-    Picker("Layout", selection: $mode) {
-      ForEach(DiffLayoutMode.allCases) { mode in
-        Text(mode.title).tag(mode)
-      }
-    }
-    .labelsHidden()
-    .fixedSize()
-  }
+
+  #endif
 
   @ViewBuilder private func content(layout: DiffLayoutMode, width: CGFloat) -> some View {
     if diff.binary {
