@@ -138,7 +138,8 @@
             let field = field(at: index)
             let alignment = column < table.alignments.count ? table.alignments[column] : .leading
             let natural = field.format(
-              value, header: rowIndex == 0, alignment: alignment, builder: builder, restyle: restyle)
+              value, header: rowIndex == 0, alignment: alignment, builder: builder, restyle: restyle
+            )
             widths[column] = max(widths[column], natural)
             index += 1
           }

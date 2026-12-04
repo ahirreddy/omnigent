@@ -14,7 +14,8 @@
     func editedLayout() throws {
       let cells = MacMarkdownTable.Cells()
       var table = MarkdownTable(
-        header: ["File", "Status"], rows: [["First", "Starting"]], alignments: [.leading, .trailing])
+        header: ["File", "Status"], rows: [["First", "Starting"]],
+        alignments: [.leading, .trailing])
       var environment = EnvironmentValues()
       let code = MessageCodeFont()
       cells.show(table, style: MessageTextStyle(environment: environment, code: code))

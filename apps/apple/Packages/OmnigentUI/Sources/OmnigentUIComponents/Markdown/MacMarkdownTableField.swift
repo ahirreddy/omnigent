@@ -15,7 +15,8 @@
       ) -> CGFloat {
         let alignment: NSTextAlignment =
           column == .center ? .center : (column == .trailing ? .right : .left)
-        guard restyle || source != value || usesSingleLineMode != header || self.alignment != alignment
+        guard
+          restyle || source != value || usesSingleLineMode != header || self.alignment != alignment
         else { return naturalWidth }
 
         source = value
