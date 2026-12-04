@@ -8,7 +8,9 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 from collections.abc import Iterator
+from concurrent.futures import Future
 from pathlib import Path
 
 from filelock import FileLock
@@ -89,6 +91,8 @@ class AgentCache:
         self._artifact_store = artifact_store
         self._cache_dir = cache_dir
         self._specs: dict[str, tuple[str, AgentSpec]] = {}  # agent_id → (location, spec)
+        self._pending_specs: dict[tuple[str, str, bool], Future[AgentSpec]] = {}
+        self._pending_specs_lock = threading.Lock()
 
     def _load_spec(
         self, source: Path | bytes, *, expand_env: bool, dest: Path | None = None
@@ -138,7 +142,26 @@ class AgentCache:
         cached = self._specs.get(agent_id)
         if cached is not None and cached[0] == bundle_location:
             return cached[1]
-        return self.load(agent_id, bundle_location, expand_env=expand_env).spec
+
+        # Overlapping sidebar pages can ask for the same cold bundle at once.
+        key = (agent_id, bundle_location, expand_env)
+        read: Future[AgentSpec] = Future()
+        with self._pending_specs_lock:
+            pending = self._pending_specs.setdefault(key, read)
+        if pending is not read:
+            return pending.result()
+
+        try:
+            spec = self.load(agent_id, bundle_location, expand_env=expand_env).spec
+        except BaseException as exc:
+            read.set_exception(exc)
+            raise
+        else:
+            read.set_result(spec)
+            return spec
+        finally:
+            with self._pending_specs_lock:
+                del self._pending_specs[key]
 
     def load(
         self,

@@ -174,6 +174,17 @@ def test_spec_metadata_hit_does_not_resolve_workdir(
     assert agent_cache.load_spec("agent-2", loc) is first
 
 
+def test_spec_metadata_retries_an_unavailable_bundle(
+    agent_cache: AgentCache, artifact_store: LocalArtifactStore
+) -> None:
+    location = "agent-2/initial"
+    with pytest.raises(KeyError):
+        agent_cache.load_spec("agent-2", location)
+
+    _store_bundle(artifact_store, location)
+    assert agent_cache.load_spec("agent-2", location).name == "test-agent"
+
+
 def test_spec_metadata_refreshes_when_bundle_location_changes(
     agent_cache: AgentCache, artifact_store: LocalArtifactStore
 ) -> None:

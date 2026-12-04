@@ -276,10 +276,12 @@ async def test_list_sessions_overlaps_independent_cold_bundles(
         return original_get(store, key)
 
     monkeypatch.setattr(LocalArtifactStore, "get", read)
-    response = await client.get("/v1/sessions")
-    assert response.status_code == 200, response.text
-    assert {row["id"]: row.get("harness") for row in response.json()["data"]} == expected
-    assert sorted(reads) == ["claude-sdk", "codex", "missing"]
+    responses = await asyncio.gather(client.get("/v1/sessions"), client.get("/v1/sessions"))
+    for response in responses:
+        assert response.status_code == 200, response.text
+        assert {row["id"]: row.get("harness") for row in response.json()["data"]} == expected
+    assert reads.count("claude-sdk") == reads.count("codex") == 1
+    assert 1 <= reads.count("missing") <= len(responses)
 
 
 async def test_list_sessions_pagination(
