@@ -147,9 +147,12 @@ fn a_launch_shows_the_saved_list_and_folders_before_any_read_answers() {
     assert_eq!(resets(&shown), [["a", "f1"]]);
     assert!(shown.contains(&CoreEvent::SessionListLoaded));
 
+    // The parallel info read finished before the manifest, and has now expired.
+    second.advance(crate::connection::RECENT_READ_MS);
     drop(manifest);
     second.pump();
     assert!(connected.borrow_mut().take().unwrap().is_ok());
+    assert_eq!(second.http.count("/v1/info"), 2);
     let events = second.events.take();
     // The server's rows replace the saved ones once, after the folder's read, with no removal
     // or reset between; then the list no longer shows as saved.

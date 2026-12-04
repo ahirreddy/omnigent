@@ -507,7 +507,7 @@ impl Inner {
             server_url,
             self.config.url_policy,
             recent,
-            self.host.now_ms(),
+            self.host.clock.as_ref(),
             saved_base_url.clone(),
         )
         .await

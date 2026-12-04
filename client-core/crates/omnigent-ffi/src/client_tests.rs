@@ -2167,6 +2167,31 @@ fn a_connect_after_discovery_reads_the_manifest_and_info_once_each() {
 }
 
 #[test]
+fn a_slow_connection_reuses_just_received_server_info() {
+    let mut harness = Harness::new(UrlPolicy::Development);
+    harness.local_server();
+    let manifest = harness.http.hold("/.well-known/omnigent.json");
+    let info = harness.http.hold("/v1/info");
+    let core = Arc::clone(&harness.core);
+    let connected = harness.start(async move { core.connect(SERVER.into(), None).await });
+
+    harness.advance(18_000);
+    manifest.send(()).unwrap();
+    harness.pump();
+    assert_eq!(harness.http.count("/v1/info"), 1);
+    harness.advance(18_000);
+    info.send(()).unwrap();
+    harness.pump();
+
+    assert!(matches!(
+        connected.borrow_mut().take().unwrap(),
+        Ok(ConnectionPhase::Connected { .. })
+    ));
+    assert_eq!(harness.http.count("/v1/info"), 1);
+    assert_eq!(harness.http.count("/v1/me"), 1);
+}
+
+#[test]
 fn a_discovery_that_is_old_or_of_another_server_is_read_again() {
     let mut harness = Harness::new(UrlPolicy::Development);
     harness.local_server();

@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::errors::CoreError;
 use crate::events::SignInMethod;
+use crate::host::Clock;
 use crate::runtime::CoreTransport;
 
 /// Which server URLs a build accepts.
@@ -199,20 +200,24 @@ pub(crate) async fn discover(
     Ok((url, discovery))
 }
 
-/// The manifest (`recent`'s, when it is for this URL and recent), then `/v1/info`, then the
-/// mode. `now_ms` is the monotonic clock. With `saved_base_url`, the API root the manifest
-/// named last time, `/v1/info` is read there beside the manifest, and again only when the
-/// manifest now names another.
+/// Resolves the manifest and auth mode. A recent discovery supplies the manifest. A saved API
+/// root lets the info request run alongside discovery, and is used only if the manifest agrees.
 pub(crate) async fn resolve(
     transport: &CoreTransport,
     raw: &str,
     policy: UrlPolicy,
     recent: Option<RecentManifest>,
-    now_ms: u64,
+    clock: &dyn Clock,
     saved_base_url: Option<String>,
 ) -> Result<Resolved, CoreError> {
     let url = normalize(raw, policy)?;
-    let known = recent.and_then(|recent| recent.reusable(&url, now_ms));
+    let known = recent.and_then(|recent| recent.reusable(&url, clock.monotonic_ms()));
+    let read_info = async |request| {
+        transport
+            .send(request)
+            .await
+            .map(|response| (response, clock.monotonic_ms()))
+    };
     let early_info = saved_base_url
         .filter(|_| known.is_none() && !server_url::is_databricks_workspace(&url))
         .and_then(|base_url| ServerEndpoint::new(&base_url).ok());
@@ -220,11 +225,9 @@ pub(crate) async fn resolve(
         (Some(discovery), _) => (url, discovery, None),
         (None, Some(saved)) => {
             let info_request = mode::info_request(&saved).map_err(CoreError::from)?;
-            let (manifest, info) = futures::future::join(
-                discover(transport, raw, policy),
-                transport.send(info_request),
-            )
-            .await;
+            let (manifest, info) =
+                futures::future::join(discover(transport, raw, policy), read_info(info_request))
+                    .await;
             let (url, discovery) = manifest?;
             let same = discovery.base_url == saved.base_url();
             (url, discovery, same.then_some(info))
@@ -251,13 +254,9 @@ pub(crate) async fn resolve(
         session_cookie: None,
         native_redirect_uris: discovery.native_redirect_uris.clone(),
     });
-    let response = match info_read {
+    let (response, read_at_ms) = match info_read {
         Some(read) => read,
-        None => {
-            transport
-                .send(mode::info_request(&endpoint).map_err(CoreError::from)?)
-                .await
-        }
+        None => read_info(mode::info_request(&endpoint).map_err(CoreError::from)?).await,
     }
     .map_err(CoreError::from)?;
     let info = mode::info_from_response(&response).map_err(CoreError::from)?;
@@ -269,7 +268,7 @@ pub(crate) async fn resolve(
         manifest_auth,
         databricks_workspace: None,
         needs_setup: resolved.needs_setup,
-        info: Some((info, now_ms)),
+        info: Some((info, read_at_ms)),
     })
 }
 
