@@ -36,7 +36,13 @@ struct DecisionSummaryRow: View {
           adaptiveRow(summary)
         }
       #else
-        adaptiveRow(summary)
+        if showsActions, summary.answersInline, case .choice(_, let options) = card.kind,
+          phase == .pending || isFailed
+        {
+          MobileDecisionChoiceRow(row: self, summary: summary, options: options)
+        } else {
+          adaptiveRow(summary)
+        }
       #endif
       DecisionRequesterLine(card: card)
     }
