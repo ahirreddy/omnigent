@@ -49,8 +49,6 @@
           .environment(
             \.openAppearanceSettings, OpenAppearanceSettingsAction(presenter: appearance)
           )
-          // Keep the live navigation split in the same AppKit parent while the page covers it.
-          .compositingGroup()
           .opacity(isShown ? 0 : 1)
           .allowsHitTesting(!isShown)
           .accessibilityHidden(isShown)

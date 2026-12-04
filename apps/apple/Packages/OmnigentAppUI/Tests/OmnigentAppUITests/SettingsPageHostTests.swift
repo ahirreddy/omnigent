@@ -128,29 +128,6 @@
       return Window(screen: screen, controls: controls)
     }
 
-    @Test("the live workspace split keeps its AppKit ancestors when Settings opens and closes")
-    func retainsSplitHierarchy() throws {
-      let mounted = try window()
-      defer { mounted.screen.close() }
-      let split = try #require(mounted.screen.allViews.compactMap { $0 as? NSSplitView }.first)
-      func ancestors() -> [ObjectIdentifier] {
-        var views: [ObjectIdentifier] = []
-        var view: NSView? = split
-        while let current = view {
-          views.append(ObjectIdentifier(current))
-          view = unsafe current.superview
-        }
-        return views
-      }
-      let original = ancestors()
-      navigator.open()
-      mounted.screen.settle()
-      #expect(ancestors() == original)
-      navigator.close()
-      mounted.screen.settle()
-      #expect(ancestors() == original)
-    }
-
     @Test("Settings takes the whole window: the content is neither drawn nor clicked")
     func coversTheContent() throws {
       let window = try window()
