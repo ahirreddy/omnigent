@@ -100,7 +100,7 @@
       var openURL: ((URL) -> Void)?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
-      private var fields: [NSTextField] = []
+      private var fields: [Field] = []
       private var rules: [NSRect] = []
       private var naturalWidths: [CGFloat] = []
       private var laidOutWidth: CGFloat?
@@ -122,6 +122,7 @@
 
       func show(_ table: MarkdownTable, style: MessageTextStyle) {
         guard self.table != table || self.style != style else { return }
+        let restyle = self.style != style
         self.table = table
         self.style = style
         let palette = MessageTextPalette(style)
@@ -135,23 +136,9 @@
         for (rowIndex, row) in rows.enumerated() {
           for (column, value) in row.enumerated() {
             let field = field(at: index)
-            field.usesSingleLineMode = rowIndex == 0
-            field.lineBreakMode = rowIndex == 0 ? .byClipping : .byWordWrapping
-            let text = builder.inline(
-              value, size: style.ramp.body, weight: rowIndex == 0 ? .semibold : .regular,
-              color: palette.text)
             let alignment = column < table.alignments.count ? table.alignments[column] : .leading
-            field.alignment =
-              alignment == .center ? .center : (alignment == .trailing ? .right : .left)
-            let displayed = aligned(text, to: field.alignment)
-            if field.attributedStringValue != displayed { field.attributedStringValue = displayed }
-            // The field has no width constraints. Its cell includes the label insets and
-            // supplies the same natural width without an Auto Layout pass per grid cell.
-            let measured = field.cell?.cellSize.width ?? field.fittingSize.width
-            let natural =
-              rowIndex == 0
-              ? measured.rounded(.up)
-              : min(MessageTableColumns.maximum, measured.rounded(.up))
+            let natural = field.format(
+              value, header: rowIndex == 0, alignment: alignment, builder: builder, restyle: restyle)
             widths[column] = max(widths[column], natural)
             index += 1
           }
@@ -159,20 +146,6 @@
         naturalWidths = widths
         laidOutWidth = nil
         fit(minimumWidth: enclosingScrollView?.contentView.bounds.width ?? 0)
-      }
-
-      /// The label draws its attributed text, while the shared field editor reads the control's alignment.
-      private func aligned(_ text: NSAttributedString, to alignment: NSTextAlignment)
-        -> NSAttributedString
-      {
-        guard alignment != .left else { return text }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = alignment
-        paragraph.lineBreakMode = .byWordWrapping
-        let displayed = NSMutableAttributedString(attributedString: text)
-        displayed.addAttribute(
-          .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
-        return displayed
       }
 
       func fit(minimumWidth: CGFloat) {
@@ -196,22 +169,17 @@
         for (rowIndex, row) in rows.enumerated() {
           var columnLeft = MessageTextMetrics.large
           var rowHeight = lineHeight
-          let start = next
+          for column in row.indices {
+            rowHeight = max(rowHeight, fields[next + column].height(for: widths[column]))
+          }
           for column in row.indices {
             let field = fields[next]
-            let cellWidth = widths[column]
-            let height =
-              field.cell?.cellSize(
-                forBounds: NSRect(x: 0, y: 0, width: cellWidth, height: .greatestFiniteMagnitude)
-              ).height.rounded(.up) ?? 0
-            field.frame = NSRect(
-              x: columnLeft, y: rowTop + padding, width: cellWidth, height: height)
-            rowHeight = max(rowHeight, height)
-            columnLeft += cellWidth + MessageTableColumns.spacing
+            let height = field.measuredHeight
+            let origin = rowTop + padding + ((rowHeight - height) / 2).rounded(.down)
+            let frame = NSRect(x: columnLeft, y: origin, width: widths[column], height: height)
+            if field.frame != frame { field.frame = frame }
+            columnLeft += widths[column] + MessageTableColumns.spacing
             next += 1
-          }
-          for field in fields[start..<next] {
-            field.frame.origin.y += ((rowHeight - field.frame.height) / 2).rounded(.down)
           }
           rowTop += rowHeight + 2 * padding
           if rowIndex == 0 { headerHeight = rowTop }
@@ -225,9 +193,9 @@
         needsDisplay = true
       }
 
-      private func field(at index: Int) -> NSTextField {
+      private func field(at index: Int) -> Field {
         if index < fields.count { return fields[index] }
-        let field = MacMarkdownLinkField(wrappingLabelWithString: "")
+        let field = Field(wrappingLabelWithString: "")
         field.linkOwner = self
         field.isSelectable = true
         field.allowsEditingTextAttributes = true

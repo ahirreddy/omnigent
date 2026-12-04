@@ -6,7 +6,7 @@
   }
 
   /// The selectable label is also the delegate of its shared field editor.
-  final class MacMarkdownLinkField: NSTextField, NSTextViewDelegate {
+  class MacMarkdownLinkField: NSTextField, NSTextViewDelegate {
     override static var cellClass: AnyClass? {
       get { MacMarkdownLinkFieldCell.self }
       set { super.cellClass = newValue }

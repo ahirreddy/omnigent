@@ -10,6 +10,46 @@
   @Suite("Linked Mac table cells")
   @MainActor
   struct MacMarkdownTableLinkTests {
+    @Test("Edited cells keep the geometry and link destinations of a fresh table")
+    func editedLayout() throws {
+      let cells = MacMarkdownTable.Cells()
+      var table = MarkdownTable(
+        header: ["File", "Status"], rows: [["First", "Starting"]], alignments: [.leading, .trailing])
+      var environment = EnvironmentValues()
+      let code = MessageCodeFont()
+      cells.show(table, style: MessageTextStyle(environment: environment, code: code))
+      let first = try #require(cells.subviews.first as? NSTextField)
+      for (index, path) in ["initial", "updated", "wrapped", "short"].enumerated() {
+        var label = AttributedString(
+          index == 2 ? String(repeating: "long status ", count: 24) : "details")
+        label.link = URL(string: "https://example.org/" + path)
+        #expect(label.link != nil)
+        table.rows[0][1] = label
+        if index == 2 {
+          table.alignments[1] = .center
+          table.rows.append(["Second", "Pending"])
+        }
+        if index == 3 {
+          environment.colorScheme = .dark
+          table.rows.removeLast()
+        }
+        let style = MessageTextStyle(environment: environment, code: code)
+        let fresh = MacMarkdownTable.Cells()
+        for grid in [cells, fresh] { grid.show(table, style: style) }
+        for width: CGFloat in [280, 640, 310] {
+          for grid in [cells, fresh] { grid.fit(minimumWidth: width) }
+          #expect(cells.frame.size == fresh.frame.size && cells.headerHeight == fresh.headerHeight)
+          let actual = cells.subviews.compactMap { $0 as? NSTextField }
+          let expected = fresh.subviews.compactMap { $0 as? NSTextField }
+          #expect(actual.count == expected.count && actual.first === first)
+          for (left, right) in zip(actual, expected) {
+            #expect(left.frame == right.frame && left.alignment == right.alignment)
+            #expect(left.attributedStringValue == right.attributedStringValue)
+          }
+        }
+      }
+    }
+
     @Test("Linked cells keep distinct destinations, selection and the reading position")
     func linkedSelection() throws {
       let first = try #require(URL(string: "https://example.com/guide"))
