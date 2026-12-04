@@ -11,6 +11,7 @@ use std::sync::Arc;
 use futures::future::AbortHandle;
 use omnigent_core::SessionError;
 use omnigent_core::auth::mode::SidebarRead;
+use omnigent_core::http::TransportError;
 use omnigent_core::message_cache::SavedProjects;
 use omnigent_core::project_settings::ProjectSortMode as CoreSortMode;
 use omnigent_core::projects::ProjectSummary as CoreProject;
@@ -119,6 +120,8 @@ pub(crate) struct ListWindow {
     /// The saved list shows: this connection's first page waits for its pins, projects and open
     /// folders, so the server's rows replace the saved ones in one step.
     pub(crate) holds_for_saved: bool,
+    /// The first page may retry one timeout before the periodic refresh takes over.
+    retry_initial_page: bool,
     /// The first page, while it waits for them.
     held: Option<SessionPage>,
     /// This reload's pinned read has answered.
@@ -283,6 +286,7 @@ impl Engine {
     }
 
     pub(crate) fn first_sidebar_read(&mut self) {
+        self.list.retry_initial_page = true;
         let server = self
             .sessions
             .connected_server()
@@ -397,6 +401,14 @@ impl Engine {
         if generation != self.list.generation || !self.is_connected() {
             return;
         }
+        let timed_out = matches!(
+            &result,
+            Err(SessionError::Transport(TransportError::Timeout { .. }))
+        );
+        if std::mem::take(&mut self.list.retry_initial_page) && timed_out {
+            self.read_reload_page(None, self.list.reload_limit());
+            return;
+        }
         let mut more_requested = false;
         let result = match (self.list.reload_pages.take(), result) {
             (Some(mut reload), Ok(page)) => match reload.next_read(&page) {
@@ -431,7 +443,9 @@ impl Engine {
                 }
             }
             Err(error) => {
-                self.leave_early();
+                if !timed_out {
+                    self.leave_early();
+                }
                 self.list_failed(error);
             }
         }

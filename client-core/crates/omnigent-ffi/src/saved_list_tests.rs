@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::engine::lock;
 use crate::events::CoreEvent;
+use crate::http::TransportError;
 use crate::sessions::{ProjectSummary, SessionListChange};
 use crate::test_support::{Harness, TempFolder, json as respond};
 
@@ -169,6 +170,61 @@ fn a_launch_shows_the_saved_list_and_folders_before_any_read_answers() {
             change: SessionListChange::Remove { .. }
         }
     )));
+}
+
+#[test]
+fn a_timed_out_first_page_retries_once_and_keeps_the_saved_list_until_replaced() {
+    let folder = TempFolder::new("saved-list-timeout");
+    saved_on_first_launch(&folder);
+    for retry_times_out in [false, true] {
+        let mut second = server(&folder, "Alpha", "f1");
+        let page = second.http.hold("/v1/sessions");
+        connect(&mut second);
+        assert!(second.events.take().contains(&saved_list_shown()));
+
+        let timeout = || TransportError::Timeout {
+            message: "no answer".into(),
+        };
+        let page_reads = |harness: &Harness| {
+            sent(harness)
+                .iter()
+                .filter(|path| *path == "/v1/sessions")
+                .count()
+        };
+        second.http.fail_next("/v1/sessions", timeout());
+        let retry = second.http.hold("/v1/sessions");
+        drop(page);
+        second.pump();
+        assert_eq!(page_reads(&second), 2);
+        let events = second.events.take();
+        assert!(!events.contains(&saved_list_ended()));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, CoreEvent::Error { .. }))
+        );
+
+        if retry_times_out {
+            second.http.fail_next("/v1/sessions", timeout());
+        }
+        second
+            .http
+            .route("/v1/sessions", respond(200, &list_of(&[row("new")])));
+        drop(retry);
+        second.pump();
+        if retry_times_out {
+            assert!(!second.events.take().contains(&saved_list_ended()));
+            assert_eq!(page_reads(&second), 2);
+            second.advance(crate::list_driver::LIST_RECONCILE_INTERVAL_MS);
+        }
+        let events = second.events.take();
+        let published = position(&events, |event| {
+            matches!(event, CoreEvent::SessionListChanged {
+            change: SessionListChange::Reset { sessions }
+        } if sessions.iter().any(|session| session.id == "new"))
+        });
+        assert!(published < position(&events, |event| *event == saved_list_ended()));
+    }
 }
 
 #[test]
