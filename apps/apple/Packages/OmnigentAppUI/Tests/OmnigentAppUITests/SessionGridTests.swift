@@ -117,7 +117,8 @@ struct SessionGridTests {
       #expect(tabs.shownPanel.wrappedValue)
       #expect(tabs.currentSessionID == "conv_b")
       #expect(mounted.view.sidebarState.gridSessions == ["conv_a", "conv_b"])
-      tabs.showChat("conv_a")
+      try mounted.screen.click(center(of: "grid-pane-expand-conv_a", in: mounted.screen))
+      #expect(tabs.page == .session("conv_a"))
       tabs.show(.grid(grid.id))
       #expect(tabs.currentGrid?.name == "Workspace comparison")
 

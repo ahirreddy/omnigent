@@ -142,47 +142,20 @@ private struct SessionGridPage: View {
     return actions
   }
 
-  private func gridCellTitle(_ cell: SidebarGrid) -> some View {
-    Button {
-      tabs.focusGridCell(cell.id)
-    } label: {
-      HStack(spacing: 5) {
-        if let number = grid.layout.paneNumbers[cell.id] { PaneNumberBadge(number) }
-        Text(cell.title)
-      }
-    }
-    .buttonStyle(.plain).lineLimit(1)
-    .accessibilityIdentifier("grid-pane-title-\(cell.id)")
-    .gridCellDrag(cell.id, grid: grid.id, account: tabs.gridAccount)
-  }
-
   private func gridCell(_ cell: SidebarGrid) -> some View {
     let conversation = chat(cell.id)
     let focused = cell.id == tabs.currentSessionID
     return VStack(spacing: 0) {
-      HStack {
-        gridCellTitle(cell)
-        Spacer()
-        if conversation?.state.terminalAvailable == true {
-          let terminal = tabs.viewMode(cell.id) == .terminal
-          Button(terminal ? "Chat" : "Terminal", systemImage: terminal ? "bubble.left" : "terminal")
-          {
-            tabs.focusGridCell(cell.id)
-            tabs.setViewMode(terminal ? .chat : .terminal, for: cell.id)
-          }
-          .labelStyle(.iconOnly)
-        }
-        Button("Open Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-          tabs.showChat(cell.id)
-        }
-        .labelStyle(.iconOnly)
-        Button("Remove \(cell.title) from Grid", systemImage: "xmark") {
-          tabs.removeGridCell(cell.id)
-        }
-        .labelStyle(.iconOnly).help("Remove \(cell.title) from this grid")
-      }
-      .buttonStyle(.borderless).padding(.horizontal, 8).padding(.vertical, 4)
-      .background(focused ? Color.accentColor.opacity(0.16) : .clear)
+      SessionGridPaneBar(
+        cell: cell, number: grid.layout.paneNumbers[cell.id], grid: grid.id,
+        account: tabs.gridAccount, focused: focused,
+        mode: conversation?.state.terminalAvailable == true ? tabs.viewMode(cell.id) : nil,
+        select: { tabs.focusGridCell(cell.id) },
+        switchMode: { mode in
+          tabs.focusGridCell(cell.id)
+          tabs.setViewMode(mode, for: cell.id)
+        },
+        expand: { tabs.showChat(cell.id) }, remove: { tabs.removeGridCell(cell.id) })
       if let conversation {
         conversation.environment(
           \.gridComposerFocusRequest, keyboardFocusRequests[cell.id, default: 0])

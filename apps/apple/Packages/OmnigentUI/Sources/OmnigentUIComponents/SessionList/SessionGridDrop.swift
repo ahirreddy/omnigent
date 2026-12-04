@@ -48,7 +48,7 @@ extension SidebarGrid {
 extension UTType {
   nonisolated static let gridSession = UTType(
     exportedAs: "ai.omnigent.session-grid-row")
-  nonisolated fileprivate static let gridCell = UTType(exportedAs: "ai.omnigent.session-grid-cell")
+  nonisolated static let gridCell = UTType(exportedAs: "ai.omnigent.session-grid-cell")
 }
 
 /// The text proxy keeps existing sidebar project, pin and nest destinations working.
@@ -62,7 +62,7 @@ nonisolated struct GridSessionDrag: Codable, Transferable {
   }
 }
 
-nonisolated private struct GridCellDrag: Codable, Transferable {
+nonisolated struct GridCellDrag: Codable, Transferable {
   let id: String
   let grid: String
   let account: String
