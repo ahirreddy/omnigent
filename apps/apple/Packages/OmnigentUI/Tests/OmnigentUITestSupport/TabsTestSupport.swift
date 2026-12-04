@@ -39,7 +39,14 @@
       settle()
     }
 
-    /// The strip combines native tab actions with the window's hosted toolbar controls.
+    func tabButton(_ identifier: String) throws -> NSButton {
+      try #require(
+        drawnViews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == identifier && !$0.isHiddenOrHasHiddenAncestor
+        })
+    }
+
+    /// Visible controls in strip order, including clipped tab close buttons.
     var tabControlFrames: [CGRect] {
       let hosted = controlFrames
       let native = drawnViews.compactMap { view -> CGRect? in
@@ -47,7 +54,12 @@
           return nil
         }
         let id = button.accessibilityIdentifier()
-        guard id.hasPrefix("tab-close-") || id.hasPrefix("tab-view-mode-") else { return nil }
+        let isStripAction =
+          !(button is NSPopUpButton)
+          && ["tab-new", "tab-toggle-split", "arrange-panes"].contains(id)
+        guard isStripAction || id.hasPrefix("tab-close-") || id.hasPrefix("tab-view-mode-") else {
+          return nil
+        }
         let visible = button.bounds.intersection(button.visibleRect)
         guard !visible.isEmpty else { return nil }
         return button.convert(visible, to: host)

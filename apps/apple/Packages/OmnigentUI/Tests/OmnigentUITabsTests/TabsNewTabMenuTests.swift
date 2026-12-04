@@ -10,6 +10,44 @@
   @Suite("Tabs: the + button's menu", .serialized)
   @MainActor
   struct TabsNewTabMenuTests {
+    @Test("Workspace controls retain the buttons, switch targets and mirror their order")
+    func updatedControls() throws {
+      let first = TabSpy()
+      let next = TabSpy()
+      func controls(_ spy: TabSpy, direction: LayoutDirection) -> AnyView {
+        var state = TabFixture.pair
+        if direction == .rightToLeft {
+          state.split = TabSplitState(leadingID: "one", trailingID: "two")
+          state.issue = "Could not open a tab"
+        }
+        var actions = spy.basicActions
+        actions.toggleSplit = { spy.calls.append("split") }
+        return AnyView(
+          TabStripControls(state: state, actions: actions)
+            .environment(\.layoutDirection, direction))
+      }
+      let screen = OffscreenWindow(
+        controls(first, direction: .leftToRight), width: 200, height: 100)
+      defer { screen.close() }
+      let newTab = try screen.tabButton("tab-new")
+      let split = try screen.tabButton("tab-toggle-split")
+      let overview = try screen.tabButton("tab-overview")
+      #expect(newTab.frame.midX < split.frame.midX && split.frame.midX < overview.frame.midX)
+      #expect(split.accessibilityLabel() == "Show Split View")
+      #expect(split.accessibilityPerformPress())
+      screen.host.rootView = controls(next, direction: .rightToLeft)
+      screen.settle()
+      #expect(try screen.tabButton("tab-new") === newTab)
+      #expect(try screen.tabButton("tab-toggle-split") === split)
+      #expect(try screen.tabButton("tab-overview") === overview)
+      #expect(newTab.frame.midX > split.frame.midX && split.frame.midX > overview.frame.midX)
+      #expect(split.accessibilityLabel() == "Hide Split View")
+      #expect(newTab.accessibilityPerformPress())
+      #expect(split.accessibilityPerformPress())
+      #expect(first.calls == ["split"] && next.calls == ["new tab", "split"])
+      #expect(screen.drawnViews.contains { $0.accessibilityIdentifier() == "tab-issue" })
+    }
+
     private func controls(
       _ state: NewTabPageState, _ page: NewTabPageActions, spy: TabSpy,
       defaults: UserDefaults? = nil
@@ -61,7 +99,7 @@
       let screen = try controls(
         NewTabPageState(canOpenBrowser: true), NewTabPageActions(), spy: spy)
       defer { screen.close() }
-      try screen.clickControl(at: 0)
+      try screen.click(screen.tabButton("tab-new"))
       #expect(spy.calls == ["new tab"])
     }
 

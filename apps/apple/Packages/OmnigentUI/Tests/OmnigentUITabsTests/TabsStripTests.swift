@@ -39,7 +39,7 @@
         TabStripControls(state: state, actions: actions).frame(width: 680, height: 520),
         width: 680, height: 520)
       defer { screen.close() }
-      try screen.clickControl(at: 1)
+      try screen.click(screen.tabButton("arrange-panes"))
       #expect(await screen.waitUntil { screen.window.attachedSheet != nil })
       let editor = try #require(screen.window.attachedSheet?.contentView)
       let text = try screen.shownText(under: editor)

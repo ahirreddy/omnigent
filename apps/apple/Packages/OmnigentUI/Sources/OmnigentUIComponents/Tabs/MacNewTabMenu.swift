@@ -2,18 +2,17 @@
   import AppKit
   import SwiftUI
 
-  struct MacNewTabMenu: NSViewRepresentable {
-    let entries: () -> [TabMenuEntry]
-
-    func makeNSView(context: Context) -> MacDeferredMenuButton {
+  enum MacNewTabMenu {
+    static func makeButton() -> MacDeferredMenuButton {
       let button = MacDeferredMenuButton(frame: .zero, pullsDown: true)
       button.configureTabMenuFace("plus", size: 13, weight: .medium, id: "tab-new")
       return button
     }
 
-    func updateNSView(_ button: MacDeferredMenuButton, context: Context) {
+    static func update(
+      _ button: MacDeferredMenuButton, entries: @escaping () -> [TabMenuEntry], locale: Locale
+    ) {
       button.entries = entries
-      let locale = context.environment.locale
       let label = String(localized: "New tab", locale: locale)
       button.setAccessibilityLabel(label)
       button.cell?.setAccessibilityLabel(label)

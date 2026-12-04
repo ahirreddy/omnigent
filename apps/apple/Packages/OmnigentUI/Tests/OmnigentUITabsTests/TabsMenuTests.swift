@@ -327,7 +327,7 @@
       let spy = TabSpy()
       let screen = controls(TabFixture.pair, spy.actions)
       defer { screen.close() }
-      let menu = try screen.openMenu(control: 1)
+      let menu = try screen.openMenu(screen.tabButton("tab-overview"))
       #expect(menu.item(named: "One")?.state == .on)
       #expect(menu.item(named: "Two")?.state == .off)
       try screen.choose("Two", in: menu)
@@ -339,7 +339,8 @@
       let spy = TabSpy()
       let screen = controls(TabFixture.pair, spy.actions)
       defer { screen.close() }
-      try screen.choose("Reopen Closed Tab", in: try screen.openMenu(control: 1))
+      try screen.choose(
+        "Reopen Closed Tab", in: try screen.openMenu(screen.tabButton("tab-overview")))
       #expect(spy.calls == ["reopen"])
     }
 
@@ -348,7 +349,7 @@
       let spy = TabSpy()
       let screen = controls(TabFixture.pair, spy.basicActions)
       defer { screen.close() }
-      let menu = try screen.openMenu(control: 1)
+      let menu = try screen.openMenu(screen.tabButton("tab-overview"))
       #expect(menu.titles == ["", "One", "Two", "Show All Tabs"])
     }
 
@@ -359,7 +360,7 @@
       let spy = TabSpy()
       let screen = controls(state, spy.actions)
       defer { screen.close() }
-      let menu = try screen.openMenu(control: 1)
+      let menu = try screen.openMenu(screen.tabButton("tab-overview"))
       #expect(menu.item(named: "Closed7") != nil)
       #expect(menu.item(named: "Closed8") == nil)
       try screen.choose("Closed7", in: menu)
@@ -371,7 +372,7 @@
       let spy = TabSpy()
       let screen = controls(TabFixture.pair, spy.actions)
       defer { screen.close() }
-      try screen.choose("Show All Tabs", in: try screen.openMenu(control: 1))
+      try screen.choose("Show All Tabs", in: try screen.openMenu(screen.tabButton("tab-overview")))
       #expect(screen.window.attachedSheet != nil)
       #expect(try screen.shows("Tabs"))
     }
