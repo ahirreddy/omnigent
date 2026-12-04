@@ -24,7 +24,7 @@
   }
 
   final class MobileDecisionChoiceView: UIView {
-    private let lead = QuestionButton()
+    private let lead = MobileDecisionSummaryButton()
     private let answers = DecisionOptionsView()
     private var naturalAnswers = CGSize.zero
     private var rightToLeft = false
@@ -93,13 +93,14 @@
     }
   }
 
-  private final class QuestionButton: TouchPrimaryActionButton {
+  final class MobileDecisionSummaryButton: TouchPrimaryActionButton {
     private let glyph = UIImageView()
     private let title = UILabel()
     private let detail = UILabel()
     private let glyphWidth: CGFloat = 18
     private var select: (() -> Void)?
     private var rightToLeft = false
+    private var sheet = false
     private var symbol: String?
     private var selectionColor = UIColor.clear
     private var pressColor = UIColor.clear
@@ -128,7 +129,11 @@
 
     @objc private func open() { if isEnabled { select?() } }
 
-    func show(_ row: DecisionSummaryRow, summary: DecisionSummary, environment: EnvironmentValues) {
+    func show(
+      _ row: DecisionSummaryRow, summary: DecisionSummary, environment: EnvironmentValues,
+      sheet: Bool = false, codeFont: MessageCodeFont? = nil
+    ) {
+      self.sheet = sheet
       let traits = UITraitCollection(
         preferredContentSizeCategory: UIContentSizeCategory(environment.dynamicTypeSize))
       let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
@@ -136,14 +141,18 @@
         ofSize: size, weight: environment.legibilityWeight == .bold ? .bold : .medium)
       let state = DecisionStateGlyph(card: row.card, phase: row.phase)
       let tint = UIColor(state.tint.resolve(in: environment))
-      if title.text != summary.plain { title.text = summary.plain }
       let fontChanged = title.font != font
-      if fontChanged { title.font = font }
-      let caption = summary.subtitle(context: row.context, phase: row.phase)
+      showTitle(
+        summary, font: font, codeFont: codeFont,
+        compact: environment.layoutWidth == .compact, traits: traits)
+      let caption =
+        sheet
+        ? (summary.secondary ?? row.context)
+        : summary.subtitle(context: row.context, phase: row.phase)
       if detail.text != caption { detail.text = caption }
       detail.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      detail.numberOfLines = environment.layoutWidth == .compact ? 2 : 1
-      if case .failed = row.phase {
+      detail.numberOfLines = !sheet && environment.layoutWidth == .compact ? 2 : 1
+      if case .failed = row.phase, !sheet {
         detail.textColor = tint
       } else {
         detail.textColor = .secondaryLabel
@@ -164,13 +173,45 @@
         row.isSelected ? UIColor(ThemeColor.selection.resolve(in: environment)) : .clear
       pressColor = UIColor(ThemeColor.hover.resolve(in: environment))
       backgroundColor = isHighlighted ? pressColor : selectionColor
-      let id = "\(environment.decisionIDPrefix)decision-open-\(row.card.id)"
+      let action = row.showsActions ? "open" : "select"
+      let id = "\(environment.decisionIDPrefix)decision-\(action)-\(row.card.id)"
       if id != accessibilityIdentifier { cancelTracking(with: nil) }
       accessibilityIdentifier = id
       accessibilityLabel = [summary.plain, caption].compactMap { $0 }.joined(separator: ", ")
-      accessibilityHint = String(localized: "Shows the full request")
+      accessibilityHint =
+        row.showsActions || sheet
+        ? String(localized: "Shows the full request") : String(localized: "Selects this request")
       select = row.open
       setNeedsLayout()
+    }
+
+    private var hasCode = false
+
+    private func showTitle(
+      _ summary: DecisionSummary, font: UIFont, codeFont: MessageCodeFont?,
+      compact: Bool, traits: UITraitCollection
+    ) {
+      if title.font != font { title.font = font }
+      title.numberOfLines = sheet ? 2 : 1
+      title.lineBreakMode = sheet ? .byTruncatingTail : .byTruncatingMiddle
+      if let code = summary.code, let codeFont {
+        let mono: UIFont
+        if compact {
+          let points = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits)
+            .pointSize
+          mono = .monospacedSystemFont(ofSize: points, weight: .regular)
+        } else {
+          mono = codeFont.font(size: 12, weight: codeFont.isHeavier ? .medium : .regular)
+        }
+        let text = NSMutableAttributedString(string: summary.lead + " ", attributes: [.font: font])
+        text.append(NSAttributedString(string: code, attributes: [.font: mono]))
+        if title.attributedText != text { title.attributedText = text }
+        hasCode = true
+      } else if title.text != summary.plain || hasCode {
+        hasCode = false
+        title.attributedText = nil
+        title.text = summary.plain
+      }
     }
 
     private var textInset: CGFloat { glyphWidth + Theme.Spacing.small }
@@ -183,9 +224,10 @@
     override func sizeThatFits(_ size: CGSize) -> CGSize {
       let lines = lines(width: size.width)
       let gap = detail.text == nil ? 0 : Theme.Spacing.tiny
+      let height = lines.headline.height + gap + lines.subtitle.height
       return CGSize(
         width: min(size.width, ceil(max(lines.headline.width, lines.subtitle.width)) + textInset),
-        height: max(Theme.Control.target, ceil(lines.headline.height + gap + lines.subtitle.height))
+        height: sheet ? height : max(Theme.Control.target, ceil(height))
       )
     }
 
