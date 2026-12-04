@@ -65,6 +65,35 @@
       #expect(performed == [.sessionCommand(source: source, session: "b", id: "archive")])
     }
 
+    @Test("Arrow keys reuse the displayed actions, and a new query searches again")
+    func navigateDisplayedActions() throws {
+      var searches = 0
+      var performed: [PaletteTarget] = []
+      let state = PaletteViewState(scope: "Server", sessions: [session("a", "Alpha")])
+      let screen = OffscreenWindow(
+        CommandPalette(
+          state: state, commands: [],
+          sessionActions: { session in
+            searches += 1
+            return choices(session)
+          }, perform: { performed.append($0) }), width: 640, height: 520)
+      defer { screen.close() }
+      screen.settle()
+      try screen.press(keyCode: 36, characters: "\r", modifiers: .command)
+      #expect(try screen.shows("Actions for “Alpha”"))
+      let initial = searches
+      try screen.press(keyCode: 125, characters: "\u{F701}")
+      try screen.press(keyCode: 126, characters: "\u{F700}")
+      try screen.press(keyCode: 125, characters: "\u{F701}")
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(performed == [.sessionCommand(source: source, session: "a", id: "archive")])
+      #expect(searches == initial)
+      try screen.type("rename")
+      try screen.press(keyCode: 36, characters: "\r")
+      #expect(performed.last == .sessionCommand(source: source, session: "a", id: "rename"))
+      #expect(searches > initial)
+    }
+
     @Test("A verb-first search remembers the verb and requires confirming the chosen action")
     func chooseVerbFirst() throws {
       var old = session("b", "Archived work")

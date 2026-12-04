@@ -21,7 +21,7 @@ public struct CommandPalette: View {
   @State private var searchAttempt = 0
   @State private var isSearching = false
   @State private var scope: PaletteScope
-  @State private var selection: String?
+  @State private var cursor = PaletteCursor()
   @FocusState private var searchFocused: Bool
   @Environment(\.paletteRecentSessions) private var recentSwitch
   @Environment(\.dismiss) private var dismiss
@@ -99,6 +99,10 @@ public struct CommandPalette: View {
     // One search per update: the list, the empty state and the selection share it.
     let sections = self.sections
     let results = sections.flatMap(\.entries)
+    let searchContext = (query, scope, page)
+    func keyboardResults() -> [PaletteEntry] {
+      searchContext == (query, scope, page) ? results : self.results
+    }
     return VStack(spacing: 0) {
       HStack(spacing: Theme.Spacing.small) {
         if !parents.isEmpty {
@@ -130,13 +134,16 @@ public struct CommandPalette: View {
         }
         .onKeyPress(keys: [.return], phases: .down) { key in
           guard key.modifiers == .command || key.modifiers == .control, page == .root,
-            sessionActions != nil, let selected = results.first(where: { $0.id == selection }),
+            sessionActions != nil,
+            let selected = keyboardResults().first(where: { $0.id == cursor.id }),
             case .session = selected.target
           else { return .ignored }
           openActions(selected)
           return .handled
         }
-        .onSubmit { activateSelection() }
+        .onSubmit {
+          if let entry = keyboardResults().first(where: { $0.id == cursor.id }) { activate(entry) }
+        }
         .accessibilityIdentifier("palette-search")
         Button("Close", systemImage: "xmark") { dismiss() }
           .labelStyle(.iconOnly).buttonStyle(.plain)
@@ -161,15 +168,17 @@ public struct CommandPalette: View {
       .padding(.horizontal, Theme.Spacing.large)
       .padding(.bottom, Theme.Spacing.small)
       Divider()
-      PaletteResultList(
-        sections: sections, query: query,
-        quickPick: state.quickPickAvailable && state.usesFuzzySearch,
-        selection: selection, status: searchStatus,
-        highlighted: {
-          PaletteResults.highlighted($0, query: query, state: state, index: searchIndex)
-        },
-        activate: activate
-      )
+      PaletteHighlight(cursor: cursor) { selection in
+        PaletteResultList(
+          sections: sections, query: query,
+          quickPick: state.quickPickAvailable && state.usesFuzzySearch,
+          selection: selection, status: searchStatus,
+          highlighted: {
+            PaletteResults.highlighted($0, query: query, state: state, index: searchIndex)
+          },
+          activate: activate
+        )
+      }
       .overlay {
         if results.isEmpty, !isSearching, found.failure == nil {
           if showsActions, !isTyping {
@@ -190,14 +199,16 @@ public struct CommandPalette: View {
             ? "↑ ↓  Navigate     Return  Open     Esc  Close"
             : "↑ ↓  Navigate     Return  Open     Esc  Back")
         Spacer()
-        if page == .root, sessionActions != nil,
-          let entry = results.first(where: { $0.id == selection }), case .session = entry.target
-        {
-          Button("Show actions  ⌘↵") { openActions(entry) }
-            .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
-            .accessibilityIdentifier("palette-show-actions")
-        } else {
-          Text("⌘K")
+        PaletteHighlight(cursor: cursor) { selection in
+          if page == .root, sessionActions != nil,
+            let entry = results.first(where: { $0.id == selection }), case .session = entry.target
+          {
+            Button("Show actions  ⌘↵") { openActions(entry) }
+              .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+              .accessibilityIdentifier("palette-show-actions")
+          } else {
+            Text("⌘K")
+          }
         }
       }
       .font(.caption).foregroundStyle(.secondary).padding(Theme.Spacing.medium)
@@ -207,15 +218,15 @@ public struct CommandPalette: View {
     .presentationDetents([.large])
     .onAppear {
       searchFocused = true
-      selection = results.first(where: \.isEnabled)?.id
+      cursor.id = results.first(where: \.isEnabled)?.id
     }
     .onChange(of: results) {
-      if case .actions(_, _, let verb?) = page, query.isEmpty, selection == nil,
+      if case .actions(_, _, let verb?) = page, query.isEmpty, cursor.id == nil,
         !results.contains(where: verb.matches)
       {
         return
       }
-      if !results.contains(where: { $0.id == selection && ($0.isEnabled || showsActions) }) {
+      if !results.contains(where: { $0.id == cursor.id && ($0.isEnabled || showsActions) }) {
         resetSelection(results)
       }
     }
@@ -231,11 +242,11 @@ public struct CommandPalette: View {
     }
     .onChange(of: scope) { resetSelection(results) }
     .onKeyPress(.downArrow) {
-      move(1)
+      cursor.move(forward: true, in: keyboardResults())
       return .handled
     }
     .onKeyPress(.upArrow) {
-      move(-1)
+      cursor.move(forward: false, in: keyboardResults())
       return .handled
     }
     .onKeyPress(.escape) {
@@ -284,21 +295,7 @@ extension CommandPalette {
   }
 
   private func resetSelection(_ results: [PaletteEntry]) {
-    selection = results.first(where: \.isEnabled)?.id
-  }
-
-  private func move(_ offset: Int) {
-    let enabled = results.filter(\.isEnabled)
-    guard !enabled.isEmpty else {
-      selection = nil
-      return
-    }
-    let index = enabled.firstIndex { $0.id == selection } ?? (offset > 0 ? -1 : enabled.count)
-    selection = enabled[min(max(index + offset, 0), enabled.count - 1)].id
-  }
-
-  private func activateSelection() {
-    if let entry = results.first(where: { $0.id == selection }) { activate(entry) }
+    cursor.id = results.first(where: \.isEnabled)?.id
   }
 
   private func activate(_ entry: PaletteEntry) {
@@ -337,21 +334,21 @@ extension CommandPalette {
     enter(.actions(id: id, title: entry.title, verb: requested))
     let choices = sessionActions(id)
     if let requested {
-      selection = choices.first(where: requested.matches)?.id
+      cursor.id = choices.first(where: requested.matches)?.id
     } else {
-      selection = choices.first(where: \.isEnabled)?.id
+      cursor.id = choices.first(where: \.isEnabled)?.id
     }
   }
 
   private func enter(_ destination: PaletteSessionPage) {
     parents.append(
       PaletteReturnPoint(
-        page: page, query: query, selection: selection, matches: found, limit: searchLimit))
+        page: page, query: query, selection: cursor.id, matches: found, limit: searchLimit))
     page = destination
     query = ""
     found = PaletteSearchResults()
     searchLimit = PaletteResults.searchPageSize
-    selection = results.first(where: \.isEnabled)?.id
+    cursor.id = results.first(where: \.isEnabled)?.id
     searchFocused = true
   }
 
@@ -361,7 +358,7 @@ extension CommandPalette {
     query = previous.query
     found = previous.matches
     searchLimit = previous.limit
-    selection = previous.selection
+    cursor.id = previous.selection
     searchFocused = true
   }
 }
