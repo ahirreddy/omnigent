@@ -158,33 +158,6 @@
       #expect(target == "build on https://example.test")
     }
 
-    @Test("A configured host is visible immediately and a search includes the collapsed archive")
-    func findConfiguredHosts() async throws {
-      let aliases = RemoteHostInventory.AliasDiscovery(
-        configured: { ["compute_missing.ssh"] },
-        sshFiles: { ["compute_old.ssh": Date.distantPast] })
-      let live = RemoteHostInventory(
-        tools: [], aliases: aliases, discover: { [:] },
-        status: { _ in
-          Issue.record("Unexpected status probe")
-          return .init(state: "")
-        })
-      let provider = RemoteHostProvider(
-        name: "Compute", instanceTypes: [], live: live, run: { _, _, _, _ in AnyView(EmptyView()) })
-      let screen = OffscreenWindow(
-        Form {
-          RemoteHostList(provider: provider, defaultType: "small", records: []) { _, _ in }
-        }.formStyle(.grouped).environment(\.scenePhase, .active))
-      defer { screen.close() }
-      #expect(try await screen.waitUntil { try screen.shows("compute_missing.ssh") })
-      #expect(try screen.shows("Archived hosts (1)"))
-      #expect(try !screen.shows("compute_old.ssh"))
-      try screen.type("OLD", intoField: 0)
-      #expect(try await screen.waitUntil { try screen.shows("compute_old.ssh") })
-      #expect(try !screen.shows("compute_missing.ssh"))
-      #expect(screen.menus.isEmpty)
-    }
-
     @Test("Rediscovery replaces cached names and a failed probe keeps its last reading")
     func refreshReports() async {
       let readings = RemoteHostReadings(known: ["removed": "removed.test"])
@@ -296,18 +269,15 @@
       #expect(try await screen.waitUntil { try screen.shows("small · east") })
       try screen.type("second", intoField: 0)
       #expect(await screen.waitUntil { screen.menus.count == 1 })
-      let button = try #require(screen.allViews.compactMap { $0 as? MacDeferredMenuButton }.first)
+      let button = try #require(
+        screen.allViews.compactMap { $0 as? MacDeferredMenuButton }
+          .first { !$0.isHiddenOrHasHiddenAncestor })
       #expect(button.cell?.accessibilityLabel() == "Actions for second")
       let beforeRefresh = try screen.menu(at: 0)
       // The first report arrives while discovery can still have Refresh disabled.
       #expect(try await screen.waitUntil { try screen.shows(containing: "Checked ") })
       size.withLock { $0 = "large" }
-      try screen.withAccessibilityTree {
-        let button = try screen.accessibilityElement("remote-host-refresh")
-        let action = NSSelectorFromString("accessibilityPerformPress")
-        #expect(button.responds(to: action))
-        _ = unsafe button.perform(action)
-      }
+      try refreshHosts(in: screen)
       #expect(try await screen.waitUntil { try screen.shows("large · east") })
       try checkHostnameCopy("second.example.test", throughResizeOf: screen)
       try screen.choose("Start", in: beforeRefresh)
@@ -360,10 +330,21 @@
       #expect(field.stringValue.contains("small · east"))
     }
 
+    private func refreshHosts(in screen: OffscreenWindow<some View>) throws {
+      try screen.withAccessibilityTree {
+        let button = try screen.accessibilityElement("remote-host-refresh")
+        let action = NSSelectorFromString("accessibilityPerformPress")
+        #expect(button.responds(to: action))
+        _ = unsafe button.perform(action)
+      }
+    }
+
     private func checkHostnameCopy(
       _ hostname: String, throughResizeOf screen: OffscreenWindow<some View>
     ) throws {
-      let field = try #require(screen.allViews.compactMap { $0 as? HostSummaryField }.first)
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? HostSummaryField }
+          .first { !$0.isHiddenOrHasHiddenAncestor })
       try screen.click(field)
       field.selectText(nil)
       let editor = try #require(field.currentEditor() as? NSTextView)

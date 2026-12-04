@@ -187,7 +187,8 @@
     var menus: [CGRect] {
       let root = activeWindow.contentView
       return allViews.filter {
-        $0 is NSPopUpButton || ($0 as? MacApprovalMenuButton)?.isEnabled == true
+        !$0.isHiddenOrHasHiddenAncestor
+          && ($0 is NSPopUpButton || ($0 as? MacApprovalMenuButton)?.isEnabled == true)
       }.map { $0.convert($0.bounds, to: root) }
         .sorted { first, second in
           abs(first.midY - second.midY) > 8 ? first.midY < second.midY : first.minX < second.minX

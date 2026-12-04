@@ -41,6 +41,7 @@ struct RemoteHostList: View {
     let names = historical.union(readings.discovered.keys).sorted()
     let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
     let aliases = readings.aliases
+    let inventoryCount = names.count + aliases.unmatched.count
     let unmatched = aliases.matching(term)
     let matches =
       term.isEmpty
@@ -59,7 +60,15 @@ struct RemoteHostList: View {
           Text("SSH aliases: \(error)").foregroundStyle(.secondary)
         }
         if !names.isEmpty || !aliases.unmatched.isEmpty || !search.isEmpty {
-          TextField("Find hosts by name or hostname", text: $search)
+          SearchField(
+            String(localized: "Find hosts by name or hostname", locale: locale), text: $search,
+            identifier: "remote-host-search"
+          )
+          #if os(macOS)
+            .background {
+              if inventoryCount > Self.eagerRowLimit { MacHostInventoryScrollAnchor() }
+            }
+          #endif
         }
         if matches.isEmpty && unmatched.isEmpty {
           Text(term.isEmpty ? "No hosts found on this Mac." : "No matching hosts.")
@@ -70,17 +79,17 @@ struct RemoteHostList: View {
           let archivedAliases = unmatched.filter { $0.state == .archived }
           hostRows(
             matches.filter { aliases.byHost[$0]?.state != .archived },
-            aliases: unmatched.filter { $0.state != .archived })
+            aliases: unmatched.filter { $0.state != .archived }, inventoryCount: inventoryCount)
           if !archivedNames.isEmpty || !archivedAliases.isEmpty {
             DisclosureGroup(
               "Archived hosts (\(archivedNames.count + archivedAliases.count))",
               isExpanded: $showsArchived
             ) {
-              hostRows(archivedNames, aliases: archivedAliases)
+              hostRows(archivedNames, aliases: archivedAliases, inventoryCount: inventoryCount)
             }
           }
         } else {
-          hostRows(matches, aliases: unmatched)
+          hostRows(matches, aliases: unmatched, inventoryCount: inventoryCount)
         }
       } header: {
         InventoryHeader(live: provider.live != nil, readings: readings) { refreshID += 1 }
@@ -108,40 +117,91 @@ struct RemoteHostList: View {
     }
   }
 
+}
+
+extension RemoteHostList {
   @ViewBuilder
-  private func hostRows(_ names: [String], aliases: [RemoteHostAlias]) -> some View {
-    ForEach(names, id: \.self) { name in
-      HStack(alignment: .top) {
-        VStack(alignment: .leading) {
-          details(name)
-          if let alias = readings.aliases.byHost[name] {
-            RemoteHostAliasDetail(alias: alias, showsName: false)
+  private func hostRows(_ names: [String], aliases: [RemoteHostAlias], inventoryCount: Int)
+    -> some View
+  {
+    #if os(macOS)
+      // Keep a short inventory ready for the first scroll, even when its live reports grow taller.
+      if inventoryCount <= Self.eagerRowLimit {
+        formRows(names, aliases: aliases)
+      } else if !names.isEmpty || !aliases.isEmpty {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(names, id: \.self) { name in
+            inventoryRow(first: name == names.first, last: name == names.last && aliases.isEmpty) {
+              hostRow(name)
+            }
           }
-          if readings.reading(for: name).report?.state.lowercased() == "running",
-            let read = provider.live?.resources
-          {
-            RemoteHostResources(name: name, read: read)
-          }
-          if let load = provider.live?.portHistory {
-            RemoteHostPortHistory(name: name, load: load) { local, remote in
-              run(.forward(local: local, remote: remote, reverse: false), name)
+          ForEach(aliases) { alias in
+            inventoryRow(
+              first: names.isEmpty && alias.id == aliases.first?.id,
+              last: alias.id == aliases.last?.id
+            ) {
+              RemoteHostAliasDetail(alias: alias)
             }
           }
         }
-        Spacer()
-        actions(name).fixedSize()
-          .popover(
-            isPresented: Binding(
-              get: { forwardHost == name }, set: { if !$0 { forwardHost = nil } })
-          ) {
-            RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
-              forwardHost = nil
-              run(.forward(local: local, remote: remote, reverse: reverse), name)
-            }
-          }
+      }
+    #else
+      formRows(names, aliases: aliases)
+    #endif
+  }
+
+  @ViewBuilder
+  private func formRows(_ names: [String], aliases: [RemoteHostAlias]) -> some View {
+    ForEach(names, id: \.self) { name in hostRow(name) }
+    ForEach(aliases) { alias in RemoteHostAliasDetail(alias: alias) }
+  }
+
+  #if os(macOS)
+    private static let eagerRowLimit = 8
+
+    private func inventoryRow(
+      first: Bool, last: Bool, @ViewBuilder content: () -> some View
+    ) -> some View {
+      // The grouped form supplies the outer insets. Match its spacing between hosts.
+      VStack(alignment: .leading, spacing: 0) {
+        content()
+          .padding(.top, first ? 0 : 10)
+          .padding(.bottom, last ? 0 : 10)
+        if !last { Divider() }
       }
     }
-    ForEach(aliases) { alias in RemoteHostAliasDetail(alias: alias) }
+  #endif
+
+  private func hostRow(_ name: String) -> some View {
+    HStack(alignment: .top) {
+      VStack(alignment: .leading) {
+        details(name)
+        if let alias = readings.aliases.byHost[name] {
+          RemoteHostAliasDetail(alias: alias, showsName: false)
+        }
+        if readings.reading(for: name).report?.state.lowercased() == "running",
+          let read = provider.live?.resources
+        {
+          RemoteHostResources(name: name, read: read)
+        }
+        if let load = provider.live?.portHistory {
+          RemoteHostPortHistory(name: name, load: load) { local, remote in
+            run(.forward(local: local, remote: remote, reverse: false), name)
+          }
+        }
+      }
+      Spacer()
+      actions(name).fixedSize()
+        .popover(
+          isPresented: Binding(
+            get: { forwardHost == name }, set: { if !$0 { forwardHost = nil } })
+        ) {
+          RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
+            forwardHost = nil
+            run(.forward(local: local, remote: remote, reverse: reverse), name)
+          }
+        }
+    }
   }
 
   private func hostname(for name: String) -> String? {

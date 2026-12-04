@@ -93,6 +93,7 @@ struct RemoteHostAliasDetail: View {
       Text(label).font(.caption).foregroundStyle(.secondary)
     }
     .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("remote-host-alias-\(alias.id)")
   }
 
   private var label: String {
