@@ -105,10 +105,6 @@ struct OmnigentMacApp: App {
     }
     // AppKit opens the first workspace. Keep this scene for windows saved by previous releases.
     .defaultLaunchBehavior(.suppressed)
-
-    OmnigentMenuBarExtra(
-      desktop: desktop, sessions: services.menuBar,
-      showSettings: Self.showSettings(desktop: desktop, toggling: false))
   }
 }
 
@@ -151,6 +147,8 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     owner.didClose = { [weak self] in self?.primaryWindows[id.instance] = nil }
     return owner
   }
+
+  private var statusItem: OmnigentStatusItem?
 
   /// App-wide services, created with the delegate's `DesktopController`.
   private(set) lazy var services =
@@ -279,6 +277,12 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     finishLaunching(notification, isTestHost: Self.isTestHost, startUpdates: startUpdates)
+    if !Self.isTestHost, statusItem == nil {
+      statusItem = OmnigentStatusItem(
+        desktop: desktop, sessions: services.menuBar,
+        openWorkspace: { [weak self] in self?.openPrimaryWindow($0) },
+        showSettings: OmnigentMacApp.showSettings(desktop: desktop, toggling: false))
+    }
     if Self.opensWorkspaceOnLaunch(notification, isTestHost: Self.isTestHost) {
       openInitialWorkspaceIfNeeded()
     }

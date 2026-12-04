@@ -144,9 +144,10 @@
       let screen = OffscreenWindow(panel, width: 340, height: 720)
       defer { screen.close() }
       await flush(screen)
-      let rows = screen.controlFrames
+      let open = try #require(
+        screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == "Open Omnigent" })
       SystemSideEffects.reset()
-      try screen.click(rows[rows.count - 4])
+      try screen.click(open.convert(open.bounds, to: screen.host))
       #expect(SystemSideEffects.record.activationCount == 1)
       #expect(SystemSideEffects.record.shownWindowTitles.isEmpty)
     }
