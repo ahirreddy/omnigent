@@ -53,12 +53,10 @@
       SystemSideEffects.install()
       let controller = try TerminalSurfaceController(connection: EchoTerminalConnection())
       for text in hostileText {
-        #expect(OffscreenRender.draw(TerminalErrorBanner(message: text) {}, settle: 0) > 0)
+        controller.lastError = text
+        controller.pendingClipboard = PendingClipboardWrite(id: UUID(), text: text)
+        #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller), settle: 0) > 0)
         #expect(OffscreenRender.draw(TerminalUnavailableView(message: text), settle: 0) > 0)
-        let pending = PendingClipboardWrite(id: UUID(), text: text)
-        #expect(
-          OffscreenRender.draw(
-            ClipboardConsentBanner(controller: controller, pending: pending), settle: 0) > 0)
       }
       for status in [TerminalListStatus.active, .idle, .exited, .unknown] {
         #expect(OffscreenRender.draw(TerminalStatusBadge(status: status), settle: 0) > 0)
@@ -109,10 +107,10 @@
       ]
       for search in searches {
         controller.search = search
-        #expect(OffscreenRender.draw(TerminalFindBar(controller: controller), settle: 0) > 0)
+        #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller), settle: 0) > 0)
       }
       controller.search = TerminalSearch(needle: hostileText[3])
-      #expect(OffscreenRender.draw(TerminalFindBar(controller: controller)) > 0)
+      #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller)) > 0)
       #expect(controller.search?.needle == hostileText[3])
     }
 
@@ -122,7 +120,7 @@
       SystemSideEffects.install()
       let controller = try TerminalSurfaceController(connection: EchoTerminalConnection())
       controller.search = TerminalSearch(needle: "", total: .max, selected: .max)
-      #expect(OffscreenRender.draw(TerminalFindBar(controller: controller), settle: 0) > 0)
+      #expect(OffscreenRender.draw(MacAttachedTerminal(controller: controller), settle: 0) > 0)
     }
 
     @Test("a session terminal draws with each overlay at once, in both color schemes")

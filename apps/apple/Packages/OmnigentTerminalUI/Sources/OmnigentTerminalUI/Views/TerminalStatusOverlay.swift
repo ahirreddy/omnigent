@@ -10,28 +10,33 @@ struct TerminalStatusOverlay: View {
   let retry: () -> Void
 
   var body: some View {
-    switch state {
-    case .idle, .attached:
-      EmptyView()
-    case .connecting:
-      // Its own text under the spinner: SwiftUI can leave a ProgressView's label out.
-      VStack(spacing: 8) {
-        ProgressView()
-        Text("Connecting…")
+    #if os(macOS)
+      MacTerminalStatusOverlay(state: state, wasAttached: wasAttached, retry: retry)
+    #else
+      switch state {
+      case .idle, .attached:
+        EmptyView()
+      case .connecting:
+        // Its own text under the spinner: SwiftUI can leave a ProgressView's label out.
+        VStack(spacing: 8) {
+          ProgressView()
+          Text("Connecting…")
+        }
+        .accessibilityElement(children: .combine)
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+      case .reconnecting:
+        HostReconnectNotice(wasAttached: wasAttached, retry: retry)
+          .padding(.bottom, 12)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+      case .closed, .failed:
+        if let card = TerminalStatusCard(state) {
+          self.card(
+            title: card.title, detail: card.detail, systemImage: card.symbol,
+            canRetry: card.canRetry)
+        }
       }
-      .accessibilityElement(children: .combine)
-      .padding(14)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-    case .reconnecting:
-      HostReconnectNotice(wasAttached: wasAttached, retry: retry)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    case .closed, .failed:
-      if let card = TerminalStatusCard(state) {
-        self.card(
-          title: card.title, detail: card.detail, systemImage: card.symbol, canRetry: card.canRetry)
-      }
-    }
+    #endif
   }
 
   /// The server reached the host, which had no process to attach to.
@@ -39,32 +44,51 @@ struct TerminalStatusOverlay: View {
     message.contains("runner attach factory failed")
   }
 
-  private func card(title: String, detail: String, systemImage: String, canRetry: Bool)
-    -> some View
-  {
-    VStack(spacing: 10) {
-      Image(systemName: systemImage)
-        .font(.title2)
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Text(title).font(.headline)
-      Text(detail)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-      if canRetry {
-        Button("Reattach", action: retry)
-          .buttonStyle(.borderedProminent)
-          .accessibilityIdentifier("terminal-reattach")
+  #if !os(macOS)
+    private func card(title: String, detail: String, systemImage: String, canRetry: Bool)
+      -> some View
+    {
+      VStack(spacing: 10) {
+        Image(systemName: systemImage)
+          .font(.title2)
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+        Text(title).font(.headline)
+        Text(detail)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+        if canRetry {
+          Button("Reattach", action: retry)
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("terminal-reattach")
+        }
       }
+      .padding(20)
+      .frame(maxWidth: 360)
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("terminal-status-card")
     }
-    .padding(20)
-    .frame(maxWidth: 360)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("terminal-status-card")
-  }
+  #endif
 }
+
+#if os(macOS)
+  private struct MacTerminalStatusOverlay: NSViewRepresentable {
+    let state: TerminalConnectionState
+    let wasAttached: Bool
+    let retry: () -> Void
+
+    func makeNSView(context: Context) -> MacTerminalStatusView {
+      MacTerminalStatusView(frame: .zero)
+    }
+
+    func updateNSView(_ view: MacTerminalStatusView, context: Context) {
+      view.isRetryEnabled = context.environment.isEnabled
+      view.show(state, wasAttached: wasAttached, retry: retry)
+    }
+  }
+#endif
 
 /// The failure text and retry choice for a closed terminal on either platform.
 struct TerminalStatusCard: Equatable {

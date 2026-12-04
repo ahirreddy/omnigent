@@ -11,8 +11,7 @@
 
     func updateUIView(_ page: MobileTerminalPage, context: Context) {
       page.mount(controller)
-      TerminalSurfaceRepresentable(controller: controller)
-        .updateLinkHandler(page.links, environment: context.environment)
+      page.links.bind(to: controller, opener: context.environment.openTerminalURL)
     }
 
     static func dismantleUIView(_ page: MobileTerminalPage, coordinator: Void) {
@@ -81,11 +80,10 @@
 
     func unmount() {
       if let controller {
-        if controller.linkHandler === links { controller.linkHandler = nil }
         if controller.view.superview === self { controller.view.removeFromSuperview() }
       }
+      links.unbind(from: controller)
       controller = nil
-      links.open = nil
       grace?.cancel()
       grace = nil
       finder?.detach()
@@ -175,8 +173,7 @@
       clipboardID = pending?.id
       clipboard = nil
       guard let pending else { return }
-      let label = MobileTerminalControls.label(
-        "The terminal copied \(pending.text.count) characters.")
+      let label = MobileTerminalControls.label(pending.confirmationText)
       let copy = MobileTerminalControls.button("Copy", prominent: true) { [weak self] in
         guard let controller = self?.controller, controller.pendingClipboard?.id == pending.id
         else { return }

@@ -12,14 +12,14 @@ import Testing
 struct WindowedSurface {
   let connection = EchoTerminalConnection(prompt: "$ ", banner: "ready")
   let controller: TerminalSurfaceController
-  let screen: OffscreenWindow<TerminalSurfaceRepresentable>
+  let screen: OffscreenWindow<MacAttachedTerminal>
 
   init(width: CGFloat = 480, height: CGFloat = 240) throws {
     SystemSideEffects.install()
     SystemSideEffects.reset()
     controller = try TerminalSurfaceController(connection: connection)
     screen = OffscreenWindow(
-      TerminalSurfaceRepresentable(controller: controller), width: width, height: height)
+      MacAttachedTerminal(controller: controller), width: width, height: height)
   }
 
   /// Runs the window and the surface's tasks until `condition` holds, or five seconds.

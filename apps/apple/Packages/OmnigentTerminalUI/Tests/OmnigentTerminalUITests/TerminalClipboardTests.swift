@@ -84,22 +84,24 @@
       let surface = try NeverShownSurface()
       SystemSideEffects.reset()
       surface.controller.remoteCopied("secret", policy: .ask)
-      let pending = try #require(surface.controller.pendingClipboard)
       let screen = OffscreenWindow(
-        ClipboardConsentBanner(controller: surface.controller, pending: pending).padding(),
-        width: 460, height: 100)
+        SessionTerminalView(controller: surface.controller), width: 460, height: 160)
       defer { screen.close() }
       screen.settle()
+      func button(_ title: String) throws -> NSButton {
+        try #require(screen.allViews.compactMap { $0 as? NSButton }.first { $0.title == title })
+      }
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == nil)
-      let controls = screen.controlFrames
-      #expect(controls.count == 2)
-      try screen.clickControl(at: 1)
-      screen.settle()
+      let original = try button("Copy")
+      try screen.click(button("Ignore"))
       #expect(surface.controller.pendingClipboard == nil)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == nil)
       surface.controller.remoteCopied("secret", policy: .ask)
-      try screen.clickControl(at: 0)
       screen.settle()
+      original.performClick(nil)
+      #expect(surface.controller.pendingClipboard != nil)
+      #expect(SystemSideEffects.pasteboard.string(forType: .string) == nil)
+      try screen.click(button("Copy"))
       #expect(surface.controller.pendingClipboard == nil)
       #expect(SystemSideEffects.pasteboard.string(forType: .string) == "secret")
       surface.controller.acceptPendingClipboard()

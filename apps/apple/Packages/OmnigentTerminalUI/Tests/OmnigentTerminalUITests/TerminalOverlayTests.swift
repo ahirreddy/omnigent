@@ -30,6 +30,16 @@
 
   @Suite("The dead-terminal card and connection status", .serialized)
   struct TerminalStatusOverlayTests {
+    private func buttons(in screen: OffscreenWindow<TerminalStatusOverlay>) -> [NSButton] {
+      screen.allViews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func clickRetry(in screen: OffscreenWindow<TerminalStatusOverlay>) throws {
+      let button = try #require(buttons(in: screen).first)
+      let frame = button.convert(button.bounds, to: screen.host)
+      try screen.click(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
     @Test("a shell that's gone says so and offers Reattach")
     func shellGone() throws {
       let retries = RetryCounter()
@@ -39,8 +49,8 @@
       let shown = try screen.shownText()
       #expect(shown.contains("This terminal isn't running"))
       #expect(!shown.contains { $0.contains("runner attach factory") })
-      #expect(screen.controlFrames.count == 1)
-      try screen.clickControl(at: 0)
+      #expect(buttons(in: screen).count == 1)
+      try clickRetry(in: screen)
       #expect(retries.count == 1)
     }
 
@@ -52,7 +62,7 @@
       let shown = try screen.shownText()
       #expect(shown.contains("Terminal connection failed"))
       #expect(shown.contains("boom"))
-      try screen.clickControl(at: 0)
+      try clickRetry(in: screen)
       #expect(retries.count == 1)
     }
 
@@ -61,7 +71,7 @@
       let screen = overlay(.failed(TerminalFailure(message: "401", requiresSignIn: true)))
       defer { screen.close() }
       #expect(try screen.shows("Sign in again"))
-      #expect(screen.controlFrames.isEmpty)
+      #expect(buttons(in: screen).isEmpty)
     }
 
     @Test("each way a terminal closes has its own title and detail, and can be reattached")
@@ -87,7 +97,7 @@
         defer { screen.close() }
         let shown = try screen.shownText()
         #expect(lines.allSatisfy(shown.contains), "\(reason)")
-        try screen.clickControl(at: 0)
+        try clickRetry(in: screen)
         #expect(retries.count == 1, "\(reason)")
       }
     }
@@ -101,12 +111,12 @@
       defer { first.close() }
       #expect(try first.shows("Reconnecting to the host…"))
       #expect(try !first.shows("socket disconnected"))
-      try first.clickControl(at: 0)
+      try clickRetry(in: first)
       #expect(retries.count == 1)
       let warm = overlay(state, wasAttached: true)
       defer { warm.close() }
       #expect(try warm.shownText().isEmpty)
-      #expect(warm.controlFrames.isEmpty)
+      #expect(buttons(in: warm).isEmpty)
     }
 
     @Test("connecting shows progress; attached and idle draw nothing over the terminal")
@@ -125,9 +135,10 @@
   @Suite("Find in the terminal", .serialized)
   struct TerminalFindBarTests {
     private func findBar(_ controller: TerminalSurfaceController)
-      -> OffscreenWindow<TerminalFindBar>
+      -> OffscreenWindow<MacAttachedTerminal>
     {
-      let screen = OffscreenWindow(TerminalFindBar(controller: controller), width: 460, height: 80)
+      let screen = OffscreenWindow(
+        MacAttachedTerminal(controller: controller), width: 460, height: 80)
       screen.settle()
       return screen
     }
@@ -228,7 +239,8 @@
       surface.controller.search = TerminalSearch(needle: "needle", total: 42, selected: 1)
       for direction in [LayoutDirection.leftToRight, .rightToLeft] {
         let screen = OffscreenWindow(
-          TerminalFindBar(controller: surface.controller).environment(\.layoutDirection, direction),
+          MacAttachedTerminal(controller: surface.controller).environment(
+            \.layoutDirection, direction),
           width: 260, height: 40)
         defer { screen.close() }
         screen.settle()

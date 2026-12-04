@@ -16,36 +16,23 @@ extension EnvironmentValues {
 /// Owned by the mounted view so a cached surface doesn't retain its window.
 final class TerminalLinkHandler {
   var open: (@MainActor (URL) async -> Bool)?
-}
 
-/// Hosts the controller's platform view in SwiftUI. The same view instance is reused, so the
-/// screen and scrollback survive SwiftUI re-renders.
-struct TerminalSurfaceRepresentable {
-  let controller: TerminalSurfaceController
+  func bind(to controller: TerminalSurfaceController, opener: TerminalLinkOpener?) {
+    open = opener?.open
+    controller.linkHandler = self
+  }
 
-  func makeCoordinator() -> TerminalLinkHandler { TerminalLinkHandler() }
-
-  func updateLinkHandler(_ handler: TerminalLinkHandler, environment: EnvironmentValues) {
-    handler.open = environment.openTerminalURL?.open
-    controller.linkHandler = handler
+  func unbind(from controller: TerminalSurfaceController?) {
+    if controller?.linkHandler === self { controller?.linkHandler = nil }
+    open = nil
   }
 }
 
-#if os(macOS)
-  extension TerminalSurfaceRepresentable: NSViewRepresentable {
-    func makeNSView(context: Context) -> TerminalSurfaceNSView { controller.view }
-    func updateNSView(_ view: TerminalSurfaceNSView, context: Context) {
-      updateLinkHandler(context.coordinator, environment: context.environment)
-    }
+extension PendingClipboardWrite {
+  var confirmationText: String {
+    String(localized: "The terminal copied \(text.count) characters.")
   }
-#else
-  extension TerminalSurfaceRepresentable: UIViewRepresentable {
-    func makeUIView(context: Context) -> TerminalSurfaceUIView { controller.view }
-    func updateUIView(_ view: TerminalSurfaceUIView, context: Context) {
-      updateLinkHandler(context.coordinator, environment: context.environment)
-    }
-  }
-#endif
+}
 
 /// Creates the surface controller for a connection.
 typealias TerminalControllerMaker =
@@ -147,50 +134,7 @@ public struct SessionTerminalView: View {
 #if os(iOS)
   private typealias AttachedTerminal = MobileAttachedTerminal
 #else
-  /// The surface with its overlays.
-  private struct AttachedTerminal: View {
-    let controller: TerminalSurfaceController
-
-    var body: some View {
-      TerminalSurfaceRepresentable(controller: controller)
-        .background(Color(white: controller.runtime.appearance.colorScheme == .dark ? 0.04 : 1))
-        .overlay(alignment: .top) {
-          // The badge shares this stack so it can't sit on top of a banner's buttons.
-          VStack(spacing: 8) {
-            if case .attached(readOnly: true) = controller.state {
-              Label("Read-only", systemImage: "eye")
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.thinMaterial, in: Capsule())
-                .accessibilityLabel("Read-only terminal")
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            if controller.search != nil {
-              TerminalFindBar(controller: controller)
-            }
-            if let pending = controller.pendingClipboard {
-              ClipboardConsentBanner(controller: controller, pending: pending)
-            }
-            if let error = controller.lastError {
-              TerminalErrorBanner(message: error) { controller.clearError() }
-            }
-          }
-          .padding(8)
-        }
-        .overlay {
-          TerminalStatusOverlay(state: controller.state, wasAttached: controller.wasAttached) {
-            if case .reconnecting = controller.state {
-              controller.connection?.foreground()
-            } else {
-              controller.connection?.start()
-            }
-          }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(controller.title ?? "Terminal")
-    }
-  }
+  private typealias AttachedTerminal = MacAttachedTerminal
 #endif
 
 /// Shown when libghostty cannot start. Never a silent blank view.
@@ -200,46 +144,5 @@ struct TerminalUnavailableView: View {
   var body: some View {
     ContentUnavailableView(
       "Terminal unavailable", systemImage: "exclamationmark.triangle", description: Text(message))
-  }
-}
-
-/// A dismissible error line.
-struct TerminalErrorBanner: View {
-  let message: String
-  let dismiss: () -> Void
-
-  var body: some View {
-    HStack(spacing: 8) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .foregroundStyle(.orange)
-        .accessibilityHidden(true)
-      Text(message).font(.callout).lineLimit(3)
-      Spacer(minLength: 0)
-      Button("Dismiss", action: dismiss).buttonStyle(.borderless)
-    }
-    .padding(10)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-  }
-}
-
-/// Asks before the remote program writes the local clipboard.
-struct ClipboardConsentBanner: View {
-  let controller: TerminalSurfaceController
-  let pending: PendingClipboardWrite
-
-  var body: some View {
-    HStack(spacing: 8) {
-      Image(systemName: "doc.on.clipboard")
-        .accessibilityHidden(true)
-      Text("The terminal copied \(pending.text.count) characters.")
-        .font(.callout)
-      Spacer(minLength: 0)
-      Button("Copy") { controller.acceptPendingClipboard() }
-        .buttonStyle(.borderedProminent)
-      Button("Ignore") { controller.declinePendingClipboard() }
-        .buttonStyle(.bordered)
-    }
-    .padding(10)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
   }
 }
