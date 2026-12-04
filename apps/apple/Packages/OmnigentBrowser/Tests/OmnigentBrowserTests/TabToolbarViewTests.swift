@@ -39,12 +39,24 @@
       let tab = try fixture.tab
       let screen = OffscreenWindow(toolbar(fixture), width: 900, height: 60)
       defer { screen.close() }
+      let reload = try #require(
+        screen.buttons.first { $0.accessibilityIdentifier() == "browser.reload" })
       try screen.clickButton(at: 2)
       #expect(tab.commands == ["reload"])
+      let reloadFrame = reload.convert(reload.bounds, to: nil)
+      #expect(screen.window.makeFirstResponder(reload))
       tab.state.isLoading = true
       screen.settle()
+      #expect(screen.window.firstResponder === reload)
+      #expect(reload.convert(reload.bounds, to: nil) == reloadFrame)
       try screen.clickButton(at: 2)
       #expect(tab.commands == ["reload", "stop"])
+      #expect(screen.buttons.first { $0.accessibilityIdentifier() == "browser.stop" } === reload)
+      #expect(reload.accessibilityLabel() == "Stop")
+      tab.state.isLoading = false
+      screen.settle()
+      #expect(reload.accessibilityIdentifier() == "browser.reload")
+      #expect(reload.accessibilityLabel() == "Reload")
       #expect(screen.nothingOnScreen)
     }
 

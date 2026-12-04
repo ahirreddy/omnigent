@@ -170,7 +170,7 @@ struct BrowserOmniboxField: View {
   private var pillTrailing: some View {
     Group {
       if !focused {
-        BrowserReloadButton(model: model).foregroundStyle(.primary)
+        BrowserNavigationButton(model: model, action: .reload).foregroundStyle(.primary)
       } else if !text.isEmpty {
         Button("Clear", systemImage: "xmark.circle.fill") { replaceText("") }
           .foregroundStyle(.secondary)

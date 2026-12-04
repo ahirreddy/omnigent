@@ -40,8 +40,8 @@ struct BrowserTouchTopBar: View {
       }
     } else {
       HStack(spacing: 14) {
-        BrowserBackButton(model: model)
-        BrowserForwardButton(model: model)
+        BrowserNavigationButton(model: model, action: .back)
+        BrowserNavigationButton(model: model, action: .forward)
       }
       .buttonStyle(.borderless)
       .tint(.primary)

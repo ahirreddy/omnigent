@@ -9,9 +9,9 @@ struct BrowserTabToolbar: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      BrowserBackButton(model: model)
-      BrowserForwardButton(model: model)
-      BrowserReloadButton(model: model)
+      BrowserNavigationButton(model: model, action: .back)
+      BrowserNavigationButton(model: model, action: .forward)
+      BrowserNavigationButton(model: model, action: .reload)
       BrowserOmniboxField(model: model, environment: environment)
       if model.offersDesignTools {
         BrowserDesignToolButtons(tools: model.designTools)

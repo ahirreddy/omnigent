@@ -30,8 +30,8 @@ extension View {
 
     var body: some View {
       HStack(spacing: 0) {
-        BrowserBackButton(model: model).frame(maxWidth: .infinity)
-        BrowserForwardButton(model: model).frame(maxWidth: .infinity)
+        BrowserNavigationButton(model: model, action: .back).frame(maxWidth: .infinity)
+        BrowserNavigationButton(model: model, action: .forward).frame(maxWidth: .infinity)
         BrowserShareButton(model: model).frame(maxWidth: .infinity)
         Button("Bookmarks", systemImage: "book") { sheet = .bookmarks }
           .frame(maxWidth: .infinity)
@@ -68,45 +68,6 @@ struct BrowserShareButton: View {
       Button("Share", systemImage: "square.and.arrow.up") {}
         .disabled(true)
         .accessibilityIdentifier("browser.share")
-    }
-  }
-}
-
-/// Goes back a page.
-struct BrowserBackButton: View {
-  let model: BrowserTabModel
-
-  var body: some View {
-    Button("Back", systemImage: "chevron.backward") { model.goBack() }
-      .disabled(!model.canGoBack)
-      .accessibilityIdentifier("browser.back")
-  }
-}
-
-/// Goes forward a page.
-struct BrowserForwardButton: View {
-  let model: BrowserTabModel
-
-  var body: some View {
-    Button("Forward", systemImage: "chevron.forward") { model.goForward() }
-      .disabled(!model.canGoForward)
-      .accessibilityIdentifier("browser.forward")
-  }
-}
-
-/// Stops a load, or reloads the page.
-struct BrowserReloadButton: View {
-  let model: BrowserTabModel
-
-  var body: some View {
-    if model.isLoading {
-      Button("Stop", systemImage: "xmark") { model.stopLoading() }
-        .accessibilityIdentifier("browser.stop")
-    } else {
-      Button("Reload", systemImage: "arrow.clockwise") { model.reload() }
-        .disabled(model.tab == nil)
-        .help("Reload (⇧⌘R reloads without the cache)")
-        .accessibilityIdentifier("browser.reload")
     }
   }
 }
