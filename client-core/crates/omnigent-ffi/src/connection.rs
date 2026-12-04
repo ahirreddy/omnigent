@@ -200,15 +200,14 @@ pub(crate) async fn discover(
     Ok((url, discovery))
 }
 
-/// Resolves the manifest and auth mode. A recent discovery supplies the manifest. A saved API
-/// root lets the info request run alongside discovery, and is used only if the manifest agrees.
+/// Resolves the manifest and auth mode. Public info can be read at the normalized API mount
+/// during discovery. Only a matching, successful discovery can use the response.
 pub(crate) async fn resolve(
     transport: &CoreTransport,
     raw: &str,
     policy: UrlPolicy,
     recent: Option<RecentManifest>,
     clock: &dyn Clock,
-    saved_base_url: Option<String>,
 ) -> Result<Resolved, CoreError> {
     let url = normalize(raw, policy)?;
     let known = recent.and_then(|recent| recent.reusable(&url, clock.monotonic_ms()));
@@ -218,18 +217,20 @@ pub(crate) async fn resolve(
             .await
             .map(|response| (response, clock.monotonic_ms()))
     };
-    let early_info = saved_base_url
-        .filter(|_| known.is_none() && !server_url::is_databricks_workspace(&url))
-        .and_then(|base_url| ServerEndpoint::new(&base_url).ok());
+    let early_info = (known.is_none() && !server_url::is_databricks_workspace(&url))
+        .then(|| ServerEndpoint::new(url.as_str()))
+        .and_then(Result::ok);
     let (url, discovery, info_read) = match (known, early_info) {
         (Some(discovery), _) => (url, discovery, None),
-        (None, Some(saved)) => {
-            let info_request = mode::info_request(&saved).map_err(CoreError::from)?;
-            let (manifest, info) =
-                futures::future::join(discover(transport, raw, policy), read_info(info_request))
-                    .await;
-            let (url, discovery) = manifest?;
-            let same = discovery.base_url == saved.base_url();
+        (None, Some(endpoint)) => {
+            let info_request = mode::info_request(&endpoint).map_err(CoreError::from)?;
+            // A rejected manifest ends discovery immediately, even when public info is still pending.
+            let ((url, discovery), info) =
+                futures::future::try_join(discover(transport, raw, policy), async {
+                    Ok(read_info(info_request).await)
+                })
+                .await?;
+            let same = discovery.base_url == endpoint.base_url();
             (url, discovery, same.then_some(info))
         }
         (None, None) => {

@@ -2175,6 +2175,10 @@ fn a_slow_connection_reuses_just_received_server_info() {
     let core = Arc::clone(&harness.core);
     let connected = harness.start(async move { core.connect(SERVER.into(), None).await });
 
+    assert_eq!(
+        harness.http.paths(),
+        ["/.well-known/omnigent.json", "/v1/info"]
+    );
     harness.advance(18_000);
     manifest.send(()).unwrap();
     harness.pump();
@@ -2189,6 +2193,35 @@ fn a_slow_connection_reuses_just_received_server_info() {
     ));
     assert_eq!(harness.http.count("/v1/info"), 1);
     assert_eq!(harness.http.count("/v1/me"), 1);
+}
+
+#[test]
+fn a_rejected_manifest_finishes_while_public_info_is_pending() {
+    let mut harness = Harness::new(UrlPolicy::Release);
+    let manifest_path = "/.well-known/omnigent.json";
+    harness.http.route(manifest_path, json(503, "{}"));
+    let manifest = harness.http.hold(manifest_path);
+    let _info = harness.http.hold("/team/v1/info");
+    let core = Arc::clone(&harness.core);
+    let connecting = harness.start(async move {
+        core.connect("https://server.example/team".into(), None)
+            .await
+    });
+
+    assert_eq!(harness.http.paths(), [manifest_path, "/team/v1/info"]);
+    assert!(lock(&harness.http.requests).iter().all(|request| {
+        request.headers.iter().all(|header| {
+            !header.name.eq_ignore_ascii_case("Authorization")
+                && !header.name.eq_ignore_ascii_case("Cookie")
+        })
+    }));
+    manifest.send(()).unwrap();
+    harness.pump();
+    assert!(matches!(
+        connecting.borrow_mut().take().unwrap(),
+        Err(CoreError::HttpStatus { status: 503, .. })
+    ));
+    assert_eq!(harness.http.paths(), [manifest_path, "/team/v1/info"]);
 }
 
 #[test]

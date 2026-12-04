@@ -508,7 +508,6 @@ impl Inner {
             self.config.url_policy,
             recent,
             self.host.clock.as_ref(),
-            saved_base_url.clone(),
         )
         .await
         {
