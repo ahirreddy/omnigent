@@ -1799,6 +1799,97 @@ fn a_removed_frame_closes_the_open_session_and_only_it() {
 }
 
 #[test]
+fn removing_the_last_watched_rows_rechecks_authorized_membership_once() {
+    let mut harness = connected();
+    let (sink, socket) = live_socket(&mut harness);
+    harness.advance(crate::engine::WATCH_COALESCE_MS);
+    let watch: serde_json::Value =
+        serde_json::from_str(lock(&socket.sent).last().unwrap()).unwrap();
+    let ids: Vec<String> = serde_json::from_value(watch["session_ids"].clone()).unwrap();
+    assert!(ids.len() >= 3);
+    let removed = |ids: &[String]| serde_json::json!({"type": "removed", "ids": ids});
+    let reads = harness.http.list_reads();
+    frame(&mut harness, &sink, &removed(&ids[..1]));
+    assert_eq!(harness.http.list_reads(), reads, "partial removal");
+    let authorized = &ids[1];
+    let revoked_during_read = &ids[2];
+    let response = serde_json::json!({
+        "data": [session_row(authorized, "idle", 3), session_row(revoked_during_read, "idle", 3)], "has_more": false
+    });
+    harness
+        .http
+        .route("/v1/sessions", json(200, &response.to_string()));
+    let gate = harness.http.hold("/v1/sessions");
+    harness.events.take();
+    frame(&mut harness, &sink, &removed(&ids[1..]));
+    assert_eq!(harness.http.list_reads(), reads + 1);
+    assert!(
+        harness
+            .events
+            .take()
+            .contains(&CoreEvent::SessionListChanged {
+                change: SessionListChange::Remove {
+                    ids: ids[1..].to_vec()
+                }
+            })
+    );
+    frame(
+        &mut harness,
+        &sink,
+        &removed(std::slice::from_ref(revoked_during_read)),
+    );
+    assert_eq!(
+        harness.http.list_reads(),
+        reads + 1,
+        "repeated frame during the read"
+    );
+    gate.send(()).unwrap();
+    harness.pump();
+    assert!(harness.events.take().iter().any(|event| matches!(event,
+        CoreEvent::SessionListChanged { change: SessionListChange::Reset { sessions } }
+        if sessions.len() == 1 && &sessions[0].id == authorized
+    )));
+    harness.advance(crate::engine::WATCH_COALESCE_MS);
+    frame(
+        &mut harness,
+        &sink,
+        &removed(std::slice::from_ref(authorized)),
+    );
+    assert_eq!(
+        harness.http.list_reads(),
+        reads + 1,
+        "conflicting fresh results stay bounded"
+    );
+}
+
+#[test]
+fn a_watch_recheck_cannot_publish_after_disconnect() {
+    let mut harness = connected();
+    let (sink, socket) = live_socket(&mut harness);
+    harness.advance(crate::engine::WATCH_COALESCE_MS);
+    let watch: serde_json::Value =
+        serde_json::from_str(lock(&socket.sent).last().unwrap()).unwrap();
+    let ids = &watch["session_ids"];
+    let gate = harness.http.hold("/v1/sessions");
+    let reads = harness.http.list_reads();
+    frame(
+        &mut harness,
+        &sink,
+        &serde_json::json!({"type":"removed","ids":ids}),
+    );
+    assert_eq!(harness.http.list_reads(), reads + 1);
+    harness.core.disconnect();
+    harness.pump();
+    harness.events.take();
+    drop(gate);
+    harness.pump();
+    assert!(!harness.events.take().iter().any(|event| matches!(event,
+        CoreEvent::SessionListChanged { change: SessionListChange::Reset { sessions } }
+        if !sessions.is_empty()
+    )));
+}
+
+#[test]
 fn a_list_row_an_open_session_cannot_apply_is_reported() {
     let mut harness = live_session();
     let (sink, _) = live_socket(&mut harness);

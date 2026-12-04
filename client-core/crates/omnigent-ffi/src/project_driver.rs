@@ -145,6 +145,13 @@ impl Folders {
         self.pages.values().flat_map(|pages| pages.saved.iter())
     }
 
+    pub(crate) fn remove_sessions(&mut self, removed: &BTreeSet<&str>) {
+        for page in self.pages.values_mut() {
+            page.rows.retain(|row| !removed.contains(row.id.as_str()));
+            page.saved.retain(|row| !removed.contains(row.id.as_str()));
+        }
+    }
+
     pub(crate) fn use_scope(&mut self, scope: Option<&CacheScope>) {
         if self.known_scope.as_ref() != scope {
             self.changed_scope = self.known_scope.is_some();

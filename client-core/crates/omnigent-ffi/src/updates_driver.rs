@@ -57,8 +57,22 @@ impl Engine {
 
     pub(crate) fn updates_input(&mut self, input: UpdatesInput) {
         let now = self.host.now_ms();
+        let was_watching = !self.updates.watch().is_empty();
         let outputs = self.updates.handle(now, input);
+        let removed_last = was_watching
+            && self.updates.watch().is_empty()
+            && outputs.iter().any(|output| {
+                matches!(
+                    output,
+                    UpdatesOutput::Frame {
+                        frame: UpdatesFrame::Removed { .. },
+                    }
+                )
+            });
         self.run_updates_outputs(outputs);
+        if removed_last {
+            self.recheck_empty_watch(now);
+        }
     }
 
     pub(crate) fn run_updates_outputs(&mut self, outputs: Vec<UpdatesOutput>) {

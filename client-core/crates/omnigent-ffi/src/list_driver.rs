@@ -95,6 +95,8 @@ pub(crate) struct ListWindow {
     pub(crate) refresh: Option<AbortHandle>,
     /// The next periodic re-read.
     pub(crate) reconcile: Option<AbortHandle>,
+    /// Last authenticated reread triggered by losing the entire watch on this connection.
+    last_empty_watch_read: Option<u64>,
     /// Rows the loaded pages selected (family members appended to them not counted); a reload
     /// asks for as many, so pages stay loaded.
     rows: u32,
@@ -196,6 +198,22 @@ impl ReloadPages {
 pub(crate) const HELD_PAGE_MAX_MS: u64 = 1_500;
 
 impl ListWindow {
+    /// Forget buffered copies before any later page can publish or persist them.
+    pub(crate) fn remove_sessions(&mut self, ids: &[String]) {
+        let removed: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+        self.folders.remove_sessions(&removed);
+        self.pins.retain(|row| !removed.contains(row.id.as_str()));
+        for page in self.held.iter_mut().chain(&mut self.early_pins).chain(
+            self.reload_pages
+                .iter_mut()
+                .flat_map(|reload| &mut reload.pages),
+        ) {
+            page.sessions
+                .retain(|row| !removed.contains(row.id.as_str()));
+            page.rows.retain(|row| !removed.contains(row.id.as_str()));
+        }
+    }
+
     /// How many rows a reload asks for: every loaded page, at least the first, at most the
     /// server's maximum.
     pub(crate) fn reload_limit(&self) -> u32 {
@@ -268,6 +286,20 @@ impl Engine {
         for timer in timers.into_iter().flatten() {
             timer.abort();
         }
+    }
+
+    /// A live socket lost its last watched row. Confirm list membership through the normal
+    /// authenticated read. Conflicting socket and list responses must not cause a request loop.
+    pub(crate) fn recheck_empty_watch(&mut self, now: u64) {
+        if self
+            .list
+            .last_empty_watch_read
+            .is_some_and(|last| now.saturating_sub(last) < LIST_RECONCILE_INTERVAL_MS)
+        {
+            return;
+        }
+        self.list.last_empty_watch_read = Some(now);
+        self.refresh_list();
     }
 
     /// Arms the next periodic re-read; each answer, good or bad, arms the one after it.

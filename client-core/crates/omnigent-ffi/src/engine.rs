@@ -585,6 +585,7 @@ impl Engine {
                 self.update_watch();
             }
             ClientEvent::SessionsRemoved { ids } => {
+                self.list.remove_sessions(&ids);
                 self.saved_list_removed(&ids);
                 self.read_removed(&ids);
                 self.emit(CoreEvent::SessionListChanged {

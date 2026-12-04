@@ -174,9 +174,7 @@ impl<T: HttpTransport> ClientCore<T> {
 impl State {
     /// Drops a session the caller can no longer see and reports it removed.
     pub(super) fn forget_session(&mut self, session_id: &str) {
-        self.bump_metadata_epoch(session_id);
-        self.summaries.remove(session_id);
-        self.drop_intents(session_id);
+        self.remove_summary(session_id);
         self.live_sessions.remove(session_id);
         self.events.push(ClientEvent::SessionsRemoved {
             ids: vec![session_id.to_owned()],

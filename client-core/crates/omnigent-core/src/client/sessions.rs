@@ -1125,7 +1125,7 @@ const METADATA_EVENT_TYPES: [&str; 15] = [
 impl State {
     pub(super) fn record_list_page(
         &mut self,
-        page: SessionList,
+        mut page: SessionList,
         after: Option<&str>,
         epochs: &BTreeMap<String, u64>,
     ) -> Result<SessionPage, SessionError> {
@@ -1134,6 +1134,11 @@ impl State {
             .map_err(|_| SessionError::InvalidPagination)?
             .map(str::to_owned);
         let selected_rows = page.selected_rows(|row| &row.id);
+        page.data.retain(|row| {
+            self.removal_epochs
+                .get(&row.id)
+                .is_none_or(|removed_at| epochs.get(&row.id).copied().unwrap_or(0) >= *removed_at)
+        });
         let mut seen = BTreeSet::new();
         let mut sessions = Vec::new();
         for row in &page.data {
@@ -2006,9 +2011,7 @@ impl<T: HttpTransport> ClientCore<T> {
         {
             let mut state = lock(&self.state);
             for id in ids {
-                state.bump_metadata_epoch(id);
-                state.summaries.remove(id);
-                state.drop_intents(id);
+                state.remove_summary(id);
             }
             state.live_sessions.retain(|live| !ids.contains(live));
             state

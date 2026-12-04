@@ -37,7 +37,10 @@ fn alpha() -> ProjectSummary {
 
 /// A local server with one project, Alpha, whose folder holds `f1` (not on the first page).
 fn server() -> Harness {
-    let harness = Harness::new(UrlPolicy::Development);
+    project_server(Harness::new(UrlPolicy::Development))
+}
+
+fn project_server(harness: Harness) -> Harness {
     harness.local_server();
     harness
         .http
@@ -718,4 +721,67 @@ fn closing_a_folder_during_first_paint_leaves_its_rows_out_of_the_sidebar() {
         Some(vec!["a".into(), "pin".into()])
     );
     assert_eq!(harness.http.count("/v1/sessions"), 0);
+}
+
+#[test]
+fn a_watch_recheck_never_resaves_revoked_folder_rows_or_pins() {
+    use crate::test_support::TempFolder;
+    use std::sync::atomic::Ordering;
+    let folder = TempFolder::new("revoked-folder");
+    let mut first = project_server(Harness::with_cache(&folder.0));
+    first.core.set_open_project_folders(vec!["p1".into()]);
+    let mut pin = row("pinned");
+    pin["labels"] = json!({"omnigent.pinned": "1"});
+    first.http.route_query(
+        "/v1/sessions",
+        "pinned",
+        "true",
+        respond(200, &list_of(&[pin], false)),
+    );
+    connect(&mut first);
+    let (_, sink, socket) = first.sockets.last();
+    sink.opened();
+    sink.message(SocketMessage::Text {
+        text: json!({"type":"snapshot", "items":[]}).to_string(),
+    });
+    first.advance(crate::engine::WATCH_COALESCE_MS);
+    let watch: Value = serde_json::from_str(lock(&socket.sent).last().unwrap()).unwrap();
+    let ids = watch["session_ids"].as_array().unwrap();
+    assert!(ids.contains(&json!("f1")) && ids.contains(&json!("pinned")));
+    first.events.take();
+    first.http.route(
+        "/v1/sessions",
+        respond(200, &list_of(&[row("allowed")], false)),
+    );
+    first
+        .http
+        .route_query("/v1/sessions", "project", "Alpha", respond(503, "{}"));
+    first
+        .http
+        .route_query("/v1/sessions", "pinned", "true", respond(503, "{}"));
+    sink.message(SocketMessage::Text {
+        text: json!({
+            "type":"removed", "ids":["a","f1","pinned"]
+        })
+        .to_string(),
+    });
+    first.pump();
+    assert_eq!(
+        last_reset(&first.events.take()),
+        Some(vec!["allowed".into()])
+    );
+    first.core.flush_message_cache();
+    drop(first);
+
+    let mut offline = Harness::with_cache(&folder.0);
+    offline.http.offline.store(true, Ordering::SeqCst);
+    assert!(
+        offline
+            .call(|core| async move { core.connect("http://127.0.0.1:6767".into(), None).await })
+            .is_err()
+    );
+    assert_eq!(
+        last_reset(&offline.events.take()),
+        Some(vec!["allowed".into()])
+    );
 }

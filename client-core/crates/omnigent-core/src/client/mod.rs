@@ -228,6 +228,8 @@ struct State {
     summaries: BTreeMap<String, SessionSummary>,
     /// Bumped whenever a session's metadata may have changed under an in-flight read.
     metadata_epochs: BTreeMap<String, u64>,
+    /// A list response started before this epoch cannot restore the removed row.
+    removal_epochs: BTreeMap<String, u64>,
     metadata_revision: u64,
     /// Conversation-page revision counter.
     revision: u64,
@@ -290,6 +292,7 @@ impl State {
         self.link_down = false;
         self.summaries.clear();
         self.metadata_epochs.clear();
+        self.removal_epochs.clear();
         self.configuration_mutations.clear();
         self.changed_files.clear();
         self.workspace_pull_requests = workspace_pull_requests::PageRoutes::default();
@@ -350,6 +353,14 @@ impl State {
     fn bump_metadata_epoch(&mut self, id: &str) {
         let epoch = self.metadata_epochs.entry(id.to_owned()).or_insert(0);
         *epoch = epoch.wrapping_add(1);
+    }
+
+    fn remove_summary(&mut self, id: &str) {
+        self.bump_metadata_epoch(id);
+        self.removal_epochs
+            .insert(id.to_owned(), self.metadata_epoch(id));
+        self.summaries.remove(id);
+        self.drop_intents(id);
     }
 
     /// Stamps `summary` with the next metadata revision, bumping the session's metadata epoch
