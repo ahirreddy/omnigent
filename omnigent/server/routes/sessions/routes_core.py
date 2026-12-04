@@ -10,8 +10,8 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
-from itertools import batched
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from itertools import batched, chain
 from typing import Annotated, Any
 
 import httpx
@@ -353,6 +353,7 @@ ClearSessionIntoFreshSession = Callable[
     [Request, Conversation, Callable[[], Awaitable[None]]], Awaitable[str]
 ]
 _SESSION_LIST_BATCH_SIZE = 1000
+_SESSION_LIST_BUNDLE_WORKERS = 4
 # Wider re-reads one session-list page may spend making room for dropped side
 # chats. Past this a long run of side chats returns a short page with
 # ``has_more``, and the client continues from ``last_id``.
@@ -2727,34 +2728,49 @@ def register_core_routes(
             list({conv.agent_id for conv in conversations if conv.agent_id is not None})
         )
 
-    def _session_agent_metadata(
+    async def _session_agent_metadata(
         conversations: Sequence[Conversation],
         agents: dict[str, Agent] | None = None,
     ) -> tuple[dict[str, str], dict[str, str | None]]:
-        """Resolve list metadata off the event loop with one batched agent read.
+        """Resolve independent agent bundles concurrently, outside the database read scope."""
+        agents_by_id = (
+            agents
+            if agents is not None
+            else await asyncio.to_thread(_session_agents, conversations)
+        )
 
-        Pass already-read *agents* to skip the store read; spec loads for the
-        harness may still fetch bundles, so keep this outside a read scope.
-        """
-        if agents is None:
-            agents = _session_agents(conversations)
-        harnesses_by_id: dict[str, str | None] = {}
+        def resolve_harnesses(rows: Iterable[Conversation]) -> dict[str, str | None]:
+            resolved: dict[str, str | None] = {}
+            for conv in rows:
+                try:
+                    resolved[conv.id] = _resolve_harness(
+                        conv, agent_cache=agent_cache, agents_by_id=agents_by_id
+                    )
+                except Exception as error:
+                    # Optional metadata must not hide an otherwise readable session.
+                    resolved[conv.id] = None
+                    _logger.warning(
+                        "Could not resolve list harness for session %s (%s)",
+                        conv.id,
+                        type(error).__name__,
+                    )
+            return resolved
+
+        # Keep sessions sharing a bundle on one worker so a cold page reads it once.
+        by_agent: dict[str | None, list[Conversation]] = {}
         for conv in conversations:
-            try:
-                harnesses_by_id[conv.id] = _resolve_harness(
-                    conv, agent_cache=agent_cache, agents_by_id=agents
-                )
-            except Exception as error:
-                # Optional artifact metadata must not hide an otherwise readable session.
-                harnesses_by_id[conv.id] = None
-                _logger.warning(
-                    "Could not resolve list harness for session %s (%s)",
-                    conv.id,
-                    type(error).__name__,
-                )
+            by_agent.setdefault(conv.agent_id, []).append(conv)
+        groups = list(by_agent.values())
+        workers = min(_SESSION_LIST_BUNDLE_WORKERS, len(groups))
+        harnesses = await asyncio.gather(
+            *(
+                asyncio.to_thread(resolve_harnesses, chain.from_iterable(groups[index::workers]))
+                for index in range(workers)
+            )
+        )
         return (
-            {agent.id: agent.name for agent in agents.values()},
-            harnesses_by_id,
+            {agent.id: agent.name for agent in agents_by_id.values()},
+            {session: harness for result in harnesses for session, harness in result.items()},
         )
 
     @router.get(
@@ -3018,8 +3034,8 @@ def register_core_routes(
             child_ids_by_parent = batch.child_ids_by_parent
             comments_fingerprints = batch.comments_fingerprints
             # Harness resolution may load agent bundles, so it runs after the scope closes.
-            agent_names_by_id, harnesses_by_id = await asyncio.to_thread(
-                _session_agent_metadata, list_batch, batch.agents_by_id
+            agent_names_by_id, harnesses_by_id = await _session_agent_metadata(
+                list_batch, batch.agents_by_id
             )
             # In-memory lookup — no I/O, so batching avoids re-acquiring
             # the index's lock per row but otherwise has no DB cost.
@@ -3305,7 +3321,7 @@ def register_core_routes(
             comments_fingerprints,
             pull_requests,
         ) = await asyncio.gather(
-            asyncio.to_thread(_session_agent_metadata, convs),
+            _session_agent_metadata(convs),
             asyncio.to_thread(
                 conversation_store.list_child_conversation_ids_by_parent,
                 conv_ids,

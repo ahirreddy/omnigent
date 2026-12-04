@@ -236,6 +236,52 @@ async def test_list_sessions_after_create(
     assert session_id in ids
 
 
+async def test_list_sessions_overlaps_independent_cold_bundles(
+    client: httpx.AsyncClient, db_uri: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Distinct cold bundles load together while each session retains its own harness."""
+    from threading import Barrier
+
+    from omnigent.stores.artifact_store.local import LocalArtifactStore
+    from tests.server.helpers import build_agent_bundle
+
+    agents = SqlAlchemyAgentStore(db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    artifacts = LocalArtifactStore(str(tmp_path / "artifacts"))
+    expected: dict[str, str | None] = {}
+    for harness in ("codex", "claude-sdk"):
+        agent_id = generate_agent_id()
+        artifacts.put(
+            harness,
+            build_agent_bundle(
+                name=harness, executor={"type": "omnigent", "config": {"harness": harness}}
+            ),
+        )
+        agents.create(agent_id, name=harness, bundle_location=harness)
+        for override in (None, None, "pi"):
+            row = conversations.create_conversation(agent_id=agent_id, harness_override=override)
+            expected[row.id] = override or harness
+    missing_agent = generate_agent_id()
+    agents.create(missing_agent, name="missing", bundle_location="missing")
+    expected[conversations.create_conversation(agent_id=missing_agent).id] = None
+
+    readers = Barrier(2, timeout=5)
+    reads: list[str] = []
+    original_get = LocalArtifactStore.get
+
+    def read(store: LocalArtifactStore, key: str) -> bytes:
+        reads.append(key)
+        if key != "missing":
+            readers.wait()
+        return original_get(store, key)
+
+    monkeypatch.setattr(LocalArtifactStore, "get", read)
+    response = await client.get("/v1/sessions")
+    assert response.status_code == 200, response.text
+    assert {row["id"]: row.get("harness") for row in response.json()["data"]} == expected
+    assert sorted(reads) == ["claude-sdk", "codex", "missing"]
+
+
 async def test_list_sessions_pagination(
     client: httpx.AsyncClient,
     db_uri: str,
