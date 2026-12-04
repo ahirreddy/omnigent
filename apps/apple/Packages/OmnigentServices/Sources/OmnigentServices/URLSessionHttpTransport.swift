@@ -138,6 +138,12 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable 
   }
 
   func urlSession(
+    _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
+  ) {
+    SlowHTTPRead.record(task, metrics: metrics)
+  }
+
+  func urlSession(
     _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
     totalBytesSent: Int64, totalBytesExpectedToSend: Int64
   ) {
