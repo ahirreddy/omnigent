@@ -1,14 +1,5 @@
 #if os(macOS)
   import AppKit
-  import SwiftUI
-
-  struct MacRecentSessionsList: NSViewRepresentable {
-    let source: RecentSessionsSwitcherView
-
-    func makeNSView(context: Context) -> RecentSessionsScrollView { RecentSessionsScrollView() }
-
-    func updateNSView(_ view: RecentSessionsScrollView, context: Context) { view.update(source) }
-  }
 
   final class RecentSessionsScrollView: NSScrollView, NSTableViewDelegate, NSTableViewDataSource {
     private let rowsView = RecentSessionsTable()

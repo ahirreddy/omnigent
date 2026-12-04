@@ -54,6 +54,38 @@ struct RecentSessionsSwitcherTests {
   extension RecentSessionsSwitcherTests {
     @MainActor
     @Test(
+      "The switcher fits its window and keeps its heading, session list and wrapped help visible")
+    func panelLayout() throws {
+      let state = try #require(RecentSessionsSwitcherState(rows: rows, active: "b", offset: 1))
+      let switcher = RecentSessionsSwitcherView(state: state, select: { _ in }, commit: {})
+      let host = OffscreenWindow(switcher, width: 560, height: 400)
+      defer { host.close() }
+      let panel = try #require(host.allViews.compactMap { $0 as? RecentSessionsPanel }.first)
+      let heading = try #require(
+        panel.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.accessibilityRole()?.rawValue == "AXHeading"
+        })
+      let help = try #require(
+        panel.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == String(localized: RecentSessionsSwitcherView.help)
+        })
+      let list = try #require(panel.subviews.compactMap { $0 as? NSScrollView }.first)
+      #expect(panel.accessibilityIdentifier() == "recent-sessions-switcher")
+      #expect(panel.frame.width == 480)
+      #expect(list.frame.height == switcher.listHeight)
+      let wideHelpHeight = help.frame.height
+      host.window.setContentSize(NSSize(width: 180, height: 400))
+      host.settle()
+      #expect(panel.frame.width == 180)
+      #expect(help.frame.height > wideHelpHeight)
+      #expect(heading.frame.maxY <= list.frame.minY)
+      #expect(list.frame.maxY <= help.frame.minY)
+      #expect(panel.bounds.contains(help.frame))
+      #expect(panel.bounds.contains(heading.frame))
+    }
+
+    @MainActor
+    @Test(
       "A long QuickPick reveals the selection and keeps keyboard focus while cycling and wrapping")
     func nativeQuickPick() throws {
       var state = try #require(

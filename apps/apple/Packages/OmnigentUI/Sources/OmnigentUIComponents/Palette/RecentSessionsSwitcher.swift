@@ -135,15 +135,27 @@ public struct RecentSessionsSwitcherView: View {
     self.commit = commit
   }
 
+  static let heading: LocalizedStringResource = "Recent Sessions"
+  static let help: LocalizedStringResource =
+    "Press Tab to cycle · Release Control to switch · Esc to cancel"
+
   /// The panel.
   public var body: some View {
-    VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-      Text("Recent Sessions")
-        .font(.headline)
-        .accessibilityAddTraits(.isHeader)
-      #if os(macOS)
-        MacRecentSessionsList(source: self).frame(height: listHeight)
-      #else
+    #if os(macOS)
+      MacRecentSessionsPanel(source: self)
+    #else
+      mobilePanel
+    #endif
+  }
+
+  var listHeight: CGFloat { min(CGFloat(state.rows.count) * 34, 250) }
+
+  #if !os(macOS)
+    private var mobilePanel: some View {
+      VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+        Text(Self.heading)
+          .font(.headline)
+          .accessibilityAddTraits(.isHeader)
         ScrollViewReader { scroll in
           ScrollView {
             LazyVStack(spacing: Theme.Spacing.tiny) {
@@ -164,25 +176,21 @@ public struct RecentSessionsSwitcherView: View {
             if let id { scroll.scrollTo(id) }
           }
         }
-      #endif
-      Text("Press Tab to cycle \u{00B7} Release Control to switch \u{00B7} Esc to cancel")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        Text(Self.help)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .padding(Theme.Spacing.medium)
+      .frame(maxWidth: 480)
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator)
+      )
+      .shadow(color: .black.opacity(0.2), radius: 20, y: 8)
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("recent-sessions-switcher")
     }
-    .padding(Theme.Spacing.medium)
-    .frame(maxWidth: 480)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator)
-    )
-    .shadow(color: .black.opacity(0.2), radius: 20, y: 8)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("recent-sessions-switcher")
-  }
 
-  private var listHeight: CGFloat { min(CGFloat(state.rows.count) * 34, 250) }
-
-  #if !os(macOS)
     private func rowView(_ row: RecentSessionRow, selected: Bool) -> some View {
       HStack(spacing: Theme.Spacing.medium) {
         Text(row.title).lineLimit(1)
