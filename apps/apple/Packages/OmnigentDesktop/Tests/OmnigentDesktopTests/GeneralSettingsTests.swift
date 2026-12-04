@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentPlatform
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import SwiftUI
@@ -67,6 +68,81 @@
         guard let width = proposal.width, width.isFinite else { return nil }
         observe(width)
         return CGSize(width: width, height: 40)
+      }
+    }
+
+    @Test("General keeps keyboard editing and accessibility across native and hosted sections")
+    func nativeDocumentKeyboard() async throws {
+      let screen = OffscreenWindow(KeyboardSettings(), width: 470, height: 260)
+      defer { screen.close() }
+      await flush(screen)
+      let fields = screen.allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
+      let first = try #require(fields.first { $0.stringValue == "First" })
+      let last = try #require(fields.first { $0.stringValue == "Last" })
+      let scroll = try #require(first.enclosingScrollView)
+      #expect(last.enclosingScrollView === scroll)
+      #expect(first.accessibilityIdentifier() == "settings.first")
+      #expect((scroll.documentView?.frame.height ?? 0) > scroll.contentSize.height)
+      #expect(screen.window.makeFirstResponder(first))
+      screen.window.recalculateKeyViewLoop()
+      try screen.press(keyCode: 48, characters: "\t")
+      #expect(last.currentEditor() === screen.window.firstResponder)
+      #expect(await settle(screen) { scroll.contentView.bounds.minY > 0 })
+      try screen.press(keyCode: 48, characters: "\u{19}", modifiers: .shift)
+      #expect(first.currentEditor() === screen.window.firstResponder)
+    }
+
+    @Test("Changes inside a retained settings row resize its scrolling document")
+    func retainedRowHeight() async throws {
+      let expansion = RowExpansion()
+      let screen = OffscreenWindow(
+        MacGeneralSettingsForm {
+          Section("Detail") {
+            VStack {
+              TextField("Draft", text: .constant("Draft"))
+              if expansion.expanded {
+                ForEach(0..<12) { index in Text("Additional setting \(index)") }
+              }
+            }
+          }
+        }, width: 420, height: 180)
+      defer { screen.close() }
+      await flush(screen)
+      let field = try #require(
+        screen.allViews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+      let document = try #require(field.enclosingScrollView?.documentView)
+      let initial = document.frame.height
+      #expect(screen.window.makeFirstResponder(field))
+      expansion.expanded = true
+      #expect(await settle(screen) { document.frame.height > initial + 80 })
+      #expect(field.currentEditor() === screen.window.firstResponder)
+      expansion.expanded = false
+      #expect(await settle(screen) { document.frame.height == initial })
+    }
+
+    @Observable final class RowExpansion { var expanded = false }
+
+    private struct KeyboardSettings: View {
+      @State private var text = "Last"
+
+      var body: some View {
+        MacGeneralSettingsForm {
+          Section("First group") {
+            AppKitSettingsContent(
+              makeView: {
+                let field = NSTextField(string: "First")
+                field.setAccessibilityIdentifier("settings.first")
+                return field
+              },
+              update: { _, _ in }, height: { field, _ in field.intrinsicContentSize.height }
+            ).formRow
+          }
+          Section("Following group") {
+            ForEach(0..<12) { index in Text("Setting \(index)") }
+            TextField("Last setting", text: $text)
+          }
+        }
+        .environment(\.accessibilityEnabled, true)
       }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import OmnigentPlatform
 import SwiftUI
 
 /// The destination of a newly opened Mac window.
@@ -7,6 +8,14 @@ struct DefaultServerSetting: NSViewRepresentable {
   let managed: [ManagedServer]
   let recents: [URL]
   let error: ManagedPreferencesError?
+
+  var formContent: AppKitSettingsContent {
+    AppKitSettingsContent(
+      reuseID: "settings.default-server",
+      makeView: { Row() },
+      update: { view, environment in view.apply(self, environment: environment) },
+      height: { view, _ in view.fittingSize.height })
+  }
 
   func makeNSView(context: Context) -> Row { Row() }
 

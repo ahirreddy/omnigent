@@ -14,6 +14,7 @@ final class ServerWindowWorkspace {
   var session: ServerSession?
   var selection: SidebarDestination?
   let settings = SettingsNavigator()
+  let generalSettings = MacGeneralSettingsRetention()
   var showsCoreDebug = false
 
   func restorePage(_ saved: SidebarDestination?) {

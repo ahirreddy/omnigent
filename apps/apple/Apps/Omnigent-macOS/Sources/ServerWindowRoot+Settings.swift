@@ -14,8 +14,10 @@ extension ServerWindowRoot {
   func settingsPage(_ settings: SettingsNavigator) -> some View {
     #if OMNIGENT_CHROMIUM
       AppSettingsView(services: services, updater: updater, navigator: settings)
+        .retainsGeneralSettings(in: workspace.generalSettings, for: id)
     #else
       AppSettingsView(services: services, navigator: settings)
+        .retainsGeneralSettings(in: workspace.generalSettings, for: id)
     #endif
   }
 

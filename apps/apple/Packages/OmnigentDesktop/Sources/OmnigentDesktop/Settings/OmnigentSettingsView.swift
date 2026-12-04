@@ -125,20 +125,23 @@ struct GeneralSettingsTab<BrowserSettings: View>: View {
   }
 
   private var form: some View {
-    Form {
+    MacGeneralSettingsForm {
       Section {
-        DefaultServerSetting(
-          selection: $preferences.defaultServerURL, managed: organizationServers,
-          recents: recentServers, error: managedError)
+        serverRow.containerValue(\.appKitSettingsContent, serverRow.formContent)
       } header: {
-        Text("Servers")
+        SettingsFormLabel("Servers")
       }
       if let floatingPanel {
         FloatingPanelShortcutSection(shortcut: floatingPanel)
       }
       browserSettings
     }
-    .formStyle(.grouped)
+  }
+
+  private var serverRow: DefaultServerSetting {
+    DefaultServerSetting(
+      selection: $preferences.defaultServerURL, managed: organizationServers,
+      recents: recentServers, error: managedError)
   }
 
   private func readManaged() {

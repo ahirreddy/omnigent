@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
   public import SwiftUI
 
   /// General preferences that share their controls, copy and bindings with the mobile form.
@@ -14,31 +15,19 @@
 
     /// The four preference sections in their reading order.
     public var body: some View {
-      // The header slot spans the form without adding a rounded row behind the native sections.
+      let groups = [composer.group, projects.group, sessions.group, links.group]
+      let native = AppKitSettingsContent(
+        reuseID: "settings.general.preferences",
+        makeView: { SwitchGroupsView(groups) },
+        update: { view, environment in view.apply(groups, in: environment) },
+        height: { view, width in view.height(at: width, placing: false) })
       Section {
         EmptyView()
       } header: {
-        SwitchGroups(groups: [composer.group, projects.group, sessions.group, links.group])
-          .padding(.horizontal, -10)
+        native.padding(.horizontal, -10)
       }
+      .containerValue(\.appKitSettingsContent, native)
       .commandReturnPreference(composer.$submitWithCommandReturn)
-    }
-  }
-
-  private struct SwitchGroups: NSViewRepresentable {
-    let groups: [SettingsSwitchGroup]
-
-    func makeNSView(context: Context) -> SwitchGroupsView { SwitchGroupsView(groups) }
-
-    func updateNSView(_ view: SwitchGroupsView, context: Context) {
-      view.apply(groups, in: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SwitchGroupsView, context: Context)
-      -> CGSize?
-    {
-      guard let width = proposal.width, width.isFinite else { return nil }
-      return CGSize(width: width, height: nsView.height(at: width, placing: false))
     }
   }
 

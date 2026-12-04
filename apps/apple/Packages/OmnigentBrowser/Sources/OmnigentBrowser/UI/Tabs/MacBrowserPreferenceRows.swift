@@ -4,24 +4,20 @@
   import SwiftUI
 
   /// The controls above the profile manager in the Browsing settings group.
-  struct MacBrowserPreferenceRows: NSViewRepresentable {
+  struct MacBrowserPreferenceRows {
     static let engineID = "settings.browser.searchEngine"
     let settings: BrowserSettings
 
-    func makeNSView(context: Context) -> MacBrowsingForm { MacBrowsingForm() }
-
-    func updateNSView(_ view: MacBrowsingForm, context: Context) {
-      view.configure(settings, environment: context.environment)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacBrowsingForm, context: Context)
-      -> CGSize?
-    {
-      guard let width = proposal.width, width.isFinite else { return nil }
-      return CGSize(width: width, height: nsView.height(at: width))
+    var formContent: AppKitSettingsContent {
+      AppKitSettingsContent(
+        reuseID: Self.engineID,
+        makeView: { MacBrowsingForm() },
+        update: { view, environment in view.configure(settings, environment: environment) },
+        height: { view, width in view.height(at: width) })
     }
 
   }
+
   final class MacBrowsingForm: NSView, NSTextFieldDelegate, NSMenuDelegate {
     private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
     private struct CustomTemplate {
@@ -241,7 +237,7 @@
     }
   }
 
-  private final class BrowsingControlRow: NSView {
+  class BrowsingControlRow: NSView {
     let control: NSControl
     private var text = NSAttributedString()
     private var measured: (width: CGFloat, size: CGSize)?

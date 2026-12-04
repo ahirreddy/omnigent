@@ -168,9 +168,9 @@ public struct BrowserSettingsView: View {
 
   /// The view body.
   public var body: some View {
-    Section("Browsing") {
+    Section {
       #if os(macOS)
-        MacBrowserPreferenceRows(settings: environment.settings)
+        MacBrowserPreferenceRows(settings: environment.settings).formContent.formRow
           .id(MacBrowserPreferenceRows.engineID)
       #else
         @Bindable var settings = environment.settings
@@ -197,10 +197,15 @@ public struct BrowserSettingsView: View {
       #endif
       LabeledContent("Profiles") {
         HStack {
+          #if os(macOS)
+            Spacer(minLength: 0)
+          #endif
           BrowserProfileChip(profile: environment.profiles.defaultProfile)
           Button("Manage…") { showsProfiles = true }
         }
       }
+    } header: {
+      SettingsFormLabel("Browsing")
     }
     .sheet(isPresented: $showsProfiles) { BrowserProfileManagerView(environment: environment) }
   }

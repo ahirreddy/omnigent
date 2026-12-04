@@ -175,22 +175,29 @@ public struct BrowserEngineSettingsView: View {
   /// The view body.
   public var body: some View {
     Section {
-      Picker("Browser engine", selection: $preferences.engine) {
-        ForEach(provider.offeredEngines) { kind in
-          Text(kind.displayName).tag(kind)
+      #if os(macOS)
+        MacBrowserEngineControl.content(
+          selection: $preferences.engine, engines: provider.offeredEngines
+        ).formRow
+      #else
+        Picker("Browser engine", selection: $preferences.engine) {
+          ForEach(provider.offeredEngines) { kind in
+            Text(kind.displayName).tag(kind)
+          }
         }
-      }
-      .accessibilityIdentifier("settings.browserEngine")
-      .modifier(SearchableSettingsRow("settings.browserEngine"))
+        .accessibilityIdentifier("settings.browserEngine")
+        .modifier(SearchableSettingsRow("settings.browserEngine"))
+      #endif
       if case .unavailable(let error) = provider.availability(of: preferences.engine) {
         Text(error.localizedDescription)
           .font(.caption)
           .foregroundStyle(.red)
       }
     } header: {
-      Text("Browser")
+      SettingsFormLabel("Browser")
     } footer: {
-      Text("Default: \(preferences.defaultEngine.displayName). Open browser panes switch too.")
+      SettingsFormLabel(
+        "Default: \(preferences.defaultEngine.displayName). Open browser panes switch too.")
     }
   }
 }
