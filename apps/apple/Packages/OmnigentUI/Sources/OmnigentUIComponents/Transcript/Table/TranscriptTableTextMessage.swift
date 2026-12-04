@@ -79,10 +79,12 @@
     ///   - expandsPrompt: A long prompt shows whole; it starts collapsed.
     ///   - expandsOrigin: A message from another session shows whole; it starts collapsed.
     ///   - commands: The session's commands, whose leading one a prompt tints.
+    ///   - attachmentOnlyAnswers: The renderer can lay out a reply consisting entirely of attachments.
     /// - Returns: The message, or `nil` for a row that stays SwiftUI's.
     static func make(
       _ row: TranscriptTableRow, ramp: TypeRamp, expandsPrompt: Bool = false,
-      expandsOrigin: Bool = false, commands: [SlashCommand] = []
+      expandsOrigin: Bool = false, commands: [SlashCommand] = [],
+      attachmentOnlyAnswers: Bool = false
     ) -> Self? {
       guard case .segment(let entry) = row.content,
         case .item(.message(let message)) =
@@ -97,7 +99,9 @@
       var made: Self
       switch message.role {
       case .assistant:
-        guard !message.text.isEmpty else { return nil }
+        guard !message.text.isEmpty || (attachmentOnlyAnswers && !attachments.isEmpty) else {
+          return nil
+        }
         let markdown = decoration.linkedText?.markdown ?? message.text
         let text = Self.pieces(of: markdown, ramp: ramp)
         let interrupted: [Entry] = message.interrupted ? [.accessory(.interrupted)] : []

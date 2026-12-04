@@ -24,6 +24,47 @@
         cards.subviews.compactMap { $0 as? TranscriptAttachmentButton }.first { $0.file?.id == id })
     }
 
+    @Test("A restored answer of only attachments keeps its preview, footer and measured height")
+    func attachmentOnlyAnswer() async throws {
+      let other = OmnigentUIComponents.Attachment(
+        id: "second", kind: .file, title: "archive inventory.csv", reference: "files/inventory")
+      let row = Row(
+        id: "export", role: .assistant, text: "", attachments: [Self.attachment, other],
+        responseId: "export-turn")
+      var opened: [String] = []
+      var forked: [String] = []
+      var actions = ConversationActions()
+      actions.openAttachment = { opened.append($0.id) }
+      actions.forkFrom = { forked.append($0.id) }
+      actions.messageURL = { _ in URL(string: "https://example.com/messages/export") }
+      let screen = try await textTableScreen([row], actions: actions)
+      defer { screen.close() }
+      let cell = try textCell(row.id, in: screen)
+      let controller = try tableController(of: screen)
+      let index = try #require(controller.model.index(of: row.id))
+      let record = controller.model.rows[index]
+      let button = try fileButton(in: cell, id: other.id)
+      #expect(cell.runs.isEmpty && cell.accessibilityIdentifier() == "message-export")
+      let commands = try #require(cell.accessibilityCustomActions())
+      #expect(commands.map(\.name) == ["Fork from here", "Copy link"])
+      #expect(commands.first?.handler?() == true && forked == [row.id])
+      try screen.click(button)
+      #expect(opened == [other.id])
+      let hosted = TranscriptTableHostingCell.make(environment: controller.environment)
+      for width in [textCellWidth, 250] {
+        cell.show(record, version: controller.model.version(at: index), width: width)
+        hosted.show(record, version: 0, width: width)
+        let message = try #require(cell.message)
+        let far = try #require(
+          TranscriptTableTextCell.measuredHeight(
+            of: message, style: cell.style, width: width,
+            blockHeight: { _, _, _ in 0 }))
+        #expect(abs(hosted.idealHeight - cell.idealHeight) <= 1)
+        #expect(far == cell.idealHeight)
+        #expect(try fileButton(in: cell, id: other.id) === button)
+      }
+    }
+
     @Test("File cards keep their focused attachment, current preview action and reference menu")
     func fileCardActions() throws {
       var opened: [String] = []
@@ -77,8 +118,10 @@
       #expect(button.accessibilityLabel() == "Image attachment, Updated result")
     }
 
-    @Test("Mixed image and document history loads only on display and preserves focus on resize")
-    func mixedImageAndFile() async throws {
+    @Test(
+      "Mixed image and document history loads only on display and preserves focus on resize",
+      arguments: [RowRole.user, .assistant])
+    func mixedImageAndFile(role: RowRole) async throws {
       let bytes = try #require(TranscriptFixture.samplePNG)
       var reads: [String] = []
       let previews = AttachmentPreviews { reference in
@@ -91,7 +134,8 @@
       let environment = textCellEnvironment { $0.attachmentPreviews = previews }
       let style = textCellStyle(environment)
       let cell = TranscriptTableTextCell(style: style)
-      let row = textCellRow(Row(id: "mixed", role: .user, text: "Look here", attachments: files))
+      let row = textCellRow(
+        Row(id: "mixed", role: role, text: role == .user ? "Look here" : "", attachments: files))
       let estimate = TranscriptTableFileCards.measure(files, width: 190, previews: previews)
       cell.show(row, version: 0, width: 480)
       #expect(reads.isEmpty)

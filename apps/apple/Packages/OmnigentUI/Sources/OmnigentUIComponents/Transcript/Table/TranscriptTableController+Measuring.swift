@@ -23,7 +23,8 @@
       }
       let message = TranscriptTableTextMessage.make(
         row, ramp: textStyle.ramp, expandsPrompt: expands, expandsOrigin: expandsOrigin,
-        commands: textStyle.promptCommands)
+        commands: textStyle.promptCommands,
+        attachmentOnlyAnswers: cellStyle == .native && textStyle.usesNativeTableGrid)
       textMessages[row.id] = (version, message)
       return message
     }
