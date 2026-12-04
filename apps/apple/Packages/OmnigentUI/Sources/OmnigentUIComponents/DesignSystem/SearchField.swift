@@ -184,6 +184,10 @@ struct SearchField {
     func textFieldDidEndEditing(_ textField: UITextField) { focusChanged(false) }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      if textField.markedTextRange != nil {
+        textField.unmarkText()
+        return false
+      }
       if let submit = field.submit {
         submit()
       } else {

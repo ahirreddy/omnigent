@@ -68,8 +68,9 @@
     @Test("The native search field keeps marked text while matches change")
     func composedSearch() async throws {
       let state = PaletteViewState(scope: "Local", sessions: sessions())
+      var opened: [PaletteTarget] = []
       let screen = try InProcessWindow(
-        CommandPalette(state: state, commands: [], findsSessions: true) { _ in })
+        CommandPalette(state: state, commands: [], findsSessions: true) { opened.append($0) })
       defer { screen.close() }
       await draw(screen)
       let field = try #require(screen.views(UISearchTextField.self).first)
@@ -78,11 +79,16 @@
       field.setMarkedText("ease", selectedRange: NSRange(location: 4, length: 0))
       await draw(screen)
       #expect(field.text(in: try #require(field.markedTextRange)) == "ease")
-      field.unmarkText()
+      let delegate = try #require(field.delegate)
+      #expect(delegate.textFieldShouldReturn?(field) == false)
+      #expect(field.markedTextRange == nil)
+      #expect(opened.isEmpty)
       await draw(screen)
       #expect(field.isFirstResponder)
       #expect(field.text == "Release")
       #expect(screen.shows("palette-result-s0"))
+      #expect(delegate.textFieldShouldReturn?(field) == true)
+      #expect(opened == [.session("0")])
     }
 
     @Test("Server results share retry and paging actions with the palette")
