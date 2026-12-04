@@ -309,6 +309,13 @@
     var deleteSelection: () -> Void = {}
     var cancelSelection: () -> Void = {}
 
+    override func viewWillDraw() {
+      super.viewWillDraw()
+      if unsafe window?.isVisible == true {
+        SidebarRowShownSignpost.rowsShown(numberOfRows)
+      }
+    }
+
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
