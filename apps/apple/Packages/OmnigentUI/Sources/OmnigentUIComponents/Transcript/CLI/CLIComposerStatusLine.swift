@@ -189,24 +189,36 @@ private struct CLIModelMenu: View {
   let actions: ComposerActions
   @Environment(\.cliPalette) private var palette
 
+  #if os(macOS)
+    private let size = CLIFontSize()
+  #endif
+
   var body: some View {
-    Menu {
-      ConfigurationMenu(configuration: configuration, actions: actions).menuContent
-    } label: {
-      Text(
-        verbatim: [configuration.modelTitle, configuration.effortTitle?.lowercased()]
-          .compactMap(\.self).joined(separator: " ")
-      )
-      .foregroundStyle(palette.strong.color)
-    }
-    .menuStyle(.button)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .fixedSize()
-    .disabled(configuration.isApplying)
-    .help("Agent, model and effort: \(configuration.title)")
-    .accessibilityLabel("Agent, model and effort, \(configuration.title)")
-    .accessibilityIdentifier("composer-configuration")
+    #if os(macOS)
+      MacConfigurationMenu(
+        menu: ConfigurationMenu(configuration: configuration, actions: actions),
+        style: .statusLine(points: size.points)
+      ).fixedSize()
+        .disabled(configuration.isApplying)
+    #else
+      Menu {
+        ConfigurationMenu(configuration: configuration, actions: actions).menuContent
+      } label: {
+        Text(
+          verbatim: [configuration.modelTitle, configuration.effortTitle?.lowercased()]
+            .compactMap(\.self).joined(separator: " ")
+        )
+        .foregroundStyle(palette.strong.color)
+      }
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .disabled(configuration.isApplying)
+      .help("Agent, model and effort: \(configuration.title)")
+      .accessibilityLabel("Agent, model and effort, \(configuration.title)")
+      .accessibilityIdentifier("composer-configuration")
+    #endif
   }
 
 }

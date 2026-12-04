@@ -25,7 +25,18 @@ struct ConfigurationMenu: View {
     if showsAgent, layout == .card {
       StartConfigurationMenus(menu: self)
     } else {
-      combinedMenu
+      #if os(macOS)
+        if layout == .card {
+          MacConfigurationMenu(menu: self, style: .footer(modelWidth: modelWidth))
+            .hoverHighlight(cornerRadius: Theme.Radius.small / 2)
+            .fixedSize(horizontal: !isCompact, vertical: true)
+            .disabled(configuration.isApplying)
+        } else {
+          combinedMenu
+        }
+      #else
+        combinedMenu
+      #endif
     }
   }
 
@@ -48,6 +59,9 @@ struct ConfigurationMenu: View {
     .accessibilityIdentifier("composer-configuration")
   }
 
+}
+
+extension ConfigurationMenu {
   /// The choices and their availability are shared by the toolbar and CLI status line.
   @ViewBuilder var menuContent: some View {
     // The choices stay visible while a busy session explains why it cannot change.
