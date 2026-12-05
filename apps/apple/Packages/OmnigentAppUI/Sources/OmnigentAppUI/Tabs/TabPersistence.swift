@@ -80,6 +80,8 @@ public final class TabPersistence {
   @ObservationIgnored private var providers: [String: [UUID: Provider]] = [:]
   @ObservationIgnored var sharedReceivers:
     [String: [UUID: @MainActor (String, SharedTabChange) -> Void]] = [:]
+  /// Windows that still hold a live group after a peer lost its session row, by account and session.
+  @ObservationIgnored var availablePeers: [String: Set<UUID>] = [:]
   @ObservationIgnored var groupProviders: [String: [UUID: GroupProvider]] = [:]
   @ObservationIgnored private var pending: [String: (server: String, task: Task<Void, Never>)] =
     [:]
@@ -203,6 +205,7 @@ public final class TabPersistence {
 
   private func unregister(window: UUID, key: String, server: String, keepRecord: Bool) {
     write(key, server: server)
+    retirePeer(window, in: key)
     providers[key]?[window] = nil
     groupProviders[key]?[window] = nil
     sharedReceivers[key]?[window] = nil
@@ -315,7 +318,11 @@ extension TabPersistence {
         continue
       }
       var views = file.windows.first { $0.window == window }?.views ?? [:]
-      for (id, group) in state.groups where file.unavailable[id] == nil {
+      for (id, group) in state.groups {
+        guard
+          file.unavailable[id] == nil || availablePeers["\(key)/\(id)"]?.contains(window) == true
+        else { continue }
+        merge(group, of: id, into: &file, key: key)
         views[id] = TabWindowView(group.snapshot)
       }
       file.windows.removeAll { $0.window == window }
@@ -323,9 +330,6 @@ extension TabPersistence {
         TabWindowRecord(
           window: window, launch: launch, savedAt: now,
           page: state.page.map(AppTabContent.init), views: views))
-      for (sessionID, group) in state.groups where file.unavailable[sessionID] == nil {
-        merge(group, of: sessionID, into: &file, key: key)
-      }
     }
     if file.sessions.count > Self.sessionLimit {
       let oldest = file.sessions.sorted { $0.value.savedAt > $1.value.savedAt }
@@ -335,7 +339,10 @@ extension TabPersistence {
     if file.unavailable.count > Self.sessionLimit {
       let oldest = file.unavailable.sorted { $0.value.savedAt > $1.value.savedAt }.dropFirst(
         Self.sessionLimit)
-      for (id, _) in oldest { file.unavailable[id] = nil }
+      for (id, _) in oldest {
+        file.unavailable[id] = nil
+        availablePeers["\(key)/\(id)"] = nil
+      }
     }
     let retained = Set(file.sessions.keys).union(file.unavailable.keys)
     for index in file.windows.indices {
@@ -362,15 +369,17 @@ extension TabPersistence {
   ) {
     let merged = "\(key)/\(sessionID)"
     let newest = [
-      file.sessions[sessionID]?.savedAt, removedAt["\(key)/\(sessionID)"], mergedAt[merged],
+      file.sessions[sessionID]?.savedAt, file.unavailable[sessionID]?.savedAt,
+      removedAt[merged], mergedAt[merged],
     ]
     .compactMap(\.self).max()
     guard let changedAt = group.changedAt, changedAt > newest ?? .distantPast else { return }
     mergedAt[merged] = changedAt
-    if SessionTabGroups.isDefault(group.snapshot) {
-      file.sessions[sessionID] = nil
+    let record = TabGroupRecord(savedAt: changedAt, snapshot: group.snapshot)
+    if file.unavailable[sessionID] != nil {
+      file.unavailable[sessionID] = record
     } else {
-      file.sessions[sessionID] = TabGroupRecord(savedAt: changedAt, snapshot: group.snapshot)
+      file.sessions[sessionID] = SessionTabGroups.isDefault(group.snapshot) ? nil : record
     }
   }
 

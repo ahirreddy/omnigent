@@ -105,7 +105,9 @@ struct TabRestorationBinding {
     tabs.loadSaved = {
       persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewer)
     }
-    tabs.onUnavailable = { persistence.suspendSessions($0, server: server, viewerID: viewer) }
+    tabs.onUnavailable = {
+      persistence.suspendSessions($0, window: window, server: server, viewerID: viewer)
+    }
     tabs.onListed = { persistence.reconcileUnavailable($0, server: server, viewerID: viewer) }
     tabs.onRemove = { persistence.removeSessions($0, server: server, viewerID: viewer) }
     let session = session

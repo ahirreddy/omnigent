@@ -56,6 +56,7 @@ extension TabPersistence {
     for id in sessionIDs {
       file.sessions[id] = nil
       file.unavailable[id] = nil
+      availablePeers["\(key)/\(id)"] = nil
     }
     files[key] = file
     if file.sessions.count + file.unavailable.count != before {
@@ -63,29 +64,40 @@ extension TabPersistence {
     }
   }
 
+  func retirePeer(_ window: UUID, in key: String) {
+    guard let file = files[key] else { return }
+    for id in file.unavailable.keys { availablePeers["\(key)/\(id)"]?.remove(window) }
+  }
+
   /// Captures the affected pages before their live views detach, including pending edits in other windows.
-  func suspendSessions(_ ids: Set<String>, server: String, viewerID: String) {
+  func suspendSessions(_ ids: Set<String>, window: UUID, server: String, viewerID: String) {
     let key = Self.key(server, viewerID: viewerID)
     guard var file = load(key, server: server) else { return }
     var changed = false
-    for id in ids where file.unavailable[id] == nil {
-      for (window, provider) in groupProviders[key] ?? [:] {
+    for id in ids {
+      let scope = "\(key)/\(id)"
+      let suspended = file.unavailable[id] != nil
+      if suspended, availablePeers[scope]?.remove(window) == nil { continue }
+      var peers: Set<UUID> = []
+      for (peer, provider) in groupProviders[key] ?? [:] where !suspended || peer == window {
         guard let group = provider(id) else { continue }
+        if peer != window { peers.insert(peer) }
         merge(group, of: id, into: &file, key: key)
         let view = TabWindowView(group.snapshot)
-        if let index = file.windows.firstIndex(where: { $0.window == window }) {
+        if let index = file.windows.firstIndex(where: { $0.window == peer }) {
           file.windows[index].views[id] = view
         } else {
           file.windows.append(
             TabWindowRecord(
-              window: window, launch: launch, savedAt: Date(),
+              window: peer, launch: launch, savedAt: Date(),
               page: nil, views: [id: view]))
         }
       }
       if let record = file.sessions.removeValue(forKey: id) {
         file.unavailable[id] = record
-        changed = true
+        availablePeers[scope] = peers
       }
+      if file.unavailable[id] != nil { changed = true }
     }
     guard changed else { return }
     files[key] = file
@@ -101,9 +113,10 @@ extension TabPersistence {
     for (id, record) in file.unavailable {
       guard let archived = listed[id] else { continue }
       file.unavailable[id] = nil
+      availablePeers["\(key)/\(id)"] = nil
       if archived {
         removedAt["\(key)/\(id)"] = Date()
-      } else {
+      } else if !SessionTabGroups.isDefault(record.snapshot) {
         file.sessions[id] = record
       }
       changed = true

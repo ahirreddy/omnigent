@@ -34,6 +34,11 @@ struct TabPersistenceTests {
     groups.loadSaved = {
       persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewerID)
     }
+    if let viewerID {
+      groups.onUnavailable = {
+        persistence.suspendSessions($0, window: window, server: server, viewerID: viewerID)
+      }
+    }
     groups.onRemove = { persistence.removeSessions($0, server: server, viewerID: viewerID) }
     persistence.register(
       window: window, server: server, viewerID: viewerID,
@@ -143,8 +148,9 @@ struct TabPersistenceTests {
   }
 
   @Test(
-    "Unavailable layouts survive relaunch and only return for listed sessions in the same account")
-  func unavailableAcrossLaunches() throws {
+    "Unavailable layouts keep edits from a live peer and only return to the listed account",
+    arguments: [false, true])
+  func unavailableAcrossLaunches(peerClosesWindow: Bool) throws {
     let folder = directory()
     defer { remove(folder) }
     let window = UUID()
@@ -152,14 +158,31 @@ struct TabPersistenceTests {
     let writer = TabPersistence(directory: folder, debounce: .seconds(60))
     let groups = SessionTabGroups()
     bind(groups, window: window, to: writer, viewerID: viewer)
-    groups.onUnavailable = { writer.suspendSessions($0, server: server, viewerID: viewer) }
-    let group = groups.group("returning")
-    let page = group.open(.browser(browserID: UUID()), browserState: Data("history".utf8))
+    let page = groups.group("returning").open(.browser(browserID: UUID()))
+    let peer = SessionTabGroups()
+    let peerWindow = UUID()
+    bind(peer, window: peerWindow, to: writer, viewerID: viewer)
+    let peerGroup = peer.group("returning")
     for id in ["absent", "archived", "deleted"] {
       groups.group(id).open(.browser(browserID: UUID()))
     }
     groups.suspendSessions(["returning", "absent", "archived", "deleted"])
     groups.suspendSessions(["returning"])
+    let added = peerGroup.open(.browser(browserID: UUID()), browserState: Data("new page".utf8))
+    writer.flush()
+    let backgrounded = TabPersistence(directory: folder)
+    backgrounded.reconcileUnavailable(["returning": false], server: server, viewerID: viewer)
+    #expect(
+      backgrounded.savedTabs(
+        session: "returning", server: server, for: peerWindow, viewerID: viewer)?
+        .tabs.suffix(2).map(\.id) == [page.id, added.id])
+
+    peerGroup.close(page.id)
+    if peerClosesWindow {
+      writer.unregister(window: peerWindow, server: server, keepRecord: false, viewerID: viewer)
+    } else {
+      peer.suspendSessions(["returning"])
+    }
     writer.removeSessions(["deleted"], server: server, viewerID: viewer)
     writer.flush()
 
@@ -167,14 +190,15 @@ struct TabPersistenceTests {
     func restored(_ id: String) -> TabWindowSnapshot? {
       next.savedTabs(session: id, server: server, for: window, viewerID: viewer)
     }
-    #expect(restored("returning") == nil)
     #expect(!next.reconcileUnavailable(["returning": false], server: server, viewerID: "other"))
     #expect(restored("returning") == nil)
     #expect(
       next.reconcileUnavailable(
         ["returning": false, "archived": true, "deleted": false], server: server, viewerID: viewer))
-    #expect(restored("returning")?.selectedID == page.id)
-    #expect(restored("returning")?.tabs.last?.browserState == page.browserState)
+    let layout = try #require(restored("returning"))
+    #expect(layout.tabs.map(\.id) == peerGroup.tabs.map(\.id))
+    #expect(layout.tabs.last?.browserState == added.browserState)
+    #expect(layout.closed.map(\.id) == [page.id])
     #expect(restored("absent") == nil)
     #expect(!next.reconcileUnavailable(["archived": false], server: server, viewerID: viewer))
     #expect(restored("archived") == nil)

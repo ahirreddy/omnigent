@@ -64,4 +64,35 @@ extension TabPersistenceTests {
     #expect(
       relaunched.savedTabs(session: "s", server: server, for: window)?.tabs.last?.id == shell.id)
   }
+
+  @Test("A reused window cannot revive tabs a peer closed down to the default chat")
+  func suspendedWindowRebind() throws {
+    let folder = directory()
+    defer { remove(folder) }
+    let viewer = "viewer"
+    let window = UUID()
+    let peerWindow = UUID()
+    let writer = TabPersistence(directory: folder, debounce: .seconds(60))
+    let left = SessionTabGroups()
+    let right = SessionTabGroups()
+    bind(left, window: window, to: writer, viewerID: viewer)
+    bind(right, window: peerWindow, to: writer, viewerID: viewer)
+    let original = left.group("s").open(.browser(browserID: UUID()))
+    let peer = right.group("s")
+    let stale = peer.snapshot
+    left.suspendSessions(["s"])
+    peer.replace(original.id, with: .newTab)
+    peer.close(original.id)
+    #expect(SessionTabGroups.isDefault(peer.snapshot))
+    writer.unregister(window: peerWindow, server: server, keepRecord: true, viewerID: viewer)
+
+    let rebound = SessionTabGroups()
+    bind(rebound, window: peerWindow, to: writer, viewerID: viewer)
+    rebound.group("s").restore(stale)
+    writer.flush()
+
+    let next = TabPersistence(directory: folder)
+    #expect(next.reconcileUnavailable(["s": false], server: server, viewerID: viewer))
+    #expect(next.savedTabs(session: "s", server: server, for: window, viewerID: viewer) == nil)
+  }
 }
