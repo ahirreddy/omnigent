@@ -100,7 +100,7 @@
         exclude.isHidden = !model.showsFilters
         invalidateIntrinsicContentSize()
         needsLayout = true
-        superview?.needsLayout = true
+        unsafe superview?.needsLayout = true
       }
     }
 
