@@ -1,5 +1,5 @@
 import CryptoKit
-public import Foundation
+import Foundation
 
 extension TabPersistence {
   /// The store under `Application Support/<bundle id>`.
