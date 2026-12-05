@@ -241,10 +241,10 @@
       conversation.state.rows = []
       conversation.state.isHydrating = true
       #expect(
-        !TranscriptCollectionHistoryView.supports(.init(isCLI: true, empty: conversation.state)))
+        !TranscriptTableHeader(isCLI: true, empty: conversation.state).usesNativeHistoryCell)
       #expect(
-        !TranscriptCollectionHistoryView.supports(
-          .init(history: .offersOlder, empty: conversation.state)))
+        !TranscriptTableHeader(history: .offersOlder, empty: conversation.state)
+          .usesNativeHistoryCell)
       let screen = try await collectionScreen(
         conversation, actions: pagingActions,
         size: CGSize(width: regular ? 834 : 320, height: 840),

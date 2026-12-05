@@ -6,12 +6,6 @@
   /// The history action or progress at the top of a collection transcript.
   final class TranscriptCollectionHistoryView: UIView, TranscriptCollectionRowView {
     private typealias History = TranscriptTableHeader.History
-    static func supports(_ header: TranscriptTableHeader) -> Bool {
-      if header.historyControl != nil { return true }
-      return !header.isCLI && header.history == .none && header.plan == nil
-        && header.superseded == nil && header.empty?.isHydrating == true
-    }
-
     private var hydration: TranscriptCollectionLoadingCaption?
     private let style: TranscriptCollectionTextStyle
     private let loadOlder: () -> Void
@@ -74,7 +68,7 @@
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || styleSerial != style.serial,
-        case .header(let header) = row.content, Self.supports(header)
+        case .header(let header) = row.content, header.usesNativeHistoryCell
       else { return }
       shown = next
       styleSerial = style.serial

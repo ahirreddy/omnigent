@@ -26,7 +26,7 @@
         if case .worked = entry.segment { return true }
         return row.nativeToolKind != nil
       case .header(let header):
-        return header.historyControl != nil
+        return header.usesNativeHistoryCell
       case .footer(let footer):
         return footer.usesNativeWorkingLine
       case .block:

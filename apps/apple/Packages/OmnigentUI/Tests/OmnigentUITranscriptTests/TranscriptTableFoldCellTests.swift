@@ -19,7 +19,7 @@
       SystemSideEffects.reset()
     }
 
-    private struct Host: View {
+    struct Host: View {
       let conversation: LiveConversation
 
       var body: some View {

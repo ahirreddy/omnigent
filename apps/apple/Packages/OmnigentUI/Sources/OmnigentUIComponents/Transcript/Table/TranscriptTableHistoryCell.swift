@@ -1,7 +1,8 @@
 #if os(macOS)
   import AppKit
+  import SwiftUI
 
-  /// The top of a nonempty transcript when only the history control is needed.
+  /// The transcript's initial loading caption and its older-history controls.
   final class TranscriptTableHistoryCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -39,33 +40,63 @@
       let top = TranscriptTableHeaderView.topPadding(isCLI: header.isCLI)
       let gap = TranscriptTableHeaderView.rowGap(isCLI: header.isCLI)
       let available = header.isCLI ? max(0, width) : style.metrics(width: width).columnWidth
+      let initialRead = header.empty != nil
+      let showsProgress = initialRead || history == .loading
       button?.isHidden = history != .offersOlder
-      spinner?.isHidden = history != .loading
-      caption?.isHidden = history != .loading
-      switch history {
-      case .none:
-        idealHeight = top
-      case .offersOlder:
+      spinner?.isHidden = !showsProgress
+      caption?.isHidden = !showsProgress
+      if showsProgress {
+        let padding = initialRead ? EmptyTranscriptView.loadingPadding : 0
+        idealHeight =
+          layoutProgress(
+            initialRead: initialRead, at: top + padding, width: width, available: available)
+          + padding + gap
+      } else if history == .offersOlder {
         let control = historyButton()
-        let size = control.intrinsicContentSize
-        control.frame = centered(size, at: top, width: width, available: available)
+        control.frame = centered(
+          control.intrinsicContentSize, at: top, width: width, available: available)
         idealHeight = control.frame.maxY + gap
-      case .loading:
-        let (indicator, label) = progressControls()
-        indicator.frame = centered(
-          indicator.fittingSize, at: top, width: width, available: available)
-        let labelWidth = min(available, label.intrinsicContentSize.width)
-        let proposal = NSRect(
-          x: 0, y: 0, width: max(1, labelWidth), height: .greatestFiniteMagnitude)
-        let height =
-          label.cell?.cellSize(forBounds: proposal).height ?? label.intrinsicContentSize.height
-        label.frame = centered(
-          NSSize(width: labelWidth, height: ceil(height)),
-          at: indicator.frame.maxY + Theme.Spacing.small,
-          width: width, available: available)
-        idealHeight = label.frame.maxY + gap
+      } else {
+        idealHeight = top
       }
       updateAnimation()
+    }
+
+    private func layoutProgress(
+      initialRead: Bool, at top: CGFloat, width: CGFloat, available: CGFloat
+    )
+      -> CGFloat
+    {
+      let (indicator, label) = progressControls()
+      let title =
+        initialRead ? EmptyTranscriptView.loadingTitle : TranscriptTableHeader.History.loadingTitle
+      if label.stringValue != title {
+        label.stringValue = title
+        indicator.controlSize = initialRead ? .regular : .small
+        indicator.setAccessibilityIdentifier(
+          initialRead
+            ? EmptyTranscriptView.loadingIdentifier
+            : TranscriptTableHeader.History.loadingIdentifier)
+        indicator.setAccessibilityLabel(title)
+      }
+      let font: NSFont
+      if initialRead, let values = style.environment.values {
+        font = (values.font ?? .body).resolve(in: values.fontResolutionContext).ctFont as NSFont
+      } else {
+        font = .systemFont(ofSize: NSFont.systemFontSize)
+      }
+      if label.font != font { label.font = font }
+      indicator.frame = centered(indicator.fittingSize, at: top, width: width, available: available)
+      let labelWidth = initialRead ? available : min(available, label.intrinsicContentSize.width)
+      let spacing = initialRead ? font.capHeight / 2 : Theme.Spacing.small
+      let proposal = NSRect(x: 0, y: 0, width: max(1, labelWidth), height: .greatestFiniteMagnitude)
+      let height =
+        label.cell?.cellSize(forBounds: proposal).height ?? label.intrinsicContentSize.height
+      label.frame = centered(
+        NSSize(width: labelWidth, height: ceil(height)),
+        at: indicator.frame.maxY + spacing,
+        width: width, available: available)
+      return ceil(label.frame.maxY)
     }
 
     private func centered(_ size: NSSize, at top: CGFloat, width: CGFloat, available: CGFloat)
@@ -98,16 +129,14 @@
 
     private func progressControls() -> (NSProgressIndicator, NSTextField) {
       if let spinner, let caption { return (spinner, caption) }
-      let caption = NSTextField(wrappingLabelWithString: TranscriptTableHeader.History.loadingTitle)
+      let caption = NSTextField(wrappingLabelWithString: "")
       caption.alignment = .center
       caption.textColor = .secondaryLabelColor
       caption.setAccessibilityElement(false)
       let spinner = NSProgressIndicator()
       spinner.style = .spinning
-      spinner.controlSize = .small
       spinner.isIndeterminate = true
-      spinner.setAccessibilityLabel(caption.stringValue)
-      spinner.setAccessibilityIdentifier(TranscriptTableHeader.History.loadingIdentifier)
+      spinner.isDisplayedWhenStopped = true
       addSubview(spinner)
       addSubview(caption)
       self.spinner = spinner
@@ -121,7 +150,7 @@
     }
 
     private func updateAnimation() {
-      let active = unsafe history == .loading && window != nil
+      let active = unsafe spinner?.isHidden == false && window != nil
       guard active != animating else { return }
       animating = active
       if active { spinner?.startAnimation(nil) } else { spinner?.stopAnimation(nil) }

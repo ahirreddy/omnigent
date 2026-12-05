@@ -21,6 +21,13 @@ nonisolated struct TranscriptTableHeader: Hashable, Sendable {
     return history
   }
 
+  /// The history control or the initial Chat progress caption can occupy the whole header.
+  var usesNativeHistoryCell: Bool {
+    guard plan == nil, superseded == nil else { return false }
+    guard let empty else { return true }
+    return !isCLI && history == .none && empty.isHydrating
+  }
+
   var isCLI = false
   var history: History = .none
   /// The newer session this one was superseded by.
