@@ -36,6 +36,15 @@ struct HarnessInputRows: Equatable {
 
   var scrollsQueue: Bool { queue.count > 3 }
 
+  enum QueueChange { case unchanged, availability, rows }
+
+  func queueChange(from previous: Self) -> QueueChange {
+    guard queue == previous.queue, scope == previous.scope,
+      offersPromotion == previous.offersPromotion
+    else { return .rows }
+    return canPromote == previous.canPromote ? .unchanged : .availability
+  }
+
   func row(for input: HarnessQueuedPrompt) -> Row {
     Row(
       status: input.isQueued ? .queued : .submitted, text: input.text,

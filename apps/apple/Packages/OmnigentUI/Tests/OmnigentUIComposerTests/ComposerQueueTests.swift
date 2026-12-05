@@ -352,11 +352,14 @@ struct HarnessInputStatusTests {
     }
     #expect(update { _ in calls.append("previous") } != nil)
     content.configure(native, at: 0)
+    state.activePrompt = "Another running prompt"
     #expect(update { calls.append($0) } == nil)
+    #expect(!content.heightsChanged)
     press()
     #expect(calls == ["advance"])
     state.harnessQueue = [.init(id: "first", text: "Edited", action: "new-token")]
     #expect(update { calls.append($0) }?.isEmpty == true)
+    #expect(content.heightsChanged)
     content.configure(native, at: 0)
     press()
     #expect(calls.last == "new-token")
@@ -366,7 +369,8 @@ struct HarnessInputStatusTests {
       #expect(native.preview.text == "Edited")
     #endif
     state.startingHarnessQueue = true
-    _ = update { calls.append($0) }
+    #expect(update { calls.append($0) }?.isEmpty == true)
+    #expect(!content.heightsChanged)
     content.configure(native, at: 0)
     press()
     #expect(calls == ["advance", "new-token"])

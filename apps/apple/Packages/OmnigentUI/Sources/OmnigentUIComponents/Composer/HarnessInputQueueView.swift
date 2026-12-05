@@ -6,6 +6,7 @@ import SwiftUI
   private(set) var style: HarnessInputStyle?
   var start: (@MainActor (String) -> Void)?
   private let measuring = HarnessInputRowView(frame: .zero)
+  private(set) var heightsChanged = true
   private var heights: [Int: CGFloat] = [:]
   private var measuredWidth: CGFloat?
 
@@ -14,12 +15,18 @@ import SwiftUI
     start: (@MainActor (String) -> Void)?
   ) -> CollectionDifference<String>? {
     self.start = start
-    guard rows != next || style != nextStyle else { return nil }
-    let change = next.queue.map(\.id).difference(from: rows?.queue.map(\.id) ?? [])
+    let previous = rows
+    let change = previous.flatMap { style == nextStyle ? next.queueChange(from: $0) : nil } ?? .rows
     rows = next
     style = nextStyle
-    heights.removeAll(keepingCapacity: true)
-    return change
+    heightsChanged = change == .rows
+    switch change {
+    case .unchanged: return nil
+    case .availability: return CollectionDifference([])
+    case .rows:
+      heights.removeAll(keepingCapacity: true)
+      return next.queue.map(\.id).difference(from: previous?.queue.map(\.id) ?? [])
+    }
   }
 
   func configure(_ view: HarnessInputRowView, at index: Int) {
@@ -86,18 +93,20 @@ import SwiftUI
         table.reloadData()
         return
       }
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0
-        table.beginUpdates()
-        for operation in change {
-          switch operation {
-          case .remove(let offset, _, _):
-            table.removeRows(at: IndexSet(integer: offset), withAnimation: [])
-          case .insert(let offset, _, _):
-            table.insertRows(at: IndexSet(integer: offset), withAnimation: [])
+      if !change.isEmpty {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0
+          table.beginUpdates()
+          for operation in change {
+            switch operation {
+            case .remove(let offset, _, _):
+              table.removeRows(at: IndexSet(integer: offset), withAnimation: [])
+            case .insert(let offset, _, _):
+              table.insertRows(at: IndexSet(integer: offset), withAnimation: [])
+            }
           }
+          table.endUpdates()
         }
-        table.endUpdates()
       }
       let visible = table.rows(in: table.visibleRect)
       if let indexes = Range(visible) {
@@ -109,7 +118,7 @@ import SwiftUI
           }
         }
       }
-      remeasure()
+      if content.heightsChanged { remeasure() }
     }
 
     override func layout() {
@@ -122,6 +131,11 @@ import SwiftUI
 
     private func remeasure() {
       table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+    }
+
+    func revealReceipt(at index: Int) -> HarnessInputRowView? {
+      table.scrollRowToVisible(index)
+      return table.view(atColumn: 0, row: index, makeIfNecessary: true) as? HarnessInputRowView
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { content.rows?.queue.count ?? 0 }
@@ -189,17 +203,19 @@ import SwiftUI
         reloadData()
         return
       }
-      UIView.performWithoutAnimation {
-        beginUpdates()
-        for operation in change {
-          switch operation {
-          case .remove(let offset, _, _):
-            deleteRows(at: [IndexPath(row: offset, section: 0)], with: .none)
-          case .insert(let offset, _, _):
-            insertRows(at: [IndexPath(row: offset, section: 0)], with: .none)
+      if content.heightsChanged {
+        UIView.performWithoutAnimation {
+          beginUpdates()
+          for operation in change {
+            switch operation {
+            case .remove(let offset, _, _):
+              deleteRows(at: [IndexPath(row: offset, section: 0)], with: .none)
+            case .insert(let offset, _, _):
+              insertRows(at: [IndexPath(row: offset, section: 0)], with: .none)
+            }
           }
+          endUpdates()
         }
-        endUpdates()
       }
       for case let cell as HarnessInputCell in visibleCells {
         if let index = indexPath(for: cell) { content.configure(cell.line, at: index.row) }
@@ -220,6 +236,13 @@ import SwiftUI
           }
         }
       }
+    }
+
+    func revealReceipt(at index: Int) -> HarnessInputRowView? {
+      let path = IndexPath(row: index, section: 0)
+      scrollToRow(at: path, at: .none, animated: false)
+      layoutIfNeeded()
+      return (cellForRow(at: path) as? HarnessInputCell)?.line
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
