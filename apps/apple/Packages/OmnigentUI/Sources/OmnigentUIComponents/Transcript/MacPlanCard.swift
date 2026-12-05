@@ -118,7 +118,7 @@
         list.update(
           PlanChecklist(todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: vertical),
           style: style)
-        if list.superview == nil { addSubview(list) }
+        if unsafe list.superview == nil { addSubview(list) }
         scroll = list
         setAccessibilityChildren([button, list])
       } else {

@@ -61,7 +61,7 @@
         button.setAccessibilityLabel(detail.title)
         button.setAccessibilityIdentifier(disclosureKey)
         updateDisclosure()
-        if button.superview == nil { addSubview(button) }
+        if unsafe button.superview == nil { addSubview(button) }
       } else {
         disclosure?.removeFromSuperview()
         disclosure = nil

@@ -103,7 +103,7 @@
       super.layout()
       if material.frame != bounds {
         material.frame = bounds
-        layer?.shadowPath = CGPath(
+        layer?.shadowPath = unsafe CGPath(
           roundedRect: bounds, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil)
       }
       let width = max(0, bounds.width - 2 * Self.inset)

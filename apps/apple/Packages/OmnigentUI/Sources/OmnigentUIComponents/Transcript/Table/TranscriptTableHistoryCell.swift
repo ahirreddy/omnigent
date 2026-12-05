@@ -72,7 +72,7 @@
       }
       if let section = header.plan {
         let plan = plan ?? MacPlanCardView(frame: .zero)
-        if plan.superview == nil { addSubview(plan) }
+        if unsafe plan.superview == nil { addSubview(plan) }
         self.plan = plan
         showPlan(section, in: plan, width: width, top: idealHeight, gap: gap)
       } else {
