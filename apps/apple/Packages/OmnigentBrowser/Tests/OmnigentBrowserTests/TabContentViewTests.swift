@@ -223,8 +223,13 @@
       #expect(screen.hasSheet, "\(title)")
       #expect(screen.nothingOnScreen)
 
-      // Bottom right: Done, or Clear Browsing Data's Clear Data, which also closes it.
-      try screen.clickDrawnButton(at: screen.drawnButtons.count - 1)
+      if title == "History" {
+        let done = try #require(
+          screen.buttons.first { $0.accessibilityIdentifier() == "browser.history.done" })
+        try screen.click(done)
+      } else {
+        try screen.clickDrawnButton(at: screen.drawnButtons.count - 1)
+      }
       await screen.letSheetSettle()
       if title == "Clear Browsing Data…" {
         #expect(fixture.provider.engines[.system]?.removed.count == 1)
@@ -240,10 +245,9 @@
       await screen.catchUp()
       try screen.choose("History", in: screen.popupMenu())
       await screen.letSheetSettle()
-      // Remove Selected, Clear Browsing Data… and Done along the bottom.
-      let historyControls = screen.drawnButtons.count
-      #expect(historyControls == 3)
-      try screen.clickDrawnButton(at: 1)
+      let clear = try #require(
+        screen.buttons.first { $0.accessibilityIdentifier() == "browser.history.clear" })
+      try screen.click(clear)
       // The old sheet slides away before the new one comes. Its time range is a picker.
       for _ in 0..<10 where !screen.allViews.contains(where: { $0 is NSPopUpButton }) {
         await screen.letSheetSettle()

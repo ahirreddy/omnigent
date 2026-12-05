@@ -2,17 +2,11 @@
   import AppKit
   import SwiftUI
 
-  struct MacBrowserHistoryList: NSViewRepresentable {
+  struct MacBrowserHistoryList {
     let visits: [BrowserHistoryVisit]
     @Binding var selection: Set<UUID>
     let open: (URL, Bool) -> Void
     let remove: (UUID) -> Void
-
-    func makeNSView(context: Context) -> HistoryScrollView { HistoryScrollView() }
-
-    func updateNSView(_ view: HistoryScrollView, context: Context) {
-      view.update(self, environment: context.environment)
-    }
   }
 
   final class HistoryScrollView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
@@ -94,6 +88,12 @@
       }
     }
 
+    var hasSelection: Bool { table.numberOfSelectedRows > 0 }
+
+    var selectedVisitIDs: Set<UUID> {
+      Set(table.selectedRowIndexes.compactMap { visit(at: $0)?.id })
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
@@ -107,7 +107,7 @@
 
     func tableViewSelectionDidChange(_ notification: Notification) {
       guard !changingSelection, let list else { return }
-      let picked = Set(table.selectedRowIndexes.compactMap { visit(at: $0)?.id })
+      let picked = selectedVisitIDs
       if picked != list.selection { list.selection = picked }
     }
 

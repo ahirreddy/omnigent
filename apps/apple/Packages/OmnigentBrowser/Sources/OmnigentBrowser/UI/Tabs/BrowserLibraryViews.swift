@@ -11,8 +11,10 @@ public struct BrowserHistoryView: View {
   private let store: BrowserHistoryStore
   private let open: (URL, _ newTab: Bool) -> Void
   private let clearData: (() -> Void)?
-  @State private var query = ""
-  @State private var selection: Set<UUID> = []
+  #if os(macOS)
+    @State private var query = ""
+    @State private var selection: Set<UUID> = []
+  #endif
   @Environment(\.dismiss) private var dismiss
 
   /// Creates the view.
@@ -27,91 +29,25 @@ public struct BrowserHistoryView: View {
 
   /// The view body.
   public var body: some View {
-    let visits = store.visits(matching: query)
-    VStack(spacing: 0) {
-      HStack {
-        Text("History").font(.title2.bold())
-        Spacer()
-        TextField("Search history", text: $query)
-          .textFieldStyle(.roundedBorder)
-          .frame(maxWidth: 240)
-          .accessibilityIdentifier("browser.history.search")
-      }
-      .padding(14)
-      if visits.isEmpty {
-        ContentUnavailableView(
-          query.isEmpty ? "No History" : "No Matches", systemImage: "clock.arrow.circlepath")
-      } else {
-        #if os(macOS)
-          MacBrowserHistoryList(
-            visits: visits, selection: $selection,
-            open: { url, newTab in
-              open(url, newTab)
-              if !newTab { dismiss() }
-            }, remove: { store.remove(visitIDs: [$0]) })
-        #else
-          let days = BrowserHistoryStore.visitsByDay(visits, calendar: .current)
-          List(selection: $selection) {
-            ForEach(days, id: \.day) { group in
-              Section(group.day.formatted(date: .complete, time: .omitted)) {
-                ForEach(group.visits) { visit in
-                  HStack {
-                    Text(visit.date.formatted(date: .omitted, time: .shortened))
-                      .font(.caption.monospacedDigit())
-                      .foregroundStyle(.secondary)
-                      .frame(width: 64, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 1) {
-                      Text(
-                        visit.title.isEmpty
-                          ? BrowserHistoryStore.displayAddress(visit.url) : visit.title
-                      )
-                      .lineLimit(1)
-                      Text(BrowserHistoryStore.displayAddress(visit.url))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                  }
-                  .contentShape(Rectangle())
-                  .onTapGesture(count: 2) {
-                    open(visit.url, false)
-                    dismiss()
-                  }
-                  .contextMenu {
-                    Button("Open") {
-                      open(visit.url, false)
-                      dismiss()
-                    }
-                    Button("Open in New Tab") { open(visit.url, true) }
-                    Button("Remove from History") { store.remove(visitIDs: [visit.id]) }
-                  }
-                  .tag(visit.id)
-                }
-              }
-            }
-          }
-          .accessibilityIdentifier("browser.history.list")
-        #endif
-      }
-      Divider()
-      HStack {
-        Button("Remove Selected") {
-          store.remove(visitIDs: selection)
+    #if os(macOS)
+      MacBrowserHistorySheet(
+        list: MacBrowserHistoryList(
+          visits: store.visits(matching: query), selection: $selection,
+          open: { url, newTab in
+            open(url, newTab)
+            if !newTab { dismiss() }
+          }, remove: { store.remove(visitIDs: [$0]) }),
+        query: $query, error: store.lastError?.localizedDescription,
+        removeSelected: { ids in
+          store.remove(visitIDs: ids)
           selection = []
-        }
-        .disabled(selection.isEmpty)
-        if let clearData {
-          Button("Clear Browsing Data…", action: clearData)
-            .accessibilityIdentifier("browser.history.clear")
-        }
-        if let error = store.lastError {
-          Text(error.localizedDescription).font(.caption).foregroundStyle(.red).lineLimit(2)
-        }
-        Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-      }
-      .padding(12)
-    }
-    .browserSheetFrame(minWidth: 560, minHeight: 440)
-    .accessibilityIdentifier("browser.history")
+        }, clearData: clearData, done: { dismiss() }
+      )
+      .browserSheetFrame(minWidth: 560, minHeight: 440)
+    #else
+      MobileBrowserHistorySheet(
+        store: store, open: open, clearData: clearData, dismiss: { dismiss() })
+    #endif
   }
 }
 

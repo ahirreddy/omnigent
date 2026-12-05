@@ -125,17 +125,6 @@
       try click(CGPoint(x: found[index].midX, y: found[index].midY))
     }
 
-    /// Whether a drawn button takes clicks: SwiftUI gives only an enabled one its focus proxy.
-    func drawnButtonIsEnabled(at index: Int) async -> Bool {
-      // The proxies only change when the key view loop is rebuilt.
-      window.recalculateKeyViewLoop()
-      await catchUp()
-      let target = drawnButtons[index]
-      return controlFrames.contains {
-        abs($0.minX - target.minX) < 2 && abs($0.minY - target.minY) < 2
-      }
-    }
-
     /// The menu a right click on a list row would open: the table answers for its rows.
     /// - Parameter point: A point in the row, from the top left of the window.
     /// - Returns: The first menu up the view tree.

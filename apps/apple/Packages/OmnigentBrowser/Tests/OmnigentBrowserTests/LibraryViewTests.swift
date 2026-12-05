@@ -109,6 +109,34 @@
       #expect(store.visits.count == 2)
     }
 
+    @Test("Searching keeps focus and excludes hidden visits from Remove Selected")
+    func searchRetainsControlsAndProtectsHiddenVisits() async throws {
+      let (store, recorder) = try fixture()
+      let screen = OffscreenWindow(
+        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+      defer { screen.close() }
+      await screen.catchUp()
+      let search = try #require(screen.fields.first as? NSSearchField)
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      let remove = try #require(screen.buttons.first { $0.title == "Remove Selected" })
+      table.selectRowIndexes(IndexSet(integer: table.numberOfRows - 1), byExtendingSelection: false)
+      try screen.click(search)
+      try screen.type("later")
+      await screen.catchUp()
+      #expect(try screen.shows("No Matches"))
+      #expect(!remove.isEnabled)
+      #expect(store.visits.count == 2)
+
+      store.recordVisit(url: try testURL("https://later.example/"), title: "Later page")
+      await screen.catchUp()
+      #expect(try screen.shows("Later page"))
+      #expect(screen.allViews.contains { $0 === table })
+      let editor = try #require(search.currentEditor())
+      #expect(screen.window.firstResponder === editor)
+      #expect(search.stringValue == "later")
+      #expect(!remove.isEnabled)
+    }
+
     @Test("Remove Selected removes the selected visit and then has nothing left to remove")
     func removeSelected() async throws {
       let (store, recorder) = try fixture()
@@ -116,20 +144,19 @@
         BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
       defer { screen.close() }
       await screen.catchUp()
-      let enabledAtFirst = await screen.drawnButtonIsEnabled(at: 0)
-      #expect(!enabledAtFirst)
+      let remove = try #require(screen.buttons.first { $0.title == "Remove Selected" })
+      #expect(!remove.isEnabled)
+      #expect(!screen.buttons.contains { $0.title == "Clear Browsing Data…" })
 
       let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
       table.selectRowIndexes(IndexSet(integer: table.numberOfRows - 1), byExtendingSelection: false)
       await screen.catchUp()
-      let enabledWithSelection = await screen.drawnButtonIsEnabled(at: 0)
-      #expect(enabledWithSelection)
+      #expect(remove.isEnabled)
 
-      try screen.clickDrawnButton(at: 0)
+      try screen.click(remove)
       await screen.catchUp()
       #expect(store.visits.count == 1)
-      let enabledAfterwards = await screen.drawnButtonIsEnabled(at: 0)
-      #expect(!enabledAfterwards)
+      #expect(!remove.isEnabled)
     }
 
     @Test("Clear Browsing Data shows only where the caller offers it, and calls back")
@@ -141,9 +168,9 @@
         height: 480)
       defer { screen.close() }
       await screen.catchUp()
-      #expect(try screen.shows("Clear Browsing Data…"))
-      // Remove Selected, Clear Browsing Data… and Done, left to right.
-      try screen.clickDrawnButton(at: 1)
+      let clear = try #require(screen.buttons.first { $0.title == "Clear Browsing Data…" })
+      #expect(!clear.visibleRect.isEmpty)
+      try screen.click(clear)
       #expect(cleared == 1)
     }
   }

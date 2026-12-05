@@ -34,9 +34,9 @@
         BrowserHistoryView(store: store, open: opened.open), width: 640, height: 480)
       defer { screen.close() }
       await screen.catchUp()
-      // The row's content is only as wide as its text.
       let row = CGPoint(x: 60, y: try #require(screen.rowPoints.last).y)
-      try screen.doubleClick(row)
+      try screen.click(row)
+      try screen.click(row, clickCount: 2)
       await screen.catchUp()
       #expect(opened.pages.first?.url == url)
       #expect(opened.pages.first?.newTab == false)
