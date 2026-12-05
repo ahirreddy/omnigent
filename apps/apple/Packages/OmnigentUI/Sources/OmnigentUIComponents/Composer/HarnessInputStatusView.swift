@@ -47,14 +47,14 @@ final class HarnessInputStatusView: HarnessInputRowBase {
     for row in visible {
       let line = previous[row.previewID] ?? HarnessInputRowView(frame: .zero)
       line.apply(row, style: nextStyle) { [weak self] in self?.start?($0) }
-      if line.superview == nil { addSubview(line) }
+      if previous[row.previewID] == nil { addSubview(line) }
       lines[row.previewID] = line
       items.append(line)
     }
     for (id, line) in previous where lines[id] == nil { line.removeFromSuperview() }
     if next.scrollsQueue {
       let table = queue ?? HarnessInputQueueView(frame: .zero)
-      if table.superview == nil { addSubview(table) }
+      if queue == nil { addSubview(table) }
       table.apply(next, style: nextStyle) { [weak self] in self?.start?($0) }
       queue = table
       items.append(table)

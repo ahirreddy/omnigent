@@ -36,7 +36,7 @@ nonisolated struct MessageTableBackdrop: Equatable {
   func draw(in context: CGContext) {
     func panel(_ rect: CGRect, radius: CGFloat, fill: Color.Resolved, header: Bool) {
       guard rect.width > 1, rect.height > 1 else { return }
-      let outline = CGPath(
+      let outline = unsafe CGPath(
         roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: radius - 0.5,
         cornerHeight: radius - 0.5, transform: nil)
       context.saveGState()

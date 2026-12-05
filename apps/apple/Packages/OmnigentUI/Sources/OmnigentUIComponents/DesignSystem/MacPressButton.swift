@@ -6,7 +6,7 @@
     /// Some AppKit containers expose the cell itself to assistive clients.
     final class AccessibleCell: NSButtonCell {
       override func accessibilityPerformPress() -> Bool {
-        (controlView as? MacPressButton)?.accessibilityPerformPress() ?? false
+        (unsafe controlView as? MacPressButton)?.accessibilityPerformPress() ?? false
       }
     }
 

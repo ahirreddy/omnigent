@@ -263,7 +263,7 @@
         NSColor.separatorColor.setFill()
         CGRect(
           x: 0, y: bounds.height - 1, width: bounds.width,
-          height: 1 / (window?.backingScaleFactor ?? 1)
+          height: 1 / (unsafe window?.backingScaleFactor ?? 1)
         ).fill()
       }
     }

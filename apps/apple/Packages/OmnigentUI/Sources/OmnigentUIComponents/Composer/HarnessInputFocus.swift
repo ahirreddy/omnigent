@@ -8,15 +8,15 @@ struct HarnessInputFocus {
     private let range: NSRange?
 
     init?(in panel: HarnessInputStatusView) {
-      guard let window = panel.window else { return nil }
+      guard let window = unsafe panel.window else { return nil }
       if let button = window.firstResponder as? NSButton,
-        let row = button.superview as? HarnessInputRowView, row.isDescendant(of: panel)
+        let row = unsafe button.superview as? HarnessInputRowView, row.isDescendant(of: panel)
       {
         previewID = row.preview.accessibilityIdentifier()
         range = nil
       } else if let editor = window.firstResponder as? NSTextView,
         let field = editor.delegate as? NSTextField,
-        let row = field.superview as? HarnessInputRowView,
+        let row = unsafe field.superview as? HarnessInputRowView,
         field === row.preview, row.isDescendant(of: panel)
       {
         previewID = field.accessibilityIdentifier()
@@ -28,7 +28,7 @@ struct HarnessInputFocus {
 
     func restore(to row: HarnessInputRowView) {
       if let range {
-        guard row.window?.makeFirstResponder(row.preview) == true,
+        guard unsafe row.window?.makeFirstResponder(row.preview) == true,
           let editor = row.preview.currentEditor() as? NSTextView
         else { return }
         let length = editor.string.utf16.count
@@ -36,7 +36,7 @@ struct HarnessInputFocus {
         editor.setSelectedRange(
           NSRange(location: location, length: min(range.length, length - location)))
       } else if !row.button.isHidden, row.button.isEnabled {
-        row.window?.makeFirstResponder(row.button)
+        unsafe row.window?.makeFirstResponder(row.button)
       }
     }
   #else

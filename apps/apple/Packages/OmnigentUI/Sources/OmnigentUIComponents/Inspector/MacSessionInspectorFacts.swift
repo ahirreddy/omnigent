@@ -34,7 +34,7 @@
       let next = facts.map { fact in
         let row = previous[fact.id] ?? MacSessionFactRow(id: fact.id)
         if row.show(fact, font: faceFont, environment: environment) { changed = true }
-        if row.superview == nil { addSubview(row) }
+        if previous[fact.id] == nil { addSubview(row) }
         return row
       }
       guard changed || !zip(rows, next).allSatisfy({ $0 === $1 }) else { return }
