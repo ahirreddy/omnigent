@@ -28,7 +28,6 @@ public struct BrowserHistoryView: View {
   /// The view body.
   public var body: some View {
     let visits = store.visits(matching: query)
-    let days = Dictionary(grouping: visits) { Calendar.current.startOfDay(for: $0.date) }
     VStack(spacing: 0) {
       HStack {
         Text("History").font(.title2.bold())
@@ -43,44 +42,54 @@ public struct BrowserHistoryView: View {
         ContentUnavailableView(
           query.isEmpty ? "No History" : "No Matches", systemImage: "clock.arrow.circlepath")
       } else {
-        List(selection: $selection) {
-          ForEach(days.keys.sorted(by: >), id: \.self) { day in
-            Section(day.formatted(date: .complete, time: .omitted)) {
-              ForEach(days[day] ?? []) { visit in
-                HStack {
-                  Text(visit.date.formatted(date: .omitted, time: .shortened))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 64, alignment: .leading)
-                  VStack(alignment: .leading, spacing: 1) {
-                    Text(
-                      visit.title.isEmpty
-                        ? BrowserHistoryStore.displayAddress(visit.url) : visit.title
-                    )
-                    .lineLimit(1)
-                    Text(BrowserHistoryStore.displayAddress(visit.url))
-                      .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        #if os(macOS)
+          MacBrowserHistoryList(
+            visits: visits, selection: $selection,
+            open: { url, newTab in
+              open(url, newTab)
+              if !newTab { dismiss() }
+            }, remove: { store.remove(visitIDs: [$0]) })
+        #else
+          let days = BrowserHistoryStore.visitsByDay(visits, calendar: .current)
+          List(selection: $selection) {
+            ForEach(days, id: \.day) { group in
+              Section(group.day.formatted(date: .complete, time: .omitted)) {
+                ForEach(group.visits) { visit in
+                  HStack {
+                    Text(visit.date.formatted(date: .omitted, time: .shortened))
+                      .font(.caption.monospacedDigit())
+                      .foregroundStyle(.secondary)
+                      .frame(width: 64, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                      Text(
+                        visit.title.isEmpty
+                          ? BrowserHistoryStore.displayAddress(visit.url) : visit.title
+                      )
+                      .lineLimit(1)
+                      Text(BrowserHistoryStore.displayAddress(visit.url))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                   }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                  open(visit.url, false)
-                  dismiss()
-                }
-                .contextMenu {
-                  Button("Open") {
+                  .contentShape(Rectangle())
+                  .onTapGesture(count: 2) {
                     open(visit.url, false)
                     dismiss()
                   }
-                  Button("Open in New Tab") { open(visit.url, true) }
-                  Button("Remove from History") { store.remove(visitIDs: [visit.id]) }
+                  .contextMenu {
+                    Button("Open") {
+                      open(visit.url, false)
+                      dismiss()
+                    }
+                    Button("Open in New Tab") { open(visit.url, true) }
+                    Button("Remove from History") { store.remove(visitIDs: [visit.id]) }
+                  }
+                  .tag(visit.id)
                 }
-                .tag(visit.id)
               }
             }
           }
-        }
-        .accessibilityIdentifier("browser.history.list")
+          .accessibilityIdentifier("browser.history.list")
+        #endif
       }
       Divider()
       HStack {

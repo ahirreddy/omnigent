@@ -118,6 +118,23 @@ struct HistoryStoreTests {
     #expect(store.visits(matching: "EXAMPLE").count == 1)
   }
 
+  @Test func groupsVisitsAcrossLocalMidnightAndPreservesTheirOrder() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    let date = try #require(calendar.date(from: DateComponents(year: 2024, month: 3, day: 10)))
+    let nextDay = try #require(calendar.date(byAdding: .day, value: 1, to: date))
+    let url = try testURL("https://example.org/")
+    let visits = [
+      BrowserHistoryVisit(url: url, title: "Morning", date: date),
+      BrowserHistoryVisit(url: url, title: "After midnight", date: nextDay),
+      BrowserHistoryVisit(url: url, title: "Before midnight", date: nextDay.addingTimeInterval(-1)),
+    ]
+    let days = BrowserHistoryStore.visitsByDay(visits, calendar: calendar)
+    #expect(days.map(\.day) == [nextDay, date])
+    #expect(
+      days.map { $0.visits.map(\.title) } == [["After midnight"], ["Morning", "Before midnight"]])
+  }
+
   @Test func persistsAndClearsByTime() throws {
     let file = try temporaryDirectory().appending(path: "history.json")
     let store = BrowserHistoryStore(fileURL: file)

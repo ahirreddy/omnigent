@@ -142,6 +142,24 @@ public final class BrowserHistoryStore {
     }
   }
 
+  static func visitsByDay(_ visits: [BrowserHistoryVisit], calendar: Calendar)
+    -> [(day: Date, visits: [BrowserHistoryVisit])]
+  {
+    var groups: [Date: [BrowserHistoryVisit]] = [:]
+    var interval: DateInterval?
+    for visit in visits {
+      let day: Date
+      if let interval, visit.date >= interval.start, visit.date < interval.end {
+        day = interval.start
+      } else {
+        interval = calendar.dateInterval(of: .day, for: visit.date)
+        day = interval?.start ?? calendar.startOfDay(for: visit.date)
+      }
+      groups[day, default: []].append(visit)
+    }
+    return groups.sorted { $0.key > $1.key }.map { (day: $0.key, visits: $0.value) }
+  }
+
   /// Removes visits.
   public func remove(visitIDs: Set<UUID>) {
     visits.removeAll { visitIDs.contains($0.id) }

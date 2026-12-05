@@ -84,6 +84,31 @@
       #expect(store.visits.count == before - 1)
     }
 
+    @Test("A new visit keeps the selected page and a previously opened row menu targets that page")
+    func historySelectionSurvivesInsertion() async throws {
+      let (store, recorder) = try fixture()
+      let screen = OffscreenWindow(
+        BrowserHistoryView(store: store, open: recorder.open), width: 640, height: 480)
+      defer { screen.close() }
+      await screen.catchUp()
+      let table = try #require(screen.allViews.compactMap { $0 as? NSTableView }.first)
+      table.selectRowIndexes(IndexSet(integer: table.numberOfRows - 1), byExtendingSelection: false)
+      await screen.catchUp()
+      let page = try #require(store.visits.last)
+      let point = try #require(screen.rowPoints.last)
+      let menu = try #require(try screen.rowMenu(at: point))
+
+      store.recordVisit(url: try testURL("https://other.example/"), title: "Another page")
+      await screen.catchUp()
+      #expect(table.selectedRow == table.numberOfRows - 1)
+      try screen.choose("Open in New Tab", in: menu)
+      #expect(recorder.opened.last?.url == page.url && recorder.opened.last?.newTab == true)
+      try screen.choose("Remove from History", in: menu)
+      await screen.catchUp()
+      #expect(!store.visits.contains { $0.id == page.id })
+      #expect(store.visits.count == 2)
+    }
+
     @Test("Remove Selected removes the selected visit and then has nothing left to remove")
     func removeSelected() async throws {
       let (store, recorder) = try fixture()
