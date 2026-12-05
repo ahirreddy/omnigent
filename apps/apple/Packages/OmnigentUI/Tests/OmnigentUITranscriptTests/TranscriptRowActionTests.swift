@@ -74,17 +74,27 @@
           DetailSection(id: "t1", title: "completed", text: "Read the code"),
           DetailSection(id: "t2", title: "pending", text: "Fix the bug"),
         ])
-      let screen = transcriptScreen(PlanCard(section: plan))
+      let choices = TranscriptDisclosures()
+      let screen = transcriptScreen(
+        PlanCard(section: plan).environment(\.transcriptDisclosures, choices))
       defer { screen.close() }
       #expect(try screen.shows("Plan (1/2)"))
       #expect(try !screen.shows("Fix the bug"))
-      try screen.clickControl(at: 0)
+      try screen.clickElement("plan-card-toggle")
       screen.settle(0.1)
       #expect(try screen.shows("Read the code"))
       #expect(try screen.shows("Fix the bug"))
-      try screen.clickControl(at: 0)
+      let toggle = try #require(screen.allViews.compactMap { $0 as? MacPressButton }.first)
+      #expect(toggle.isAccessibilityExpanded())
+      #expect(choices.madeChoice(PlanCard.disclosureKey(plan)) == true)
+      #expect(screen.activeWindow.makeFirstResponder(toggle))
+      try screen.press(keyCode: 49, characters: " ")
       screen.settle(0.1)
       #expect(try !screen.shows("Fix the bug"))
+      #expect(!toggle.isAccessibilityExpanded())
+      #expect(toggle.cell?.accessibilityPerformPress() == true)
+      screen.settle(0.1)
+      #expect(try screen.shows("Fix the bug"))
     }
 
     @Test("An equation's menu copies its TeX source")

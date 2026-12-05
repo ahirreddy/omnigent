@@ -10,6 +10,9 @@
     var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
 
     private let style: TranscriptTableTextStyle
+    private let cli: TranscriptTableCLIStyle
+    private let folds: TranscriptTableFolds
+    private var plan: MacPlanCardView?
     private var styleSerial = -1
     private let loadOlder: () -> Void
     private var history = TranscriptTableHeader.History.none
@@ -18,7 +21,12 @@
     private var caption: NSTextField?
     private var animating = false
 
-    init(style: TranscriptTableTextStyle, loadOlder: @escaping () -> Void) {
+    init(
+      style: TranscriptTableTextStyle, cli: TranscriptTableCLIStyle, folds: TranscriptTableFolds,
+      loadOlder: @escaping () -> Void
+    ) {
+      self.cli = cli
+      self.folds = folds
       self.style = style
       self.loadOlder = loadOlder
       super.init(frame: .zero)
@@ -31,9 +39,12 @@
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard next != shown || styleSerial != style.serial, case .header(let header) = row.content
+      guard case .header(let header) = row.content else { return }
+      let serial = header.plan == nil ? style.serial : cli.serial
+      let choice = header.plan.map { folds.isExpanded(PlanCard.disclosureKey($0), isLive: false) }
+      guard next != shown || styleSerial != serial || choice != plan?.expanded
       else { return }
-      styleSerial = style.serial
+      styleSerial = serial
       shown = next
       kind = .native(.header)
       history = header.history
@@ -58,6 +69,15 @@
         idealHeight = control.frame.maxY + gap
       } else {
         idealHeight = top
+      }
+      if let section = header.plan {
+        let plan = plan ?? MacPlanCardView(frame: .zero)
+        if plan.superview == nil { addSubview(plan) }
+        self.plan = plan
+        showPlan(section, in: plan, width: width, top: idealHeight, gap: gap)
+      } else {
+        plan?.removeFromSuperview()
+        plan = nil
       }
       updateAnimation()
     }
@@ -97,6 +117,26 @@
         at: indicator.frame.maxY + spacing,
         width: width, available: available)
       return ceil(label.frame.maxY)
+    }
+
+    private func showPlan(
+      _ section: EventSection, in plan: MacPlanCardView, width: CGFloat, top: CGFloat, gap: CGFloat
+    ) {
+      let key = PlanCard.disclosureKey(section)
+      let expanded = folds.isExpanded(key, isLive: false)
+      let choose: (Bool) -> Void = { [weak self, weak plan] expanded in
+        guard let self, let plan else { return }
+        self.folds.setExpanded(expanded, for: key)
+        self.showPlan(section, in: plan, width: width, top: top, gap: gap)
+        self.idealSizeChanged?(self)
+      }
+      plan.update(
+        section, expanded: expanded, environment: style.environment.values ?? EnvironmentValues(),
+        choose: choose)
+      let column = cli.column(width: width)
+      let size = plan.size(at: column.width)
+      plan.frame = NSRect(x: column.leading, y: top, width: size.width, height: size.height)
+      idealHeight = plan.frame.maxY + gap
     }
 
     private func centered(_ size: NSSize, at top: CGFloat, width: CGFloat, available: CGFloat)

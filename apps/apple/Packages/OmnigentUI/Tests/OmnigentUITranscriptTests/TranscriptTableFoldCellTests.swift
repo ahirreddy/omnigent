@@ -123,7 +123,10 @@
     func historyControls() throws {
       var requests = 0
       let textStyle = TranscriptTableTextStyle(environment: TranscriptTableEnvironment())
-      let cell = TranscriptTableHistoryCell(style: textStyle) { requests += 1 }
+      let cli = TranscriptTableCLIStyle(environment: textStyle.environment, textStyle: textStyle)
+      let cell = TranscriptTableHistoryCell(
+        style: textStyle, cli: cli, folds: TranscriptTableFolds()
+      ) { requests += 1 }
       var version = 0
       func show(_ history: TranscriptTableHeader.History, _ isCLI: Bool, width: CGFloat) {
         version += 1

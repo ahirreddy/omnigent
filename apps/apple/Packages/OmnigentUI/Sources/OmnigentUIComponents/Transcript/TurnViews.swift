@@ -157,27 +157,29 @@ extension View {
 struct PlanCard: View {
   let section: EventSection
   @RowDisclosure private var disclosure
-  private var disclosureKey: String { "plan-\(section.id)" }
-  private var isExpanded: Bool {
-    get { disclosure.choice(disclosureKey) ?? false }
-    nonmutating set { disclosure.choose(newValue, for: disclosureKey) }
-  }
-
+  static func disclosureKey(_ section: EventSection) -> String { "plan-\(section.id)" }
+  private var disclosureKey: String { Self.disclosureKey(section) }
   var body: some View {
-    let todos = SectionReading.todos(section)
-    let done = todos.count { $0.state == .completed }
-    DisclosureGroup(isExpanded: disclosure.binding(disclosureKey)) {
-      PlanChecklist(
-        todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: Theme.Spacing.small)
-    } label: {
-      Label("Plan (\(done)/\(todos.count))", systemImage: "checklist")
-        .font(Theme.Typography.label)
-    }
-    .padding(.horizontal, Theme.Spacing.medium)
-    .padding(.vertical, Theme.Spacing.small)
-    .cardSurface(cornerRadius: Theme.Radius.large)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("plan-card")
+    #if os(macOS)
+      MacPlanCard(section: section, expanded: disclosure.choice(disclosureKey) ?? false) {
+        disclosure.choose($0, for: disclosureKey)
+      }
+    #else
+      let todos = SectionReading.todos(section)
+      let done = todos.count { $0.state == .completed }
+      DisclosureGroup(isExpanded: disclosure.binding(disclosureKey)) {
+        PlanChecklist(
+          todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: Theme.Spacing.small)
+      } label: {
+        Label("Plan (\(done)/\(todos.count))", systemImage: "checklist")
+          .font(Theme.Typography.label)
+      }
+      .padding(.horizontal, Theme.Spacing.medium)
+      .padding(.vertical, Theme.Spacing.small)
+      .cardSurface(cornerRadius: Theme.Radius.large)
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("plan-card")
+    #endif
   }
 }
 

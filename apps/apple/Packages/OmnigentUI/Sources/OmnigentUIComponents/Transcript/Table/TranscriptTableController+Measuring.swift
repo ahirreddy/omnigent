@@ -37,6 +37,12 @@
       {
         return .cliText(.footer)
       }
+      if cellStyle == .native, cli.style.isEnabled, textStyle.usesNativeTableGrid,
+        case .header(let header) = row.content, header.isCLI, header.plan != nil,
+        header.superseded == nil, header.empty == nil
+      {
+        return .native(.header)
+      }
       if cliText(at: index) != nil { return .cliText(row.kind) }
       if textMessage(at: index) != nil
         || textStyle.streaming.message(for: row, style: textStyle) != nil
@@ -73,7 +79,9 @@
       case .text: TranscriptTableTextCell(style: textStyle, folds: folds)
       case .cliText(let row): makeCLICell(for: row)
       case .native(.header):
-        TranscriptTableHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
+        TranscriptTableHistoryCell(style: textStyle, cli: cli.style, folds: folds) { [weak self] in
+          self?.requestOlder()
+        }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
       case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
       case .native(.activity): MacAnsweredDecisionCell(style: textStyle, folds: folds)
@@ -103,8 +111,12 @@
 
     func measuredHeight(of cell: any TranscriptTableCell, at index: Int) -> CGFloat {
       let height = cell.idealHeight
-      return index == 0 && cell is TranscriptTableHistoryCell
-        ? max(height, parkedHistoryHeight) : height
+      if index == 0, parkedHistoryHeight > 0, cell is TranscriptTableHistoryCell,
+        case .header(let header) = model.rows[index].content, header.plan == nil
+      {
+        return max(height, parkedHistoryHeight)
+      }
+      return height
     }
 
     /// Shows row `index` in `cell` and records its height: a text cell's from its text's
