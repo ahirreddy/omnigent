@@ -23,6 +23,17 @@ struct PhoneRelayLinkTests {
     _ = scanned.tlsOptions()
   }
 
+  @Test func workspaceCodeUsesTheFirstEligibleInterfaceAddress() throws {
+    let addresses = ["127.0.0.1", "192.0.2.2", "192.168.10.2", "fd12::2"]
+    let host = try #require(PhoneRelayLink.preferredLANAddress(in: addresses))
+    #expect(host == "192.168.10.2")
+    let link = try PhoneRelayLink(
+      serverURL: server, host: host, port: 4321, key: key, sharesAccount: true)
+    #expect(try PhoneRelayLink(scanned: link.qrText) == link)
+    #expect(PhoneRelayLink.preferredLANAddress(in: ["fe80::1", "fd12::2"]) == "fd12::2")
+    #expect(PhoneRelayLink.preferredLANAddress(in: ["mac.local", "2001:db8::1"]) == nil)
+  }
+
   @Test(arguments: [
     "127.0.0.1", "0.0.0.0", "2001:db8::1", "host.example", "foo..local",
     "sneaky.local/path", "-a.local", "fd00::1%en0",

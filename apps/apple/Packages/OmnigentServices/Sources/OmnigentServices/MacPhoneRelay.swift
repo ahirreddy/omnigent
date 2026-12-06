@@ -62,18 +62,9 @@
       do {
         guard workspace?.available() != false else { throw RelayError.signedOut }
         self.workspace = workspace
-        let name: String
-        if loopback {
-          name = "relay.local"
-        } else {
-          guard let host = SCDynamicStoreCopyLocalHostName(nil) as String? else {
-            throw RelayError.noLAN
-          }
-          name = host + ".local"
+        guard PhoneRelayLink.supportsUpstream(serverURL) else {
+          throw PhoneRelayLink.LinkError.unsupportedServer
         }
-        let provisional = try PhoneRelayLink(
-          serverURL: serverURL, host: name, port: 1, key: PhoneRelayLink.generateKey(),
-          sharesAccount: workspace != nil)
         let target = try PhoneRelayTarget(
           serverURL, loopback: loopback, gatewayPolicy: gatewayPolicy)
         if workspace != nil, target.gateway != nil { throw RelayError.managedWorkspace }
@@ -84,17 +75,17 @@
           self?.fail(RelayError.noLAN)
         }
         if loopback {
-          try listen(provisional, target: target, interface: nil)
+          try listen(serverURL, target: target, interface: nil)
           return
         }
-        listenOnLAN(provisional, target: target)
+        listenOnLAN(serverURL, target: target)
       } catch {
         fail(error)
         throw error
       }
     }
 
-    private func listenOnLAN(_ provisional: PhoneRelayLink, target: PhoneRelayTarget) {
+    private func listenOnLAN(_ serverURL: URL, target: PhoneRelayTarget) {
       let monitor = NWPathMonitor()
       self.monitor = monitor
       monitor.pathUpdateHandler = { [weak self, weak monitor] path in
@@ -102,7 +93,13 @@
           guard let self, let monitor, self.monitor === monitor else { return }
           let interfaces = path.availableInterfaces
           if let previous = self.interface {
-            if !interfaces.contains(previous) { self.fail(RelayError.noLAN) }
+            guard interfaces.contains(previous) else {
+              self.fail(RelayError.noLAN)
+              return
+            }
+            if let link = self.link {
+              do { try self.publish(link, port: link.port) } catch { self.fail(error) }
+            }
             return
           }
           guard let index = Self.listenerInterfaceIndex(in: interfaces.map(\.type))
@@ -110,7 +107,7 @@
             self.fail(RelayError.noLAN)
             return
           }
-          do { try self.listen(provisional, target: target, interface: interfaces[index]) } catch {
+          do { try self.listen(serverURL, target: target, interface: interfaces[index]) } catch {
             self.fail(error)
           }
         }
@@ -171,8 +168,12 @@
     }
 
     private func listen(
-      _ provisional: PhoneRelayLink, target: PhoneRelayTarget, interface: NWInterface?
+      _ serverURL: URL, target: PhoneRelayTarget, interface: NWInterface?
     ) throws {
+      let host = try interface.map { try Self.pairingHost(on: $0.name) } ?? "relay.local"
+      let provisional = try PhoneRelayLink(
+        serverURL: serverURL, host: host, port: 1, key: PhoneRelayLink.generateKey(),
+        sharesAccount: workspace != nil)
       let parameters = NWParameters(tls: provisional.tlsOptions(), tcp: NWProtocolTCP.Options())
       parameters.acceptLocalOnly = true
       if let interface {
@@ -192,14 +193,7 @@
               self.fail(RelayError.noLAN)
               return
             }
-            do {
-              self.link = try PhoneRelayLink(
-                serverURL: provisional.serverURL, host: provisional.host, port: port,
-                key: provisional.key, sharesAccount: provisional.sharesAccount)
-              self.isStarting = false
-              self.deadline?.cancel()
-              self.deadline = nil
-            } catch { self.fail(error) }
+            do { try self.publish(provisional, port: port) } catch { self.fail(error) }
           case .waiting(let error), .failed(let error): self.fail(error)
           case .cancelled: self.fail(RelayError.noLAN)
           default: break
@@ -265,6 +259,33 @@
         onStop: { [weak self] in self?.tunnels[id] = nil })
       tunnels[id] = tunnel
       tunnel.start()
+    }
+  }
+
+  extension MacPhoneRelay {
+    fileprivate func publish(_ provisional: PhoneRelayLink, port: UInt16) throws {
+      let host = try interface.map { try Self.pairingHost(on: $0.name) } ?? provisional.host
+      guard link?.host != host || link?.port != port else { return }
+      link = try PhoneRelayLink(
+        serverURL: provisional.serverURL, host: host, port: port,
+        key: provisional.key, sharesAccount: provisional.sharesAccount)
+      isStarting = false
+      deadline?.cancel()
+      deadline = nil
+    }
+
+    fileprivate static func pairingHost(on interface: String) throws -> String {
+      let addresses = [kSCEntNetIPv4, kSCEntNetIPv6].flatMap { family -> [String] in
+        let key = SCDynamicStoreKeyCreateNetworkInterfaceEntity(
+          nil, kSCDynamicStoreDomainState, interface as CFString, family)
+        let state = SCDynamicStoreCopyValue(nil, key) as? [String: Any]
+        return state?["Addresses"] as? [String] ?? []
+      }
+      if let address = PhoneRelayLink.preferredLANAddress(in: addresses) { return address }
+      guard let name = SCDynamicStoreCopyLocalHostName(nil) as String? else {
+        throw RelayError.noLAN
+      }
+      return name + ".local"
     }
   }
 

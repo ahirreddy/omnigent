@@ -161,7 +161,12 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     return tls
   }
 
-  private static func isLANHost(_ host: String) -> Bool {
+  /// Selects a numeric peer address from the listener interface in preference order.
+  public static func preferredLANAddress(in addresses: [String]) -> String? {
+    addresses.first(where: isLANAddress)
+  }
+
+  private static func isLANAddress(_ host: String) -> Bool {
     if let address = IPv4Address(host) {
       let bytes = Array(address.rawValue)
       return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1]))
@@ -171,6 +176,11 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
       guard !host.contains("%"), let first = address.rawValue.first else { return false }
       return first & 0xfe == 0xfc
     }
+    return false
+  }
+
+  private static func isLANHost(_ host: String) -> Bool {
+    if isLANAddress(host) { return true }
     let labels = dnsLabels(host.lowercased())
     return labels.count >= 2 && labels.last == "local"
   }
