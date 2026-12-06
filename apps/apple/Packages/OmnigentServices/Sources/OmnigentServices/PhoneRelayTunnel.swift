@@ -8,23 +8,28 @@
     private static let maxHead = 8192
     private let client: NWConnection
     private let target: PhoneRelayTarget
-    private let interface: NWInterface?
+    private let permitsDirectPath: (NWPath?) -> Bool
     private let onRoute: @MainActor (RelayError?) -> Void
     private let onStop: @MainActor () -> Void
     private var upstream: NWConnection?
+    private var workspaceIngress = false
+    private let workspaceTLS: NWProtocolTLS.Options
     private var deadline: Task<Void, Never>?
     private var head = Data()
     private var stopped = false
     private var finishedDirections = 0
 
     init(
-      client: NWConnection, target: PhoneRelayTarget, interface: NWInterface?,
+      client: NWConnection, target: PhoneRelayTarget,
+      permitsDirectPath: @escaping (NWPath?) -> Bool,
+      workspaceTLS: NWProtocolTLS.Options = NWProtocolTLS.Options(),
       onRoute: @escaping @MainActor (RelayError?) -> Void,
       onStop: @escaping @MainActor () -> Void
     ) {
       self.client = client
       self.target = target
-      self.interface = interface
+      self.permitsDirectPath = permitsDirectPath
+      self.workspaceTLS = workspaceTLS
       self.onRoute = onRoute
       self.onStop = onStop
     }
@@ -33,7 +38,11 @@
       deadline = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(10)) } catch { return }
         guard let self else { return }
-        if target.gateway != nil, upstream != nil { onRoute(.gatewayDenied) }
+        if workspaceIngress {
+          onRoute(.workspaceUnavailable)
+        } else if target.gateway != nil, upstream != nil {
+          onRoute(.gatewayDenied)
+        }
         stop()
       }
       client.stateUpdateHandler = { [weak self] state in
@@ -99,22 +108,22 @@
         })
     }
 
-    private func permits(_ path: NWPath?) -> Bool {
-      guard let path, path.status == .satisfied else { return false }
-      guard let interface else { return path.usesInterfaceType(.loopback) }
-      return path.usesInterfaceType(interface.type) && !path.usesInterfaceType(.other)
-        && path.availableInterfaces.first == interface
-    }
-
     private func connect(_ earlyBytes: Data, eof: Bool) {
-      let remote = target.connection()
+      let remote =
+        workspaceIngress
+        ? NWConnection(
+          host: target.host, port: target.port,
+          using: NWParameters(tls: workspaceTLS, tcp: NWProtocolTCP.Options()))
+        : target.connection()
       upstream = remote
       remote.pathUpdateHandler = { [weak self] path in
         Task { @MainActor in
-          guard let self, !self.stopped, self.deadline == nil, self.target.gateway == nil else {
+          guard let self, !self.stopped, self.deadline == nil, !self.workspaceIngress,
+            self.target.gateway == nil
+          else {
             return
           }
-          if !self.permits(path) {
+          if !self.permitsDirectPath(path) {
             self.onRoute(.upstreamRoute)
             self.stop()
           }
@@ -123,39 +132,54 @@
       remote.stateUpdateHandler = { [weak self, weak remote] state in
         Task { @MainActor in
           guard let self, let remote, self.upstream === remote, !self.stopped else { return }
-          switch state {
-          case .ready:
-            await self.acceptUpstream(remote, earlyBytes: earlyBytes, eof: eof)
-          case .waiting:
-            // Network.framework can resume a pending connection within the handshake deadline.
-            if self.deadline == nil { self.stop() }
-          case .failed:
-            if self.target.gateway != nil { self.onRoute(.gatewayDenied) }
-            if self.deadline != nil { self.reject("502 Bad Gateway") } else { self.stop() }
-          default: break
-          }
+          await self.upstreamChanged(state, remote: remote, earlyBytes: earlyBytes, eof: eof)
         }
       }
       remote.start(queue: Self.queue)
     }
 
+    private func upstreamChanged(
+      _ state: NWConnection.State, remote: NWConnection, earlyBytes: Data, eof: Bool
+    ) async {
+      switch state {
+      case .ready:
+        await self.acceptUpstream(remote, earlyBytes: earlyBytes, eof: eof)
+      case .waiting:
+        // Network.framework can resume a pending connection within the handshake deadline.
+        if self.deadline == nil { self.stop() }
+      case .failed:
+        if self.workspaceIngress {
+          self.onRoute(.workspaceUnavailable)
+        } else if self.target.gateway != nil {
+          self.onRoute(.gatewayDenied)
+        }
+        if self.deadline != nil { self.reject("502 Bad Gateway") } else { self.stop() }
+      default: break
+      }
+    }
+
     private func acceptUpstream(_ remote: NWConnection, earlyBytes: Data, eof: Bool) async {
-      if target.gateway != nil {
+      if workspaceIngress || target.gateway != nil {
         do {
-          try await PhoneRelayGateway.open(remote, authority: target.authority)
+          try await PhoneRelayGateway.open(
+            remote, authority: target.authority, handshake: workspaceIngress ? .workspace : .proxy)
           guard !stopped, upstream === remote else { return }
           guard try target.gatewayIsCurrent() else {
             throw RelayError.gatewayChanged
           }
         } catch {
           guard !stopped, upstream === remote else { return }
-          onRoute(error as? RelayError ?? .gatewayDenied)
+          onRoute(workspaceIngress ? .workspaceUnavailable : error as? RelayError ?? .gatewayDenied)
           reject("502 Bad Gateway")
           return
         }
-      } else if !permits(remote.currentPath) {
-        onRoute(.upstreamRoute)
-        reject("502 Bad Gateway")
+      } else if !permitsDirectPath(remote.currentPath) {
+        // The selected workspace may explicitly accept the relay through its HTTPS ingress.
+        remote.stateUpdateHandler = nil
+        remote.pathUpdateHandler = nil
+        remote.forceCancel()
+        workspaceIngress = true
+        connect(earlyBytes, eof: eof)
         return
       }
       onRoute(nil)

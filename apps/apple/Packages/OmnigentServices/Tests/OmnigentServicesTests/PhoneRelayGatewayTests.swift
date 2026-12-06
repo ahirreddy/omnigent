@@ -31,6 +31,26 @@
       #expect(try PhoneRelayGateway.managed(for: origin, defaults: defaults) == nil)
     }
 
+    @Test func workspaceUpgradeRequiresTheNamedProtocolBeforeSendingPhoneData() {
+      let handshake = PhoneRelayHandshake.workspace
+      let request =
+        "GET /.well-known/omnigent-phone-relay HTTP/1.1\r\nHost: server.example:443\r\nConnection: Upgrade\r\nUpgrade: omnigent-phone-relay/1\r\n\r\n"
+      #expect(handshake.request(authority: "server.example:443") == Data(request.utf8))
+      let accepted =
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: keep-alive, Upgrade\r\nUpgrade: omnigent-phone-relay/1"
+      #expect(handshake.accepts(Data(accepted.utf8)))
+      for invalid in [
+        accepted.replacingOccurrences(of: "101", with: "200"),
+        accepted.replacingOccurrences(of: "101", with: "403"),
+        accepted.replacingOccurrences(of: "omnigent-phone-relay/1", with: "websocket"),
+        accepted.replacingOccurrences(of: "keep-alive, Upgrade", with: "close"),
+        accepted + "\r\nUpgrade: websocket",
+        "HTTP/1.1 101 Switching Protocols",
+      ] {
+        #expect(!handshake.accepts(Data(invalid.utf8)))
+      }
+    }
+
     @Test(arguments: [200, 403, 407])
     func waitsForTheGatewayToAcceptTheSelectedAuthority(status: Int) async throws {
       let gateway = try await MockHTTPServer.start { _ in

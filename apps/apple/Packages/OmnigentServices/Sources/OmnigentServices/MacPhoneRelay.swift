@@ -129,7 +129,6 @@
     }
 
     private func watchGateway(_ target: PhoneRelayTarget) {
-      guard target.gateway != nil else { return }
       policyWatch = Task { [weak self] in
         while !Task.isCancelled {
           do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -190,12 +189,20 @@
       listener.start(queue: .main)
     }
 
+    private static func permitsDirectPath(_ path: NWPath?, interface: NWInterface?) -> Bool {
+      guard let path, path.status == .satisfied else { return false }
+      guard let interface else { return path.usesInterfaceType(.loopback) }
+      return path.usesInterfaceType(interface.type) && !path.usesInterfaceType(.other)
+        && path.availableInterfaces.first == interface
+    }
+
     private func startTunnel(
       _ client: NWConnection, target: PhoneRelayTarget, interface: NWInterface?
     ) {
       let id = ObjectIdentifier(client)
       let tunnel = PhoneRelayTunnel(
-        client: client, target: target, interface: interface,
+        client: client, target: target,
+        permitsDirectPath: { Self.permitsDirectPath($0, interface: interface) },
         onRoute: { [weak self] error in self?.errorMessage = error?.localizedDescription },
         onStop: { [weak self] in self?.tunnels[id] = nil })
       tunnels[id] = tunnel
@@ -204,16 +211,16 @@
   }
 
   enum RelayError: LocalizedError, Equatable {
-    case noLAN, upstreamRoute, invalidOrigin, invalidGateway, gatewayDenied, gatewayChanged
+    case noLAN, upstreamRoute, workspaceUnavailable, invalidOrigin, invalidGateway, gatewayDenied,
+      gatewayChanged
 
     var errorDescription: String? {
       switch self {
       case .noLAN: "Connect this Mac to Wi-Fi or Ethernet and turn on phone sharing again."
       case .upstreamRoute:
-        """
-        Your phone reached this Mac. This server uses a different network route. \
-        Sharing over the work VPN needs the workspace’s HTTPS proxy for this server.
-        """
+        "The Mac’s network route changed. Reconnect to the shared workspace."
+      case .workspaceUnavailable:
+        "Your phone reached this Mac. The workspace did not accept the phone relay. Check the Mac’s VPN and the workspace relay endpoint."
       case .invalidOrigin: "Choose an HTTPS server with a valid host and port."
       case .invalidGateway: "The managed phone sharing proxy address is invalid."
       case .gatewayDenied: "The workspace proxy could not open a connection to this server."
