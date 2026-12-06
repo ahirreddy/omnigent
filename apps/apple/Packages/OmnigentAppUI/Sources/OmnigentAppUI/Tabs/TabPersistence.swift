@@ -85,6 +85,8 @@ public final class TabPersistence {
   @ObservationIgnored var groupProviders: [String: [UUID: GroupProvider]] = [:]
   @ObservationIgnored private var pending: [String: (server: String, task: Task<Void, Never>)] =
     [:]
+  /// Failed account writes wait for a new save or lifecycle flush.
+  @ObservationIgnored private var failedWrites: [String: String] = [:]
   @ObservationIgnored private var claimed: Set<UUID> = []
   @ObservationIgnored private var servers: [String: String] = [:]
   /// Sessions archived or deleted this launch, and when, so a window's older copy is not saved.
@@ -246,7 +248,7 @@ public final class TabPersistence {
       // A newer save or lifecycle flush owns the result for this account.
       guard !Task.isCancelled else { return }
       pending[key] = nil
-      didWrite(result, complete: snapshot.complete)
+      didWrite(result, for: key, server: server, complete: snapshot.complete)
     }
     pending[key] = (server, task)
   }
@@ -263,7 +265,8 @@ public final class TabPersistence {
 
   /// Writes every pending change now, for example when the app quits or moves to the background.
   public func flush() {
-    for (key, entry) in pending { write(key, server: entry.server) }
+    let accounts = failedWrites.merging(pending.mapValues(\.server)) { _, scheduled in scheduled }
+    for (key, server) in accounts { write(key, server: server) }
   }
 }
 
@@ -301,7 +304,7 @@ extension TabPersistence {
     let url = fileURL(key)
     // The final snapshot must reach disk after any autosave already submitted.
     let result = writer.sync { [persist] in Result { try persist(snapshot.file, url) } }
-    didWrite(result, complete: snapshot.complete)
+    didWrite(result, for: key, server: server, complete: snapshot.complete)
   }
 
   private func snapshotForWrite(_ key: String, server: String) -> (file: TabFile, complete: Bool)? {
@@ -353,11 +356,15 @@ extension TabPersistence {
     return (file, complete)
   }
 
-  private func didWrite(_ result: Result<Void, any Error>, complete: Bool) {
+  private func didWrite(
+    _ result: Result<Void, any Error>, for key: String, server: String, complete: Bool
+  ) {
     switch result {
     case .success:
-      if complete, issueIsFromSaving { issue = nil }
+      failedWrites[key] = nil
+      if complete, failedWrites.isEmpty, issueIsFromSaving { issue = nil }
     case .failure(let error):
+      failedWrites[key] = server
       report("Tabs could not be saved: \(error.localizedDescription)", saving: true)
     }
   }

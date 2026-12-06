@@ -138,10 +138,10 @@ struct TabPersistenceLimitTests {
   }
 
   private func register(
-    _ persistence: TabPersistence, window: UUID, groups: SessionTabGroups
+    _ persistence: TabPersistence, window: UUID, groups: SessionTabGroups, viewerID: String? = nil
   ) {
     persistence.register(
-      window: window, server: server,
+      window: window, server: server, viewerID: viewerID,
       snapshot: {
         TabWindowState(
           page: groups.page,
@@ -199,22 +199,42 @@ struct TabPersistenceLimitTests {
     #expect(persistence.savedTabs(session: "s1", server: server, for: window) != nil)
   }
 
-  @Test("Tabs that can't be written say so, and a later save clears it")
-  func aFailedSave() throws {
+  @Test("A lifecycle flush retries the latest tabs after a failed write", arguments: [false, true])
+  func aFailedSave(debounced: Bool) async throws {
     let directory = folder()
     defer { remove(directory) }
     try Data().write(to: directory)
     let window = UUID()
     let persistence = TabPersistence(directory: directory, debounce: .milliseconds(1))
     let groups = SessionTabGroups()
-    register(persistence, window: window, groups: groups)
-    persistence.flush()
+    register(persistence, window: window, groups: groups, viewerID: "owner")
+    if debounced {
+      let deadline = ContinuousClock.now + .seconds(10)
+      while persistence.issue == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+    } else {
+      persistence.flush()
+    }
     #expect(persistence.issue?.description.hasPrefix("Tabs could not be saved") == true)
 
     try FileManager.default.removeItem(at: directory)
-    persistence.scheduleSave(server: server)
+    let tab = groups.group("s").open(.browser(browserID: UUID()))
+    persistence.register(window: window, server: server, viewerID: "peer") {
+      TabWindowState(page: .inbox)
+    }
     persistence.flush()
+
     #expect(persistence.issue == nil)
+    // The completed retry should not read this provider again without another scheduled change.
+    groups.group("s").open(.newTab)
+    persistence.flush()
+    let next = TabPersistence(directory: directory)
+    #expect(
+      next.savedTabs(session: "s", server: server, for: window, viewerID: "owner")?.selectedID
+        == tab.id)
+    #expect(next.savedTabs(session: "s", server: server, for: window, viewerID: "peer") == nil)
+    #expect(next.claim(window: window, server: server, viewerID: "peer") == .inbox)
   }
 
   @Test("The app's store lives under Application Support, the demo's apart")
