@@ -16,6 +16,25 @@
       #expect(MacPhoneRelay.listenerInterfaceIndex(in: []) == nil)
     }
 
+    @Test func removingGatewayPolicyStopsSharingAndRevokesTheScannedCode() async throws {
+      let server = try #require(URL(string: "https://server.example"))
+      let enabled = Mutex(true)
+      let relay = MacPhoneRelay(loopback: true) { origin in
+        guard enabled.withLock({ $0 }) else { return nil }
+        return try PhoneRelayGateway.configured(
+          for: origin, entries: ["https://server.example": "https://gateway.example"])
+      }
+      defer { relay.stop() }
+      _ = try await start(relay, server)
+      enabled.withLock { $0 = false }
+      let timeout = ContinuousClock.now + .seconds(5)
+      while relay.link != nil, ContinuousClock.now < timeout {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(relay.link == nil)
+      #expect(relay.errorMessage == RelayError.gatewayChanged.localizedDescription)
+    }
+
     @Test func strictConnectAcceptsOnlyTheConfiguredAuthority() throws {
       let target = try PhoneRelayTarget(#require(URL(string: "https://example.com/chat")))
       let good = "CONNECT EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443"
@@ -86,9 +105,23 @@
       await #expect(throws: NWError.self) { try await self.connected(oldKey).cancel() }
       let fresh = try await connected(rotated)
       defer { fresh.cancel() }
-      relay.stop()
+      try await verifyStopClosesTunnel(relay, fresh, head: tunnelHead)
       #expect(relay.link == nil)
       #expect(!relay.isStarting)
+    }
+
+    private func verifyStopClosesTunnel(
+      _ relay: MacPhoneRelay, _ client: NWConnection, head: String
+    ) async throws {
+      try await send(Data(head.utf8), to: client)
+      let reply = try await read(from: client, until: Data("\r\n\r\n".utf8))
+      #expect(reply.starts(with: Data("HTTP/1.1 200".utf8)))
+      let beforeStop = ContinuousClock.now
+      relay.stop()
+      do { #expect(try await receive(client).isEmpty) } catch is NWError {
+        // Either a reset or EOF closes an established tunnel.
+      }
+      #expect(ContinuousClock.now - beforeStop < .seconds(2))
     }
 
     private func verifyRejectedRequests(_ link: PhoneRelayLink, origin: MockHTTPServer) async throws

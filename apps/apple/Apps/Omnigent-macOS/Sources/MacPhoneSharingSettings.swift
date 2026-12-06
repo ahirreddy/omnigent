@@ -28,8 +28,10 @@ struct MacPhoneSharingSettings: View {
                 .accessibilityIdentifier("pairing.relay-qr")
               Spacer()
             }
-            Text("On your iPhone, open Omnigent and tap Scan Pairing Code.")
-              .foregroundStyle(.secondary)
+            Text(
+              "On your iPhone, scan the code in Omnigent and tap Connect. Keep this Mac awake and Omnigent running."
+            )
+            .foregroundStyle(.secondary)
             stop
           } else if relay.isStarting {
             ProgressView("Starting sharing…")

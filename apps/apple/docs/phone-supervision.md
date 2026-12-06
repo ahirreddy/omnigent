@@ -6,6 +6,24 @@ is designed here and tracked in [follow-ups.md](follow-ups.md).
 
 ## What ships now (no server changes)
 
+### Connecting through the Mac
+
+On the Mac, open **Settings → Phone**, choose the server, and click **Start Sharing**.
+In the iPhone app, tap **Scan Pairing Code**, scan the code under **Connect through
+this Mac**, and tap **Connect**. Sign in on the phone. The Mac can run Omnigent in
+the background. Stopping sharing or quitting the Mac app closes the phone’s live
+connections. A new sharing session has a new pairing code.
+
+For work VPNs, the Mac relay supports an organization-provisioned HTTPS CONNECT
+proxy. The enforced app preference `phoneRelayHTTPSProxies` is a dictionary keyed
+by the exact canonical HTTPS server origin (including a nondefault port). Each
+value is the HTTPS URL of the proxy authorized for paired phones using that
+server. Proxy certificates must pass macOS trust evaluation. The proxy receives
+a CONNECT request for the selected server and must admit it before the phone can
+exchange data. An interactive proxy login is unsupported. The phone handles the
+server’s TLS and its own workspace sign-in. Existing managed tunnels close when
+the profile revokes or changes their proxy.
+
 ### Actionable notifications
 
 | Request | Category | Actions |

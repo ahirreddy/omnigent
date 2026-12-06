@@ -9,7 +9,7 @@
     private let client: NWConnection
     private let target: PhoneRelayTarget
     private let interface: NWInterface?
-    private let onRoute: @MainActor (Bool) -> Void
+    private let onRoute: @MainActor (RelayError?) -> Void
     private let onStop: @MainActor () -> Void
     private var upstream: NWConnection?
     private var deadline: Task<Void, Never>?
@@ -19,7 +19,7 @@
 
     init(
       client: NWConnection, target: PhoneRelayTarget, interface: NWInterface?,
-      onRoute: @escaping @MainActor (Bool) -> Void,
+      onRoute: @escaping @MainActor (RelayError?) -> Void,
       onStop: @escaping @MainActor () -> Void
     ) {
       self.client = client
@@ -32,7 +32,9 @@
     func start() {
       deadline = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(10)) } catch { return }
-        self?.stop()
+        guard let self else { return }
+        if target.gateway != nil, upstream != nil { onRoute(.gatewayDenied) }
+        stop()
       }
       client.stateUpdateHandler = { [weak self] state in
         switch state {
@@ -105,14 +107,15 @@
     }
 
     private func connect(_ earlyBytes: Data, eof: Bool) {
-      // Use the normal route to the configured endpoint, including the system's routing policy.
-      let remote = NWConnection(host: target.host, port: target.port, using: .tcp)
+      let remote = target.connection()
       upstream = remote
       remote.pathUpdateHandler = { [weak self] path in
         Task { @MainActor in
-          guard let self, !self.stopped, self.deadline == nil else { return }
+          guard let self, !self.stopped, self.deadline == nil, self.target.gateway == nil else {
+            return
+          }
           if !self.permits(path) {
-            self.onRoute(false)
+            self.onRoute(.upstreamRoute)
             self.stop()
           }
         }
@@ -122,23 +125,41 @@
           guard let self, let remote, self.upstream === remote, !self.stopped else { return }
           switch state {
           case .ready:
-            let allowed = self.permits(remote.currentPath)
-            self.onRoute(allowed)
-            guard allowed else {
-              self.reject("502 Bad Gateway")
-              return
-            }
-            self.beginForwarding(remote, earlyBytes: earlyBytes, eof: eof)
+            await self.acceptUpstream(remote, earlyBytes: earlyBytes, eof: eof)
           case .waiting:
             // Network.framework can resume a pending connection within the handshake deadline.
             if self.deadline == nil { self.stop() }
           case .failed:
+            if self.target.gateway != nil { self.onRoute(.gatewayDenied) }
             if self.deadline != nil { self.reject("502 Bad Gateway") } else { self.stop() }
           default: break
           }
         }
       }
       remote.start(queue: Self.queue)
+    }
+
+    private func acceptUpstream(_ remote: NWConnection, earlyBytes: Data, eof: Bool) async {
+      if target.gateway != nil {
+        do {
+          try await PhoneRelayGateway.open(remote, authority: target.authority)
+          guard !stopped, upstream === remote else { return }
+          guard try target.gatewayIsCurrent() else {
+            throw RelayError.gatewayChanged
+          }
+        } catch {
+          guard !stopped, upstream === remote else { return }
+          onRoute(error as? RelayError ?? .gatewayDenied)
+          reject("502 Bad Gateway")
+          return
+        }
+      } else if !permits(remote.currentPath) {
+        onRoute(.upstreamRoute)
+        reject("502 Bad Gateway")
+        return
+      }
+      onRoute(nil)
+      beginForwarding(remote, earlyBytes: earlyBytes, eof: eof)
     }
 
     private func beginForwarding(_ remote: NWConnection, earlyBytes: Data, eof: Bool) {

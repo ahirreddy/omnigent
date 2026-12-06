@@ -18,12 +18,21 @@
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var interface: NWInterface?
     @ObservationIgnored private var deadline: Task<Void, Never>?
+    @ObservationIgnored private var policyWatch: Task<Void, Never>?
     @ObservationIgnored private var tunnels: [ObjectIdentifier: PhoneRelayTunnel] = [:]
     private let loopback: Bool
+    private let gatewayPolicy: (String) throws -> PhoneRelayGateway?
 
     /// Creates an inactive relay.
-    public init() { loopback = false }
-    init(loopback: Bool) { self.loopback = loopback }
+    public convenience init() { self.init(loopback: false) }
+    init(
+      loopback: Bool,
+      gatewayPolicy: @escaping (String) throws -> PhoneRelayGateway? = PhoneRelayGateway.managed(
+        for:)
+    ) {
+      self.loopback = loopback
+      self.gatewayPolicy = gatewayPolicy
+    }
 
     isolated deinit { stop() }
 
@@ -44,7 +53,9 @@
         }
         let provisional = try PhoneRelayLink(
           serverURL: serverURL, host: name, port: 1, key: PhoneRelayLink.generateKey())
-        let target = try PhoneRelayTarget(serverURL, loopback: loopback)
+        let target = try PhoneRelayTarget(
+          serverURL, loopback: loopback, gatewayPolicy: gatewayPolicy)
+        watchGateway(target)
         isStarting = true
         deadline = Task { [weak self] in
           do { try await Task.sleep(for: .seconds(10)) } catch { return }
@@ -54,32 +65,35 @@
           try listen(provisional, target: target, interface: nil)
           return
         }
-        let monitor = NWPathMonitor()
-        self.monitor = monitor
-        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-          MainActor.assumeIsolated {
-            guard let self, let monitor, self.monitor === monitor else { return }
-            let interfaces = path.availableInterfaces
-            if let previous = self.interface {
-              if !interfaces.contains(previous) { self.fail(RelayError.noLAN) }
-              return
-            }
-            guard let index = Self.listenerInterfaceIndex(in: interfaces.map(\.type))
-            else {
-              self.fail(RelayError.noLAN)
-              return
-            }
-            do { try self.listen(provisional, target: target, interface: interfaces[index]) } catch
-            {
-              self.fail(error)
-            }
-          }
-        }
-        monitor.start(queue: .main)
+        listenOnLAN(provisional, target: target)
       } catch {
         fail(error)
         throw error
       }
+    }
+
+    private func listenOnLAN(_ provisional: PhoneRelayLink, target: PhoneRelayTarget) {
+      let monitor = NWPathMonitor()
+      self.monitor = monitor
+      monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+        MainActor.assumeIsolated {
+          guard let self, let monitor, self.monitor === monitor else { return }
+          let interfaces = path.availableInterfaces
+          if let previous = self.interface {
+            if !interfaces.contains(previous) { self.fail(RelayError.noLAN) }
+            return
+          }
+          guard let index = Self.listenerInterfaceIndex(in: interfaces.map(\.type))
+          else {
+            self.fail(RelayError.noLAN)
+            return
+          }
+          do { try self.listen(provisional, target: target, interface: interfaces[index]) } catch {
+            self.fail(error)
+          }
+        }
+      }
+      monitor.start(queue: .main)
     }
 
     static func listenerInterfaceIndex(in available: [NWInterface.InterfaceType]) -> Int? {
@@ -89,6 +103,8 @@
 
     /// Closes the listener and every active tunnel and discards the pairing link.
     public func stop() {
+      policyWatch?.cancel()
+      policyWatch = nil
       deadline?.cancel()
       deadline = nil
       monitor?.pathUpdateHandler = nil
@@ -110,6 +126,20 @@
     private func fail(_ error: any Error) {
       stop()
       errorMessage = error.localizedDescription
+    }
+
+    private func watchGateway(_ target: PhoneRelayTarget) {
+      guard target.gateway != nil else { return }
+      policyWatch = Task { [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+          do {
+            if try target.gatewayIsCurrent() { continue }
+            self?.fail(RelayError.gatewayChanged)
+          } catch { self?.fail(error) }
+          return
+        }
+      }
     }
 
     private func listen(
@@ -166,42 +196,59 @@
       let id = ObjectIdentifier(client)
       let tunnel = PhoneRelayTunnel(
         client: client, target: target, interface: interface,
-        onRoute: { [weak self] allowed in
-          self?.errorMessage = allowed ? nil : RelayError.upstreamRoute.localizedDescription
-        }, onStop: { [weak self] in self?.tunnels[id] = nil })
+        onRoute: { [weak self] error in self?.errorMessage = error?.localizedDescription },
+        onStop: { [weak self] in self?.tunnels[id] = nil })
       tunnels[id] = tunnel
       tunnel.start()
     }
   }
 
-  enum RelayError: LocalizedError {
-    case noLAN, upstreamRoute, invalidOrigin
+  enum RelayError: LocalizedError, Equatable {
+    case noLAN, upstreamRoute, invalidOrigin, invalidGateway, gatewayDenied, gatewayChanged
 
     var errorDescription: String? {
       switch self {
       case .noLAN: "Connect this Mac to Wi-Fi or Ethernet and turn on phone sharing again."
       case .upstreamRoute:
         """
-        Your phone reached this Mac. Sharing couldn’t reach the server over this interface. \
-        If your workspace requires VPN, connect the phone to its workspace VPN, \
-        then click Stop Sharing and scan the direct pairing code.
+        Your phone reached this Mac. This server uses a different network route. \
+        Sharing over the work VPN needs the workspace’s HTTPS proxy for this server.
         """
       case .invalidOrigin: "Choose an HTTPS server with a valid host and port."
+      case .invalidGateway: "The managed phone sharing proxy address is invalid."
+      case .gatewayDenied: "The workspace proxy could not open a connection to this server."
+      case .gatewayChanged: "The workspace phone sharing policy changed. Start sharing again."
       }
     }
   }
 
-  struct PhoneRelayTarget {
+  @MainActor struct PhoneRelayTarget {
     let host: NWEndpoint.Host
     let port: NWEndpoint.Port
     let authority: String
+    let origin: String
+    let gateway: PhoneRelayGateway?
+    private let gatewayPolicy: (String) throws -> PhoneRelayGateway?
 
-    init(_ url: URL, loopback: Bool = false) throws {
+    func gatewayIsCurrent() throws -> Bool {
+      try gatewayPolicy(origin) == gateway
+    }
+
+    func connection() -> NWConnection {
+      if let gateway { return NWConnection(to: gateway.endpoint, using: .tls) }
+      return NWConnection(host: host, port: port, using: .tcp)
+    }
+
+    init(
+      _ url: URL, loopback: Bool = false,
+      gatewayPolicy: @escaping (String) throws -> PhoneRelayGateway? = PhoneRelayGateway.managed(
+        for:)
+    ) throws {
       guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
         parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil,
         var hostname = url.host()?.lowercased(), !hostname.isEmpty,
         let number = UInt16(exactly: parts.port ?? 443), number > 0,
-        let port = NWEndpoint.Port(rawValue: number)
+        let port = NWEndpoint.Port(rawValue: number), let origin = PhoneRelayLink.origin(for: url)
       else { throw RelayError.invalidOrigin }
       if hostname.hasPrefix("["), hostname.hasSuffix("]") {
         hostname = String(hostname.dropFirst().dropLast())
@@ -209,6 +256,9 @@
       authority = (hostname.contains(":") ? "[\(hostname)]" : hostname) + ":\(number)"
       host = loopback ? .ipv4(.loopback) : NWEndpoint.Host(hostname)
       self.port = port
+      self.origin = origin
+      self.gatewayPolicy = gatewayPolicy
+      gateway = try gatewayPolicy(origin)
     }
 
     func permits(head: Data) -> Bool {
