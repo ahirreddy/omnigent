@@ -1130,6 +1130,27 @@ fn the_catalog_lists_the_demo_host_and_agents() {
 }
 
 #[test]
+fn demo_inspector_shows_the_root_and_its_child_sessions() {
+    let core = sample();
+    let root = "demo-design";
+    let tree = block_on(core.agent_tree(root)).unwrap();
+    assert_eq!(tree.root_id, root);
+    assert_eq!(tree.subagent_count(), 0);
+
+    let child = "demo-question";
+    core.transport()
+        .lock()
+        .find_mut(child)
+        .unwrap()
+        .snapshot
+        .parent_session_id = Field::Present(root.to_owned());
+    let tree = block_on(core.agent_tree(child)).unwrap();
+    assert_eq!(tree.root_id, root);
+    assert_eq!(tree.subagent_count(), 1);
+    assert_eq!(tree.nodes[1].session_id, child);
+}
+
+#[test]
 fn a_demo_session_reads_its_agents_info() {
     let core = sample();
     for agent in demo_agents() {

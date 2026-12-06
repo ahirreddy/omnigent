@@ -20,7 +20,8 @@
       #expect(portrait.sidebarWidth(in: 669) == 320)
       let landscape = PhoneSidebarLayout(posture: .fullyOpen, width: 951)
       #expect(landscape == .columns)
-      #expect(landscape.sidebarWidth(in: 951) == 317)
+      #expect(landscape.sidebarWidth(in: 951) == 320)
+      #expect(landscape.sidebarWidth(in: 867) == 320)
       #expect(PhoneSidebarLayout(posture: .partiallyOpen, width: 669) == .drawer)
     }
 

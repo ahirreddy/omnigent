@@ -101,8 +101,21 @@ struct OwnSessionChrome: ViewModifier {
 /// shows in the sidebar.
 struct SessionWindowTitle: View {
   let state: ConversationViewState
+  @Environment(\.usesVerticalSessionToolbar) private var usesVerticalSessionToolbar
 
   var body: some View {
+    #if os(iOS)
+      if usesVerticalSessionToolbar {
+        Color.clear.preference(key: PhoneSessionTitleOnSide.self, value: true)
+      } else {
+        title
+      }
+    #else
+      title
+    #endif
+  }
+
+  private var title: some View {
     Color.clear
       .navigationTitle(state.header.title)
       .navigationSubtitle(SessionStatusLine(state).text)

@@ -155,7 +155,7 @@ struct ConversationToolbar: ToolbarContent {
 }
 
 #if os(iOS)
-  /// Keeps the conversation title visible, including beside an unfolded phone's sidebar.
+  /// The session menu in the phone's navigation bar or side toolbar.
   private struct PhoneSessionMenu: View {
     let items: ConversationToolbarItems
     @Environment(\.offersSessionOverview) private var offersOverview
@@ -163,7 +163,15 @@ struct ConversationToolbar: ToolbarContent {
 
     var body: some View {
       SessionActionsButton {
-        items.titleMenu
+        if items.usesVerticalSessionToolbar {
+          Section {
+            items.titleMenu
+          } header: {
+            Text("\(items.state.header.title) · \(SessionStatusLine(items.state).text)")
+          }
+        } else {
+          items.titleMenu
+        }
         Section {
           if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
           if items.extras.share != nil, items.state.summary == nil {
@@ -184,6 +192,9 @@ struct ConversationToolbar: ToolbarContent {
           }
         }
       }
+      .accessibilityValue(
+        items.usesVerticalSessionToolbar ? Text(items.state.header.title) : Text("")
+      )
       .popover(isPresented: items.showsInfo) {
         if let info = items.state.agentInfo { AgentInfoPopover(info: info) }
       }

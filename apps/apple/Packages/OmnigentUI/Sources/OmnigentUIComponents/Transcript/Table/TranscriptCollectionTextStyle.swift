@@ -75,7 +75,9 @@
       let percent = UIFontMetrics(forTextStyle: .body).scaledValue(
         for: 100, compatibleWith: traits)
       var reading = values
-      reading.typeRamp = TypeRamp(body: CGFloat(appearance.chatFontSize) * percent / 100)
+      reading.typeRamp = TypeRamp(
+        body: CGFloat(appearance.chatFontSize) * percent / 100,
+        usesCompactLeading: values.hasDeviceHinge)
       let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
       let isEnabled =
         values.messageTextRenderer == .textKit && !appearance.isCLI

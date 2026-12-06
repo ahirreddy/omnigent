@@ -604,6 +604,14 @@ impl DemoTransport {
             ("PATCH", ["v1", "sessions", id]) => state.patch(id, &body()?),
             ("DELETE", ["v1", "sessions", id]) => state.delete(id),
             ("GET", ["v1", "sessions", id, "items"]) => state.items(id, &query),
+            ("GET", ["v1", "sessions", id, "child_sessions"]) => {
+                state.find(id)?;
+                let children: Vec<_> = state.sessions.iter()
+                    .filter(|child| child.snapshot.parent_session_id.value().map(String::as_str) == Some(*id))
+                    .map(|child| snapshot_json(child, false))
+                    .collect();
+                Ok((200, json!({"object": "list", "data": children})))
+            }
             // The sample agents declare no terminals.
             ("GET", ["v1", "sessions", id, "agent"]) => state
                 .find(id)

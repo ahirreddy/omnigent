@@ -351,4 +351,25 @@
       #expect(abs(screen.offset - screen.controller.minimumOffset) <= 1)
     }
   }
+  extension TranscriptCollectionScrollingTests {
+    @Test("Foldable transcripts put messages close to the toolbar and composer")
+    func hingedVerticalSpacing() {
+      for posture in [HingePosture.closed, .fullyOpen] {
+        let style = textRowStyle { $0.hingePosture = posture }
+        let history = TranscriptCollectionHistoryView(style: style, loadOlder: {})
+        for (version, isCLI) in [false, true].enumerated() {
+          history.show(
+            TranscriptTableRow(.header(.init(isCLI: isCLI))), version: version, width: 500)
+          #expect(history.idealHeight(at: 500) == 8)
+        }
+        let footer = TranscriptWorkingFooterView(style: style)
+        footer.show(
+          TranscriptTableRow(.footer(.init(working: .init(isBlocked: false)))), version: 0,
+          width: 500)
+        #expect(footer.idealHeight == footer.lineHeight + 8)
+        footer.show(TranscriptTableRow(.footer(.init())), version: 1, width: 500)
+        #expect(footer.idealHeight == 1)
+      }
+    }
+  }
 #endif

@@ -73,7 +73,7 @@
       shown = next
       styleSerial = style.serial
       setHistory(header.history)
-      height = TranscriptTableHeaderView.topPadding(isCLI: header.isCLI)
+      height = TranscriptTableHeaderView.topPadding(isCLI: header.isCLI, hasHinge: style.hasHinge)
       let hydrating = header.empty != nil
       if !hydrating {
         hydration?.removeFromSuperview()

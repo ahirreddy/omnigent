@@ -25,6 +25,7 @@ extension View {
 struct SidebarHeader: View {
   let state: SidebarViewState
   let actions: SidebarActions
+  var phoneStyle = false
   @Environment(\.openCommandPalette) private var openPalette
   @Environment(\.appBranding) private var branding
   #if os(macOS)
@@ -34,7 +35,8 @@ struct SidebarHeader: View {
 
   var body: some View {
     header
-      .padding(.horizontal, Theme.Spacing.large)
+      .padding(.leading, phoneStyle ? 28 : Theme.Spacing.large)
+      .padding(.trailing, phoneStyle ? Theme.Spacing.small : Theme.Spacing.large)
       .padding(.vertical, Theme.Spacing.small)
       #if os(macOS)
         .background { SidebarBarBackdrop().ignoresSafeArea(edges: .top) }

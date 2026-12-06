@@ -49,6 +49,7 @@ struct SessionRow: View {
   }
 
   @State private var isHovered = false
+  @Environment(\.hingePosture) private var posture
   @Environment(\.defaultMinListRowHeight) private var rowHeight
   /// Hover shows Pin and Archive beside More; off, they stay in the menus.
   @AppStorage(InterfacePreferences.sessionRowQuickActionsKey) private var quickActions = true
@@ -78,7 +79,7 @@ struct SessionRow: View {
     if case .head(let isExpanded, let toggle) = family {
       // Its own button, outside the row's combined element, so VoiceOver reads it apart.
       SessionFamilyChevron(sessionID: session.id, isExpanded: isExpanded, toggle: toggle)
-    } else {
+    } else if posture == .unavailable || family.isNested {
       Color.clear
         .frame(width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter)
         .accessibilityHidden(true)

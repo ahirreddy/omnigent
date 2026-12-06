@@ -6,6 +6,7 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   var body: CGFloat
   /// Native text measurement and drawing use the same accessibility weight.
   var usesBoldText = false
+  var usesCompactLeading = false
 
   /// The chat heading sizes in body ems, H1 through H6.
   private static let headingScales: [CGFloat] = [1.65, 1.4, 1.2, 1.05, 1, 1]
@@ -39,7 +40,7 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   var code: CGFloat { body * Self.codeScale }
 
   /// Chat body line height, including wrapped lines.
-  var bodyLineHeight: CGFloat { body * 1.6 }
+  var bodyLineHeight: CGFloat { body * (usesCompactLeading ? 1.4 : 1.6) }
 
   func headingLineHeight(_ level: Int) -> CGFloat { heading(level) * 1.35 }
 
@@ -62,7 +63,7 @@ nonisolated struct TypeRamp: Hashable, Sendable {
       return heading(level) * 1.6
     }
     if case .heading(let level, _) = previous { return heading(level) * 0.6 }
-    return Self.paragraphSpacing
+    return usesCompactLeading ? body * 0.8 : Self.paragraphSpacing
   }
 
   /// `text` with its inline code spans set in the monospaced face at `size`.
@@ -102,9 +103,12 @@ struct ReadingProseStyle: ViewModifier {
   /// Dynamic Type's scale for body text, as a percentage.
   @ScaledMetric(relativeTo: .body) private var dynamicTypePercent: CGFloat = 100
   @Environment(\.transcriptAppearance) private var appearance
+  @Environment(\.hasDeviceHinge) private var hasHinge
 
   func body(content: Content) -> some View {
-    let ramp = TypeRamp(body: CGFloat(appearance.chatFontSize) * dynamicTypePercent / 100)
+    let ramp = TypeRamp(
+      body: CGFloat(appearance.chatFontSize) * dynamicTypePercent / 100,
+      usesCompactLeading: hasHinge)
     content
       .font(.system(size: ramp.body))
       .lineHeight(.exact(points: ramp.bodyLineHeight))

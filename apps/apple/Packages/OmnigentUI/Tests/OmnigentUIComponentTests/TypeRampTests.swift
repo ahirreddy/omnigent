@@ -29,6 +29,16 @@ struct TypeRampTests {
     #expect(ramp.code == body * 0.875)
   }
 
+  @Test(
+    "Compact chat leading and paragraph spacing scale with the selected reading size",
+    arguments: bodies)
+  func compactLeading(body: CGFloat) {
+    let ramp = TypeRamp(body: body, usesCompactLeading: true)
+    let text = MarkdownBlock.paragraph(AttributedString("Text"))
+    #expect(ramp.bodyLineHeight == body * 1.4)
+    #expect(ramp.spacing(above: text, after: text) == body * 0.8)
+  }
+
   @Test("the platform default keeps today's body size and line height")
   func platformDefault() {
     let ramp = TypeRamp(body: TypeRamp.defaultBody)

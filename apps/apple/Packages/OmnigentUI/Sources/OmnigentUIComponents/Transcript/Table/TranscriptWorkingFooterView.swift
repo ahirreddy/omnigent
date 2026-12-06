@@ -40,8 +40,9 @@ import Foundation
       showLine(
         .working(TurnElapsed.label(since: working.startedAt, now: Date())),
         originX: column.columnX, width: column.columnWidth)
-      idealHeight =
-        lineHeight + TranscriptTableFooterView.bottomPadding(isCLI: false, hasContent: true)
+      let padding = TranscriptTableFooterView.bottomPadding(
+        isCLI: false, hasContent: true, hasHinge: style.environment.values?.hasDeviceHinge ?? false)
+      idealHeight = lineHeight + padding
     }
 
     override func lineHeightChanged() {

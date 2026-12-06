@@ -99,6 +99,8 @@ struct SidebarSelectionBackground: View {
   #else
     // The system's own sidebar selection shape: the full row, rounder.
     private let appearsActive = true
+    @Environment(\.hingePosture) private var posture
+    @Environment(\.colorScheme) private var scheme
     private static let cornerRadius = Theme.Radius.large
     private static let inset: CGFloat = 0
   #endif
@@ -127,7 +129,10 @@ struct SidebarSelectionBackground: View {
   }
 
   private var inset: CGFloat {
-    box == nil ? Self.inset : SidebarBoxMetrics.inset + SidebarBoxMetrics.padding
+    #if os(iOS)
+      if posture != .unavailable, box == nil { return 8 }
+    #endif
+    return box == nil ? Self.inset : SidebarBoxMetrics.inset + SidebarBoxMetrics.padding
   }
 
   /// Above or below the fill: past the box's own gap where the box ends there.
@@ -136,7 +141,12 @@ struct SidebarSelectionBackground: View {
   }
 
   private var fill: ThemeColor {
-    appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
+    #if os(iOS)
+      if posture != .unavailable {
+        return ThemeColor.primary.opacity(scheme == .light ? 0.05 : 0.16)
+      }
+    #endif
+    return appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
   }
 }
 

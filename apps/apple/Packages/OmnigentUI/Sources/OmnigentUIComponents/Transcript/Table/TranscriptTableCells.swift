@@ -92,6 +92,7 @@
     let header: TranscriptTableHeader
     @Environment(\.conversationActions) private var actions
     @Environment(\.transcriptAppearance) private var appearance
+    @Environment(\.hasDeviceHinge) private var hasHinge
 
     var body: some View {
       VStack(alignment: .leading, spacing: spacing) {
@@ -126,15 +127,14 @@
         if let empty = header.empty { banner(EmptyTranscriptView(state: empty)) }
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-      .padding(.top, Self.topPadding(isCLI: appearance.isCLI))
+      .padding(.top, Self.topPadding(isCLI: appearance.isCLI, hasHinge: hasHinge))
       .padding(.bottom, hasContent ? spacing : 0)
       .transcriptStackColumn()
     }
 
-    /// The space above the header's content, all of an empty header: where the stack's rows
-    /// start, under its padding, its point-high top row and a row gap.
-    static func topPadding(isCLI: Bool) -> CGFloat {
-      Theme.Spacing.extraLarge + 1 + rowGap(isCLI: isCLI)
+    /// A small inset under phone chrome, or the stack's outer padding, anchor and row gap.
+    static func topPadding(isCLI: Bool, hasHinge: Bool = false) -> CGFloat {
+      hasHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge + 1 + rowGap(isCLI: isCLI)
     }
 
     /// The gap the stack leaves between its rows.
@@ -159,6 +159,7 @@
   struct TranscriptTableFooterView: View {
     let footer: TranscriptTableFooter
     @Environment(\.conversationActions) private var actions
+    @Environment(\.hasDeviceHinge) private var hasHinge
 
     var body: some View {
       VStack(alignment: .leading, spacing: spacing) {
@@ -181,14 +182,17 @@
         }
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-      .padding(.bottom, Self.bottomPadding(isCLI: footer.isCLI, hasContent: hasContent))
+      .padding(
+        .bottom, Self.bottomPadding(isCLI: footer.isCLI, hasContent: hasContent, hasHinge: hasHinge)
+      )
       .transcriptStackColumn()
     }
 
     /// The space under the footer's content, all of an empty footer: where the stack's end
     /// rests, a row gap and its point-high bottom row under the rows.
-    static func bottomPadding(isCLI: Bool, hasContent: Bool) -> CGFloat {
-      (hasContent ? TranscriptTableHeaderView.rowGap(isCLI: isCLI) : 0) + 1
+    static func bottomPadding(isCLI: Bool, hasContent: Bool, hasHinge: Bool = false) -> CGFloat {
+      guard hasContent else { return 1 }
+      return hasHinge ? Theme.Spacing.small : TranscriptTableHeaderView.rowGap(isCLI: isCLI) + 1
     }
 
     private var spacing: CGFloat { TranscriptTableHeaderView.rowGap(isCLI: footer.isCLI) }

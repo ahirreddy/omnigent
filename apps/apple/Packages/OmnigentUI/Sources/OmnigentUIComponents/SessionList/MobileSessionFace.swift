@@ -37,6 +37,8 @@
       let harness: AgentHarnessImageKey?
       let size: DynamicTypeSize
       let bold: Bool
+      let phoneSidebar: Bool
+      let trailingHarness: Bool
       let direction: LayoutDirection
       let branch: Branch?
     }
@@ -63,32 +65,6 @@
     let indicator = MobileSessionIndicatorView()
     private var sizes = Sizes()
 
-    private struct Sizes {
-      var title = CGSize.zero
-      var goal = CGSize.zero
-      var metadata = CGSize.zero
-      var harness = CGSize.zero
-      var shared = CGSize.zero
-      var indicator = CGSize.zero
-
-      var labelsHeight: CGFloat {
-        title.height + (goal.height > 0 ? goal.height + 1 : 0)
-          + (metadata.height > 0 ? metadata.height + 1 : 0)
-      }
-
-      var leadingWidth: CGFloat { harness.width > 0 ? harness.width + Theme.Spacing.small : 0 }
-      var trailingWidth: CGFloat {
-        shared.width + indicator.width
-          + (shared.width > 0 && indicator.width > 0 ? Theme.Spacing.extraSmall : 0)
-      }
-
-      var content: CGSize {
-        CGSize(
-          width: leadingWidth + max(title.width, goal.width, metadata.width)
-            + (trailingWidth > 0 ? trailingWidth + 4 : 0),
-          height: max(labelsHeight, harness.height, shared.height, indicator.height))
-      }
-    }
     private var accessibilityDescription: SessionRowAccessibilityText?
     private var fixedDate: Date?
     private var liveAge: Date?
@@ -125,6 +101,8 @@
             identifier: row.info.harness, style: icon,
             scheme: environment.colorScheme, scale: environment.displayScale),
         size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold,
+        phoneSidebar: environment.hingePosture != .unavailable,
+        trailingHarness: environment.isPhoneRecentSession,
         direction: environment.layoutDirection, branch: Branch(row.family, in: environment))
       accessibilityDescription = row.accessibilityDescription(for: row.visibleDetails)
       configureAge(for: row, indicator: next.indicator, phase: environment.scenePhase)
@@ -137,14 +115,16 @@
         $0.preferredContentSizeCategory = UIContentSizeCategory(next.size)
         $0.legibilityWeight = next.bold ? .bold : .regular
       }
-      let body = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
+      let body = UIFont.preferredFont(
+        forTextStyle: next.phoneSidebar ? .body : .callout, compatibleWith: traits)
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       let small = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
       title.font =
         next.labels.unread
         ? .systemFont(ofSize: body.pointSize, weight: next.bold ? .bold : .semibold) : body
       title.text = labels.title
-      title.textColor = labels.muted ? .secondaryLabel : .label
+      title.textColor =
+        labels.muted ? .secondaryLabel : (next.phoneSidebar ? PhoneSidebarStyle.ink : .label)
       goal = captionView(goal, showing: labels.goal, font: caption)
       metadata = captionView(metadata, showing: labels.metadata, font: caption)
       semanticContentAttribute =
@@ -264,12 +244,14 @@
       func center(_ view: UIView, at offset: CGFloat, size: CGSize) {
         place(view, at: offset, top: bounds.midY - size.height / 2, size: size)
       }
-      center(harness, at: inset, size: sizes.harness)
       let trailing = max(inset, bounds.width - sizes.trailingWidth)
+      center(
+        harness, at: display.trailingHarness ? max(inset, trailing - sizes.leadingWidth) : inset,
+        size: sizes.harness)
       center(shared, at: trailing, size: sizes.shared)
       center(indicator, at: max(inset, bounds.width - sizes.indicator.width), size: sizes.indicator)
-      let leading = inset + sizes.leadingWidth
-      let width = max(0, trailing - leading - (sizes.trailingWidth > 0 ? 4 : 0))
+      let leading = display.trailingHarness ? inset : inset + sizes.leadingWidth
+      let width = max(0, trailing - inset - sizes.leadingWidth - (sizes.trailingWidth > 0 ? 4 : 0))
       var top = bounds.midY - sizes.labelsHeight / 2
       let labels: [(UIView?, CGSize)] = [
         (title, sizes.title), (goal, sizes.goal), (metadata, sizes.metadata),
@@ -295,6 +277,35 @@
         ? CGAffineTransform(translationX: bounds.maxX, y: 0).scaledBy(x: -1, y: 1)
         : CGAffineTransform(translationX: bounds.minX, y: 0)
       connector?.path = path.applying(transform).cgPath
+    }
+  }
+
+  extension MobileSessionFaceView {
+    fileprivate struct Sizes {
+      var title = CGSize.zero
+      var goal = CGSize.zero
+      var metadata = CGSize.zero
+      var harness = CGSize.zero
+      var shared = CGSize.zero
+      var indicator = CGSize.zero
+
+      var labelsHeight: CGFloat {
+        title.height + (goal.height > 0 ? goal.height + 1 : 0)
+          + (metadata.height > 0 ? metadata.height + 1 : 0)
+      }
+
+      var leadingWidth: CGFloat { harness.width > 0 ? harness.width + Theme.Spacing.small : 0 }
+      var trailingWidth: CGFloat {
+        shared.width + indicator.width
+          + (shared.width > 0 && indicator.width > 0 ? Theme.Spacing.extraSmall : 0)
+      }
+
+      var content: CGSize {
+        CGSize(
+          width: leadingWidth + max(title.width, goal.width, metadata.width)
+            + (trailingWidth > 0 ? trailingWidth + 4 : 0),
+          height: max(labelsHeight, harness.height, shared.height, indicator.height))
+      }
     }
   }
 

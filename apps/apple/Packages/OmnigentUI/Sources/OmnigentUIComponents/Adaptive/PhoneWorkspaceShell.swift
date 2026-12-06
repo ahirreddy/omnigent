@@ -17,7 +17,7 @@
       switch self {
       case .folded: max(0, width - 24)
       case .drawer: min(320, (width * 0.48).rounded())
-      case .columns: min(320, (width / 3).rounded())
+      case .columns: min(320, width)
       }
     }
   }
@@ -34,6 +34,14 @@
     }
   }
 
+  /// The active chat supplies its title through the side toolbar.
+  enum PhoneSessionTitleOnSide: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+      value = nextValue() || value
+    }
+  }
+
   /// One navigation stack keeps the conversation and system toolbar across display changes.
   struct PhoneWorkspaceShell<Sidebar: View, Detail: View>: View {
     let posture: HingePosture
@@ -47,6 +55,7 @@
     @Environment(\.sidebarToggle) private var sidebarToggle
     @State private var section = PhoneSidebarSection.home
     @State private var visibility = PhoneSidebarVisibility()
+    @State private var sessionTitleOnSide = false
 
     var body: some View {
       NavigationStack {
@@ -73,6 +82,8 @@
               }
             }
         }
+        .ignoresSafeArea(.container, edges: sessionTitleOnSide ? .top : [])
+        .onPreferenceChange(PhoneSessionTitleOnSide.self) { sessionTitleOnSide = $0 }
         .navigationBarTitleDisplayMode(.inline)
       }
       .onChange(of: selection, initial: true) { _, destination in
@@ -90,7 +101,10 @@
       return ZStack(alignment: .leading) {
         sidebarPane(layout)
           .frame(width: sidebarWidth)
-          .background(.background)
+          .background(PhoneSidebarStyle.surface)
+          .overlay(alignment: .trailing) {
+            Rectangle().fill(PhoneSidebarStyle.divider).frame(width: 1).allowsHitTesting(false)
+          }
           .offset(x: layout == .drawer && !shown ? -sidebarWidth * leading : 0)
           .allowsHitTesting(shown)
           .accessibilityHidden(!shown)
@@ -117,6 +131,12 @@
       }
       .frame(width: width, alignment: .leading)
       .clipped()
+      .background(alignment: .leading) {
+        if layout == .columns && shown {
+          PhoneSidebarStyle.surface.frame(width: sidebarWidth)
+            .ignoresSafeArea(.container, edges: .vertical)
+        }
+      }
       .accessibilityAction(.escape) { if obscured { setShown(false, in: layout) } }
     }
 

@@ -52,6 +52,29 @@
       #expect(element.accessibilityCustomActions?.contains { $0.name == "Mark as read" } == true)
     }
 
+    @Test("The foldable shelf uses body-sized titles and aligns Recents before their harness icons")
+    func foldableTitles() {
+      var row = makeRow(session, info: SessionRowInfo(harness: "codex"))
+      row.harnessIcon = .colorWhileActive
+      let face = MobileSessionFaceView(frame: CGRect(x: 0, y: 0, width: 280, height: 48))
+      var environment = EnvironmentValues()
+      func draw(_ posture: HingePosture) -> CGFloat {
+        environment.hingePosture = posture
+        face.show(
+          row, labels: row.nativeText(row.visibleDetails), now: now, environment: environment)
+        face.layoutIfNeeded()
+        return face.title.font.pointSize
+      }
+      let standard = draw(.unavailable)
+      #expect(face.title.frame.minX > 0)
+      environment.isPhoneRecentSession = true
+      #expect(draw(.fullyOpen) > standard)
+      #expect(face.title.frame.minX == 0)
+      environment.isPhoneRecentSession = false
+      #expect(draw(.unavailable) == standard)
+      #expect(face.title.frame.minX > 0)
+    }
+
     @Test("One native face follows attention, metadata, age, and accessibility settings on reuse")
     func reuse() {
       let face = MobileSessionFaceView()
