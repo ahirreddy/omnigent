@@ -64,7 +64,7 @@
                 ($0.type == .wifi || $0.type == .wiredEthernet) && path.usesInterfaceType($0.type)
               })
             else {
-              self.fail(RelayError.noLAN)
+              self.fail(RelayError(unavailablePath: path))
               return
             }
             if let previous = self.interface {
@@ -163,11 +163,19 @@
   }
 
   enum RelayError: LocalizedError {
-    case noLAN, invalidOrigin
+    case noLAN, tunnelRoute, invalidOrigin
+
+    init(unavailablePath: NWPath) {
+      self =
+        unavailablePath.status == .satisfied && unavailablePath.usesInterfaceType(.other)
+        ? .tunnelRoute : .noLAN
+    }
 
     var errorDescription: String? {
       switch self {
       case .noLAN: "Connect this Mac to Wi-Fi or Ethernet and turn on phone sharing again."
+      case .tunnelRoute:
+        "This Mac is using a network tunnel. Phone sharing requires a Wi-Fi or Ethernet route to the server."
       case .invalidOrigin: "Choose an HTTPS server with a valid host and port."
       }
     }
