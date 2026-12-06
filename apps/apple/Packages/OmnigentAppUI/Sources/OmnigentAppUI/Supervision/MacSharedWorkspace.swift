@@ -25,6 +25,7 @@
       self.connection = connection
       generation = connection.signedInGeneration
       self.account = account
+      if !connection.sessionList.isLoaded { connection.refreshSessions() }
     }
 
     isolated deinit { releaseConversation() }
@@ -65,12 +66,17 @@
         do {
           try await core.sendExternalMessage(sessionId: id, text: text, files: [])
           return .sent
+        } catch let error as CoreError {
+          if case .Session(_, let reason, _, _, false) = error { return .unavailable(reason) }
+          return Self.unconfirmedDelivery
         } catch {
-          return .unavailable(
-            "The Mac could not confirm delivery. Check the conversation before sending again.")
+          return Self.unconfirmedDelivery
         }
       }
     }
+
+    private static let unconfirmedDelivery = PairedWorkspaceReply.unavailable(
+      "The Mac could not confirm delivery. Check the conversation before sending again.")
 
     private func transcript(_ id: String, in connection: ConnectionStore) -> PairedWorkspaceReply {
       guard connection.sessionList.sessionsByID[id] != nil else {

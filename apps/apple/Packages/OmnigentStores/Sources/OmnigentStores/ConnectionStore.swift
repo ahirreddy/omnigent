@@ -294,6 +294,7 @@ public final class ConnectionStore {
   @discardableResult
   public func signOut() async -> CoreError? {
     guard let core else { return nil }
+    phase = .disconnected
     forgetAccount()
     do {
       try await core.signOut()
@@ -307,6 +308,7 @@ public final class ConnectionStore {
 
   /// Ends the connection and every stream.
   public func disconnect() {
+    phase = .disconnected
     core?.disconnect()
   }
 
@@ -314,7 +316,7 @@ public final class ConnectionStore {
   public func reset() {
     attempt += 1
     state = .idle
-    core?.disconnect()
+    disconnect()
   }
 
   func ensureConversation(_ sessionID: String) -> ConversationStore? {

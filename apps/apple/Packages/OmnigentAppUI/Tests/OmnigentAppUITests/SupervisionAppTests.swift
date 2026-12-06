@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentCoreFFI
 import OmnigentServices
 import OmnigentStores
 import Testing
@@ -49,7 +50,17 @@ struct SupervisionAppTests {
       let server = try #require(URL(string: account.baseUrl))
       #expect(registry.phoneWorkspace(for: server) != nil)
       #expect(registry.phoneWorkspace(for: server.appending(path: "other")) == nil)
-      guard case .sessions(let sessions, _) = await source.reply(.sessions) else {
+      let core = try #require(store.core)
+      let created = try await core.createSession(
+        selection: .init(
+          hostId: "demo-host", agentId: "demo-codex", workspace: "/demo", model: nil),
+        title: "Paired conversation")
+      let deadline = ContinuousClock.now + .seconds(5)
+      while store.sessionList.sessionsByID[created.sessionId] == nil, ContinuousClock.now < deadline
+      {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      guard case .sessions(let sessions, true) = await source.reply(.sessions) else {
         Issue.record("Pairing should open the account's session list")
         return
       }
@@ -59,11 +70,8 @@ struct SupervisionAppTests {
       _ = store.conversation(first.id)
       source.releaseConversation()
       #expect(store.openConversation(first.id) != nil)
-      if let writable = sessions.first(where: { !$0.readOnly }) {
-        #expect(await source.reply(.send(id: writable.id, text: "Paired reply")) == .sent)
-      } else {
-        Issue.record("The demo should have a writable session")
-      }
+      #expect(sessions.contains { $0.id == created.sessionId && !$0.readOnly })
+      #expect(await source.reply(.send(id: created.sessionId, text: "Paired reply")) == .sent)
       let denied = await source.reply(.send(id: "absent", text: "Hello"))
       #expect(denied == .unavailable("This session cannot accept this message."))
       store.disconnect()

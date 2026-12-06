@@ -43,7 +43,7 @@
           else { throw PhoneRelayLink.LinkError.invalidLink }
           return ScannedPhoneRelay(host: link.host, origin: origin, serverURL: server) {
             try self.routes.install(link)
-            session?.connection.disconnect()
+            session?.signIn.leaveForPairedWorkspace()
             self.refresh()
             openWorkspace(link)
           }

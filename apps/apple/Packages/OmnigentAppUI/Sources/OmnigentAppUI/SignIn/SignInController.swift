@@ -251,6 +251,17 @@ public final class SignInController {
     retry()
   }
 
+  /// Switches this scene to the Mac and removes the direct connection from launch restoration.
+  func leaveForPairedWorkspace() {
+    pendingConnection = nil
+    stopBrowserSignIn()
+    store.disconnect()
+    lastServerUrl = nil
+    method = nil
+    flowError = nil
+    onServerChange(nil)
+  }
+
   private func signOut() {
     let host = store.connectedServer.map { ServerIdentity.hostLabel($0.baseUrl) }
     if let server = store.connectedServer { accounts.forget(server.baseUrl) }

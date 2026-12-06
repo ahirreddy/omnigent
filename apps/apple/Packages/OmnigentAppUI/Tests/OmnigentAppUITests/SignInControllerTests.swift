@@ -321,6 +321,30 @@ struct SignInControllerTests {
 
   @MainActor @Suite(.timeLimit(.minutes(1)))
   struct PhoneRelayPairingTests {
+    @Test("Confirming a sharing code opens the Mac workspace and clears direct sign-in restoration")
+    func confirmedWorkspace() async throws {
+      let routes = try PhoneRelayRoutes(defaults: scratchDefaults())
+      let session = try ServerSession(connection: accountsStore(secureStore: InMemorySecureStore()))
+      var saved: URL? = URL(string: "https://previous.example")
+      await session.signIn.connectNow("https://previous.example")
+      session.signIn.onServerChange = { saved = $0 }
+      let controller = PhoneRelayPairingController(routes: routes)
+      var opened: PhoneRelayLink?
+      let controls = controller.actions(for: session) { opened = $0 }
+      let server = try #require(URL(string: "https://team.example.com"))
+      let link = try PhoneRelayLink(
+        serverURL: server, host: "desk.local", port: 443,
+        key: PhoneRelayLink.generateKey(), sharesAccount: true)
+      let scanned = try controls.readCameraCode(link.qrText)
+      #expect(opened == nil)
+      let offer = try #require(scanned)
+      try offer.connect()
+      #expect(opened == link)
+      #expect(saved == nil)
+      #expect(session.signIn.lastServerUrl == nil)
+      #expect(routes.isPaired(serverURL: server))
+    }
+
     @Test("Forgetting a Mac pairing disconnects all scenes for its origin")
     func forgetAcrossScenes() async throws {
       let origin = "https://team.example.com"
