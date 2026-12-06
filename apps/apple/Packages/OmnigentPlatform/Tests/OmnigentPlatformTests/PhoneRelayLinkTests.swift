@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Phone relay pairing")
 struct PhoneRelayLinkTests {
-  private let server = URL(string: "https://server.example/team")!
+  private let server = URL(string: "https://server.example/team?o=12345")!
   private let key = Data(repeating: 0x4a, count: 32)
 
   @Test("Camera codes round-trip the selected service and session key")
@@ -14,6 +14,7 @@ struct PhoneRelayLinkTests {
     let scanned = try PhoneRelayLink(scanned: link.qrText)
     #expect(scanned == link)
     #expect(scanned.serverURL.path == "/team")
+    #expect(scanned.serverURL.query == "o=12345")
     #expect(!String(describing: scanned).contains(link.qrText))
     #expect(!String(reflecting: scanned).contains(key.base64EncodedString()))
     let firstKey = try PhoneRelayLink.generateKey()
@@ -56,6 +57,8 @@ struct PhoneRelayLinkTests {
     for raw in [
       "http://server.example", "https://user@server.example",
       "https://server.example/?code=sample", "https://server.example/#frag",
+      "https://server.example/?o=", "https://server.example/?o=sample",
+      "https://server.example/?o=123&code=sample", "https://server.example/?o=12&o=34",
     ] {
       let url = try #require(URL(string: raw))
       #expect(throws: PhoneRelayLink.LinkError.self) {

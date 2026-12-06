@@ -88,9 +88,15 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
   public static func supportsUpstream(_ url: URL) -> Bool {
     guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
       parts.scheme?.lowercased() == "https", let host = url.host()?.lowercased(),
-      parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+      parts.user == nil, parts.password == nil, parts.fragment == nil,
       parts.port.map({ (1...65535).contains($0) }) ?? true
     else { return false }
+    if let items = parts.queryItems {
+      // Preserve the workspace selector without putting arbitrary query credentials in the code.
+      guard items.count == 1, items[0].name == "o", let id = items[0].value, !id.isEmpty,
+        id.utf8.allSatisfy({ (48...57).contains($0) })
+      else { return false }
+    }
     let labels = dnsLabels(host)
     guard labels.count >= 2, let last = labels.last,
       !["local", "localhost", "localdomain"].contains(last),

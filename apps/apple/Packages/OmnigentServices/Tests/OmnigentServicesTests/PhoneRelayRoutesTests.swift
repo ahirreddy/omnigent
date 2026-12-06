@@ -12,7 +12,7 @@ import Testing
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let routes = PhoneRelayRoutes(defaults: defaults)
-    let server = try #require(URL(string: "https://Example.test:443/mount"))
+    let server = try #require(URL(string: "https://Example.test:443/mount?o=12345"))
     let socket = try #require(URL(string: "wss://example.test/updates"))
     let other = try #require(URL(string: "https://example.test:8443"))
     let link = try PhoneRelayLink(
