@@ -14,11 +14,11 @@ this Mac**, and tap **Connect**. Sign in on the phone. The Mac can run Omnigent 
 the background. Stopping sharing or quitting the Mac app closes the phone’s live
 connections. A new sharing session has a new pairing code.
 
-When the Mac reaches the selected server over a different interface, such as a work VPN,
-it opens HTTPS to that same server and asks its **workspace phone relay** to upgrade the
-connection. The iPhone then establishes its own HTTPS session through the Mac and signs in
-to the workspace. The Mac keeps the phone's traffic on the selected workspace route.
-The private workspace must have the endpoint enabled (see below).
+Keep both devices on the same local network. The phone connects to the Mac using the
+scanned key. The Mac opens a connection to the selected HTTPS server using its own
+network route, including its work VPN. The phone verifies the server certificate
+and uses its own workspace credentials. A fresh browser-based sign-in opens on the
+phone and needs the identity provider to be reachable there.
 
 A workspace can also select a managed HTTPS CONNECT proxy instead. The enforced app preference `phoneRelayHTTPSProxies` is a dictionary keyed
 by the exact canonical HTTPS server origin (including a nondefault port). Each
@@ -28,35 +28,6 @@ a CONNECT request for the selected server and must admit it before the phone can
 exchange data. An interactive proxy login is unsupported. The phone handles the
 server’s TLS and its own workspace sign-in. Existing managed tunnels close when
 the profile revokes or changes their proxy.
-
-### Enabling the workspace endpoint
-
-The workspace operator runs the included endpoint at the **private HTTPS ingress**. It
-accepts one protocol upgrade and connects it to one local Unix socket. The destination
-socket must serve TLS for the selected workspace hostname, with the same sign-in,
-device access rules and tenant restrictions as normal workspace access. Use a
-workspace-specific virtual host that rejects other SNI and Host values. A plaintext
-application socket or a shared default virtual host is unsuitable.
-
-Run the endpoint under the ingress service account with a private socket directory.
-For example, for a workspace whose HTTPS origin is `https://workspace.example`:
-
-```sh
-python -m omnigent.server.phone_relay \
-  --authority workspace.example:443 \
-  --listen-socket /run/omnigent/phone-relay.sock \
-  --workspace-tls-socket /run/omnigent/workspace-https.sock
-```
-
-Route only `GET /.well-known/omnigent-phone-relay` on the workspace VPN-facing
-HTTPS virtual host to the listen socket, using HTTP/1.1. Preserve the validated
-workspace authority (including its port), `Connection: Upgrade`, and
-`Upgrade: omnigent-phone-relay/1`. The endpoint returns `101` only after the
-workspace TLS socket accepts. The Mac checks both upgrade headers and does not
-follow redirects. The second socket serves the workspace's normal authenticated
-HTTPS ingress, excluding the relay upgrade location itself. The phone validates
-the workspace certificate. When sign-in opens an external identity provider,
-that provider must be reachable by the phone's system sign-in browser.
 
 ### Actionable notifications
 

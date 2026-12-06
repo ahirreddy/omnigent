@@ -183,26 +183,18 @@
             client.cancel()
             return
           }
-          self.startTunnel(client, target: target, interface: interface)
+          self.startTunnel(client, target: target)
         }
       }
       listener.start(queue: .main)
     }
 
-    private static func permitsDirectPath(_ path: NWPath?, interface: NWInterface?) -> Bool {
-      guard let path, path.status == .satisfied else { return false }
-      guard let interface else { return path.usesInterfaceType(.loopback) }
-      return path.usesInterfaceType(interface.type) && !path.usesInterfaceType(.other)
-        && path.availableInterfaces.first == interface
-    }
-
     private func startTunnel(
-      _ client: NWConnection, target: PhoneRelayTarget, interface: NWInterface?
+      _ client: NWConnection, target: PhoneRelayTarget
     ) {
       let id = ObjectIdentifier(client)
       let tunnel = PhoneRelayTunnel(
         client: client, target: target,
-        permitsDirectPath: { Self.permitsDirectPath($0, interface: interface) },
         onRoute: { [weak self] error in self?.errorMessage = error?.localizedDescription },
         onStop: { [weak self] in self?.tunnels[id] = nil })
       tunnels[id] = tunnel
@@ -211,16 +203,14 @@
   }
 
   enum RelayError: LocalizedError, Equatable {
-    case noLAN, upstreamRoute, workspaceUnavailable, invalidOrigin, invalidGateway, gatewayDenied,
+    case noLAN, serverUnreachable, invalidOrigin, invalidGateway, gatewayDenied,
       gatewayChanged
 
     var errorDescription: String? {
       switch self {
       case .noLAN: "Connect this Mac to Wi-Fi or Ethernet and turn on phone sharing again."
-      case .upstreamRoute:
-        "The Mac’s network route changed. Reconnect to the shared workspace."
-      case .workspaceUnavailable:
-        "Your phone reached this Mac. The workspace did not accept the phone relay. Check the Mac’s VPN and the workspace relay endpoint."
+      case .serverUnreachable:
+        "This Mac could not reach the selected server. Check the Mac’s connection and VPN."
       case .invalidOrigin: "Choose an HTTPS server with a valid host and port."
       case .invalidGateway: "The managed phone sharing proxy address is invalid."
       case .gatewayDenied: "The workspace proxy could not open a connection to this server."
@@ -232,6 +222,7 @@
   @MainActor struct PhoneRelayTarget {
     let host: NWEndpoint.Host
     let port: NWEndpoint.Port
+    let hostname: String
     let authority: String
     let origin: String
     let gateway: PhoneRelayGateway?
@@ -243,6 +234,7 @@
 
     func connection() -> NWConnection {
       if let gateway { return NWConnection(to: gateway.endpoint, using: .tls) }
+      // The LAN binding belongs to the phone listener. macOS routes this connection to the server.
       return NWConnection(host: host, port: port, using: .tcp)
     }
 
@@ -260,6 +252,7 @@
       if hostname.hasPrefix("["), hostname.hasSuffix("]") {
         hostname = String(hostname.dropFirst().dropLast())
       }
+      self.hostname = hostname
       authority = (hostname.contains(":") ? "[\(hostname)]" : hostname) + ":\(number)"
       host = loopback ? .ipv4(.loopback) : NWEndpoint.Host(hostname)
       self.port = port

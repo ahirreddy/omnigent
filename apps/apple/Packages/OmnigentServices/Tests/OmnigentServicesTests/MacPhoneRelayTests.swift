@@ -2,7 +2,7 @@
   import Foundation
   import Network
   import OmnigentPlatform
-  import OmnigentTestSupport
+  @testable import OmnigentTestSupport
   import Synchronization
   import Testing
 
@@ -35,6 +35,17 @@
       #expect(relay.errorMessage == RelayError.gatewayChanged.localizedDescription)
     }
 
+    @Test func serverConnectionUsesTheMacRouteToTheSelectedHost() throws {
+      let url = try #require(URL(string: "https://server.example:8443/app"))
+      let target = try PhoneRelayTarget(url) { _ in nil }
+      let connection = target.connection()
+      defer { connection.cancel() }
+      #expect(connection.endpoint == .hostPort(host: "server.example", port: 8443))
+      #expect(connection.parameters.requiredInterface == nil)
+      #expect(connection.parameters.requiredInterfaceType == NWParameters.tcp.requiredInterfaceType)
+      #expect(connection.parameters.prohibitedInterfaceTypes?.isEmpty != false)
+    }
+
     @Test func strictConnectAcceptsOnlyTheConfiguredAuthority() throws {
       let target = try PhoneRelayTarget(#require(URL(string: "https://example.com/chat")))
       let good = "CONNECT EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443"
@@ -58,11 +69,17 @@
 
     @Test func pairedClientForwardsOnlyItsConfiguredServerAndRotationDisconnectsIt() async throws {
       let body = Data((0..<120_000).map { UInt8(truncatingIfNeeded: $0) })
-      let origin = try await MockHTTPServer.start { request in
-        .complete(status: 200, headers: [:], body: request.body)
+      let parameters = NWParameters.tcp
+      parameters.requiredInterfaceType = .loopback
+      let listener = try NWListener(using: parameters)
+      defer { listener.cancel() }
+      let received = Mutex(0)
+      let queue = DispatchQueue(label: "test.phone-relay.echo")
+      let port = try await ListenerStart.start(listener, queue: queue) { connection in
+        connection.start(queue: queue)
+        Self.echo(connection) { count in received.withLock { $0 += count } }
       }
-      defer { origin.stop() }
-      let serverURL = try #require(URL(string: "https://server.example:\(origin.port)"))
+      let serverURL = try #require(URL(string: "https://server.example:\(port)"))
       let relay = MacPhoneRelay(loopback: true)
       defer { relay.stop() }
       let link = try await start(relay, serverURL)
@@ -70,23 +87,28 @@
         serverURL: serverURL, host: link.host, port: link.port, key: PhoneRelayLink.generateKey())
       await #expect(throws: NWError.self) { try await self.connected(wrongKey).cancel() }
 
-      let authority = "server.example:\(origin.port)"
-      try await verifyRejectedRequests(link, origin: origin)
+      let authority = "server.example:\(port)"
+      try await verifyRejectedRequests(link)
+      #expect(received.withLock { $0 } == 0)
 
       let client = try await connected(link)
       defer { client.cancel() }
       // Fragment the CONNECT header and pipeline origin bytes in the same final write.
       try await send(Data("CON".utf8), to: client)
       let header = "NECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n"
-      let post =
-        "POST /echo HTTP/1.1\r\nHost: \(authority)\r\nContent-Length: \(body.count)\r\n\r\n"
-      try await send(Data((header + post).utf8) + body, to: client)
+      let hello = RelayHelloFixture.record(RelayHelloFixture.handshake(for: "server.example"))
+      try await send(Data(header.utf8) + hello.prefix(4), to: client)
+      try await send(hello.dropFirst(4) + body, to: client)
       let response = try await read(from: client, until: body)
-      #expect(
-        response.starts(with: Data("HTTP/1.1 200 Connection Established\r\n\r\nHTTP/1.1 200".utf8)))
-      #expect(response.suffix(body.count) == body)
-      #expect(origin.requests.map(\.body) == [body])
+      #expect(response == Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8) + hello + body)
+      #expect(received.withLock { $0 } == hello.count + body.count)
 
+      try await verifyRotationAndStop(relay, serverURL: serverURL, link: link, authority: authority)
+    }
+
+    private func verifyRotationAndStop(
+      _ relay: MacPhoneRelay, serverURL: URL, link: PhoneRelayLink, authority: String
+    ) async throws {
       let held = try await connected(link)
       defer { held.cancel() }
       let tunnelHead = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n"
@@ -110,6 +132,27 @@
       #expect(!relay.isStarting)
     }
 
+    private nonisolated static func echo(
+      _ connection: NWConnection, onBytes: @escaping @Sendable (Int) -> Void
+    ) {
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { data, _, eof, error in
+        guard error == nil, let data, !data.isEmpty else {
+          connection.cancel()
+          return
+        }
+        onBytes(data.count)
+        connection.send(
+          content: data,
+          completion: .contentProcessed { error in
+            if eof || error != nil {
+              connection.cancel()
+            } else {
+              echo(connection, onBytes: onBytes)
+            }
+          })
+      }
+    }
+
     private func verifyStopClosesTunnel(
       _ relay: MacPhoneRelay, _ client: NWConnection, head: String
     ) async throws {
@@ -124,8 +167,7 @@
       #expect(ContinuousClock.now - beforeStop < .seconds(2))
     }
 
-    private func verifyRejectedRequests(_ link: PhoneRelayLink, origin: MockHTTPServer) async throws
-    {
+    private func verifyRejectedRequests(_ link: PhoneRelayLink) async throws {
       let blocked = try await connected(link)
       defer { blocked.cancel() }
       try await send(
@@ -133,7 +175,18 @@
         to: blocked)
       let denial = try await read(from: blocked, until: Data("\r\n\r\n".utf8))
       #expect(denial.starts(with: Data("HTTP/1.1 403".utf8)))
-      #expect(origin.requests.isEmpty)
+      let wrongName = try await connected(link)
+      defer { wrongName.cancel() }
+      let authority = "server.example:\(try #require(link.serverURL.port))"
+      let request = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n"
+      try await send(Data(request.utf8), to: wrongName)
+      let accepted = try await read(from: wrongName, until: Data("\r\n\r\n".utf8))
+      #expect(accepted.starts(with: Data("HTTP/1.1 200".utf8)))
+      let hello = RelayHelloFixture.record(RelayHelloFixture.handshake(for: "other.example"))
+      try await send(hello, to: wrongName)
+      do { #expect(try await receive(wrongName).isEmpty) } catch is NWError {
+        // The invalid TLS name can close the connection with a reset.
+      }
 
       let oversized = try await connected(link)
       defer { oversized.cancel() }

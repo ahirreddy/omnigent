@@ -3,60 +3,6 @@
   import Network
   import OmnigentPlatform
 
-  enum PhoneRelayHandshake {
-    case proxy, workspace
-
-    private static let service = "omnigent-phone-relay/1"
-
-    func request(authority: String) -> Data {
-      switch self {
-      case .proxy:
-        return Data("CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n".utf8)
-      case .workspace:
-        let path = "/.well-known/omnigent-phone-relay"
-        return Data(
-          "GET \(path) HTTP/1.1\r\nHost: \(authority)\r\nConnection: Upgrade\r\nUpgrade: \(Self.service)\r\n\r\n"
-            .utf8)
-      }
-    }
-
-    func accepts(_ head: Data) -> Bool {
-      guard let response = String(data: head, encoding: .ascii) else { return false }
-      let lines = response.components(separatedBy: "\r\n")
-      guard let line = lines.first else { return false }
-      let fields = line.split(separator: " ", maxSplits: 2)
-      guard fields.count >= 2 else { return false }
-      switch self {
-      case .proxy:
-        return ["HTTP/1.0", "HTTP/1.1"].contains(fields[0]) && fields[1] == "200"
-      case .workspace:
-        guard fields[0] == "HTTP/1.1", fields[1] == "101" else { return false }
-        return Self.hasWorkspaceUpgrade(lines.dropFirst())
-      }
-    }
-
-    private static func hasWorkspaceUpgrade(_ fields: ArraySlice<String>) -> Bool {
-      var upgrades: [String] = []
-      var includesUpgrade = false
-      for field in fields {
-        let parts = field.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return false }
-        let value = parts[1].trimmingCharacters(in: .whitespaces).lowercased()
-        switch parts[0].lowercased() {
-        case "upgrade": upgrades.append(value)
-        case "connection":
-          includesUpgrade =
-            includesUpgrade
-            || value.split(separator: ",").contains {
-              $0.trimmingCharacters(in: .whitespaces) == "upgrade"
-            }
-        default: continue
-        }
-      }
-      return upgrades == [Self.service] && includesUpgrade
-    }
-  }
-
   /// The organization's HTTPS proxy for a particular paired server.
   struct PhoneRelayGateway: Equatable {
     static let preference = "phoneRelayHTTPSProxies"
@@ -85,10 +31,8 @@
     }
 
     /// The caller supplies the already validated authority, never headers from the phone.
-    static func open(
-      _ connection: NWConnection, authority: String, handshake: PhoneRelayHandshake = .proxy
-    ) async throws {
-      let request = handshake.request(authority: authority)
+    static func open(_ connection: NWConnection, authority: String) async throws {
+      let request = Data("CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n\r\n".utf8)
       try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
         connection.send(
           content: request,
@@ -114,7 +58,7 @@
         }
         head.append(part)
         if let end = head.range(of: Data("\r\n\r\n".utf8)) {
-          guard end.upperBound == head.endIndex, handshake.accepts(head[..<end.lowerBound]) else {
+          guard end.upperBound == head.endIndex, accepts(head[..<end.lowerBound]) else {
             throw RelayError.gatewayDenied
           }
           return
@@ -123,5 +67,12 @@
       throw RelayError.gatewayDenied
     }
 
+    static func accepts(_ head: Data) -> Bool {
+      guard let response = String(data: head, encoding: .ascii),
+        let line = response.components(separatedBy: "\r\n").first
+      else { return false }
+      let fields = line.split(separator: " ", maxSplits: 2)
+      return fields.count >= 2 && ["HTTP/1.0", "HTTP/1.1"].contains(fields[0]) && fields[1] == "200"
+    }
   }
 #endif
