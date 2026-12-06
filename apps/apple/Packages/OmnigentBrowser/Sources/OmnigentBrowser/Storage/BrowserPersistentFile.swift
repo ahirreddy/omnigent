@@ -80,7 +80,7 @@ public final class BrowserPersistentFile<Value: Codable> {
     }
   }
 
-  /// Writes `value` now, cancelling any pending debounced write.
+  /// Writes the latest value now. A failed write stays pending for the next flush.
   public func write(_ value: Value) throws(BrowserError) {
     timer?.cancel()
     timer = nil
@@ -92,7 +92,9 @@ public final class BrowserPersistentFile<Value: Codable> {
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       let data = try encoder.encode(Envelope(version: version, value: value))
       try data.write(to: url, options: .atomic)
+      lastError = nil
     } catch {
+      pending = value
       throw .storageFailed(
         "Could not write \(url.lastPathComponent): \(error.localizedDescription)")
     }
@@ -119,13 +121,12 @@ public final class BrowserPersistentFile<Value: Codable> {
     try write(pending)
   }
 
-  /// Whether a debounced write is waiting.
+  /// Whether a value is waiting to be saved.
   public var hasPendingWrite: Bool { pending != nil }
 
   private func flushReportingErrors() {
     do {
       try flush()
-      lastError = nil
     } catch {
       lastError = error
       Logger.storage.error(

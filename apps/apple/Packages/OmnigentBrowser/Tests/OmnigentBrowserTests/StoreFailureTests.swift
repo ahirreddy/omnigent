@@ -8,7 +8,7 @@ import Testing
 private func unwritablePath() throws -> URL {
   let blocker = try temporaryDirectory().appending(path: "blocker")
   try Data("a file".utf8).write(to: blocker)
-  return blocker.appending(path: "sub/store.json")
+  return blocker.appending(path: "store.json")
 }
 
 @MainActor
@@ -21,8 +21,13 @@ struct StoreFailureTests {
     let unreadable = BrowserPersistentFile<[String]>(url: folder, version: 1)
     #expect(throws: BrowserError.self) { try unreadable.load() }
 
-    let unwritable = BrowserPersistentFile<[String]>(url: try unwritablePath(), version: 1)
-    #expect(throws: BrowserError.self) { try unwritable.write(["value"]) }
+    let url = try unwritablePath()
+    let unwritable = BrowserPersistentFile<[String]>(url: url, version: 1)
+    unwritable.schedule(["older"])
+    #expect(throws: BrowserError.self) { try unwritable.write(["latest"]) }
+    try FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    try unwritable.flush()
+    #expect(try unwritable.load() == ["latest"])
   }
 
   @Test("a credential held in memory can be forgotten")
@@ -36,10 +41,10 @@ struct StoreFailureTests {
     #expect(store.credential(for: space) == nil)
   }
 
-  @Test("a debounced save that fails tells whoever is listening, and stays pending")
+  @Test("a failed debounced save can be flushed after storage recovers")
   func debouncedFailure() async throws {
-    let file = BrowserPersistentFile<[String]>(
-      url: try unwritablePath(), version: 1, debounce: .milliseconds(5))
+    let url = try unwritablePath()
+    let file = BrowserPersistentFile<[String]>(url: url, version: 1, debounce: .milliseconds(5))
     var reported: BrowserError?
     file.onError = { reported = $0 }
     #expect(!file.hasPendingWrite)
@@ -48,6 +53,14 @@ struct StoreFailureTests {
     #expect(file.hasPendingWrite)
     #expect(try await waitUntil { reported != nil })
     #expect(file.lastError == reported)
+    #expect(file.hasPendingWrite)
+    #expect(throws: BrowserError.self) { try file.flush() }
+
+    try FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    try file.flush()
+    #expect(!file.hasPendingWrite)
+    #expect(file.lastError == nil)
+    #expect(try file.load() == ["value"])
   }
 
   @Test("a damaged file that can't be moved aside is still reported")
