@@ -136,4 +136,23 @@ import Testing
       await #expect(throws: CancellationError.self) { _ = try await running.value }
     }
   }
+
+  @Test func aCompletedResponseCannotOutliveItsSharingSession() async throws {
+    let suite = "phone-relay-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let routes = PhoneRelayRoutes(defaults: defaults)
+    let server = try #require(URL(string: "https://example.test"))
+    let target = try #require(try PhoneRelayRoutes.Target(server))
+    try routes.install(
+      PhoneRelayLink(
+        serverURL: server, host: "desk.local", port: 4321,
+        key: PhoneRelayLink.generateKey()))
+    await #expect(throws: CancellationError.self) {
+      _ = try await routes.perform(to: target, held: false) { _ in
+        routes.disconnect(serverURL: server)
+        return (Data("old session".utf8), URLResponse())
+      }
+    }
+  }
 }

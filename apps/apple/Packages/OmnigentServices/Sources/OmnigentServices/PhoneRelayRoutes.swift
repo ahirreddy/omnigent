@@ -229,17 +229,25 @@ public final class PhoneRelayRoutes: Sendable {
       let task = Task {
         defer { withExtendedLifetime(pool) {} }
         try Task.checkCancellation()
-        return try await operation(pool.session)
+        let result = try await operation(pool.session)
+        try Task.checkCancellation()
+        return result
       }
       state.traffic[target, default: Traffic()].requests[id] = { task.cancel() }
       return task
     }
     defer { state.withLock { $0.traffic[target]?.requests[id] = nil } }
-    return try await withTaskCancellationHandler {
+    let result = try await withTaskCancellationHandler {
       try await task.value
     } onCancel: {
       task.cancel()
     }
+    // Revocation can race a completed URLSession task whose result is awaiting delivery.
+    guard state.withLock({ $0.traffic[target]?.requests[id] != nil }) else {
+      throw CancellationError()
+    }
+    try Task.checkCancellation()
+    return result
   }
 
   /// Create and start a stream atomically with route selection so a simultaneous disconnect cancels it.
