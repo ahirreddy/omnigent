@@ -108,7 +108,7 @@ public struct PairingConfirmationView: View {
                 },
                 connect: {
                   do {
-                    try relay.connect(using: connect)
+                    try relay.connect()
                     dismiss()
                   } catch {
                     problem = "The pairing could not be saved. Scan the Mac’s code again."
@@ -189,7 +189,7 @@ public struct PairingConfirmationView: View {
       } catch let rejection as ServerURLRejection where rejection == .unsupportedForMacSharing {
         problem = ServerURLRejection.unsupportedForMacSharing.message
       } catch {
-        problem = "This Mac pairing code could not be read."
+        problem = error.localizedDescription
       }
     }
 

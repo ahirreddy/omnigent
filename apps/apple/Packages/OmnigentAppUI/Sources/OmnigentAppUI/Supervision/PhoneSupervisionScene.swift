@@ -1,5 +1,6 @@
 #if os(iOS)
   public import OmnigentAuthUI
+  import OmnigentPlatform
   import OmnigentStores
   public import OmnigentUIComponents
   public import SwiftUI
@@ -31,6 +32,9 @@
     @Binding var selection: SidebarDestination?
     let scenePhase: ScenePhase
 
+    @AppStorage("omnigent.phone.prefersPairedWorkspace") private var prefersWorkspace = true
+    @State private var scanMac = false
+    @State private var workspace: PhoneRelayLink?
     @State private var pairing: PairingConfirmation?
     @State private var pairingProblem: String?
 
@@ -42,10 +46,11 @@
       let pending = connection?.notifications?.pending.count ?? 0
       let badge = connection?.notifications?.badgeCount ?? 0
       return
-        content
+        workspaceContent(content)
         .phoneSettings(supervision: supervision, connection: connection, selection: $selection)
         .environment(
-          \.phonePairingActions, PhoneRelayPairingController.shared.actions(for: session)
+          \.phonePairingActions,
+          PhoneRelayPairingController.shared.actions(for: session, openWorkspace: openWorkspace)
         )
         .sheet(item: $pairing) { confirmation in
           ScrollView {
@@ -83,6 +88,41 @@
           if phase == .active { Task { await supervision.refreshAuthorization() } }
         }
         .onChange(of: supervision.pendingOpen, initial: true) { open() }
+    }
+
+    private func openWorkspace(_ link: PhoneRelayLink) {
+      prefersWorkspace = true
+      workspace = link
+      scanMac = false
+    }
+
+    @ViewBuilder private func workspaceContent(_ content: Content) -> some View {
+      if let workspace {
+        PairedWorkspaceView(link: workspace) {
+          if let origin = PhoneRelayLink.origin(for: workspace.serverURL) {
+            PhoneRelayPairingController.shared.disconnect(origin)
+          }
+          self.workspace = nil
+        }
+        .id(workspace.port)
+      } else if prefersWorkspace, PhoneRelayPairingController.shared.needsScan, connection == nil {
+        ContentUnavailableView {
+          Label("Reconnect to your Mac", systemImage: "laptopcomputer")
+        } description: {
+          Text("Scan the sharing code in Omnigent on your signed-in Mac.")
+        } actions: {
+          Button("Scan Pairing Code") { scanMac = true }.buttonStyle(.borderedProminent)
+          Button("Use another connection") { prefersWorkspace = false }
+        }
+        .sheet(isPresented: $scanMac) {
+          PairingScannerSheet(validator: .app) { server in
+            prefersWorkspace = false
+            session?.signIn.connect(server)
+          }
+        }
+      } else {
+        content
+      }
     }
 
     private func signedIn() {

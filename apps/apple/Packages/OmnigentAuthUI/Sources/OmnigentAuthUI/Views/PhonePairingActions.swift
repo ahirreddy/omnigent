@@ -19,10 +19,7 @@
       self.install = install
     }
 
-    func connect(using connect: @MainActor (String) -> Void) throws {
-      try install()
-      connect(serverURL)
-    }
+    func connect() throws { try install() }
   }
 
   /// A paired upstream and whether its Mac code must be scanned again.
@@ -73,7 +70,7 @@
     var body: some View {
       AuthCard(
         systemImage: "laptopcomputer", title: "Connect through this Mac?",
-        subtitle: "Your iPhone will sign in to the server through this Mac."
+        subtitle: "Open the workspace using the account signed in on this Mac."
       ) {
         LabeledContent("Mac", value: relay.host)
         LabeledContent("Server", value: relay.origin)

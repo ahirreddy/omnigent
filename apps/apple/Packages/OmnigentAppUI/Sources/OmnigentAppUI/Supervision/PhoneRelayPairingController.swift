@@ -19,12 +19,18 @@
       refresh()
     }
 
-    func actions(for session: ServerSession?) -> PhonePairingActions {
+    var needsScan: Bool { servers.contains { $0.needsScan } }
+
+    func actions(
+      for session: ServerSession?,
+      openWorkspace: @escaping @MainActor @Sendable (PhoneRelayLink) -> Void
+    ) -> PhonePairingActions {
       if let session { sessions.add(session) }
       return PhonePairingActions(
         servers: servers,
         readCameraCode: { [self] text in
-          guard text.hasPrefix(PhoneRelayLink.qrPrefix) else { return nil }
+          if text.hasPrefix(PhoneRelayLink.qrPrefix) { throw PairingError.oldMac }
+          guard text.hasPrefix(PhoneRelayLink.workspacePrefix) else { return nil }
           let link: PhoneRelayLink
           do {
             link = try PhoneRelayLink(scanned: text)
@@ -37,7 +43,9 @@
           else { throw PhoneRelayLink.LinkError.invalidLink }
           return ScannedPhoneRelay(host: link.host, origin: origin, serverURL: server) {
             try self.routes.install(link)
+            session?.connection.disconnect()
             self.refresh()
+            openWorkspace(link)
           }
         },
         disconnect: { [self] origin in
@@ -51,7 +59,7 @@
         })
     }
 
-    private func disconnect(_ origin: String) {
+    func disconnect(_ origin: String) {
       guard let url = URL(string: origin) else { return }
       routes.disconnect(serverURL: url)
       for session in sessions.allObjects {
@@ -66,6 +74,13 @@
         }
       }
       refresh()
+    }
+
+    private enum PairingError: LocalizedError {
+      case oldMac
+      var errorDescription: String? {
+        "Update Omnigent on the Mac and start sharing its signed-in workspace."
+      }
     }
 
     private func refresh() {

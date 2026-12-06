@@ -82,7 +82,7 @@ struct PairingCodeTests {
   extension PairingCodeTests {
     @MainActor
     @Test(
-      "The relay confirmation installs before connecting and a rejected installation never connects"
+      "The relay confirmation opens only the paired workspace and propagates install failures"
     )
     func confirmedRelay() throws {
       let server = "https://server.example"
@@ -90,13 +90,13 @@ struct PairingCodeTests {
       let relay = ScannedPhoneRelay(host: "mac.local", origin: server, serverURL: server) {
         steps.append("install")
       }
-      try relay.connect { steps.append($0) }
-      #expect(steps == ["install", server])
+      try relay.connect()
+      #expect(steps == ["install"])
       let rejected = ScannedPhoneRelay(host: "mac.local", origin: server, serverURL: server) {
         throw PairingCodeError.missingServer
       }
       #expect(throws: PairingCodeError.missingServer) {
-        try rejected.connect { _ in Issue.record("Connected after the pairing was rejected") }
+        try rejected.connect()
       }
     }
   }

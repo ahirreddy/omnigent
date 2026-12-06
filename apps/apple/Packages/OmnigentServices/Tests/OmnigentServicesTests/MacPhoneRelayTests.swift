@@ -195,8 +195,10 @@
       #expect(malformed.starts(with: Data("HTTP/1.1 400".utf8)))
     }
 
-    private func start(_ relay: MacPhoneRelay, _ url: URL) async throws -> PhoneRelayLink {
-      try relay.start(serverURL: url)
+    private func start(
+      _ relay: MacPhoneRelay, _ url: URL, workspace: MacPhoneRelay.Workspace? = nil
+    ) async throws -> PhoneRelayLink {
+      try relay.start(serverURL: url, workspace: workspace)
       let timeout = ContinuousClock.now + .seconds(4)
       while relay.isStarting, ContinuousClock.now < timeout {
         try await Task.sleep(for: .milliseconds(10))
@@ -264,5 +266,45 @@
         }
       }
     }
+  }
+  extension MacPhoneRelayTests {
+    @Test func signedInWorkspaceOpensWithOnlyTheScannedKeyAndEndsOnSignOut() async throws {
+      let url = try #require(URL(string: "https://server.example/one"))
+      let relay = MacPhoneRelay(loopback: true)
+      let active = Mutex(true)
+      let seen = Mutex(0)
+      defer { relay.stop() }
+      let result = PairedWorkspaceReply.sessions(
+        [.init(id: "first", title: "Shared chat", readOnly: false)], loaded: true)
+      let workspace = MacPhoneRelay.Workspace(
+        available: { active.withLock { $0 } },
+        handle: { request in
+          seen.withLock { $0 += 1 }
+          guard case .sessions = request else { return .unavailable("Unknown session") }
+          return result
+        })
+      let link = try await start(relay, url, workspace: workspace)
+      let scanned = try PhoneRelayLink(scanned: link.qrText)
+      #expect(scanned.sharesAccount)
+      let wrong = try PhoneRelayLink(
+        serverURL: url, host: link.host, port: link.port,
+        key: PhoneRelayLink.generateKey(), sharesAccount: true)
+      await #expect(throws: (any Error).self) {
+        try await PairedWorkspaceChannel.exchange(.sessions, link: wrong, host: .ipv4(.loopback))
+      }
+      #expect(seen.withLock { $0 } == 0)
+      let reply = try await PairedWorkspaceChannel.exchange(
+        .sessions, link: scanned, host: .ipv4(.loopback))
+      #expect(reply == result)
+      active.withLock { $0 = false }
+      await #expect(throws: (any Error).self) {
+        try await PairedWorkspaceChannel.exchange(.sessions, link: scanned, host: .ipv4(.loopback))
+      }
+      #expect(seen.withLock { $0 } == 1)
+      #expect(throws: RelayError.signedOut) {
+        try relay.start(serverURL: url, workspace: workspace)
+      }
+    }
+
   }
 #endif

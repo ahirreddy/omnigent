@@ -1,3 +1,4 @@
+import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentPlatform
 import OmnigentServices
@@ -29,7 +30,7 @@ struct MacPhoneSharingSettings: View {
               Spacer()
             }
             Text(
-              "On your iPhone, scan the code in Omnigent and tap Connect. Keep this Mac awake and Omnigent running."
+              "Anyone who scans this code can read and reply to sessions as you while sharing is on. On your iPhone, scan it in Omnigent and tap Connect."
             )
             .foregroundStyle(.secondary)
             stop
@@ -39,13 +40,21 @@ struct MacPhoneSharingSettings: View {
           } else {
             let url = selected.flatMap { URL(string: $0) }
             let supported = url.map(PhoneRelayLink.supportsUpstream) ?? false
+            Text(
+              "Share this Mac’s signed-in account so a paired iPhone can read and reply to its sessions."
+            )
+            .foregroundStyle(.secondary)
             Button("Start Sharing") {
               guard let url else { return }
               do {
                 startError = nil
-                try relay.start(serverURL: url)
+                guard let workspace = SupervisionConnections.shared.phoneWorkspace(for: url) else {
+                  startError = "Open this workspace and sign in on this Mac first."
+                  return
+                }
+                try relay.start(serverURL: url, workspace: workspace)
               } catch {
-                startError = "Sharing could not start for this server."
+                startError = error.localizedDescription
               }
             }
             .disabled(!supported)

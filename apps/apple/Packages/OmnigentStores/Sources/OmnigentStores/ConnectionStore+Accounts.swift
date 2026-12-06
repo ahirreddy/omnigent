@@ -28,6 +28,8 @@ extension ConnectionStore {
   /// core keeps open sessions for its next connect, so each is closed there too.
   func forgetAccount() {
     sessionList.clear()
+    sharedConversationIDs.removeAll()
+    sharedOnlyIDs.removeAll()
     for sessionID in conversations.keys { closeConversation(sessionID) }
     for composer in pendingComposers.values {
       composer.draftChanged = nil

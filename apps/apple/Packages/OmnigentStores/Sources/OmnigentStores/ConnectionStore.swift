@@ -31,7 +31,18 @@ public final class ConnectionStore {
   /// The current discovery state.
   public internal(set) var state: State = .idle
   /// The connection and sign-in phase, as the core reports it.
-  public internal(set) var phase: ConnectionPhase = .disconnected
+  public internal(set) var phase: ConnectionPhase = .disconnected {
+    didSet {
+      if case .connected(let previous) = oldValue, oldValue != phase {
+        if case .connected(let current) = phase, previous.accountId == current.accountId { return }
+        signedInGeneration &+= 1
+      }
+    }
+  }
+  /// Identifies this uninterrupted sign-in, including when the same user signs back in.
+  public private(set) var signedInGeneration: UInt64 = 0
+  @ObservationIgnored var sharedConversationIDs: Set<String> = []
+  @ObservationIgnored var sharedOnlyIDs: Set<String> = []
   /// The session-updates socket's state.
   public internal(set) var updatesLink: LinkState = .idle
   /// Whether the server can be reached, which every connection warning shows, and "Reconnected".
@@ -306,35 +317,7 @@ public final class ConnectionStore {
     core?.disconnect()
   }
 
-  /// The session the user is looking at, for notifications and the badge.
-  /// - Parameters:
-  ///   - sessionID: The visible session.
-  ///   - focused: Whether its window is focused.
-  public func setView(sessionID: String?, focused: Bool) {
-    core?.setView(activeSessionId: sessionID, windowFocused: focused)
-  }
-
-  /// Marks `sessionID` seen, as opening it does, for a session read somewhere other than its
-  /// open view (for example from a notification). ``setView(sessionID:focused:)`` already marks
-  /// the viewed session. A failure is recorded in ``issues``; the mark stays on this device.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Whether the server accepted the mark (or nothing needed writing).
-  @discardableResult
-  public func markSeen(_ sessionID: String) async -> Bool {
-    guard let core else { return false }
-    do {
-      try await core.markSessionSeen(sessionId: sessionID)
-      return true
-    } catch {
-      record(scope: .session(sessionId: sessionID), coreError(error))
-      return false
-    }
-  }
-
-  /// The store of `sessionID`, opening the conversation (stream and history) on first use.
-  /// - Parameter sessionID: The session.
-  /// - Returns: Its store, or `nil` when the core did not start.
-  public func conversation(_ sessionID: String) -> ConversationStore? {
+  func ensureConversation(_ sessionID: String) -> ConversationStore? {
     if let existing = conversations[sessionID] { return existing }
     guard let core else { return nil }
     let pendingComposer = pendingComposers.removeValue(forKey: sessionID)
@@ -367,6 +350,10 @@ public final class ConnectionStore {
   /// Closes the stream while preserving the identity of any send still being resolved.
   /// - Parameter sessionID: The session.
   public func closeConversation(_ sessionID: String) {
+    if sharedConversationIDs.contains(sessionID) {
+      sharedOnlyIDs.insert(sessionID)
+      return
+    }
     preservePendingComposer(sessionID)
     _conversations[sessionID]?.tools.goalChanged = nil
     sessionList.setOpenGoal(nil, for: sessionID)

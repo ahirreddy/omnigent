@@ -3,6 +3,7 @@ import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentCoreFFI
 import OmnigentPlatform
+import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
 import SwiftUI
@@ -68,7 +69,6 @@ struct IOSRootView: View {
       }
     }
     .shortWindowsStayCompact()
-    .task { await start() }
     .onChange(of: scenePhase, initial: true) { previous, phase in
       // Back from the background: streams reopen and reconcile. A launch, even one that starts
       // in the background to open a link, is not a return; the first connect opens the streams.
@@ -96,6 +96,7 @@ struct IOSRootView: View {
       PhoneAppDelegate.supervision, session: session, selection: $selection,
       scenePhase: scenePhase
     )
+    .task { await start() }
     .focusedSceneValue(\.serverCommands, serverCommandRelay.publish(session.map(serverCommands)))
     #if DEBUG
       // Measurement hooks (docs/performance.md): a session as its deep link opens it (without
@@ -155,7 +156,9 @@ struct IOSRootView: View {
     // Chosen before connecting: the connected app opens with it, however late the core
     // reports the sign-in.
     if isNewWindow, let sessionID = request?.sessionID { selection = .session(sessionID) }
-    if let server {
+    if let server, let url = URL(string: server),
+      !PhoneRelayRoutes.shared.isPaired(serverURL: url)
+    {
       isRestoring = true
       restoringServer = URL(string: server)
       await session.signIn.connectNow(server)

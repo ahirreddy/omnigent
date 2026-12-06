@@ -240,7 +240,7 @@
       #expect(calls.isEmpty)
       try await screen.activate("Scan test code")
       try await screen.activate("pairing.connect")
-      #expect(calls == ["install", server])
+      #expect(calls == ["install"])
     }
   }
 #endif

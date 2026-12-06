@@ -61,6 +61,38 @@ import Testing
     #expect(PhoneRelayRoutes(defaults: defaults).pairedServerURLs.isEmpty)
   }
 
+  @Test func workspacePairingBlocksDirectTransportAndRevokesOldLinks() async throws {
+    let suite = "paired-workspace-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let routes = PhoneRelayRoutes(defaults: defaults)
+    let server = try #require(URL(string: "https://example.test"))
+    func link() throws -> PhoneRelayLink {
+      try PhoneRelayLink(
+        serverURL: server, host: "desk.local", port: 4321,
+        key: PhoneRelayLink.generateKey(), sharesAccount: true)
+    }
+    let original = try link()
+    try routes.install(original)
+    let request = HttpRequest(method: "GET", url: server.absoluteString, headers: [], body: nil)
+    await #expect(
+      throws: TransportError.Offline(
+        message: "Open the paired Mac workspace to use its signed-in session.")
+    ) {
+      _ = try await URLSessionHttpTransport(routes: routes).send(request: request)
+    }
+    let replacement = try link()
+    try routes.install(replacement)
+    let revoked = TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
+    await #expect(throws: revoked) {
+      _ = try await routes.workspaceRequest(.sessions, through: original)
+    }
+    routes.disconnect(serverURL: server)
+    await #expect(throws: revoked) {
+      _ = try await routes.workspaceRequest(.sessions, through: replacement)
+    }
+  }
+
   private func expectDowngradeRejection(_ routes: PhoneRelayRoutes) async throws {
     let tlsRequired = TransportError.Tls(
       message: "This paired server requires a secure connection.")

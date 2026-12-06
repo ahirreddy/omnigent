@@ -6,6 +6,8 @@ public struct PairingSettingsView: View {
   private let isStarting: Bool
   private let sharing: (String?) -> AnyView
   private let servers: [String]
+  @State private var showDirectCode = false
+  private var offersSharing: Bool = true
   @State private var selected: String?
 
   /// Creates the pane.
@@ -13,6 +15,7 @@ public struct PairingSettingsView: View {
   ///   recents).
   public init(servers: [String]) {
     self.init(servers: servers, sharingServer: nil, isStarting: false) { _ in EmptyView() }
+    offersSharing = false
   }
 
   /// Creates the pane with app-owned Mac sharing controls for the selected server.
@@ -51,12 +54,20 @@ public struct PairingSettingsView: View {
           .disabled(isStarting || sharingServer != nil)
           .accessibilityIdentifier("pairing.server-picker")
           if let selected, !isStarting, sharingServer == nil {
-            code(for: selected)
+            if offersSharing {
+              DisclosureGroup(
+                "Connect directly with a separate sign-in", isExpanded: $showDirectCode
+              ) {
+                if showDirectCode { code(for: selected) }
+              }
+            } else {
+              code(for: selected)
+            }
           }
         } header: {
           Text("Pair your iPhone")
         } footer: {
-          if !isStarting, sharingServer == nil {
+          if !offersSharing, !isStarting, sharingServer == nil {
             Text("Scan the direct code with your iPhone to sign in to this server.")
           }
         }

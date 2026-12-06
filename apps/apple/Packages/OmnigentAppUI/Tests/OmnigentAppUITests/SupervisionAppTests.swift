@@ -1,3 +1,5 @@
+import Foundation
+import OmnigentServices
 import OmnigentStores
 import Testing
 import UserNotifications
@@ -35,6 +37,43 @@ struct SupervisionAppTests {
     #expect(registry.connection(for: "https://other.example.com") == nil)
     #expect(registry.serverURLs == [server])
   }
+
+  #if os(macOS)
+    @Test("The paired workspace follows the selected Mac account and expires at disconnect")
+    func macWorkspaceSession() async throws {
+      let registry = SupervisionConnections()
+      let store = try await PreviewData.connectedDemoStore()
+      let account = try #require(store.connectedServer)
+      let source = MacSharedWorkspace(connection: store, account: account)
+      registry.register(store)
+      let server = try #require(URL(string: account.baseUrl))
+      #expect(registry.phoneWorkspace(for: server) != nil)
+      #expect(registry.phoneWorkspace(for: server.appending(path: "other")) == nil)
+      guard case .sessions(let sessions, _) = await source.reply(.sessions) else {
+        Issue.record("Pairing should open the account's session list")
+        return
+      }
+      let first = try #require(sessions.first)
+      _ = await source.reply(.conversation(id: first.id))
+      #expect(store.openConversation(first.id) != nil)
+      _ = store.conversation(first.id)
+      source.releaseConversation()
+      #expect(store.openConversation(first.id) != nil)
+      if let writable = sessions.first(where: { !$0.readOnly }) {
+        #expect(await source.reply(.send(id: writable.id, text: "Paired reply")) == .sent)
+      } else {
+        Issue.record("The demo should have a writable session")
+      }
+      let denied = await source.reply(.send(id: "absent", text: "Hello"))
+      #expect(denied == .unavailable("This session cannot accept this message."))
+      store.disconnect()
+      await store.eventsSentSoFarApplied()
+      #expect(!source.available)
+      #expect(registry.phoneWorkspace(for: server) == nil)
+      #expect(
+        await source.reply(.sessions) == .unavailable("Start sharing again on the signed-in Mac."))
+    }
+  #endif
 
   @Test("Settings lists the asking scene's connection before its sign-in registers it")
   func settingsIncludesScene() async throws {

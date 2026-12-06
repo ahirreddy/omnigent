@@ -8,26 +8,16 @@ is designed here and tracked in [follow-ups.md](follow-ups.md).
 
 ### Connecting through the Mac
 
-On the Mac, open **Settings → Phone**, choose the server, and click **Start Sharing**.
-In the iPhone app, tap **Scan Pairing Code**, scan the code under **Connect through
-this Mac**, and tap **Connect**. Sign in on the phone. The Mac can run Omnigent in
-the background. Stopping sharing or quitting the Mac app closes the phone’s live
-connections. A new sharing session has a new pairing code.
+Open the signed-in workspace on the Mac. In **Settings → Phone**, select that workspace
+and click **Start Sharing**. In Omnigent on the iPhone, choose **Scan Pairing Code**, scan the
+code under **Connect through this Mac**, and tap **Connect**. The session list opens using
+the Mac’s account. Open a session to read its recent conversation and send a text reply.
 
-Keep both devices on the same local network. The phone connects to the Mac using the
-scanned key. The Mac opens a connection to the selected HTTPS server using its own
-network route, including its work VPN. The phone verifies the server certificate
-and uses its own workspace credentials. A fresh browser-based sign-in opens on the
-phone and needs the identity provider to be reachable there.
-
-A workspace can also select a managed HTTPS CONNECT proxy instead. The enforced app preference `phoneRelayHTTPSProxies` is a dictionary keyed
-by the exact canonical HTTPS server origin (including a nondefault port). Each
-value is the HTTPS URL of the proxy authorized for paired phones using that
-server. Proxy certificates must pass macOS trust evaluation. The proxy receives
-a CONNECT request for the selected server and must admit it before the phone can
-exchange data. An interactive proxy login is unsupported. The phone handles the
-server’s TLS and its own workspace sign-in. Existing managed tunnels close when
-the profile revokes or changes their proxy.
+Keep both devices on the same local network and keep Omnigent running on the Mac. Pairing
+authenticates an encrypted connection to the desktop app. The Mac handles session reads
+and sends through its existing signed-in workspace connection, including its VPN route.
+Workspace credentials stay on the Mac. Stopping sharing, signing out or closing the signed-in
+window revokes access. Workspaces that enforce a dedicated phone proxy do not offer account sharing.
 
 ### Actionable notifications
 
@@ -78,38 +68,16 @@ signed in to this server. Open Omnigent to answer." Approve always unlocks first
 
 ### QR pairing
 
-- **Mac:** Settings › Phone shows a QR code for a connected or recent server. It warns when the
-  server is loopback, which the phone can't reach.
-- **iPhone:** the Connect screen has Scan Pairing Code (live QR capture, with a paste
-  field where the camera can't scan). The system Camera also works, because the code uses the
-  `omnigent:` scheme the app registers.
-- **Code format:** `omnigent:pair?v=1&server=<percent-encoded server URL>`. It has no `//`
-  authority, so the `omnigent://` deep-link parsers reject it instead of reading `pair` as a
-  host. Unknown query items are ignored, so v1 readers accept a later token.
-- **Never auto-trusted:** the URL goes through the core's `ServerURLValidator`. The phone shows
-  the host prominently and the full URL, and connects only after the user taps Connect. The code
-  carries no credential, so the phone signs in normally.
-
-### Connect through the Mac
-
-With both devices on the same Wi-Fi or Ethernet LAN, select your HTTPS server in the
-Mac app's **Settings › Phone** and click **Start Sharing**. Use a fully qualified DNS
-name for the server. The iPhone's networking stack can connect directly to IP literals
-and local names even when an application specifies a proxy, so sharing rejects those
-destinations.
-
-On the iPhone, open **Omnigent › Scan Pairing Code**. The scanner starts with the camera
-facing away from the display. Tap **Use Forward Camera** to switch. On iPhone Duo, the
-chosen direction follows the display as you open or close the phone. Scan the Mac's sharing code,
-check the displayed Mac and server, and tap **Connect**. Allow local network access
-when prompted. Sign in on the phone with your own account. The Mac accepts encrypted
-connections authenticated by the scanned key and forwards them only to the selected
-server. The iPhone verifies the server's HTTPS certificate inside that connection.
-
-The pairing key stays in memory. After quitting the iPhone app, scan again to
-reconnect. **Stop Sharing** on the Mac closes active connections and invalidates the
-code. **Disconnect** on the phone keeps that server set to use the Mac.
-**Forget Pairing** lets the phone connect to that server directly again.
+- **Share the Mac account.** Scan the active sharing code with the in-app camera.
+  Tap **Use Forward Camera** to switch cameras. On the Duo the selected direction
+  follows the display as it opens or closes. Confirm the displayed Mac and workspace,
+  and allow local network access if prompted. The key stays in memory. After quitting the
+  phone app or starting a new sharing session on the Mac, scan the current code again.
+- **Connect directly.** Expand **Connect directly with a separate sign-in** on the Mac
+  to show a server-address code. That code opens the normal phone sign-in flow. It is
+  safe to paste and carries no access to the Mac’s account.
+- **Disconnect** on the phone closes its paired workspace. **Stop Sharing** on the Mac
+  invalidates the code for every phone. **Forget Pairing** allows direct connections again.
 
 ## Server half: APNs push (not implemented)
 

@@ -340,9 +340,9 @@ struct SignInControllerTests {
       let first = try await scene(origin)
       let second = try await scene(origin)
       let other = try await scene("https://other.example.com")
-      let controls = controller.actions(for: first)
-      _ = controller.actions(for: second)
-      _ = controller.actions(for: other)
+      let controls = controller.actions(for: first) { _ in }
+      _ = controller.actions(for: second) { _ in }
+      _ = controller.actions(for: other) { _ in }
       controls.forget(origin)
       try await waitUntil("both scenes to disconnect") {
         !first.connection.isSignedIn && !second.connection.isSignedIn

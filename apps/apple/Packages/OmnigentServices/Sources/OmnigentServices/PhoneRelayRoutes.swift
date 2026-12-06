@@ -108,6 +108,35 @@ public final class PhoneRelayRoutes: Sendable {
     return state.withLock { $0.required.contains(origin) && $0.links[origin] == nil }
   }
 
+  /// Admits a paired workspace read or action under the same lock used by Disconnect and Forget.
+  public func workspaceRequest(_ request: PairedWorkspaceRequest, through link: PhoneRelayLink)
+    async throws -> PairedWorkspaceReply
+  {
+    guard let target = try Target(link.serverURL), link.sharesAccount else {
+      throw TransportError.Other(message: "Invalid Mac workspace.")
+    }
+    let id = UUID()
+    let task = try state.withLock { state in
+      guard state.links[target.origin] == link else {
+        throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
+      }
+      let task = Task { try await PairedWorkspaceChannel.request(request, through: link) }
+      state.traffic[target, default: Traffic()].requests[id] = { task.cancel() }
+      return task
+    }
+    defer { state.withLock { $0.traffic[target]?.requests[id] = nil } }
+    let reply = try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+    try Task.checkCancellation()
+    guard state.withLock({ $0.links[target.origin] == link }) else {
+      throw TransportError.Cancelled
+    }
+    return reply
+  }
+
   private func persist(_ origins: Set<String>) {
     defaults.defaults.set(origins.sorted(), forKey: Self.defaultsKey)
   }
@@ -166,6 +195,9 @@ public final class PhoneRelayRoutes: Sendable {
     guard state.required.contains(origin) else { return }
     guard let link = state.links[origin], let port = NWEndpoint.Port(rawValue: link.port) else {
       throw .Offline(message: "Scan the Mac sharing code to reconnect to this server.")
+    }
+    guard !link.sharesAccount else {
+      throw .Offline(message: "Open the paired Mac workspace to use its signed-in session.")
     }
     var proxy = ProxyConfiguration(
       httpCONNECTProxy: .hostPort(host: .init(link.host), port: port), tlsOptions: link.tlsOptions()

@@ -20,6 +20,22 @@
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var policyWatch: Task<Void, Never>?
     @ObservationIgnored private var tunnels: [ObjectIdentifier: PhoneRelayTunnel] = [:]
+    /// A workspace is bound to the exact signed-in connection selected when sharing began.
+    public struct Workspace {
+      let available: @MainActor () -> Bool
+      let handle: @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
+      /// Binds requests and liveness checks to one account.
+      public init(
+        available: @escaping @MainActor () -> Bool,
+        handle: @escaping @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
+      ) {
+        self.available = available
+        self.handle = handle
+      }
+    }
+    @ObservationIgnored private var workspace: Workspace?
+    @ObservationIgnored private var exchanges:
+      [ObjectIdentifier: (NWConnection, Task<Void, Never>)] = [:]
     private let loopback: Bool
     private let gatewayPolicy: (String) throws -> PhoneRelayGateway?
 
@@ -37,11 +53,15 @@
     isolated deinit { stop() }
 
     /// Starts a sharing session with a fresh key, revoking any previous session.
-    /// - Parameter serverURL: The HTTPS service the phone may reach.
+    /// - Parameters:
+    ///   - serverURL: The selected HTTPS workspace.
+    ///   - workspace: The signed-in Mac session exposed by this listener.
     /// - Throws: A pairing or network error if sharing cannot start.
-    public func start(serverURL: URL) throws {
+    public func start(serverURL: URL, workspace: Workspace? = nil) throws {
       stop()
       do {
+        guard workspace?.available() != false else { throw RelayError.signedOut }
+        self.workspace = workspace
         let name: String
         if loopback {
           name = "relay.local"
@@ -52,9 +72,11 @@
           name = host + ".local"
         }
         let provisional = try PhoneRelayLink(
-          serverURL: serverURL, host: name, port: 1, key: PhoneRelayLink.generateKey())
+          serverURL: serverURL, host: name, port: 1, key: PhoneRelayLink.generateKey(),
+          sharesAccount: workspace != nil)
         let target = try PhoneRelayTarget(
           serverURL, loopback: loopback, gatewayPolicy: gatewayPolicy)
+        if workspace != nil, target.gateway != nil { throw RelayError.managedWorkspace }
         watchGateway(target)
         isStarting = true
         deadline = Task { [weak self] in
@@ -115,6 +137,12 @@
       listener?.cancel()
       listener = nil
       interface = nil
+      workspace = nil
+      for (connection, task) in exchanges.values {
+        connection.forceCancel()
+        task.cancel()
+      }
+      exchanges.removeAll()
       let active = tunnels.values
       tunnels.removeAll()
       for tunnel in active { tunnel.stop() }
@@ -133,6 +161,7 @@
         while !Task.isCancelled {
           do { try await Task.sleep(for: .seconds(2)) } catch { return }
           do {
+            if self?.workspace?.available() == false { throw RelayError.signedOut }
             if try target.gatewayIsCurrent() { continue }
             self?.fail(RelayError.gatewayChanged)
           } catch { self?.fail(error) }
@@ -166,7 +195,7 @@
             do {
               self.link = try PhoneRelayLink(
                 serverURL: provisional.serverURL, host: provisional.host, port: port,
-                key: provisional.key)
+                key: provisional.key, sharesAccount: provisional.sharesAccount)
               self.isStarting = false
               self.deadline?.cancel()
               self.deadline = nil
@@ -179,14 +208,51 @@
       }
       listener.newConnectionHandler = { [weak self, weak listener] client in
         MainActor.assumeIsolated {
-          guard let self, let listener, self.listener === listener, self.tunnels.count < 16 else {
+          guard let self, let listener, self.listener === listener,
+            self.tunnels.count + self.exchanges.count < 16
+          else {
             client.cancel()
             return
           }
-          self.startTunnel(client, target: target)
+          if let workspace = self.workspace {
+            self.serve(client, workspace: workspace, target: target)
+          } else {
+            self.startTunnel(client, target: target)
+          }
         }
       }
       listener.start(queue: .main)
+    }
+
+    private func serve(_ client: NWConnection, workspace: Workspace, target: PhoneRelayTarget) {
+      let id = ObjectIdentifier(client)
+      client.start(queue: PairedWorkspaceChannel.queue)
+      let task = Task { [weak self] in
+        let deadline = Task {
+          do { try await Task.sleep(for: .seconds(30)) } catch { return }
+          client.forceCancel()
+        }
+        defer {
+          deadline.cancel()
+          client.cancel()
+          self?.exchanges[id] = nil
+        }
+        do {
+          let request = try await PairedWorkspaceChannel.read(
+            PairedWorkspaceRequest.self, from: client, limit: PairedWorkspaceChannel.requestLimit)
+          try Task.checkCancellation()
+          guard workspace.available(), try target.gatewayIsCurrent() else { return }
+          let reply = await workspace.handle(request)
+          try Task.checkCancellation()
+          guard workspace.available(), try target.gatewayIsCurrent() else { return }
+          try await PairedWorkspaceChannel.write(
+            reply, to: client, limit: PairedWorkspaceChannel.replyLimit)
+        } catch {
+          // A malformed frame, failed handshake or cancelled exchange ends only this connection.
+          client.forceCancel()
+        }
+      }
+      exchanges[id] = (client, task)
     }
 
     private func startTunnel(
@@ -204,10 +270,12 @@
 
   enum RelayError: LocalizedError, Equatable {
     case noLAN, serverUnreachable, invalidOrigin, invalidGateway, gatewayDenied,
-      gatewayChanged
+      gatewayChanged, signedOut, managedWorkspace
 
     var errorDescription: String? {
       switch self {
+      case .signedOut: "Sign in on this Mac and start sharing again."
+      case .managedWorkspace: "This workspace requires the managed phone proxy."
       case .noLAN: "Connect this Mac to Wi-Fi or Ethernet and turn on phone sharing again."
       case .serverUnreachable:
         "This Mac could not reach the selected server. Check the Mac’s connection and VPN."

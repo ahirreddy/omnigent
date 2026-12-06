@@ -9,6 +9,10 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
 {
   /// Identifies the sharing protocol in camera input.
   public static let qrPrefix = "Omnigent Phone Relay 1 "
+  /// A signed-in workspace is a distinct protocol from the network-only relay.
+  public static let workspacePrefix = "Omnigent Paired Workspace 1 "
+  /// Opens the Mac’s signed-in workspace when set.
+  public let sharesAccount: Bool
   /// The configured upstream, including its application path.
   public let serverURL: URL
   /// The Mac's address on the local network.
@@ -47,24 +51,29 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
   }
 
   /// Creates a camera offer for an eligible server and a local listener.
-  public init(serverURL: URL, host: String, port: UInt16, key: Data) throws {
+  public init(serverURL: URL, host: String, port: UInt16, key: Data, sharesAccount: Bool = false)
+    throws
+  {
     guard Self.supportsUpstream(serverURL) else { throw LinkError.unsupportedServer }
     guard port != 0, key.count == 32, Self.isLANHost(host) else { throw LinkError.invalidLink }
+    self.sharesAccount = sharesAccount
     self.serverURL = serverURL
     self.host = host
     self.port = port
     self.key = key
     let data = try JSONEncoder().encode(
       Payload(server: serverURL.absoluteString, host: host, port: port, key: key))
-    let text = Self.qrPrefix + data.base64EncodedString()
+    let text = (sharesAccount ? Self.workspacePrefix : Self.qrPrefix) + data.base64EncodedString()
     guard text.utf8.count <= 2048 else { throw LinkError.invalidLink }
     qrText = text
   }
 
   /// Decodes and validates a camera scan before the phone offers to connect.
   public init(scanned: String) throws {
-    guard scanned.utf8.count <= 2048, scanned.hasPrefix(Self.qrPrefix),
-      let data = Data(base64Encoded: String(scanned.dropFirst(Self.qrPrefix.count)))
+    let shared = scanned.hasPrefix(Self.workspacePrefix)
+    let prefix = shared ? Self.workspacePrefix : Self.qrPrefix
+    guard scanned.utf8.count <= 2048, scanned.hasPrefix(prefix),
+      let data = Data(base64Encoded: String(scanned.dropFirst(prefix.count)))
     else { throw LinkError.invalidLink }
     let payload: Payload
     do {
@@ -75,13 +84,15 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     guard let url = URL(string: payload.server, encodingInvalidCharacters: false) else {
       throw LinkError.invalidLink
     }
-    try self.init(serverURL: url, host: payload.host, port: payload.port, key: payload.key)
+    try self.init(
+      serverURL: url, host: payload.host, port: payload.port, key: payload.key,
+      sharesAccount: shared)
   }
 
   /// Compares both endpoints and the sharing session key.
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.serverURL == rhs.serverURL && lhs.host == rhs.host && lhs.port == rhs.port
-      && lhs.key == rhs.key
+      && lhs.key == rhs.key && lhs.sharesAccount == rhs.sharesAccount
   }
 
   /// URLSession can bypass explicit proxies for local names and IP literals.
@@ -141,9 +152,10 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     else { return tls }
     sec_protocol_options_append_tls_ciphersuite(options, suite)
     let psk = unsafe key.withUnsafeBytes { unsafe DispatchData(bytes: $0) }
-    let identity = unsafe Data("omnigent-phone-v1".utf8).withUnsafeBytes {
-      unsafe DispatchData(bytes: $0)
-    }
+    let identity = unsafe Data((sharesAccount ? "omnigent-workspace-v1" : "omnigent-phone-v1").utf8)
+      .withUnsafeBytes {
+        unsafe DispatchData(bytes: $0)
+      }
     sec_protocol_options_add_pre_shared_key(
       options, psk as __DispatchData, identity as __DispatchData)
     return tls
