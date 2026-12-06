@@ -124,17 +124,7 @@ public final class PhoneRelayRoutes: Sendable {
       state.traffic[target, default: Traffic()].requests[id] = { task.cancel() }
       return task
     }
-    defer { state.withLock { $0.traffic[target]?.requests[id] = nil } }
-    let reply = try await withTaskCancellationHandler {
-      try await task.value
-    } onCancel: {
-      task.cancel()
-    }
-    try Task.checkCancellation()
-    guard state.withLock({ $0.links[target.origin] == link }) else {
-      throw TransportError.Cancelled
-    }
-    return reply
+    return try await result(of: task, for: target, id: id)
   }
 
   private func persist(_ origins: Set<String>) {
@@ -229,20 +219,24 @@ public final class PhoneRelayRoutes: Sendable {
       let task = Task {
         defer { withExtendedLifetime(pool) {} }
         try Task.checkCancellation()
-        let result = try await operation(pool.session)
-        try Task.checkCancellation()
-        return result
+        return try await operation(pool.session)
       }
       state.traffic[target, default: Traffic()].requests[id] = { task.cancel() }
       return task
     }
+    return try await result(of: task, for: target, id: id)
+  }
+
+  private func result<Value: Sendable>(
+    of task: Task<Value, any Error>, for target: Target, id: UUID
+  ) async throws -> Value {
     defer { state.withLock { $0.traffic[target]?.requests[id] = nil } }
     let result = try await withTaskCancellationHandler {
       try await task.value
     } onCancel: {
       task.cancel()
     }
-    // Revocation can race a completed URLSession task whose result is awaiting delivery.
+    // Rescanning even the same code retires requests admitted under its previous installation.
     guard state.withLock({ $0.traffic[target]?.requests[id] != nil }) else {
       throw CancellationError()
     }
