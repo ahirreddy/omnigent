@@ -190,6 +190,7 @@ private struct TranscriptStackColumn: ViewModifier {
 /// Bounds content to the configured width with the gutter, centered in the available space.
 struct TranscriptColumn: ViewModifier {
   @Environment(\.layoutWidth) private var layoutWidth
+  @Environment(\.hasDeviceHinge) private var hasHinge
   @Environment(\.transcriptAppearance) private var appearance
   private let size = CLIFontSize()
 
@@ -212,7 +213,7 @@ struct TranscriptColumn: ViewModifier {
     if appearance.isCLI {
       return CLIMetrics.gutter(points: size.points, layoutWidth: layoutWidth)
     }
-    return layoutWidth == .compact ? Theme.Spacing.compactGutter : Theme.Spacing.gutter
+    return Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
   }
 }
 

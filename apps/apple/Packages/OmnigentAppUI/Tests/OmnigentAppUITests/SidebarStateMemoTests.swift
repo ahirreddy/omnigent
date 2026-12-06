@@ -90,6 +90,21 @@ struct SidebarStateMemoTests {
     }
   }
 
+  @Test("Detecting a hinge adds the project directory to an already cached grouped sidebar")
+  func projectDirectoryChanges() {
+    let list = SidebarBenchmarks.list(8)
+    let memo = SidebarStateMemo()
+    let display = SessionDisplayOptions(groupBy: .status)
+    func directory(_ available: Bool) -> [SessionProject] {
+      memo.state(list: list, display: display, server: nil, hasProjectDirectory: available).projects
+    }
+    #expect(directory(false).isEmpty)
+    #expect(!directory(true).isEmpty)
+    #expect(!directory(true).isEmpty)
+    #expect(memo.builds == 2)
+    #expect(directory(false).isEmpty)
+  }
+
   @Test("The list's reader is told when a row moves, not when a session says something new")
   func readerIsToldOfMoves() {
     let list = SidebarBenchmarks.list(8)

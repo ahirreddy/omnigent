@@ -15,6 +15,7 @@
     private(set) var style: MessageTextStyle?
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.compact
+    private(set) var hasHinge = false
     private(set) var locale = Locale.current
     private(set) var layoutDirection = LayoutDirection.leftToRight
     private(set) var maxWidth = Theme.transcriptWidth
@@ -86,7 +87,8 @@
       guard
         readerChanged || style != self.style || cli != self.cli || isEnabled != self.isEnabled
           || wrapsCode != self.wrapsCode
-          || values.layoutWidth != layoutWidth || values.layoutDirection != layoutDirection
+          || values.layoutWidth != layoutWidth || values.hasDeviceHinge != hasHinge
+          || values.layoutDirection != layoutDirection
           || values.locale != locale || maxWidth != self.maxWidth
           || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
           || (values.conversationActions.openAttachment != nil) != canOpenAttachments
@@ -100,6 +102,7 @@
       self.isEnabled = isEnabled
       self.wrapsCode = wrapsCode
       layoutWidth = values.layoutWidth
+      hasHinge = values.hasDeviceHinge
       layoutDirection = values.layoutDirection
       locale = values.locale
       (self.maxWidth, promptCommands) = (maxWidth, values.promptCommands)
@@ -126,7 +129,8 @@
 
     /// Where a row `width` wide puts its message's column.
     func metrics(width: CGFloat) -> TranscriptTableTextMetrics {
-      TranscriptTableTextMetrics(width: width, layoutWidth: layoutWidth, maxWidth: maxWidth)
+      TranscriptTableTextMetrics(
+        width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, hasHinge: hasHinge)
     }
 
   }

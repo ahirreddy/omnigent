@@ -25,11 +25,12 @@ enum SidebarAdapter {
   ///   - sorts: How Pinned and each project sort their sessions.
   ///   - server: The connected server, offered in the server switcher.
   ///   - servers: Other servers the switcher offers.
+  ///   - hasProjectDirectory: The shell offers projects separately from the grouped session list.
   /// - Returns: The state.
   static func state(
     list: SessionListStore, display: SessionDisplayOptions,
     sorts: SessionGroupSorts = SessionGroupSorts(), server: ConnectedServer?,
-    servers: [ServerChoice] = []
+    servers: [ServerChoice] = [], hasProjectDirectory: Bool = false
   ) -> SidebarViewState {
     let contents = list.contents
     let badges = counts(contents.totals)
@@ -38,7 +39,7 @@ enum SidebarAdapter {
     let layout = layout(
       sessions: contents.visible, projects: list.projects, display: display,
       members: list.members, isOwned: list.isOwned,
-      manualOrder: list.projectSortMode == .manual)
+      manualOrder: list.projectSortMode == .manual, hasProjectDirectory: hasProjectDirectory)
     let idle = SessionAttention(state: .idle, requests: 0)
     let listState = SessionListViewState(
       sessions: layout.sessions.map {
@@ -185,9 +186,7 @@ extension SidebarAdapter {
     return result
   }
 
-  /// The sessions and folders the sidebar shows, as the web builds them: pins always show,
-  /// folders hold the viewer's own unpinned sessions (only on the default grouping), and the
-  /// Show choice scopes the rest (My sessions, Shared sessions).
+  /// Pins always show. Folders hold the viewer's unpinned sessions, and Show scopes the rest.
   /// - Parameters:
   ///   - sessions: The core-filtered sessions, in display order.
   ///   - projects: The caller's projects.
@@ -195,16 +194,18 @@ extension SidebarAdapter {
   ///   - members: Groups sessions into `projects` (the core's `projectMembers`).
   ///   - isOwned: Whether the viewer owns a session.
   ///   - manualOrder: The folders follow the caller's order rather than their names.
+  ///   - hasProjectDirectory: List folders independently of how sessions are grouped.
   /// - Returns: The sessions to list and the folders.
   static func layout(
     sessions: [OmnigentCoreFFI.SessionSummary], projects: [ProjectSummary],
     display: SessionDisplayOptions,
     members: ([OmnigentCoreFFI.SessionSummary]) -> [[String]],
-    isOwned: (OmnigentCoreFFI.SessionSummary) -> Bool, manualOrder: Bool = false
+    isOwned: (OmnigentCoreFFI.SessionSummary) -> Bool, manualOrder: Bool = false,
+    hasProjectDirectory: Bool = false
   ) -> (sessions: [OmnigentCoreFFI.SessionSummary], projects: [SessionProject]) {
     let pinned = shownPinned(sessions)
     var folders: [SessionProject] = []
-    if display.groupBy == .default {
+    if display.groupBy == .default || hasProjectDirectory {
       let groups = members(sessions.filter { !pinned.contains($0.id) })
       folders = zip(projects, groups).map { project, ids in
         SessionProject(
@@ -218,7 +219,7 @@ extension SidebarAdapter {
           manualOrder: manualOrder)
       }
     }
-    let filed = Set(folders.flatMap(\.sessionIds))
+    let filed = display.groupBy == .default ? Set(folders.flatMap(\.sessionIds)) : []
     let shown = sessions.filter { session in
       if pinned.contains(session.id) || filed.contains(session.id) { return true }
       switch display.show {

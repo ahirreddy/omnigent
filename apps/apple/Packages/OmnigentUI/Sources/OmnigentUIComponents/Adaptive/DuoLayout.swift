@@ -43,16 +43,40 @@ nonisolated public enum HingePosture: Equatable, Sendable {
 }
 
 extension EnvironmentValues {
-  /// The posture reported to the nearest ``DuoLayout``.
+  /// The hinge posture of the display hosting this view.
   @Entry public var hingePosture: HingePosture = .unavailable
 }
 
 #if os(iOS)
+  extension View {
+    /// Makes the window's hinge posture available to its layout and appearance preferences.
+    @ViewBuilder public func trackingHingePosture() -> some View {
+      if #available(iOS 27.1, *) {
+        modifier(HingePostureReader())
+      } else {
+        self
+      }
+    }
+  }
+
+  @available(iOS 27.1, *)
+  private struct HingePostureReader: ViewModifier {
+    @State private var posture: HingePosture = .unavailable
+
+    func body(content: Content) -> some View {
+      content.environment(\.hingePosture, posture)
+        .onHingeChange { _, context in
+          // Switching displays can briefly detach the view from its hinge.
+          let next = HingePosture(context.hinge)
+          if next != .unavailable { posture = next }
+        }
+    }
+  }
+
   @available(iOS 27.1, *)
   private struct HingeAwareArrangement<Primary: View, Secondary: View>: View {
     let primary: Primary
     let secondary: Secondary
-    @State private var posture: HingePosture = .unavailable
 
     var body: some View {
       ArrangementView {
@@ -61,10 +85,7 @@ extension EnvironmentValues {
         secondary
       }
       .arrangementViewStyle(.automatic)
-      .environment(\.hingePosture, posture)
-      .onHingeChange { _, newContext in
-        posture = HingePosture(newContext.hinge)
-      }
+      .trackingHingePosture()
     }
   }
 

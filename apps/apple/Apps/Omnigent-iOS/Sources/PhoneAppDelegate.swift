@@ -14,7 +14,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     Self.supervision.lastServerURL = {
-      UserDefaults.standard.string(forKey: IOSRootView.lastServerKey)
+      IOSRootView.isDemoLaunch
+        ? nil : UserDefaults.standard.string(forKey: IOSRootView.lastServerKey)
     }
     Self.supervision.install()
     #if DEBUG

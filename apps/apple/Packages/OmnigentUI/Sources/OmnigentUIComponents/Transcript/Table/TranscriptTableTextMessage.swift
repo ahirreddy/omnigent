@@ -253,15 +253,17 @@
     /// The column's leading edge and width in the cell.
     var columnX: CGFloat
     var columnWidth: CGFloat
+    let hasHinge: Bool
 
     /// The column in a cell `width` wide. A column narrower than its limit snaps down to a
     /// multiple of `snap` (0 for none), so a width dragged a point at a time lays text out only
     /// now and then; one with room for `ceiling` takes exactly that.
     init(
       width: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat, snap: CGFloat = 0,
-      ceiling: CGFloat = .infinity
+      ceiling: CGFloat = .infinity, hasHinge: Bool = false
     ) {
-      let gutter = layoutWidth == .compact ? Theme.Spacing.compactGutter : Theme.Spacing.gutter
+      self.hasHinge = hasHinge
+      let gutter = Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
       let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
       var columnWidth = max(0, min(limit, width - 2 * gutter))
       if columnWidth >= ceiling {
@@ -291,7 +293,9 @@
     /// The width a user's prompt may lay out at inside its bubble, beside an avatar or not.
     func promptWidth(_ layoutWidth: LayoutWidth, besideAvatar: Bool = false) -> CGFloat {
       let lane = besideAvatar ? Self.avatarLane : 0
-      let bubble = min(Theme.userMessageWidth, columnWidth - Self.bubbleLead(layoutWidth) - lane)
+      let bubble = min(
+        hasHinge ? .infinity : Theme.userMessageWidth,
+        columnWidth - Self.bubbleLead(layoutWidth) - lane)
       return max(0, bubble - 2 * Theme.Spacing.large)
     }
   }

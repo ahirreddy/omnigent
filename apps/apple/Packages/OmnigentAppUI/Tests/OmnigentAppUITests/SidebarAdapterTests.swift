@@ -57,6 +57,13 @@ struct SidebarAdapterTests {
       sessions: sessions, projects: projects,
       display: SessionDisplayOptions(groupBy: .status), members: members, isOwned: isOwned)
     #expect(grouped.projects.isEmpty)
+    // The phone directory keeps the folders while the grouped list still respects its scope.
+    let directory = SidebarAdapter.layout(
+      sessions: sessions, projects: projects,
+      display: SessionDisplayOptions(show: .shared, groupBy: .status), members: members,
+      isOwned: isOwned, hasProjectDirectory: true)
+    #expect(directory.projects == folders)
+    #expect(directory.sessions.map(\.id) == ["pin", "theirs"])
   }
 
   @Test("Unfiled automation runs join the automation folder, a placeholder until it exists")

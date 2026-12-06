@@ -86,10 +86,14 @@ public final class TranscriptPreferences {
   }
 
   /// The content width for `style`: the stored choice or the style's default.
-  /// - Parameter style: A transcript style.
+  /// - Parameters:
+  ///   - style: A transcript style.
+  ///   - hasHinge: Whether the device uses its full pane for the default chat width.
   /// - Returns: The width.
-  public func contentWidth(for style: TranscriptStyle) -> TranscriptContentWidth {
-    widths[style] ?? .defaultValue(for: style)
+  public func contentWidth(for style: TranscriptStyle, hasHinge: Bool = false)
+    -> TranscriptContentWidth
+  {
+    widths[style] ?? (hasHinge ? .edgeToEdge : .defaultValue(for: style))
   }
 
   /// Stores the content width for `style`.
@@ -130,12 +134,16 @@ public final class TranscriptPreferences {
   }
 
   /// The appearance to render with, optionally with a window's own style.
-  /// - Parameter override: A per-window style; the stored style when `nil`.
+  /// - Parameters:
+  ///   - override: A per-window style; the stored style when `nil`.
+  ///   - hasHinge: Whether the device has a hinge.
   /// - Returns: The resolved appearance.
-  public func appearance(style override: TranscriptStyle? = nil) -> TranscriptAppearance {
+  public func appearance(style override: TranscriptStyle? = nil, hasHinge: Bool = false)
+    -> TranscriptAppearance
+  {
     let style = override ?? style
     return TranscriptAppearance(
-      style: style, contentWidth: contentWidth(for: style),
+      style: style, contentWidth: contentWidth(for: style, hasHinge: hasHinge),
       outputRendering: outputRendering(for: style), fontSize: fontSize,
       chatFontSize: chatFontSize)
   }

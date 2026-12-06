@@ -5,6 +5,7 @@ public import SwiftUI
 /// for that style, and the CLI font size or the chat text size.
 public struct TranscriptSettingsSection: View {
   @Bindable private var preferences: TranscriptPreferences
+  @Environment(\.hasDeviceHinge) private var hasHinge
 
   /// Creates the section.
   /// - Parameter preferences: The device's transcript preferences.
@@ -26,7 +27,12 @@ public struct TranscriptSettingsSection: View {
       }
       .accessibilityIdentifier("settings.output-rendering")
       .settingsSearchAnchor("settings.output-rendering")
-      Picker("Content width", selection: $preferences.contentWidth) {
+      Picker(
+        "Content width",
+        selection: Binding(
+          get: { preferences.contentWidth(for: preferences.style, hasHinge: hasHinge) },
+          set: { preferences.contentWidth = $0 })
+      ) {
         ForEach(TranscriptContentWidth.allCases) { Text($0.title).tag($0) }
       }
       .accessibilityIdentifier("settings.content-width")
@@ -87,18 +93,22 @@ public final class TranscriptWindowControls: Equatable {
   /// The device preferences (output rendering, width).
   public let preferences: TranscriptPreferences
   let window: TranscriptWindowStyleStore
+  let hasHinge: Bool
 
   /// Creates the controls.
   /// - Parameters:
   ///   - style: The window's style.
   ///   - preferences: The device preferences.
   ///   - window: The window's style store.
+  ///   - hasHinge: Whether the device has a hinge.
   init(
-    style: TranscriptStyle, preferences: TranscriptPreferences, window: TranscriptWindowStyleStore
+    style: TranscriptStyle, preferences: TranscriptPreferences, window: TranscriptWindowStyleStore,
+    hasHinge: Bool = false
   ) {
     self.style = style
     self.preferences = preferences
     self.window = window
+    self.hasHinge = hasHinge
   }
 
   /// Changes the active transcript style by the requested number of points.
@@ -132,6 +142,7 @@ public final class TranscriptWindowControls: Equatable {
   /// Equal when they show the same style for the same window and preferences.
   public static func == (lhs: TranscriptWindowControls, rhs: TranscriptWindowControls) -> Bool {
     lhs.style == rhs.style && lhs.preferences === rhs.preferences && lhs.window === rhs.window
+      && lhs.hasHinge == rhs.hasHinge
   }
 }
 
@@ -166,16 +177,17 @@ extension View {
 
 private struct TranscriptAppearanceHost: ViewModifier {
   let preferences: TranscriptPreferences
+  @Environment(\.hasDeviceHinge) private var hasHinge
   /// The window's style; empty follows the device setting.
   @SceneStorage("omnigent.transcript-style") private var windowStyle = ""
   @State private var store = TranscriptWindowStyleStore()
 
   func body(content: Content) -> some View {
     let override = TranscriptStyle(rawValue: windowStyle)
-    let appearance = preferences.appearance(style: override)
+    let appearance = preferences.appearance(style: override, hasHinge: hasHinge)
     store.storage = $windowStyle
     let controls = TranscriptWindowControls(
-      style: appearance.style, preferences: preferences, window: store)
+      style: appearance.style, preferences: preferences, window: store, hasHinge: hasHinge)
     return
       content
       .transcriptAppearance(appearance)
@@ -227,7 +239,7 @@ struct TranscriptMenuItems: View {
     Picker(
       "Content Width",
       selection: Binding(
-        get: { window.preferences.contentWidth(for: window.style) },
+        get: { window.preferences.contentWidth(for: window.style, hasHinge: window.hasHinge) },
         set: { window.preferences.setContentWidth($0, for: window.style) })
     ) {
       ForEach(TranscriptContentWidth.allCases) { Text($0.title).tag($0) }

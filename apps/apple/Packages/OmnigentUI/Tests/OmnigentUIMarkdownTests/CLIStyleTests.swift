@@ -15,13 +15,12 @@ struct CLIStyleTests {
 
   // MARK: Preferences
 
-  @Test(
-    "defaults: chat style, reading width and rich output for chat, edge to edge and styled for CLI"
-  )
+  @Test("Chat uses the phone's pane width or a reading column. CLI always uses the pane width")
   func preferenceDefaults() throws {
     let preferences = TranscriptPreferences(defaults: try scratchDefaults())
     #expect(preferences.style == .chat)
-    #expect(preferences.contentWidth(for: .chat) == .reading)
+    #expect(preferences.appearance(style: .chat).contentWidth == .reading)
+    #expect(preferences.appearance(style: .chat, hasHinge: true).contentWidth == .edgeToEdge)
     #expect(preferences.contentWidth(for: .cli) == .edgeToEdge)
     #expect(preferences.outputRendering(for: .chat) == .rich)
     #expect(preferences.outputRendering(for: .cli) == .styled)
@@ -36,6 +35,7 @@ struct CLIStyleTests {
     preferences.style = .cli
     preferences.outputRendering = .styled
     preferences.contentWidth = .wide
+    preferences.setContentWidth(.reading, for: .chat)
     preferences.setOutputRendering(.plain, for: .chat)
     preferences.fontSize = 15
     #expect(defaults.string(forKey: TranscriptPreferences.styleKey) == "cli")
@@ -48,6 +48,7 @@ struct CLIStyleTests {
     #expect(reloaded.contentWidth == .wide)
     #expect(reloaded.outputRendering(for: .chat) == .plain)
     #expect(reloaded.contentWidth(for: .chat) == .reading)
+    #expect(reloaded.appearance(style: .chat, hasHinge: true).contentWidth == .reading)
     #expect(reloaded.fontSize == 15)
     #expect(
       reloaded.appearance(style: .chat)

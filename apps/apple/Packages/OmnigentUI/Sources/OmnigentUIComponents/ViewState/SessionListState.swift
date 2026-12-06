@@ -56,6 +56,8 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable {
   public var family: SessionFamilyInfo?
   /// The automation whose runs start from a copy of it; deleting the session deletes it too.
   public var automationSourceID: String?
+  /// A session created by running an automation.
+  public var isAutomationRun = false
   /// The caller muted it: no unread, badge or notifications for them.
   public var isMuted = false
   /// This session inherits the mute from its project.

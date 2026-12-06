@@ -1,0 +1,92 @@
+#if os(iOS)
+  import Observation
+  import OmnigentViewTesting
+  import SwiftUI
+  import Testing
+  import UIKit
+
+  @testable import OmnigentUIComponents
+
+  @MainActor
+  @Suite("Workspace navigation across phone displays", .serialized)
+  struct PhoneWorkspaceShellTests {
+    @MainActor @Observable final class Display {
+      var posture: HingePosture = .closed
+      var size = CGSize(width: 375, height: 680)
+      let toggle = SidebarToggle()
+    }
+
+    private struct DraftField: UIViewRepresentable {
+      func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.accessibilityIdentifier = "workspace-draft"
+        return field
+      }
+
+      func updateUIView(_ field: UITextField, context: Context) {}
+
+      func sizeThatFits(
+        _ proposal: ProposedViewSize, uiView: UITextField, context: Context
+      ) -> CGSize? {
+        proposal.width.map { CGSize(width: $0, height: 44) }
+      }
+    }
+
+    private struct Workspace: View {
+      let display: Display
+
+      var body: some View {
+        AppShell(
+          sidebar: SidebarSamples.empty, selection: .constant(.session("example")),
+          searchText: .constant(""), actions: SidebarActions(sessions: SessionListActions())
+        ) { _ in
+          DraftField()
+        }
+        .environment(\.sidebarToggle, display.toggle)
+        .environment(\.hingePosture, display.posture)
+        .transaction { $0.disablesAnimations = true }
+        .frame(width: display.size.width, height: display.size.height)
+      }
+    }
+
+    @Test("The native draft survives folded, portrait, and landscape workspace layouts")
+    func draftSurvivesLayoutChanges() async throws {
+      let display = Display()
+      let window = try InProcessWindow(Workspace(display: display), width: 960, height: 960)
+      defer { window.close() }
+      window.window.windowScene = try #require(
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+      window.window.makeKeyAndVisible()
+      await window.settle()
+      let draft = try #require(
+        window.views(UITextField.self).first { $0.accessibilityIdentifier == "workspace-draft" })
+      draft.text = "Unsent draft"
+      let foldedWidth = draft.bounds.width
+      let foldedOrigin = draft.convert(draft.bounds, to: window.window).minX
+      display.toggle()
+      await window.settle(.milliseconds(350))
+      let revealedOrigin = draft.convert(draft.bounds, to: window.window).minX
+      #expect(abs(revealedOrigin - foldedOrigin) > foldedWidth / 2)
+      display.toggle()
+      await window.settle(.milliseconds(350))
+
+      display.posture = .fullyOpen
+      display.size = CGSize(width: 669, height: 951)
+      await window.settle(.milliseconds(350))
+      let portraitWidth = draft.bounds.width
+      #expect(portraitWidth > foldedWidth)
+      display.toggle()
+      await window.settle(.milliseconds(350))
+      #expect(abs(draft.bounds.width - portraitWidth) < 1)
+
+      display.size = CGSize(width: 951, height: 669)
+      await window.settle(.milliseconds(350))
+      let columnsWidth = draft.bounds.width
+      display.toggle()
+      await window.settle(.milliseconds(350))
+      #expect(draft.bounds.width - columnsWidth > 200)
+      #expect(window.views(UITextField.self).contains { $0 === draft })
+      #expect(draft.text == "Unsent draft")
+    }
+  }
+#endif

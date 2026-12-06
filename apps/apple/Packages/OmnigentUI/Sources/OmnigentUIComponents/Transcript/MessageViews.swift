@@ -39,6 +39,7 @@ struct MessageRowView: View, Equatable {
   let decoration: MessageDecoration
 
   @Environment(\.layoutWidth) private var layoutWidth
+  @Environment(\.hasDeviceHinge) private var hasHinge
   @Environment(\.conversationActions) private var actions
   @FocusState private var actionsFocused: Bool
   /// Where a message from another session keeps whether it is open.
@@ -76,7 +77,7 @@ struct MessageRowView: View, Equatable {
             in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
           )
           .opacity(row.awaitingAgentSince == nil ? 1 : 0.7)
-          .frame(maxWidth: Theme.userMessageWidth, alignment: .trailing)
+          .frame(maxWidth: hasHinge ? .infinity : Theme.userMessageWidth, alignment: .trailing)
           .fixedSize(horizontal: false, vertical: true)
         if decoration.showsAvatar, let author = row.author {
           AuthorAvatar(name: author)

@@ -17,6 +17,7 @@ public struct SessionChrome {
   let showsInspector: Binding<Bool>
   let inspectorTab: Binding<InspectorTab>
   let fork: Binding<ForkViewState?>
+  var harnessMenus: SessionHarnessMenus?
 
   /// Creates the chrome.
   /// - Parameters:
@@ -136,6 +137,8 @@ struct SessionChromeParts: ViewModifier {
   @State private var noPanel = false
   @State private var noTab = InspectorTab.files
   @Environment(\.layoutWidth) private var layoutWidth
+  @Environment(\.hasDeviceHinge) private var hasHinge
+  @Environment(\.usesVerticalSessionToolbar) private var usesVerticalSessionToolbar
   @Environment(\.transcriptWindow) private var transcriptWindow
   @Environment(\.openAppearanceSettings) private var openAppearanceSettings
   @Environment(\.tabsInTitlebar) private var tabsInTitlebar
@@ -147,7 +150,7 @@ struct SessionChromeParts: ViewModifier {
   @AppStorage("omnigent:session-overview-docked") private var savedOverview = "open"
 
   private var dockedOverview: Binding<Bool>? {
-    guard offersOverview, let chrome, chrome.mode.wrappedValue == .chat,
+    guard offersOverview, !hasHinge, let chrome, chrome.mode.wrappedValue == .chat,
       !(panelShown ?? chrome.showsInspector).wrappedValue, !prompts.showsExecutionLogs,
       overviewSpace?.isWide == true
     else { return nil }
@@ -242,21 +245,27 @@ struct SessionChromeParts: ViewModifier {
   private func toolbarItems(_ chrome: SessionChrome) -> ConversationToolbarItems {
     ConversationToolbarItems(
       state: chrome.state, extras: chrome.extras, offersTerminal: offersTerminal(chrome),
-      tabsInTitlebar: tabsInTitlebar, isRegular: layoutWidth == .regular,
+      tabsInTitlebar: tabsInTitlebar, isRegular: layoutWidth == .regular, hasHinge: hasHinge,
+      usesVerticalSessionToolbar: usesVerticalSessionToolbar, harnessMenus: chrome.harnessMenus,
       tabCarriesViewSwitch: tabCarriesViewSwitch, mode: chrome.mode,
       showsInspector: chrome.showsInspector, dockedOverview: dockedOverview, showsInfo: $showsInfo,
       showShare: { prompts.showsShare = true }, titleMenu: AnyView(titleMenu(chrome)))
   }
 
-  private func windowTitle(_ chrome: SessionChrome) -> some View {
-    SessionWindowTitle(state: chrome.state).toolbarTitleMenu { titleMenu(chrome) }
+  @ViewBuilder private func windowTitle(_ chrome: SessionChrome) -> some View {
+    let title = SessionWindowTitle(state: chrome.state)
+    if hasHinge {
+      title
+    } else {
+      title.toolbarTitleMenu { titleMenu(chrome) }
+    }
   }
 
   @ViewBuilder
   private func titleMenu(_ chrome: SessionChrome) -> some View {
     let state = chrome.state
     // Where the tab carries the switch, the menu has it too: the strip can fold away.
-    if offersTerminal(chrome), layoutWidth == .compact || tabCarriesViewSwitch {
+    if offersTerminal(chrome), hasHinge || layoutWidth == .compact || tabCarriesViewSwitch {
       CompactViewModeItems(mode: chrome.mode)
     }
     if let summary = state.summary {
@@ -297,7 +306,7 @@ struct SessionChromeParts: ViewModifier {
         Button("Go to Creating Session", systemImage: "arrow.up.backward") { open(creator.id) }
       }
     }
-    if layoutWidth == .compact {
+    if hasHinge || layoutWidth == .compact {
       CompactPanelItems(labels: InspectorTabLabels(state: state, slots: chrome.extras.slots)) {
         chrome.showPanel($0)
       }

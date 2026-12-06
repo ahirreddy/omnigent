@@ -6,8 +6,7 @@ import OmnigentStores
 public import OmnigentUIComponents
 public import SwiftUI
 
-/// The signed-in app for one server: the web's two-column shell (`AppShell`: sidebar and detail,
-/// with the session's right panel as the detail's inspector), collapsing to a stack on iPhone.
+/// The signed-in server's adaptive sidebar, detail and inspector.
 ///
 /// Tabs are scoped per session (``SessionTabGroups``): selecting a session in the sidebar shows its
 /// tabs (primary chat, side chats, terminals, browser pages) in the strip, as it left them, and a
@@ -27,6 +26,7 @@ public struct ConnectedServerView: View {
 
   @State private var sidebar = SidebarModel()
   @State private var sidebarMemo = SidebarStateMemo()
+  @Environment(\.hingePosture) private var hingePosture
   /// UI tests and screenshots pass `-OmnigentShowTabOverview` to open it at launch.
   @State private var showsTabOverview = ProcessInfo.processInfo.arguments.contains(
     "-OmnigentShowTabOverview")
@@ -176,7 +176,7 @@ public struct ConnectedServerView: View {
         ? sidebar.display : SessionDisplayOptions(show: sidebar.display.show),
       savedFilters: savedFilters,
       sorts: sidebar.groupSorts.sorts(for: groupSortAccount), server: connection.connectedServer,
-      servers: serverSwitching?.choices ?? [])
+      servers: serverSwitching?.choices ?? [], hasProjectDirectory: hingePosture != .unavailable)
     applyGrids(to: &state)
     state.undo = sidebar.undo?.banner ?? savedViewUndo
     state.collapsedFamilies = sidebar.collapsedFamilies

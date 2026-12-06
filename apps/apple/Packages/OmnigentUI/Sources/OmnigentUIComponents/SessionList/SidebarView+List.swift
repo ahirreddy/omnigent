@@ -1,6 +1,28 @@
 import SwiftUI
 
 extension SidebarView {
+  @ViewBuilder var listHeader: some View {
+    #if os(iOS)
+      if let phoneSection {
+        phoneHeader(section: phoneSection)
+      } else {
+        SidebarHeader(state: state, actions: actions)
+      }
+    #else
+      SidebarHeader(state: state, actions: actions)
+    #endif
+  }
+
+  /// New project and the project list's menu, on the Projects header.
+  @ViewBuilder var projectsHeaderButtons: some View {
+    if actions.createProject != nil {
+      Button("New project", systemImage: "plus", action: paletteControls.beginNewProject)
+        .help("New project")
+        .accessibilityIdentifier("sidebar-new-project")
+    }
+    paletteControls.projectsMenu
+  }
+
   func deleteSelection() {
     guard !isBulkSelecting, let id = selection?.sessionID, let session = current(id),
       session.canArchive, let setArchived = actions.sessions.setArchived

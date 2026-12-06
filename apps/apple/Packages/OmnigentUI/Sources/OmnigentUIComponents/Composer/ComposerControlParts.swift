@@ -12,6 +12,8 @@ struct ComposerControlParts: View {
   let isEditable: Bool
   let canAttach: Bool
   @Environment(\.layoutWidth) private var layoutWidth
+  @Environment(\.showsModelInSessionToolbar) private var toolbarModel
+  @Environment(\.showsApprovalsInSessionToolbar) private var toolbarApprovals
   let layout: ComposerLayoutStyle
   @Binding var isImporting: Bool
   @Binding var isPickingPhotos: Bool
@@ -68,7 +70,7 @@ struct ComposerControlParts: View {
   /// The collapsed bar's trailing side: Full access stays visible as a warning, then Mic, then
   /// Send or Stop.
   @ViewBuilder var collapsedTrailing: some View {
-    if let modes = state.approvalModes, modes.selected?.risk == .fullAccess {
+    if !toolbarApprovals, let modes = state.approvalModes, modes.selected?.risk == .fullAccess {
       ApprovalModeChip(modes: modes, select: actions.extras.selectApprovalMode, isCompact: true)
         .disabled(!isEditable)
         .tint(.primary)
@@ -106,7 +108,7 @@ struct ComposerControlParts: View {
       HostChip(hosts: hosts, actions: actions.extras, showsName: showsHostName)
         .tint(.secondary)
     }
-    if let modes = state.approvalModes {
+    if !toolbarApprovals, let modes = state.approvalModes {
       ApprovalModeChip(
         modes: modes, select: actions.extras.selectApprovalMode,
         isCompact: layoutWidth == .compact
@@ -123,7 +125,7 @@ struct ComposerControlParts: View {
 
   @ViewBuilder
   private func configuration(showsModel: Bool) -> some View {
-    if let configuration = state.configuration {
+    if !toolbarModel, let configuration = state.configuration {
       ConfigurationMenu(
         configuration: configuration, actions: actions, isCompact: layoutWidth == .compact,
         showsModel: showsModel

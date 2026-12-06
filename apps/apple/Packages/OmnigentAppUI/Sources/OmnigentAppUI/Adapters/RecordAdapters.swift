@@ -203,6 +203,7 @@ nonisolated extension OmnigentUIComponents.SessionSummary {
       canStop: summary.canStop, isNestedMember: summary.isNestedMember,
       family: summary.family.map(SessionFamilyInfo.init))
     automationSourceID = summary.automationSourceId
+    isAutomationRun = summary.isAutomationRun
     isMuted = summary.isMuted
   }
 }

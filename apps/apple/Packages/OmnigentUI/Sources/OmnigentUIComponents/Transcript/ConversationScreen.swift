@@ -41,6 +41,9 @@ public struct ConversationScreen<Terminal: View>: View {
   @State private var decisionSurfaces = DecisionSurfaces()
   @State private var commandRelay = FocusedActionsRelay<SessionCommandActions>()
   @Environment(\.offersTerminalView) private var offersTerminalView
+  #if os(iOS)
+    @Environment(\.hasDeviceHinge) private var hasDeviceHinge
+  #endif
 
   /// Creates the screen.
   /// - Parameters:
@@ -196,9 +199,17 @@ public struct ConversationScreen<Terminal: View>: View {
 
   /// The toolbar controls and the right panel, over this conversation.
   private var chrome: SessionChrome {
-    SessionChrome(
+    let chrome = SessionChrome(
       state: state, extras: extras, actions: actions, mode: $mode,
       showsInspector: $showsInspector, inspectorTab: inspectorTab, fork: $fork)
+    #if os(iOS)
+      if hasDeviceHinge {
+        var phoneChrome = chrome
+        phoneChrome.harnessMenus = SessionHarnessMenus(state: composer, actions: composerActions)
+        return phoneChrome
+      }
+    #endif
+    return chrome
   }
 }
 

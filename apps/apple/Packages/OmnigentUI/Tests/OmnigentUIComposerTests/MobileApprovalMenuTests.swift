@@ -91,5 +91,54 @@
       #expect(button.configuration?.title == option.title)
       #expect((button.choices().first as? UIAction)?.state == .on)
     }
+
+    @Test("The toolbar approval picker follows the selected session")
+    @available(iOS 27.1, *)
+    func toolbarSwitchesSessions() async throws {
+      let report = Report()
+      let screen = try InProcessWindow(ToolbarHost(report: report))
+      defer { screen.close() }
+      await screen.settle()
+      let button = "session-toolbar-approvals"
+      #expect(try screen.value(of: button) == "Ask first")
+      report.modes = ComposerSamples.codexModes()
+      await screen.settle()
+      #expect(try screen.value(of: button) == "Auto-approve")
+      try await screen.activate(button)
+      await screen.settle(.milliseconds(300))
+      #expect(screen.shows("composer-approval-mode-full-access") || screen.shows("Full access"))
+      #expect(!screen.shows("Plan only"))
+    }
+
+    @Test(
+      "The chat footer and CLI status line leave relocated approvals in the side column",
+      arguments: [false, true])
+    func sideColumnOwnsApprovals(cli: Bool) async throws {
+      let report = Report()
+      report.modes = ComposerSamples.codexModes(selected: "full-access")
+      let screen = try InProcessWindow(
+        Composer(report: report, cli: cli).environment(\.showsApprovalsInSessionToolbar, true))
+      defer { screen.close() }
+      await screen.settle()
+      #expect(screen.views(MobileApprovalMenuButton.self).isEmpty)
+    }
+
+    @available(iOS 27.1, *)
+    private struct ToolbarHost: View {
+      let report: Report
+
+      var body: some View {
+        var actions = ComposerActions(send: {})
+        actions.extras.selectApprovalMode = { report.selected.append($0.id) }
+        let menus = SessionHarnessMenus(
+          state: ComposerViewState(approvalModes: report.modes), actions: actions)
+        return NavigationStack {
+          Text("Conversation")
+            .toolbar {
+              if let menus { SessionHarnessToolbar(menus: menus, sessionID: report.modes.title) }
+            }
+        }
+      }
+    }
   }
 #endif

@@ -7,6 +7,13 @@ public import SwiftUI
 // The parts of the shell that read what the window shows, each in a body of its own: the
 // selection and the tabs then render the part that shows them, and not the shell.
 
+/// The shell's column sizes.
+enum AppShellMetrics {
+  static let sidebarMinWidth: CGFloat = 220
+  static let sidebarIdealWidth: CGFloat = 248
+  static let sidebarMaxWidth: CGFloat = 320
+}
+
 /// The window's tabs, for the views that show them to read.
 public struct ShellTabs {
   let isShown: () -> Bool
@@ -92,18 +99,23 @@ struct SelectedDetail<Detail: View>: View {
   }
 }
 
-/// The detail's titlebar: the tab strip and its controls where there is room, a Tabs button at
-/// compact widths, and nothing on a page without tabs.
+extension EnvironmentValues {
+  /// True in every reported fold posture, independent of the current pane's size class.
+  var hasDeviceHinge: Bool { hingePosture != .unavailable }
+}
+
+/// The detail's titlebar uses a Tabs button on phones and at compact widths.
 struct TitlebarTabs: ViewModifier {
   let tabs: ShellTabs?
   let space: TitlebarStripSpace
 
   @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.hasDeviceHinge) private var hasHinge
 
   func body(content: Content) -> some View {
     // Chats sit under the strip at this width whether or not a page covers them, so a page
     // that comes or goes changes nothing they read.
-    let hasStrip = tabs != nil && sizeClass != .compact
+    let hasStrip = tabs != nil && sizeClass != .compact && !hasHinge
     let shown = tabs.flatMap { $0.isShown() ? $0.content : nil }
     let showsStrip = hasStrip && shown != nil
     return
@@ -130,7 +142,15 @@ struct TitlebarTabs: ViewModifier {
         ToolbarItem(placement: Self.switcherPlacement) {
           ObservationScope("tab switcher") {
             let tabs = tabs()
-            TabSwitcherButton(state: tabs.state, actions: tabs.actions)
+            #if os(iOS)
+              if hasHinge {
+                TabStripControls(switcherFor: tabs)
+              } else {
+                TabSwitcherButton(state: tabs.state, actions: tabs.actions)
+              }
+            #else
+              TabSwitcherButton(state: tabs.state, actions: tabs.actions)
+            #endif
           }
         }
       }

@@ -7,12 +7,14 @@ struct SidebarNavigationRows: View {
   let state: SidebarViewState
   let selection: SidebarDestination?
   let actions: SidebarActions
+  var showsNewSession = true
   @Environment(\.openGadgets) private var openGadgets
 
   var body: some View {
     ForEach(
       SidebarNavigationItem.rows(
-        state, gadgets: openGadgets != nil, filters: actions.setQuickFilter != nil), id: \.self
+        state, gadgets: openGadgets != nil, filters: actions.setQuickFilter != nil
+      ).filter { showsNewSession || $0 != .newSession }, id: \.self
     ) { item in
       SidebarNavigationRow(item: item, state: state, selection: selection, actions: actions)
     }

@@ -62,6 +62,7 @@ private struct SidebarSelectionModifier: ViewModifier {
       content.foregroundStyle(.primary)
         .environment(\.backgroundProminence, .standard)
         .listRowBackground(fill)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     #endif
   }
 

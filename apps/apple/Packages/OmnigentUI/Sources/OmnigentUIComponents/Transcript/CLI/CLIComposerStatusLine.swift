@@ -11,6 +11,8 @@ struct CLIStatusLine: View {
   @Environment(\.cliPalette) private var palette
   @Environment(\.composerLayoutStyle) private var layout
   @Environment(\.layoutWidth) private var layoutWidth
+  @Environment(\.showsModelInSessionToolbar) private var toolbarModel
+  @Environment(\.showsApprovalsInSessionToolbar) private var toolbarApprovals
 
   var body: some View {
     // A phone puts the indicators on their own line rather than truncating the status away.
@@ -59,34 +61,39 @@ struct CLIStatusLine: View {
   }
 
   private var leading: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 0) {
-      if let configuration = state.configuration {
+    let configuration = toolbarModel ? nil : state.configuration
+    let hasContext =
+      configuration != nil || state.hosts?.isLocked == false || state.context?.host != nil
+    let directory =
+      layoutWidth == .regular ? state.tray?.directory ?? state.context?.directory : nil
+    let branch = state.tray?.branch ?? state.context?.branch
+    return HStack(alignment: .firstTextBaseline, spacing: 0) {
+      if let configuration {
         CLIModelMenu(configuration: configuration, actions: actions)
           .disabled(state.isReadOnly || state.availability.reason != nil)
           .layoutPriority(3)
       }
       if let hosts = state.hosts, !hosts.isLocked {
-        if state.configuration != nil { separator }
+        if configuration != nil { separator }
         HostChip(hosts: hosts, actions: actions.extras, showsName: layoutWidth != .compact)
           .disabled(state.isReadOnly)
       } else if let context = state.context, context.host != nil {
-        if state.configuration != nil { separator }
+        if configuration != nil { separator }
         ExecutionContextRow(
           context: context,
           liveness: state.isReadOnly ? SessionLivenessActions() : actions.extras.liveness,
           labelStyle: .host(showsName: layoutWidth != .compact))
       }
-      if layoutWidth == .regular, let directory = state.tray?.directory ?? state.context?.directory
-      {
-        separator
+      if let directory {
+        if hasContext { separator }
         CLIDirectoryText(directory: directory).foregroundStyle(palette.code.color)
       }
-      if let branch = state.tray?.branch ?? state.context?.branch {
-        separator
+      if let branch {
+        if hasContext || directory != nil { separator }
         Text(verbatim: branch).foregroundStyle(palette.link.color).layoutPriority(1)
       }
-      if let modes = state.approvalModes, let mode = modes.selected {
-        separator
+      if !toolbarApprovals, let modes = state.approvalModes, let mode = modes.selected {
+        if hasContext || directory != nil || branch != nil { separator }
         CLIApprovalModeMenu(modes: modes, mode: mode, select: actions.extras.selectApprovalMode)
           .layoutPriority(2)
       }

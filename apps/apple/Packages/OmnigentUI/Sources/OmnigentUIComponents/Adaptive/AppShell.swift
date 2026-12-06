@@ -6,7 +6,7 @@ public import SwiftUI
 
 /// The web's two-column window: the sidebar (navigation, quick filters, sessions) and the detail
 /// column for the selected destination, with the right panel as the detail's inspector. On
-/// iPhone and a folded Duo it collapses to a stack with the sidebar as the root.
+/// iPhone it adapts navigation to the available display and hinge posture.
 ///
 /// With tabs, the tab strip sits in the detail column's titlebar row where there is room (Mac,
 /// iPad at regular width), like Safari's compact tabs: the sidebar toggle, the tabs (which take
@@ -34,6 +34,10 @@ public struct AppShell<Detail: View>: View {
   /// A tab dragged from the strip onto the content, for the split view's drop targets.
   @State private var tabDrag = TabDragTracker()
   @Environment(\.sidebarToggle) private var sidebarToggle
+
+  #if os(iOS)
+    @Environment(\.hingePosture) private var posture
+  #endif
 
   /// Creates the shell.
   /// - Parameters:
@@ -80,7 +84,33 @@ public struct AppShell<Detail: View>: View {
   }
 
   /// The shell.
-  public var body: some View {
+  @ViewBuilder public var body: some View {
+    #if os(iOS)
+      if posture != .unavailable {
+        PhoneWorkspaceShell(posture: posture, selection: $selection) { selection, section, close in
+          ObservationScope("sidebar") {
+            let state = sidebar()
+            SidebarView(
+              state: state, selection: selection, searchText: searchText(), actions: actions
+            )
+            .phoneNavigation(section, close: close)
+            .sessionListCommands(state, actions: actions)
+          }
+        } detail: {
+          detailPage
+        }
+        .environment(tabDrag)
+        .adaptiveLayoutWidth()
+        .modifier(SessionOverviewWindowWidth())
+      } else {
+        standardShell
+      }
+    #else
+      standardShell
+    #endif
+  }
+
+  private var standardShell: some View {
     _ = shellToggles
     let columns = settledColumns
     sidebarToggle?.toggle = { columns.wrappedValue = SidebarToggle.toggled(columns.wrappedValue) }
@@ -97,14 +127,7 @@ public struct AppShell<Detail: View>: View {
         #endif
     } detail: {
       NavigationStack {
-        detailColumn
-          // Every page: a transcript, a terminal and a browser all start where the tabs end.
-          .belowTitlebar()
-          .adaptiveLayoutWidth()
-          .modifier(TitlebarTabs(tabs: tabs, space: stripSpace))
-          .onPreferenceChange(TitlebarTrailingItems.self) { [stripSpace] items in
-            stripSpace.trailingItems = items
-          }
+        detailPage
       }
       .unmeasuredMinimum(UnmeasuredMinimum.column)
       // A shown sidebar takes its width from the content (split panes too) on Mac.
@@ -133,6 +156,16 @@ public struct AppShell<Detail: View>: View {
           sidebarColumn
         })
     #endif
+  }
+
+  private var detailPage: some View {
+    detailColumn
+      .belowTitlebar()
+      .adaptiveLayoutWidth()
+      .modifier(TitlebarTabs(tabs: tabs, space: stripSpace))
+      .onPreferenceChange(TitlebarTrailingItems.self) { [stripSpace] items in
+        stripSpace.trailingItems = items
+      }
   }
 
   /// The sidebar, reading its state in a view of its own.
@@ -169,13 +202,6 @@ enum SidebarLaunchState: String {
   static func read(_ defaults: UserDefaults) -> Self? {
     defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:))
   }
-}
-
-/// The shell's column sizes.
-enum AppShellMetrics {
-  static let sidebarMinWidth: CGFloat = 220
-  static let sidebarIdealWidth: CGFloat = 248
-  static let sidebarMaxWidth: CGFloat = 320
 }
 
 extension AppShell {

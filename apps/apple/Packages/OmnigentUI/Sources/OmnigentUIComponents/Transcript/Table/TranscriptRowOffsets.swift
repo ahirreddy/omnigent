@@ -114,12 +114,14 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
 /// the transcript's appearance (style, text sizes, column). A change measures every row again.
 struct TranscriptTableMetrics: Equatable {
   var layoutWidth: LayoutWidth
+  var hasHinge: Bool
   var dynamicTypeSize: DynamicTypeSize
   var legibilityWeight: LegibilityWeight?
   var appearance: TranscriptAppearance
 
   init(_ environment: EnvironmentValues) {
     layoutWidth = environment.layoutWidth
+    hasHinge = environment.hasDeviceHinge
     dynamicTypeSize = environment.dynamicTypeSize
     legibilityWeight = environment.legibilityWeight
     appearance = environment.transcriptAppearance

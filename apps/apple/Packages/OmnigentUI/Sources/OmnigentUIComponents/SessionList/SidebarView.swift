@@ -8,6 +8,10 @@ public struct SidebarView: View {
   @Binding var selection: SidebarDestination?
   @Binding var searchText: String
   let actions: SidebarActions
+  #if os(iOS)
+    var phoneSection: Binding<PhoneSidebarSection>?
+    var closePhoneSidebar: (() -> Void)?
+  #endif
   #if os(macOS)
     @Environment(\.usesAppKitSidebarRows) var usesAppKitSidebarRows
     @Environment(\.openGadgets) var openGadgets
@@ -73,7 +77,7 @@ public struct SidebarView: View {
       .scrollContentBackground(.hidden)
       .themeSidebar()
       .modifier(SidebarSearchField(text: $searchText))
-      .safeAreaInset(edge: .top, spacing: 0) { SidebarHeader(state: state, actions: actions) }
+      .safeAreaInset(edge: .top, spacing: 0) { listHeader }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         SidebarBottomBars(
           state: state, actions: actions, bulk: $bulk, confirmDelete: { confirmingBulkDelete = $0 })
@@ -134,16 +138,23 @@ public struct SidebarView: View {
       } else {
         groupedList
       }
+    #elseif os(iOS)
+      mobileList
     #else
       groupedList
     #endif
   }
 
-  private var groupedList: some View {
+  var groupedList: some View {
     let sections = SidebarSections.sections(behavior.holding(state))
     let groups = drawnGroups.shown(sections, projects: state.projects, selection: selection)
-    let listed = Binding(
-      get: { bulk.isActive ? nil : drawnGroups.listed(selection, group: groups.selected) },
+    let listed = Binding<SidebarDestination?>(
+      get: {
+        #if os(iOS)
+          if phoneSection != nil { return nil }
+        #endif
+        return bulk.isActive ? nil : drawnGroups.listed(selection, group: groups.selected)
+      },
       set: { destination in
         if bulk.isActive || destination != nil || !drawnGroups.isHoldingBack { select(destination) }
       })
@@ -158,7 +169,11 @@ public struct SidebarView: View {
       .task(id: groups.all) { drawnGroups.settle(groups.all) }
   }
 
-  private func select(_ destination: SidebarDestination?) {
+  func select(_ destination: SidebarDestination?) {
+    #if os(iOS)
+      // Changing directory pages may deselect the old list's rows. Keep its chat open.
+      if phoneSection != nil, destination == nil { return }
+    #endif
     guard bulk.isActive else {
       selection = destination
       return
@@ -171,7 +186,7 @@ public struct SidebarView: View {
     }
   }
 
-  /// The session rows on screen, top to bottom, for a Shift-click range.
+  /// The rows on screen for a Shift-click range.
   private var visibleSessionIDs: [String] {
     SidebarNavigationOrder.sessionIDs(
       behavior.holding(state), collapsed: collapsedTitles,
@@ -217,16 +232,6 @@ public struct SidebarView: View {
       expandedProjects: expandedProjects, setExpandedProjects: setExpandedProjects)
   }
 
-  /// New project and the project list's menu, on the Projects header.
-  @ViewBuilder private var projectsHeaderButtons: some View {
-    if actions.createProject != nil {
-      Button("New project", systemImage: "plus", action: paletteControls.beginNewProject)
-        .help("New project")
-        .accessibilityIdentifier("sidebar-new-project")
-    }
-    paletteControls.projectsMenu
-  }
-
   /// Collapsed sections: the saved ones, or while searching those collapsed during the search.
   private var collapsedTitles: Set<String> {
     searchText.isEmpty
@@ -252,7 +257,6 @@ public struct SidebarView: View {
         collapsedSections = titles.joined(separator: "\n")
       })
   }
-
 }
 
 extension SidebarView {

@@ -14,6 +14,7 @@ import SwiftUI
 struct IOSRootView: View {
   static let lastServerKey = "omnigent.lastServer"
   static let recentServersKey = "omnigent.recentServers"
+  static let isDemoLaunch = ProcessInfo.processInfo.arguments.contains("-OmnigentDemo")
 
   /// Saves each session's tabs and each scene's page; `nil` when Application Support is
   /// unavailable.
@@ -25,7 +26,7 @@ struct IOSRootView: View {
       }
       return try TabPersistence.applicationSupport(
         bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.ios",
-        isDemo: ProcessInfo.processInfo.arguments.contains("-OmnigentDemo"))
+        isDemo: Self.isDemoLaunch)
     } catch {
       Logger(subsystem: "ai.omnigent.ios", category: "app").error(
         "Tabs will not be saved: \(error.localizedDescription, privacy: .public)")
@@ -37,6 +38,7 @@ struct IOSRootView: View {
   let request: PhoneWindowRequest?
 
   @State private var directSession: ServerSession?
+  @State private var demoLoadError: String?
   @State private var pairedSession: ServerSession?
   @State private var pairing: ConfirmedPhonePairing?
   private var session: ServerSession? { pairedSession ?? directSession }
@@ -61,7 +63,11 @@ struct IOSRootView: View {
   var body: some View {
     Group {
       // Until a launch reconnect reports progress, the server list would flash before the app.
-      if let pairing, confirmedPairing?.id != pairing.id {
+      if let demoLoadError {
+        ContentUnavailableView(
+          "Offline demo unavailable", systemImage: "exclamationmark.triangle",
+          description: Text(demoLoadError))
+      } else if let pairing, confirmedPairing?.id != pairing.id {
         ProgressView("Opening Mac workspace…")
       } else if let pairing, let pairedSession, !pairedSession.isSignedIn {
         pairedConnectionStatus(pairedSession, pairing: pairing)
@@ -73,7 +79,7 @@ struct IOSRootView: View {
           tabContext: TabWindowContext(
             window: UUID(uuidString: windowID) ?? UUID(), persistence: Self.tabPersistence,
             browser: IOSBrowser.tabs),
-          serverSwitching: serverSwitching(session)
+          serverSwitching: session.isDemo ? nil : serverSwitching(session)
         )
         .id(ObjectIdentifier(session))
       } else {
@@ -108,6 +114,7 @@ struct IOSRootView: View {
       PhoneAppDelegate.supervision, session: session, selection: $selection,
       scenePhase: scenePhase,
       onPair: { link in
+        guard !Self.isDemoLaunch else { return }
         selectPairing(PhoneRelayPairingController.shared.pairing(for: link.serverURL))
       }
     )
@@ -152,33 +159,28 @@ struct IOSRootView: View {
     if isNewWindow {
       windowID = (request?.window ?? UUID()).uuidString
     }
-    let session: ServerSession
-    if ProcessInfo.processInfo.arguments.contains("-OmnigentDemo") {
+    if isNewWindow, let sessionID = request?.sessionID { selection = .session(sessionID) }
+    if Self.isDemoLaunch {
       do {
-        session = try ServerSession.demo()
+        let demo = try ServerSession.demo()
+        directSession = demo
+        await demo.signIn.connectNow(ServerSession.demoServerURL)
+        #if DEBUG
+          if request == nil { runLaunchChecks(demo) }
+        #endif
       } catch {
-        Logger(subsystem: "ai.omnigent.ios", category: "app").error(
-          "The demo server did not load: \(String(describing: error), privacy: .public)")
-        session = ServerSession.live(keychain: KeychainModeSelection.current())
+        demoLoadError = error.localizedDescription
       }
-    } else {
-      session = ServerSession.live(keychain: KeychainModeSelection.current())
+      return
     }
+    let session = ServerSession.live(keychain: KeychainModeSelection.current())
     bindRecents(session)
     self.directSession = session
     let defaults = UserDefaults.standard
-    // The demo always opens to its own sessions, whatever server the device last used.
+    // An empty value at launch means there is no server to restore.
     let server =
-      session.isDemo
-      ? ServerSession.demoServerURL
-      // An empty value (`-omnigent.lastServer ""` at launch) means none.
-      : request?.serverURL
-        ?? defaults.string(forKey: Self.lastServerKey).flatMap {
-          $0.isEmpty ? nil : $0
-        }
-    // Chosen before connecting: the connected app opens with it, however late the core
-    // reports the sign-in.
-    if isNewWindow, let sessionID = request?.sessionID { selection = .session(sessionID) }
+      request?.serverURL
+      ?? defaults.string(forKey: Self.lastServerKey).flatMap { $0.isEmpty ? nil : $0 }
     if let server, let url = URL(string: server),
       let confirmed = PhoneRelayPairingController.shared.pairing(for: url)
     {
@@ -304,7 +306,7 @@ extension IOSRootView {
 
   /// Moves this scene to `url`, unless it is already signed in there.
   func switchServer(to url: URL) {
-    guard let session else { return }
+    guard let session, !session.isDemo else { return }
     if session.isSignedIn, ServerSession.sameServer(session.connectedURL, url) { return }
     if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
       selectPairing(confirmed)
@@ -319,6 +321,7 @@ extension IOSRootView {
 
   /// Leaves the server for the server list, which the next launch shows too.
   func changeServer() {
+    guard !Self.isDemoLaunch else { return }
     disconnectPairing()
     guard let session = directSession else { return }
     session.connection.disconnect()

@@ -267,6 +267,27 @@
     }
   }
   extension TranscriptCollectionTextTests {
+    @Test("Unfolded chat and long prompts use the pane width and follow an explicit reading width")
+    func hingedPaneMetrics() {
+      let style = textRowStyle {
+        $0.layoutWidth = .regular
+        $0.hingePosture = .fullyOpen
+        $0.transcriptAppearance = TranscriptAppearance(contentWidth: .edgeToEdge)
+      }
+      for width: CGFloat in [600, 900] {
+        let metrics = style.metrics(width: width)
+        #expect(metrics.columnWidth == width - 32)
+        #expect(metrics.columnX == 16)
+        #expect(metrics.promptWidth(.regular) == metrics.columnWidth - 72)
+      }
+      let reading = textRowStyle {
+        $0.layoutWidth = .regular
+        $0.hingePosture = .fullyOpen
+        $0.transcriptAppearance = TranscriptAppearance(contentWidth: .reading)
+      }
+      #expect(reading.metrics(width: 900).columnWidth == Theme.transcriptWidth)
+    }
+
     @Test("Unwrapped code scrolls on a narrow phone and keeps the choice when its row returns")
     func codeWrap() async throws {
       let defaults = UserDefaults.standard

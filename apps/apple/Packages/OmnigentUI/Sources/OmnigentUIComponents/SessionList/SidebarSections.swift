@@ -12,6 +12,25 @@ nonisolated enum SidebarSections {
     var id: String { title }
   }
 
+  /// Recent conversations across folders and pins. Automation runs and nested agents stay in
+  /// their own groups.
+  static func recents(_ state: SidebarViewState, limit: Int = 10) -> [SessionSummary] {
+    guard limit > 0 else { return [] }
+    let roots = state.list.sessions.lazy.filter {
+      !$0.isNestedMember && !$0.isAutomationRun && !$0.isArchived
+        && state.nestedDrafts[$0.id] == nil
+    }
+    // The core puts pins first, then orders the rest by activity. Older unpinned rows cannot win.
+    var candidates: [SessionSummary] = []
+    var unpinned = 0
+    for row in roots {
+      candidates.append(row)
+      if !row.isPinned { unpinned += 1 }
+      if unpinned >= limit { break }
+    }
+    return Array(order(candidates, by: .recent, state: state).prefix(limit))
+  }
+
   static func sections(
     _ state: SidebarViewState, calendar: Calendar = .current, index: SidebarFamilies.Index? = nil
   ) -> [Section] {

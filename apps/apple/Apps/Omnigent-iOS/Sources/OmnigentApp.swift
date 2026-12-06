@@ -39,6 +39,7 @@ struct OmnigentApp: App {
       // tint, so the keyboard focus ring stays neutral as the web's does, not the primary pink.
       .background { AlertTint() }
       .appearanceSettings(theme)
+      .trackingHingePosture()
       .omnigentAppearance(theme)
   }
 

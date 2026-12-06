@@ -6,6 +6,24 @@ import Testing
 
 @Suite("Sidebar grouping")
 struct SidebarSectionsTests {
+  @Test("Recents take the latest root conversations across projects and pins")
+  func recents() {
+    var archived = SessionSummary(id: "archived", title: "Archived", updatedAt: 1200)
+    archived.isArchived = true
+    var run = SessionSummary(id: "run", title: "Scheduled run", updatedAt: 1100)
+    run.isAutomationRun = true
+    let draft = SessionSummary(id: "draft", title: "Draft", updatedAt: 850)
+    let pin = SessionSummary(id: "pin", title: "Pinned", updatedAt: 800, isPinned: true)
+    let oldPin = SessionSummary(id: "old-pin", title: "Older pin", updatedAt: 10, isPinned: true)
+    var state = FamilyFixture.state([oldPin, pin, archived, run, draft] + FamilyFixture.sessions)
+    state.nestedDrafts[draft.id] = FamilyFixture.coordinator.id
+    state.projects = [
+      SessionProject(id: "project", name: "Project", sessionIds: [FamilyFixture.solo.id])
+    ]
+    #expect(SidebarSections.recents(state).map(\.id) == ["pin", "solo", "coord", "old-pin"])
+    #expect(SidebarSections.recents(state, limit: 2).map(\.id) == ["pin", "solo"])
+  }
+
   @Test("status grouping keeps Pinned on top and uses the web's buckets")
   func statusSections() {
     var state = PreviewData.sidebar

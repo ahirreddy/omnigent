@@ -46,7 +46,19 @@ struct ActivePaneToolbar: ViewModifier {
   @Environment(\.isActiveTabPane) private var isActivePane
 
   func body(content: Content) -> some View {
-    content.conversationToolbar(isActivePane ? items : nil)
+    let activeItems = isActivePane ? items : nil
+    content.conversationToolbar(activeItems)
+      #if os(iOS)
+        .safeAreaInset(edge: .trailing, alignment: .top, spacing: 0) {
+          if let activeItems, !activeItems.usesVerticalSessionToolbar,
+            let menus = activeItems.harnessMenus
+          {
+            SessionHarnessSideColumn(menus: menus).id(activeItems.state.header.id)
+          }
+        }
+        .environment(\.showsModelInSessionToolbar, activeItems?.harnessMenus?.offersModel == true)
+        .environment(\.showsApprovalsInSessionToolbar, activeItems?.harnessMenus?.approval != nil)
+      #endif
   }
 }
 

@@ -64,16 +64,19 @@ struct ConfigurationMenu: View {
 extension ConfigurationMenu {
   /// The choices and their availability are shared by the toolbar and CLI status line.
   @ViewBuilder var menuContent: some View {
-    // The choices stay visible while a busy session explains why it cannot change.
-    if let reason = configuration.busyReason {
-      Section { Text(reason) }
-    }
-    Group {
+    availableChoices {
       agentChoices
       modelChoices
       effortChoices
     }
-    .disabled(configuration.busyReason != nil)
+  }
+
+  @ViewBuilder func availableChoices(@ViewBuilder _ choices: () -> some View) -> some View {
+    // The choices stay visible while a busy session explains why it cannot change.
+    if let reason = configuration.busyReason {
+      Section { Text(reason) }
+    }
+    choices().disabled(configuration.busyReason != nil)
     if let error = configuration.errorMessage {
       Section { Text(error) }
     }

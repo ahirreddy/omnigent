@@ -26,6 +26,9 @@ struct ConversationToolbarItems {
   let offersTerminal: Bool
   let tabsInTitlebar: Bool
   let isRegular: Bool
+  var hasHinge = false
+  var usesVerticalSessionToolbar = false
+  var harnessMenus: SessionHarnessMenus?
   /// The session's chat tab carries the Chat / Terminal switch, so the toolbar has none.
   var tabCarriesViewSwitch = false
   let mode: Binding<SessionViewMode>
@@ -67,6 +70,23 @@ struct ConversationToolbar: ToolbarContent {
   let items: ConversationToolbarItems
 
   var body: some ToolbarContent {
+    #if os(iOS)
+      if items.hasHinge {
+        ToolbarItem(placement: .topBarTrailing) { PhoneSessionMenu(items: items) }
+        if #available(iOS 27.1, *), items.usesVerticalSessionToolbar, let menus = items.harnessMenus
+        {
+          SessionHarnessToolbar(menus: menus, sessionID: items.state.header.id)
+        }
+      } else {
+        standardItems
+      }
+    #else
+      standardItems
+    #endif
+  }
+
+  @ToolbarContentBuilder
+  private var standardItems: some ToolbarContent {
     // The tabs hold the titlebar's middle, so the switch leads the trailing items there; at
     // compact width it leads the title menu, so the title stays.
     if items.offersTerminal, items.isRegular, !items.tabCarriesViewSwitch {
@@ -127,6 +147,53 @@ struct ConversationToolbar: ToolbarContent {
     }
   }
 }
+
+#if os(iOS)
+  /// Keeps the conversation title visible, including beside an unfolded phone's sidebar.
+  private struct PhoneSessionMenu: View {
+    let items: ConversationToolbarItems
+    @Environment(\.offersSessionOverview) private var offersOverview
+    @State private var showsOverview = false
+
+    var body: some View {
+      SessionActionsButton {
+        items.titleMenu
+        Section {
+          if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
+          Button("Right panel", systemImage: "sidebar.trailing") {
+            items.showsInspector.wrappedValue.toggle()
+          }
+          .keyboardShortcut(AppShortcuts.rightPanel)
+          .accessibilityIdentifier("toggle-inspector")
+          if items.extras.share != nil, items.state.summary == nil {
+            Button("Share", systemImage: "person.badge.plus", action: items.showShare)
+              .disabled(items.state.shareUnavailableReason != nil)
+          }
+          if let info = items.state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
+            Button("Agent info", systemImage: "info.circle") { items.showsInfo.wrappedValue = true }
+          }
+          if offersOverview {
+            Button("Session overview", systemImage: "chart.bar") { showsOverview = true }
+          }
+        }
+        let others = ConversationToolbar.otherViewers(items.state)
+        if !others.isEmpty {
+          Section("Also viewing") {
+            ForEach(others) { Text($0.isIdle ? "\($0.name) (idle)" : $0.name) }
+          }
+        }
+      }
+      .popover(isPresented: items.showsInfo) {
+        if let info = items.state.agentInfo { AgentInfoPopover(info: info) }
+      }
+      .popover(isPresented: $showsOverview) {
+        SessionOverviewView(
+          state: items.state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges
+        ) { showsOverview = false }
+      }
+    }
+  }
+#endif
 
 extension View {
   /// Shows the conversation's toolbar items, or hands them to the tab host that places them.

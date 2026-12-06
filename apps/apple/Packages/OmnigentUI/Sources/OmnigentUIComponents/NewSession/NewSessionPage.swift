@@ -21,6 +21,7 @@ public struct NewSessionPage: View {
 
   @State private var gaze: CGSize = .zero
   @Environment(\.layoutWidth) private var layoutWidth
+  @Environment(\.hasDeviceHinge) private var hasHinge
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.composerLayoutStyle) private var composerLayout
   @Environment(\.isActiveTabPane) private var isActivePane
@@ -28,7 +29,9 @@ public struct NewSessionPage: View {
   @Environment(\.composerFillsWindow) private var fillsWindow
 
   /// A phone: the composer stays on the keyboard.
-  private var pinsComposer: Bool { layoutWidth == .compact && composerLayout == .touch }
+  private var pinsComposer: Bool {
+    (layoutWidth == .compact || hasHinge) && composerLayout == .touch
+  }
 
   /// Creates the page.
   /// - Parameters:
@@ -126,9 +129,12 @@ public struct NewSessionPage: View {
       // A reading column in the middle of a wide window, as a conversation's composer is.
       .frame(maxWidth: pinsComposer ? nil : Self.composerWidth)
       if let options {
-        NewSessionOptionsBar(options: options, actions: optionActions)
-          .frame(maxWidth: Theme.transcriptWidth)
-          .padding(.horizontal, Theme.Spacing.extraLarge)
+        let bar = NewSessionOptionsBar(options: options, actions: optionActions)
+        if hasHinge {
+          bar.transcriptColumn()
+        } else {
+          bar.frame(maxWidth: Theme.transcriptWidth).padding(.horizontal, Theme.Spacing.extraLarge)
+        }
       }
     }
   }

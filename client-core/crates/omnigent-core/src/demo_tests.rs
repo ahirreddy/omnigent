@@ -89,6 +89,46 @@ impl WorkspaceStorage for MemoryFile {
 }
 
 #[test]
+fn sample_project_lists_its_board_cards_and_adds_new_project_sessions() {
+    use crate::project_board::{BoardLane, board_columns, board_sessions, lane_of, opening_lane};
+
+    let core = sample();
+    let pages = block_on(core.server_pages()).unwrap();
+    assert!(pages.project_kanban);
+    let projects = block_on(core.projects()).unwrap();
+    let [project] = projects.as_slice() else {
+        panic!("expected the sample project")
+    };
+    let sessions = block_on(core.sessions()).unwrap();
+    let members = board_sessions(project, &sessions, Some("local"));
+    let columns = board_columns(&members, |row| lane_of(row, false, false));
+    assert_eq!(opening_lane(&columns), BoardLane::NeedsAttention);
+    assert_eq!(
+        members
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["demo-design", "demo-question"]
+    );
+
+    let page = block_on(core.project_session_page(&project.name, None, 1)).unwrap();
+    assert_eq!(page.sessions[0].id, "demo-design");
+    let rest = block_on(core.project_session_page(&project.name, page.next_cursor.as_deref(), 10))
+        .unwrap();
+    assert_eq!(rest.sessions.len(), 1);
+    assert_eq!(rest.sessions[0].id, "demo-question");
+    assert!(rest.next_cursor.is_none());
+    let missing = block_on(core.project_session_page("Missing", None, 10)).unwrap();
+    assert_eq!(missing.sessions, []);
+
+    let mut options = selection();
+    options.project_id.clone_from(&project.id);
+    let new = block_on(core.create_session(&options, "Review the release")).unwrap();
+    let page = block_on(core.project_session_page(&project.name, None, 10)).unwrap();
+    assert_eq!(page.sessions[0].id, new.session_id);
+}
+
+#[test]
 fn initial_updates_include_every_session_and_new_sessions_are_published() {
     let core = sample();
     let ids: BTreeSet<String> = block_on(core.sessions())

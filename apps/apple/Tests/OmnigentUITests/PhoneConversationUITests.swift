@@ -27,6 +27,65 @@ final class PhoneConversationUITests: XCTestCase {
   }
 
   @MainActor
+  func testOfflineProjectBoardOpensItsConversation() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["-OmnigentDemo"] + LiveServerUITestSupport.freshStateArguments
+    app.launch()
+    let elements = app.descendants(matching: .any)
+    let directory = elements["phone-sidebar-projects"].firstMatch
+    let project = elements["sidebar-project-demo-mobile"].firstMatch
+    if !directory.waitForExistence(timeout: 3), !project.exists {
+      try showSidebar(app, until: project)
+    }
+    if directory.exists { directory.tap() }
+    XCTAssertTrue(project.waitForExistence(timeout: 10))
+    project.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
+    let lane = elements["project-board-lane-tab-needsAttention"].firstMatch
+    if lane.waitForExistence(timeout: 2) { lane.tap() }
+    let card = elements["project-board-card-demo-design"].firstMatch
+    XCTAssertTrue(card.waitForExistence(timeout: 10))
+    card.tap()
+    XCTAssertTrue(app.textViews["composer-input"].waitForExistence(timeout: 8))
+  }
+
+  @MainActor
+  func testDuoSessionControlsStayOnTheRightWhileTyping() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["-OmnigentDemo"] + LiveServerUITestSupport.freshStateArguments
+    app.launch()
+    let elements = app.descendants(matching: .any)
+    let sidebar = elements["phone-sidebar-toggle"].firstMatch
+    let projects = elements["phone-sidebar-projects"].firstMatch
+    try XCTSkipUnless(
+      sidebar.waitForExistence(timeout: 5) || projects.exists, "Requires a foldable phone")
+    try open("demo-design", in: app)
+    let input = app.textViews["composer-input"]
+    XCTAssertTrue(input.waitForExistence(timeout: 8))
+    let controls = ["model", "effort", "approvals"].map {
+      elements["session-toolbar-\($0)"].firstMatch
+    }
+    func checkColumn() {
+      let bounds = app.windows.firstMatch.frame
+      let frames = controls.map(\.frame).sorted { $0.midY < $1.midY }
+      for control in controls {
+        XCTAssertTrue(control.isHittable, control.identifier)
+        XCTAssertGreaterThan(control.frame.midX, bounds.maxX - bounds.width / 4, control.identifier)
+      }
+      for (upper, lower) in zip(frames, frames.dropFirst()) {
+        XCTAssertLessThan(abs(upper.midX - lower.midX), 20)
+        XCTAssertGreaterThan(lower.midY - upper.midY, 28)
+      }
+    }
+    for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 5)) }
+    checkColumn()
+    let draft = "Check the side controls"
+    input.tap()
+    input.typeText(draft)
+    checkColumn()
+    input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.count))
+  }
+
+  @MainActor
   func testShortTranscriptStartsUnderTheBarAndReadOnlyHasNoField() throws {
     try skipUnlessPhone()
     for style in ["chat", "cli"] {
@@ -151,6 +210,11 @@ final class PhoneConversationUITests: XCTestCase {
   @MainActor
   private func showSidebar(_ app: XCUIApplication, until element: XCUIElement) throws {
     for _ in 0..<3 where !element.waitForExistence(timeout: 8) {
+      let toggle = app.buttons["phone-sidebar-toggle"].firstMatch
+      if toggle.exists, toggle.label == "Open sidebar" {
+        toggle.tap()
+        return
+      }
       let back = app.navigationBars.buttons["BackButton"]
       guard back.exists else {
         try shot(app, "navigation", "no-back-button")

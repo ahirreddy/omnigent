@@ -47,6 +47,8 @@ use crate::workspace_store::{Workspace, WorkspaceError, WorkspaceSession, append
 pub const DEMO_SERVER_URL: &str = "http://127.0.0.1:6767";
 /// The demo host's id.
 pub const DEMO_HOST_ID: &str = "demo-host";
+const DEMO_PROJECT_ID: &str = "demo-mobile";
+const DEMO_PROJECT_NAME: &str = "Mobile release";
 /// The sample reply the demo streams for a message.
 pub const DEMO_REPLY_TEXT: &str = "Got it. This is a sample reply from the offline demo. Your message stayed in this conversation. You can try another message or create a new session.";
 /// The reply to a message that asks for detail: long and slow enough to queue follow-ups, with
@@ -433,6 +435,14 @@ impl DemoTransport {
             if session.snapshot.harness.is_absent() {
                 upgrade(session);
             }
+            if session.snapshot.project_id.is_absent()
+                && matches!(
+                    session.snapshot.id.as_str(),
+                    "demo-design" | "demo-question"
+                )
+            {
+                session.snapshot.project_id = Field::Present(DEMO_PROJECT_ID.to_owned());
+            }
         }
         let next_id = next_sequence(&recovered.sessions);
         Self {
@@ -580,11 +590,15 @@ impl DemoTransport {
             ("GET", ["v1", "info"]) => Ok((
                 200,
                 json!({"single_user": true, "accounts_enabled": false, "server_version": "demo",
-                       "session_rewind": true}),
+                       "session_rewind": true, "features": {"project_kanban": true}}),
             )),
             ("POST", ["v1", "sessions", id, "rewind"]) => state.rewind(id, &body()?),
             ("GET", ["v1", "me"]) => Ok((200, json!({"user_id": "local", "is_admin": true}))),
             ("GET", ["v1", "sessions"]) => Ok(state.list(&query)),
+            ("GET", ["v1", "sessions", "projects"]) => Ok((
+                200,
+                json!([{"id": DEMO_PROJECT_ID, "name": DEMO_PROJECT_NAME}]),
+            )),
             ("POST", ["v1", "sessions"]) => state.create(&body()?),
             ("GET", ["v1", "sessions", id]) => state.snapshot(id),
             ("PATCH", ["v1", "sessions", id]) => state.patch(id, &body()?),
@@ -832,11 +846,30 @@ impl DemoState {
             .get("limit")
             .and_then(|limit| limit.parse::<usize>().ok())
             .unwrap_or(20);
-        let rows: Vec<&WorkspaceSession> = self
+        let mut rows: Vec<&WorkspaceSession> = self
             .sessions
             .iter()
             .filter(|session| include_archived || session.snapshot.archived.value() != Some(&true))
+            .filter(|session| {
+                query.get("project").is_none_or(|name| {
+                    name == DEMO_PROJECT_NAME
+                        && session.snapshot.project_id.value().map(String::as_str)
+                            == Some(DEMO_PROJECT_ID)
+                })
+            })
             .collect();
+        if query.contains_key("project")
+            && query.get("sort_by").map(String::as_str) == Some("updated_at")
+        {
+            rows.sort_by(|left, right| {
+                right
+                    .snapshot
+                    .updated_at
+                    .value()
+                    .cmp(&left.snapshot.updated_at.value())
+                    .then_with(|| left.snapshot.id.cmp(&right.snapshot.id))
+            });
+        }
         let start = query.get("after").map_or(0, |after| {
             rows.iter()
                 .position(|session| &session.snapshot.id == after)
@@ -1190,6 +1223,13 @@ impl DemoState {
         if body.get("host_id").and_then(Value::as_str) != Some(DEMO_HOST_ID) {
             return Err(Reject(400, "Unknown host"));
         }
+        if body
+            .get("project_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != DEMO_PROJECT_ID)
+        {
+            return Err(Reject(404, "Project not found"));
+        }
         let title = body
             .get("title")
             .and_then(Value::as_str)
@@ -1205,6 +1245,7 @@ impl DemoState {
             "created_at": now,
             "updated_at": now,
             "title": title,
+            "project_id": body.get("project_id"),
             "workspace": body.get("workspace").and_then(Value::as_str).unwrap_or("/demo"),
             "agent_name": agent.name,
             "labels": {},

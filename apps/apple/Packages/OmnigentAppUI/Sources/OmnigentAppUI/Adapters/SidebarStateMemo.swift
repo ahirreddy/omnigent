@@ -25,6 +25,7 @@ final class SidebarStateMemo: SessionListFollower {
     var sorts: SessionGroupSorts
     var server: ConnectedServer?
     var servers: [ServerChoice]
+    var hasProjectDirectory: Bool
   }
 
   @ObservationIgnored private var inputs: Inputs?
@@ -38,13 +39,12 @@ final class SidebarStateMemo: SessionListFollower {
   /// How many times the state was built for a reader, for tests.
   @ObservationIgnored private(set) var builds = 0
 
-  /// ``SidebarAdapter/state(list:display:sorts:server:servers:)``, reused until the list
-  /// changes.
+  /// The sidebar snapshot, reused until its inputs change.
   func state(
     list: SessionListStore, display: SessionDisplayOptions,
     savedFilters: SidebarSessionFilters = SidebarSessionFilters(),
     sorts: SessionGroupSorts = SessionGroupSorts(), server: ConnectedServer?,
-    servers: [ServerChoice] = []
+    servers: [ServerChoice] = [], hasProjectDirectory: Bool = false
   ) -> SidebarViewState {
     _ = rearrangements
     if followed !== list {
@@ -57,7 +57,7 @@ final class SidebarStateMemo: SessionListFollower {
       viewerID: list.viewerID, environments: list.hostEnvironments,
       phase: SidebarAdapter.phase(list), display: display, savedFilters: savedFilters, sorts: sorts,
       server: server,
-      servers: servers)
+      servers: servers, hasProjectDirectory: hasProjectDirectory)
     // Paging is a store of its own and cheap to read, so a reused state takes it afresh.
     if var cached, !isStale, current == inputs {
       cached.paging = SidebarAdapter.paging(list)
@@ -65,7 +65,8 @@ final class SidebarStateMemo: SessionListFollower {
     }
     let state = SidebarLoadSignposts.measure("sidebar state", detail: Self.signpostDetail) {
       SidebarAdapter.state(
-        list: list, display: display, sorts: sorts, server: server, servers: servers)
+        list: list, display: display, sorts: sorts, server: server, servers: servers,
+        hasProjectDirectory: hasProjectDirectory)
     }
     inputs = current
     cached = state
@@ -90,7 +91,7 @@ final class SidebarStateMemo: SessionListFollower {
     }
     let next = SidebarAdapter.state(
       list: list, display: inputs.display, sorts: inputs.sorts, server: inputs.server,
-      servers: inputs.servers)
+      servers: inputs.servers, hasProjectDirectory: inputs.hasProjectDirectory)
     notifyIfRearranged(from: cached, to: next, groups: true, filters: inputs.savedFilters)
   }
 

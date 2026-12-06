@@ -5,12 +5,13 @@ public import SwiftUI
 public struct TabStripControls: View {
   private let state: TabsState
   private let actions: TabActions
+  private var showsTabSwitcher = false
 
   @State private var showsOverview = false
+  @AppStorage(PreferredTerminal.key) private var preferredTerminal: String?
+  @Environment(\.locale) private var locale
   #if os(macOS)
     @State private var showsArrangement = false
-    @AppStorage(PreferredTerminal.key) private var preferredTerminal: String?
-    @Environment(\.locale) private var locale
   #endif
 
   /// Creates the controls.
@@ -39,7 +40,12 @@ public struct TabStripControls: View {
       .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
     #else
       HStack(spacing: Theme.Spacing.extraSmall) {
-        NewTabButton(actions: actions)
+        if showsTabSwitcher {
+          TabSwitcherButton(state: state, actions: actions)
+            .contextMenu { quickTabActions }
+        } else {
+          NewTabButton(actions: actions)
+        }
         if let arranger {
           arranger
         } else if let toggle = actions.toggleSplit {
@@ -56,7 +62,9 @@ public struct TabStripControls: View {
           .accessibilityLabel(title)
           .accessibilityIdentifier("tab-toggle-split")
         }
-        TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
+        if !showsTabSwitcher {
+          TabOverviewMenu(state: state, actions: actions) { showsOverview = true }
+        }
         if let issue = state.issue {
           Image(systemName: "exclamationmark.triangle")
             .foregroundStyle(Theme.warning)
@@ -69,9 +77,29 @@ public struct TabStripControls: View {
     #endif
   }
 
-  #if os(macOS)
-    private var launcherEntries: (() -> [TabMenuEntry])? {
-      actions.newTabEntries(preferred: preferredTerminal, locale: locale) { preferredTerminal = $0 }
+  private var launcherEntries: (() -> [TabMenuEntry])? {
+    actions.newTabEntries(preferred: preferredTerminal, locale: locale) { preferredTerminal = $0 }
+  }
+
+  #if os(iOS)
+    init(switcherFor tabs: TabStripContent) {
+      self.init(state: tabs.state, actions: tabs.actions)
+      showsTabSwitcher = true
+    }
+
+    @ViewBuilder private var quickTabActions: some View {
+      Button("New Tab", systemImage: "plus", action: actions.newTab)
+      if let entries = launcherEntries {
+        Section { TabContextMenuItems(entries: entries()) }
+      }
+      if let reopen = actions.reopenTab, !state.recentlyClosed.isEmpty {
+        Menu("Recently Closed", systemImage: "clock.arrow.circlepath") {
+          ForEach(state.recentlyClosed.prefix(8)) { tab in
+            Button(tab.displayTitle, systemImage: tab.kind.systemImage) { reopen(tab.id) }
+              .accessibilityIdentifier("reopen-tab-\(tab.id)")
+          }
+        }
+      }
     }
   #endif
 
