@@ -9,7 +9,7 @@
   @Observable @MainActor public final class MacPhoneRelay {
     /// The scannable pairing link for the active listener.
     public private(set) var link: PhoneRelayLink?
-    /// A startup or listener failure to display in Settings.
+    /// A sharing failure to display in Settings.
     public private(set) var errorMessage: String?
     /// Whether sharing is waiting for a LAN interface or listener.
     public private(set) var isStarting = false
@@ -59,19 +59,18 @@
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
           MainActor.assumeIsolated {
             guard let self, let monitor, self.monitor === monitor else { return }
-            guard path.status == .satisfied,
-              let lan = path.availableInterfaces.first(where: {
-                ($0.type == .wifi || $0.type == .wiredEthernet) && path.usesInterfaceType($0.type)
-              })
-            else {
-              self.fail(RelayError(unavailablePath: path))
-              return
-            }
+            let interfaces = path.availableInterfaces
             if let previous = self.interface {
-              if previous != lan { self.fail(RelayError.noLAN) }
+              if !interfaces.contains(previous) { self.fail(RelayError.noLAN) }
               return
             }
-            do { try self.listen(provisional, target: target, interface: lan) } catch {
+            guard let index = Self.listenerInterfaceIndex(in: interfaces.map(\.type))
+            else {
+              self.fail(RelayError.noLAN)
+              return
+            }
+            do { try self.listen(provisional, target: target, interface: interfaces[index]) } catch
+            {
               self.fail(error)
             }
           }
@@ -81,6 +80,11 @@
         fail(error)
         throw error
       }
+    }
+
+    static func listenerInterfaceIndex(in available: [NWInterface.InterfaceType]) -> Int? {
+      // A VPN can be the preferred internet route while the phone is reachable over Wi-Fi.
+      available.firstIndex { $0 == .wifi || $0 == .wiredEthernet }
     }
 
     /// Closes the listener and every active tunnel and discards the pairing link.
@@ -150,32 +154,38 @@
             client.cancel()
             return
           }
-          let id = ObjectIdentifier(client)
-          let onStop: @MainActor () -> Void = { [weak self] in self?.tunnels[id] = nil }
-          let tunnel = PhoneRelayTunnel(
-            client: client, target: target, interface: interface, onStop: onStop)
-          self.tunnels[id] = tunnel
-          tunnel.start()
+          self.startTunnel(client, target: target, interface: interface)
         }
       }
       listener.start(queue: .main)
     }
+
+    private func startTunnel(
+      _ client: NWConnection, target: PhoneRelayTarget, interface: NWInterface?
+    ) {
+      let id = ObjectIdentifier(client)
+      let tunnel = PhoneRelayTunnel(
+        client: client, target: target, interface: interface,
+        onRoute: { [weak self] allowed in
+          self?.errorMessage = allowed ? nil : RelayError.upstreamRoute.localizedDescription
+        }, onStop: { [weak self] in self?.tunnels[id] = nil })
+      tunnels[id] = tunnel
+      tunnel.start()
+    }
   }
 
   enum RelayError: LocalizedError {
-    case noLAN, tunnelRoute, invalidOrigin
-
-    init(unavailablePath: NWPath) {
-      self =
-        unavailablePath.status == .satisfied && unavailablePath.usesInterfaceType(.other)
-        ? .tunnelRoute : .noLAN
-    }
+    case noLAN, upstreamRoute, invalidOrigin
 
     var errorDescription: String? {
       switch self {
       case .noLAN: "Connect this Mac to Wi-Fi or Ethernet and turn on phone sharing again."
-      case .tunnelRoute:
-        "This Mac is using a network tunnel. Phone sharing requires a Wi-Fi or Ethernet route to the server."
+      case .upstreamRoute:
+        """
+        Your phone reached this Mac. Sharing couldn’t reach the server over this interface. \
+        If your workspace requires VPN, connect the phone to its workspace VPN, \
+        then click Stop Sharing and scan the direct pairing code.
+        """
       case .invalidOrigin: "Choose an HTTPS server with a valid host and port."
       }
     }

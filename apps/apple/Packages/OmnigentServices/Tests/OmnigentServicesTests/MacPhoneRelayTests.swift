@@ -9,6 +9,13 @@
   @testable import OmnigentServices
 
   @MainActor @Suite struct MacPhoneRelayTests {
+    @Test func listenerUsesAnAvailableLANWhenTheDefaultRouteIsATunnel() {
+      #expect(MacPhoneRelay.listenerInterfaceIndex(in: [.other, .wifi]) == 1)
+      #expect(MacPhoneRelay.listenerInterfaceIndex(in: [.wiredEthernet, .wifi]) == 0)
+      #expect(MacPhoneRelay.listenerInterfaceIndex(in: [.loopback, .other, .cellular]) == nil)
+      #expect(MacPhoneRelay.listenerInterfaceIndex(in: []) == nil)
+    }
+
     @Test func strictConnectAcceptsOnlyTheConfiguredAuthority() throws {
       let target = try PhoneRelayTarget(#require(URL(string: "https://example.com/chat")))
       let good = "CONNECT EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443"

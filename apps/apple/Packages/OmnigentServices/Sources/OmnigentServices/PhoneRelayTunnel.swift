@@ -9,6 +9,7 @@
     private let client: NWConnection
     private let target: PhoneRelayTarget
     private let interface: NWInterface?
+    private let onRoute: @MainActor (Bool) -> Void
     private let onStop: @MainActor () -> Void
     private var upstream: NWConnection?
     private var deadline: Task<Void, Never>?
@@ -18,11 +19,13 @@
 
     init(
       client: NWConnection, target: PhoneRelayTarget, interface: NWInterface?,
+      onRoute: @escaping @MainActor (Bool) -> Void,
       onStop: @escaping @MainActor () -> Void
     ) {
       self.client = client
       self.target = target
       self.interface = interface
+      self.onRoute = onRoute
       self.onStop = onStop
     }
 
@@ -108,7 +111,10 @@
       remote.pathUpdateHandler = { [weak self] path in
         Task { @MainActor in
           guard let self, !self.stopped, self.deadline == nil else { return }
-          if !self.permits(path) { self.stop() }
+          if !self.permits(path) {
+            self.onRoute(false)
+            self.stop()
+          }
         }
       }
       remote.stateUpdateHandler = { [weak self, weak remote] state in
@@ -116,7 +122,9 @@
           guard let self, let remote, self.upstream === remote, !self.stopped else { return }
           switch state {
           case .ready:
-            guard self.permits(remote.currentPath) else {
+            let allowed = self.permits(remote.currentPath)
+            self.onRoute(allowed)
+            guard allowed else {
               self.reject("502 Bad Gateway")
               return
             }

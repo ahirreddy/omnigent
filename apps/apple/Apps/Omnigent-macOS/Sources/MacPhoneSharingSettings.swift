@@ -54,7 +54,8 @@ struct MacPhoneSharingSettings: View {
             }
           }
           if let error = relay.errorMessage ?? startError {
-            Text(verbatim: error).foregroundStyle(.secondary)
+            Label(error, systemImage: "exclamationmark.circle")
+              .accessibilityIdentifier("pairing.sharing-error")
           }
         }
       }
