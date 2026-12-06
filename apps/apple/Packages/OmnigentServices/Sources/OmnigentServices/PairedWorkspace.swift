@@ -2,8 +2,10 @@ import Foundation
 import Network
 import OmnigentPlatform
 
-/// Operations on the Mac's open workspace. The phone cannot supply a URL, headers or credentials.
+/// Operations on the Mac workspace that owns this pairing.
 public enum PairedWorkspaceRequest: Codable, Sendable {
+  case identity
+  case transport(PairedTransportRequest)
   case sessions
   case conversation(id: String)
   case send(id: String, text: String)
@@ -11,6 +13,7 @@ public enum PairedWorkspaceRequest: Codable, Sendable {
 
 /// A snapshot or action result returned by the signed-in Mac.
 public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
+  case identity(PairedWorkspaceIdentity)
   case sessions([Session], loaded: Bool)
   case conversation([Message], loaded: Bool)
   case sent
@@ -52,32 +55,17 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
 /// Each exchange is bounded, cancellable and authenticated by the sharing session's TLS key.
 enum PairedWorkspaceChannel {
   static let requestLimit = 128 * 1024
+  static let chunkLimit = 64 * 1024
+  static let transportLimit = 12 * 1024 * 1024
+  static let httpBodyLimit = 64 * 1024 * 1024
   static let replyLimit = 8 * 1024 * 1024
   static let queue = DispatchQueue(label: "ai.omnigent.paired-workspace", qos: .userInitiated)
-
-  static func request(_ request: PairedWorkspaceRequest, through link: PhoneRelayLink)
-    async throws -> PairedWorkspaceReply
-  {
-    try await exchange(request, link: link, host: .init(link.host))
-  }
 
   static func exchange(
     _ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host
   ) async throws -> PairedWorkspaceReply {
-    guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else {
-      throw ChannelError.closed
-    }
-    let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
-    parameters.prohibitedInterfaceTypes = [.cellular]
-    let connection = NWConnection(host: host, port: port, using: parameters)
+    let connection = try connect(through: link, host: host)
     return try await withTaskCancellationHandler {
-      connection.stateUpdateHandler = { [weak connection] state in
-        switch state {
-        case .waiting, .failed: connection?.forceCancel()
-        default: break
-        }
-      }
-      connection.start(queue: queue)
       defer { connection.cancel() }
       let deadline = Task {
         do { try await Task.sleep(for: .seconds(30)) } catch { return }
@@ -92,7 +80,26 @@ enum PairedWorkspaceChannel {
     }
   }
 
-  static func read<Value: Decodable>(
+  static func connect(through link: PhoneRelayLink, host: NWEndpoint.Host? = nil) throws
+    -> NWConnection
+  {
+    guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else {
+      throw ChannelError.closed
+    }
+    let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
+    parameters.prohibitedInterfaceTypes = [.cellular]
+    let connection = NWConnection(host: host ?? .init(link.host), port: port, using: parameters)
+    connection.stateUpdateHandler = { [weak connection] state in
+      switch state {
+      case .waiting, .failed: connection?.forceCancel()
+      default: break
+      }
+    }
+    connection.start(queue: queue)
+    return connection
+  }
+
+  @concurrent static func read<Value: Decodable & Sendable>(
     _ type: Value.Type, from connection: NWConnection, limit: Int
   ) async throws -> Value {
     let header = try await bytes(4, from: connection)
@@ -101,10 +108,12 @@ enum PairedWorkspaceChannel {
     return try JSONDecoder().decode(type, from: await bytes(length, from: connection))
   }
 
-  static func write<Value: Encodable>(
+  @concurrent static func write<Value: Encodable & Sendable>(
     _ value: Value, to connection: NWConnection, limit: Int
   ) async throws {
-    let data = try JSONEncoder().encode(value)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    let data = try encoder.encode(value)
     guard data.count <= limit else { throw ChannelError.size }
     let size = UInt32(data.count)
     var framed = Data([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: size >> $0) })

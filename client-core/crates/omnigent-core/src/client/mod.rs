@@ -61,6 +61,7 @@ pub mod items;
 mod journal;
 pub(crate) mod json;
 pub mod mcp_tools;
+pub mod paired_workspace;
 pub mod pdf_comments;
 pub mod pending_pull_request_review;
 pub mod pin_order;

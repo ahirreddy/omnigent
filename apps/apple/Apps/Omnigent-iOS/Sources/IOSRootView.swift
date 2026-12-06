@@ -36,7 +36,13 @@ struct IOSRootView: View {
   /// What opened this window; `nil` for the first window and those the system opens.
   let request: PhoneWindowRequest?
 
-  @State private var session: ServerSession?
+  @State private var directSession: ServerSession?
+  @State private var pairedSession: ServerSession?
+  @State private var pairing: ConfirmedPhonePairing?
+  private var session: ServerSession? { pairedSession ?? directSession }
+  private var confirmedPairing: ConfirmedPhonePairing? {
+    pairing.flatMap { PhoneRelayPairingController.shared.pairing(for: $0.link.serverURL) }
+  }
   @State private var selection: SidebarDestination?
   /// The server the launch is reconnecting to, until that connect returns: links to it wait
   /// for it, links to another server supersede it.
@@ -55,7 +61,11 @@ struct IOSRootView: View {
   var body: some View {
     Group {
       // Until a launch reconnect reports progress, the server list would flash before the app.
-      if let session, !(isRestoring && session.signIn.state.phase == .disconnected) {
+      if let pairing, confirmedPairing?.id != pairing.id {
+        ProgressView("Opening Mac workspace…")
+      } else if let pairing, let pairedSession, !pairedSession.isSignedIn {
+        pairedConnectionStatus(pairedSession, pairing: pairing)
+      } else if let session, !(isRestoring && session.signIn.state.phase == .disconnected) {
         // Read state marks a session seen only while the scene is on screen.
         ServerRootView(
           session: session, selection: $selection, isWindowFocused: scenePhase == .active,
@@ -63,7 +73,9 @@ struct IOSRootView: View {
           tabContext: TabWindowContext(
             window: UUID(uuidString: windowID) ?? UUID(), persistence: Self.tabPersistence,
             browser: IOSBrowser.tabs),
-          serverSwitching: serverSwitching(session))
+          serverSwitching: serverSwitching(session)
+        )
+        .id(ObjectIdentifier(session))
       } else {
         ProgressView()
       }
@@ -94,8 +106,19 @@ struct IOSRootView: View {
     )
     .phoneSupervision(
       PhoneAppDelegate.supervision, session: session, selection: $selection,
-      scenePhase: scenePhase
+      scenePhase: scenePhase,
+      onPair: { link in
+        selectPairing(PhoneRelayPairingController.shared.pairing(for: link.serverURL))
+      }
     )
+    .onChange(of: confirmedPairing?.id) {
+      guard pairing?.id != confirmedPairing?.id else { return }
+      selectPairing(confirmedPairing)
+    }
+    .task(id: pairing?.id) {
+      guard let pairing, let pairedSession else { return }
+      await pairedSession.signIn.connectNow(pairing.link.serverURL.absoluteString)
+    }
     .task { await start() }
     .focusedSceneValue(\.serverCommands, serverCommandRelay.publish(session.map(serverCommands)))
     #if DEBUG
@@ -142,7 +165,7 @@ struct IOSRootView: View {
       session = ServerSession.live(keychain: KeychainModeSelection.current())
     }
     bindRecents(session)
-    self.session = session
+    self.directSession = session
     let defaults = UserDefaults.standard
     // The demo always opens to its own sessions, whatever server the device last used.
     let server =
@@ -157,6 +180,10 @@ struct IOSRootView: View {
     // reports the sign-in.
     if isNewWindow, let sessionID = request?.sessionID { selection = .session(sessionID) }
     if let server, let url = URL(string: server),
+      let confirmed = PhoneRelayPairingController.shared.pairing(for: url)
+    {
+      selectPairing(confirmed, opening: selection)
+    } else if let server, let url = URL(string: server),
       !PhoneRelayRoutes.shared.isPaired(serverURL: url)
     {
       isRestoring = true
@@ -168,6 +195,47 @@ struct IOSRootView: View {
     #if DEBUG
       if request == nil { runLaunchChecks(session) }
     #endif
+  }
+
+  @ViewBuilder private func pairedConnectionStatus(
+    _ session: ServerSession, pairing: ConfirmedPhonePairing
+  ) -> some View {
+    let problem: String? =
+      switch session.signIn.state.phase {
+      case .failed(_, let error): error.message
+      case .signInRequired: "Sign in on your Mac and start sharing the workspace again."
+      default: session.signIn.flowError?.message
+      }
+    if let problem {
+      ContentUnavailableView {
+        Label("Mac workspace unavailable", systemImage: "laptopcomputer")
+      } description: {
+        Text(problem)
+      } actions: {
+        Button("Retry") { session.signIn.connect(pairing.link.serverURL.absoluteString) }
+        Button("Disconnect") { disconnectPairing() }
+      }
+    } else {
+      ProgressView("Opening Mac workspace…")
+    }
+  }
+
+  private func selectPairing(
+    _ next: ConfirmedPhonePairing?, opening destination: SidebarDestination? = nil
+  ) {
+    guard pairing?.id != next?.id else { return }
+    pairedSession?.connection.disconnect()
+    pairedSession = next.map(ServerSession.paired)
+    pairing = next
+    selection = destination
+  }
+
+  private func disconnectPairing() {
+    guard let pairing, let origin = PhoneRelayLink.origin(for: pairing.link.serverURL) else {
+      return
+    }
+    PhoneRelayPairingController.shared.disconnect(origin)
+    selectPairing(nil)
   }
 
   /// Debug builds launched with `-OmnigentOpenURL <link>` open the link as the system would,
@@ -224,7 +292,7 @@ extension IOSRootView {
   /// The servers the user connected to, most recent first: the sidebar's switcher and the
   /// servers deep links open without asking.
   var knownServers: [URL] {
-    session?.signIn.directory.recentServers.compactMap(URL.init(string:)) ?? []
+    directSession?.signIn.directory.recentServers.compactMap(URL.init(string:)) ?? []
   }
 
   /// The sidebar's server menu: recents, Connect to New Server (the server list, where a recent
@@ -238,14 +306,21 @@ extension IOSRootView {
   func switchServer(to url: URL) {
     guard let session else { return }
     if session.isSignedIn, ServerSession.sameServer(session.connectedURL, url) { return }
-    session.connection.disconnect()
+    if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
+      selectPairing(confirmed)
+      return
+    }
+    disconnectPairing()
+    guard let directSession else { return }
+    directSession.connection.disconnect()
     selection = nil
-    session.signIn.connect(url.absoluteString)
+    directSession.signIn.connect(url.absoluteString)
   }
 
   /// Leaves the server for the server list, which the next launch shows too.
   func changeServer() {
-    guard let session else { return }
+    disconnectPairing()
+    guard let session = directSession else { return }
     session.connection.disconnect()
     selection = nil
     UserDefaults.standard.removeObject(forKey: Self.lastServerKey)

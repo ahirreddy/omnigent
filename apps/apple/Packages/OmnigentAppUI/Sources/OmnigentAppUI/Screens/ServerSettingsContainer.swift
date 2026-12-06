@@ -162,6 +162,12 @@ public struct ServerSettingsContainer: View {
 
   /// Signs the server's connection out and forgets its account, as the window's Sign Out does.
   private func signOut(_ connection: ConnectionStore) {
+    #if os(iOS)
+      if PhoneRelayPairingController.shared.disconnectPairedSession(connection) {
+        refresh()
+        return
+      }
+    #endif
     if let url = connection.supervisedServerURL {
       RememberedAccounts(defaults: .standard).forget(url)
     }

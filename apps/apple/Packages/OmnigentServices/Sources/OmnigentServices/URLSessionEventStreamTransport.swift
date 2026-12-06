@@ -1,5 +1,6 @@
 public import Foundation
 public import OmnigentCoreFFI
+public import OmnigentPlatform
 import Synchronization
 
 /// `EventStreamTransport` host implementation that streams a response body with `URLSession`.
@@ -10,9 +11,19 @@ import Synchronization
 /// as a response. There is no request timeout: the core's stall watchdog owns liveness.
 public final class URLSessionEventStreamTransport: EventStreamTransport, Sendable {
   private let routes: PhoneRelayRoutes?
+  private let workspace: PhoneRelayRoutes.Workspace?
 
   /// Creates a transport.
-  public init(routes: PhoneRelayRoutes? = nil) { self.routes = routes }
+  public init(routes: PhoneRelayRoutes? = nil) {
+    self.routes = routes
+    workspace = nil
+  }
+
+  /// Creates an event stream transport bound to this installation of the Mac workspace.
+  public init(pairedWorkspace link: PhoneRelayLink, routes: PhoneRelayRoutes = .shared) {
+    self.routes = routes
+    workspace = PhoneRelayRoutes.Workspace(link, routes: routes)
+  }
 
   /// Starts a streaming request.
   /// - Parameters:
@@ -45,6 +56,9 @@ public final class URLSessionEventStreamTransport: EventStreamTransport, Sendabl
   func startStream(
     request: HttpRequest, sink: any ByteSinkReceiving
   ) throws(TransportError) -> any StreamHandle {
+    if let workspace {
+      return PhoneWorkspaceStream(exchange: try workspace.open(request, kind: .events), sink: sink)
+    }
     let urlRequest = try URLSessionHttpTransport.makeURLRequest(request)
     let delegate = EventStreamDelegate(sink: sink)
     return try PhoneRelayRoutes.withSession(

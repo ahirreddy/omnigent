@@ -2,6 +2,7 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentServices
 import OmnigentStores
+import OmnigentTestSupport
 import Testing
 import UserNotifications
 
@@ -39,47 +40,47 @@ struct SupervisionAppTests {
     #expect(registry.serverURLs == [server])
   }
 
-  #if os(macOS)
+  #if os(iOS)
+    @Test("A paired scene enters the regular connected app using the Mac account")
+    func pairedSceneOpensConnectedWorkspace() async throws {
+      let origin = "https://team.example.com"
+      let mac = try accountsStore(secureStore: InMemorySecureStore())
+      await mac.connect(serverURL: origin)
+      let account = try #require(await mac.signIn(username: "user", password: "test"))
+      let phone = try accountsStore(secureStore: InMemorySecureStore())
+      let core = try #require(phone.core)
+      let session = ServerSession(connection: phone)
+      var directRestoreWrites = 0
+      session.signIn.onServerChange = { _ in directRestoreWrites += 1 }
+      session.signIn.pairedConnect = { server in
+        #expect(server == account.baseUrl)
+        return try await core.connectPairedWorkspace(server: account)
+      }
+      await session.signIn.connectNow(origin)
+      #expect(session.showsSessions && session.isSignedIn)
+      #expect(session.connection.connectedServer == account)
+      #expect(directRestoreWrites == 0)
+      var disconnected = false
+      session.signIn.pairedDisconnect = { disconnected = true }
+      session.signIn.actions.signOut()
+      #expect(disconnected)
+      #expect(mac.isSignedIn)
+    }
+  #elseif os(macOS)
     @Test("The paired workspace follows the selected Mac account and expires at disconnect")
     func macWorkspaceSession() async throws {
       let registry = SupervisionConnections()
-      let store = try await PreviewData.connectedDemoStore()
-      let account = try #require(store.connectedServer)
-      let source = MacSharedWorkspace(connection: store, account: account)
+      let store = try accountsStore(secureStore: InMemorySecureStore())
+      let server = try #require(URL(string: "https://team.example.com"))
+      await store.connect(serverURL: server.absoluteString)
+      let account = try #require(await store.signIn(username: "user", password: "test"))
+      await store.eventsSentSoFarApplied()
       registry.register(store)
-      let server = try #require(URL(string: account.baseUrl))
       #expect(registry.phoneWorkspace(for: server) != nil)
       #expect(registry.phoneWorkspace(for: server.appending(path: "other")) == nil)
-      let core = try #require(store.core)
-      let created = try await core.createSession(
-        selection: .init(
-          hostId: "demo-host", agentId: "demo-codex", workspace: "/demo", model: nil),
-        title: "Paired conversation")
-      let deadline = ContinuousClock.now + .seconds(5)
-      while store.sessionList.sessionsByID[created.sessionId] == nil, ContinuousClock.now < deadline
-      {
-        try await Task.sleep(for: .milliseconds(10))
-      }
-      guard case .sessions(let sessions, true) = await source.reply(.sessions) else {
-        Issue.record("Pairing should open the account's session list")
-        return
-      }
-      let first = try #require(sessions.first)
-      _ = await source.reply(.conversation(id: first.id))
-      #expect(store.openConversation(first.id) != nil)
-      _ = store.conversation(first.id)
-      source.releaseConversation()
-      #expect(store.openConversation(first.id) != nil)
-      #expect(sessions.contains { $0.id == created.sessionId && !$0.readOnly })
-      #expect(await source.reply(.send(id: created.sessionId, text: "Paired reply")) == .sent)
-      let denied = await source.reply(.send(id: "absent", text: "Hello"))
-      #expect(denied == .unavailable("This session cannot accept this message."))
       store.disconnect()
-      await store.eventsSentSoFarApplied()
-      #expect(!source.available)
       #expect(registry.phoneWorkspace(for: server) == nil)
-      #expect(
-        await source.reply(.sessions) == .unavailable("Start sharing again on the signed-in Mac."))
+      #expect(account.baseUrl == server.absoluteString)
     }
   #endif
 

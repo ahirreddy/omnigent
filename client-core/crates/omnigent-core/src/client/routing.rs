@@ -140,6 +140,11 @@ impl ReplicaRouting {
         None
     }
 
+    /// Whether an authenticated Mac session row has identified this host for replica routing.
+    pub(super) fn has_session_host(&self, host: &str) -> bool {
+        self.hosts.values().any(|known| known == host)
+    }
+
     /// The routing parent recorded for `session_id`, if any.
     pub(crate) fn parent(&self, session_id: &str) -> Option<&str> {
         self.parents.get(session_id).map(String::as_str)

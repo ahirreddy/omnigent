@@ -1,6 +1,7 @@
 #if os(macOS)
   public import Foundation
   import Network
+  public import OmnigentCoreFFI
   public import Observation
   public import OmnigentPlatform
   import SystemConfiguration
@@ -22,13 +23,19 @@
     @ObservationIgnored private var tunnels: [ObjectIdentifier: PhoneRelayTunnel] = [:]
     /// A workspace is bound to the exact signed-in connection selected when sharing began.
     public struct Workspace {
+      let authorize:
+        (@MainActor (PairedTransportRequest.Kind, HttpRequest) async throws -> HttpRequest)?
       let available: @MainActor () -> Bool
       let handle: @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
       /// Binds requests and liveness checks to one account.
       public init(
         available: @escaping @MainActor () -> Bool,
+        authorize: (
+          @MainActor (PairedTransportRequest.Kind, HttpRequest) async throws -> HttpRequest
+        )? = nil,
         handle: @escaping @MainActor (PairedWorkspaceRequest) async -> PairedWorkspaceReply
       ) {
+        self.authorize = authorize
         self.available = available
         self.handle = handle
       }
@@ -209,7 +216,7 @@
             return
           }
           if let workspace = self.workspace {
-            self.serve(client, workspace: workspace, target: target)
+            self.serve(client, workspace: workspace, target: target, serverURL: serverURL)
           } else {
             self.startTunnel(client, target: target)
           }
@@ -218,33 +225,17 @@
       listener.start(queue: .main)
     }
 
-    private func serve(_ client: NWConnection, workspace: Workspace, target: PhoneRelayTarget) {
+    private func serve(
+      _ client: NWConnection, workspace: Workspace, target: PhoneRelayTarget, serverURL: URL
+    ) {
       let id = ObjectIdentifier(client)
       client.start(queue: PairedWorkspaceChannel.queue)
+      let exchange = MacWorkspaceExchange(
+        client: client, serverURL: serverURL, workspace: workspace, target: target)
       let task = Task { [weak self] in
-        let deadline = Task {
-          do { try await Task.sleep(for: .seconds(30)) } catch { return }
-          client.forceCancel()
-        }
-        defer {
-          deadline.cancel()
-          client.cancel()
-          self?.exchanges[id] = nil
-        }
-        do {
-          let request = try await PairedWorkspaceChannel.read(
-            PairedWorkspaceRequest.self, from: client, limit: PairedWorkspaceChannel.requestLimit)
-          try Task.checkCancellation()
-          guard workspace.available(), try target.gatewayIsCurrent() else { return }
-          let reply = await workspace.handle(request)
-          try Task.checkCancellation()
-          guard workspace.available(), try target.gatewayIsCurrent() else { return }
-          try await PairedWorkspaceChannel.write(
-            reply, to: client, limit: PairedWorkspaceChannel.replyLimit)
-        } catch {
-          // A malformed frame, failed handshake or cancelled exchange ends only this connection.
-          client.forceCancel()
-        }
+        await exchange.serve()
+        client.cancel()
+        self?.exchanges[id] = nil
       }
       exchanges[id] = (client, task)
     }

@@ -1,5 +1,6 @@
 public import Foundation
 public import OmnigentCoreFFI
+public import OmnigentPlatform
 import Synchronization
 
 /// `HttpTransport` host implementation backed by `URLSession`.
@@ -10,6 +11,7 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
   private let session: URLSession
   private let heldSession: URLSession
   private let routes: PhoneRelayRoutes?
+  private let workspace: PhoneRelayRoutes.Workspace?
   private let redirectPolicy = RefuseRedirects()
 
   /// How long a request the server holds for the user may wait for its reply: the server's
@@ -22,8 +24,17 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
   ///   - routes: The phone’s route selector, shared across its account connections.
   public init(session: URLSession? = nil, routes: PhoneRelayRoutes? = nil) {
     self.routes = routes
+    workspace = nil
     self.session = session ?? Self.makeDefaultSession()
     heldSession = session ?? Self.makeHeldSession()
+  }
+
+  /// Creates an HTTP transport bound to this installation of the Mac workspace.
+  public init(pairedWorkspace link: PhoneRelayLink, routes: PhoneRelayRoutes = .shared) {
+    self.routes = routes
+    workspace = PhoneRelayRoutes.Workspace(link, routes: routes)
+    session = Self.makeDefaultSession()
+    heldSession = Self.makeHeldSession()
   }
 
   /// The default session, except that it waits up to ``heldRequestTimeout`` for a reply.
@@ -83,6 +94,10 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
   private func perform(
     _ request: HttpRequest, progress: (@Sendable (Double) -> Void)?
   ) async throws(TransportError) -> HttpResponse {
+    if let workspace {
+      let exchange = try workspace.open(request, kind: .http)
+      return try await exchange.http(held: Self.isHeldForTheUser(request), progress: progress)
+    }
     var urlRequest = try Self.makeURLRequest(request)
     let held = Self.isHeldForTheUser(request)
     if held { urlRequest.timeoutInterval = Self.heldRequestTimeout }

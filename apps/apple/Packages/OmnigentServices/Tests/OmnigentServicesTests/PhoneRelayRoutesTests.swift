@@ -81,6 +81,15 @@ import Testing
     ) {
       _ = try await URLSessionHttpTransport(routes: routes).send(request: request)
     }
+    let http = URLSessionHttpTransport(pairedWorkspace: original, routes: routes)
+    await expectOutsideOriginRejection(link: original, routes: routes, http: http)
+    let nativeRequest = HttpRequest(
+      method: "GET", url: "https://example.test/v1/sessions", headers: [], body: nil)
+    let scanAgain = TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
+    try routes.install(original)
+    await #expect(throws: scanAgain) { try await http.send(request: nativeRequest) }
+    routes.forget(serverURL: server)
+    await #expect(throws: scanAgain) { try await http.send(request: nativeRequest) }
     let replacement = try link()
     try routes.install(replacement)
     let revoked = TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
@@ -90,6 +99,28 @@ import Testing
     routes.disconnect(serverURL: server)
     await #expect(throws: revoked) {
       _ = try await routes.workspaceRequest(.sessions, through: replacement)
+    }
+  }
+
+  private func expectOutsideOriginRejection(
+    link: PhoneRelayLink, routes: PhoneRelayRoutes, http: URLSessionHttpTransport
+  ) async {
+    let events = URLSessionEventStreamTransport(pairedWorkspace: link, routes: routes)
+    let socket = URLSessionWebSocketTransport(pairedWorkspace: link, routes: routes)
+    let outsideWorkspace = TransportError.Other(
+      message: PairedTransportError.invalidRequest.localizedDescription)
+    for outside in ["https://other.test/v1/sessions", "http://example.test/v1/sessions"] {
+      let request = HttpRequest(method: "GET", url: outside, headers: [], body: nil)
+      await #expect(throws: outsideWorkspace) { try await http.send(request: request) }
+      #expect(throws: outsideWorkspace) {
+        try events.startStream(request: request, sink: RecordingByteSink())
+      }
+      let socketRequest = HttpRequest(
+        method: "GET", url: outside.replacingOccurrences(of: "http", with: "ws"), headers: [],
+        body: nil)
+      #expect(throws: outsideWorkspace) {
+        try socket.startSocket(request: socketRequest, sink: RecordingMessageSink())
+      }
     }
   }
 

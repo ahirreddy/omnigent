@@ -54,6 +54,8 @@ pub struct HostedConnection {
     confirmed_user_id: Option<String>,
     connected: bool,
     single_user: bool,
+    /// The paired transport supplies the Mac's authentication, including for a hosted server.
+    paired_single_user: Option<bool>,
     generation: u64,
 }
 
@@ -85,8 +87,26 @@ impl HostedConnection {
             confirmed_user_id: None,
             connected: false,
             single_user: false,
+            paired_single_user: None,
             generation: 0,
         })
+    }
+
+    pub(crate) fn paired(
+        endpoint: ServerEndpoint,
+        user_id: String,
+        single_user: bool,
+    ) -> Result<Self, HostedAuthError> {
+        if single_user && !endpoint.is_loopback_http() {
+            return Err(HostedAuthError::UnsupportedAuthentication);
+        }
+        let mut connection = Self::new(endpoint, None, Some(user_id))?;
+        connection.paired_single_user = Some(single_user);
+        Ok(connection)
+    }
+
+    pub(crate) const fn is_paired(&self) -> bool {
+        self.paired_single_user.is_some()
     }
 
     /// The endpoint.
@@ -168,13 +188,15 @@ impl HostedConnection {
                 .await?;
             ServerInfo::from_json(&self.checked(&info_response)?.body)?
         };
-        let single_user = self.expects_single_user();
+        let single_user = self
+            .paired_single_user
+            .unwrap_or_else(|| self.expects_single_user());
         if single_user {
             if !info.is_pure_single_user() {
                 return Err(HostedAuthError::UnsupportedAuthentication);
             }
         } else {
-            if self.bearer.is_none() {
+            if self.bearer.is_none() && !self.is_paired() {
                 return Err(HostedAuthError::Unauthorized { reason: None });
             }
             if info.is_pure_single_user() {

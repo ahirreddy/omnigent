@@ -1,6 +1,10 @@
 public import Foundation
 public import OmnigentCoreFFI
 
+#if os(iOS)
+  public import OmnigentPlatform
+#endif
+
 /// One instance of every non-UI host implementation, for the app to hand to the core.
 public struct HostServices: Sendable {
   /// The request/response transport.
@@ -76,3 +80,27 @@ public struct HostServices: Sendable {
     )
   }
 }
+
+#if os(iOS)
+  extension HostServices {
+    /// Every network operation in this session is bound to the confirmed Mac pairing.
+    public static func pairedWorkspace(_ link: PhoneRelayLink) -> Self {
+      Self(
+        http: URLSessionHttpTransport(pairedWorkspace: link),
+        eventStreams: URLSessionEventStreamTransport(pairedWorkspace: link),
+        webSockets: URLSessionWebSocketTransport(pairedWorkspace: link),
+        clock: SystemClock(), scheduler: TaskScheduler(), secureStore: PairedCredentialStore(),
+        entropy: SystemEntropySource(), settings: UserDefaultsSettingsStorage(defaults: .standard),
+        managedPreferences: ManagedPreferencesSource())
+    }
+  }
+
+  /// The Mac owns authentication. A paired client has no local account credentials.
+  private final class PairedCredentialStore: SecureStore {
+    func get(key: SecureStoreKey) throws(SecureStoreError) -> Data? { nil }
+    func delete(key: SecureStoreKey) throws(SecureStoreError) {}
+    func set(key: SecureStoreKey, value: Data) throws(SecureStoreError) {
+      throw .Other(message: "Credentials for this connection are managed by the paired Mac.")
+    }
+  }
+#endif

@@ -1,6 +1,6 @@
 #if os(iOS)
   public import OmnigentAuthUI
-  import OmnigentPlatform
+  public import OmnigentPlatform
   import OmnigentStores
   public import OmnigentUIComponents
   public import SwiftUI
@@ -14,15 +14,17 @@
     ///   - session: The scene's server session, once created.
     ///   - selection: The scene's destination, set when a notification is tapped.
     ///   - scenePhase: The scene's phase.
+    ///   - onPair: Opens the confirmed workspace in this scene.
     /// - Returns: The view.
     public func phoneSupervision(
       _ supervision: PhoneSupervision, session: ServerSession?,
-      selection: Binding<SidebarDestination?>, scenePhase: ScenePhase
+      selection: Binding<SidebarDestination?>, scenePhase: ScenePhase,
+      onPair: @escaping @MainActor (PhoneRelayLink) -> Void
     ) -> some View {
       modifier(
         PhoneSupervisionScene(
           supervision: supervision, session: session, selection: selection,
-          scenePhase: scenePhase))
+          scenePhase: scenePhase, onPair: onPair))
     }
   }
 
@@ -31,10 +33,10 @@
     let session: ServerSession?
     @Binding var selection: SidebarDestination?
     let scenePhase: ScenePhase
+    let onPair: @MainActor (PhoneRelayLink) -> Void
 
     @AppStorage("omnigent.phone.prefersPairedWorkspace") private var prefersWorkspace = true
     @State private var scanMac = false
-    @State private var workspace: PhoneRelayLink?
     @State private var pairing: PairingConfirmation?
     @State private var pairingProblem: String?
 
@@ -92,20 +94,15 @@
 
     private func openWorkspace(_ link: PhoneRelayLink) {
       prefersWorkspace = true
-      workspace = link
+      onPair(link)
       scanMac = false
     }
 
     @ViewBuilder private func workspaceContent(_ content: Content) -> some View {
-      if let workspace {
-        PairedWorkspaceView(link: workspace) {
-          if let origin = PhoneRelayLink.origin(for: workspace.serverURL) {
-            PhoneRelayPairingController.shared.disconnect(origin)
-          }
-          self.workspace = nil
-        }
-        .id(workspace.port)
-      } else if prefersWorkspace, PhoneRelayPairingController.shared.needsScan, connection == nil {
+      if session?.signIn.pairedConnect == nil, prefersWorkspace,
+        PhoneRelayPairingController.shared.needsScan,
+        connection == nil
+      {
         ContentUnavailableView {
           Label("Reconnect to your Mac", systemImage: "laptopcomputer")
         } description: {

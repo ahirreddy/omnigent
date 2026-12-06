@@ -36,6 +36,11 @@ public final class SignInController {
   /// This Mac's local server for "Get started locally"; `nil` where it cannot run.
   @ObservationIgnored public var localSetup: (any LocalSetupSource)?
 
+  #if os(iOS)
+    @ObservationIgnored var pairedConnect: (@MainActor (String) async throws -> ConnectedServer)?
+    @ObservationIgnored var pairedDisconnect: (@MainActor () -> Void)?
+  #endif
+
   /// Removes a server from the recents.
   @ObservationIgnored public var forgetServer: @MainActor (String) -> Void = { _ in }
   /// Called after a connect resolved the canonical server, and when the user leaves a server
@@ -171,7 +176,17 @@ public final class SignInController {
     defer { if pendingConnection?.id == attempt { pendingConnection = nil } }
     lastServerUrl = serverURL
     SidebarLoadSignposts.mark("connect")
+    flowError = nil
     do {
+      #if os(iOS)
+        if let pairedConnect {
+          let server = try await pairedConnect(serverURL)
+          guard pendingConnection?.id == attempt, !Task.isCancelled else { return }
+          signedInHere(server)
+          await store.eventsSentSoFarApplied()
+          return
+        }
+      #endif
       let phase = try await core.connect(
         serverUrl: serverURL, expectedUserId: accounts.user(for: serverURL))
       guard pendingConnection?.id == attempt else { return }
@@ -263,6 +278,12 @@ public final class SignInController {
   }
 
   private func signOut() {
+    #if os(iOS)
+      if let pairedDisconnect {
+        pairedDisconnect()
+        return
+      }
+    #endif
     let host = store.connectedServer.map { ServerIdentity.hostLabel($0.baseUrl) }
     if let server = store.connectedServer { accounts.forget(server.baseUrl) }
     Task {

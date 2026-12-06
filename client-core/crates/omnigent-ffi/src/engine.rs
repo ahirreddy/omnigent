@@ -129,7 +129,7 @@ pub(crate) enum Msg {
     Connected {
         link: Link,
         server: ConnectedServer,
-        sign_in: SignInContext,
+        sign_in: Option<SignInContext>,
     },
     /// Stop every connection, then report `phase`.
     Disconnected { phase: ConnectionPhase },
@@ -437,9 +437,9 @@ impl Engine {
         true
     }
 
-    fn connected(&mut self, link: Link, server: ConnectedServer, sign_in: SignInContext) {
+    fn connected(&mut self, link: Link, server: ConnectedServer, sign_in: Option<SignInContext>) {
         self.link = Some(link);
-        self.sign_in = Some(sign_in);
+        self.sign_in = sign_in;
         self.set_phase(ConnectionPhase::Connected {
             server: server.clone(),
         });
@@ -490,7 +490,10 @@ impl Engine {
         self.sessions.disconnect();
         let phase = self.sign_in.clone().map_or_else(
             || ConnectionPhase::Failed {
-                server_url: String::new(),
+                server_url: match &self.phase {
+                    ConnectionPhase::Connected { server } => server.base_url.clone(),
+                    _ => String::new(),
+                },
                 error: reason.clone(),
             },
             |context| ConnectionPhase::SignInRequired {

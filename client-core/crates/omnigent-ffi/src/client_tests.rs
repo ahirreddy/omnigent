@@ -2287,3 +2287,264 @@ fn an_offline_sample_that_does_not_load_is_a_decode_error() {
         }
     );
 }
+
+#[test]
+fn paired_workspace_confirms_identity_and_uses_the_normal_session_drivers() {
+    let mut phone = oidc_server();
+    let root = "https://workspace.example.test";
+    let account_id = format!("{root}\nada");
+    let server = ConnectedServer {
+        base_url: root.into(),
+        account_id: account_id.clone(),
+        server_name: Some("Workspace".into()),
+        user_id: "ada".into(),
+        mode: AuthenticationMode::Oidc,
+    };
+    *lock(&phone.store.get_failure) = Some(locked());
+    *lock(&phone.store.set_failure) = Some(locked());
+    *lock(&phone.store.delete_failure) = Some(locked());
+    let attach = |phone: &mut Harness| {
+        let server = server.clone();
+        phone.call(|core| async move { core.connect_paired_workspace(server).await })
+    };
+    assert_eq!(attach(&mut phone).unwrap(), server);
+    assert_eq!(
+        last_phase(&phone),
+        ConnectionPhase::Connected {
+            server: server.clone()
+        }
+    );
+    assert!(phone.core.paired_workspace_generation(account_id).is_err());
+    let requests = lock(&phone.http.requests).clone();
+    for path in ["/v1/info", "/v1/me", "/v1/sessions"] {
+        assert!(
+            requests
+                .iter()
+                .any(|read| read.url.split('?').next() == Some(&format!("{root}{path}"))),
+            "{path}"
+        );
+    }
+    assert!(requests.iter().all(|read| {
+        read.url.starts_with(root)
+            && !read
+                .headers
+                .iter()
+                .any(|header| header.name.eq_ignore_ascii_case("Authorization"))
+    }));
+    let (socket, _, _) = phone.sockets.last();
+    assert_eq!(
+        socket.url,
+        "wss://workspace.example.test/v1/sessions/updates"
+    );
+    assert_eq!(
+        phone.call(|core| async move { core.sign_out().await }),
+        Ok(())
+    );
+    assert_eq!(last_phase(&phone), ConnectionPhase::Disconnected);
+    assert!(connect(&mut phone).is_err());
+    assert!(
+        phone
+            .call(|core| async move {
+                core.sign_in_with_password("ada".into(), "unread".into())
+                    .await
+            })
+            .is_err()
+    );
+    phone
+        .http
+        .route("/v1/me", json(200, r#"{"user_id":"different"}"#));
+    assert!(attach(&mut phone).is_err());
+    assert!(matches!(last_phase(&phone), ConnectionPhase::Failed { .. }));
+    assert!(
+        phases(&phone.events.all())
+            .iter()
+            .all(|phase| !matches!(phase, ConnectionPhase::SignInRequired { .. }))
+    );
+    assert!(
+        lock(&phone.http.requests)
+            .iter()
+            .all(|request| !request.url.contains("/auth/"))
+    );
+}
+
+#[test]
+fn paired_workspace_mac_authorizes_only_scoped_operations_for_the_live_generation() {
+    use crate::http::{HttpHeader, HttpRequest};
+    use crate::paired_workspace::PairedRequestKind::{EventStream, Http, WebSocket};
+
+    let mut mac = oidc_server();
+    let server = sign_in_oidc(&mut mac);
+    let generation = mac
+        .core
+        .paired_workspace_generation(server.account_id.clone())
+        .unwrap();
+    let prepare =
+        |core: &ClientCore, account: &str, kind, root: &str, method: &str, route: &str| {
+            core.prepare_paired_workspace_request(
+                account.to_owned(),
+                generation,
+                kind,
+                HttpRequest {
+                    url: format!("{root}{route}"),
+                    method: method.into(),
+                    body: None,
+                    headers: vec![
+                        HttpHeader {
+                            name: "Authorization".into(),
+                            value: "untrusted".into(),
+                        },
+                        HttpHeader {
+                            name: "Cookie".into(),
+                            value: "untrusted".into(),
+                        },
+                        HttpHeader {
+                            name: "Accept".into(),
+                            value: "application/json".into(),
+                        },
+                        HttpHeader {
+                            name: "X-Forwarded-Email".into(),
+                            value: "untrusted".into(),
+                        },
+                    ],
+                },
+            )
+        };
+    let account = &server.account_id;
+    mac.core
+        .inner
+        .sessions
+        .rotate_bearer(SecretString::new("renewed"))
+        .unwrap();
+    let socket = SERVER.replace("http:", "ws:");
+    for (kind, root, method, route) in [
+        (Http, SERVER, "GET", "/v1/sidebar?folder=work"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/items?limit=20"),
+        (Http, SERVER, "POST", "/v1/sessions/conv_a/events"),
+        (
+            Http,
+            SERVER,
+            "POST",
+            "/v1/sessions/conv_a/elicitations/el_1/resolve",
+        ),
+        (Http, SERVER, "GET", "/v1/inbox/items"),
+        (EventStream, SERVER, "GET", "/v1/sessions/conv_a/stream"),
+        (WebSocket, &socket, "GET", "/v1/sessions/updates"),
+        (
+            WebSocket,
+            &socket,
+            "GET",
+            "/v1/sessions/conv_a/resources/terminals/term_a/attach",
+        ),
+    ] {
+        let signed = prepare(&mac.core, account, kind, root, method, route).unwrap();
+        assert_eq!(signed.url, format!("{root}{route}"));
+        assert_eq!(signed.headers.len(), 3);
+        assert!(
+            signed
+                .headers
+                .iter()
+                .any(|h| h.name == "Authorization" && h.value == "Bearer renewed")
+        );
+        assert!(
+            signed
+                .headers
+                .iter()
+                .any(|h| h.name == "Cookie"
+                    && h.value == core::auth::endpoint::ADMIN_VIEW_OFF_COOKIE)
+        );
+    }
+    let file = "/v1/sessions/conv_a/resources/environments/default/filesystem/notes%20today.md";
+    let request = prepare(&mac.core, account, Http, SERVER, "GET", file).unwrap();
+    assert_eq!(request.url, format!("{SERVER}{file}?scope=workspace"));
+    for (kind, root, method, path) in [
+        (Http, SERVER, "GET", "/v1/admin"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/sign-in-link"),
+        (Http, SERVER, "GET", "/v1/api-keys"),
+        (
+            Http,
+            SERVER,
+            "GET",
+            "/v1/hosts/host_a/harnesses/agent/credential",
+        ),
+        (Http, SERVER, "POST", "/auth/login"),
+        (Http, SERVER, "GET", "/v1/sessions?o=242"),
+        (
+            Http,
+            SERVER,
+            "GET",
+            "/v1/sessions?redirect=https%3A%2F%2Fexample.test",
+        ),
+        (
+            Http,
+            SERVER,
+            "GET",
+            "/v1/sessions/conv_a/resources/environments/default/filesystem?base=host",
+        ),
+        (
+            Http,
+            SERVER,
+            "GET",
+            "/v1/sessions/conv_a/resources/environments/default/filesystem/%2Fhome",
+        ),
+        (
+            Http,
+            SERVER,
+            "GET",
+            "/v1/sessions/conv_a/resources/environments/default/filesystem/%2e%2e",
+        ),
+        (Http, "https://different.example.test", "GET", "/v1/sidebar"),
+        (WebSocket, &socket, "GET", "/v1/sessions/conv_a/stream"),
+        (EventStream, SERVER, "GET", "/v1/sidebar"),
+    ] {
+        assert!(
+            prepare(&mac.core, account, kind, root, method, path).is_err(),
+            "{path}"
+        );
+    }
+    assert!(prepare(&mac.core, "other", Http, SERVER, "GET", "/v1/sidebar").is_err());
+    mac.core.disconnect();
+    assert!(prepare(&mac.core, account, Http, SERVER, "GET", "/v1/sidebar").is_err());
+    assert!(
+        matches!(connect(&mut mac).unwrap(), ConnectionPhase::Connected { server } if server.account_id == *account)
+    );
+    assert!(prepare(&mac.core, account, Http, SERVER, "GET", "/v1/sidebar").is_err());
+}
+
+#[test]
+fn paired_workspace_loopback_reconnect_stays_bound_to_its_original_account() {
+    let mut phone = Harness::new(UrlPolicy::Release);
+    phone.local_server();
+    let server = ConnectedServer {
+        base_url: SERVER.into(),
+        account_id: format!("{SERVER}\nlocal"),
+        server_name: None,
+        user_id: "local".into(),
+        mode: AuthenticationMode::LocalSingleUser,
+    };
+    let attach = |phone: &mut Harness, server| {
+        phone.call(|core| async move { core.connect_paired_workspace(server).await })
+    };
+    let mut inconsistent = server.clone();
+    inconsistent.account_id.push('_');
+    assert!(attach(&mut phone, inconsistent).is_err());
+    assert!(lock(&phone.http.requests).is_empty());
+    assert_eq!(attach(&mut phone, server.clone()).unwrap(), server);
+    phone.core.disconnect();
+    phone.pump();
+    let mut other = server.clone();
+    other.base_url = "https://other.example.test".into();
+    other.account_id = format!("{}\nlocal", other.base_url);
+    assert!(attach(&mut phone, other).is_err());
+    assert_eq!(attach(&mut phone, server.clone()).unwrap(), server);
+    phone.http.route("/v1/sessions", json(401, "{}"));
+    phone.core.refresh_sessions();
+    phone.pump();
+    assert!(
+        matches!(last_phase(&phone), ConnectionPhase::Failed { server_url, .. } if server_url == SERVER)
+    );
+    assert!(
+        lock(&phone.http.requests)
+            .iter()
+            .all(|request| request.url.starts_with(SERVER))
+    );
+}

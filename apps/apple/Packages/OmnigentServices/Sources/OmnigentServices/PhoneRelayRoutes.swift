@@ -12,10 +12,16 @@ public final class PhoneRelayRoutes: Sendable {
   private static let defaultsKey = "omnigent.phoneRelay.requiredOrigins"
   private let defaults: DefaultsBox
   private let state: Mutex<State>
+  private let workspaceHost: NWEndpoint.Host?
+
+  private struct Installation {
+    let id = UUID()
+    let link: PhoneRelayLink
+  }
 
   private struct State {
     var required: Set<String>
-    var links: [String: PhoneRelayLink] = [:]
+    var links: [String: Installation] = [:]
     var traffic: [Target: Traffic] = [:]
 
     mutating func revoke(_ origin: String) {
@@ -51,7 +57,8 @@ public final class PhoneRelayRoutes: Sendable {
     deinit { session.invalidateAndCancel() }
   }
 
-  init(defaults: UserDefaults) {
+  init(defaults: UserDefaults, workspaceHost: NWEndpoint.Host? = nil) {
+    self.workspaceHost = workspaceHost
     self.defaults = DefaultsBox(defaults: defaults)
     state = Mutex(State(required: Set(defaults.stringArray(forKey: Self.defaultsKey) ?? [])))
   }
@@ -66,7 +73,7 @@ public final class PhoneRelayRoutes: Sendable {
     state.withLock { state in
       if state.required.insert(origin).inserted { persist(state.required) }
       state.revoke(origin)
-      state.links[origin] = link
+      state.links[origin] = Installation(link: link)
     }
   }
 
@@ -117,10 +124,13 @@ public final class PhoneRelayRoutes: Sendable {
     }
     let id = UUID()
     let task = try state.withLock { state in
-      guard state.links[target.origin] == link else {
+      guard state.links[target.origin]?.link == link else {
         throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
       }
-      let task = Task { try await PairedWorkspaceChannel.request(request, through: link) }
+      let task = Task {
+        try await PairedWorkspaceChannel.exchange(
+          request, link: link, host: workspaceHost ?? .init(link.host))
+      }
       state.traffic[target, default: Traffic()].requests[id] = { task.cancel() }
       return task
     }
@@ -183,7 +193,8 @@ public final class PhoneRelayRoutes: Sendable {
     _ configuration: URLSessionConfiguration, origin: String, state: State
   ) throws(TransportError) {
     guard state.required.contains(origin) else { return }
-    guard let link = state.links[origin], let port = NWEndpoint.Port(rawValue: link.port) else {
+    guard let link = state.links[origin]?.link, let port = NWEndpoint.Port(rawValue: link.port)
+    else {
       throw .Offline(message: "Scan the Mac sharing code to reconnect to this server.")
     }
     guard !link.sharesAccount else {
@@ -262,6 +273,55 @@ public final class PhoneRelayRoutes: Sendable {
       state.traffic[target, default: Traffic()].streams.removeAll { $0.session == nil }
       state.traffic[target, default: Traffic()].streams.append(WeakSession(session: session))
       return start(session)
+    }
+  }
+}
+
+extension PhoneRelayRoutes {
+  /// A phone session keeps the installation it opened, even if the same code is scanned again.
+  struct Workspace: Sendable {
+    let link: PhoneRelayLink
+    let routes: PhoneRelayRoutes
+    let installation: UUID?
+
+    init(_ link: PhoneRelayLink, routes: PhoneRelayRoutes) {
+      self.link = link
+      self.routes = routes
+      installation = PhoneRelayLink.origin(for: link.serverURL).flatMap { origin in
+        routes.state.withLock { state in
+          let current = state.links[origin]
+          return current?.link == link ? current?.id : nil
+        }
+      }
+    }
+
+    func open(_ request: HttpRequest, kind: PairedTransportRequest.Kind) throws(TransportError)
+      -> PhoneWorkspaceExchange
+    {
+      do {
+        guard link.sharesAccount, let installation, let target = try Target(link.serverURL) else {
+          throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
+        }
+        let scoped = try PairedTransportRequest(
+          request: request, kind: kind, serverURL: link.serverURL)
+        let id = UUID()
+        return try routes.state.withLock { state in
+          guard state.links[target.origin]?.id == installation else {
+            throw TransportError.Offline(message: "Scan the Mac sharing code to reconnect.")
+          }
+          let connection = try PairedWorkspaceChannel.connect(
+            through: link, host: routes.workspaceHost)
+          state.traffic[target, default: Traffic()].requests[id] = { connection.forceCancel() }
+          return PhoneWorkspaceExchange(
+            request: scoped, body: request.body, connection: connection,
+            isActive: { routes.state.withLock { $0.traffic[target]?.requests[id] != nil } },
+            remove: { routes.state.withLock { $0.traffic[target]?.requests[id] = nil } })
+        }
+      } catch let error as PairedTransportError {
+        throw .Other(message: error.localizedDescription)
+      } catch {
+        throw TransportErrorMapping.map(error)
+      }
     }
   }
 }

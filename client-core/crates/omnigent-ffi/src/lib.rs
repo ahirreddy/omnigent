@@ -67,6 +67,7 @@ pub mod import_review;
 pub mod inbox;
 pub mod inbox_items;
 pub mod nested_creation;
+pub mod paired_workspace;
 pub mod parquet_lzo;
 pub mod pdf_comments;
 pub mod pending_review;

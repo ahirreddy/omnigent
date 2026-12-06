@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures::channel::mpsc::UnboundedSender;
 use futures::future::AbortHandle;
@@ -225,6 +225,8 @@ pub(crate) struct AuthState {
     pub(crate) generation: u64,
     pub(crate) resolved: Option<Resolved>,
     pub(crate) connected_user: Option<String>,
+    /// A core using the paired transport stays bound to this account for its lifetime.
+    pub(crate) paired_account: Option<String>,
     /// The account the current connect asked for, whose saved copy shows if it fails offline.
     expected_user: Option<String>,
     attempts: HashMap<u64, OidcSignInAttempt>,
@@ -321,7 +323,10 @@ impl Inner {
 
     /// Starts a new connection generation, cancelling sign-in work of the old one.
     fn begin_generation(&self) -> u64 {
-        let mut auth = lock(&self.auth);
+        self.advance_generation(lock(&self.auth))
+    }
+
+    pub(crate) fn advance_generation(&self, mut auth: MutexGuard<'_, AuthState>) -> u64 {
         auth.generation = auth.generation.wrapping_add(1);
         auth.attempts.clear();
         auth.connected_user = None;
@@ -472,7 +477,7 @@ impl Inner {
                 bearer,
             },
             server: connected.clone(),
-            sign_in: self.sign_in_context(resolved),
+            sign_in: Some(self.sign_in_context(resolved)),
         });
         Ok(connected)
     }
@@ -482,7 +487,7 @@ impl Inner {
         server_url: &str,
         expected_user_id: Option<String>,
     ) -> Result<ConnectionPhase, CoreError> {
-        let generation = self.begin_generation();
+        let generation = self.advance_generation(self.direct_auth()?);
         lock(&self.auth).expected_user.clone_from(&expected_user_id);
         self.post(Msg::Disconnected {
             phase: ConnectionPhase::Discovering {
@@ -994,6 +999,7 @@ impl ClientCore {
     /// [`CoreError::InvalidUrl`], [`CoreError::Transport`], [`CoreError::HttpStatus`],
     /// [`CoreError::Decode`].
     pub async fn discover_server(&self, server_url: String) -> Result<ServerDiscovery, CoreError> {
+        drop(self.inner.direct_auth()?);
         let (url, discovery) = connection::discover(
             &self.inner.transport,
             &server_url,
@@ -1202,6 +1208,10 @@ impl ClientCore {
     /// [`CoreError::Oidc`] or [`CoreError::Auth`] when the saved credential could not be deleted.
     pub async fn sign_out(&self) -> Result<(), CoreError> {
         let inner = &self.inner;
+        if lock(&inner.auth).paired_account.is_some() {
+            self.disconnect();
+            return Ok(());
+        }
         // Whatever else fails, the account's saved copy of its sessions goes.
         inner.post(Msg::Saved(SavedMsg::ForgetAccount));
         let resolved = inner.resolved()?;

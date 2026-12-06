@@ -64,12 +64,12 @@ pub use client::{
     SessionError, SubscriptionId, agent_costs, agent_info, agent_tree, automations, branding,
     browser, browser_target, comments, configure, create, databricks_session, events,
     execution_logs, extension_reads, fork, gadgets, harness_inventory, host_switch, html_comments,
-    import_review, inbox, inbox_items, items, mcp_tools, pdf_comments, pending_pull_request_review,
-    pin_order, policy_registry, proactive_agent, project_repository, project_settings, projects,
-    pull_request_detail, pull_request_discovery, pull_request_edits, pull_request_lifecycle,
-    pull_request_publication, pull_request_queue, pull_requests, rewind, server_admin, session_mcp,
-    session_search, session_tools, sessions, share, sidebar_snapshot, stream_log, usage,
-    user_settings, workspace_comparison, workspace_file_link,
+    import_review, inbox, inbox_items, items, mcp_tools, paired_workspace, pdf_comments,
+    pending_pull_request_review, pin_order, policy_registry, proactive_agent, project_repository,
+    project_settings, projects, pull_request_detail, pull_request_discovery, pull_request_edits,
+    pull_request_lifecycle, pull_request_publication, pull_request_queue, pull_requests, rewind,
+    server_admin, session_mcp, session_search, session_tools, sessions, share, sidebar_snapshot,
+    stream_log, usage, user_settings, workspace_comparison, workspace_file_link,
 };
 pub use discovery::{ServerDiscovery, discovery_from_response, manifest_request};
 pub use error::CoreError;

@@ -1,17 +1,36 @@
 #if os(iOS)
-  import Foundation
+  public import Foundation
   import Observation
   import OmnigentAuthUI
-  import OmnigentPlatform
+  public import OmnigentPlatform
   import OmnigentServices
   import OmnigentStores
 
+  /// A confirmed camera scan. The identity changes even when the same code is scanned again.
+  public struct ConfirmedPhonePairing: Identifiable, Sendable {
+    /// Identifies this confirmation across the app’s windows.
+    public let id = UUID()
+    /// The encrypted route confirmed by the user.
+    public let link: PhoneRelayLink
+  }
+
   /// Shares the origin list with all scenes. Only the camera confirmation holds the scanned link.
   @Observable
-  final class PhoneRelayPairingController {
-    static let shared = PhoneRelayPairingController()
+  public final class PhoneRelayPairingController {
+    /// The pairing registry for all scenes of the app.
+    public static let shared = PhoneRelayPairingController()
     private let routes: PhoneRelayRoutes
     private let sessions = NSHashTable<ServerSession>.weakObjects()
+    private var confirmed: [String: ConfirmedPhonePairing] = [:]
+
+    /// A pairing available to other scenes of this app until the phone disconnects.
+    public func pairing(for url: URL) -> ConfirmedPhonePairing? {
+      guard let origin = PhoneRelayLink.origin(for: url), let pairing = confirmed[origin],
+        pairing.link.serverURL == url
+      else { return nil }
+      return pairing
+    }
+
     private var servers: [PairedPhoneServer] = []
 
     init(routes: PhoneRelayRoutes = .shared) {
@@ -43,6 +62,7 @@
           else { throw PhoneRelayLink.LinkError.invalidLink }
           return ScannedPhoneRelay(host: link.host, origin: origin, serverURL: server) {
             try self.routes.install(link)
+            self.confirmed[origin] = ConfirmedPhonePairing(link: link)
             session?.signIn.leaveForPairedWorkspace()
             self.refresh()
             openWorkspace(link)
@@ -59,8 +79,18 @@
         })
     }
 
-    func disconnect(_ origin: String) {
+    func disconnectPairedSession(_ connection: ConnectionStore) -> Bool {
+      guard let scene = sessions.allObjects.first(where: { $0.connection === connection }),
+        let disconnect = scene.signIn.pairedDisconnect
+      else { return false }
+      disconnect()
+      return true
+    }
+
+    /// Ends sharing for every window using this origin.
+    public func disconnect(_ origin: String) {
       guard let url = URL(string: origin) else { return }
+      confirmed[origin] = nil
       routes.disconnect(serverURL: url)
       for session in sessions.allObjects {
         let connection = session.connection

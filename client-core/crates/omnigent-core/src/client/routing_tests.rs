@@ -691,3 +691,84 @@ fn a_refused_stream_flips_between_keyed_and_keyless() {
     assert_eq!(local.slice_key(stream), None);
     assert_eq!(local.modal_slice_key(), None);
 }
+
+#[test]
+fn paired_workspace_routing_uses_only_hosts_learned_on_the_mac() {
+    use crate::http::{HttpHeader, HttpRequest};
+    use crate::paired_workspace::PairedRequestKind::{EventStream, Http, WebSocket};
+
+    let transport = RouteTransport::with_prefix(MOUNT, false);
+    listed(&transport);
+    let core = core(transport);
+    let base = format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}{MOUNT}");
+    block_on(core.connect(
+        ServerEndpoint::new(&format!("{base}?o=123")).unwrap(),
+        Some(SecretString::new("token")),
+        None,
+    ))
+    .unwrap();
+    block_on(core.sessions()).unwrap();
+    let server = core.connected_server().unwrap();
+    let account = server.scope.account_id();
+    let generation = core.paired_workspace_generation(&account).unwrap();
+    let socket_root = base.replacen("https:", "wss:", 1);
+    for (kind, root, path, key) in [
+        (Http, &base, "/v1/sessions/conv_a/items", Some("host_a")),
+        (
+            EventStream,
+            &base,
+            "/v1/sessions/conv_b/stream",
+            Some("host_a"),
+        ),
+        (
+            Http,
+            &base,
+            "/v1/hosts/unknown/harnesses/agent/model-options",
+            None,
+        ),
+        (
+            WebSocket,
+            &socket_root,
+            "/v1/sessions/updates",
+            Some("host_a"),
+        ),
+        (
+            WebSocket,
+            &socket_root,
+            "/v1/sessions/unknown/resources/terminals/term_a/attach",
+            None,
+        ),
+    ] {
+        let request = HttpRequest {
+            url: format!("{root}{path}?omnigent_slice_key=from_phone"),
+            method: "GET".into(),
+            body: None,
+            headers: [
+                SLICE_KEY_HEADER,
+                "X-Databricks-Org-Id",
+                "X-Omnigent-Native-Browser-Relay",
+                "X-Forwarded-Host",
+            ]
+            .into_iter()
+            .map(|name| HttpHeader::new(name, "from_phone"))
+            .collect(),
+        };
+        let upstream = core
+            .prepare_paired_workspace_request(&account, generation, kind, request)
+            .unwrap();
+        let header_key = header(&upstream, SLICE_KEY_HEADER);
+        let query_key = query_value(&upstream, super::SLICE_KEY_QUERY);
+        if kind == WebSocket {
+            assert_eq!(query_key.as_deref(), key);
+            assert!(header_key.is_none());
+        } else {
+            assert_eq!(header_key, key);
+            assert!(query_key.is_none());
+        }
+        assert_eq!(
+            header(&upstream, crate::auth::endpoint::DATABRICKS_ORG_HEADER),
+            Some("123")
+        );
+        assert!(upstream.headers.iter().all(|h| h.value != "from_phone"));
+    }
+}

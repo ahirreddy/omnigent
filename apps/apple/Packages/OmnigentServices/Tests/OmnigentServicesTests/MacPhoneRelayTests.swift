@@ -195,7 +195,7 @@
       #expect(malformed.starts(with: Data("HTTP/1.1 400".utf8)))
     }
 
-    private func start(
+    func start(
       _ relay: MacPhoneRelay, _ url: URL, workspace: MacPhoneRelay.Workspace? = nil
     ) async throws -> PhoneRelayLink {
       try relay.start(serverURL: url, workspace: workspace)
@@ -305,6 +305,5 @@
         try relay.start(serverURL: url, workspace: workspace)
       }
     }
-
   }
 #endif

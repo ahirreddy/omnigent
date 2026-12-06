@@ -10,12 +10,12 @@ is designed here and tracked in [follow-ups.md](follow-ups.md).
 
 Open the signed-in workspace on the Mac. In **Settings → Phone**, select that workspace
 and click **Start Sharing**. In Omnigent on the iPhone, choose **Scan Pairing Code**, scan the
-code under **Connect through this Mac**, and tap **Connect**. The session list opens using
-the Mac’s account. Open a session to read its recent conversation and send a text reply.
+code under **Connect through this Mac**, and tap **Connect**. The regular iPhone or iPad workspace opens using the Mac’s account.
+Select a session in the sidebar to open its transcript and composer.
 
 Keep both devices on the same local network and keep Omnigent running on the Mac. Pairing
-authenticates an encrypted connection to the desktop app. The Mac handles session reads
-and sends through its existing signed-in workspace connection, including its VPN route.
+authenticates an encrypted connection to the desktop app. The Mac forwards supported workspace requests and live streams through its existing signed-in
+connection, including its VPN route.
 Workspace credentials stay on the Mac. Stopping sharing, signing out or closing the signed-in
 window revokes access. Workspaces that enforce a dedicated phone proxy do not offer account sharing.
 

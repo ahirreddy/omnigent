@@ -30,7 +30,7 @@ private func launch(
   try SignInController(
     store: accountsStore(secureStore: secureStore, routes: routes), defaults: defaults)
 }
-private func accountsStore(
+func accountsStore(
   secureStore: InMemorySecureStore, routes: [String: HttpResponse] = accountsRoutes
 ) throws -> ConnectionStore {
   let core = try ClientCore(
@@ -340,6 +340,12 @@ struct SignInControllerTests {
       let offer = try #require(scanned)
       try offer.connect()
       #expect(opened == link)
+      let first = try #require(controller.pairing(for: server))
+      #expect(controller.pairing(for: server.appending(path: "other")) == nil)
+      try offer.connect()
+      let rescanned = try #require(controller.pairing(for: server))
+      #expect(rescanned.id != first.id)
+      #expect(rescanned.link == first.link)
       #expect(saved == nil)
       #expect(session.signIn.lastServerUrl == nil)
       #expect(routes.isPaired(serverURL: server))

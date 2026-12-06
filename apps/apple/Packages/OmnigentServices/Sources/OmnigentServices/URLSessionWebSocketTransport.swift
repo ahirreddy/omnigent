@@ -1,6 +1,7 @@
 public import Foundation
 import OSLog
 public import OmnigentCoreFFI
+public import OmnigentPlatform
 import Synchronization
 
 /// `WebSocketTransport` host implementation backed by `URLSessionWebSocketTask`.
@@ -14,9 +15,19 @@ public final class URLSessionWebSocketTransport: WebSocketTransport, Sendable {
   static let maximumMessageSize = 8 * 1024 * 1024
 
   private let routes: PhoneRelayRoutes?
+  private let workspace: PhoneRelayRoutes.Workspace?
 
   /// Creates a transport.
-  public init(routes: PhoneRelayRoutes? = nil) { self.routes = routes }
+  public init(routes: PhoneRelayRoutes? = nil) {
+    self.routes = routes
+    workspace = nil
+  }
+
+  /// Creates a WebSocket transport bound to this installation of the Mac workspace.
+  public init(pairedWorkspace link: PhoneRelayLink, routes: PhoneRelayRoutes = .shared) {
+    self.routes = routes
+    workspace = PhoneRelayRoutes.Workspace(link, routes: routes)
+  }
 
   /// Starts a WebSocket upgrade.
   /// - Parameters:
@@ -48,6 +59,9 @@ public final class URLSessionWebSocketTransport: WebSocketTransport, Sendable {
   func startSocket(
     request: HttpRequest, sink: any MessageSinkReceiving
   ) throws(TransportError) -> any WebSocketHandle {
+    if let workspace {
+      return PhoneWorkspaceSocket(exchange: try workspace.open(request, kind: .socket), sink: sink)
+    }
     let urlRequest = try URLSessionHttpTransport.makeURLRequest(request)
     let delegate = SocketDelegate(sink: sink)
     return try PhoneRelayRoutes.withSession(
