@@ -104,6 +104,7 @@
 #endif
 
 #if os(iOS)
+  import UIKit
   import OmnigentViewTesting
   import SwiftUI
   import Testing
@@ -111,6 +112,75 @@
 
   @MainActor @Suite(.serialized)
   struct PhoneRelayScannerTests {
+    @Test("The scanner follows the selected direction across both displays of a Duo")
+    func cameraDirections() {
+      var choices = PairingCameraDirections(forward: ["outer"], backward: ["rear", "ultra"])
+      #expect(choices.canSwitch)
+      #expect(choices.camera == .init(id: "rear", forward: false))
+      choices.prefersForward = true
+      #expect(choices.camera == .init(id: "outer", forward: true))
+      choices.forward = ["inner"]
+      choices.backward = ["rear", "outer"]
+      #expect(choices.camera == .init(id: "inner", forward: true))
+      choices.forward = ["rear", "outer"]
+      choices.backward = ["inner"]
+      #expect(choices.camera == .init(id: "rear", forward: true))
+      choices.prefersForward = false
+      #expect(choices.camera == .init(id: "inner", forward: false))
+    }
+
+    @Test("A single camera stays usable and a returning camera restores the preferred direction")
+    func unavailableDirections() {
+      var choices = PairingCameraDirections()
+      #expect(choices.camera == nil)
+      choices.forward = ["inner"]
+      #expect(!choices.canSwitch)
+      #expect(choices.camera == .init(id: "inner", forward: true))
+      choices.backward = ["rear"]
+      #expect(choices.canSwitch)
+      #expect(choices.camera == .init(id: "rear", forward: false))
+      choices.prefersForward = true
+      choices.forward = []
+      #expect(choices.camera == .init(id: "rear", forward: false))
+      #expect(!choices.canSwitch)
+      choices.forward = ["outer"]
+      #expect(choices.camera == .init(id: "outer", forward: true))
+    }
+
+    @Test("The native camera button switches direction and hides for a single camera")
+    func switchButton() throws {
+      let scanner = PairingCameraController()
+      scanner.loadViewIfNeeded()
+      let button = try #require(scanner.view.subviews.compactMap { $0 as? UIButton }.first)
+      scanner.update(forward: ["fixture.outer"], backward: ["fixture.rear"])
+      #expect(!button.isHidden)
+      #expect(button.configuration?.title == "Use Forward Camera")
+      button.sendActions(for: .touchUpInside)
+      #expect(button.accessibilityValue == "Forward-facing")
+      #expect(button.configuration?.title == "Use Backward Camera")
+      scanner.update(forward: ["fixture.inner"], backward: [])
+      #expect(button.isHidden)
+      scanner.update(forward: [], backward: [])
+    }
+
+    @Test("A missing capture device reports a failure and releases the session")
+    func missingCamera() async {
+      let session = PairingCaptureSession { _, _ in Issue.record("Unexpected QR code") }
+      let error: String? = await withCheckedContinuation { continuation in
+        session.select("missing-camera", generation: 1) { generation, problem in
+          #expect(generation == 1)
+          continuation.resume(returning: problem)
+        }
+      }
+      #expect(error != nil)
+      let stopped: Bool = await withCheckedContinuation { continuation in
+        session.select(nil, generation: 2) { generation, problem in
+          continuation.resume(returning: generation == 2 && problem == nil)
+        }
+      }
+      #expect(stopped)
+    }
+
     @Test("Disconnect and Forget apply to the selected Mac route")
     func pairedActions() async throws {
       let first = "https://one.example.com"

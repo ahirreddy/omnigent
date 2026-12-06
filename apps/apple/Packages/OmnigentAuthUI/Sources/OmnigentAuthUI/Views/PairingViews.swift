@@ -72,9 +72,6 @@ public struct PairingConfirmationView: View {
 }
 
 #if os(iOS)
-  import Vision
-  import VisionKit
-
   /// Scans a pairing code from the Mac's Settings › Phone with the camera, then confirms the
   /// server before connecting. A direct pairing code can also be pasted.
   public struct PairingScannerSheet: View {
@@ -153,24 +150,14 @@ public struct PairingConfirmationView: View {
     @ViewBuilder private var scanner: some View {
       if let camera {
         camera(cameraCode)
-      } else if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
+      } else {
         Text("On your Mac, open Omnigent Settings \u{203A} Phone and point the camera at the code.")
           .font(.callout)
           .foregroundStyle(.secondary)
-        PairingCameraView(onCode: cameraCode, onError: { problem = $0 })
+        PairingCameraView(onCode: cameraCode)
           .frame(height: 320)
           .clipShape(RoundedRectangle(cornerRadius: 16))
           .accessibilityIdentifier("pairing.camera")
-      } else {
-        Label(
-          DataScannerViewController.isSupported
-            ? "Allow camera access in Settings to scan the Mac sharing code, or paste a direct pairing code below."
-            : "This device can use a direct pairing code. Mac sharing requires an in-app camera scan.",
-          systemImage: "camera"
-        )
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("pairing.camera-unavailable")
       }
     }
 
@@ -216,56 +203,4 @@ public struct PairingConfirmationView: View {
     }
   }
 
-  /// `DataScannerViewController` for QR codes; reports the first code it recognizes.
-  struct PairingCameraView: UIViewControllerRepresentable {
-    let onCode: @MainActor (String) -> Void
-    let onError: @MainActor (String) -> Void
-
-    func makeUIViewController(context: Context) -> DataScannerViewController {
-      let scanner = DataScannerViewController(
-        recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced,
-        recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false,
-        isHighlightingEnabled: true)
-      scanner.delegate = context.coordinator
-      return scanner
-    }
-
-    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
-      context.coordinator.onCode = onCode
-      guard !scanner.isScanning else { return }
-      do {
-        try scanner.startScanning()
-      } catch {
-        onError("The camera could not start: \(error.localizedDescription)")
-      }
-    }
-
-    static func dismantleUIViewController(
-      _ scanner: DataScannerViewController, coordinator: Coordinator
-    ) {
-      scanner.stopScanning()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
-
-    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-      var onCode: @MainActor (String) -> Void
-
-      init(onCode: @escaping @MainActor (String) -> Void) {
-        self.onCode = onCode
-      }
-
-      func dataScanner(
-        _ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem],
-        allItems: [RecognizedItem]
-      ) {
-        for item in addedItems {
-          if case .barcode(let barcode) = item, let text = barcode.payloadStringValue {
-            onCode(text)
-            return
-          }
-        }
-      }
-    }
-  }
 #endif

@@ -57,7 +57,7 @@ signed in to this server. Open Omnigent to answer." Approve always unlocks first
 
 - **Mac:** Settings › Phone shows a QR code for a connected or recent server. It warns when the
   server is loopback, which the phone can't reach.
-- **iPhone:** the Connect screen has Scan Pairing Code (`DataScannerViewController`, with a paste
+- **iPhone:** the Connect screen has Scan Pairing Code (live QR capture, with a paste
   field where the camera can't scan). The system Camera also works, because the code uses the
   `omnigent:` scheme the app registers.
 - **Code format:** `omnigent:pair?v=1&server=<percent-encoded server URL>`. It has no `//`
@@ -75,7 +75,9 @@ name for the server. The iPhone's networking stack can connect directly to IP li
 and local names even when an application specifies a proxy, so sharing rejects those
 destinations.
 
-On the iPhone, open **Omnigent › Scan Pairing Code**, scan the Mac's sharing code,
+On the iPhone, open **Omnigent › Scan Pairing Code**. The scanner starts with the camera
+facing away from the display. Tap **Use Forward Camera** to switch. On iPhone Duo, the
+chosen direction follows the display as you open or close the phone. Scan the Mac's sharing code,
 check the displayed Mac and server, and tap **Connect**. Allow local network access
 when prompted. Sign in on the phone with your own account. The Mac accepts encrypted
 connections authenticated by the scanned key and forwards them only to the selected
