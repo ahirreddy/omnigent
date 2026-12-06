@@ -67,6 +67,25 @@ signed in to this server. Open Omnigent to answer." Approve always unlocks first
   the host prominently and the full URL, and connects only after the user taps Connect. The code
   carries no credential, so the phone signs in normally.
 
+### Connect through the Mac
+
+With both devices on the same Wi-Fi or Ethernet LAN, select your HTTPS server in the
+Mac app's **Settings › Phone** and click **Start Sharing**. Use a fully qualified DNS
+name for the server. The iPhone's networking stack can connect directly to IP literals
+and local names even when an application specifies a proxy, so sharing rejects those
+destinations.
+
+On the iPhone, open **Omnigent › Scan Pairing Code**, scan the Mac's sharing code,
+check the displayed Mac and server, and tap **Connect**. Allow local network access
+when prompted. Sign in on the phone with your own account. The Mac accepts encrypted
+connections authenticated by the scanned key and forwards them only to the selected
+server. The iPhone verifies the server's HTTPS certificate inside that connection.
+
+The pairing key stays in memory. After quitting the iPhone app, scan again to
+reconnect. **Stop Sharing** on the Mac closes active connections and invalidates the
+code. **Disconnect** on the phone keeps that server set to use the Mac.
+**Forget Pairing** lets the phone connect to that server directly again.
+
 ## Server half: APNs push (not implemented)
 
 Without push the phone can't hear about a request while the app is suspended, except at

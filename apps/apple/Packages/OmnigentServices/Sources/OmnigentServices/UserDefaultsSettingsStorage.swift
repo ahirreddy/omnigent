@@ -92,7 +92,7 @@ public final class UserDefaultsSettingsStorage: SettingsStorage, Sendable {
 /// Holds `UserDefaults` for use across isolation domains. The SDK does not mark `UserDefaults`
 /// Sendable, but Apple documents it as thread-safe, and this box only ever makes single get, set
 /// or remove calls on it.
-private final class DefaultsBox: @unchecked Sendable {
+final class DefaultsBox: @unchecked Sendable {
   let defaults: UserDefaults
 
   init(defaults: UserDefaults) {

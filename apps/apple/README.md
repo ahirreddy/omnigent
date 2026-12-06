@@ -240,7 +240,7 @@ Only the web host (`WebHost/`) compiles against it; the app never links CEF. `Om
 build fails with a clear error when CEF is missing, stale, or lacks an architecture being
 built. `OmnigentMacAppStore` does not need CEF.
 
-### iPhone and iPad (later)
+### iPhone and iPad
 
 ```sh
 just apple-build-ios                      # simulator build, default "iPhone 17 Pro"
@@ -250,6 +250,17 @@ just apple-run-ios device="<name>"   # any name from `xcrun simctl list devices`
 ```
 
 Set `OMNIGENT_APPLE_SIMULATOR` to change the default simulator.
+
+For a physical iPhone or iPad, plug the unlocked device into the Mac, tap **Trust**
+when asked and pair it in Xcode's Device Hub. On the device, open **Settings ›
+Privacy & Security › Developer Mode**, turn it on and confirm after restarting.
+With your development team configured in Xcode, use the device UDID from Device Hub:
+
+```sh
+just apple-run-ios-device <device-udid>
+```
+
+This builds, signs, installs and opens **Omnigent Lab** on that device.
 
 ## Layout
 

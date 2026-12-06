@@ -9,8 +9,10 @@ import Synchronization
 /// queue, so sink callbacks arrive in order. Redirects are refused and every status is delivered
 /// as a response. There is no request timeout: the core's stall watchdog owns liveness.
 public final class URLSessionEventStreamTransport: EventStreamTransport, Sendable {
+  private let routes: PhoneRelayRoutes?
+
   /// Creates a transport.
-  public init() {}
+  public init(routes: PhoneRelayRoutes? = nil) { self.routes = routes }
 
   /// Starts a streaming request.
   /// - Parameters:
@@ -45,15 +47,14 @@ public final class URLSessionEventStreamTransport: EventStreamTransport, Sendabl
   ) throws(TransportError) -> any StreamHandle {
     let urlRequest = try URLSessionHttpTransport.makeURLRequest(request)
     let delegate = EventStreamDelegate(sink: sink)
-    // URLSession retains its delegate until the session is invalidated, which every end path
-    // does, so a strong reference is intended here.
-    let session = URLSession(
-      configuration: Self.makeStreamConfiguration(),
-      delegate: delegate,
-      delegateQueue: delegate.queue)
-    let task = session.dataTask(with: urlRequest)
-    task.resume()
-    return StreamHandleImpl(session: session, task: task, control: delegate)
+    return try PhoneRelayRoutes.withSession(
+      routes: routes, url: urlRequest.url, configuration: Self.makeStreamConfiguration(),
+      delegate: (delegate, delegate.queue)
+    ) { session in
+      let task = session.dataTask(with: urlRequest)
+      task.resume()
+      return StreamHandleImpl(session: session, task: task, control: delegate)
+    }
   }
 }
 

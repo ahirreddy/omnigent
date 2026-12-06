@@ -44,6 +44,9 @@
       return
         content
         .phoneSettings(supervision: supervision, connection: connection, selection: $selection)
+        .environment(
+          \.phonePairingActions, PhoneRelayPairingController.shared.actions(for: session)
+        )
         .sheet(item: $pairing) { confirmation in
           ScrollView {
             PairingConfirmationView(

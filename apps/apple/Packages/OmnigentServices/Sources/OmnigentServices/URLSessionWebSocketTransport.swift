@@ -13,8 +13,10 @@ public final class URLSessionWebSocketTransport: WebSocketTransport, Sendable {
   /// Largest inbound message accepted, in bytes.
   static let maximumMessageSize = 8 * 1024 * 1024
 
+  private let routes: PhoneRelayRoutes?
+
   /// Creates a transport.
-  public init() {}
+  public init(routes: PhoneRelayRoutes? = nil) { self.routes = routes }
 
   /// Starts a WebSocket upgrade.
   /// - Parameters:
@@ -48,16 +50,15 @@ public final class URLSessionWebSocketTransport: WebSocketTransport, Sendable {
   ) throws(TransportError) -> any WebSocketHandle {
     let urlRequest = try URLSessionHttpTransport.makeURLRequest(request)
     let delegate = SocketDelegate(sink: sink)
-    // URLSession retains its delegate until the session is invalidated, which every end path
-    // does, so a strong reference is intended here.
-    let session = URLSession(
-      configuration: Self.makeSocketConfiguration(),
-      delegate: delegate,
-      delegateQueue: delegate.queue)
-    let task = session.webSocketTask(with: urlRequest)
-    task.maximumMessageSize = Self.maximumMessageSize
-    task.resume()
-    return SocketHandleImpl(session: session, task: task)
+    return try PhoneRelayRoutes.withSession(
+      routes: routes, url: urlRequest.url, configuration: Self.makeSocketConfiguration(),
+      delegate: (delegate, delegate.queue)
+    ) { session in
+      let task = session.webSocketTask(with: urlRequest)
+      task.maximumMessageSize = Self.maximumMessageSize
+      task.resume()
+      return SocketHandleImpl(session: session, task: task)
+    }
   }
 }
 

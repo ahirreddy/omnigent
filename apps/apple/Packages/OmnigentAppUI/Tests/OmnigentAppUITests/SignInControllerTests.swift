@@ -1,13 +1,13 @@
 import Foundation
 import Observation
-import OmnigentAuthUI
 import OmnigentCoreFFI
-import OmnigentServices
 import OmnigentStores
 import OmnigentTestSupport
 import Testing
 
 @testable import OmnigentAppUI
+@testable import OmnigentAuthUI
+@testable import OmnigentServices
 
 /// An accounts-mode server on a loopback root, as `omnigent server` with
 /// `OMNIGENT_AUTH_PROVIDER=accounts` answers.
@@ -27,12 +27,18 @@ private func launch(
   secureStore: InMemorySecureStore, defaults: UserDefaults,
   routes: [String: HttpResponse] = accountsRoutes
 ) throws -> SignInController {
+  try SignInController(
+    store: accountsStore(secureStore: secureStore, routes: routes), defaults: defaults)
+}
+private func accountsStore(
+  secureStore: InMemorySecureStore, routes: [String: HttpResponse] = accountsRoutes
+) throws -> ConnectionStore {
   let core = try ClientCore(
     http: FakeHttpTransport(routes: routes), streams: FakeEventStreamTransport(),
     sockets: FakeWebSocketTransport(), clock: SystemClock(), scheduler: TaskScheduler(),
     secureStore: secureStore, entropy: FixedEntropySource(),
     config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
-  return SignInController(store: ConnectionStore(core: core), defaults: defaults)
+  return ConnectionStore(core: core)
 }
 
 private func waitUntil(
@@ -306,6 +312,43 @@ struct SignInControllerTests {
       } else {
         #expect(choice.fallbackReason == nil)
       }
+    }
+  }
+#endif
+
+#if os(iOS)
+  import OmnigentPlatform
+
+  @MainActor @Suite(.timeLimit(.minutes(1)))
+  struct PhoneRelayPairingTests {
+    @Test("Forgetting a Mac pairing disconnects all scenes for its origin")
+    func forgetAcrossScenes() async throws {
+      let origin = "https://team.example.com"
+      let url = try #require(URL(string: origin))
+      let routes = try PhoneRelayRoutes(defaults: scratchDefaults())
+      try routes.install(
+        PhoneRelayLink(
+          serverURL: url, host: "desk.local", port: 443, key: PhoneRelayLink.generateKey()))
+      let controller = PhoneRelayPairingController(routes: routes)
+      func scene(_ server: String) async throws -> ServerSession {
+        let store = try accountsStore(secureStore: InMemorySecureStore())
+        await store.connect(serverURL: server)
+        _ = try #require(await store.signIn(username: "user", password: "test"))
+        try await waitUntil("the fixture to sign in") { store.isSignedIn }
+        return ServerSession(connection: store)
+      }
+      let first = try await scene(origin)
+      let second = try await scene(origin)
+      let other = try await scene("https://other.example.com")
+      let controls = controller.actions(for: first)
+      _ = controller.actions(for: second)
+      _ = controller.actions(for: other)
+      controls.forget(origin)
+      try await waitUntil("both scenes to disconnect") {
+        !first.connection.isSignedIn && !second.connection.isSignedIn
+      }
+      #expect(other.connection.isSignedIn)
+      #expect(!routes.isPaired(serverURL: url))
     }
   }
 #endif

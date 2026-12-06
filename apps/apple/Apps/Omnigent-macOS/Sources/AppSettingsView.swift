@@ -39,7 +39,7 @@ struct AppSettingsView: View {
           TerminalSettingsView()
         },
         SettingsTabItem("Phone", systemImage: "iphone") {
-          PairingSettingsView(servers: services.pairingServers())
+          MacPhoneSharingSettings(servers: services.pairingServers(), relay: services.phoneRelay)
         },
         // Each signed-in server's settings, as the web's /settings server sections.
         SettingsTabItem(SettingsNavigator.serversTab, systemImage: "network", isWide: true) {

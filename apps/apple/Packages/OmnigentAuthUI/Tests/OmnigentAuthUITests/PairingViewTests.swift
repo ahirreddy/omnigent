@@ -102,3 +102,75 @@
     }
   }
 #endif
+
+#if os(iOS)
+  import OmnigentViewTesting
+  import SwiftUI
+  import Testing
+  @testable import OmnigentAuthUI
+
+  @MainActor @Suite(.serialized)
+  struct PhoneRelayScannerTests {
+    @Test("Disconnect and Forget apply to the selected Mac route")
+    func pairedActions() async throws {
+      let first = "https://one.example.com"
+      let second = "https://two.example.com"
+      var calls: [String] = []
+      let actions = PhonePairingActions(
+        servers: [
+          PairedPhoneServer(origin: first, needsScan: false),
+          PairedPhoneServer(origin: second, needsScan: true),
+        ],
+        readCameraCode: { _ in nil },
+        disconnect: { calls.append("disconnect " + $0) }, forget: { calls.append("forget " + $0) })
+      let screen = try InProcessWindow(
+        Form { PairedMacsSection() }.environment(\.phonePairingActions, actions))
+      defer { screen.close() }
+      await screen.settle()
+      #expect(!screen.labels.contains("Disconnect " + second))
+      try await screen.activate("Disconnect " + first)
+      try await screen.activate("Forget pairing for " + second)
+      #expect(calls == ["disconnect " + first, "forget " + second])
+    }
+
+    @Test("The in-app camera confirms the Mac and server before installing a route")
+    func cameraConfirmation() async throws {
+      let server = "https://server.example"
+      var calls: [String] = []
+      var scanner = PairingScannerSheet(
+        validator: ServerURLValidator { .success($0) }, connect: { calls.append($0) })
+      scanner.camera = { receive in
+        AnyView(
+          VStack {
+            Button("Scan unsupported server") { receive("unsupported fixture") }
+            Button("Scan test code") { receive("camera fixture") }
+          })
+      }
+      let actions = PhonePairingActions(
+        servers: [],
+        readCameraCode: { raw in
+          if raw == "unsupported fixture" { throw ServerURLRejection.unsupportedForMacSharing }
+          guard raw == "camera fixture" else { return nil }
+          return ScannedPhoneRelay(host: "example.local", origin: server, serverURL: server) {
+            calls.append("install")
+          }
+        }, disconnect: { _ in }, forget: { _ in })
+      let screen = try InProcessWindow(scanner.environment(\.phonePairingActions, actions))
+      defer { screen.close() }
+      await screen.settle()
+      try await screen.activate("Scan unsupported server")
+      #expect(screen.labels.contains { $0.contains("fully qualified DNS name") })
+      #expect(calls.isEmpty)
+      try await screen.activate("Scan test code")
+      #expect(screen.labels.contains { $0.contains("example.local") })
+      #expect(screen.labels.contains { $0.contains(server) })
+      #expect(!screen.labels.contains("camera fixture"))
+      #expect(calls.isEmpty)
+      try await screen.activate("pairing.cancel")
+      #expect(calls.isEmpty)
+      try await screen.activate("Scan test code")
+      try await screen.activate("pairing.connect")
+      #expect(calls == ["install", server])
+    }
+  }
+#endif

@@ -1,5 +1,6 @@
 #if os(iOS)
   import Foundation
+  import OmnigentAuthUI
   import OmnigentPlatform
   import OmnigentStores
   import OmnigentTerminalUI
@@ -224,6 +225,7 @@
       switch page {
       case .general:
         Form {
+          PairedMacsSection()
           ComposerSettingsSection()
           ProjectBoardSettingsSection()
           SessionSettingsSection()

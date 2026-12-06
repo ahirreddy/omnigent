@@ -76,12 +76,14 @@ public struct PairingConfirmationView: View {
   import VisionKit
 
   /// Scans a pairing code from the Mac's Settings › Phone with the camera, then confirms the
-  /// server before connecting. Where the camera can't scan (the Simulator, or no permission), the
-  /// code's text can be pasted instead.
+  /// server before connecting. A direct pairing code can also be pasted.
   public struct PairingScannerSheet: View {
     private let validator: ServerURLValidator
     private let connect: @MainActor (String) -> Void
+    var camera: ((@escaping @MainActor (String) -> Void) -> AnyView)?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.phonePairingActions) private var relayActions
+    @State private var relay: ScannedPhoneRelay?
     @State private var confirmation: PairingConfirmation?
     @State private var problem: String?
     @State private var pasted = ""
@@ -100,7 +102,22 @@ public struct PairingConfirmationView: View {
       NavigationStack {
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
-            if let confirmation {
+            if let relay {
+              PhoneRelayConfirmationView(
+                relay: relay,
+                cancel: {
+                  self.relay = nil
+                  problem = nil
+                },
+                connect: {
+                  do {
+                    try relay.connect(using: connect)
+                    dismiss()
+                  } catch {
+                    problem = "The pairing could not be saved. Scan the Mac’s code again."
+                  }
+                })
+            } else if let confirmation {
               PairingConfirmationView(
                 confirmation: confirmation,
                 connect: {
@@ -134,19 +151,21 @@ public struct PairingConfirmationView: View {
     }
 
     @ViewBuilder private var scanner: some View {
-      if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
+      if let camera {
+        camera(cameraCode)
+      } else if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
         Text("On your Mac, open Omnigent Settings \u{203A} Phone and point the camera at the code.")
           .font(.callout)
           .foregroundStyle(.secondary)
-        PairingCameraView(onCode: handle, onError: { problem = $0 })
+        PairingCameraView(onCode: cameraCode, onError: { problem = $0 })
           .frame(height: 320)
           .clipShape(RoundedRectangle(cornerRadius: 16))
           .accessibilityIdentifier("pairing.camera")
       } else {
         Label(
           DataScannerViewController.isSupported
-            ? "Allow camera access in Settings to scan, or paste the code below."
-            : "This device can't scan codes. Paste the code from your Mac below.",
+            ? "Allow camera access in Settings to scan the Mac sharing code, or paste a direct pairing code below."
+            : "This device can use a direct pairing code. Mac sharing requires an in-app camera scan.",
           systemImage: "camera"
         )
         .font(.callout)
@@ -169,6 +188,21 @@ public struct PairingConfirmationView: View {
         Button("Use Code") { handle(pasted) }
           .disabled(pasted.trimmingCharacters(in: .whitespaces).isEmpty)
           .accessibilityIdentifier("pairing.use-code")
+      }
+    }
+
+    private func cameraCode(_ text: String) {
+      do {
+        if let scanned = try relayActions?.readCameraCode(text) {
+          relay = scanned
+          problem = nil
+        } else {
+          handle(text)
+        }
+      } catch let rejection as ServerURLRejection where rejection == .unsupportedForMacSharing {
+        problem = ServerURLRejection.unsupportedForMacSharing.message
+      } catch {
+        problem = "This Mac pairing code could not be read."
       }
     }
 

@@ -462,6 +462,31 @@ apple-run-ios device=APPLE_SIMULATOR: (apple-build-ios device)
     xcrun simctl install "{{ device }}" "$app"
     xcrun simctl launch "{{ device }}" "$bundle_id"
 
+# Build and launch the development app on a paired iPhone or iPad. Use the UDID from Xcode.
+[group('client')]
+[positional-arguments]
+apple-run-ios-device udid: _ensure-apple
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! "$1" =~ ^[[:xdigit:]-]+$ ]]; then
+      echo "Pass the device UDID shown in Xcode." >&2
+      exit 64
+    fi
+    destination="platform=iOS,id=$1"
+    if [[ ! -d apps/apple/Packages/OmnigentCoreFFI/omnigent_ffiFFI.xcframework/ios-arm64 ]]; then
+      just apple-core debug --all-slices
+    fi
+    if [[ ! -d apps/apple/Vendor/ghostty/out/GhosttyKit.xcframework/ios-arm64 ]]; then
+      bash apps/apple/scripts/fetch-ghostty.sh --target universal
+    fi
+    xcodebuild build -workspace {{ APPLE_WORKSPACE }} -scheme Omnigent -configuration Debug \
+        -destination "$destination" -derivedDataPath {{ APPLE_DERIVED_DATA }} \
+        -allowProvisioningUpdates -allowProvisioningDeviceRegistration
+    app="$(just _apple-app-path Omnigent "$destination")"
+    bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+    xcrun devicectl device install app --device "$1" "$app"
+    xcrun devicectl device process launch --device "$1" "$bundle_id"
+
 # Isolated local API + host LaunchAgents (install|start|status|stop|uninstall).
 [group('client')]
 [positional-arguments]

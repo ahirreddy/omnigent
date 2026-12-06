@@ -57,10 +57,15 @@ public struct HostServices: Sendable {
     keychainMode: KeychainStorageMode = .dataProtection,
     credentialDirectory: URL? = nil
   ) -> Self {
-    Self(
-      http: URLSessionHttpTransport(),
-      eventStreams: URLSessionEventStreamTransport(),
-      webSockets: URLSessionWebSocketTransport(),
+    #if os(iOS)
+      let routes: PhoneRelayRoutes? = .shared
+    #else
+      let routes: PhoneRelayRoutes? = nil
+    #endif
+    return Self(
+      http: URLSessionHttpTransport(routes: routes),
+      eventStreams: URLSessionEventStreamTransport(routes: routes),
+      webSockets: URLSessionWebSocketTransport(routes: routes),
       clock: SystemClock(),
       scheduler: TaskScheduler(),
       secureStore: credentialDirectory.map { CredentialFileStore(directory: $0) }

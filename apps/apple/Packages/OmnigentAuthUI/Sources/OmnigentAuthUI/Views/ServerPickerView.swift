@@ -77,6 +77,9 @@ public struct ServerPickerView: View {
           AuthBannerView(banner, retry: actions.retry)
         }
         urlField
+        #if os(iOS)
+          PairedMacsSection()
+        #endif
         if !directory.managed.isEmpty {
           managedSection
         }

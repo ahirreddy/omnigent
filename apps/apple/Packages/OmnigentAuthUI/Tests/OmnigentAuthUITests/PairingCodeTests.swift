@@ -77,3 +77,27 @@ struct PairingCodeTests {
         .isLoopback)
   }
 }
+
+#if os(iOS)
+  extension PairingCodeTests {
+    @MainActor
+    @Test(
+      "The relay confirmation installs before connecting and a rejected installation never connects"
+    )
+    func confirmedRelay() throws {
+      let server = "https://server.example"
+      var steps: [String] = []
+      let relay = ScannedPhoneRelay(host: "mac.local", origin: server, serverURL: server) {
+        steps.append("install")
+      }
+      try relay.connect { steps.append($0) }
+      #expect(steps == ["install", server])
+      let rejected = ScannedPhoneRelay(host: "mac.local", origin: server, serverURL: server) {
+        throw PairingCodeError.missingServer
+      }
+      #expect(throws: PairingCodeError.missingServer) {
+        try rejected.connect { _ in Issue.record("Connected after the pairing was rejected") }
+      }
+    }
+  }
+#endif

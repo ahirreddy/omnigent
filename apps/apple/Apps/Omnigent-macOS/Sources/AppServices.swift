@@ -8,6 +8,7 @@ import OmnigentAuthUI
 import OmnigentBrowser
 import OmnigentCoreFFI
 import OmnigentDesktop
+import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
 
@@ -30,6 +31,8 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
 final class AppServices {
   /// The desktop shell services, owned by the app delegate.
   let desktop: DesktopController
+  /// Sharing continues when the Phone settings pane closes.
+  let phoneRelay = MacPhoneRelay()
   /// The app log. Every shell issue lands here.
   let logger: Logger
   /// Servers the user connected to.

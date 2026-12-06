@@ -5,6 +5,13 @@ public nonisolated struct ServerURLRejection: Error, Hashable, Sendable {
   /// For display, for example "This build requires https:// server URLs."
   public var message: String
 
+  /// Guidance for a server that cannot be reached through Mac sharing.
+  public static let unsupportedForMacSharing = Self(
+    message: """
+      Mac sharing needs an HTTPS server with a fully qualified DNS name, such as server.example.com. \
+      For an IP address or local name, use the direct pairing code.
+      """)
+
   /// Creates a rejection.
   /// - Parameter message: For display.
   public init(message: String) {

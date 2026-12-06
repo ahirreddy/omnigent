@@ -18,18 +18,23 @@ let package = Package(
   products: [.library(name: "OmnigentServices", targets: ["OmnigentServices"])],
   dependencies: [
     .package(path: "../OmnigentCoreFFI"),
+    .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentTestSupport"),
   ],
   targets: [
     .target(
       name: "OmnigentServices",
-      dependencies: [.product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI")],
+      dependencies: [
+        .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
+      ],
       swiftSettings: strictSwiftSettings
     ),
     .testTarget(
       name: "OmnigentServicesTests",
       dependencies: [
         "OmnigentServices",
+        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
         .product(name: "OmnigentTestSupport", package: "OmnigentTestSupport"),
       ],

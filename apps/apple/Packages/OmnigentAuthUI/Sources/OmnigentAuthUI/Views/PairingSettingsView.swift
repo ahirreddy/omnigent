@@ -1,8 +1,10 @@
 public import SwiftUI
 
-/// Settings › Phone on the Mac: a QR code the iPhone app scans to add a server. The code holds
-/// only the server's address; the phone signs in on its own.
+/// Server selection and phone pairing codes in Mac Settings.
 public struct PairingSettingsView: View {
+  private let sharingServer: String?
+  private let isStarting: Bool
+  private let sharing: (String?) -> AnyView
   private let servers: [String]
   @State private var selected: String?
 
@@ -10,14 +12,30 @@ public struct PairingSettingsView: View {
   /// - Parameter servers: Server URLs to offer, the most relevant first (open windows, then
   ///   recents).
   public init(servers: [String]) {
+    self.init(servers: servers, sharingServer: nil, isStarting: false) { _ in EmptyView() }
+  }
+
+  /// Creates the pane with app-owned Mac sharing controls for the selected server.
+  public init<Sharing: View>(
+    servers: [String], sharingServer: String?, isStarting: Bool,
+    @ViewBuilder sharing: @escaping (String?) -> Sharing
+  ) {
     self.servers = servers
-    _selected = State(initialValue: servers.first)
+    self.sharingServer = sharingServer
+    self.isStarting = isStarting
+    self.sharing = { AnyView(sharing($0)) }
+    _selected = State(initialValue: sharingServer ?? servers.first)
+  }
+
+  private var choices: [String] {
+    guard let sharingServer, !servers.contains(sharingServer) else { return servers }
+    return [sharingServer] + servers
   }
 
   /// The pane.
   public var body: some View {
     Form {
-      if servers.isEmpty {
+      if choices.isEmpty {
         Section {
           Text("Connect to a server first. Its pairing code shows here.")
             .foregroundStyle(.secondary)
@@ -26,25 +44,30 @@ public struct PairingSettingsView: View {
       } else {
         Section {
           Picker("Server", selection: $selected) {
-            ForEach(servers, id: \.self) { url in
+            ForEach(choices, id: \.self) { url in
               Text(verbatim: ServerIdentity.hostLabel(url)).tag(Optional(url))
             }
           }
+          .disabled(isStarting || sharingServer != nil)
           .accessibilityIdentifier("pairing.server-picker")
-          if let selected {
+          if let selected, !isStarting, sharingServer == nil {
             code(for: selected)
           }
         } header: {
           Text("Pair your iPhone")
         } footer: {
-          Text(
-            """
-            In Omnigent on your iPhone, tap Scan Pairing Code on the Connect screen, or point \
-            the Camera at the code. The code holds only the server address, never a password \
-            or token; your phone confirms the server and signs in on its own.
-            """)
+          if !isStarting, sharingServer == nil {
+            Text("Scan the direct code with your iPhone to sign in to this server.")
+          }
         }
       }
+      sharing(sharingServer ?? selected)
+    }
+    .onChange(of: choices) { _, current in
+      if selected.map({ !current.contains($0) }) != false { selected = current.first }
+    }
+    .onChange(of: sharingServer) { _, active in
+      if let active { selected = active }
     }
     .formStyle(.grouped)
     .accessibilityIdentifier("pairing.settings")

@@ -102,7 +102,7 @@
       do {
         link = try OmnigentDeepLink(parsing: url.absoluteString)
       } catch {
-        problem = "\(url.absoluteString) isn\u{2019}t an Omnigent link this app can open."
+        problem = "This link could not be opened in Omnigent."
         return
       }
       if session == nil {

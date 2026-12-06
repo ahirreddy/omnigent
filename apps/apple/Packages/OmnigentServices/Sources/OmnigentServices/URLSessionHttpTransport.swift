@@ -9,6 +9,7 @@ import Synchronization
 public final class URLSessionHttpTransport: HttpTransport, Sendable {
   private let session: URLSession
   private let heldSession: URLSession
+  private let routes: PhoneRelayRoutes?
   private let redirectPolicy = RefuseRedirects()
 
   /// How long a request the server holds for the user may wait for its reply: the server's
@@ -16,10 +17,11 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
   static let heldRequestTimeout: TimeInterval = 86_400
 
   /// Creates a transport.
-  /// - Parameter session: Session used for every request. Defaults to
-  ///   ``makeDefaultSession()``, with ``makeHeldSession()`` for the requests the server may hold
-  ///   for the user (``isHeldForTheUser(_:)``).
-  public init(session: URLSession? = nil) {
+  /// - Parameters:
+  ///   - session: Session for direct requests when no route selector is supplied.
+  ///   - routes: The phone’s route selector, shared across its account connections.
+  public init(session: URLSession? = nil, routes: PhoneRelayRoutes? = nil) {
+    self.routes = routes
     self.session = session ?? Self.makeDefaultSession()
     heldSession = session ?? Self.makeHeldSession()
   }
@@ -48,6 +50,10 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
   /// - Parameter timeout: How long a request may wait for more data.
   /// - Returns: A new `URLSession`.
   public static func makeDefaultSession(timeout: TimeInterval = 30) -> URLSession {
+    URLSession(configuration: makeConfiguration(timeout: timeout))
+  }
+
+  static func makeConfiguration(timeout: TimeInterval) -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = timeout
     configuration.waitsForConnectivity = false
@@ -56,7 +62,7 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
     configuration.httpCookieStorage = nil
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    return URLSession(configuration: configuration)
+    return configuration
   }
 
   /// Sends `request` and returns the response, whatever its status.
@@ -83,13 +89,20 @@ public final class URLSessionHttpTransport: HttpTransport, Sendable {
     let data: Data
     let response: URLResponse
     do {
-      if let progress, let body = urlRequest.httpBody {
-        urlRequest.httpBody = nil
-        (data, response) = try await session.upload(
-          for: urlRequest, from: body, delegate: RefuseRedirects(progress: progress))
+      let prepared = urlRequest
+      let operation: @Sendable (URLSession) async throws -> (Data, URLResponse) = { session in
+        if let progress, let body = prepared.httpBody {
+          var upload = prepared
+          upload.httpBody = nil
+          return try await session.upload(
+            for: upload, from: body, delegate: RefuseRedirects(progress: progress))
+        }
+        return try await session.data(for: prepared, delegate: self.redirectPolicy)
+      }
+      if let routes, let target = try PhoneRelayRoutes.Target(urlRequest.url) {
+        (data, response) = try await routes.perform(to: target, held: held, operation: operation)
       } else {
-        (data, response) = try await (held ? heldSession : session).data(
-          for: urlRequest, delegate: redirectPolicy)
+        (data, response) = try await operation(held ? heldSession : session)
       }
     } catch {
       throw TransportErrorMapping.map(error)
