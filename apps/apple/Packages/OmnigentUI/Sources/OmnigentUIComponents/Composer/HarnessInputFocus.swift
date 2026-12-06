@@ -46,7 +46,7 @@ struct HarnessInputFocus {
 
     init?(in panel: HarnessInputStatusView) {
       let spoken =
-        UIAccessibility.isVoiceOverRunning
+        unsafe UIAccessibility.isVoiceOverRunning
         ? UIAccessibility.focusedElement(using: .notificationVoiceOver) as? UIView : nil
       guard let focused = spoken ?? (UIFocusSystem.focusSystem(for: panel)?.focusedItem as? UIView),
         let row = focused.superview as? HarnessInputRowView, row.isDescendant(of: panel),
@@ -71,7 +71,7 @@ struct HarnessInputFocus {
       case .button: target = row.button.isHidden || !row.button.isEnabled ? row.preview : row.button
       }
       if voiceOver {
-        UIAccessibility.post(notification: .layoutChanged, argument: target)
+        unsafe UIAccessibility.post(notification: .layoutChanged, argument: target)
       } else if let system = UIFocusSystem.focusSystem(for: target) {
         system.requestFocusUpdate(to: target)
         system.updateFocusIfNeeded()

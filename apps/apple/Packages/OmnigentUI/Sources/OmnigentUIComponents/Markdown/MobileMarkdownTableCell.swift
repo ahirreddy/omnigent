@@ -97,7 +97,9 @@
 
       private func selectForAccessibility() -> Bool {
         let selected = selectText()
-        if selected { UIAccessibility.post(notification: .layoutChanged, argument: selection) }
+        if selected {
+          unsafe UIAccessibility.post(notification: .layoutChanged, argument: selection)
+        }
         return selected
       }
 

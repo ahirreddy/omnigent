@@ -28,7 +28,8 @@ nonisolated struct MessageTextRun: @unchecked Sendable {
       let whole = NSRange(location: 0, length: text.length)
       unsafe text.enumerateAttribute(.messageBlock, in: whole) { value, range, _ in
         guard let mark = value as? MessageBlockMark, let columns = mark.tableColumns,
-          let style = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+          let style = unsafe text.attribute(
+            .paragraphStyle, at: range.location, effectiveRange: nil)
             as? NSParagraphStyle,
           let replacement = style.mutableCopy() as? NSMutableParagraphStyle
         else { return }
