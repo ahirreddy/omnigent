@@ -78,11 +78,51 @@ final class PhoneConversationUITests: XCTestCase {
     }
     for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 5)) }
     checkColumn()
+    let inspector = app.buttons["toggle-inspector"].firstMatch
+    XCTAssertTrue(inspector.isHittable)
+    XCTAssertLessThan(inspector.frame.midY, controls[0].frame.midY)
+    let answer = elements["message-text-design-proposal"].firstMatch
+    let composer = elements["composer"].firstMatch
+    XCTAssertTrue(answer.waitForExistence(timeout: 5))
+    XCTAssertEqual(answer.frame.minX, composer.frame.minX, accuracy: 16)
+    XCTAssertEqual(answer.frame.maxX, composer.frame.maxX, accuracy: 16)
+    try shot(app, "duo", "session-controls")
     let draft = "Check the side controls"
     input.tap()
     input.typeText(draft)
     checkColumn()
     input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.count))
+  }
+
+  @MainActor
+  func testDuoOpensAndClosesInspectorAndAddsTabs() throws {
+    let tabs = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let app = XCUIApplication()
+    app.launchArguments =
+      ["-OmnigentDemo", "-OmnigentTabsDirectory", tabs.path]
+      + LiveServerUITestSupport.freshStateArguments
+    app.launch()
+    let elements = app.descendants(matching: .any)
+    try XCTSkipUnless(
+      elements["phone-sidebar-toggle"].firstMatch.waitForExistence(timeout: 5),
+      "Requires a foldable phone")
+    try open("demo-design", in: app)
+    let inspector = app.buttons["toggle-inspector"].firstMatch
+    let panel = elements["inspector-tabs"].firstMatch
+    XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+    inspector.tap()
+    XCTAssertTrue(panel.waitForExistence(timeout: 5))
+    let dismiss = app.buttons["close-inspector-sheet"].firstMatch
+    (dismiss.exists ? dismiss : inspector).tap()
+    XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+
+    let add = app.buttons["phone-new-tab"].firstMatch
+    for count in 2...3 {
+      XCTAssertTrue(add.isHittable)
+      add.tap()
+      XCTAssertTrue(elements["newtab-browser"].firstMatch.waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["Tabs (\(count))"].waitForExistence(timeout: 5))
+    }
   }
 
   @MainActor

@@ -50,10 +50,10 @@ struct ActivePaneToolbar: ViewModifier {
     content.conversationToolbar(activeItems)
       #if os(iOS)
         .safeAreaInset(edge: .trailing, alignment: .top, spacing: 0) {
-          if let activeItems, !activeItems.usesVerticalSessionToolbar,
-            let menus = activeItems.harnessMenus
-          {
-            SessionHarnessSideColumn(menus: menus).id(activeItems.state.header.id)
+          if let activeItems, activeItems.hasHinge, !activeItems.usesVerticalSessionToolbar {
+            SessionHarnessSideColumn(
+              menus: activeItems.harnessMenus, showsInspector: activeItems.showsInspector
+            ).id(activeItems.state.header.id)
           }
         }
         .environment(\.showsModelInSessionToolbar, activeItems?.harnessMenus?.offersModel == true)

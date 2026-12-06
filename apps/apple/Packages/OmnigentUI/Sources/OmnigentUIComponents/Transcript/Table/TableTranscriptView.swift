@@ -34,6 +34,7 @@
     @Environment(\.transcriptFocus) private var focus
     @Environment(\.transcriptReadingPlace) private var readingPlace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hasDeviceHinge) private var hasHinge
 
     var body: some View {
       let actions = environmentRelay.publish(self.actions)
@@ -57,7 +58,11 @@
         .ignoresSafeArea(edges: .vertical)
       #endif
       .onGeometryChange(for: EdgeInsets.self) {
-        $0.safeAreaInsets
+        // The phone pane already stops at the side controls. Only its vertical edges scroll
+        // under system UI, the keyboard and the composer.
+        let edges = $0.safeAreaInsets
+        return hasHinge
+          ? EdgeInsets(top: edges.top, leading: 0, bottom: edges.bottom, trailing: 0) : edges
       } action: { insets in
         controller.setInsets(insets)
       }

@@ -37,10 +37,11 @@
       case .user:
         self.stripLayout = stripLayout
         let innerWidth = max(runSize.width, stripLayout?.size.width ?? 0)
-        let bubbleWidth = innerWidth + 2 * Theme.Spacing.large
+        let padding = Theme.Spacing.bubbleHorizontal(hasHinge: metrics.hasHinge)
+        let bubbleWidth = innerWidth + 2 * padding
         let bubbleX =
           mirrored ? metrics.columnX : metrics.columnX + metrics.columnWidth - bubbleWidth
-        let leading = bubbleX + Theme.Spacing.large
+        let leading = bubbleX + padding
         let gap = stripLayout.map { $0.size.height + Theme.Spacing.small } ?? 0
         if let stripLayout {
           promptStrip = CGRect(

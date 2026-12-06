@@ -248,7 +248,8 @@ struct SessionChromeParts: ViewModifier {
       tabsInTitlebar: tabsInTitlebar, isRegular: layoutWidth == .regular, hasHinge: hasHinge,
       usesVerticalSessionToolbar: usesVerticalSessionToolbar, harnessMenus: chrome.harnessMenus,
       tabCarriesViewSwitch: tabCarriesViewSwitch, mode: chrome.mode,
-      showsInspector: chrome.showsInspector, dockedOverview: dockedOverview, showsInfo: $showsInfo,
+      showsInspector: panelShown ?? chrome.showsInspector, dockedOverview: dockedOverview,
+      showsInfo: $showsInfo,
       showShare: { prompts.showsShare = true }, titleMenu: AnyView(titleMenu(chrome)))
   }
 

@@ -20,9 +20,11 @@ enum Theme {
     static let gutter = extraLarge
     static let compactGutter = medium
     static func chatGutter(_ layoutWidth: LayoutWidth, hasHinge: Bool) -> CGFloat {
-      if layoutWidth == .compact { return compactGutter }
+      if layoutWidth == .compact { return hasHinge ? small : compactGutter }
       return hasHinge ? large : gutter
     }
+
+    static func bubbleHorizontal(hasHinge: Bool) -> CGFloat { hasHinge ? medium : large }
 
     /// Above and below a user bubble's text.
     static let bubbleVertical: CGFloat = 10

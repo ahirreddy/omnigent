@@ -119,7 +119,7 @@
         case .none:
           EmptyView()
         }
-        if let plan = header.plan { PlanCard(section: plan).transcriptColumn() }
+        if let plan = header.plan { banner(PlanCard(section: plan)) }
         if let superseded = header.superseded, let target = superseded.sessionId {
           banner(SupersededBanner(section: superseded, target: target))
         }

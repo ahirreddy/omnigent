@@ -267,18 +267,34 @@
     }
   }
   extension TranscriptCollectionTextTests {
-    @Test("Unfolded chat and long prompts use the pane width and follow an explicit reading width")
+    @Test("Folded and open chat use the full pane for answers and long prompts")
     func hingedPaneMetrics() {
-      let style = textRowStyle {
-        $0.layoutWidth = .regular
-        $0.hingePosture = .fullyOpen
-        $0.transcriptAppearance = TranscriptAppearance(contentWidth: .edgeToEdge)
-      }
-      for width: CGFloat in [600, 900] {
-        let metrics = style.metrics(width: width)
-        #expect(metrics.columnWidth == width - 32)
-        #expect(metrics.columnX == 16)
-        #expect(metrics.promptWidth(.regular) == metrics.columnWidth - 72)
+      let panes: [(CGFloat, LayoutWidth)] = [(390, .compact), (690, .regular), (900, .regular)]
+      for (width, layout) in panes {
+        let leading: CGFloat = layout == .compact ? 8 : 16
+        for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+          let style = textRowStyle {
+            $0.layoutWidth = layout
+            $0.hingePosture = layout == .compact ? .closed : .fullyOpen
+            $0.layoutDirection = direction
+            $0.transcriptAppearance = TranscriptAppearance(contentWidth: .edgeToEdge)
+          }
+          let metrics = style.metrics(width: width)
+          #expect(metrics.columnWidth == width - leading - 8)
+          #expect(metrics.columnX == (direction == .leftToRight ? leading : 8))
+          let textWidth = metrics.promptWidth(layout)
+          #expect(textWidth == metrics.columnWidth - 24)
+          let prompt = TranscriptCollectionTextFrames(
+            role: .user, runSize: CGSize(width: textWidth, height: 90),
+            metrics: metrics, mirrored: direction == .rightToLeft, workedHeight: nil)
+          #expect(prompt.bubble?.minX == metrics.columnX)
+          #expect(prompt.bubble?.width == metrics.columnWidth)
+        }
+        let cli = TranscriptTableCLIColumn(
+          rowWidth: width, points: 16, layoutWidth: layout, maxWidth: .infinity,
+          scale: 2, hasHinge: true)
+        #expect(cli.leading >= 16 * CLIFontSize.characterRatio * CGFloat(CLIMetrics.markerColumns))
+        #expect(abs(width - cli.leading - cli.width - 8) < 1)
       }
       let reading = textRowStyle {
         $0.layoutWidth = .regular

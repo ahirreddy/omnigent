@@ -377,4 +377,24 @@
             CGPoint(x: cell.textView.frame.midX, y: cell.textView.frame.midY)) == nil)
     }
   }
+  extension TranscriptCollectionSizesTests {
+    @Test("The hinged transcript uses the pane width once and keeps the composer inset")
+    func hingedViewport() async throws {
+      let surroundings = CollectionSurroundings()
+      let host = CollectionHost(
+        conversation: collectionSession(turns: 2), surroundings: surroundings, actions: .init())
+      let window = try InProcessWindow(
+        host.safeAreaInset(edge: .trailing, spacing: 0) { Color.clear.frame(width: 80) }
+          .environment(\.hingePosture, .fullyOpen),
+        width: 760, height: 550)
+      defer { window.close() }
+      await window.settle(.milliseconds(300))
+      let list = try #require(
+        window.views(UICollectionView.self).first { $0.delegate is TranscriptCollectionController })
+      let controller = try #require(list.delegate as? TranscriptCollectionController)
+      #expect(controller.insets.left == 0 && controller.insets.right == 0)
+      #expect(controller.model.width == list.bounds.width)
+      #expect(controller.insets.bottom >= surroundings.dock)
+    }
+  }
 #endif

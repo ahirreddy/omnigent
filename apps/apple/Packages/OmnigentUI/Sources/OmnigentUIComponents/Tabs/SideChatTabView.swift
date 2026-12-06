@@ -88,9 +88,25 @@ public struct SideChatTabView: View {
           Text("No answer yet.").foregroundStyle(.secondary)
         }
       }
-      .frame(maxWidth: Theme.transcriptWidth, alignment: .leading)
-      .padding(Theme.Spacing.section)
-      .frame(maxWidth: .infinity)
+      .modifier(SideChatColumn(horizontalPadding: Theme.Spacing.section))
+      .padding(.vertical, Theme.Spacing.section)
+    }
+  }
+}
+
+/// Side questions on a foldable phone use the same reading column as its conversation.
+struct SideChatColumn: ViewModifier {
+  var horizontalPadding: CGFloat = 0
+  @Environment(\.hasDeviceHinge) private var hasHinge
+
+  func body(content: Content) -> some View {
+    if hasHinge {
+      content.transcriptColumn()
+    } else {
+      content
+        .frame(maxWidth: Theme.transcriptWidth, alignment: .leading)
+        .padding(.horizontal, horizontalPadding)
+        .frame(maxWidth: .infinity)
     }
   }
 }

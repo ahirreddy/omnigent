@@ -197,23 +197,32 @@ struct TranscriptColumn: ViewModifier {
   func body(content: Content) -> some View {
     // Compact width is always edge to edge; there is no room for a narrower column.
     let maxWidth = layoutWidth == .compact ? .infinity : appearance.contentWidth.maxWidth
-    content
+    let sides = TranscriptColumnInsets(
+      layoutWidth: layoutWidth, hasHinge: hasHinge, cliPoints: appearance.isCLI ? size.points : nil)
+    return
+      content
       .frame(minWidth: 0, maxWidth: maxWidth, alignment: .leading)
-      .padding(.leading, gutter + railRoom)
-      .padding(.trailing, gutter)
+      .padding(.leading, sides.leading)
+      .padding(.trailing, sides.trailing)
       .frame(minWidth: 0, maxWidth: .infinity)
   }
+}
 
-  /// Room for the turn rail's ticks, which would otherwise sit on the CLI's hanging markers.
-  private var railRoom: CGFloat {
-    appearance.isCLI && layoutWidth == .regular ? TurnRail.restingEdge : 0
-  }
+/// The CLI's hanging markers and turn ticks occupy only the leading edge.
+struct TranscriptColumnInsets {
+  let leading: CGFloat
+  let trailing: CGFloat
 
-  private var gutter: CGFloat {
-    if appearance.isCLI {
-      return CLIMetrics.gutter(points: size.points, layoutWidth: layoutWidth)
+  init(layoutWidth: LayoutWidth, hasHinge: Bool, cliPoints: CGFloat? = nil) {
+    let gutter: CGFloat
+    if let cliPoints {
+      gutter = CLIMetrics.gutter(points: cliPoints, layoutWidth: layoutWidth)
+      leading = gutter + (layoutWidth == .regular ? TurnRail.restingEdge : 0)
+    } else {
+      gutter = Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
+      leading = gutter
     }
-    return Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
+    trailing = hasHinge ? Theme.Spacing.small : gutter
   }
 }
 
@@ -243,12 +252,12 @@ struct TranscriptTableCLIColumn: Equatable {
 
   init(
     rowWidth: CGFloat, points: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat,
-    scale: CGFloat, snap: CGFloat? = nil, contentCeiling: CGFloat? = nil
+    scale: CGFloat, snap: CGFloat? = nil, contentCeiling: CGFloat? = nil, hasHinge: Bool = false
   ) {
-    let gutter = CLIMetrics.gutter(points: points, layoutWidth: layoutWidth)
-    let rail = layoutWidth == .regular ? TurnRail.restingEdge : 0
+    let sides = TranscriptColumnInsets(
+      layoutWidth: layoutWidth, hasHinge: hasHinge, cliPoints: points)
     let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
-    var content = max(0, min(limit, rowWidth - 2 * gutter - rail))
+    var content = max(0, min(limit, rowWidth - sides.leading - sides.trailing))
     var placed = content
     if let snap {
       if let contentCeiling, content >= contentCeiling {
@@ -258,8 +267,8 @@ struct TranscriptTableCLIColumn: Equatable {
         placed = content
       }
     }
-    let padded = placed + 2 * gutter + rail
-    let origin = max(0, (rowWidth - padded) / 2) + gutter + rail
+    let padded = placed + sides.leading + sides.trailing
+    let origin = max(0, (rowWidth - padded) / 2) + sides.leading
     let scale = max(1, scale)
     leading = (origin * scale).rounded() / scale
     width = content

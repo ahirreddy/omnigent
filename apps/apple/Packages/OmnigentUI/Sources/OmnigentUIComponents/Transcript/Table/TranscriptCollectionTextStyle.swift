@@ -130,7 +130,8 @@
     /// Where a row `width` wide puts its message's column.
     func metrics(width: CGFloat) -> TranscriptTableTextMetrics {
       TranscriptTableTextMetrics(
-        width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, hasHinge: hasHinge)
+        width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, hasHinge: hasHinge,
+        isRightToLeft: layoutDirection == .rightToLeft)
     }
 
   }

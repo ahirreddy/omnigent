@@ -153,6 +153,16 @@ struct TitlebarTabs: ViewModifier {
             #endif
           }
         }
+        #if os(iOS)
+          if #available(iOS 27.1, *), hasHinge {
+            ToolbarItem(placement: .topBarTrailing) {
+              Button("New Tab", systemImage: "plus") { tabs().actions.newTab() }
+                .accessibilityIdentifier("phone-new-tab")
+            }
+            .axisBehavior(.verticalPreferred)
+            .visibilityPriority(.low)
+          }
+        #endif
       }
     }
   }

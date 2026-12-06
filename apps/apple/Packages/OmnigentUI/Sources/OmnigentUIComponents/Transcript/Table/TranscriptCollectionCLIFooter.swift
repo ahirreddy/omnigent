@@ -40,7 +40,7 @@
       shown = next
       let column = TranscriptTableCLIColumn(
         rowWidth: width, points: cli.text.points, layoutWidth: style.layoutWidth,
-        maxWidth: style.maxWidth, scale: cli.text.scale)
+        maxWidth: style.maxWidth, scale: cli.text.scale, hasHinge: style.hasHinge)
       let size = label.sizeThatFits(CGSize(width: column.width, height: .greatestFiniteMagnitude))
       label.frame = CGRect(
         x: cli.rtl ? width - column.leading - column.width : column.leading, y: 0,

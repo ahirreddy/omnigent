@@ -44,6 +44,8 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
 struct ChatTasksPreviewBar: View {
   let read: @MainActor () -> ChatTasksPreviewState?
   let open: @MainActor () -> Void
+  @Environment(\.hasDeviceHinge) private var hasHinge
+  @Environment(\.transcriptAppearance) private var appearance
 
   var body: some View {
     if let state = read() {
@@ -53,7 +55,7 @@ struct ChatTasksPreviewBar: View {
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityHint("Shows the Tasks tab")
         .accessibilityIdentifier("tasks-preview")
-        .frame(maxWidth: Theme.transcriptWidth)
+        .frame(maxWidth: hasHinge ? appearance.contentWidth.maxWidth : Theme.transcriptWidth)
         .padding(.horizontal, Theme.Spacing.medium)
         .padding(.vertical, Theme.Spacing.extraSmall)
     }

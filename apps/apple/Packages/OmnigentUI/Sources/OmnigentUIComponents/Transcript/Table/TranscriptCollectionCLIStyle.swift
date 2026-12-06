@@ -58,7 +58,7 @@
       guard let cli, let palette, width > 0 else { return nil }
       let column = TranscriptTableCLIColumn(
         rowWidth: width, points: cli.text.points, layoutWidth: layoutWidth,
-        maxWidth: maxWidth, scale: cli.text.scale)
+        maxWidth: maxWidth, scale: cli.text.scale, hasHinge: hasHinge)
       let key = CLITextKey(spec: block.spec, style: cli.text, width: max(1, column.width))
       return TranscriptCollectionCLIMessageLayout(
         column: column, document: CLITextDocuments.shared.document(for: key, palette: palette),

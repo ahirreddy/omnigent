@@ -1,5 +1,11 @@
 public import SwiftUI
 
+#if os(iOS)
+  extension EnvironmentValues {
+    @Entry var showsInspectorSheetClose = false
+  }
+#endif
+
 /// The right panel, laid out like the web's workspace rail: the fixed tabs with the "Open
 /// new" menu, the panel picker and the full-screen toggle, then the files and diffs open as
 /// tabs, then the shown tab.
@@ -9,6 +15,10 @@ public struct WorkspaceInspector: View {
   private let slots: WorkspaceSlots
   @Binding private var tab: InspectorTab
   private let maximized: Binding<Bool>?
+  #if os(iOS)
+    @Environment(\.showsInspectorSheetClose) private var showsSheetClose
+    @Environment(\.dismiss) private var dismiss
+  #endif
 
   /// Creates the panel.
   /// - Parameters:
@@ -67,8 +77,14 @@ public struct WorkspaceInspector: View {
             openNewSections: slots.openNew, panels: tabs, documents: documents,
             maximized: maximized,
             label: label(for:), select: select)
+          if showsSheetClose {
+            Button("Close right sidebar", systemImage: "xmark") { dismiss() }
+              .labelStyle(.iconOnly)
+              .accessibilityIdentifier("close-inspector-sheet")
+          }
         }
         .padding(Theme.Spacing.small)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspector-tabs")
         if let documents, !documents.tabs.isEmpty {
           InspectorDocumentStrip(documents: documents)

@@ -260,19 +260,20 @@
     /// now and then; one with room for `ceiling` takes exactly that.
     init(
       width: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat, snap: CGFloat = 0,
-      ceiling: CGFloat = .infinity, hasHinge: Bool = false
+      ceiling: CGFloat = .infinity, hasHinge: Bool = false, isRightToLeft: Bool = false
     ) {
       self.hasHinge = hasHinge
-      let gutter = Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
+      let sides = TranscriptColumnInsets(layoutWidth: layoutWidth, hasHinge: hasHinge)
       let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
-      var columnWidth = max(0, min(limit, width - 2 * gutter))
+      var columnWidth = max(0, min(limit, width - sides.leading - sides.trailing))
       if columnWidth >= ceiling {
         columnWidth = ceiling
       } else if snap > 0, columnWidth < limit {
         columnWidth = (columnWidth / snap).rounded(.down) * snap
       }
       self.columnWidth = columnWidth
-      columnX = ((width - columnWidth - 2 * gutter) / 2).rounded(.down) + gutter
+      let centered = ((width - columnWidth - sides.leading - sides.trailing) / 2).rounded(.down)
+      columnX = centered + (isRightToLeft ? sides.trailing : sides.leading)
     }
 
     /// The space a bubble keeps on its leading side, as the stack's spacer does.
@@ -295,8 +296,8 @@
       let lane = besideAvatar ? Self.avatarLane : 0
       let bubble = min(
         hasHinge ? .infinity : Theme.userMessageWidth,
-        columnWidth - Self.bubbleLead(layoutWidth) - lane)
-      return max(0, bubble - 2 * Theme.Spacing.large)
+        columnWidth - (hasHinge ? 0 : Self.bubbleLead(layoutWidth)) - lane)
+      return max(0, bubble - 2 * Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge))
     }
   }
 #endif

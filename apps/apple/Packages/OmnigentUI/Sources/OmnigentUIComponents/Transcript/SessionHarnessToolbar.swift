@@ -46,6 +46,23 @@ extension EnvironmentValues {
 }
 
 #if os(iOS)
+  struct PhoneInspectorToggle: View {
+    @Binding var isPresented: Bool
+
+    var body: some View {
+      Button {
+        isPresented.toggle()
+      } label: {
+        Label(
+          isPresented ? "Close right sidebar" : "Open right sidebar",
+          systemImage: "sidebar.trailing")
+      }
+      .symbolVariant(isPresented ? .fill : .none)
+      .keyboardShortcut(AppShortcuts.rightPanel)
+      .accessibilityIdentifier("toggle-inspector")
+    }
+  }
+
   @available(iOS 27.1, *)
   struct SessionHarnessToolbar: ToolbarContent {
     let menus: SessionHarnessMenus
@@ -77,18 +94,22 @@ extension EnvironmentValues {
 
   /// Horizontal system bars leave the focused conversation a dedicated trailing control column.
   struct SessionHarnessSideColumn: View {
-    let menus: SessionHarnessMenus
+    let menus: SessionHarnessMenus?
+    @Binding var showsInspector: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
 
     var body: some View {
       ScrollView {
         VStack(spacing: 0) {
-          if let menu = menus.configuration, menus.offersModel {
+          PhoneInspectorToggle(isPresented: $showsInspector)
+          if let menus, let menu = menus.configuration, menus.offersModel {
             menu.modelToolbarButton(scheme: scheme, scale: scale)
           }
-          if let menu = menus.configuration, menus.offersEffort { menu.effortToolbarButton }
-          if let approval = menus.approval { approval.toolbarButton }
+          if let menus, let menu = menus.configuration, menus.offersEffort {
+            menu.effortToolbarButton
+          }
+          if let approval = menus?.approval { approval.toolbarButton }
         }
         .labelStyle(.iconOnly)
         .menuStyle(.button)

@@ -67,10 +67,12 @@ struct MessageRowView: View, Equatable {
   private var userMessage: some View {
     VStack(alignment: .trailing, spacing: Theme.Spacing.extraSmall) {
       HStack(alignment: .top, spacing: Theme.Spacing.small) {
-        Spacer(
-          minLength: layoutWidth == .compact ? Theme.Spacing.extraLarge : Theme.Spacing.section)
+        if !hasHinge {
+          Spacer(
+            minLength: layoutWidth == .compact ? Theme.Spacing.extraLarge : Theme.Spacing.section)
+        }
         userBubbleContent
-          .padding(.horizontal, Theme.Spacing.large)
+          .padding(.horizontal, Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge))
           .padding(.vertical, Theme.Spacing.bubbleVertical)
           .background(
             Theme.userBubble,

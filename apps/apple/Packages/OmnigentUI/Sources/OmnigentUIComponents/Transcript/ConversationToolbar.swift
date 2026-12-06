@@ -73,9 +73,15 @@ struct ConversationToolbar: ToolbarContent {
     #if os(iOS)
       if items.hasHinge {
         ToolbarItem(placement: .topBarTrailing) { PhoneSessionMenu(items: items) }
-        if #available(iOS 27.1, *), items.usesVerticalSessionToolbar, let menus = items.harnessMenus
-        {
-          SessionHarnessToolbar(menus: menus, sessionID: items.state.header.id)
+        if #available(iOS 27.1, *), items.usesVerticalSessionToolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            PhoneInspectorToggle(isPresented: items.showsInspector)
+          }
+          .axisBehavior(.verticalPreferred)
+          .visibilityPriority(.low)
+          if let menus = items.harnessMenus {
+            SessionHarnessToolbar(menus: menus, sessionID: items.state.header.id)
+          }
         }
       } else {
         standardItems
@@ -160,11 +166,6 @@ struct ConversationToolbar: ToolbarContent {
         items.titleMenu
         Section {
           if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
-          Button("Right panel", systemImage: "sidebar.trailing") {
-            items.showsInspector.wrappedValue.toggle()
-          }
-          .keyboardShortcut(AppShortcuts.rightPanel)
-          .accessibilityIdentifier("toggle-inspector")
           if items.extras.share != nil, items.state.summary == nil {
             Button("Share", systemImage: "person.badge.plus", action: items.showShare)
               .disabled(items.state.shareUnavailableReason != nil)

@@ -34,6 +34,7 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
   @ViewBuilder let panel: () -> Panel
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.hasDeviceHinge) private var hasHinge
     /// The sheet's binding at regular width (`.constant` counts as changed on every update).
     @State private var sheetHidden = false
   #else
@@ -65,7 +66,9 @@ private struct InspectorColumn<Panel: View>: ViewModifier {
         }
       }
       .sheet(isPresented: isCompact ? $isPresented : $sheetHidden) {
-        panel().presentationDetents([.medium, .large])
+        panel()
+          .environment(\.showsInspectorSheetClose, hasHinge)
+          .presentationDetents([.medium, .large])
       }
     #else
       content.inspector(isPresented: columnPresentation) {

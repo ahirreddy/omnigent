@@ -39,6 +39,7 @@ struct SideChatIntro: View {
 struct SideChatAsked: View {
   let question: String
   var isLate = false
+  @Environment(\.hasDeviceHinge) private var hasHinge
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
@@ -53,7 +54,8 @@ struct SideChatAsked: View {
       .frame(minHeight: Theme.Control.target)
       .accessibilityIdentifier("sidechat-starting")
     }
-    .padding(Theme.Spacing.large)
+    .padding(.horizontal, hasHinge ? 0 : Theme.Spacing.large)
+    .padding(.vertical, Theme.Spacing.large)
   }
 }
 
@@ -133,8 +135,7 @@ public struct PendingSideChatView: View {
       Group {
         if let asked { SideChatAsked(question: asked, isLate: isLate) } else { SideChatIntro() }
       }
-      .frame(maxWidth: Theme.transcriptWidth)
-      .frame(maxWidth: .infinity)
+      .modifier(SideChatColumn())
     }
     .defaultScrollAnchor(asked == nil ? .center : .bottom)
     .safeAreaBar(edge: .bottom, spacing: 0) {
