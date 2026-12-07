@@ -46,6 +46,9 @@ nonisolated enum MarkdownAutolink {
   /// `text` as a link to `url`, underlined.
   static func link(_ text: AttributedString, to url: URL) -> AttributedString {
     var text = text
+    // A path-shaped code span inside the label belongs to the enclosing link.
+    text[WorkspacePathAttribute.self] = nil
+    text[WorkspacePathIsExplicitAttribute.self] = nil
     text.link = url
     text.underlineStyle = .single
     return text

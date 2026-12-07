@@ -82,6 +82,78 @@
       #expect(closed)
     }
 
+    @Test(
+      "The transcript reserves every wrapped line in a cited table after scrolling and resizing")
+    func wrappedRows() throws {
+      let rows = (1...5).map { index in
+        "| \(index) | [Review `/recheck` and repeat the sample build](https://example.com/report) | "
+          + "Impact \(index). A successful return can still hide a failed check. "
+          + "**Verify the result**, then publish the corrected status and repeat the checks with sample data. |"
+      }
+      let source =
+        (["| Priority | Report | Recommended next step |", "| --- | --- | --- |"] + rows)
+        .joined(separator: "\n")
+      guard case .table(var table)? = MarkdownParser.parse(source).first else {
+        Issue.record("Expected a Markdown table")
+        return
+      }
+      #expect(MacMarkdownTable.supports(table))
+      // A separate file citation requires the hosted grid even with an explicit web link.
+      guard case .paragraph(let citation)? = MarkdownParser.parse("`Sources/Report.swift`").first
+      else {
+        Issue.record("Expected a file citation")
+        return
+      }
+      table.rows[0][1] += " " + citation
+      #expect(!MacMarkdownTable.supports(table))
+      let root = TranscriptTableBlockRoot(
+        block: .table(table), width: 735, environment: TranscriptTableEnvironment(),
+        gridMeasurement: MacMarkdownTable.Measurement())
+      let screen = OffscreenWindow(root, width: 735, height: 750)
+      defer { screen.close() }
+      for width: CGFloat in [735, 510, 890] {
+        screen.window.setContentSize(CGSize(width: width, height: 750))
+        screen.host.rootView.width = width
+        screen.settle()
+        if width == 510 {
+          let scroll = try #require(
+            screen.allViews.compactMap { $0 as? NSScrollView }.first {
+              ($0.documentView?.frame.width ?? 0) > $0.contentView.bounds.width + 10
+            })
+          scroll.contentView.scroll(to: CGPoint(x: 70, y: 0))
+          scroll.reflectScrolledClipView(scroll.contentView)
+          #expect(scroll.contentView.bounds.minX > 0)
+        }
+        let frames = try screen.withAccessibilityTree {
+          Self.lastColumnFrames(in: screen.host)
+        }
+        #expect(frames.count == rows.count + 1)
+        for frame in frames.dropFirst() { #expect(frame.height > 30) }
+        for (above, below) in zip(frames, frames.dropFirst()) {
+          #expect(above.minY > below.maxY, "Adjacent cells must leave room for their divider")
+        }
+      }
+    }
+
+    private static func lastColumnFrames(in root: NSView) -> [CGRect] {
+      var frames: [CGRect] = []
+      var visited = Set<ObjectIdentifier>()
+      var pending: [any NSAccessibilityProtocol] = [root]
+      while let element = pending.popLast() {
+        guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
+        if element.accessibilityRole() == .staticText,
+          let text = element.accessibilityValue() as? String,
+          text == "Recommended next step" || text.hasPrefix("Impact ")
+        {
+          frames.append(element.accessibilityFrame())
+        }
+        pending += (element.accessibilityChildren() ?? []).compactMap {
+          $0 as? any NSAccessibilityProtocol
+        }
+      }
+      return frames.sorted { $0.midY > $1.midY }
+    }
+
     private static func distance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
       guard let lhs = lhs.usingColorSpace(.deviceRGB), let rhs = rhs.usingColorSpace(.deviceRGB)
       else { return 1 }

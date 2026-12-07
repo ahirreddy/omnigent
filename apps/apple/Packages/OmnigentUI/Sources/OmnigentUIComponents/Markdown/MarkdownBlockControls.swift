@@ -126,22 +126,29 @@ struct MarkdownTableView: View {
   private func cellView(_ text: AttributedString, column: Int, header: Bool) -> some View {
     let alignment = column < table.alignments.count ? table.alignments[column] : .leading
     let linked = links?.linking(text) ?? text
-    return Text(ramp.sizingCode(in: linked, size: ramp.code))
+    let content = Text(ramp.sizingCode(in: linked, size: ramp.code))
       .font(.system(size: ramp.body, weight: header ? .semibold : .regular))
       .linkPointer(LinkGeometry.spans(in: linked))
       .fileCitationMenu(LinkGeometry.fileCitations(in: linked))
       .textSelection(.enabled)
       .multilineTextAlignment(textAlignment(alignment))
       .fixedSize(horizontal: header, vertical: true)
-      .frame(
-        minWidth: MessageTableColumns.minimum,
-        maxWidth: header ? .infinity : MessageTableColumns.maximum,
-        alignment: frameAlignment(alignment)
-      )
-      .padding(.horizontal, MessageTextMetrics.large)
-      .padding(.vertical, Self.rowPadding)
-      .frame(maxWidth: .infinity, alignment: frameAlignment(alignment))
-      .gridColumnAlignment(horizontalAlignment(alignment))
+    return Group {
+      if header {
+        content
+      } else {
+        WrappingTableCell { content }
+      }
+    }
+    .frame(
+      minWidth: MessageTableColumns.minimum,
+      maxWidth: header ? .infinity : MessageTableColumns.maximum,
+      alignment: frameAlignment(alignment)
+    )
+    .padding(.horizontal, MessageTextMetrics.large)
+    .padding(.vertical, Self.rowPadding)
+    .frame(maxWidth: .infinity, alignment: frameAlignment(alignment))
+    .gridColumnAlignment(horizontalAlignment(alignment))
   }
 
   private func textAlignment(_ alignment: MarkdownAlignment) -> TextAlignment {
@@ -166,6 +173,28 @@ struct MarkdownTableView: View {
     case .center: .center
     case .trailing: .trailing
     }
+  }
+}
+
+/// Grid probes a horizontally scrolling cell at its ideal width. Measure wrapped text at the same
+/// column width used to draw it so the grid reserves all of its lines.
+private struct WrappingTableCell: Layout {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let cell = subviews.first else { return .zero }
+    let ideal = cell.sizeThatFits(.unspecified)
+    let width = max(
+      MessageTableColumns.minimum, min(proposal.width ?? ideal.width, MessageTableColumns.maximum))
+    guard ideal.width > width else { return ideal }
+    let wrapped = cell.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    return CGSize(width: width, height: wrapped.height)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    subviews.first?.place(
+      at: bounds.origin, anchor: .topLeading,
+      proposal: ProposedViewSize(width: bounds.width, height: nil))
   }
 }
 

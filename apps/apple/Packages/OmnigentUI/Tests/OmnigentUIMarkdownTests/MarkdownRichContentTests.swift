@@ -120,7 +120,7 @@ struct WorkspacePathTests {
   func parsing() {
     guard
       case .paragraph(let text)? = MarkdownParser.parse(
-        "See `src/a.ts:3`, `npm test`, [the doc](docs/x.md) and [site](https://x.test)."
+        "See `src/a.ts:3`, `npm test`, [the doc](docs/x.md) and [`/recheck`](https://example.com)."
       ).first
     else {
       Issue.record("expected a paragraph")
@@ -131,7 +131,9 @@ struct WorkspacePathTests {
     }
     #expect(tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"])
     #expect(tagged.map(\.1) == [nil, true])
-    #expect(text.runs.compactMap(\.link).map(\.absoluteString) == ["https://x.test"])
+    let webLinks = text.runs.filter { $0.link != nil }
+    #expect(webLinks.map { $0.link?.absoluteString } == ["https://example.com"])
+    #expect(webLinks.first?.inlinePresentationIntent?.contains(.code) == true)
   }
 }
 
