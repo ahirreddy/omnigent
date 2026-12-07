@@ -29,7 +29,7 @@
         tracker.update(
           id: "left", pane: nil, location: CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)
         )
-        screen.settle(0.01)
+        screen.settle(0.02)
         let expected = try #require(TabTileDrop.find(in: tree, size: frame.size, at: point))
         #expect(surface.highlight == expected.highlight)
         #expect(
@@ -37,8 +37,58 @@
             == grips)
       }
       tracker.end()
-      screen.settle(0.01)
+      screen.settle(0.02)
       #expect(surface.highlight == nil)
+    }
+
+    @Test(
+      "A classic drag moves one native preview between panes and leaves the contents interactive")
+    func classicPreview() throws {
+      let tracker = TabDragTracker()
+      func content(_ split: TabSplitState?) -> some View {
+        TabSplitView(split: split, actions: TabActions()) { pane in
+          Text(pane.label).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.environment(tracker)
+      }
+      let screen = OffscreenWindow(content(nil), width: 1000, height: 480)
+      defer { screen.close() }
+      let preview = try #require(
+        screen.allViews.compactMap { $0 as? MacWorkspaceDropPreview }.first)
+      let surface = try #require(screen.allViews.compactMap { $0 as? MacWorkspacePaneView }.first)
+      let inset = Theme.Spacing.small
+      func move(to ratio: Double, from pane: TabPane? = nil) {
+        let frame = tracker.contentFrame
+        tracker.update(
+          id: "one", pane: pane,
+          location: CGPoint(x: frame.minX + ratio * frame.width, y: frame.midY))
+        screen.settle(0.02)
+      }
+      #expect(preview.isHidden)
+      move(to: 0.1)
+      let badge = try #require(preview.subviews.first as? NSGlassEffectView)
+      #expect(!preview.isHidden && badge.accessibilityIdentifier() == "tab-drop-leading")
+      #expect(
+        preview.frame == CGRect(x: 0, y: 0, width: 500, height: 480).insetBy(dx: inset, dy: inset))
+      #expect(surface.hitTest(CGPoint(x: 100, y: 100)) == nil)
+      move(to: 0.5)
+      #expect(preview.isHidden)
+      move(to: 0.9)
+      #expect(!preview.isHidden && badge.accessibilityLabel() == "Right Pane")
+      #expect(preview.frame.minX == 500 + inset)
+
+      screen.host.rootView = content(
+        TabSplitState(leadingID: "one", trailingID: "two", fraction: 0.6))
+      screen.settle(0.02)
+      move(to: 0.1, from: .leading)
+      #expect(preview.isHidden)
+      move(to: 0.9, from: .leading)
+      #expect(!preview.isHidden && preview.subviews.first === badge)
+      #expect(
+        preview.frame == CGRect(x: 600, y: 0, width: 400, height: 480).insetBy(dx: inset, dy: inset)
+      )
+      tracker.end()
+      screen.settle(0.02)
+      #expect(preview.isHidden)
     }
 
     @Test("Classic pane markers retain their identity and track focus and divider position")

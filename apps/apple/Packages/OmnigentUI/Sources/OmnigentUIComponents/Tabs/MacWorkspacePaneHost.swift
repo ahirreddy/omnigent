@@ -3,7 +3,7 @@
   import SwiftUI
 
   /// The tab contents keep their own hosts and responders while the dividers and drop targets move.
-  struct MacWorkspacePaneHost: View {
+  struct MacWorkspacePaneHost: NSViewRepresentable {
     let controls: WorkspacePaneDividers?
     let classic: TabSplitState?
     let fraction: Double
@@ -12,30 +12,6 @@
     let focus: @MainActor (CGPoint) -> Void
 
     @Environment(\.isTabContentHidden) private var hidden
-
-    var body: some View {
-      // The layout is installed after mounting. Observe drag start even before it exists.
-      let target = hidden || tracker?.draggedID == nil ? nil : tracker?.tileTarget
-      MacWorkspacePaneSurface(
-        controls: controls, focused: classic?.focused, fraction: fraction,
-        tracksClicks: !hidden && (classic != nil || isTiled), highlight: target?.highlight,
-        focus: focus
-      )
-      .overlay {
-        if !hidden, !isTiled, target == nil {
-          TabDropPreview(isSplit: classic != nil, fraction: fraction)
-        }
-      }
-    }
-  }
-
-  private struct MacWorkspacePaneSurface: NSViewRepresentable {
-    let controls: WorkspacePaneDividers?
-    let focused: TabPane?
-    let fraction: Double
-    let tracksClicks: Bool
-    let highlight: CGRect?
-    let focus: @MainActor (CGPoint) -> Void
 
     func makeNSView(context: Context) -> MacWorkspacePaneView { MacWorkspacePaneView() }
 
@@ -47,10 +23,14 @@
       } else {
         view.clearDividers()
       }
-      view.setFocus(focused, fraction: fraction, locale: environment.locale)
-      view.trackClicks(tracksClicks ? focus : nil)
+      view.setFocus(classic?.focused, fraction: fraction, locale: environment.locale)
+      view.trackClicks(!hidden && (classic != nil || isTiled) ? focus : nil)
       let color = ThemeColor.focus.resolve(in: environment).resolve(in: environment)
-      view.showHighlight(highlight, color: NSColor(cgColor: color.cgColor) ?? .controlAccentColor)
+      view.updateDropPreview(
+        tracker: hidden ? nil : tracker, tiled: isTiled, fraction: classic == nil ? 0.5 : fraction,
+        style: .init(
+          color: NSColor(cgColor: color.cgColor) ?? .controlAccentColor, locale: environment.locale,
+          animated: !environment.accessibilityReduceMotion && Theme.Motion.isEnabled))
     }
   }
 
@@ -61,8 +41,8 @@
     private var focused: TabPane?
     private var fraction = 0.5
     private var locale: Locale?
-    private(set) var highlight: CGRect?
-    private var highlightColor = NSColor.controlAccentColor
+    private var preview: MacWorkspaceDropPreview?
+    var highlight: CGRect? { preview?.tileFrame }
 
     override var isFlipped: Bool { true }
 
@@ -142,7 +122,10 @@
     override func setFrameSize(_ size: NSSize) {
       let resized = size != frame.size
       super.setFrameSize(size)
-      if resized { placeMarkers() }
+      if resized {
+        placeMarkers()
+        preview?.setContentSize(size)
+      }
     }
 
     private func placeMarkers() {
@@ -151,20 +134,21 @@
       for (pane, marker) in markers { marker.frame = layout.frame(of: pane, in: bounds) }
     }
 
-    func showHighlight(_ frame: CGRect?, color: NSColor) {
-      guard frame != highlight || color != highlightColor else { return }
-      if let highlight { setNeedsDisplay(highlight) }
-      highlight = frame
-      highlightColor = color
-      if let frame { setNeedsDisplay(frame) }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      guard let highlight, highlight.intersects(dirtyRect) else { return }
-      highlightColor.withAlphaComponent(0.18).setFill()
-      NSBezierPath(
-        roundedRect: highlight, xRadius: Theme.Radius.medium, yRadius: Theme.Radius.medium
-      ).fill()
+    func updateDropPreview(
+      tracker: TabDragTracker?, tiled: Bool, fraction: Double, style: MacWorkspaceDropPreview.Style
+    ) {
+      guard let tracker else {
+        preview?.removeFromSuperview()
+        preview = nil
+        return
+      }
+      let view = preview ?? MacWorkspaceDropPreview()
+      if preview == nil {
+        addSubview(view)
+        preview = view
+      }
+      view.configure(
+        tracker: tracker, tiled: tiled, size: bounds.size, fraction: fraction, style: style)
     }
   }
 #endif
