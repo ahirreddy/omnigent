@@ -136,8 +136,11 @@ final class SideChatUITests: XCTestCase {
   @MainActor
   private func expectTab(_ app: XCUIApplication, titled title: String) throws {
     if isPhone {
-      tap(app.buttons["tab-switcher"], "the tab switcher")
-      XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), "no \(title) tab")
+      app.openPhoneTabOverview()
+      let card = app.buttons.matching(
+        NSPredicate(
+          format: "identifier BEGINSWITH 'tab-overview-row-' AND label CONTAINS %@", title))
+      XCTAssertTrue(card.firstMatch.waitForExistence(timeout: 5), "no \(title) tab")
       try shot(app, "tabs")
       tap(app.buttons["tab-overview-done"], "Done")
     } else {

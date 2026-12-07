@@ -32,4 +32,14 @@ struct TabStripLayoutTests {
     #expect(noSelection.selected == TabMetrics.minWidth)
     #expect(noSelection.other == TabMetrics.minWidth)
   }
+
+  @Test("Phone tabs share the navigation bar and scroll when a title no longer fits")
+  func compactShares() {
+    let two = TabStrip.widths(available: 270, count: 2, includesSelected: true, compact: true)
+    #expect(two.selected == 134 && two.other == 134)
+    let many = TabStrip.widths(available: 270, count: 5, includesSelected: true, compact: true)
+    #expect(many.selected == TabMetrics.compactMinWidth && many.other == many.selected)
+    let narrow = TabStrip.widths(available: 80, count: 1, includesSelected: true, compact: true)
+    #expect(narrow.selected == 80)
+  }
 }

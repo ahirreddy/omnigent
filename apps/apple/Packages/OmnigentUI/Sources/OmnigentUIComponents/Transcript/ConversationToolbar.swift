@@ -72,7 +72,7 @@ struct ConversationToolbar: ToolbarContent {
   var body: some ToolbarContent {
     #if os(iOS)
       if items.hasHinge {
-        ToolbarItem(placement: .topBarTrailing) { PhoneSessionMenu(items: items) }
+        ToolbarItem(placement: .topBarTrailing) { PhoneSessionMenu(items: items) { EmptyView() } }
         if #available(iOS 27.1, *), items.usesVerticalSessionToolbar {
           ToolbarItem(placement: .topBarTrailing) {
             PhoneInspectorToggle(isPresented: items.showsInspector)
@@ -155,57 +155,83 @@ struct ConversationToolbar: ToolbarContent {
 }
 
 #if os(iOS)
-  /// The session menu in the phone's navigation bar or side toolbar.
-  private struct PhoneSessionMenu: View {
-    let items: ConversationToolbarItems
+  extension EnvironmentValues {
+    @Entry var usesPhoneTabMenu = false
+  }
+
+  enum PhoneTabSessionKey: PreferenceKey {
+    static let defaultValue: ConversationToolbarItems? = nil
+    static func reduce(
+      value: inout ConversationToolbarItems?, nextValue: () -> ConversationToolbarItems?
+    ) {
+      value = value ?? nextValue()
+    }
+  }
+
+  struct PhoneSessionMenu<WorkspaceActions: View>: View {
+    let items: ConversationToolbarItems?
+    @ViewBuilder var workspaceActions: () -> WorkspaceActions
     @Environment(\.offersSessionOverview) private var offersOverview
     @State private var showsOverview = false
 
     var body: some View {
-      SessionActionsButton(systemImage: "ellipsis") {
-        Section {
-          if !items.usesVerticalSessionToolbar {
-            PhoneInspectorToggle(isPresented: items.showsInspector)
-            if let approval = items.harnessMenus?.approval { approval.toolbarButton }
-            if items.mode.wrappedValue == .terminal,
-              let configuration = items.harnessMenus?.configuration
-            {
-              Menu("Agent, model and effort", systemImage: "cpu") { configuration.menuContent }
-            }
-          }
-          items.titleMenu
-        } header: {
-          Text("\(items.state.header.title) · \(SessionStatusLine(items.state).text)")
-        }
-        Section {
-          if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
-          if items.extras.share != nil, items.state.summary == nil {
-            Button("Share", systemImage: "person.badge.plus", action: items.showShare)
-              .disabled(items.state.shareUnavailableReason != nil)
-          }
-          if let info = items.state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
-            Button("Agent info", systemImage: "info.circle") { items.showsInfo.wrappedValue = true }
-          }
-          if offersOverview {
-            Button("Session overview", systemImage: "chart.bar") { showsOverview = true }
-          }
-        }
-        let others = ConversationToolbar.otherViewers(items.state)
-        if !others.isEmpty {
-          Section("Also viewing") {
-            ForEach(others) { Text($0.isIdle ? "\($0.name) (idle)" : $0.name) }
-          }
-        }
+      Menu {
+        workspaceActions()
+        if let items { sessionActions(items) }
+      } label: {
+        Label("More", systemImage: "ellipsis")
       }
+      .menuIndicator(.hidden)
+      .imageScale(.small)
       .tint(.primary)
-      .accessibilityValue(Text(items.state.header.title))
-      .popover(isPresented: items.showsInfo) {
-        if let info = items.state.agentInfo { AgentInfoPopover(info: info) }
+      .accessibilityIdentifier("header-session-menu")
+      .accessibilityValue(Text(items?.state.header.title ?? ""))
+      .popover(isPresented: items?.showsInfo ?? .constant(false)) {
+        if let info = items?.state.agentInfo { AgentInfoPopover(info: info) }
       }
       .popover(isPresented: $showsOverview) {
-        SessionOverviewView(
-          state: items.state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges
-        ) { showsOverview = false }
+        if let items {
+          SessionOverviewView(
+            state: items.state, costs: items.extras.agentCosts,
+            changes: items.extras.overviewChanges
+          ) { showsOverview = false }
+        }
+      }
+    }
+
+    @ViewBuilder private func sessionActions(_ items: ConversationToolbarItems) -> some View {
+      Section {
+        if !items.usesVerticalSessionToolbar {
+          PhoneInspectorToggle(isPresented: items.showsInspector)
+          if let approval = items.harnessMenus?.approval { approval.toolbarButton }
+          if items.mode.wrappedValue == .terminal,
+            let configuration = items.harnessMenus?.configuration
+          {
+            Menu("Agent, model and effort", systemImage: "cpu") { configuration.menuContent }
+          }
+        }
+        items.titleMenu
+      } header: {
+        Text("\(items.state.header.title) · \(SessionStatusLine(items.state).text)")
+      }
+      Section {
+        if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
+        if items.extras.share != nil, items.state.summary == nil {
+          Button("Share", systemImage: "person.badge.plus", action: items.showShare)
+            .disabled(items.state.shareUnavailableReason != nil)
+        }
+        if let info = items.state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
+          Button("Agent info", systemImage: "info.circle") { items.showsInfo.wrappedValue = true }
+        }
+        if offersOverview {
+          Button("Session overview", systemImage: "chart.bar") { showsOverview = true }
+        }
+      }
+      let others = ConversationToolbar.otherViewers(items.state)
+      if !others.isEmpty {
+        Section("Also viewing") {
+          ForEach(others) { Text($0.isIdle ? "\($0.name) (idle)" : $0.name) }
+        }
       }
     }
   }
@@ -238,7 +264,22 @@ private struct ConversationToolbarPlacement: ViewModifier {
   let items: ConversationToolbarItems?
   @Environment(\.hostsConversationToolbar) private var isHosted
 
+  #if os(iOS)
+    @Environment(\.usesPhoneTabMenu) private var sharedMenu
+  #endif
+
   func body(content: Content) -> some View {
+    #if os(iOS)
+      placed(content, items: sharedMenu ? nil : items)
+        .preference(key: PhoneTabSessionKey.self, value: sharedMenu ? items : nil)
+    #else
+      placed(content, items: items)
+    #endif
+  }
+
+  @ViewBuilder private func placed(_ content: Content, items: ConversationToolbarItems?)
+    -> some View
+  {
     if isHosted {
       content.preference(key: ConversationToolbarKey.self, value: items)
     } else {

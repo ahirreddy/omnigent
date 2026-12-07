@@ -72,6 +72,10 @@
     func update(_ next: MobileTabStripGroup, environment: EnvironmentValues) {
       let selectedChanged = group?.section.activeID != next.section.activeID
       let tabsChanged = group?.tabs != next.tabs
+      if self.environment.usesPhoneTabMenu != environment.usesPhoneTabMenu {
+        measuredWidth = nil
+        revealSelection = true
+      }
       group = next
       self.environment = environment
       if isScrollEnabled == next.pinned { isScrollEnabled = !next.pinned }
@@ -115,7 +119,8 @@
         ? (TabMetrics.pinnedWidth, TabMetrics.pinnedWidth)
         : TabStrip.widths(
           available: bounds.width, count: ordered.count,
-          includesSelected: group.section.activeID.map { tabs[$0] != nil } == true)
+          includesSelected: group.section.activeID.map { tabs[$0] != nil } == true,
+          compact: environment.usesPhoneTabMenu)
       collectionViewLayout.invalidateLayout()
     }
 
@@ -154,7 +159,8 @@
       let selected = active && section.isFocused
       cell.show(
         tab, selected: selected, shown: !selected && (active || tab.paneNumber != nil),
-        offersModes: section.actions.setViewMode != nil, environment: environment)
+        offersModes: !environment.usesPhoneTabMenu && section.actions.setViewMode != nil,
+        environment: environment)
       cell.perform = { [weak self] id, action in
         guard let self, let tab = tabs[id], let actions = self.group?.section.actions else {
           return

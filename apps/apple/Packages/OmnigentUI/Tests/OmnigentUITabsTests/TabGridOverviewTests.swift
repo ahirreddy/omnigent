@@ -161,7 +161,7 @@
         grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MobileTabGridCell)
       let second = try #require(
         grid.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? MobileTabGridCell)
-      let main = try #require(first.accessibilityElements?.first as? UIAccessibilityElement)
+      let main = try #require(first.accessibilityElements?.first as? UIButton)
       #expect(main.accessibilityIdentifier == "tab-overview-row-one")
       #expect(main.accessibilityLabel?.contains("Pane 1") == true)
       #expect(main.accessibilityTraits.contains(.selected))
@@ -177,7 +177,7 @@
       #expect(
         first.bounds.width
           == MobileTabGridLayout.width(in: grid.collectionView))
-      let secondMain = try #require(second.accessibilityElements?.first as? UIAccessibilityElement)
+      let secondMain = try #require(second.accessibilityElements?.first as? UIButton)
       #expect(secondMain.accessibilityActivate())
       #expect(await overview.dismissed())
       #expect(overview.spy.calls.last == "select two")

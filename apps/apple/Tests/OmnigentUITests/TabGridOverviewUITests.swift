@@ -71,7 +71,7 @@ final class TabGridOverviewUITests: XCTestCase {
   @MainActor
   private func openOverview(in app: XCUIApplication) {
     if isPhone {
-      tap(app.buttons["tab-switcher"], "the tab switcher")
+      app.openPhoneTabOverview()
     } else {
       tap(app.buttons["tab-overview"], "the strip's overview menu")
       tap(app.buttons["Show All Tabs"], "Show All Tabs")
@@ -121,5 +121,18 @@ final class TabGridOverviewUITests: XCTestCase {
     guard let directory = environment["SESSION_TABS_SHOTS_DIR"] else { return }
     try screenshot.pngRepresentation.write(
       to: URL(fileURLWithPath: directory).appendingPathComponent("\(device)-grid-\(state).png"))
+  }
+}
+
+extension XCUIApplication {
+  /// Browser pages keep the switcher beside their address field. Session pages put it under More.
+  @MainActor func openPhoneTabOverview() {
+    let direct = buttons["tab-switcher"].firstMatch
+    if direct.isHittable {
+      direct.tap()
+    } else {
+      buttons["header-session-menu"].tap()
+      buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show All Tabs'")).firstMatch.tap()
+    }
   }
 }

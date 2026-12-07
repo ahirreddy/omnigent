@@ -104,7 +104,7 @@ extension EnvironmentValues {
   var hasDeviceHinge: Bool { hingePosture != .unavailable }
 }
 
-/// The detail's titlebar uses a Tabs button on phones and at compact widths.
+/// Places the tabs in a phone's portrait strip, the window titlebar, or a compact switcher.
 struct TitlebarTabs: ViewModifier {
   let tabs: ShellTabs?
   let space: TitlebarStripSpace
@@ -112,16 +112,57 @@ struct TitlebarTabs: ViewModifier {
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.hasDeviceHinge) private var hasHinge
 
+  #if os(iOS)
+    @Environment(\.usesVerticalSessionToolbar) private var verticalToolbar
+    @Environment(\.verticalSizeClass) private var verticalSize
+  #endif
+
+  private var showsPhoneStrip: Bool {
+    #if os(iOS)
+      if hasHinge { return !verticalToolbar }
+      return UIDevice.current.userInterfaceIdiom == .phone && verticalSize == .regular
+    #else
+      return false
+    #endif
+  }
+
   func body(content: Content) -> some View {
     // Chats sit under the strip at this width whether or not a page covers them, so a page
     // that comes or goes changes nothing they read.
-    let hasStrip = tabs != nil && sizeClass != .compact && !hasHinge
+    let hasStrip = tabs != nil && sizeClass != .compact && !hasHinge && !showsPhoneStrip
     let shown = tabs.flatMap { $0.isShown() ? $0.content : nil }
     let showsStrip = hasStrip && shown != nil
     return
       content
-      .environment(\.tabsInTitlebar, hasStrip)
-      .toolbar { toolbar(shown, showsStrip: showsStrip) }
+      .environment(\.tabsInTitlebar, hasStrip || (showsPhoneStrip && shown != nil))
+      #if os(iOS)
+        .environment(\.usesPhoneTabMenu, showsPhoneStrip && shown != nil)
+        .backgroundPreferenceValue(PhoneTabSessionKey.self) { session in
+          Color.clear.toolbar {
+            if showsPhoneStrip, let shown {
+              ToolbarItem(placement: .principal) {
+                ObservationScope("phone tab strip") {
+                  let tabs = shown()
+                  TabStrip(
+                    state: tabs.state, actions: tabs.actions, isInTitlebar: true,
+                    includesControls: false
+                  )
+                  .environment(\.usesPhoneTabMenu, true)
+                  .frame(minWidth: 0, idealWidth: 2 * TabMetrics.maxWidth, maxWidth: .infinity)
+                }
+              }
+              .sharedBackgroundVisibility(.hidden)
+              ToolbarItem(placement: .topBarTrailing) { newTab(shown) }
+              ToolbarItem(placement: .topBarTrailing) {
+                ObservationScope("phone tab menu") {
+                  TabStripControls(menuFor: shown(), session: session)
+                }
+              }
+            }
+          }
+        }
+      #endif
+      .toolbar { toolbar(showsPhoneStrip ? nil : shown, showsStrip: showsStrip) }
       .modifier(TitlelessToolbar(isActive: showsStrip))
   }
 
@@ -155,18 +196,23 @@ struct TitlebarTabs: ViewModifier {
         }
         #if os(iOS)
           if #available(iOS 27.1, *), hasHinge {
-            ToolbarItem(placement: .topBarTrailing) {
-              Button("New Tab", systemImage: "plus") { tabs().actions.newTab() }
-                .tint(.primary)
-                .accessibilityIdentifier("phone-new-tab")
-            }
-            .axisBehavior(.verticalPreferred)
-            .visibilityPriority(.low)
+            ToolbarItem(placement: .topBarTrailing) { newTab(tabs) }
+              .axisBehavior(.verticalPreferred)
+              .visibilityPriority(.low)
           }
         #endif
       }
     }
   }
+
+  #if os(iOS)
+    private func newTab(_ tabs: @escaping () -> TabStripContent) -> some View {
+      Button("New Tab", systemImage: "plus") { tabs().actions.newTab() }
+        .imageScale(.small)
+        .tint(.primary)
+        .accessibilityIdentifier("phone-new-tab")
+    }
+  #endif
 
   /// The strip, then New Tab and the overview menu by the trailing items.
   @ToolbarContentBuilder

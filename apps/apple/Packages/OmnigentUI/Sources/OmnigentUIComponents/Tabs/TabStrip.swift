@@ -117,13 +117,19 @@ public struct TabStrip: View {
   ///   - available: The strip's width for unpinned tabs.
   ///   - count: Unpinned tabs.
   ///   - includesSelected: The selected tab is among them.
+  ///   - compact: Phone title tabs share the width equally and keep their commands in More.
   /// - Returns: The selected tab's width and every other tab's.
-  static func widths(available: CGFloat, count: Int, includesSelected: Bool)
+  static func widths(available: CGFloat, count: Int, includesSelected: Bool, compact: Bool = false)
     -> (selected: CGFloat, other: CGFloat)
   {
     guard count > 0, available > 0 else { return (TabMetrics.maxWidth, TabMetrics.maxWidth) }
     let gaps = TabMetrics.spacing * CGFloat(count - 1)
-    let even = clamp(((available - gaps) / CGFloat(count)).rounded(.down))
+    let share = ((available - gaps) / CGFloat(count)).rounded(.down)
+    if compact {
+      let width = min(available, TabMetrics.maxWidth, max(TabMetrics.compactMinWidth, share))
+      return (width, width)
+    }
+    let even = clamp(share)
     guard includesSelected, count > 1, even < TabMetrics.selectedWidth else { return (even, even) }
     // The others never go below the minimum: past that the strip scrolls. The selected tab
     // never outgrows a narrow section, so its title stays in view.

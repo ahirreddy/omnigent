@@ -321,8 +321,63 @@ extension PhoneConversationUITests {
       XCTAssertTrue(add.isHittable)
       add.tap()
       XCTAssertTrue(elements["newtab-browser"].firstMatch.waitForExistence(timeout: 5))
-      XCTAssertTrue(app.buttons["Tabs (\(count))"].waitForExistence(timeout: 5))
+      let menu = bounds.height > bounds.width ? "header-session-menu" : "Tabs (\(count))"
+      XCTAssertTrue(app.buttons[menu].waitForExistence(timeout: 5))
     }
+  }
+
+  @MainActor
+  func testDuoPortraitTabStripAndOverviewShareSelection() throws {
+    let app = try openDuoDesignSession()
+    let window = app.windows.firstMatch.frame
+    try XCTSkipUnless(window.height > window.width, "Requires portrait")
+    let elements = app.descendants(matching: .any)
+    let strip = elements["tab-strip"].firstMatch
+    XCTAssertTrue(strip.waitForExistence(timeout: 5))
+    let add = app.buttons["phone-new-tab"].firstMatch
+    let sidebar = app.buttons["phone-sidebar-toggle"].firstMatch
+    XCTAssertEqual(strip.frame.midY, sidebar.frame.midY, accuracy: 6)
+    XCTAssertEqual(strip.frame.midY, add.frame.midY, accuracy: 6)
+    let more = app.buttons["header-session-menu"]
+    XCTAssertEqual(strip.frame.midY, more.frame.midY, accuracy: 6)
+    XCTAssertGreaterThan(strip.frame.width, window.width * 0.38)
+    XCTAssertFalse(app.buttons["tab-switcher"].exists)
+    XCTAssertFalse(app.buttons["tab-toggle-split"].exists)
+    let chat = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-chat-'"))
+      .firstMatch
+    XCTAssertTrue(chat.isSelected)
+    add.tap()
+    let newTab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-newTab-'"))
+      .firstMatch
+    XCTAssertTrue(newTab.waitForExistence(timeout: 5))
+    XCTAssertTrue(newTab.isSelected)
+    let id = String(newTab.identifier.dropFirst("tab-newTab-".count))
+    chat.tap()
+    XCTAssertTrue(elements["composer-input"].firstMatch.waitForExistence(timeout: 5))
+    XCTAssertTrue(chat.isSelected)
+    try shot(app, "duo", "portrait-tabs")
+
+    more.tap()
+    let switcher = app.buttons["Show All Tabs (2)"]
+    switcher.tap()
+    let overview = elements["tab-overview-sheet"].firstMatch
+    XCTAssertTrue(overview.waitForExistence(timeout: 5))
+    let cards = app.buttons.matching(
+      NSPredicate(format: "identifier BEGINSWITH 'tab-overview-row-'"))
+    XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
+    XCTAssertEqual(cards.count, 2)
+    try shot(app, "duo", "portrait-tab-overview")
+    app.buttons["tab-overview-row-\(id)"].tap()
+    XCTAssertTrue(overview.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(newTab.isSelected)
+    more.tap()
+    switcher.tap()
+    app.buttons["tab-overview-close-\(id)"].tap()
+    app.buttons["tab-overview-done"].tap()
+    XCTAssertTrue(overview.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(chat.isSelected)
+    more.tap()
+    XCTAssertTrue(app.buttons["Show All Tabs (1)"].waitForExistence(timeout: 5))
   }
 
   @MainActor

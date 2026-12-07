@@ -52,6 +52,7 @@
       let selected: Bool
       let shown: Bool
       let offersModes: Bool
+      let compact: Bool
       let scheme: ColorScheme
       let contrast: ColorSchemeContrast
       let theme: OmnigentTheme
@@ -124,6 +125,7 @@
       let live = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
       let next = Display(
         tab: tab, selected: selected, shown: shown, offersModes: offersModes,
+        compact: environment.usesPhoneTabMenu,
         scheme: environment.colorScheme, contrast: environment.colorSchemeContrast,
         theme: environment.omnigentTheme,
         size: environment.dynamicTypeSize, motion: environment.accessibilityReduceMotion,
@@ -198,7 +200,7 @@
         decorations = Decorations(in: contentView)
       }
       decorations?.show(number: display.tab.paneNumber, marks: marks, in: environment)
-      showClose(marks.close, tab: display.tab)
+      showClose(marks.close && !display.compact, tab: display.tab)
       let surface = UIColor(ThemeColor.surface.resolve(in: environment))
       let hover = UIColor(ThemeColor.hover.resolve(in: environment))
       select.backgroundColor = hovered ? hover : .clear

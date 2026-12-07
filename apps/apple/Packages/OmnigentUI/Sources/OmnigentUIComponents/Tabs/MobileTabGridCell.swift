@@ -11,14 +11,10 @@
     private let pane = UILabel()
     private let icon = MobileTabIcon()
     private let title = UILabel()
-    private lazy var element: UIAccessibilityElement = {
-      let element = UIAccessibilityElement(accessibilityContainer: self)
-      element.accessibilityActivateBlock = { [weak self] in
-        guard let open = self?.open else { return false }
-        open()
-        return true
-      }
-      element.accessibilityCustomActionsBlock = { [weak self] in
+    private lazy var openButton: UIButton = {
+      let button = TouchPrimaryActionButton(type: .custom)
+      button.addTarget(self, action: #selector(openTapped), for: .primaryActionTriggered)
+      button.accessibilityCustomActionsBlock = { [weak self] in
         guard let self, let id = tabID else { return [] }
         return accessibleCommands?().map { item in
           UIAccessibilityCustomAction(name: item.title) { [weak self] _ in
@@ -28,7 +24,7 @@
           }
         }
       }
-      return element
+      return button
     }()
     private struct Display: Equatable {
       let tab: TabItemState
@@ -81,7 +77,9 @@
         top: 10, leading: 10, bottom: 10, trailing: 10)
       closeButton.configuration = config
       closeButton.addTarget(self, action: #selector(closeTapped), for: .primaryActionTriggered)
-      for child in [shadow, caption, closeButton] { contentView.addSubview(child) }
+      caption.accessibilityElementsHidden = true
+      shadow.accessibilityElementsHidden = true
+      for child in [openButton, shadow, caption, closeButton] { contentView.addSubview(child) }
     }
 
     @available(*, unavailable)
@@ -105,12 +103,12 @@
       closeButton.isHidden = !tab.isClosable
       closeButton.accessibilityLabel = "Close \(tab.displayTitle)"
       closeButton.accessibilityIdentifier = "tab-overview-close-\(tab.id)"
-      element.accessibilityIdentifier = "tab-overview-row-\(tab.id)"
-      element.accessibilityLabel = [tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle]
+      openButton.accessibilityIdentifier = "tab-overview-row-\(tab.id)"
+      openButton.accessibilityLabel = [tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle]
         .compactMap(\.self).joined(separator: ", ")
-      element.accessibilityTraits = selected ? [.button, .selected] : [.button]
-      element.accessibilityValue = selected ? "Selected" : nil
-      accessibilityElements = tab.isClosable ? [element, closeButton] : [element]
+      openButton.accessibilityTraits = selected ? [.button, .selected] : [.button]
+      openButton.accessibilityValue = selected ? "Selected" : nil
+      accessibilityElements = tab.isClosable ? [openButton, closeButton] : [openButton]
       setNeedsLayout()
     }
 
@@ -130,6 +128,7 @@
       accessibilityElements = []
     }
 
+    @objc private func openTapped() { open?() }
     @objc private func closeTapped() { close?() }
 
     override func layoutSubviews() {
@@ -149,7 +148,7 @@
         x: (bounds.width - width) / 2, y: bounds.height - height, width: width, height: height)
       let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
       closeButton.frame = CGRect(x: rtl ? 0 : bounds.maxX - 44, y: 0, width: 44, height: 44)
-      element.accessibilityFrameInContainerSpace = bounds
+      openButton.frame = bounds
     }
   }
 #endif

@@ -25,6 +25,8 @@ enum TabMetrics {
   /// A background tab's narrowest: its icon, a status mark and about fourteen characters. Below
   /// this the strip scrolls.
   static let minWidth: CGFloat = 140
+  /// Room for an icon and a short title in the phone navigation bar.
+  static let compactMinWidth: CGFloat = 96
   /// A split strip section's narrowest, so the pane's tab keeps a readable title.
   static let sectionMinWidth: CGFloat = 180
   /// The close button's glyph frame: the Mac's 20 pt minimum. Touch extends its hit area to

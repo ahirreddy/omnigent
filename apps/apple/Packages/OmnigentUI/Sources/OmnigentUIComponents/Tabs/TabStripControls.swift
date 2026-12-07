@@ -7,6 +7,11 @@ public struct TabStripControls: View {
   private let actions: TabActions
   private var showsTabSwitcher = false
 
+  #if os(iOS)
+    private var usesMoreMenu = false
+    private var session: ConversationToolbarItems?
+    @Environment(\.tabOverviewPresenter) private var presenter
+  #endif
   @State private var showsOverview = false
   @AppStorage(PreferredTerminal.key) private var preferredTerminal: String?
   @Environment(\.locale) private var locale
@@ -39,6 +44,43 @@ public struct TabStripControls: View {
       }
       .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
     #else
+      if usesMoreMenu {
+        PhoneSessionMenu(items: session) {
+          Section {
+            Button("Show All Tabs (\(state.tabs.count))", systemImage: "square.on.square") {
+              if let open = presenter?.open { open() } else { showsOverview = true }
+            }
+            .accessibilityIdentifier("tab-switcher")
+            if let arranger {
+              arranger
+            } else if let toggle = actions.toggleSplit {
+              Button(
+                state.split == nil ? "Show Split View" : "Hide Split View",
+                systemImage: "rectangle.split.2x1", action: toggle
+              )
+              .accessibilityIdentifier("tab-toggle-split")
+            }
+            if let issue = state.issue { Label(issue, systemImage: "exclamationmark.triangle") }
+          }
+          if let selected = state.selected {
+            Menu("Tab Actions", systemImage: "rectangle.on.rectangle") {
+              TabContextMenu(
+                tab: selected, actions: actions,
+                canCloseToRight: state.unpinned.last?.id != selected.id,
+                isSplit: state.split != nil, numberedPanes: state.numberedPanes)
+            }
+          }
+          additionalTabActions
+        }
+        .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
+      } else {
+        compactControls
+      }
+    #endif
+  }
+
+  #if os(iOS)
+    private var compactControls: some View {
       HStack(spacing: Theme.Spacing.extraSmall) {
         if showsTabSwitcher {
           TabSwitcherButton(state: state, actions: actions)
@@ -74,14 +116,20 @@ public struct TabStripControls: View {
         }
       }
       .tabOverview(isPresented: $showsOverview, state: state, actions: actions)
-    #endif
-  }
+    }
+  #endif
 
   private var launcherEntries: (() -> [TabMenuEntry])? {
     actions.newTabEntries(preferred: preferredTerminal, locale: locale) { preferredTerminal = $0 }
   }
 
   #if os(iOS)
+    init(menuFor tabs: TabStripContent, session: ConversationToolbarItems?) {
+      self.init(state: tabs.state, actions: tabs.actions)
+      usesMoreMenu = true
+      self.session = session
+    }
+
     init(switcherFor tabs: TabStripContent) {
       self.init(state: tabs.state, actions: tabs.actions)
       showsTabSwitcher = true
@@ -89,8 +137,12 @@ public struct TabStripControls: View {
 
     @ViewBuilder private var quickTabActions: some View {
       Button("New Tab", systemImage: "plus", action: actions.newTab)
+      additionalTabActions
+    }
+
+    @ViewBuilder private var additionalTabActions: some View {
       if let entries = launcherEntries {
-        Section { TabContextMenuItems(entries: entries()) }
+        Menu("Open Tab", systemImage: "plus.rectangle") { TabContextMenuItems(entries: entries()) }
       }
       if let reopen = actions.reopenTab, !state.recentlyClosed.isEmpty {
         Menu("Recently Closed", systemImage: "clock.arrow.circlepath") {

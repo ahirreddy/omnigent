@@ -53,8 +53,7 @@ final class SessionTabsUITests: XCTestCase {
   @MainActor
   private func openBrowserTab(in app: XCUIApplication) {
     if isPhone {
-      tap(app.buttons["tab-switcher"], "the tab switcher")
-      tap(app.buttons["tab-overview-new"], "New Tab in the overview")
+      tap(app.buttons["phone-new-tab"], "New Tab")
       tap(app.descendants(matching: .any)["newtab-browser"], "Browser on the new-tab page")
     } else {
       tap(app.buttons["tab-new"], "New Tab in the strip")
@@ -73,7 +72,7 @@ final class SessionTabsUITests: XCTestCase {
       return app.descendants(matching: .any)
         .matching(NSPredicate(format: "identifier BEGINSWITH 'tab-browser-'")).count
     }
-    tap(app.buttons["tab-switcher"], "the tab switcher")
+    app.openPhoneTabOverview()
     let rows = app.descendants(matching: .any)
       .matching(NSPredicate(format: "identifier BEGINSWITH 'tab-overview-row-'"))
     XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the tab overview is empty")

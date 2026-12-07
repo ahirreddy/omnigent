@@ -18,8 +18,7 @@ final class BrowserTabsUITests: XCTestCase {
   func testNewTabOpensABrowserThatLoadsAPage() throws {
     let app = try launch(opening: try setting("OMNIGENT_LINK_SESSION_ID"))
     if isPhone {
-      tap(app.buttons["tab-switcher"], "the tab switcher")
-      tap(app.buttons["tab-overview-new"], "New Tab in the overview")
+      tap(app.buttons["phone-new-tab"], "New Tab")
       tap(app.descendants(matching: .any)["newtab-browser"], "Browser on the new-tab page")
     } else {
       // The strip's + is a menu of what opens in the session.

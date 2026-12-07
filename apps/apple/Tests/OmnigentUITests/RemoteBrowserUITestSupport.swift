@@ -145,19 +145,20 @@ struct RemoteBrowserUITestSupport {
 
   /// The New Tab page from the session's tab switcher (iPhone).
   private func openNewTabPage(_ app: XCUIApplication) {
-    // A relaunch can restore a tab, where the switcher is already in the toolbar.
-    let switcher = app.buttons["tab-switcher"].firstMatch
-    if !switcher.waitForExistence(timeout: 5) {
+    let add = app.buttons["phone-new-tab"].firstMatch
+    if !add.waitForExistence(timeout: 5) {
+      let direct = app.buttons["tab-switcher"].firstMatch
+      if direct.isHittable {
+        direct.tap()
+        app.buttons["tab-overview-new"].tap()
+        return
+      }
       let row = app.descendants(matching: .any)["session-row-\(sessionID)"].firstMatch
-      XCTAssertTrue(
-        row.waitForExistence(timeout: 20), "the session list does not show the session")
+      XCTAssertTrue(row.waitForExistence(timeout: 20), "the session list does not show the session")
       row.tap()
     }
-    XCTAssertTrue(switcher.waitForExistence(timeout: 20), "no tab switcher in the session")
-    switcher.tap()
-    let overviewNew = app.buttons["tab-overview-new"].firstMatch
-    XCTAssertTrue(overviewNew.waitForExistence(timeout: 10), "no New Tab in the tab overview")
-    overviewNew.tap()
+    XCTAssertTrue(add.waitForExistence(timeout: 20), "no New Tab in the session")
+    add.tap()
   }
 
   /// Types a URL into the remote tab's address field. On iOS the address pill shows the domain

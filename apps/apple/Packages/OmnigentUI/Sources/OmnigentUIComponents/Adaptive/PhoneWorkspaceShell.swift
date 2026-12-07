@@ -50,6 +50,7 @@
       (Binding<SidebarDestination?>, Binding<PhoneSidebarSection>, @escaping () -> Void) -> Sidebar
     @ViewBuilder let detail: () -> Detail
 
+    @Environment(\.usesVerticalSessionToolbar) private var verticalToolbar
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sidebarToggle) private var sidebarToggle
@@ -63,8 +64,10 @@
           let layout = PhoneSidebarLayout(posture: posture, width: viewport.size.width)
           panes(layout, width: viewport.size.width)
             .toolbar {
-              ToolbarItem(placement: .topBarLeading) { toggleButton(layout).tint(.primary) }
-              if layout == .folded {
+              ToolbarItem(placement: .topBarLeading) {
+                toggleButton(layout).imageScale(.small).tint(.primary)
+              }
+              if layout == .folded, verticalToolbar || selection == nil {
                 ToolbarItem(placement: .topBarLeading) {
                   Button("Projects", systemImage: "folder") {
                     section = .projects
