@@ -9,22 +9,22 @@
 # The version pin matches apps/apple/scripts/fetch-cef.sh; bump both together.
 set -euo pipefail
 
-CEF_VERSION="156.0.15+gcf671c0+chromium-156.0.8078.80"
+CEF_VERSION="158.0.7+g8900448+chromium-158.0.8127.108"
 CEF_DIST="minimal"
 CEF_CDN="https://cef-builds.spotifycdn.com"
 
 # Pinned from https://cef-builds.spotifycdn.com/index.json and the published .sha256 files.
 sha256_for() {
   case "$1" in
-    linux64) echo "6873f975bb047316680ea1839980ed5bd4c33c8cd4ce45761c94211856605388" ;;
-    linuxarm64) echo "806663a9eca2a8f7be185480ce7e779c5864b5cdd52bd77489053bdb1933feb8" ;;
+    linux64) echo "c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085" ;;
+    linuxarm64) echo "db98ffce22dc76d5cadc4a5ca3df0b861a17515d597d05112c7966511352e405" ;;
     *) echo "fetch-cef-linux: no pinned sha256 for platform '$1'" >&2; return 1 ;;
   esac
 }
 sha1_for() {
   case "$1" in
-    linux64) echo "09235427222e026a4f34399742df27c5d98a4f8a" ;;
-    linuxarm64) echo "85602db8e813ad824b45ae54218476aa3d91d561" ;;
+    linux64) echo "8254a68ce46a6eff19c76ad964dcab5f5d50b02d" ;;
+    linuxarm64) echo "3631929f252895b585ed044fa4c3ee26d1d6727d" ;;
     *) echo "fetch-cef-linux: no pinned sha1 for platform '$1'" >&2; return 1 ;;
   esac
 }

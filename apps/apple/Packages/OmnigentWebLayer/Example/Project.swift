@@ -5,7 +5,6 @@ let webHost = BrowserTargets.Configuration(
   appTargetName: "WebLayerExample",
   appProductName: "WebLayerExample",
   appBundleId: "ai.omnigent.weblayer-example",
-  webHostPath: "../../../WebHost",
   webLayerPackagePath: "..",
   cefOutPath: "../../../Vendor/cef/out"
 )
@@ -45,6 +44,20 @@ let app = Target.target(
   )
 )
 
+let appKitExample = Target.target(
+  name: "WebLayerAppKitExample",
+  destinations: [.mac],
+  product: .app,
+  bundleId: "ai.omnigent.weblayer-appkit-example",
+  deploymentTargets: .macOS("26.0"),
+  infoPlist: .extendingDefault(with: ["NSPrincipalClass": "NSApplication"]),
+  sources: ["AppKitExample/*.swift"],
+  resources: ["AppKitExample/Page.html"],
+  scripts: BrowserTargets.appScripts(webHost),
+  dependencies: [.package(product: "OmnigentWebLayer")] + BrowserTargets.appDependencies(webHost),
+  settings: app.settings
+)
+
 let project = Project(
   name: "WebLayerExample",
   packages: [.package(path: ".."), .package(path: "../../OmnigentBrowser")],
@@ -52,5 +65,5 @@ let project = Project(
     "MACOSX_DEPLOYMENT_TARGET": "26.0",
     "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
   ]),
-  targets: [app] + BrowserTargets.helperTargets(webHost)
+  targets: [app, appKitExample] + BrowserTargets.helperTargets(webHost)
 )

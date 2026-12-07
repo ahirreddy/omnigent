@@ -84,8 +84,9 @@ if [[ -z "$CEF_ROOT" ]]; then
     CEF_ROOT="$("$SCRIPT_DIR/fetch-cef-linux.sh")"
   else
     "$REPO_DIR/apps/apple/scripts/fetch-cef.sh" --arch arm64 >&2
-    CEF_ROOT="$(find "$REPO_DIR/apps/apple/Vendor/cef/dist" -maxdepth 1 -type d \
-      -name 'cef_binary_*_macosarm64_minimal' | sort | head -n 1)"
+    vendor="$REPO_DIR/apps/apple/Vendor/cef"
+    read -r version distribution _arch _layout source_tag < "$vendor/out/CEF_VERSION"
+    CEF_ROOT="$vendor/dist${source_tag:+-$source_tag}/cef_binary_${version}_macosarm64_${distribution}"
   fi
 fi
 [[ -d "$CEF_ROOT/include" ]] || die "no CEF distribution at '$CEF_ROOT'"

@@ -30,7 +30,7 @@ let package = Package(
     .package(path: "../OmnigentViewTesting"),
   ],
   targets: [
-    // The wire schema and Mach transport, shared with the host (apps/apple/WebHost), which
+    // The wire schema and Mach transport, shared with the host in WebHost, which
     // compiles these same files.
     .target(
       name: "OWLProtocol",

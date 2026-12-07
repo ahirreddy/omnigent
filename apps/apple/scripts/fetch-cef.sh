@@ -19,7 +19,7 @@
 # Idempotent: a matching CEF_VERSION stamp short-circuits; downloads are cached and re-verified.
 set -euo pipefail
 
-CEF_VERSION="156.0.15+gcf671c0+chromium-156.0.8078.80"
+CEF_VERSION="158.0.7+g8900448+chromium-158.0.8127.108"
 CEF_DIST="minimal"
 CEF_CDN="https://cef-builds.spotifycdn.com"
 
@@ -27,15 +27,15 @@ CEF_CDN="https://cef-builds.spotifycdn.com"
 # published <archive>.sha256 files.
 sha256_for() {
   case "$1" in
-    macosarm64) echo "a27f1d856e84047657ed2a14caf355fb04480c4fe1963f04249a8a3184af1c30" ;;
-    macosx64) echo "e2aedb3cb41cc293ff2db81245f3462c61c49e13ac137f628872889c8a36c702" ;;
+    macosarm64) echo "45a375d112040bd5b1aa38df1dedb6152b5bc44fd5cf5ee5fca85a3050aa7647" ;;
+    macosx64) echo "6f1e4bd48023e639dbdca3fa16beaffcefe2903fdace7cb45a1e5a0a7295acd8" ;;
     *) echo "fetch-cef: no pinned sha256 for platform '$1'" >&2; return 1 ;;
   esac
 }
 sha1_for() {
   case "$1" in
-    macosarm64) echo "bcdd1877edb300b0fb91d8f71c0b14aae256cd0f" ;;
-    macosx64) echo "13756e3029307720fe00898d54aef8a64c9b4043" ;;
+    macosarm64) echo "065a3f6ef3b792f634a000043e66904435a40b9f" ;;
+    macosx64) echo "7bbdda4e68b311ad5b62aa163b64e3afbfd870c1" ;;
     *) echo "fetch-cef: no pinned sha1 for platform '$1'" >&2; return 1 ;;
   esac
 }

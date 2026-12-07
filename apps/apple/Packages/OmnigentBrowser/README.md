@@ -80,9 +80,9 @@ paths, the spike data behind them, and the proofs are in
 - `OmnigentBrowserChromium` adapts the `OmnigentWebLayer` client (`Session`, `Profile`,
   `WebView`) to `BrowserEngine` and `BrowserTab`. It contains no CEF code and never loads CEF.
 - The host, `Contents/Helpers/Omnigent Web Host.app`, owns CEF
-  `156.0.15+gcf671c0+chromium-156.0.8078.80` (from `apps/apple/scripts/fetch-cef.sh`, pinned
-  and checksum-verified) and its five helpers. Sources are in `apps/apple/WebHost`; targets are
-  in `apps/apple/Tuist/ProjectDescriptionHelpers/BrowserTargets.swift`.
+  `158.0.7+g8900448+chromium-158.0.8127.108` (from `apps/apple/scripts/fetch-cef.sh`, pinned
+  and checksum-verified) and its five helpers. The sources and Tuist targets live in
+  `apps/apple/Packages/OmnigentWebLayer/WebHost/`.
 - `ChromiumEngineFactory.availability()` checks that the host executable is bundled and that
   the app is not running under App Sandbox. The host inherits the app's sandbox, and stock
   CEF's helper sandbox cannot nest in it.

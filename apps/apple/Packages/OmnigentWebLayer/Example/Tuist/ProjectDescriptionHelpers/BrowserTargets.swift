@@ -1,1 +1,1 @@
-../../../../../Tuist/ProjectDescriptionHelpers/BrowserTargets.swift
+../../../WebHost/BrowserTargets.swift

@@ -24,7 +24,7 @@ require_tools codesign python3
 
 log "check-no-chromium.sh"
 TARGET_BUILD_DIR="$(dirname "$app")" WRAPPER_NAME="$(basename "$app")" \
-  bash "$apple_root/WebHost/Scripts/check-no-chromium.sh"
+  bash "$apple_root/Packages/OmnigentWebLayer/WebHost/Scripts/check-no-chromium.sh"
 
 log "checking that Sparkle is absent"
 found="$(find "$app" \( -iname 'Sparkle*' -o -name 'Autoupdate' -o -name 'SUUpdater*' \) -print -quit)"

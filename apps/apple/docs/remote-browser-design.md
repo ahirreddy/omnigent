@@ -17,7 +17,7 @@ to spend more CPU or a GPU when the machine has one.
 
 | Topic | v1 decision | Fallback or later |
 |---|---|---|
-| Engine | CEF (same pin as the Mac host, 156.0.15), Alloy style, windowless (OSR), CPU `OnPaint` path | `OnAcceleratedPaint` plus hardware encode when a GPU exists |
+| Engine | CEF (same pin as the Mac host), Alloy style, windowless (OSR), CPU `OnPaint` path | `OnAcceleratedPaint` plus hardware encode when a GPU exists |
 | Display on Linux | `--ozone-platform=headless`, software compositing (M0: works end to end) | `--headless-mode xvfb` (measured 2-5 points of a core cheaper; needs `-extension GLX` on NVIDIA hosts) |
 | Codec | H.264, Constrained Baseline, no B-frames, infinite GOP, IDR on demand | JPEG stills (thumbnails, single frames); HEVC only with a hardware encoder |
 | Linux encoder | OpenH264 (BSD) in `SCREEN_CONTENT_REAL_TIME` mode, in process | x264 `ultrafast`/`zerolatency` if the M0 bench shows a large CPU win and licensing approves; VA-API or NVENC when present |
@@ -889,7 +889,7 @@ Browser tabs are session resources (`ResourceType "browser"` in
 
 - **Linux CEF.**
   - Spotify CDN `linux64` and `linuxarm64` *minimal* distributions at the same
-    version as the Mac pin (`scripts/fetch-cef.sh`, 156.0.15). Verify them by
+    version as the Mac pin (`scripts/fetch-cef.sh`). Verify them by
     SHA, as the Mac fetch does.
   - Built in CI into `omnigent-browser-host-<ver>-linux-<arch>.tar.zst`
     (libcef.so, resources, locales, the host binary, and libopenh264 fetched

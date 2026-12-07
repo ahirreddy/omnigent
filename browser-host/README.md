@@ -19,7 +19,7 @@ cmake -S browser-host -B browser-host/build/core && cmake --build browser-host/b
 browser-host/build/core/rb_core_tests
 ```
 
-The host needs a CEF minimal distribution at the pinned version (156.0.15, the same as the Mac
+The host needs a CEF minimal distribution at the pinned version (158.0.7, the same as the Mac
 app's `apps/apple/scripts/fetch-cef.sh`):
 
 ```sh
@@ -30,7 +30,7 @@ cmake --build browser-host/build/linux -j
 # -> browser-host/build/linux/host/omnigent-browser-host (libcef.so, paks and locales beside it)
 
 # macOS: reuse the Mac app's fetched distribution
-CEF_ROOT="$PWD/apps/apple/Vendor/cef/dist/cef_binary_156.0.15+gcf671c0+chromium-156.0.8078.80_macosarm64_minimal"
+CEF_ROOT="$PWD/apps/apple/Vendor/cef/dist/cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_macosarm64_minimal"
 cmake -S browser-host -B browser-host/build/mac -DCEF_ROOT="$CEF_ROOT"
 cmake --build browser-host/build/mac -j
 # -> browser-host/build/mac/host/omnigent-browser-host (a launcher for omnigent-browser-host.app)

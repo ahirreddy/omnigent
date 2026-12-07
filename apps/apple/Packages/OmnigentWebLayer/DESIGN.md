@@ -6,10 +6,75 @@ that embeds its pixels, forwards input and drives navigation over IPC. This repl
 in-process CEF bridge (`OmnigentCEFBridge`), its NSApp swizzling, its external message pump, and
 the five helper apps embedded directly in the Mac app.
 
-The host is built on the prebuilt CEF 156 distribution. Nothing here builds Chromium from
+The host is built on the pinned stock CEF distribution. Nothing here builds Chromium from
 source. The client API (`Session`, `Profile`, `WebView`, `WebContentRenderer`, `LayerHost`) is
 shaped so that a custom Chromium content-API host could replace the CEF host later without
 changing it; see "Path to a custom Chromium host".
+
+## Standalone library and Electron adoption
+
+Develop OWL in this repository under `apps/apple/Packages/OmnigentWebLayer/`. The native
+Mac app and the package's `Example/` project consume the SDK from the same checkout.
+The Electron adapter belongs in `web/electron/` and can evaluate OWL alongside its built-in Chromium.
+
+| Owner | Responsibilities |
+|---|---|
+| OWL SDK | Session and host lifetime, ephemeral and persistent profiles, web views, AppKit input and composition, prompt events and replies, protocol negotiation and crash reporting. The CEF headers, process and helper apps stay inside the runtime distribution. |
+| Omnigent | Tab names and selection, workspace and conversation ownership, bookmarks, session restoration, agent authorization, and decisions about navigation, permissions and downloads. The SDK enforces the supplied decisions in the engine. |
+| Electron main process | Map its existing tab registry to a backend, route events to the owning window, and mount the selected surface. Keep the existing preload API as the renderer-facing contract. |
+| Remote runner | Keep the headless `browser-host/` executable, Unix socket and encoded stream as a separate deployment. It can consume the same CEF release manifest. |
+
+### Delivery order
+
+1. **Make the SDK independently consumable within the repo.** The Swift client, wire schema,
+   production host, helper entry points and Tuist embedding rules live in the SDK directory.
+   Reuse the sibling `OmnigentInput` package for input. Move the branded loading overlay to
+   the app. Use the existing `SessionConfiguration` inputs for the host URL, profile root and
+   keychain service. Keep the Mac app's existing paths and profile identifiers on upgrade.
+   The `WebLayerAppKitExample` scheme in `Example/` imports AppKit and OWL, embeds the host
+   and opens a bundled page in an ephemeral profile. To check it, run the scheme, type in
+   the page and close the window. The `WebLayerExample` scheme exercises the higher-level
+   Omnigent browser UI.
+2. **Put a backend interface behind Electron's existing registry.** Start in
+   `web/electron/src/browserViewRegistry.js`. Move the `WebContentsView` operations behind
+   create, attach/detach, bounds, focus, navigate, back/forward, reload, find, close and event
+   methods. Keep tab ownership and cross-window routing in `browserTabs.js`. Keep
+   `WebContentsView` as the default implementation on all platforms. Run the existing
+   registry, storage-isolation and IPC scenarios against this adapter. Switching tabs must
+   preserve the hidden tab, and an older installed shell must still work with a newer web UI.
+3. **Prove one OWL-backed tab in packaged Electron on macOS 26+.** A main-process Node-API
+   addon should call a small native facade over the same Swift client, mount the SDK's
+   `NSView` in the window and deliver lifecycle events. Keep Mach ports, page pixels and
+   DevTools access on the native side. Start an opt-in window with a fresh conversation and
+   exercise typing and IME, focus back to chat, resizing at different display scales, overlay
+   ordering, host death and window close. Verify this in a signed and notarized app with the
+   helper outside the ASAR. The SDK's IOSurface fallback must also work when the private
+   remote-layer API is unavailable.
+4. **Qualify whole conversations before rollout.** Bind the backend for the lifetime of the
+   window's conversation partition. Give its tabs the same OWL ephemeral profile, with
+   distinct profiles for other windows and conversations. Confirm that closing and reopening
+   a tab retains its conversation's login, relaunch clears ephemeral storage, and a host
+   failure leaves the tab list available for recovery. Enable agent-driven tabs only after
+   the OWL backend enforces the existing request, redirect, proxy, permission and ownership
+   rules. Gate the backend through a shell capability and a reversible rollout flag.
+   Turning it off routes new partitions to Electron while existing tabs finish in their
+   original backend. iOS and the Mac App Store build keep their WebKit distribution.
+
+### Performance and release gates
+
+Compare the same pages and interactions in packaged Electron with each backend. Measure
+launch with no browser tabs, time to first visible page, process-tree memory at one and ten
+tabs, hidden-tab CPU, scroll frame times, input latency under chat load, and download size.
+Electron already ships Chromium. Keep OWL opt-in unless its isolation or measured interaction
+latency justifies the extra runtime and memory. The SDK extraction is useful for the Mac
+app even if Electron keeps its existing engine.
+
+Version the SDK and host together. Include the negotiated OWL protocol version, exact CEF
+and Chromium versions, architecture, checksums and third-party notices in the release.
+Track the highest stable Chromium version with CEF artifacts for every supported target.
+Update immutable pins through reviewed changes and verify the packaged host against its
+manifest before promotion. Publish runner bundles under a new host version and update the
+runner's download manifest only after all three platform artifacts exist.
 
 ## Components
 
@@ -17,9 +82,9 @@ changing it; see "Path to a custom Chromium host".
 |---|---|---|
 | Wire schema and Mach transport | `Sources/OWLProtocol` (`owl_protocol.h`, `owl_channel.{h,c}`) | C, shared by both sides |
 | Client library | `Sources/OmnigentWebLayer` | Swift 6 |
-| Web host app | `apps/apple/WebHost/Sources` | Objective-C++ over `libcef_dll_wrapper` |
-| CEF helper entry point | `apps/apple/WebHost/Helper/owl_cef_helper.cc` | C++ |
-| Build wiring | `apps/apple/Tuist/ProjectDescriptionHelpers/BrowserTargets.swift`, `WebHost/Scripts` | Tuist, bash |
+| Web host app | `WebHost/Sources` | Objective-C++ over `libcef_dll_wrapper` |
+| CEF helper entry point | `WebHost/Helper/owl_cef_helper.cc` | C++ |
+| Build wiring | `WebHost/BrowserTargets.swift`, `WebHost/Scripts` | Tuist, bash |
 | Browser engine adapter | `Packages/OmnigentBrowser/Sources/OmnigentBrowserChromium` | Swift 6 |
 | Shared browser UI (both engines) and agent actions | `Packages/OmnigentBrowser/Sources/OmnigentBrowser/{UI,Agent}` | Swift 6 |
 | Proof app | `Example/` | Swift 6 |
