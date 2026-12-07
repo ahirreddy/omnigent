@@ -56,7 +56,7 @@
       override func layoutSubviews() {
         super.layoutSubviews()
         if edge.layer.shadowPath?.boundingBox != edge.bounds {
-          edge.layer.shadowPath = CGPath(rect: edge.bounds, transform: nil)
+          edge.layer.shadowPath = UIBezierPath(rect: edge.bounds).cgPath
         }
       }
 

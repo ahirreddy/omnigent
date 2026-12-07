@@ -1,6 +1,33 @@
 import SwiftUI
 
 extension SidebarView {
+  /// A session's row; a nested member drags only between nests, its family moving with its head.
+  func row(
+    _ session: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil
+  ) -> some View {
+    let destination = state.destination(of: session)
+    let isOpen = selection == destination || state.gridSessions.contains(session.id)
+    let family = place.family
+    return SidebarLiveRow(
+      snapshot: state.rowContent(session), live: actions.live, showsDraft: !isOpen
+    ) { row in
+      let view = sessionRow(row, place: place)
+      #if os(iOS)
+        view.modifier(
+          SessionSwipeActions(session: row.session, isUnread: row.isUnread, menu: view.menu))
+      #else
+        view
+      #endif
+    }
+    .tag(destination)
+    .sidebarSelection(
+      rowIsSelected(session), indent: family.indent, box: box
+    )
+    .sidebarRowDragDrop(rowDrag(session, family: family)) { item, zone in
+      !isBulkSelecting && dropHandler.rowDrop(item, on: session, zone: zone, target: place.target)
+    }
+  }
+
   @ViewBuilder var listHeader: some View {
     #if os(iOS)
       if let phoneSection {

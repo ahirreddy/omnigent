@@ -28,15 +28,6 @@
     static let rowInsets = EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)
   }
 
-  private struct PhoneNavigationLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-      HStack(spacing: 16) {
-        configuration.icon.frame(width: 24)
-        configuration.title
-      }
-    }
-  }
-
   extension SidebarView {
     @ViewBuilder var mobileList: some View {
       if let phoneSection {
@@ -65,7 +56,11 @@
     ) -> some View {
       switch page {
       case .home:
-        phoneHome(section: section)
+        ObservationScope("phone sidebar home") {
+          let badge =
+            if let live = actions.live { live.inboxBadge() } else { state.counts.inboxBadge }
+          MobileSidebarHome(sidebar: self, inboxBadge: badge, section: section)
+        }
       case .projects:
         let index = SidebarFamilies.Index(state.list.sessions)
         let expanded = expandedProjects
@@ -77,56 +72,6 @@
       case .allSessions:
         groupedList
       }
-    }
-
-    private func phoneHome(section: Binding<PhoneSidebarSection>) -> some View {
-      List(selection: phoneDestination) {
-        Group {
-          SidebarNavigationRow(
-            item: .newSession, state: state, selection: selection, actions: actions)
-          Button {
-            section.wrappedValue = .projects
-          } label: {
-            HStack {
-              Label("Projects", systemImage: "folder").neutralSidebarIcon()
-              Spacer()
-              Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            }.contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .listRowBackground(Color.clear)
-          .accessibilityIdentifier("phone-sidebar-projects")
-        }
-        .listRowInsets(PhoneSidebarStyle.rowInsets)
-        .listRowSeparator(.hidden)
-        Section {
-          ForEach(SidebarSections.recents(state)) { session in
-            row(session, place: .init(family: .standalone, target: nil, detail: nil))
-              .environment(\.isPhoneRecentSession, true)
-          }
-          Button("View all sessions") { section.wrappedValue = .allSessions }
-            .buttonStyle(.plain)
-            .listRowBackground(Color.clear)
-            .accessibilityIdentifier("phone-sidebar-all-sessions")
-        } header: {
-          Text("Recents").font(.subheadline.weight(.medium))
-            .foregroundStyle(PhoneSidebarStyle.caption).textCase(nil)
-        }
-        .listRowInsets(PhoneSidebarStyle.rowInsets)
-        .listRowSeparator(.hidden)
-        Section {
-          SidebarNavigationRows(
-            state: state, selection: selection, actions: actions, showsNewSession: false)
-        }
-        .listRowInsets(PhoneSidebarStyle.rowInsets)
-        .listRowSeparator(.hidden)
-        gridSection
-      }
-      .listStyle(.plain)
-      .labelStyle(PhoneNavigationLabelStyle())
-      .listSectionSeparator(.hidden)
-      .contentMargins(.horizontal, 12, for: .scrollContent)
     }
 
     // The selected row draws from the detail destination. A tap can reopen that same detail.
