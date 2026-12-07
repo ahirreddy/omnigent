@@ -11,6 +11,7 @@ struct ComposerControlParts: View {
   let hasDraft: Bool
   let isEditable: Bool
   let canAttach: Bool
+  @Environment(\.usesPhonePortraitComposer) private var phonePortrait
   @Environment(\.layoutWidth) private var layoutWidth
   @Environment(\.showsModelInSessionToolbar) private var toolbarModel
   @Environment(\.showsApprovalsInSessionToolbar) private var toolbarApprovals
@@ -29,9 +30,27 @@ struct ComposerControlParts: View {
   /// host's name (also in the context row) gives way first where the row can't fit it, as on an
   /// iPad mini beside the sidebar, so the row never runs past the composer's edge.
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      if layoutWidth == .regular { row(showsHostName: true) }
-      row(showsHostName: false)
+    if phonePortrait {
+      HStack(spacing: Theme.Spacing.extraSmall) {
+        addMenu
+        configuration(showsModel: true)
+        Spacer(minLength: Theme.Spacing.extraSmall)
+        if let hosts = state.hosts, !hosts.isLocked {
+          HostChip(hosts: hosts, actions: actions.extras, showsName: false)
+        }
+        if let modes = state.approvalModes, !toolbarApprovals || modes.selected?.risk == .fullAccess
+        {
+          ApprovalModeChip(modes: modes, select: actions.extras.selectApprovalMode, isCompact: true)
+            .disabled(!isEditable)
+        }
+        editorButtons
+        send
+      }
+    } else {
+      ViewThatFits(in: .horizontal) {
+        if layoutWidth == .regular { row(showsHostName: true) }
+        row(showsHostName: false)
+      }
     }
   }
 

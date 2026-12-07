@@ -211,45 +211,60 @@ final class PhoneConversationUITests: XCTestCase {
 
 extension PhoneConversationUITests {
   @MainActor
-  func testDuoSessionControlsStayOnTheRightWhileTyping() throws {
-    let app = XCUIApplication()
-    app.launchArguments = ["-OmnigentDemo"] + LiveServerUITestSupport.freshStateArguments
-    app.launch()
+  func testDuoSessionControlsFollowOrientationWhileTyping() throws {
+    let app = try openDuoDesignSession()
     let elements = app.descendants(matching: .any)
-    let sidebar = elements["phone-sidebar-toggle"].firstMatch
-    let projects = elements["phone-sidebar-projects"].firstMatch
-    try XCTSkipUnless(
-      sidebar.waitForExistence(timeout: 5) || projects.exists, "Requires a foldable phone")
-    try open("demo-design", in: app)
     let input = app.textViews["composer-input"]
     XCTAssertTrue(input.waitForExistence(timeout: 8))
     let controls = ["model", "effort", "approvals"].map {
       elements["session-toolbar-\($0)"].firstMatch
     }
-    func checkColumn() {
-      let bounds = app.windows.firstMatch.frame
-      let frames = controls.map(\.frame).sorted { $0.midY < $1.midY }
-      for control in controls {
-        XCTAssertTrue(control.isHittable, control.identifier)
-        XCTAssertGreaterThan(control.frame.midX, bounds.maxX - bounds.width / 4, control.identifier)
-      }
-      for (upper, lower) in zip(frames, frames.dropFirst()) {
-        XCTAssertLessThan(abs(upper.midX - lower.midX), 20)
-        XCTAssertGreaterThan(lower.midY - upper.midY, 28)
-      }
+    let bounds = app.windows.firstMatch.frame
+    let portrait = bounds.height > bounds.width
+    if !portrait {
+      for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 5)) }
+      let inspector = app.buttons["toggle-inspector"].firstMatch
+      XCTAssertTrue(inspector.isHittable)
+      XCTAssertLessThan(inspector.frame.midY, controls[0].frame.midY)
     }
-    for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 5)) }
-    checkColumn()
-    let inspector = app.buttons["toggle-inspector"].firstMatch
-    XCTAssertTrue(inspector.isHittable)
-    XCTAssertLessThan(inspector.frame.midY, controls[0].frame.midY)
+    checkControlPlacement(in: app, toolbar: controls)
     checkOpenChatGeometry(in: app)
     try shot(app, "duo", "session-controls")
-    let draft = "Check the side controls"
+    let draft = "Check the conversation controls"
     input.tap()
     input.typeText(draft)
-    checkColumn()
+    checkControlPlacement(in: app, toolbar: controls)
     input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.count))
+    if portrait {
+      app.buttons["composer-configuration"].firstMatch.tap()
+      XCTAssertTrue(app.buttons["Sample Balanced"].firstMatch.waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["High"].firstMatch.exists)
+    }
+  }
+
+  @MainActor
+  private func checkControlPlacement(in app: XCUIApplication, toolbar: [XCUIElement]) {
+    let bounds = app.windows.firstMatch.frame
+    if bounds.height > bounds.width {
+      for control in toolbar { XCTAssertFalse(control.exists) }
+      let model = app.buttons["composer-configuration"].firstMatch
+      XCTAssertTrue(model.isHittable)
+      XCTAssertGreaterThan(model.frame.midY, app.textViews["composer-input"].frame.midY)
+      XCTAssertLessThan(model.frame.midX, bounds.midX)
+      XCTAssertEqual(
+        app.descendants(matching: .any)["composer"].firstMatch.frame.maxX, bounds.maxX, accuracy: 20
+      )
+      return
+    }
+    let frames = toolbar.map(\.frame).sorted { $0.midY < $1.midY }
+    for control in toolbar {
+      XCTAssertTrue(control.isHittable, control.identifier)
+      XCTAssertGreaterThan(control.frame.midX, bounds.maxX - bounds.width / 4, control.identifier)
+    }
+    for (upper, lower) in zip(frames, frames.dropFirst()) {
+      XCTAssertLessThan(abs(upper.midX - lower.midX), 20)
+      XCTAssertGreaterThan(lower.midY - upper.midY, 28)
+    }
   }
 
   @MainActor
@@ -275,28 +290,30 @@ extension PhoneConversationUITests {
 
   @MainActor
   func testDuoOpensAndClosesInspectorAndAddsTabs() throws {
-    let tabs = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let app = XCUIApplication()
-    app.launchArguments =
-      [
-        "-OmnigentDemo", "-OmnigentTabsDirectory", tabs.path, "-omnigent:default-workspace-tab",
-        "agents",
-      ]
-      + LiveServerUITestSupport.freshStateArguments
-    app.launch()
+    let app = try openDuoDesignSession()
     let elements = app.descendants(matching: .any)
-    try XCTSkipUnless(
-      elements["phone-sidebar-toggle"].firstMatch.waitForExistence(timeout: 5),
-      "Requires a foldable phone")
-    try open("demo-design", in: app)
-    let inspector = app.buttons["toggle-inspector"].firstMatch
     let panel = elements["inspector-tabs"].firstMatch
-    XCTAssertTrue(inspector.waitForExistence(timeout: 5))
-    inspector.tap()
+    let bounds = app.windows.firstMatch.frame
+    func toggleInspector() {
+      let inspector: XCUIElement
+      if bounds.height > bounds.width {
+        app.buttons["header-session-menu"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Approval mode"].firstMatch.waitForExistence(timeout: 5))
+        inspector =
+          app.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Open right sidebar", "Close right sidebar"])
+          ).firstMatch
+      } else {
+        inspector = app.buttons["toggle-inspector"].firstMatch
+      }
+      XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+      inspector.tap()
+    }
+    toggleInspector()
     XCTAssertTrue(panel.waitForExistence(timeout: 5))
     XCTAssertTrue(elements["agents.main"].firstMatch.waitForExistence(timeout: 5))
     let dismiss = app.buttons["close-inspector-sheet"].firstMatch
-    (dismiss.exists ? dismiss : inspector).tap()
+    if dismiss.exists { dismiss.tap() } else { toggleInspector() }
     XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
 
     let add = app.buttons["phone-new-tab"].firstMatch
@@ -306,5 +323,23 @@ extension PhoneConversationUITests {
       XCTAssertTrue(elements["newtab-browser"].firstMatch.waitForExistence(timeout: 5))
       XCTAssertTrue(app.buttons["Tabs (\(count))"].waitForExistence(timeout: 5))
     }
+  }
+
+  @MainActor
+  private func openDuoDesignSession() throws -> XCUIApplication {
+    let tabs = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let app = XCUIApplication()
+    app.launchArguments =
+      [
+        "-OmnigentDemo", "-OmnigentTabsDirectory", tabs.path, "-omnigent:default-workspace-tab",
+        "agents", "-OmnigentOpenURL", "omnigent://127.0.0.1:6767/c/demo-design",
+      ] + LiveServerUITestSupport.freshStateArguments
+    app.launch()
+    let elements = app.descendants(matching: .any)
+    try XCTSkipUnless(
+      elements["phone-sidebar-toggle"].firstMatch.waitForExistence(timeout: 8),
+      "Requires a foldable phone")
+    XCTAssertTrue(elements["message-design-request"].firstMatch.waitForExistence(timeout: 10))
+    return app
   }
 }

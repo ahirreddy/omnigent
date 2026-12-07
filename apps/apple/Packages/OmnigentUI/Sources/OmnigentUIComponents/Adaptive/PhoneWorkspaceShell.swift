@@ -63,13 +63,14 @@
           let layout = PhoneSidebarLayout(posture: posture, width: viewport.size.width)
           panes(layout, width: viewport.size.width)
             .toolbar {
-              ToolbarItem(placement: .topBarLeading) { toggleButton(layout) }
+              ToolbarItem(placement: .topBarLeading) { toggleButton(layout).tint(.primary) }
               if layout == .folded {
                 ToolbarItem(placement: .topBarLeading) {
                   Button("Projects", systemImage: "folder") {
                     section = .projects
                     setShown(true, in: layout)
                   }
+                  .tint(.primary)
                   .accessibilityIdentifier("phone-folded-projects")
                 }
               }

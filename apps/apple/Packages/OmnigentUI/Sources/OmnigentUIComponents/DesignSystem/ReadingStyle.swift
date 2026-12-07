@@ -117,11 +117,16 @@ struct ReadingProseStyle: ViewModifier {
 }
 
 struct ComposerChip: ViewModifier {
+  @Environment(\.usesPhonePortraitComposer) private var phonePortrait
+
   func body(content: Content) -> some View {
     content
       .font(Theme.Typography.label)
       .padding(.horizontal, Theme.Spacing.extraSmall)
       .frame(minWidth: Theme.Control.target, minHeight: Theme.Control.target)
+      .background {
+        if phonePortrait { Capsule().inset(by: Theme.Spacing.extraSmall).fill(.quaternary) }
+      }
       .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
       .hoverHighlight()
   }

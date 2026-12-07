@@ -49,14 +49,15 @@ struct ActivePaneToolbar: ViewModifier {
     let activeItems = isActivePane ? items : nil
     content.conversationToolbar(activeItems)
       #if os(iOS)
-        .safeAreaInset(edge: .trailing, alignment: .top, spacing: 0) {
-          if let activeItems, activeItems.hasHinge, !activeItems.usesVerticalSessionToolbar {
-            SessionHarnessSideColumn(
-              menus: activeItems.harnessMenus, showsInspector: activeItems.showsInspector
-            ).id(activeItems.state.header.id)
-          }
-        }
-        .environment(\.showsModelInSessionToolbar, activeItems?.harnessMenus?.offersModel == true)
+        .environment(
+          \.usesPhonePortraitComposer,
+          items?.hasHinge == true && items?.usesVerticalSessionToolbar == false
+        )
+        .environment(
+          \.showsModelInSessionToolbar,
+          activeItems?.usesVerticalSessionToolbar == true
+            && activeItems?.harnessMenus?.offersModel == true
+        )
         .environment(\.showsApprovalsInSessionToolbar, activeItems?.harnessMenus?.approval != nil)
       #endif
   }

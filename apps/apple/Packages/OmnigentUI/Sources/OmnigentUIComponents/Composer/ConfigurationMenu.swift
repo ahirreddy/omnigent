@@ -12,6 +12,7 @@ struct ConfigurationMenu: View {
   /// The Mac's row names the agent only on a new session, where it is the first choice; a
   /// session's agent is in its context line and in the menu.
   var showsAgent = false
+  @Environment(\.usesPhonePortraitComposer) private var phonePortrait
   @Environment(\.composerLayoutStyle) private var layout
 
   /// The card caps the model name; the touch bar lets it take the row's free width.
@@ -44,7 +45,15 @@ struct ConfigurationMenu: View {
     Menu {
       menuContent
     } label: {
-      if layout == .card { footerLabel } else { label }
+      if phonePortrait {
+        footerLabel
+          .font(.subheadline)
+          .padding(.horizontal, Theme.Spacing.small)
+      } else if layout == .card {
+        footerLabel
+      } else {
+        label
+      }
     }
     .menuStyle(.button)
     .buttonStyle(.plain)

@@ -137,10 +137,11 @@ nonisolated public struct CreatingSession: Hashable, Sendable {
 /// The session's actions (Pin, Share, Fork, Move session, Archive, Copy Session ID) in the
 /// toolbar, where the tabs replace the title and its menu: a menu, so its submenus nest.
 struct SessionActionsButton<Actions: View>: View {
+  var systemImage = "ellipsis.circle"
   @ViewBuilder let actions: () -> Actions
 
   var body: some View {
-    Menu("Session", systemImage: "ellipsis.circle", content: actions)
+    Menu("Session", systemImage: systemImage, content: actions)
       .menuIndicator(.hidden)
       .help("Session actions")
       .accessibilityIdentifier("header-session-menu")

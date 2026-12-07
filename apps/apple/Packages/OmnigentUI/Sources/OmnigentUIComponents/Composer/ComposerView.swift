@@ -34,6 +34,7 @@ public struct ComposerView: View {
   @ScaledMetric(relativeTo: .body) private var editorLeading = Theme.Typography.leading
   @ScaledMetric(relativeTo: .body) private var editorLineHeight = Theme.Typography.editorLineHeight
   @Environment(\.commandReturnOwner) private var commandReturnOwner
+  @Environment(\.usesPhonePortraitComposer) private var phonePortrait
   @Environment(\.composerLayoutStyle) private var layout
   @Environment(\.composerFillsWindow) private var fillsWindow
 
@@ -102,6 +103,7 @@ public struct ComposerView: View {
   private var composer: some View {
     let rules = self.rules
     let isCollapsed = collapsed(using: rules)
+    let singleRow = isCollapsed && !phonePortrait
     let parts = controls(rules: rules)
     return VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       DeliveryBanner(
@@ -134,7 +136,7 @@ public struct ComposerView: View {
         completions: completions, highlighted: highlightedCompletion,
         attachFolder: { keyboard.attach($0) },
         apply: { keyboard.apply($0) })
-      VStack(alignment: .leading, spacing: isCollapsed ? 0 : Theme.Spacing.small) {
+      VStack(alignment: .leading, spacing: singleRow || phonePortrait ? 0 : Theme.Spacing.small) {
         if let reason = state.availability.reason {
           HStack {
             Label(reason, systemImage: "lock")
@@ -159,14 +161,14 @@ public struct ComposerView: View {
           // The editor keeps one place in the tree whether the bar is collapsed or open, so
           // focusing it (which opens the bar) never recreates it.
           HStack(alignment: .center, spacing: Theme.Spacing.tiny) {
-            if isCollapsed { parts.collapsedLeading }
+            if singleRow { parts.collapsedLeading }
             editor(rules: rules)
-            if isCollapsed { parts.collapsedTrailing }
+            if singleRow { parts.collapsedTrailing }
           }
-          if !isCollapsed { parts }
+          if !singleRow { parts }
         }
       }
-      .padding(cardPadding(isCollapsed: isCollapsed))
+      .padding(cardPadding(isCollapsed: singleRow))
       .modifier(
         ComposerCardSurface(
           layout: layout, isTargeted: isDropTargeted, isFocused: isFocused,

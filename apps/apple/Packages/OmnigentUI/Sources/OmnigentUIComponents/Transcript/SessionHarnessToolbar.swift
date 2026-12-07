@@ -34,6 +34,7 @@ struct SessionHarnessMenus {
 }
 
 extension EnvironmentValues {
+  @Entry var usesPhonePortraitComposer = false
   @Entry var showsModelInSessionToolbar = false
   @Entry var showsApprovalsInSessionToolbar = false
 
@@ -92,48 +93,6 @@ extension EnvironmentValues {
 
   }
 
-  /// Horizontal system bars leave the focused conversation a dedicated trailing control column.
-  struct SessionHarnessSideColumn: View {
-    let menus: SessionHarnessMenus?
-    @Binding var showsInspector: Bool
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var scale
-
-    var body: some View {
-      ScrollView {
-        VStack(spacing: 0) {
-          PhoneInspectorToggle(isPresented: $showsInspector)
-          if let menus, let menu = menus.configuration, menus.offersModel {
-            menu.modelToolbarButton(scheme: scheme, scale: scale)
-          }
-          if let menus, let menu = menus.configuration, menus.offersEffort {
-            menu.effortToolbarButton
-          }
-          if let approval = menus?.approval { approval.toolbarButton }
-        }
-        .labelStyle(.iconOnly)
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(SideColumnButtonStyle())
-        .glassEffect(in: Capsule())
-        .padding(.vertical, Theme.Spacing.extraSmall)
-      }
-      .scrollIndicators(.hidden)
-      .scrollBounceBehavior(.basedOnSize)
-      .frame(width: Theme.Control.target)
-      .padding(.trailing, Theme.Spacing.extraSmall)
-    }
-
-    private struct SideColumnButtonStyle: ButtonStyle {
-      func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-          .frame(width: Theme.Control.target, height: Theme.Control.target)
-          .contentShape(Rectangle())
-          .opacity(configuration.isPressed ? 0.6 : 1)
-      }
-    }
-  }
-
   extension ConfigurationMenu {
     fileprivate func modelToolbarButton(scheme: ColorScheme, scale: CGFloat) -> some View {
       Menu {
@@ -177,7 +136,7 @@ extension EnvironmentValues {
   }
 
   extension NativeApprovalMenu {
-    fileprivate var toolbarButton: some View {
+    var toolbarButton: some View {
       let selection = Binding<String?>(
         get: { modes.selectedID }, set: { id in if let id { choose(id) } })
       return Menu {

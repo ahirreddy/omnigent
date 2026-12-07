@@ -144,7 +144,7 @@ struct TitlebarTabs: ViewModifier {
             let tabs = tabs()
             #if os(iOS)
               if hasHinge {
-                TabStripControls(switcherFor: tabs)
+                TabStripControls(switcherFor: tabs).tint(.primary)
               } else {
                 TabSwitcherButton(state: tabs.state, actions: tabs.actions)
               }
@@ -157,6 +157,7 @@ struct TitlebarTabs: ViewModifier {
           if #available(iOS 27.1, *), hasHinge {
             ToolbarItem(placement: .topBarTrailing) {
               Button("New Tab", systemImage: "plus") { tabs().actions.newTab() }
+                .tint(.primary)
                 .accessibilityIdentifier("phone-new-tab")
             }
             .axisBehavior(.verticalPreferred)

@@ -162,15 +162,20 @@ struct ConversationToolbar: ToolbarContent {
     @State private var showsOverview = false
 
     var body: some View {
-      SessionActionsButton {
-        if items.usesVerticalSessionToolbar {
-          Section {
-            items.titleMenu
-          } header: {
-            Text("\(items.state.header.title) · \(SessionStatusLine(items.state).text)")
+      SessionActionsButton(systemImage: "ellipsis") {
+        Section {
+          if !items.usesVerticalSessionToolbar {
+            PhoneInspectorToggle(isPresented: items.showsInspector)
+            if let approval = items.harnessMenus?.approval { approval.toolbarButton }
+            if items.mode.wrappedValue == .terminal,
+              let configuration = items.harnessMenus?.configuration
+            {
+              Menu("Agent, model and effort", systemImage: "cpu") { configuration.menuContent }
+            }
           }
-        } else {
           items.titleMenu
+        } header: {
+          Text("\(items.state.header.title) · \(SessionStatusLine(items.state).text)")
         }
         Section {
           if let split = items.terminalSplit { TerminalSplitToolbarItems(controls: split) }
@@ -192,9 +197,8 @@ struct ConversationToolbar: ToolbarContent {
           }
         }
       }
-      .accessibilityValue(
-        items.usesVerticalSessionToolbar ? Text(items.state.header.title) : Text("")
-      )
+      .tint(.primary)
+      .accessibilityValue(Text(items.state.header.title))
       .popover(isPresented: items.showsInfo) {
         if let info = items.state.agentInfo { AgentInfoPopover(info: info) }
       }
