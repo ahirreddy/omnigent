@@ -8,13 +8,13 @@
     let isCollapsed: Bool
     let panel: () -> Panel
 
-    @State private var peek: SidebarPeek
+    @State private var isShown: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(isCollapsed: Bool, startsShown: Bool = false, @ViewBuilder panel: @escaping () -> Panel) {
       self.isCollapsed = isCollapsed
       self.panel = panel
-      _peek = State(initialValue: SidebarPeek(isShown: startsShown))
+      _isShown = State(initialValue: startsShown)
     }
 
     /// The panel's width, the sidebar column's ideal one.
@@ -24,7 +24,7 @@
       content
         .overlay(alignment: .leading) {
           ZStack(alignment: .leading) {
-            if isCollapsed, peek.isShown {
+            if isCollapsed, isShown {
               panel()
                 .environment(\.isSidebarPeek, true)
                 .frame(width: Self.panelWidth)
@@ -38,29 +38,16 @@
             }
           }
           // Only the panel animates; the content under it stays still.
-          .animation(reduceMotion ? nil : Theme.Motion.disclosure, value: peek.isShown)
+          .animation(reduceMotion ? nil : Theme.Motion.disclosure, value: isShown)
         }
         .overlay {
           if isCollapsed {
-            LeadingEdgePointerTracker { offset, isBlocked in
-              peek.pointerMoved(
-                to: offset, panelWidth: Self.panelWidth + Theme.Spacing.small * 2,
-                isBlocked: isBlocked)
-            }
-            .ignoresSafeArea()
+            LeadingEdgePointerTracker(
+              isShown: $isShown, panelWidth: Self.panelWidth + Theme.Spacing.small * 2
+            ).ignoresSafeArea()
           }
         }
-        .task(id: peek.pendingTimer) {
-          guard let timer = peek.pendingTimer else { return }
-          do {
-            try await Task.sleep(for: Theme.Timing.pause(timer.delay))
-          } catch {
-            // Cancelled: the pointer moved again and superseded this delay.
-            return
-          }
-          peek.timerFired(timer.token)
-        }
-        .onChange(of: isCollapsed) { peek.reset() }
+        .onChange(of: isCollapsed) { isShown = false }
     }
   }
 
@@ -78,32 +65,36 @@
     }
   }
 
-  /// Reports the pointer's distance from the window's leading edge as it moves over the view,
-  /// and `nil` when it leaves. It takes no clicks, and reports only in the key window, so a
-  /// sheet over the window stops it.
+  /// Owns pointer tracking and both dwell timers. Only a visibility change reaches the shell.
   private struct LeadingEdgePointerTracker: NSViewRepresentable {
-    let onMove: @MainActor (_ offset: CGFloat?, _ isBlocked: Bool) -> Void
+    @Binding var isShown: Bool
+    let panelWidth: CGFloat
     @Environment(\.layoutDirection) private var layoutDirection
 
     func makeNSView(context: Context) -> TrackingView {
       let view = TrackingView()
+      view.peek = SidebarPeek(isShown: isShown)
       updateNSView(view, context: context)
       return view
     }
 
     func updateNSView(_ view: TrackingView, context: Context) {
-      view.onMove = onMove
+      view.visibility = $isShown
+      view.panelWidth = panelWidth
       view.isRightToLeft = layoutDirection == .rightToLeft
     }
 
     final class TrackingView: NSView {
-      var onMove: (@MainActor (CGFloat?, Bool) -> Void)?
+      var visibility: Binding<Bool>?
+      var panelWidth: CGFloat = 0
+      var peek = SidebarPeek()
       var isRightToLeft = false
       private var area: NSTrackingArea?
+      private var delay: Task<Void, Never>?
 
       override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
+        guard area == nil else { return }
         let area = NSTrackingArea(
           rect: .zero,
           options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
@@ -114,13 +105,44 @@
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+      override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        delay?.cancel()
+        delay = nil
+        peek = SidebarPeek(isShown: peek.isShown)
+      }
+
       override func mouseEntered(with event: NSEvent) { report(event) }
       override func mouseMoved(with event: NSEvent) { report(event) }
-      override func mouseExited(with event: NSEvent) { onMove?(nil, isBlocked) }
+      override func mouseExited(with event: NSEvent) { move(to: nil) }
 
       private func report(_ event: NSEvent) {
         let pointX = convert(event.locationInWindow, from: nil).x
-        onMove?(isRightToLeft ? bounds.width - pointX : pointX, isBlocked)
+        move(to: isRightToLeft ? bounds.width - pointX : pointX)
+      }
+
+      private func move(to offset: CGFloat?) {
+        let previous = peek.pendingTimer
+        peek.pointerMoved(to: offset, panelWidth: panelWidth, isBlocked: isBlocked)
+        guard previous != peek.pendingTimer else { return }
+        delay?.cancel()
+        delay = nil
+        guard let timer = peek.pendingTimer else { return }
+        delay = Task { [weak self] in
+          do {
+            try await Task.sleep(for: Theme.Timing.pause(timer.delay))
+          } catch {
+            return  // Superseded by another move or detached from the window.
+          }
+          guard !Task.isCancelled, let self, peek.pendingTimer == timer else { return }
+          delay = nil
+          if isBlocked {
+            peek.pointerMoved(to: offset, panelWidth: panelWidth, isBlocked: true)
+          } else {
+            peek.timerFired(timer.token)
+            visibility?.wrappedValue = peek.isShown
+          }
+        }
       }
 
       /// A button is down (a tab, divider or selection drag) or a sheet or modal is up.

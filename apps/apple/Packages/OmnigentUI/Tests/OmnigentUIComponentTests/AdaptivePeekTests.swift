@@ -140,8 +140,11 @@
       defer { screen.close() }
       let view = try #require(tracker(screen))
       let sheet = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+      try view.mouseMoved(with: moved(screen, toX: 2))
       screen.window.beginSheet(sheet, completionHandler: nil)
       defer { screen.window.endSheet(sheet) }
+      try await wait(SidebarPeek.revealDelay, screen)
+      #expect(try !screen.shows("peek panel"))
       try view.mouseMoved(with: moved(screen, toX: 2))
       try await wait(SidebarPeek.revealDelay, screen)
       #expect(try !screen.shows("peek panel"))
@@ -155,8 +158,10 @@
       let view = try #require(tracker(screen))
       #expect(view.hitTest(CGPoint(x: 5, y: 5)) == nil)
       view.updateTrackingAreas()
+      let area = try #require(view.trackingAreas.first)
       view.updateTrackingAreas()
       #expect(view.trackingAreas.count == 1)
+      #expect(view.trackingAreas.first === area)
     }
 
     @Test("A pinned sidebar has no peek or tracker, and pinning ends a peek")
