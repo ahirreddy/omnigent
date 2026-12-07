@@ -294,16 +294,15 @@ public struct ConnectingView: View {
       MacConnectingCard(title: title, host: host, cancel: actions.cancel)
         .frame(maxWidth: AuthMetrics.cardWidth)
     #else
-      AuthCard(
-        systemImage: "network", title: title,
-        subtitle: host, isProgress: true
-      ) {
-        EmptyView()
-      } buttons: {
-        AuthButton(
-          title: "Cancel", kind: .cancel, identifier: "auth.cancel", action: actions.cancel)
-      }
-      .accessibilityIdentifier("auth.connecting")
+      MobileConnectingCard(title: title, host: host, cancel: actions.cancel)
+        .frame(maxWidth: AuthMetrics.cardWidth)
+        .background {
+          Button("Cancel", action: actions.cancel)
+            .keyboardShortcut(.cancelAction)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
     #endif
   }
 }
