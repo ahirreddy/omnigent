@@ -3,18 +3,10 @@
   import UIKit
 
   /// The window presents this overview above the tab pages. The collection keeps the card zoom.
-  struct TabGridOverview: UIViewControllerRepresentable {
+  struct TabGridOverview {
     let state: TabsState
     let actions: TabActions
     let dismiss: @MainActor () -> Void
-
-    func makeUIViewController(context: Context) -> MobileTabOverviewController {
-      MobileTabOverviewController()
-    }
-
-    func updateUIViewController(_ controller: MobileTabOverviewController, context: Context) {
-      controller.show(self, environment: context.environment)
-    }
 
     @discardableResult
     func move(_ source: String, onto target: String) -> Bool {
@@ -38,6 +30,7 @@
       view.backgroundColor = .systemGroupedBackground
       view.accessibilityIdentifier = "tab-overview-sheet"
       view.accessibilityContainerType = .semanticGroup
+      view.accessibilityViewIsModal = true
       let search = SearchField(
         "Search tabs",
         text: Binding(
@@ -91,6 +84,11 @@
         let first = matches.first
       else { return }
       open(first.id)
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+      done()
+      return true
     }
 
     private func done() {

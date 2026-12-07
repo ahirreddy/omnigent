@@ -121,7 +121,7 @@
 
   extension UIView {
     /// Presents `controller` over the front-most controller of this view's window.
-    func presentFromFront(_ controller: UIViewController) {
+    func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
       var front = window?.rootViewController
       while let presented = front?.presentedViewController, !presented.isBeingDismissed {
         front = presented
@@ -131,7 +131,7 @@
         popover.sourceView = self
         popover.sourceRect = bounds
       }
-      front.present(controller, animated: true)
+      front.present(controller, animated: animated)
     }
   }
 #endif

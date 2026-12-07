@@ -21,12 +21,13 @@
 
     init(_ state: TabsState, tablet: Bool = false) async throws {
       let dismissals = dismissals
-      let grid = TabGridOverview(
-        state: state, actions: spy.actions, dismiss: { dismissals.times += 1 })
+      let controller = MobileTabOverviewController()
+      controller.show(
+        .init(state: state, actions: spy.actions, dismiss: { dismissals.times += 1 }),
+        environment: EnvironmentValues())
       screen = try InProcessWindow(
-        grid, width: tablet ? 1024 : 393, height: tablet ? 768 : 852,
+        controller: controller, width: tablet ? 1024 : 393, height: tablet ? 768 : 852,
         horizontalSizeClass: tablet ? .regular : .compact)
-      // The shown tab zooms out into its card before the grid takes presses.
       await screen.settle(.milliseconds(500))
     }
 
@@ -36,7 +37,6 @@
           .first)
     }
 
-    /// Whether the overview asked to be removed, soon: it waits for its zoom to end.
     func dismissed() async -> Bool {
       for _ in 0..<40 where dismissals.times < 1 {
         await screen.settle(.milliseconds(50))
@@ -312,12 +312,12 @@
         })
       let reopen = try #require(button.menu?.children.first as? UIAction)
       #expect(reopen.title == "Reopen Closed Tab" && !button.showsMenuAsPrimaryAction)
-      let host = try #require(overview.screen.controller as? UIHostingController<TabGridOverview>)
+      let controller = try #require(overview.screen.controller as? MobileTabOverviewController)
       let next = TabSpy()
       state.tabs[1].title = "Absent earlier"
-      host.rootView = TabGridOverview(state: state, actions: next.actions) {
-        overview.dismissals.times += 1
-      }
+      controller.show(
+        TabGridOverview(state: state, actions: next.actions) { overview.dismissals.times += 1 },
+        environment: EnvironmentValues())
       await overview.screen.settle()
       #expect(
         overview.screen.views(UISearchTextField.self).first === field && field.isFirstResponder)

@@ -43,50 +43,19 @@ struct TabOverviewPresentation: ViewModifier {
   let actions: TabActions
 
   #if os(iOS)
-    @State private var showsGrid = false
-    @State private var window = WindowReference()
     @State private var fallback = TabPreviewCapture()
-    @Environment(\.tabPreviewCapture) private var previews
 
     func body(content: Content) -> some View {
-      content
-        .background { WindowReader(reference: window) }
-        .onChange(of: isPresented, initial: true) { _, shows in present(shows) }
-        .fullScreenCover(isPresented: Binding(get: { showsGrid }, set: { if !$0 { close() } })) {
-          TabGridOverview(state: state, actions: actions, dismiss: close)
-            .environment(\.tabPreviewCapture, previews ?? fallback)
-            // The theme's control tint, set here: a full-screen cover does not inherit it.
-            .tint(ThemeColor.controlTint)
-        }
-    }
-
-    /// The grid covers the window at once, over a picture of the shown tab taken just before,
-    /// so the zoom starts from what was on screen.
-    private func present(_ shows: Bool) {
-      guard shows != showsGrid else { return }
-      if shows, let tab = state.selected {
-        if let previews {
-          previews.capture(tab.id)
-        } else {
-          fallback.captureOverview(tab, in: window.window)
+      content.background {
+        if isPresented {
+          MobileTabOverviewPresentation(
+            overview: TabGridOverview(state: state, actions: actions) { isPresented = false },
+            fallback: fallback
+          )
+          .frame(width: 0, height: 0)
         }
       }
-      withoutAnimation { showsGrid = shows }
     }
-
-    private func close() {
-      withoutAnimation {
-        showsGrid = false
-        isPresented = false
-      }
-    }
-
-    private func withoutAnimation(_ change: () -> Void) {
-      var transaction = Transaction()
-      transaction.disablesAnimations = true
-      withTransaction(transaction, change)
-    }
-
   #else
     func body(content: Content) -> some View {
       content.background {
@@ -107,41 +76,6 @@ struct TabOverviewPresentation: ViewModifier {
     }
   #endif
 }
-
-#if os(iOS)
-  /// The window a view is in, read without touching any observed state.
-  @MainActor
-  final class WindowReference {
-    weak var window: UIWindow?
-  }
-
-  /// Keeps ``WindowReference`` pointing at the window its view moves into.
-  private struct WindowReader: UIViewRepresentable {
-    let reference: WindowReference
-
-    func makeUIView(context: Context) -> ReaderView { ReaderView(reference: reference) }
-
-    func updateUIView(_ view: ReaderView, context: Context) {}
-
-    final class ReaderView: UIView {
-      private let reference: WindowReference
-
-      init(reference: WindowReference) {
-        self.reference = reference
-        super.init(frame: .zero)
-        isUserInteractionEnabled = false
-      }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { nil }
-
-      override func didMoveToWindow() {
-        super.didMoveToWindow()
-        reference.window = window
-      }
-    }
-  }
-#endif
 
 #if os(macOS)
   /// The window's Show All Tabs sheet, backed directly by its searchable AppKit collection.
