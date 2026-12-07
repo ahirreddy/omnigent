@@ -30,34 +30,36 @@
     func height(
       of draft: String, width: CGFloat, limit: CGFloat, font: PlatformFont, leading: CGFloat
     ) -> CGFloat {
-      let request = Request(draft: draft, font: font, leading: leading, width: width, limit: limit)
-      if lastRequest == request { return lastHeight }
-      let result = measure(request)
-      lastRequest = request
-      lastHeight = result
+      if previousDraft != draft || previousFont != font || self.leading != leading {
+        previousDraft = draft
+        previousFont = font
+        self.leading = leading
+        framesetter = nil
+        heights.removeAll(keepingCapacity: true)
+      }
+      let bounds = Bounds(width: width, limit: limit)
+      if let cached = heights[bounds] { return cached }
+      let result = measure(draft, width: width, limit: limit, font: font, leading: leading)
+      // A pane only needs its recent proposals, even during a long resize gesture.
+      if heights.count == 4 { heights.removeAll(keepingCapacity: true) }
+      heights[bounds] = result
       return result
     }
 
-    private struct Request: Equatable {
-      let draft: String
-      let font: PlatformFont
-      let leading: CGFloat
+    private struct Bounds: Hashable {
       let width: CGFloat
       let limit: CGFloat
     }
 
-    private var lastRequest: Request?
-    private var lastHeight: CGFloat = 0
+    private var heights: [Bounds: CGFloat] = [:]
 
-    private func measure(_ request: Request) -> CGFloat {
-      let draft = request.draft
-      let font = request.font
-      let leading = request.leading
-      let limit = request.limit
+    private func measure(
+      _ draft: String, width: CGFloat, limit: CGFloat, font: PlatformFont, leading: CGFloat
+    ) -> CGFloat {
       let fullLines = Int(ceil(limit / (font.ascender - font.descender))) + 1
       // A pasted log can fill the editor with hard breaks alone, at any width.
       if Theme.lineCount(draft, upTo: fullLines) >= fullLines { return limit }
-      if previousDraft != draft || previousFont != font || self.leading != leading {
+      if framesetter == nil {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = leading
         let text = NSAttributedString(
@@ -65,14 +67,11 @@
           attributes: [.font: font, .paragraphStyle: style])
         framesetter = CTFramesetterCreateWithAttributedString(text)
         length = text.length
-        previousDraft = draft
-        previousFont = font
-        self.leading = leading
       }
       guard let framesetter else { return 0 }
       var fitted = CFRange()
       let bounds = unsafe CTFramesetterSuggestFrameSizeWithConstraints(
-        framesetter, CFRange(), nil, CGSize(width: request.width, height: limit), &fitted)
+        framesetter, CFRange(), nil, CGSize(width: width, height: limit), &fitted)
       return fitted.length < length ? limit : min(limit, ceil(bounds.height))
     }
   }

@@ -158,6 +158,7 @@ struct ComposerSendControls: View {
   let hasDraft: Bool
   let perform: (ComposerSendIntent) -> Void
   let interrupt: (@MainActor () -> Void)?
+  var editor: ComposerEditorActions?
   @Environment(\.commandReturnOwner) private var commandReturnOwner
   @Environment(\.composerLayoutStyle) private var layout
 
@@ -165,36 +166,44 @@ struct ComposerSendControls: View {
   private var approveOwnsCommandReturn: Bool { commandReturnOwner == .approve }
 
   var body: some View {
-    let stop = state.isRunning ? stopFace : nil
     let intent = rules.intent
-    let send = layout == .card || !state.isRunning || hasDraft ? sendFace(intent) : nil
-    let caption = layout == .card && state.isRunning ? intent.label : nil
-    ComposerActionGroup(
-      stop: stop, send: send, caption: caption, perform: perform, interrupt: interrupt
-    )
-    .frame(height: layout.sendTarget)
-    #if os(iOS)
-      .background {
-        // Let the window arbitrate shortcuts with a pending approval and the focused text editor.
-        ZStack {
-          if let stop {
-            Button(stop.title) { interrupt?() }
-            .keyboardShortcut(".", modifiers: .command)
-            .disabled(!stop.enabled)
+    let send =
+      layout == .card || !state.isRunning || hasDraft
+      ? sendFace(intent) : nil
+    let group = ComposerActionGroup(
+      stop: state.isRunning ? stopFace : nil, send: send,
+      caption: layout == .card && state.isRunning ? intent.label : nil,
+      perform: perform, interrupt: interrupt, editor: editor)
+    group
+      #if os(iOS)
+        .background {
+          // Let the window arbitrate shortcuts with a pending approval and the focused text editor.
+          ZStack {
+            if let dictate = editor?.dictate {
+              ComposerEditorShortcut(command: dictate.command, action: dictate.action)
+              .disabled(editor?.dictateEnabled == false)
+            }
+            if let expand = editor?.expand {
+              ComposerEditorShortcut(command: expand.command, action: expand.action)
+            }
+            if let stop = group.stop {
+              Button(stop.title) { interrupt?() }
+              .keyboardShortcut(".", modifiers: .command)
+              .disabled(!stop.enabled)
+            }
+            if let send, !approveOwnsCommandReturn {
+              Button(send.title) { perform(intent) }
+              .keyboardShortcut(.return, modifiers: .command)
+              .disabled(!send.enabled)
+            }
           }
-          if let send, !approveOwnsCommandReturn {
-            Button(send.title) { perform(intent) }
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!send.enabled)
-          }
+          .buttonStyle(.plain)
+          .frame(width: 0, height: 0)
+          .opacity(0)
+          .accessibilityHidden(true)
+          .allowsHitTesting(false)
         }
-        .buttonStyle(.plain)
-        .frame(width: 0, height: 0)
-        .opacity(0)
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
-      }
-    #endif
+      #endif
   }
 
   private var stopFace: ComposerActionFace {

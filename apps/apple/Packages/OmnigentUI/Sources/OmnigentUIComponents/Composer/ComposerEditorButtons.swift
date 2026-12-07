@@ -17,78 +17,31 @@ enum SystemDictation {
   }
 }
 
-/// Shift-Command-E without a visible button, for the Mac's pill, which has no Expand button.
-struct ComposerExpandShortcut: View {
-  @Binding var isExpanded: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// The secondary controls adjacent to Send. A shortcut-only Expand is available in the Mac pill.
+struct ComposerEditorActions {
+  var dictate: NativeComposerEditorButton?
+  var dictateEnabled = true
+  var expand: NativeComposerEditorButton?
+  enum SendChord {
+    case enter, commandEnter
 
-  var body: some View {
-    ComposerEditorShortcut(command: .expand(expanded: isExpanded)) {
-      withAnimation(reduceMotion ? nil : Theme.Motion.animation(.snappy)) { isExpanded.toggle() }
-    }
+    var title: String { self == .enter ? "↵" : "⌘↵" }
+    var help: String { self == .enter ? "Return sends" : "Command-Return sends" }
   }
+
+  var sendChord: SendChord?
+  var beforeSend = false
+  var spacing = Theme.Spacing.extraSmall
 }
 
-/// Dictate and Expand in the composer's action row: symbols with tooltips, accessibility labels
-/// and hints, and keyboard shortcuts (Option-Command-V, Shift-Command-E).
-struct ComposerEditorButtons: View {
-  let dictate: (@MainActor () -> Void)?
-  let isEditable: Bool
-  /// Expand is for wide layouts; compact widths keep the editor's usual height.
-  let showsExpand: Bool
-  @Binding var isExpanded: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+#if os(iOS)
+  struct ComposerEditorShortcut: View {
+    let command: ComposerEditorCommand
+    let action: @MainActor () -> Void
 
-  /// Touch dictation is listening (the Mac's own shows its own indicator).
-  private var isListening: Bool {
-    #if os(iOS)
-      SpeechDictation.shared.isListening
-    #else
-      false
-    #endif
-  }
-
-  var body: some View {
-    if let dictate {
-      editorButton(.dictate(listening: isListening), action: dictate)
-        .disabled(!isEditable)
-    }
-    if showsExpand {
-      editorButton(.expand(expanded: isExpanded)) {
-        withAnimation(reduceMotion ? nil : Theme.Motion.animation(.snappy)) { isExpanded.toggle() }
-      }
-    }
-  }
-
-  private func editorButton(
-    _ command: ComposerEditorCommand, action: @escaping @MainActor () -> Void
-  ) -> some View {
-    NativeComposerEditorButton(command: command, action: action)
-      #if os(iOS)
-        // Keep the hardware shortcut available while the editor owns the first responder.
-        .background {
-          ComposerEditorShortcut(command: command, action: action)
-        }
-      #endif
-  }
-}
-
-private struct ComposerEditorShortcut: View {
-  let command: ComposerEditorCommand
-  let action: @MainActor () -> Void
-
-  var body: some View {
-    #if os(macOS)
-      NativeComposerEditorButton(command: command, shortcutOnly: true, action: action)
-        .frame(width: 0, height: 0)
-    #else
+    var body: some View {
       Button(String(localized: command.title), action: action)
         .keyboardShortcut(command.shortcut)
-        .buttonStyle(.plain)
-        .frame(width: 0, height: 0)
-        .opacity(0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    #endif
+    }
   }
-}
+#endif

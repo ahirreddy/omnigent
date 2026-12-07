@@ -10,22 +10,10 @@ struct NativeComposerEditorButton {
   import AppKit
   typealias ComposerEditorButtonBase = MacPressButton
 
-  extension NativeComposerEditorButton: NSViewRepresentable {
-    func makeNSView(context: Context) -> ComposerEditorButtonView { .init(frame: .zero) }
-    func updateNSView(_ button: ComposerEditorButtonView, context: Context) {
-      button.update(self, environment: context.environment)
-    }
-  }
 #else
   import UIKit
   typealias ComposerEditorButtonBase = TouchPrimaryActionButton
 
-  extension NativeComposerEditorButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> ComposerEditorButtonView { .init(frame: .zero) }
-    func updateUIView(_ button: ComposerEditorButtonView, context: Context) {
-      button.update(self, environment: context.environment)
-    }
-  }
 #endif
 
 final class ComposerEditorButtonView: ComposerEditorButtonBase {

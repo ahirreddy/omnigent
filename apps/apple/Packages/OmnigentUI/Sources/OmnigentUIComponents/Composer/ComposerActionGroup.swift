@@ -6,6 +6,7 @@ struct ComposerActionGroup {
   let caption: String?
   let perform: (ComposerSendIntent) -> Void
   let interrupt: (() -> Void)?
+  var editor: ComposerEditorActions?
 }
 
 #if os(macOS)
@@ -44,6 +45,7 @@ struct ComposerActionGroup {
 final class ComposerActionGroupView: ComposerActionGroupBase {
   private let stop = ComposerActionButton(frame: .zero)
   private let send = ComposerActionButton(frame: .zero)
+  private var editorViews: ComposerEditorActionViews?
   #if os(macOS)
     private let caption = NSTextField(labelWithString: "")
     override var isFlipped: Bool { true }
@@ -80,6 +82,7 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
     let previousSize = size(fitting: nil)
     let wasRTL = rtl
     let stopWasHidden = stop.isHidden
+    let previousEditor = editorViews?.metrics
     rtl = environment.layoutDirection == .rightToLeft
     targetSize = environment.composerLayoutStyle.sendTarget
     let hidesStop = group.stop == nil
@@ -109,13 +112,27 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
     } else if send.isEnabled {
       send.isEnabled = false
     }
+    updateEditor(group.editor, environment: environment)
     updateCaption(group.caption, environment: environment)
-    if previousSize != size(fitting: nil) || wasRTL != rtl || stopWasHidden != stop.isHidden {
+    if previousSize != size(fitting: nil) || wasRTL != rtl || stopWasHidden != stop.isHidden
+      || previousEditor != editorViews?.metrics
+    {
       #if os(macOS)
         needsLayout = true
       #else
         setNeedsLayout()
       #endif
+    }
+  }
+
+  private func updateEditor(_ controls: ComposerEditorActions?, environment: EnvironmentValues) {
+    if let controls {
+      let views = editorViews ?? ComposerEditorActionViews(in: self)
+      editorViews = views
+      views.update(controls, environment: environment)
+    } else if let views = editorViews {
+      views.remove()
+      editorViews = nil
     }
   }
 
@@ -151,27 +168,36 @@ final class ComposerActionGroupView: ComposerActionGroupBase {
   }
 
   func size(fitting width: CGFloat?) -> CGSize {
-    let shown = fitsCaption(in: width ?? .infinity)
+    let extra = editorViews?.metrics.reservedWidth ?? 0
+    let shown = fitsCaption(in: (width ?? .infinity) - extra)
     return CGSize(
-      width: buttonsWidth + (shown ? Theme.Spacing.small + captionSize.width : 0),
-      height: max(targetSize, shown ? captionSize.height : 0))
+      width: extra + buttonsWidth + (shown ? Theme.Spacing.small + captionSize.width : 0),
+      height: max(targetSize, shown ? captionSize.height : 0, editorViews?.metrics.height ?? 0))
   }
 
   private func placeContents() {
     let gap = Theme.Spacing.small
     let buttonSize = CGSize(width: targetSize, height: targetSize)
+    let editor = editorViews
+    let extra = editor?.metrics.reservedWidth ?? 0
     var offset: CGFloat = 0
-    func frame(_ size: CGSize) -> CGRect {
+    func frame(_ size: CGSize, gap: CGFloat) -> CGRect {
       let rect = CGRect(
         x: rtl ? bounds.maxX - offset - size.width : bounds.minX + offset,
         y: bounds.midY - size.height / 2, width: size.width, height: size.height)
       offset += size.width + gap
       return rect
     }
-    stop.frame = stop.isHidden ? .zero : frame(buttonSize)
-    caption.isHidden = !fitsCaption(in: bounds.width)
-    caption.frame = caption.isHidden ? .zero : frame(captionSize)
-    send.frame = send.isHidden ? .zero : frame(buttonSize)
+    editor?.placeChord(frame)
+    if editor?.metrics.beforeSend == true { editor?.placeButtons(frame) }
+    stop.frame = stop.isHidden ? .zero : frame(buttonSize, gap: gap)
+    caption.isHidden = !fitsCaption(in: bounds.width - extra)
+    caption.frame = caption.isHidden ? .zero : frame(captionSize, gap: gap)
+    send.frame = send.isHidden ? .zero : frame(buttonSize, gap: gap)
+    if let editor, !editor.metrics.beforeSend {
+      offset += editor.metrics.spacing - gap
+      editor.placeButtons(frame)
+    }
   }
 
   #if os(macOS)

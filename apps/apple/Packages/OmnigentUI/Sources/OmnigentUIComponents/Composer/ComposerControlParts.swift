@@ -11,6 +11,7 @@ struct ComposerControlParts: View {
   let hasDraft: Bool
   let isEditable: Bool
   let canAttach: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.usesPhonePortraitComposer) private var phonePortrait
   @Environment(\.layoutWidth) private var layoutWidth
   @Environment(\.showsModelInSessionToolbar) private var toolbarModel
@@ -43,8 +44,7 @@ struct ComposerControlParts: View {
           ApprovalModeChip(modes: modes, select: actions.extras.selectApprovalMode, isCompact: true)
             .disabled(!isEditable)
         }
-        editorButtons
-        send
+        inputActions(showsExpand: layoutWidth == .regular)
       }
     } else {
       ViewThatFits(in: .horizontal) {
@@ -59,8 +59,8 @@ struct ComposerControlParts: View {
       HStack(spacing: Theme.Spacing.extraSmall) { leading(showsHostName: showsHostName) }
         .fixedSize()
       Spacer(minLength: Theme.Spacing.small)
-      trailing
-      send
+      configuration(showsModel: true)
+      inputActions(showsExpand: layoutWidth == .regular)
     }
   }
 
@@ -71,14 +71,7 @@ struct ComposerControlParts: View {
 
   /// The Mac pill's trailing side: Stop while the agent works, Send, then Mic. Expand keeps its shortcut without a button.
   var pillTrailing: some View {
-    HStack(spacing: Theme.Spacing.extraSmall) {
-      if showsSendChord { sendChord }
-      send
-      ComposerEditorButtons(
-        dictate: pillDictate, isEditable: isEditable, showsExpand: false,
-        isExpanded: $isExpanded)
-    }
-    .background { ComposerExpandShortcut(isExpanded: $isExpanded) }
+    inputActions(showsExpand: false, pill: true)
   }
 
   /// The collapsed bar's leading side: Add only.
@@ -94,10 +87,7 @@ struct ComposerControlParts: View {
         .disabled(!isEditable)
         .tint(.primary)
     }
-    ComposerEditorButtons(
-      dictate: pillDictate, isEditable: isEditable, showsExpand: false,
-      isExpanded: $isExpanded)
-    send
+    inputActions(showsExpand: false, collapsed: true)
   }
 
   /// Add: attachments, then the session's side chat, Goal and Plan.
@@ -137,11 +127,6 @@ struct ComposerControlParts: View {
     }
   }
 
-  @ViewBuilder private var trailing: some View {
-    configuration(showsModel: true)
-    editorButtons
-  }
-
   @ViewBuilder
   private func configuration(showsModel: Bool) -> some View {
     if !toolbarModel, let configuration = state.configuration {
@@ -154,25 +139,29 @@ struct ComposerControlParts: View {
     }
   }
 
-  private var editorButtons: some View {
-    ComposerEditorButtons(
-      dictate: pillDictate, isEditable: isEditable,
-      showsExpand: layoutWidth == .regular, isExpanded: $isExpanded)
-  }
-
-  /// The chord that sends, which the panel says beside Send: plain Return adds a line there.
-  private var sendChord: some View {
-    Text(state.submitWithCommandReturn ? "\u{2318}\u{21B5}" : "\u{21B5}")
-      .font(.callout)
-      .foregroundStyle(.secondary)
-      .help(state.submitWithCommandReturn ? "Command-Return sends" : "Return sends")
-      .accessibilityHidden(true)
-      .accessibilityIdentifier("composer-send-chord")
-  }
-
-  private var send: some View {
-    ComposerSendControls(
+  private func inputActions(showsExpand: Bool, pill: Bool = false, collapsed: Bool = false)
+    -> some View
+  {
+    #if os(iOS)
+      let listening = SpeechDictation.shared.isListening
+    #else
+      let listening = false
+    #endif
+    let dictate = pillDictate.map {
+      NativeComposerEditorButton(command: .dictate(listening: listening), action: $0)
+    }
+    let expand: NativeComposerEditorButton? =
+      showsExpand || pill
+      ? .init(command: .expand(expanded: isExpanded), shortcutOnly: pill) {
+        withAnimation(reduceMotion ? nil : Theme.Motion.animation(.snappy)) { isExpanded.toggle() }
+      } : nil
+    let editor = ComposerEditorActions(
+      dictate: dictate, dictateEnabled: isEditable, expand: expand,
+      sendChord: pill && showsSendChord
+        ? (state.submitWithCommandReturn ? .commandEnter : .enter) : nil,
+      beforeSend: !pill, spacing: collapsed ? Theme.Spacing.tiny : Theme.Spacing.extraSmall)
+    return ComposerSendControls(
       state: state, rules: rules, hasDraft: hasDraft, perform: perform,
-      interrupt: actions.interrupt)
+      interrupt: actions.interrupt, editor: editor)
   }
 }
