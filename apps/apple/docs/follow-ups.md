@@ -181,6 +181,15 @@ Details: [remote-browser-design.md](remote-browser-design.md).
 
 ## Native apps: loading
 
+- [ ] **High priority — preserve the workspace when session updates disagree.** In one incident
+  the updates WebSocket removed 80 watched IDs. The sidebar went from 79 sessions to zero,
+  then eight. An authenticated list refresh restored 79 about 17 seconds later. A previous
+  HTTP 500 had already recovered. Investigate why the server emitted the bulk removal.
+  Cover this sequence and failed list reads (HTTP 499, 5xx, and network errors) during refresh
+  and cold start, including a stale cancellation arriving after a successful retry. Verify that
+  the same account recovers its tabs, panes, selection and drafts across a relaunch, and that
+  sessions for which access was revoked stay inaccessible.
+
 - [ ] **Reduce sequential `/v1/info` reads.** The core retains queue protocol support from
   connection discovery and shares overlapping feature reads, including remote New Tab, skills,
   creation and pull requests. A later read fetches current flags. Refreshing pages, settings
