@@ -23,14 +23,9 @@ struct ComposerExpandShortcut: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    Button(isExpanded ? "Collapse Editor" : "Expand Editor") {
+    ComposerEditorShortcut(command: .expand(expanded: isExpanded)) {
       withAnimation(reduceMotion ? nil : Theme.Motion.animation(.snappy)) { isExpanded.toggle() }
     }
-    .keyboardShortcut(AppShortcuts.expandEditor)
-    .buttonStyle(.plain)
-    .opacity(0)
-    .frame(width: 0, height: 0)
-    .accessibilityHidden(true)
   }
 }
 
@@ -55,42 +50,45 @@ struct ComposerEditorButtons: View {
 
   var body: some View {
     if let dictate {
-      Button(
-        isListening ? "Stop Dictation" : "Dictate", systemImage: isListening ? "mic.fill" : "mic",
-        action: dictate
-      )
-      .labelStyle(.iconOnly)
-      .buttonStyle(.borderless)
-      .foregroundStyle(isListening ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-      .composerChip()
-      .keyboardShortcut(AppShortcuts.dictate)
-      .help("Dictate (Option-Command-V)")
-      .accessibilityHint("Types what you say into the message")
-      .disabled(!isEditable)
-      .accessibilityIdentifier("composer-mic")
+      editorButton(.dictate(listening: isListening), action: dictate)
+        .disabled(!isEditable)
     }
     if showsExpand {
-      Button {
+      editorButton(.expand(expanded: isExpanded)) {
         withAnimation(reduceMotion ? nil : Theme.Motion.animation(.snappy)) { isExpanded.toggle() }
-      } label: {
-        Label(
-          isExpanded ? "Collapse Editor" : "Expand Editor",
-          systemImage: isExpanded
-            ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
       }
-      .labelStyle(.iconOnly)
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .composerChip()
-      .keyboardShortcut(AppShortcuts.expandEditor)
-      .help(
-        isExpanded
-          ? "Collapse the editor (Shift-Command-E)" : "Expand the editor (Shift-Command-E)"
-      )
-      .accessibilityHint(
-        isExpanded ? "Returns the editor to its usual height" : "Gives the editor more room"
-      )
-      .accessibilityIdentifier("composer-expand")
     }
+  }
+
+  private func editorButton(
+    _ command: ComposerEditorCommand, action: @escaping @MainActor () -> Void
+  ) -> some View {
+    NativeComposerEditorButton(command: command, action: action)
+      #if os(iOS)
+        // Keep the hardware shortcut available while the editor owns the first responder.
+        .background {
+          ComposerEditorShortcut(command: command, action: action)
+        }
+      #endif
+  }
+}
+
+private struct ComposerEditorShortcut: View {
+  let command: ComposerEditorCommand
+  let action: @MainActor () -> Void
+
+  var body: some View {
+    #if os(macOS)
+      NativeComposerEditorButton(command: command, shortcutOnly: true, action: action)
+        .frame(width: 0, height: 0)
+    #else
+      Button(String(localized: command.title), action: action)
+        .keyboardShortcut(command.shortcut)
+        .buttonStyle(.plain)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    #endif
   }
 }
