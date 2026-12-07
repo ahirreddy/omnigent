@@ -30,6 +30,15 @@ struct TabStatusDetailsTests {
     #expect(value?.state.header.id == "shown")
   }
 
+  @Test("Walking the restored tab hierarchy passes one reference for the session toolbar")
+  func toolbarPreferenceFitsInOneReference() {
+    let referenceSize = MemoryLayout<AnyObject?>.size
+    #expect(MemoryLayout<ConversationToolbarKey.Value>.size == referenceSize)
+    #if os(iOS)
+      #expect(MemoryLayout<PhoneTabSessionKey.Value>.size == referenceSize)
+    #endif
+  }
+
   private static func items(_ id: String) -> ConversationToolbarItems {
     ConversationToolbarItems(
       state: ConversationViewState(header: SessionHeader(id: id, title: id)),

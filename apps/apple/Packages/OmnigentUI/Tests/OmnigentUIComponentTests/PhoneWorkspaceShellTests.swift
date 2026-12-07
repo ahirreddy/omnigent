@@ -49,6 +49,55 @@
       }
     }
 
+    @MainActor @Observable final class RestoredChats {
+      let tabs = ["first", "second"].map { TabItemState(id: $0, kind: .chat, title: $0) }
+      var selected = "second"
+    }
+
+    private struct ChatWorkspace: View {
+      let chats: RestoredChats
+
+      var body: some View {
+        AppShell(
+          sidebar: SidebarSamples.empty, selection: .constant(.session(chats.selected)),
+          searchText: .constant(""), actions: SidebarActions(sessions: SessionListActions()),
+          tabs: (TabsState(tabs: chats.tabs, selectedID: chats.selected), TabActions())
+        ) { _ in
+          KeptAliveTabs(chats.tabs, shownID: chats.selected) { tab in
+            ConversationScreen(
+              state: ConversationViewState(header: SessionHeader(id: tab.id, title: tab.title)),
+              composer: ComposerViewState(), draft: ComposerDraft(.constant(tab.title)),
+              showsInspector: .constant(false), mode: .constant(.chat),
+              actions: ConversationActions(), composerActions: ComposerActions(send: {})
+            ) { EmptyView() }
+          }
+        }
+        .environment(\.hingePosture, .fullyOpen)
+      }
+    }
+
+    @Test("Restoring the workspace mounts the selected chat and can switch to another draft")
+    func restoredChatEditors() async throws {
+      let chats = RestoredChats()
+      let window = try InProcessWindow(ChatWorkspace(chats: chats), width: 669, height: 951)
+      defer { window.close() }
+      window.window.windowScene = try #require(
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+      window.window.makeKeyAndVisible()
+      for id in ["second", "first", "second"] {
+        chats.selected = id
+        await window.settle(.milliseconds(350))
+        let editor = try #require(
+          window.views(UITextView.self).first {
+            $0.accessibilityIdentifier == "composer-input" && $0.text == id
+          })
+        let center = editor.convert(
+          CGPoint(x: editor.bounds.midX, y: editor.bounds.midY), to: window.window)
+        let target = window.window.hitTest(center, with: nil)
+        #expect(target?.isDescendant(of: editor) == true)
+      }
+    }
+
     @Test("The native draft survives folded, portrait, and landscape workspace layouts")
     func draftSurvivesLayoutChanges() async throws {
       let display = Display()

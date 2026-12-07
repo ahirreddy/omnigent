@@ -103,8 +103,6 @@ public struct ComposerView: View {
   private var composer: some View {
     let rules = self.rules
     let isCollapsed = collapsed(using: rules)
-    let singleRow = isCollapsed && !phonePortrait
-    let parts = controls(rules: rules)
     return VStack(alignment: .leading, spacing: Theme.Spacing.small) {
       DeliveryBanner(
         delivery: state.delivery, acknowledge: actions.acknowledgeUncertainDelivery,
@@ -136,57 +134,9 @@ public struct ComposerView: View {
         completions: completions, highlighted: highlightedCompletion,
         attachFolder: { keyboard.attach($0) },
         apply: { keyboard.apply($0) })
-      VStack(alignment: .leading, spacing: singleRow || phonePortrait ? 0 : Theme.Spacing.small) {
-        if let reason = state.availability.reason {
-          HStack {
-            Label(reason, systemImage: "lock")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .accessibilityIdentifier("composer-unavailable")
-            if let fork = actions.extras.forkToContinue { ForkToContinueButton(action: fork) }
-          }
-          .padding(.horizontal, Theme.Spacing.small)
-          .padding(.top, Theme.Spacing.extraSmall)
-        }
-        ComposerDraftAccessories(state: state, actions: actions)
-        if layout == .card {
-          ComposerPillLayout(spacing: Theme.Spacing.extraSmall) {
-            ZStack { parts.pillLeading }.frame(height: ComposerPillMetrics.row)
-            editor(rules: rules)
-              .padding(.vertical, Theme.Spacing.small - Theme.Spacing.tiny)
-              .frame(minHeight: ComposerPillMetrics.row)
-            parts.pillTrailing.frame(height: ComposerPillMetrics.row)
-          }
-        } else {
-          // The editor keeps one place in the tree whether the bar is collapsed or open, so
-          // focusing it (which opens the bar) never recreates it.
-          HStack(alignment: .center, spacing: Theme.Spacing.tiny) {
-            if singleRow { parts.collapsedLeading }
-            editor(rules: rules)
-            if singleRow { parts.collapsedTrailing }
-          }
-          if !singleRow { parts }
-        }
+      ObservationScope("composer input card") {
+        inputCard(rules: rules, singleRow: isCollapsed && !phonePortrait)
       }
-      .padding(cardPadding(isCollapsed: singleRow))
-      .modifier(
-        ComposerCardSurface(
-          layout: layout, isTargeted: isDropTargeted, isFocused: isFocused,
-          fillsWindow: fillsWindow)
-      )
-      .overlay {
-        // A shell command rings the card in the accent, as the web's composer does.
-        if rules.state.shellHint != nil { ComposerShellRing() }
-      }
-      .overlay(alignment: .top) {
-        if let modeHUD {
-          ApprovalModeHUD(option: modeHUD)
-            .offset(y: -Theme.Spacing.extraLarge)
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-            .allowsHitTesting(false)
-        }
-      }
-      .animation(reduceMotion ? nil : Theme.Motion.feedback, value: modeHUD)
       if let hint = rules.state.shellHint {
         ComposerShellHintRow(hint: hint)
       }
@@ -226,6 +176,55 @@ public struct ComposerView: View {
     .composerPickerRequests(state: state, actions: actions)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("composer")
+  }
+
+  private func inputCard(rules: ComposerSendRules, singleRow: Bool) -> some View {
+    let parts = controls(rules: rules)
+    return VStack(
+      alignment: .leading, spacing: singleRow || phonePortrait ? 0 : Theme.Spacing.small
+    ) {
+      if let reason = state.availability.reason {
+        UnavailableComposerNotice(reason: reason, fork: actions.extras.forkToContinue)
+      }
+      ComposerDraftAccessories(state: state, actions: actions)
+      if layout == .card {
+        ComposerPillLayout(spacing: Theme.Spacing.extraSmall) {
+          ZStack { parts.pillLeading }.frame(height: ComposerPillMetrics.row)
+          editor(rules: rules)
+            .padding(.vertical, Theme.Spacing.small - Theme.Spacing.tiny)
+            .frame(minHeight: ComposerPillMetrics.row)
+          parts.pillTrailing.frame(height: ComposerPillMetrics.row)
+        }
+      } else {
+        // The editor keeps one place in the tree whether the bar is collapsed or open, so
+        // focusing it (which opens the bar) never recreates it.
+        HStack(alignment: .center, spacing: Theme.Spacing.tiny) {
+          if singleRow { parts.collapsedLeading }
+          editor(rules: rules)
+          if singleRow { parts.collapsedTrailing }
+        }
+        if !singleRow { parts }
+      }
+    }
+    .padding(cardPadding(isCollapsed: singleRow))
+    .modifier(
+      ComposerCardSurface(
+        layout: layout, isTargeted: isDropTargeted, isFocused: isFocused,
+        fillsWindow: fillsWindow)
+    )
+    .overlay {
+      // A shell command rings the card in the accent, as the web's composer does.
+      if rules.state.shellHint != nil { ComposerShellRing() }
+    }
+    .overlay(alignment: .top) {
+      if let modeHUD {
+        ApprovalModeHUD(option: modeHUD)
+          .offset(y: -Theme.Spacing.extraLarge)
+          .transition(.opacity.combined(with: .move(edge: .bottom)))
+          .allowsHitTesting(false)
+      }
+    }
+    .animation(reduceMotion ? nil : Theme.Motion.feedback, value: modeHUD)
   }
 
   private var canAttach: Bool {

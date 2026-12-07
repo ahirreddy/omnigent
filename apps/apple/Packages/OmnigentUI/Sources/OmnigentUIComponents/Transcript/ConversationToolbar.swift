@@ -20,23 +20,49 @@ extension EnvironmentValues {
 
 /// The conversation's toolbar items and what they act on: Agent info, the session menu, Share
 /// and the right-panel toggle, led by the Chat / Terminal switch where no tab carries it.
-struct ConversationToolbarItems {
+final class ConversationToolbarItems {
   let state: ConversationViewState
   let extras: ConversationExtras
   let offersTerminal: Bool
   let tabsInTitlebar: Bool
   let isRegular: Bool
-  var hasHinge = false
-  var usesVerticalSessionToolbar = false
-  var harnessMenus: SessionHarnessMenus?
+  let hasHinge: Bool
+  let usesVerticalSessionToolbar: Bool
+  let harnessMenus: SessionHarnessMenus?
   /// The session's chat tab carries the Chat / Terminal switch, so the toolbar has none.
-  var tabCarriesViewSwitch = false
+  let tabCarriesViewSwitch: Bool
   let mode: Binding<SessionViewMode>
   let showsInspector: Binding<Bool>
-  var dockedOverview: Binding<Bool>?
+  let dockedOverview: Binding<Bool>?
   let showsInfo: Binding<Bool>
   let showShare: () -> Void
   let titleMenu: AnyView
+
+  // Reducing toolbar preferences through restored tabs should pass just one reference per frame.
+  init(
+    state: ConversationViewState, extras: ConversationExtras, offersTerminal: Bool,
+    tabsInTitlebar: Bool, isRegular: Bool, hasHinge: Bool = false,
+    usesVerticalSessionToolbar: Bool = false, harnessMenus: SessionHarnessMenus? = nil,
+    tabCarriesViewSwitch: Bool = false, mode: Binding<SessionViewMode>,
+    showsInspector: Binding<Bool>, dockedOverview: Binding<Bool>? = nil,
+    showsInfo: Binding<Bool>, showShare: @escaping () -> Void, titleMenu: AnyView
+  ) {
+    self.state = state
+    self.extras = extras
+    self.offersTerminal = offersTerminal
+    self.tabsInTitlebar = tabsInTitlebar
+    self.isRegular = isRegular
+    self.hasHinge = hasHinge
+    self.usesVerticalSessionToolbar = usesVerticalSessionToolbar
+    self.harnessMenus = harnessMenus
+    self.tabCarriesViewSwitch = tabCarriesViewSwitch
+    self.mode = mode
+    self.showsInspector = showsInspector
+    self.dockedOverview = dockedOverview
+    self.showsInfo = showsInfo
+    self.showShare = showShare
+    self.titleMenu = titleMenu
+  }
 
   /// The browser chip's state and action, where the server offers the agent browser.
   var browserTarget: (state: BrowserTargetState, choose: @MainActor (BrowserTargetChoice) -> Void)?

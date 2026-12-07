@@ -24,6 +24,23 @@ struct NativeReadOnlyComposer {
   let fork: (@MainActor () -> Void)?
 }
 
+struct UnavailableComposerNotice: View {
+  let reason: String
+  let fork: (@MainActor () -> Void)?
+
+  var body: some View {
+    HStack {
+      Label(reason, systemImage: "lock")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier("composer-unavailable")
+      if let fork { ForkToContinueButton(action: fork) }
+    }
+    .padding(.horizontal, Theme.Spacing.small)
+    .padding(.top, Theme.Spacing.extraSmall)
+  }
+}
+
 /// The fork action also appears beside an unavailable editor in card layout.
 struct ForkToContinueButton {
   let action: @MainActor () -> Void
