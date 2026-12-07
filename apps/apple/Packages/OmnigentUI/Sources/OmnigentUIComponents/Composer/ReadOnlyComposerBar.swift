@@ -1,56 +1,72 @@
 import SwiftUI
 
-/// The touch composer of a session that can't take messages (read-only, archived or closed): the
-/// reason in place of a field that could never send.
+/// The reason a session cannot take messages, and the option to continue in a copy.
 struct ReadOnlyComposerBar: View {
   let reason: String?
-  /// The CLI band's font and colors, when the transcript uses CLI style.
   var isCLI = false
   var fork: (@MainActor () -> Void)?
 
   @Environment(\.cliPalette) private var palette
+  private var cliSize = CLIFontSize()
 
   var body: some View {
-    VStack(spacing: Theme.Spacing.extraSmall) {
-      Label {
-        Text(reason ?? "This session is read-only.")
-          .fixedSize(horizontal: false, vertical: true)
-      } icon: {
-        Image(systemName: "lock").accessibilityHidden(true)
-      }
-      .modifier(ReadOnlyText(isCLI: isCLI))
-      if let fork { ForkToContinueButton(action: fork) }
-    }
-    .foregroundStyle(isCLI ? AnyShapeStyle(palette.placeholder.color) : AnyShapeStyle(.secondary))
-    .multilineTextAlignment(.center)
-    .frame(maxWidth: .infinity, minHeight: Theme.Control.target)
-    .padding(.vertical, ComposerBarMetrics.outerPadding)
-    .readingColumn()
-    .background { if isCLI { palette.composerBand.color } }
-    .accessibilityElement(children: fork == nil ? .combine : .contain)
-    .accessibilityIdentifier("composer-read-only")
+    NativeReadOnlyComposer(reason: reason, cliPoints: isCLI ? cliSize.points : nil, fork: fork)
+      .frame(maxWidth: .infinity, minHeight: Theme.Control.target)
+      .padding(.vertical, ComposerBarMetrics.outerPadding)
+      .readingColumn()
+      .background { if isCLI { palette.composerBand.color } }
   }
 }
 
-/// Continues the conversation in a copy the reader owns.
-struct ForkToContinueButton: View {
+struct NativeReadOnlyComposer {
+  let reason: String?
+  let cliPoints: CGFloat?
+  let fork: (@MainActor () -> Void)?
+}
+
+/// The fork action also appears beside an unavailable editor in card layout.
+struct ForkToContinueButton {
   let action: @MainActor () -> Void
-
-  var body: some View {
-    Button("Fork to continue", systemImage: "arrow.triangle.branch", action: action)
-      .controlSize(.small)
-      .accessibilityIdentifier("composer-fork-to-continue")
-  }
 }
 
-private struct ReadOnlyText: ViewModifier {
-  let isCLI: Bool
-
-  func body(content: Content) -> some View {
-    if isCLI {
-      content.cliFont()
-    } else {
-      content.font(.footnote)
+#if os(macOS)
+  extension NativeReadOnlyComposer: NSViewRepresentable {
+    func makeNSView(context: Context) -> NativeReadOnlyComposerView { .init(frame: .zero) }
+    func updateNSView(_ view: NativeReadOnlyComposerView, context: Context) {
+      view.show(self, environment: context.environment)
     }
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, nsView: NativeReadOnlyComposerView, context: Context
+    ) -> CGSize? { nsView.size(fitting: proposal.width) }
   }
-}
+
+  extension ForkToContinueButton: NSViewRepresentable {
+    func makeNSView(context: Context) -> NativeReadOnlyForkButton { .init(frame: .zero) }
+    func updateNSView(_ button: NativeReadOnlyForkButton, context: Context) {
+      button.show(action: action, environment: context.environment)
+    }
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, nsView: NativeReadOnlyForkButton, context: Context
+    ) -> CGSize? { nsView.intrinsicContentSize }
+  }
+#else
+  extension NativeReadOnlyComposer: UIViewRepresentable {
+    func makeUIView(context: Context) -> NativeReadOnlyComposerView { .init(frame: .zero) }
+    func updateUIView(_ view: NativeReadOnlyComposerView, context: Context) {
+      view.show(self, environment: context.environment)
+    }
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, uiView: NativeReadOnlyComposerView, context: Context
+    ) -> CGSize? { uiView.size(fitting: proposal.width) }
+  }
+
+  extension ForkToContinueButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> NativeReadOnlyForkButton { .init(frame: .zero) }
+    func updateUIView(_ button: NativeReadOnlyForkButton, context: Context) {
+      button.show(action: action, environment: context.environment)
+    }
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, uiView: NativeReadOnlyForkButton, context: Context
+    ) -> CGSize? { uiView.intrinsicContentSize }
+  }
+#endif
