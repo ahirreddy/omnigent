@@ -1,7 +1,6 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
-/// Mirrors `Omnigent.strictBase` in Tuist/ProjectDescriptionHelpers.
 let strictSwiftSettings: [SwiftSetting] = [
   .treatAllWarnings(as: .error),
   .strictMemorySafety(),
@@ -21,14 +20,11 @@ let package = Package(
   name: "OmnigentInput",
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [.library(name: "OmnigentInput", targets: ["OmnigentInput"])],
-  dependencies: [.package(path: "../OmnigentViewTesting")],
   targets: [
     .target(name: "OmnigentInput", swiftSettings: mainActorSwiftSettings),
     .testTarget(
       name: "OmnigentInputTests",
-      dependencies: [
-        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"), "OmnigentInput",
-      ],
+      dependencies: ["OmnigentInput"],
       swiftSettings: mainActorSwiftSettings
     ),
   ],

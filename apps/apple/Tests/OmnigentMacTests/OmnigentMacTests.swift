@@ -11,6 +11,8 @@ import Testing
 // Shared by OmnigentMacTests (Developer ID host, OMNIGENT_CHROMIUM) and
 // OmnigentMacAppStoreTests (App Store host). Each runs inside its own edition's app.
 #if OMNIGENT_CHROMIUM
+  import OmnigentBrowserChromium
+  import OmnigentWebLayer
   @testable import OmnigentMac
 #else
   @testable import OmnigentMacAppStore
@@ -70,6 +72,32 @@ struct EditionTests {
       #expect(preferences.engine == .system)
     #endif
   }
+
+  #if OMNIGENT_CHROMIUM
+    @Test func bundledHostStartsForAnEphemeralTab() async throws {
+      let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+      defer {
+        do { try FileManager.default.removeItem(at: cache) }
+        catch { Issue.record(error) }
+      }
+      var configuration = ChromiumConfiguration.standard()
+      configuration.session.rootCacheURL = cache
+      let engine = try ChromiumBrowserEngine.start(configuration: configuration)
+      defer { engine.session.shutdown() }
+
+      let tab = engine.makeTab(profile: .ephemeral("hosted-test"), initialURL: nil)
+      defer { tab.close() }
+      try await engine.session.waitUntilReady()
+      #expect(engine.hostVersion?.isEmpty == false)
+      let surface = try #require(tab.platformView as? WebLayerView)
+      let deadline = ContinuousClock.now + .seconds(10)
+      while surface.webView.status != .live && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(surface.webView.status == .live)
+    }
+  #endif
 
   @Test func sandboxMatchesEdition() {
     let sandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil

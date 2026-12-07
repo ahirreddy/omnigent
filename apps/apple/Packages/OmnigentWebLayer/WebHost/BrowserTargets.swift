@@ -1,12 +1,6 @@
 import ProjectDescription
 
-/// Tuist building blocks for the Chromium engine of a macOS app: the out-of-process web host
-/// (`Omnigent Web Host.app`, see `WebHost/` and `Packages/OmnigentWebLayer/DESIGN.md`) with its
-/// five CEF helpers, embedded in the app's `Contents/Helpers`.
-///
-/// Self-contained on purpose: `Packages/OmnigentWebLayer/Example` and
-/// `Packages/OmnigentBrowser/Example` symlink this file so the samples build exactly what the
-/// product ships.
+/// Tuist targets and embedding rules for the Chromium host and its CEF helpers.
 ///
 /// Layout produced:
 /// ```
@@ -301,7 +295,12 @@ public enum BrowserTargets {
     "com.apple.security.personal-information.location": true,
   ]
 
-  private static let bundleInfoPlist: [String: Plist.Value] = Omnigent.webDeviceUsage.merging([
+  private static let bundleInfoPlist: [String: Plist.Value] = [
+    "NSCameraUsageDescription": "Allow websites you open to use the camera.",
+    "NSMicrophoneUsageDescription": "Allow websites you open to use the microphone.",
+    "NSLocationUsageDescription": "Share your location with websites you approve.",
+    "NSLocationWhenInUseUsageDescription": "Share your location with websites you approve.",
+    "NSBluetoothAlwaysUsageDescription": "Use Bluetooth to sign in with a passkey on your phone.",
     "CFBundleDevelopmentRegion": "en",
     "CFBundleDisplayName": "$(PRODUCT_NAME)",
     "CFBundleExecutable": "$(EXECUTABLE_NAME)",
@@ -316,5 +315,5 @@ public enum BrowserTargets {
     "LSMinimumSystemVersion": "$(MACOSX_DEPLOYMENT_TARGET)",
     "LSUIElement": "1",
     "NSSupportsAutomaticGraphicsSwitching": true,
-  ]) { _, new in new }
+  ]
 }
