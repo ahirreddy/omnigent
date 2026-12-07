@@ -61,22 +61,33 @@ nonisolated enum ProjectFolderPaging {
 nonisolated enum ProjectShowAll {
   static let key = "omnigent:sidebar-show-all-projects"
 
-  static func shows(_ projectID: String, in defaults: UserDefaults = .standard) -> Bool {
-    ids(in: defaults).contains(projectID)
+  static func shows(
+    _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
+  ) -> Bool {
+    ids(account: account, in: defaults).contains(projectID)
   }
 
   /// The rows a folder lists before any Show more: all of them, or one page.
-  static func shown(_ projectID: String, in defaults: UserDefaults = .standard) -> Int {
-    shows(projectID, in: defaults) ? ProjectFolderPaging.all : 0
+  static func shown(
+    _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
+  ) -> Int {
+    shows(projectID, account: account, in: defaults) ? ProjectFolderPaging.all : 0
   }
 
-  static func set(_ projectID: String, _ isOn: Bool, in defaults: UserDefaults = .standard) {
-    var ids = ids(in: defaults)
+  static func set(
+    _ projectID: String, _ isOn: Bool, account: String? = nil, in defaults: UserDefaults = .standard
+  ) {
+    var ids = ids(account: account, in: defaults)
     if isOn { ids.insert(projectID) } else { ids.remove(projectID) }
-    defaults.set(ids.sorted().joined(separator: "\n"), forKey: key)
+    defaults.set(
+      ids.sorted().joined(separator: "\n"),
+      forKey: SidebarNavigationOrder.scoped(key, account: account))
   }
 
-  private static func ids(in defaults: UserDefaults) -> Set<String> {
-    Set((defaults.string(forKey: key) ?? "").split(separator: "\n").map(String.init))
+  private static func ids(account: String?, in defaults: UserDefaults) -> Set<String> {
+    Set(
+      (defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? "").split(
+        separator: "\n"
+      ).map(String.init))
   }
 }

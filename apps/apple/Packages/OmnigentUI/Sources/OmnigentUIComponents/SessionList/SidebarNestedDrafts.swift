@@ -1,6 +1,12 @@
 public import Foundation
 
 nonisolated extension SidebarViewState {
+  /// A listed folder's New session page is open, so the global New session row isn't drawn
+  /// selected.
+  var composesInFolder: Bool {
+    composingFolderID.map { id in projects.contains { $0.id == id } } ?? false
+  }
+
   /// What choosing a row opens: an Add nested agent composer's provisional row reopens that
   /// composer, so it stays highlighted while it is open; any other row opens its session.
   /// - Parameter session: The row.
@@ -46,14 +52,16 @@ extension SidebarNavigationOrder {
       ? sections.first(where: \.isProjects)
       : sections.first { $0.sessions.contains { $0.id == sessionID } }
     if let section {
-      let collapsed = lines(defaults.string(forKey: collapsedSectionsKey)).subtracting([
+      let key = scoped(collapsedSectionsKey, account: state.disclosureAccount)
+      let collapsed = lines(defaults.string(forKey: key)).subtracting([
         section.title
       ])
-      defaults.set(collapsed.sorted().joined(separator: "\n"), forKey: collapsedSectionsKey)
+      defaults.set(collapsed.sorted().joined(separator: "\n"), forKey: key)
     }
     if let folder {
-      let expanded = lines(defaults.string(forKey: expandedProjectsKey)).union([folder.id])
-      defaults.set(expanded.sorted().joined(separator: "\n"), forKey: expandedProjectsKey)
+      let key = scoped(expandedProjectsKey, account: state.disclosureAccount)
+      let expanded = lines(defaults.string(forKey: key)).union([folder.id])
+      defaults.set(expanded.sorted().joined(separator: "\n"), forKey: key)
     }
     return state.collapsedFamilies.subtracting(scopes.map { $0.key(family: family) })
   }

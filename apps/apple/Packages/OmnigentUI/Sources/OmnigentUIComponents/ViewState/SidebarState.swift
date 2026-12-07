@@ -134,6 +134,8 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   /// The managed sandbox it runs in (a child, its parent's) is launching, waking or up, so its
   /// harness mark can show in color.
   public var hasLiveSandbox = false
+  /// Its managed sandbox is stopped or offline.
+  public var isSandboxOff = false
   /// The PR the server stores for it, for the tooltip.
   public var pullRequest: SessionRowPullRequest?
   /// A completed import can distinguish no PR from one that hasn’t been fetched yet.
@@ -187,11 +189,6 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var gridSessions: Set<String> = []
   /// The projects a session can be filed into: every folder but a placeholder.
   public var filingProjects: [SessionProject] { projects.filter { !$0.isPlaceholder } }
-  /// A listed folder's New session page is open, so the global New session row isn't drawn
-  /// selected.
-  var composesInFolder: Bool {
-    composingFolderID.map { id in projects.contains { $0.id == id } } ?? false
-  }
   /// The Inbox count.
   public var inboxCount: Int
   /// The server offers Canvas.
@@ -226,6 +223,8 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var account: SignedInAccount?
   /// How Pinned and each project sort their sessions.
   public var groupSorts = SessionGroupSorts()
+  /// The server and viewer whose navigation disclosures are shown.
+  public var disclosureAccount: String?
   /// The families collapsed under their head, one opaque key per section or folder and family.
   public var collapsedFamilies: Set<String> = []
   /// The folder whose New session page is open: it lists a "New session" row of its own.

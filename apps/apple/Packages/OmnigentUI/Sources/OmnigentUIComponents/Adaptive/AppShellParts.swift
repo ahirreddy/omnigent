@@ -35,14 +35,26 @@ public struct ShellTabs {
 /// ``TitlebarStripSpace/isSidebarHidden``.
 @MainActor
 final class ShellColumns {
-  var visibility: NavigationSplitViewVisibility
+  var visibility: NavigationSplitViewVisibility {
+    didSet { saved?.remember(visibility) }
+  }
+  private let saved: WindowSidebarVisibility?
+  let stripSpace: TitlebarStripSpace
   #if os(macOS)
     /// The split view's sidebar, once the shell is in a window (``SidebarSlideAnchor``).
     weak var sidebar: NSSplitViewItem?
   #endif
 
-  init(_ visibility: NavigationSplitViewVisibility) {
+  init(_ visibility: NavigationSplitViewVisibility, saved: WindowSidebarVisibility? = nil) {
     self.visibility = visibility
+    stripSpace = TitlebarStripSpace(isSidebarHidden: visibility == .detailOnly)
+    self.saved = saved
+  }
+
+  convenience init(launchingWith saved: WindowSidebarVisibility?) {
+    let override = SidebarLaunchState.current != nil
+    let hidden = override || saved?.isHidden == true
+    self.init(hidden ? .detailOnly : .all, saved: override ? nil : saved)
   }
 
   #if os(macOS)

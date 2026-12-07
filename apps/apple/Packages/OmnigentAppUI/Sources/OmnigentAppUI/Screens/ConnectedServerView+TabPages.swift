@@ -82,7 +82,7 @@ extension ConnectedServerView {
   /// Opens the Add nested agent composer beside `sourceID`, with its family, folder and section
   /// open in the sidebar so its provisional row shows.
   func addNestedAgent(beside sourceID: String) {
-    sidebarModel.collapsedFamilies = SidebarNavigationOrder.reveal(sourceID, in: sidebarState)
+    collapsedFamilies = SidebarNavigationOrder.reveal(sourceID, in: sidebarState)
     selectionBinding.wrappedValue = .nestedSession(sourceID: sourceID)
   }
 

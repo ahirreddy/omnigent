@@ -20,6 +20,9 @@
         case .unread:
           tint = Theme.unread.resolve(in: values)
           (fill, surface) = (nil, nil)
+        case .sandboxOff:
+          tint = marker.disconnectedTint(contrast: values.colorSchemeContrast)
+          (fill, surface) = (nil, nil)
         case .failed:
           tint = Theme.failure.resolve(in: values)
           (fill, surface) = (nil, nil)
@@ -90,7 +93,7 @@
       case .working: showSymbol("progress.indicator", size: 13)
       case .background: showSymbol("terminal", size: 13)
       case .failed: showSymbol("exclamationmark.circle", size: 13)
-      case .disconnected: showSymbol("bolt.horizontal.circle", size: 13)
+      case .disconnected, .sandboxOff: showSymbol(SidebarMarker.disconnectedSymbol, size: 13)
       case .unread: showSymbol("circle.fill", size: 6)
       }
       refreshSpinner()

@@ -71,11 +71,13 @@ struct NestedAgentEntryTests {
   func revealsTheFamily() async throws {
     let session = try await signedInSession(nestedServer())
     let selection = WindowSelection()
-    let view = connectedView(session, selection)
+    let view = connectedView(
+      session, selection,
+      sidebar: SidebarModel(families: SidebarFamilyDisclosures(defaults: try scratchDefaults())))
     let collapsed = SidebarFamilyScope.section("Sessions").key(family: "conv_src")
-    view.sidebarModel.collapsedFamilies = [collapsed, "elsewhere"]
+    view.collapsedFamilies = [collapsed, "elsewhere"]
     view.addNestedAgent(beside: "conv_src")
-    #expect(view.sidebarModel.collapsedFamilies == ["elsewhere"])
+    #expect(view.collapsedFamilies == ["elsewhere"])
     #expect(selection.page == .nestedSession(sourceID: "conv_src"))
   }
 

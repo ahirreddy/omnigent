@@ -44,7 +44,8 @@
       name.setAccessibilityElement(false)
       addSubview(name)
       addSubview(icons.folder)
-      configure(disclosure, symbol: "rectangle.expand.vertical", action: #selector(toggle))
+      configure(disclosure, symbol: "chevron.forward", action: #selector(toggle))
+      disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
     }
 
     @available(*, unavailable)
@@ -68,7 +69,10 @@
       if previous?.project.isPlaceholder != source.project.isPlaceholder {
         updateDragTypes(placeholder: source.project.isPlaceholder)
       }
-      if name.stringValue != source.project.name { name.stringValue = source.project.name }
+      if name.stringValue != source.project.name {
+        name.stringValue = source.project.name
+        name.toolTip = source.project.name
+      }
       let font = NSFont.systemFont(
         ofSize: fontSize, weight: environment.legibilityWeight == .bold ? .semibold : .regular)
       if font != name.font {
@@ -79,7 +83,7 @@
       let expanded = source.expanded
       if previous?.expanded != expanded {
         disclosure.image = NSImage(
-          systemSymbolName: expanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical",
+          systemSymbolName: expanded ? "chevron.down" : "chevron.forward",
           accessibilityDescription: nil)
         let label = expanded ? "Collapse project" : "Expand project"
         disclosure.toolTip = label
@@ -194,7 +198,8 @@
 
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
-      drawBackground()
+      source?.drawBackground(
+        in: bounds, environment: environment, hovered: hovered, targeted: targeted)
     }
 
     func dragWriter() -> NSPasteboardItem? {
@@ -308,20 +313,30 @@
     }
 
     fileprivate func placeControls() {
-      let inset = 2 * Theme.Spacing.medium
+      let inset = SidebarBoxMetrics.contentInset
       let rtl = environment.layoutDirection == .rightToLeft
+      let alignment: NSTextAlignment = rtl ? .right : .left
+      if name.alignment != alignment { name.alignment = alignment }
       func slot(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
         CGRect(
           x: rtl ? bounds.width - leading - width : leading, y: floor((bounds.height - height) / 2),
           width: width, height: height)
       }
       let mark = SessionFamilyMetrics.markWidth
-      let leading = inset + mark + Theme.Spacing.small
+      let iconLeading = inset + SessionFamilyMetrics.lead
+      let leading = iconLeading + mark + Theme.Spacing.small
       let height = ceil(name.intrinsicContentSize.height)
-      icons.folder.frame = slot(inset, mark, mark)
-      icons.emoji?.frame = slot(inset, mark, height)
+      disclosure.frame = slot(inset, SessionFamilyMetrics.gutter, bounds.height)
+      icons.folder.frame = slot(iconLeading, mark, mark)
+      if let emoji = icons.emoji, !emoji.isHidden {
+        let size = emoji.intrinsicContentSize
+        let center = iconLeading + mark / 2
+        emoji.frame = emoji.frame(
+          forAlignmentRect: slot(center - ceil(size.width) / 2, ceil(size.width), ceil(size.height))
+        )
+      }
       var trailing = bounds.width - inset
-      for view in ([disclosure, actions, create, activity] as [NSView?]).compactMap({ $0 })
+      for view in ([actions, create, activity] as [NSView?]).compactMap({ $0 })
       where !view.isHidden {
         let size =
           view === activity
@@ -332,37 +347,11 @@
         trailing -= Theme.Spacing.tiny
       }
       let muteWidth = icons.muted?.isHidden != false ? 0 : mark + Theme.Spacing.small
-      let width = max(0, min(ceil(name.intrinsicContentSize.width), trailing - leading - muteWidth))
-      name.frame = slot(leading, width, height)
-      icons.muted?.frame = slot(leading + width + Theme.Spacing.small, mark, mark)
-    }
-
-    fileprivate func drawBackground() {
-      guard let source, let context = NSGraphicsContext.current?.cgContext else { return }
-      let box = source.box
-      box.draw(in: bounds, context: context)
-      let inset = 2 * Theme.Spacing.medium
-      let top = SidebarBoxMetrics.gap + SidebarBoxMetrics.padding
-      let bottom = box.closes ? top : 1
-      let rect = CGRect(
-        x: inset, y: top, width: max(0, bounds.width - 2 * inset),
-        height: max(0, bounds.height - top - bottom))
-      let shape = NSBezierPath(
-        roundedRect: rect, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
-      let selected = source.opensBoard && source.pages.isBoardShown
-      if selected {
-        let fill = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
-        NSColor(fill.resolve(in: environment)).setFill()
-        shape.fill()
-      }
-      if hovered && source.opensBoard {
-        NSColor(ThemeColor.hover.resolve(in: environment)).setFill()
-        shape.fill()
-      }
-      if targeted || (selected && environment.colorSchemeContrast == .increased) {
-        NSColor(ThemeColor.border.resolve(in: environment)).setStroke()
-        shape.lineWidth = targeted ? 1.5 : 1
-        shape.stroke()
+      let width = max(0, trailing - leading - muteWidth)
+      name.frame = name.frame(forAlignmentRect: slot(leading, width, height))
+      if let muted = icons.muted, !muted.isHidden {
+        let textWidth = min(ceil(name.intrinsicContentSize.width) + 4, width)
+        muted.frame = slot(leading + textWidth + Theme.Spacing.small, mark, mark)
       }
     }
 

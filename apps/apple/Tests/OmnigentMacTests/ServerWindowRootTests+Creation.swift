@@ -1,6 +1,7 @@
 import AppKit
 import OmnigentAppUI
 import OmnigentDesktop
+import OmnigentUIComponents
 import SwiftUI
 import Testing
 
@@ -22,8 +23,10 @@ extension ServerWindowRootTests {
     var owners: [PrimaryWorkspaceWindowController] = []
     defer { for owner in owners { owner.close() } }
     for id in ids {
+      let visibility = scratch.services.workspace(for: id.instance).sidebarVisibility
+      visibility.restore(isHidden: id == ids[0])
       let owner = PrimaryWorkspaceWindowController(
-        id: id, registry: scratch.desktop.registry, restoring: true
+        id: id, registry: scratch.desktop.registry, restoring: true, sidebarVisibility: visibility
       ) {
         ServerWindowRoot(id: $0, services: scratch.services)
       }
@@ -47,6 +50,11 @@ extension ServerWindowRootTests {
       #expect(PrimaryWorkspaceWindowController.restoredID(.init("utility"), state: state) == nil)
       restored.append(
         try #require(PrimaryWorkspaceWindowController.restoredID(identifier, state: state)))
+      let hidden = restored.last == ids[0]
+      let visibility = WindowSidebarVisibility(defaults: scratch.defaults)
+      visibility.restore(isHidden: !hidden)
+      PrimaryWorkspaceWindowController.restoreSidebar(visibility, from: state)
+      #expect(visibility.isHidden == hidden)
     }
     #expect(restored == Array(ids.reversed()))
   }

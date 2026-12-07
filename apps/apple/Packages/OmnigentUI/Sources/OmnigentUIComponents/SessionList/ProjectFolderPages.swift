@@ -28,11 +28,11 @@ extension ProjectFolderPages {
   /// the loaded rows run out. `shown` is nil until Show more or the menu sets it.
   @MainActor init(
     project: SessionProject, sessions: [SessionSummary], paging: SidebarPaging, shown: Int?,
-    selection: SidebarDestination?,
+    selection: SidebarDestination?, account: String? = nil,
     load: (@MainActor (SessionProject) -> Void)?, setShown: @escaping (Int) -> Void
   ) {
     let selectedID = selection?.sessionID
-    let shown = shown ?? ProjectShowAll.shown(project.id)
+    let shown = shown ?? ProjectShowAll.shown(project.id, account: account)
     let selectedIndex = selectedID.flatMap { id in sessions.firstIndex { $0.id == id } }
     let visible = ProjectFolderPaging.visibleCount(
       count: sessions.count, shown: shown, selectedIndex: selectedIndex)
@@ -51,7 +51,7 @@ extension ProjectFolderPages {
       isBoardShown: selection == .project(project.id),
       showsAll: shown == ProjectFolderPaging.all,
       setShowsAll: { isOn in
-        ProjectShowAll.set(project.id, isOn)
+        ProjectShowAll.set(project.id, isOn, account: account)
         setShown(isOn ? ProjectFolderPaging.all : 0)
         if isOn, paging.projectsWithMore.contains(project.id) { loadPage?() }
       })

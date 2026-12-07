@@ -25,12 +25,11 @@ public struct AppShell<Detail: View>: View {
 
   /// The sidebar's visibility, which the body never reads: a collapse the split view makes
   /// renders only the strip and the peek, which read ``TitlebarStripSpace/isSidebarHidden``.
-  @State private var columns = ShellColumns(SidebarLaunchState.current == nil ? .all : .detailOnly)
+  @State private var columns: ShellColumns
   /// Counts the visibility changes the split view has yet to show (SwiftUI's sidebar button,
   /// ``SidebarToggle``), each of which renders the shell once, so the split view takes it.
   @State private var shellToggles = 0
-  @State private var stripSpace = TitlebarStripSpace(
-    isSidebarHidden: SidebarLaunchState.current != nil)
+  private var stripSpace: TitlebarStripSpace { columns.stripSpace }
   /// A tab dragged from the strip onto the content, for the split view's drop targets.
   @State private var tabDrag = TabDragTracker()
   @Environment(\.sidebarToggle) private var sidebarToggle
@@ -53,6 +52,7 @@ public struct AppShell<Detail: View>: View {
     @ViewBuilder detail: @escaping (SidebarDestination?) -> Detail
   ) {
     self.sidebar = { sidebar }
+    _columns = State(initialValue: ShellColumns(launchingWith: nil))
     _selection = selection
     self.searchText = { searchText }
     self.actions = actions
@@ -69,13 +69,16 @@ public struct AppShell<Detail: View>: View {
   ///   - searchText: Session search, read by the sidebar: making a binding reads its value.
   ///   - actions: Sidebar actions.
   ///   - tabs: The window's tabs, read by the titlebar; `nil` shows no tabs.
+  ///   - sidebarVisibility: Visibility saved by the desktop window.
   ///   - detail: The detail column, which reads what it shows itself.
   public init(
     sidebar: @escaping () -> SidebarViewState, selection: Binding<SidebarDestination?>,
     searchText: @escaping () -> Binding<String>, actions: SidebarActions,
-    tabs: ShellTabs? = nil, @ViewBuilder detail: @escaping () -> Detail
+    tabs: ShellTabs? = nil, sidebarVisibility: WindowSidebarVisibility? = nil,
+    @ViewBuilder detail: @escaping () -> Detail
   ) {
     self.sidebar = sidebar
+    _columns = State(initialValue: ShellColumns(launchingWith: sidebarVisibility))
     _selection = selection
     self.searchText = searchText
     self.actions = actions
@@ -188,21 +191,6 @@ public struct AppShell<Detail: View>: View {
 
 /// The tab strip's tabs and what they do.
 public typealias TabStripContent = (state: TabsState, actions: TabActions)
-
-/// How the sidebar starts, for UI tests and screenshots: `-OmnigentSidebar collapsed` or
-/// `-OmnigentSidebar peek` (collapsed, peeking until the pointer moves over the window).
-enum SidebarLaunchState: String {
-  case collapsed
-  case peek
-
-  static let defaultsKey = "OmnigentSidebar"
-  static let current = read(.standard)
-
-  /// How the launch arguments in `defaults` ask the sidebar to start.
-  static func read(_ defaults: UserDefaults) -> Self? {
-    defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:))
-  }
-}
 
 extension AppShell {
   /// The sidebar's visibility, with the window laid out on each side of a change on Mac. An

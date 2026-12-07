@@ -102,7 +102,7 @@ extension ConnectedServerView {
   func moveToNest(_ sessionID: String, destination: String?) {
     let list = connection.sessionList
     if let destination {
-      sidebarModel.collapsedFamilies = SidebarNavigationOrder.reveal(destination, in: sidebarState)
+      collapsedFamilies = SidebarNavigationOrder.reveal(destination, in: sidebarState)
     }
     Task {
       if await !list.moveToNest(sessionID, destinationID: destination) {

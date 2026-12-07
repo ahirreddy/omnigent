@@ -2,14 +2,6 @@
   import SwiftUI
 
   extension SidebarView {
-    func expandNewPins(from previous: [SessionSummary], to current: [SessionSummary]) {
-      let pinned = expansion(of: "Pinned")
-      guard !pinned.wrappedValue,
-        !SidebarFamilies.pinnedIDs(current).isSubset(of: SidebarFamilies.pinnedIDs(previous))
-      else { return }
-      pinned.wrappedValue = true
-    }
-
     func sidebarTable(
       behavior: SidebarBehavior, selection: Binding<SidebarDestination?>,
       gridsExpanded: Binding<Bool>, sessionInputs: MacSidebarSessionInputs

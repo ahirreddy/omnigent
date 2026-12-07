@@ -38,7 +38,9 @@ enum SidebarBoxMetrics {
   static let gap = Theme.Spacing.tiny
   #if os(macOS)
     /// From the list's row edges to the box: a selection's own inset, less the padding.
-    static let inset = Theme.Spacing.medium - padding
+    static let rowInset = Theme.Spacing.medium
+    static let inset = rowInset - padding
+    static let contentInset = rowInset + padding
     /// The box's corners, around a selection's.
     static let radius = Theme.Radius.small + padding
     /// A source list's grouping: the system's faintest fill inside a separator hairline.
@@ -82,7 +84,7 @@ struct SidebarProjectBox: View {
 #if os(macOS)
   extension SidebarBoxPart {
     func draw(in bounds: CGRect, context: CGContext) {
-      let inset = Theme.Spacing.medium + SidebarBoxMetrics.inset
+      let inset = SidebarBoxMetrics.inset
       let top = opens ? SidebarBoxMetrics.gap : 0
       let bottom = closes ? SidebarBoxMetrics.gap : 0
       let fill = CGRect(

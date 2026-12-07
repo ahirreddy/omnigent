@@ -16,7 +16,6 @@ public struct SidebarView: View {
     @Environment(\.usesAppKitSidebarRows) var usesAppKitSidebarRows
     @Environment(\.openGadgets) var openGadgets
     @Environment(\.openCommandPalette) var openCommandPalette
-    @State private var showsGrids = true
   #endif
 
   @State private var renaming: SessionSummary?
@@ -29,7 +28,7 @@ public struct SidebarView: View {
   var isBulkSelecting: Bool { bulk.isActive }
   @State private var inlineEdit = SidebarInlineEdit()
   /// Expanded project folders (they start collapsed), newline-separated, kept across launches.
-  @AppStorage(SidebarNavigationOrder.expandedProjectsKey) private var expandedProjectIDs = ""
+  @AppStorage private var expandedProjectIDs: String
   /// Rows each folder's Show more has revealed, by folder id.
   @State private var shownInProject: [String: Int] = [:]
   /// Pages the Load more row read by itself as it scrolled into view.
@@ -38,7 +37,7 @@ public struct SidebarView: View {
   @State private var projectName = ""
   @State private var confirmingProjectDelete: SessionProject?
   /// Collapsed section titles, newline-separated, kept across launches.
-  @AppStorage(SidebarNavigationOrder.collapsedSectionsKey) private var collapsedSections = ""
+  @AppStorage private var collapsedSections: String
   @AppStorage(InterfacePreferences.harnessIconKey) private var harnessIcon = HarnessIconStyle
     .default
   @AppStorage(InterfacePreferences.projectBoardKey) private var boardsEnabled = true
@@ -55,6 +54,14 @@ public struct SidebarView: View {
     searchText: Binding<String>, actions: SidebarActions
   ) {
     self.state = state
+    _expandedProjectIDs = AppStorage(
+      wrappedValue: "",
+      SidebarNavigationOrder.scoped(
+        SidebarNavigationOrder.expandedProjectsKey, account: state.disclosureAccount))
+    _collapsedSections = AppStorage(
+      wrappedValue: "",
+      SidebarNavigationOrder.scoped(
+        SidebarNavigationOrder.collapsedSectionsKey, account: state.disclosureAccount))
     pinLimitReached = state.pinnedCount >= state.pinLimit
     _selection = selection
     _searchText = searchText
@@ -94,6 +101,7 @@ public struct SidebarView: View {
       #endif
       .pagePaletteActions { paletteControls.sidebarCommands }
       .onChange(of: state.display.show) { bulk.end() }
+      .onChange(of: state.disclosureAccount) { shownInProject = [:] }
       .onChange(of: expandedProjectIDs, initial: true) {
         actions.setOpenProjects?(expandedProjects)
       }
@@ -128,13 +136,13 @@ public struct SidebarView: View {
         sidebarTable(
           behavior: behavior,
           selection: Binding(get: { bulk.isActive ? nil : selection }, set: select),
-          gridsExpanded: $showsGrids,
+          gridsExpanded: expansion(of: "Grids"),
           sessionInputs: .init(
             state: state, selection: selection,
             actions: .init(actions),
             bulk: bulk, editingID: inlineEdit.session?.id, harness: harnessIcon, search: searchText)
         )
-        .onChange(of: state.list.sessions, expandNewPins)
+        .onChange(of: livePins, expandNewPins)
       } else {
         groupedList
       }
@@ -159,14 +167,27 @@ public struct SidebarView: View {
         if bulk.isActive || destination != nil || !drawnGroups.isHoldingBack { select(destination) }
       })
     return standardList(sections, listed: listed)
-      .onChange(of: sections.first(where: \.isPinned)?.sessions.map(\.id) ?? []) { old, new in
-        // A new pin opens Pinned, so it can't hide in a collapsed section.
-        if SidebarBehavior.addsPin(old, new), !expansion(of: "Pinned").wrappedValue {
-          expansion(of: "Pinned").wrappedValue = true
-        }
-      }
+      .onChange(of: livePins, expandNewPins)
       // After the update that drew them, so a selection that waited on a new group is told late.
       .task(id: groups.all) { drawnGroups.settle(groups.all) }
+  }
+
+  private struct PinSnapshot: Equatable {
+    var account: String?
+    var sessions: [SessionSummary]
+  }
+
+  private var livePins: PinSnapshot {
+    let live = state.list.phase == .loaded && state.savedListNotice == nil
+    return PinSnapshot(account: state.disclosureAccount, sessions: live ? state.list.sessions : [])
+  }
+
+  private func expandNewPins(from previous: PinSnapshot, to current: PinSnapshot) {
+    let pinned = expansion(of: "Pinned")
+    guard !pinned.wrappedValue, previous.account == current.account,
+      SidebarBehavior.addsPin(previous.sessions, current.sessions)
+    else { return }
+    pinned.wrappedValue = true
   }
 
   func select(_ destination: SidebarDestination?) {
@@ -293,7 +314,7 @@ extension SidebarView {
     }
     let pages = ProjectFolderPages(
       project: project, sessions: sessions, paging: state.paging,
-      shown: shownInProject[project.id], selection: selection,
+      shown: shownInProject[project.id], selection: selection, account: state.disclosureAccount,
       load: actions.loadProjectPage, setShown: { shownInProject[project.id] = $0 })
     let layout = familyLayout(
       expanded ? sessions : [], listedCount: pages.visibleCount, scope: .project(project.id))

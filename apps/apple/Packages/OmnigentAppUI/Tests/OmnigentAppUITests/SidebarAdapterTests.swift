@@ -188,22 +188,20 @@ extension SidebarAdapterTests {
         .map(\.environment) == [.remote])
   }
 
-  /// Whether the row of a session on host `sbx`, its runner connected, says its sandbox is
-  /// alive once `adjust` changes it. `environments` is the host list, empty until it is read.
-  private func hasLiveSandbox(
+  /// A row on the test sandbox's host, with the given host and runner signals.
+  private func sandboxRow(
     status: OmnigentCoreFFI.SessionListStatus = .idle,
     environments: [String: SessionEnvironment] = [
       "sbx": .sandbox(label: "Modal Sandbox"), "mac": .thisMachine,
     ],
     _ adjust: (inout OmnigentCoreFFI.SessionConfiguration) -> Void = { _ in }
-  ) -> Bool {
+  ) -> SessionRowInfo {
     var configuration = ConversationFixtures.configuration(harness: "codex-native")
     configuration.hostId = "sbx"
     adjust(&configuration)
     return SidebarAdapter.rowInfo(
       ConversationFixtures.summary("conv", status: status, configuration: configuration),
-      isOwned: true, environments: environments
-    ).hasLiveSandbox
+      isOwned: true, environments: environments)
   }
 
   /// Unbound, as before the sandbox's host is up, with a launch at `stage`.
@@ -225,29 +223,41 @@ extension SidebarAdapterTests {
   @Test("Row info says whether the session's own sandbox is alive, from the list alone")
   func rowSandboxLiveness() {
     // Its runner connected, or the sandbox up with its agent asleep.
-    let agentAsleep = hasLiveSandbox { $0.runnerOnline = false }
-    #expect(hasLiveSandbox())
-    #expect(agentAsleep)
+    let agentAsleep = sandboxRow { $0.runnerOnline = false }
+    #expect(sandboxRow().hasLiveSandbox)
+    #expect(agentAsleep.hasLiveSandbox)
+    #expect(!agentAsleep.isSandboxOff)
     // Stopped or not reported, it rests; a turn under way wakes it.
     let stopped: (inout OmnigentCoreFFI.SessionConfiguration) -> Void = {
       $0.hostOnline = false
       $0.runnerOnline = false
     }
-    #expect(!hasLiveSandbox(stopped))
-    #expect(hasLiveSandbox(status: .running, stopped))
-    let unreported = hasLiveSandbox {
+    let offline = sandboxRow(stopped)
+    #expect(!offline.hasLiveSandbox)
+    #expect(offline.isSandboxOff && offline.isDisconnected)
+    let resumable = sandboxRow {
+      stopped(&$0)
+      $0.hostResumable = true
+    }
+    #expect(resumable.isSandboxOff && !resumable.isDisconnected)
+    #expect(sandboxRow(status: .running, stopped).hasLiveSandbox)
+    let unreported = sandboxRow {
       $0.hostOnline = nil
       $0.runnerOnline = nil
     }
-    #expect(!unreported)
+    #expect(!unreported.hasLiveSandbox && !unreported.isSandboxOff)
     // A launch under way or waiting on the user is alive; a failed one is not.
-    #expect(hasLiveSandbox(launched(.provisioning)))
-    #expect(hasLiveSandbox(launched(.actionRequired)))
-    #expect(!hasLiveSandbox(launched(.failed)))
+    #expect(sandboxRow(launched(.provisioning)).hasLiveSandbox)
+    #expect(sandboxRow(launched(.actionRequired)).hasLiveSandbox)
+    let failed = sandboxRow(launched(.failed))
+    #expect(!failed.hasLiveSandbox && !failed.isSandboxOff)
     // A machine, an unread host list and no configuration have none.
-    let onMachine = hasLiveSandbox { $0.hostId = "mac" }
-    #expect(!onMachine)
-    #expect(!hasLiveSandbox(environments: [:]))
+    let onMachine = sandboxRow {
+      stopped(&$0)
+      $0.hostId = "mac"
+    }
+    #expect(onMachine.isDisconnected && !onMachine.isSandboxOff && !onMachine.hasLiveSandbox)
+    #expect(!sandboxRow(environments: [:]).hasLiveSandbox)
     #expect(!SidebarAdapter.rowInfo(session("s"), isOwned: true).hasLiveSandbox)
   }
 

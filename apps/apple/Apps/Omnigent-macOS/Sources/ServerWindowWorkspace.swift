@@ -11,11 +11,16 @@ final class ServerWindowWorkspace {
   @ObservationIgnored let tabRestoration = WindowTabRestoration()
   @ObservationIgnored var attached = false
   let composerFocus = MacWorkspaceComposerFocus()
+  let sidebarVisibility: WindowSidebarVisibility
   var session: ServerSession?
   var selection: SidebarDestination?
   let settings = SettingsNavigator()
   let generalSettings = MacGeneralSettingsRetention()
   var showsCoreDebug = false
+
+  init(defaults: UserDefaults) {
+    sidebarVisibility = WindowSidebarVisibility(defaults: defaults)
+  }
 
   func restorePage(_ saved: SidebarDestination?) {
     session?.restoreTabPage(saved, current: selection) { selection = $0 }

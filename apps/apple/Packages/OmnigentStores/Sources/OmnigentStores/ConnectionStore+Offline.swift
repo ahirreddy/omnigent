@@ -22,8 +22,19 @@ extension ConnectionStore {
     connectedServer?.baseUrl ?? offlineServerURL ?? savedListServerURL
   }
 
+  /// The connected account or the verified owner of the saved list currently on screen.
+  public var sessionListAccountID: String? {
+    if let connectedServer { return connectedServer.accountId }
+    guard let server = savedListServerURL, server == shownServerURL, let viewer = savedListViewerID
+    else { return nil }
+    return "\(server)\n\(viewer)"
+  }
+
   func offlineChanged(_ serverURL: String?) {
-    if serverURL != offlineServerURL { offlineServerURL = serverURL }
+    if serverURL != offlineServerURL {
+      offlineServerURL = serverURL
+      sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
+    }
     // The saved list belonged to the offline view; a sign-in screen starts without it.
     if serverURL == nil, !showsSessions { sessionList.clear() }
   }
@@ -32,6 +43,7 @@ extension ConnectionStore {
     if serverURL != savedListServerURL { savedListServerURL = serverURL }
     let savedViewer = serverURL == nil ? nil : viewerID
     if savedViewer != savedListViewerID { savedListViewerID = savedViewer }
+    sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
     // The account the list was saved for owns its folders' rows until a connect confirms one.
     if serverURL != nil, let viewerID, !isSignedIn, sessionList.viewerID != viewerID {
       sessionList.viewerID = viewerID

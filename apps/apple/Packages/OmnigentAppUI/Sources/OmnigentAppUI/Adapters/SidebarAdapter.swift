@@ -16,9 +16,7 @@ enum SidebarAdapter {
     }
   }
 
-  /// The sidebar's view state. It reads the list's rows and marks without observing them
-  /// (`SessionListStore.contents`): a view that draws from it reads `placementRevision`, and
-  /// each row reads its own session through ``live(_:)``.
+  /// The list observes placement changes. Each row observes its own session through ``live(_:)``.
   /// - Parameters:
   ///   - list: The session list.
   ///   - display: The user's display options.
@@ -276,8 +274,10 @@ extension SidebarAdapter {
     info.runsOnHost = configuration?.hostId != nil
     info.pullRequest = session.pullRequest.map(pullRequest)
     info.pullRequestsSynced = session.pullRequestsSynced
-    info.hasLiveSandbox = SandboxAdapter.isAlive(
-      session, environments: environments, lookup: lookup)
+    if let phase = SandboxAdapter.phase(session, environments: environments, lookup: lookup) {
+      info.hasLiveSandbox = SandboxAdapter.isAlive(phase)
+      info.isSandboxOff = phase == .asleep || phase == .offline
+    }
     if let launch = SandboxAdapter.launchNote(configuration?.sandboxLaunch) {
       // A sandbox on its way, or one that never came up, is neither local nor just disconnected.
       info.environment = launch.label

@@ -49,8 +49,10 @@ private struct SidebarSelectionModifier: ViewModifier {
   @ViewBuilder func body(content: Content) -> some View {
     #if os(macOS)
       if isAppKitSidebarList {
-        content.frame(maxWidth: .infinity, alignment: .leading)
-          .background { fill }
+        content.padding(.horizontal, SidebarBoxMetrics.padding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          // The table host already insets content; paint from the same bounds as its native cells.
+          .background { fill.padding(.horizontal, -Theme.Spacing.medium) }
           .onHover { isHovered = $0 }
       } else {
         content

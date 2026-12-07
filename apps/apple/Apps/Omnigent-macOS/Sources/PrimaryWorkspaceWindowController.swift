@@ -1,6 +1,7 @@
 import AppKit
 import OmnigentDesktop
 import OmnigentPlatform
+import OmnigentUIComponents
 import SwiftUI
 
 /// An independently restorable workspace opened from File or a routed request.
@@ -10,15 +11,18 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
 {
   static weak var restorationDelegate: OmnigentMacAppDelegate?
   private let binding: WindowBinding
+  private let sidebarVisibility: WindowSidebarVisibility
   var workspaceCommandValues: FocusedValues? { binding.commands }
   var didClose: (() -> Void)?
 
   init(
     id: ServerWindowID, registry: ServerWindowRegistry, restoring: Bool,
+    sidebarVisibility: WindowSidebarVisibility,
     root: @escaping (Binding<ServerWindowID>) -> ServerWindowRoot
   ) {
     let binding = WindowBinding(id)
     self.binding = binding
+    self.sidebarVisibility = sidebarVisibility
     let size = ServerWindowMetrics.defaultSize
     let window = NSWindow(
       contentRect: NSRect(origin: .zero, size: size),
@@ -41,6 +45,7 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     super.init(window: window)
     window.delegate = self
     binding.window = window
+    sidebarVisibility.didChange = { [weak window] in window?.invalidateRestorableState() }
   }
 
   @available(*, unavailable)
@@ -50,9 +55,11 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
 
   func window(_ window: NSWindow, willEncodeRestorableState state: NSCoder) {
     if let url = binding.id.serverURL { state.encode(url.absoluteString, forKey: Self.serverKey) }
+    state.encode(sidebarVisibility.isHidden, forKey: Self.sidebarKey)
   }
 
   private static let serverKey = "serverURL"
+  private static let sidebarKey = "sidebarHidden"
 
   @Observable fileprivate final class WindowBinding {
     var id: ServerWindowID {
@@ -82,7 +89,14 @@ extension PrimaryWorkspaceWindowController: NSWindowRestoration {
       completionHandler(nil, nil)
       return
     }
-    completionHandler(restorationDelegate.primaryWorkspace(id, restoring: true).window, nil)
+    let owner = restorationDelegate.primaryWorkspace(id, restoredState: state)
+    completionHandler(owner.window, nil)
+  }
+
+  static func restoreSidebar(_ visibility: WindowSidebarVisibility, from state: NSCoder) {
+    if state.containsValue(forKey: sidebarKey) {
+      visibility.restore(isHidden: state.decodeBool(forKey: sidebarKey))
+    }
   }
 
   static func restoredID(_ identifier: NSUserInterfaceItemIdentifier, state: NSCoder)

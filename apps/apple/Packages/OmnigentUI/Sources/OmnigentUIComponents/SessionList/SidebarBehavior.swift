@@ -1,6 +1,12 @@
 import Observation
 import SwiftUI
 
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 /// The web sidebar's behavior beyond its saved choices: every section opens while searching
 /// (the user can still collapse one for that search), and rows hold still while the pointer is
 /// over the list, so a session that updates doesn't jump out from under it.
@@ -51,9 +57,14 @@ final class SidebarBehavior {
     return pinned + rest.map(\.element)
   }
 
-  /// Whether `new` pins a session `old` didn't, so the Pinned section should open.
-  nonisolated static func addsPin(_ old: [String], _ new: [String]) -> Bool {
-    !Set(new).subtracting(old).isEmpty
+  /// A loaded session became pinned. Discovering an existing pin during a list load keeps
+  /// the user's disclosure choice.
+  nonisolated static func addsPin(_ old: [SessionSummary], _ new: [SessionSummary]) -> Bool {
+    guard !old.isEmpty else { return false }
+    let previous = SidebarFamilies.Index(old)
+    return SidebarFamilies.pinnedIDs(new).contains {
+      previous.loaded[$0] != nil && !previous.pinnedIDs.contains($0)
+    }
   }
 }
 
@@ -65,7 +76,20 @@ nonisolated enum SidebarMarker: Hashable {
   case background
   case failed
   case disconnected
+  case sandboxOff
   case unread
+
+  static let disconnectedSymbol = "bolt.horizontal.circle"
+
+  @MainActor
+  func disconnectedTint(contrast: ColorSchemeContrast) -> Color {
+    let quiet = self == .sandboxOff && contrast != .increased
+    #if os(macOS)
+      return Color(nsColor: quiet ? .tertiaryLabelColor : .secondaryLabelColor)
+    #else
+      return Color(uiColor: quiet ? .tertiaryLabel : .secondaryLabel)
+    #endif
+  }
 
   static func work(backgroundOnly: Bool, unread: Bool) -> Self {
     guard backgroundOnly else { return .working }
@@ -97,7 +121,7 @@ nonisolated enum SidebarMarker: Hashable {
     case .working: "Running"
     case .background: "Working in the background"
     case .failed: "Failed"
-    case .disconnected: "Disconnected"
+    case .disconnected, .sandboxOff: "Disconnected"
     case .unread: "Unread"
     }
   }
@@ -178,6 +202,7 @@ struct SidebarMarkerView: View {
   var isInButton = false
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     let label = marker.accessibilityText
@@ -202,10 +227,10 @@ struct SidebarMarkerView: View {
       Image(systemName: "exclamationmark.circle")
         .foregroundStyle(Theme.failure)
         .accessibilityLabel(label)
-    case .disconnected:
-      Image(systemName: "bolt.horizontal.circle")
+    case .disconnected, .sandboxOff:
+      Image(systemName: SidebarMarker.disconnectedSymbol)
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(marker.disconnectedTint(contrast: contrast))
         .accessibilityLabel(label)
     case .unread:
       Circle().fill(Theme.unread).frame(width: 6, height: 6)

@@ -8,11 +8,9 @@ public import SwiftUI
 
 /// The signed-in server's adaptive sidebar, detail and inspector.
 ///
-/// Tabs are scoped per session (``SessionTabGroups``): selecting a session in the sidebar shows its
-/// tabs (primary chat, side chats, terminals, browser pages) in the strip, as it left them, and a
-/// session-less page (New Session, Inbox, Canvas, Automations, Usage) at full size without a
-/// strip. The recently shown sessions' conversations, terminals and workspaces stay open; the
-/// core is told which session's chat is visible for notifications and the badge.
+/// Each selected session restores its tabs (``SessionTabGroups``). Session-less pages fill the
+/// detail without a strip. Recent sessions stay open, and the visible chat is reported to the
+/// core for notifications and the badge.
 public struct ConnectedServerView: View {
   let session: ServerSession
   /// What the detail shows. The window's body never reads it: a body that does runs again each
@@ -22,6 +20,7 @@ public struct ConnectedServerView: View {
   private let opener: ExternalURLOpener
   let openInNewWindow: (@MainActor (String) -> Void)?
   private let tabContext: TabWindowContext
+  @Environment(\.windowSidebarVisibility) private var windowSidebarVisibility
   let serverSwitching: ServerSwitching?
 
   @State private var sidebar = SidebarModel()
@@ -94,7 +93,7 @@ public struct ConnectedServerView: View {
     // routing inputs until the window itself changes.
     AppShell(
       sidebar: { sidebarState }, selection: selectionBinding, searchText: { searchBinding },
-      actions: sidebarActions, tabs: strip(of: tabs),
+      actions: sidebarActions, tabs: strip(of: tabs), sidebarVisibility: windowSidebarVisibility,
       detail: {
         ObservationScope("detail") {
           tabDetail(pages)
@@ -179,7 +178,8 @@ public struct ConnectedServerView: View {
       servers: serverSwitching?.choices ?? [], hasProjectDirectory: hingePosture != .unavailable)
     applyGrids(to: &state)
     state.undo = sidebar.undo?.banner ?? savedViewUndo
-    state.collapsedFamilies = sidebar.collapsedFamilies
+    state.disclosureAccount = connection.sessionListAccountID ?? connection.shownServerURL ?? ""
+    state.collapsedFamilies = collapsedFamilies
     state = SidebarNestedDraftRows.applied(
       to: state, creation: connection.creationStore, list: connection.sessionList)
     SidebarAdapter.applyOfferedPages(connection, to: &state)

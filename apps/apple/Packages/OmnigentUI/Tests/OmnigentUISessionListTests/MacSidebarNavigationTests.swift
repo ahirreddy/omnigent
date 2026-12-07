@@ -368,7 +368,7 @@
           && reopened.item(named: "Clear Filters")?.isEnabled == false)
     }
 
-    private func runItem(_ title: String, in menu: NSMenu) throws {
+    func runItem(_ title: String, in menu: NSMenu) throws {
       let item = try #require(menu.item(named: title))
       let parent = try #require(unsafe item.menu)
       #expect(item.isEnabled)

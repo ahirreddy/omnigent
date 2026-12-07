@@ -183,8 +183,14 @@ struct SidebarInteractionTests {
       sessions[0], SessionSummary(id: "n", title: "n"), sessions[3], sessions[1], sessions[2],
     ]
     #expect(SidebarBehavior.holding(live, order: order).map(\.id) == ["p", "n", "a", "b", "c"])
-    #expect(SidebarBehavior.addsPin(["p"], ["p", "a"]))
-    #expect(!SidebarBehavior.addsPin(["p", "a"], ["a"]))
+    let loose = SessionSummary(id: "a", title: "A")
+    var pinned = loose
+    pinned.isPinned = true
+    #expect(SidebarBehavior.addsPin([loose], [pinned]))
+    #expect(!SidebarBehavior.addsPin([pinned], [loose]))
+    #expect(!SidebarBehavior.addsPin([], [pinned]))
+    let other = SessionSummary(id: "b", title: "B")
+    #expect(!SidebarBehavior.addsPin([other], [other, pinned]))
   }
 
   @Test(

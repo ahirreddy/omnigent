@@ -155,8 +155,7 @@ nonisolated enum SidebarFamilies {
   }
 }
 
-/// Where a family is collapsed: each section and folder has its own, kept in memory only, as
-/// the web keeps them for the tab's life.
+/// Where a family is collapsed. Each section and folder keeps an independent disclosure.
 nonisolated public struct SidebarFamilyScope: Hashable, Sendable {
   private let name: String
 

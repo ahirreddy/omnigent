@@ -115,7 +115,7 @@
 
     func draw(in bounds: CGRect, box: SidebarBoxPart?, indent: CGFloat) {
       guard selection != nil || hover != nil else { return }
-      let inset = 2 * Theme.Spacing.medium
+      let inset = SidebarBoxMetrics.rowInset
       let top = box?.opens == true ? SidebarBoxMetrics.padding + SidebarBoxMetrics.gap : 1
       let bottom = box?.closes == true ? SidebarBoxMetrics.padding + SidebarBoxMetrics.gap : 1
       let rect = CGRect(

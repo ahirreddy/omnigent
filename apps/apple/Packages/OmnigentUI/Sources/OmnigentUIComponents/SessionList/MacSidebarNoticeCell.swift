@@ -87,9 +87,10 @@
       super.layout()
       guard let rendered else { return }
       let rtl = rendered.direction == .rightToLeft
-      let trailing = Theme.Spacing.medium
+      let trailing =
+        rendered.notice == .noProjects ? Theme.Spacing.medium : SidebarBoxMetrics.contentInset
       let leading =
-        rendered.notice == .noProjects ? trailing : SessionFamilyMetrics.folderNoteIndent
+        rendered.notice == .noProjects ? trailing : trailing + SessionFamilyMetrics.folderNoteIndent
       if rendered.notice == .loadingSessions, let progress {
         progress.setFrameOrigin(
           NSPoint(

@@ -25,14 +25,17 @@
 
     /// A resize and the toggle's animated update in one layout pass makes the window run away.
     @Test("No layout is left waiting for the next pass when the toggle returns")
-    func layoutSettlesAroundToggle() {
+    func layoutSettlesAroundToggle() throws {
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let saved = WindowSidebarVisibility(defaults: defaults)
       let toggle = SidebarToggle()
       let shell = AppShell(
-        sidebar: SidebarSamples.empty, selection: .constant(nil), searchText: .constant(""),
-        actions: SidebarActions(sessions: SessionListActions())
-      ) { _ in
-        Color.red
-      }
+        sidebar: { SidebarSamples.empty }, selection: .constant(nil), searchText: { .constant("") },
+        actions: SidebarActions(sessions: SessionListActions()), sidebarVisibility: saved,
+        detail: { Color.red }
+      )
       .environment(\.sidebarToggle, toggle)
       // A plain window, so it isn't key: the toggle has to reach a window in the background too.
       NSApplication.shared.setActivationPolicy(.accessory)
@@ -65,6 +68,16 @@
       toggle()
       #expect(!host.needsLayout)
       #expect(untouched.needsLayout)
+      #expect(saved.isHidden)
+      let newWindow = WindowSidebarVisibility(defaults: defaults)
+      let restoredColumns = ShellColumns(launchingWith: newWindow)
+      #expect(
+        restoredColumns.visibility == .detailOnly && restoredColumns.stripSpace.isSidebarHidden)
+      newWindow.restore(isHidden: false)
+      #expect(!newWindow.isHidden && saved.isHidden)
+      #expect(WindowSidebarVisibility(defaults: defaults).isHidden)
+      toggle()
+      #expect(!WindowSidebarVisibility(defaults: defaults).isHidden)
     }
   }
 #endif

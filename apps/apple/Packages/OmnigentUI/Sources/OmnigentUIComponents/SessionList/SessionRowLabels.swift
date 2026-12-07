@@ -49,9 +49,7 @@ extension SessionRow {
   @ViewBuilder var quietTrailing: some View {
     switch quietIndicator {
     case .disconnected:
-      Image(systemName: "bolt.horizontal.circle")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      SidebarMarkerView(marker: info.disconnectedMarker)
         .help(info.disconnectedLabel)
         .accessibilityLabel(info.disconnectedLabel)
     case .unread:

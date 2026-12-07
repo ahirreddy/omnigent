@@ -1,4 +1,5 @@
 import OmnigentCoreFFI
+import OmnigentTestSupport
 import Testing
 
 @testable import OmnigentStores
@@ -56,6 +57,29 @@ struct SessionListPagingTests {
     #expect(store.projects == [alpha])
     #expect(store.projectSortMode == .manual)
     #expect(store.projectsError == nil)
+  }
+
+  @Test("a saved account restores its folder subscriptions before rows arrive")
+  func restoredFolderSubscription() throws {
+    let store = try disconnectedStore(RouteServer())
+    let paging = store.sessionList.paging
+    let url = "https://example.test"
+    let account = "\(url)\nviewer"
+    paging.savedOpenFolders = { $0 == account ? ["runs"] : [] }
+    store.apply(.savedListShown(serverUrl: url, viewerId: nil))
+    #expect(store.sessionListAccountID == nil)
+    store.apply(.savedListShown(serverUrl: url, viewerId: "viewer"))
+    #expect(paging.openFolderIDs == ["runs"])
+    paging.setOpenFolders(["work"])
+    let server = ConnectedServer(
+      baseUrl: url, serverName: nil, userId: "viewer", accountId: account, mode: .accounts)
+    store.apply(.connectionChanged(phase: .connected(server: server)))
+    #expect(paging.openFolderIDs == ["work"], "the live list confirms the cached owner")
+    store.apply(.savedListShown(serverUrl: nil, viewerId: nil))
+    store.apply(.connectionChanged(phase: .disconnected))
+    #expect(paging.openFolderIDs.isEmpty)
+    store.apply(.savedListShown(serverUrl: url, viewerId: "another-viewer"))
+    #expect(paging.openFolderIDs.isEmpty)
   }
 
   @Test("without a core, Load more and a folder read do nothing")

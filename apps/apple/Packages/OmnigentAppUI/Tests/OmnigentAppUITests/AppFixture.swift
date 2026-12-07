@@ -227,9 +227,10 @@ func signedInSession(_ server: AppServer) async throws -> ServerSession {
 func connectedView(
   _ session: ServerSession, _ selection: WindowSelection,
   opener: ExternalURLOpener = ExternalURLOpener { _ in true },
-  serverSwitching: ServerSwitching? = nil, openInNewWindow: (@MainActor (String) -> Void)? = nil
+  serverSwitching: ServerSwitching? = nil, openInNewWindow: (@MainActor (String) -> Void)? = nil,
+  sidebar: SidebarModel = SidebarModel()
 ) -> ConnectedServerView {
   ConnectedServerView(
-    session: session, selection: selection.binding, sidebar: SidebarModel(), opener: opener,
+    session: session, selection: selection.binding, sidebar: sidebar, opener: opener,
     openInNewWindow: openInNewWindow, serverSwitching: serverSwitching)
 }

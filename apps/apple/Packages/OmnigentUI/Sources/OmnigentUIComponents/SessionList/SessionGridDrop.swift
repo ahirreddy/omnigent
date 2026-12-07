@@ -178,7 +178,7 @@ private struct GridDropDelegate: DropDelegate {
 extension SidebarView {
   @ViewBuilder var gridSection: some View {
     if !state.grids.isEmpty {
-      Section("Grids") {
+      Section("Grids", isExpanded: expansion(of: "Grids")) {
         ForEach(state.grids) { grid in
           gridRow(grid)
         }

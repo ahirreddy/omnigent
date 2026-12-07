@@ -31,6 +31,7 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
 final class AppServices {
   /// The desktop shell services, owned by the app delegate.
   let desktop: DesktopController
+  private let defaults: UserDefaults
   /// Sharing continues when the Phone settings pane closes.
   let phoneRelay = MacPhoneRelay()
   /// The app log. Every shell issue lands here.
@@ -130,6 +131,7 @@ final class AppServices {
     self.flushDrafts = flushDrafts
     self.notificationPermission = notificationPermission ?? desktop.notifications
     logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "ai.omnigent.mac", category: "app")
+    self.defaults = defaults
     recentServers = RecentServers(defaults: defaults)
     browserProvider = AppEdition.makeBrowserProvider(browserDirectory: browserDirectory)
     browserPreferences = BrowserPreferences(defaults: defaults, provider: browserProvider)
@@ -181,7 +183,7 @@ final class AppServices {
 
   func workspace(for instance: UUID) -> ServerWindowWorkspace {
     if let owned = windowWorkspaces[instance] { return owned }
-    let owned = ServerWindowWorkspace()
+    let owned = ServerWindowWorkspace(defaults: defaults)
     windowWorkspaces[instance] = owned
     return owned
   }

@@ -7,6 +7,8 @@
     private let activity = MacSidebarSessionActivity()
     private let disclosure = MacSidebarHeadingButton()
     private var controls: [MacSidebarHeadingButton] = []
+    private var overflow: MacSidebarHeadingButton?
+    private var inlineCount: Int?
     private var source: MacSidebarHeadingSource?
     private var environment = EnvironmentValues()
     private let observation = SidebarHiddenActivity()
@@ -44,6 +46,8 @@
       source = next
       self.environment = environment
       if name.stringValue != next.title { name.stringValue = next.title }
+      let alignment: NSTextAlignment = environment.layoutDirection == .rightToLeft ? .right : .left
+      if name.alignment != alignment { name.alignment = alignment }
       name.textColor = NSColor(Theme.mutedText.resolve(in: environment))
       let font = NSFont.systemFont(
         ofSize: fontSize, weight: environment.legibilityWeight == .bold ? .semibold : .medium)
@@ -52,6 +56,12 @@
         invalidateIntrinsicContentSize()
       }
       setAccessibilityLabel(next.title)
+      configureControls(next)
+      updateMarker()
+      needsLayout = true
+    }
+
+    private func configureControls(_ next: MacSidebarHeadingSource) {
       while controls.count < next.controls.count {
         let control = MacSidebarHeadingButton()
         controls.append(control)
@@ -63,9 +73,8 @@
       }
       disclosure.show(next.disclosure, environment: environment)
       disclosure.setAccessibilityExpanded(next.expanded)
-      setAccessibilityChildren(controls + [disclosure])
-      updateMarker()
-      needsLayout = true
+      if next.controls.count > 1 { configureOverflow(for: next.title) }
+      inlineCount = nil
     }
 
     private func updateMarker() {
@@ -106,30 +115,83 @@
       observation.startIfNeeded()
       let inset = Theme.Spacing.medium
       let buttonWidth = max(Theme.Control.target, ceil(name.intrinsicContentSize.height))
-      let gap = Theme.Spacing.small
+      let gap = Theme.Spacing.tiny
       let rtl = environment.layoutDirection == .rightToLeft
       func slot(_ leading: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
         CGRect(
           x: rtl ? bounds.width - leading - width : leading, y: floor(bounds.midY - height / 2),
           width: width, height: height)
       }
-      let trailing = max(inset, bounds.width - inset - buttonWidth)
+      var trailing = max(inset, bounds.width - inset - buttonWidth)
       disclosure.frame = slot(trailing, width: buttonWidth, height: bounds.height)
       let mark = activity.isHidden ? CGSize.zero : activity.idealSize
-      let available = trailing - inset - gap - CGFloat(controls.count) * (buttonWidth + gap)
-      let width = min(
-        ceil(name.intrinsicContentSize.width),
-        max(0, available - (mark.width > 0 ? mark.width + gap : 0)))
+      let markRoom = mark.width > 0 ? mark.width + Theme.Spacing.extraSmall : 0
+      // A truncating NSTextField also needs the two-point drawing inset on both ends.
+      let titleWidth = ceil(name.intrinsicContentSize.width) + 4
+      let room = trailing - inset - Theme.Spacing.extraSmall - titleWidth - markRoom
+      let capacity = max(1, Int(floor(room / (buttonWidth + gap))))
+      let count = controls.count <= capacity ? controls.count : capacity - 1
+      updateControls(inline: count)
+      if let overflow, !overflow.isHidden {
+        trailing -= gap + buttonWidth
+        overflow.frame = slot(trailing, width: buttonWidth, height: bounds.height)
+      }
+      for button in controls.prefix(count).reversed() {
+        trailing -= gap + buttonWidth
+        button.frame = slot(trailing, width: buttonWidth, height: bounds.height)
+      }
+      let width = max(0, trailing - inset - Theme.Spacing.extraSmall - markRoom)
       name.frame = slot(inset, width: width, height: ceil(name.intrinsicContentSize.height))
-      var leading = inset + width + gap
       if !activity.isHidden {
+        let leading = inset + min(titleWidth, width) + Theme.Spacing.extraSmall
         activity.frame = slot(leading, width: mark.width, height: mark.height)
-        leading += mark.width + gap
       }
-      for button in controls {
-        button.frame = slot(leading, width: buttonWidth, height: bounds.height)
-        leading += buttonWidth + gap
+    }
+
+    private func configureOverflow(for section: String) {
+      let button = overflow ?? MacSidebarHeadingButton()
+      if overflow == nil {
+        overflow = button
+        addSubview(button)
       }
+      let title = String(localized: "\(section) actions", locale: environment.locale)
+      button.show(
+        .init(
+          id: "sidebar-more-\(section)", title: title, symbol: "ellipsis",
+          menu: { [weak self] locale in
+            let menu = NSMenu.sidebarMenu(title)
+            self?.addOverflowItems(to: menu, locale: locale)
+            return menu
+          }),
+        environment: environment)
+    }
+
+    private func addOverflowItems(to menu: NSMenu, locale: Locale) {
+      guard let source, let inlineCount else { return }
+      for control in source.controls.dropFirst(inlineCount) {
+        if let submenu = control.menu?(locale) {
+          let item = menu.addItem(withTitle: control.title, action: nil, keyEquivalent: "")
+          submenu.title = control.title
+          item.submenu = submenu
+          item.setAccessibilityIdentifier(control.id)
+        } else if let press = control.press {
+          menu.sidebarAction(control.title, symbol: control.symbol, identifier: control.id) {
+            press()
+          }
+        }
+      }
+    }
+
+    private func updateControls(inline count: Int) {
+      guard count != inlineCount else { return }
+      inlineCount = count
+      for (index, control) in controls.enumerated() { control.isHidden = index >= count }
+      var children = Array(controls.prefix(count))
+      if let overflow {
+        overflow.isHidden = count == controls.count
+        if !overflow.isHidden { children.append(overflow) }
+      }
+      setAccessibilityChildren(children + [disclosure])
     }
 
     private func setTargeted(_ value: Bool) {

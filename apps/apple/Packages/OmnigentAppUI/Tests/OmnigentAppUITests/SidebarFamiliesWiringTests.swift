@@ -91,19 +91,34 @@ struct SidebarFamiliesWiringTests {
   func collapsedFamilySkipsMembers() async throws {
     let session = try await signedInSession(familyServer())
     let selection = WindowSelection(.session("conv_a"))
-    let view = connectedView(session, selection)
+    let defaults = try scratchDefaults()
+    func window() -> ConnectedServerView {
+      connectedView(
+        session, selection,
+        sidebar: SidebarModel(families: SidebarFamilyDisclosures(defaults: defaults)))
+    }
+    let view = window()
     view.navigation(from: "conv_a").nextSession?()
     #expect(selection.page == .session("conv_b"))
 
     let key = SidebarFamilyScope.section("Sessions").key(family: "conv_a")
     view.sidebarActions.setFamilyCollapsed?(key, true)
-    #expect(view.sidebarModel.collapsedFamilies == [key])
+    #expect(view.collapsedFamilies == [key])
     #expect(view.sidebarState.collapsedFamilies == [key])
     view.navigation(from: "conv_a").nextSession?()
     #expect(selection.page == .session("conv_c"))
 
-    view.sidebarActions.setFamilyCollapsed?(key, false)
-    #expect(view.sidebarState.collapsedFamilies.isEmpty)
+    let restored = window()
+    #expect(restored.sidebarState.collapsedFamilies == [key])
+    let pinned = SidebarFamilyScope.section("Pinned").key(family: "conv_a")
+    let filed = SidebarFamilyScope.project("work").key(family: "conv_a")
+    restored.sidebarActions.setFamilyCollapsed?(filed, true)
+    restored.sidebarActions.setFamilyCollapsed?(key, false)
+    let preferences = SidebarFamilyDisclosures(defaults: defaults)
+    #expect(preferences[session.connection.sessionListAccountID] == [filed])
+    #expect(!restored.sidebarState.collapsedFamilies.contains(pinned))
+    #expect(preferences["another-server\nviewer"].isEmpty)
+    #expect(preferences["server\nanother-viewer"].isEmpty)
   }
 
   @Test("A nested session's palette row names its project and the session it's nested under")

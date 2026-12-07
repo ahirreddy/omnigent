@@ -33,6 +33,7 @@ public final class ConnectionStore {
   /// The connection and sign-in phase, as the core reports it.
   public internal(set) var phase: ConnectionPhase = .disconnected {
     didSet {
+      sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
       if case .connected(let previous) = oldValue, oldValue != phase {
         if case .connected(let current) = phase, previous.accountId == current.accountId { return }
         signedInGeneration &+= 1

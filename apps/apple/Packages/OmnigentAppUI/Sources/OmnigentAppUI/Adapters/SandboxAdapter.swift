@@ -41,19 +41,13 @@ enum SandboxAdapter {
     return state
   }
 
-  /// Whether the sandbox a listed session runs in is launching, waking or up, from what the list
-  /// carries; `false` without one. A child session runs in its family's top session's sandbox.
-  /// - Parameters:
-  ///   - session: The session.
-  ///   - environments: Where a session on each host runs, as the host list says.
-  ///   - lookup: A listed session by id, for a child's parents.
-  /// - Returns: Whether its sandbox is alive.
-  static func isAlive(
+  /// The listed session's sandbox phase. A child inherits its top-level session's sandbox.
+  static func phase(
     _ session: OmnigentCoreFFI.SessionSummary, environments: [String: SessionEnvironment],
     lookup: (String) -> OmnigentCoreFFI.SessionSummary?
-  ) -> Bool {
+  ) -> SandboxPhase? {
     guard let top = familyTop(session, lookup: lookup), let configuration = top.configuration
-    else { return false }
+    else { return nil }
     let signals = SandboxSignals(
       launch: configuration.sandboxLaunch, profile: nil,
       hostSandbox: hostSandbox(configuration.hostId.flatMap { environments[$0] }),
@@ -61,7 +55,7 @@ enum SandboxAdapter {
       runnerOnline: configuration.runnerOnline, hostResumable: configuration.hostResumable,
       // Only the phase is read, and permissions do not change it.
       turnActive: top.status != .idle, canEdit: false, isOwner: false)
-    return sandboxState(signals: signals).map { isAlive($0.phase) } ?? false
+    return sandboxState(signals: signals)?.phase
   }
 
   /// The session at the top of `session`'s parent chain; `nil` when a parent is not listed.

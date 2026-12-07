@@ -38,6 +38,12 @@
       #expect(child.face.family.disclosure == nil && solo.face.family.branch == nil)
       #expect(
         child.face.labels.frame.minX == head.face.labels.frame.minX + SessionFamilyMetrics.step)
+      for face in [head.face, child.face] {
+        let content = face.bounds.insetBy(dx: SidebarBoxMetrics.contentInset, dy: 0)
+        for view in face.subviews where !view.isHidden && !view.frame.isEmpty {
+          #expect(view.frame.minX >= content.minX && view.frame.maxX <= content.maxX)
+        }
+      }
     }
 
     @Test("A collapsed automation folder keeps new runs hidden until opened")

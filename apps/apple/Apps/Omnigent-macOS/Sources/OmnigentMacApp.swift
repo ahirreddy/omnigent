@@ -135,12 +135,17 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     owner.window?.makeKeyAndOrderFront(nil)
   }
 
-  func primaryWorkspace(_ id: ServerWindowID, restoring: Bool = false)
+  func primaryWorkspace(_ id: ServerWindowID, restoredState: NSCoder? = nil)
     -> PrimaryWorkspaceWindowController
   {
     if let owner = primaryWindows[id.instance] { return owner }
+    let visibility = services.workspace(for: id.instance).sidebarVisibility
+    if let restoredState {
+      PrimaryWorkspaceWindowController.restoreSidebar(visibility, from: restoredState)
+    }
     let owner = PrimaryWorkspaceWindowController(
-      id: id, registry: desktop.registry, restoring: restoring
+      id: id, registry: desktop.registry, restoring: restoredState != nil,
+      sidebarVisibility: visibility
     ) { id in
       OmnigentMacApp.windowRoot(id, delegate: self)
     }

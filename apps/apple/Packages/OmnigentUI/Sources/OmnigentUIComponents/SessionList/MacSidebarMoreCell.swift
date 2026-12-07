@@ -90,8 +90,8 @@
     override func layout() {
       super.layout()
       observation.startIfNeeded(source?.projectID, in: self)
-      let leading = SessionFamilyMetrics.folderNoteIndent
-      let trailing = Theme.Spacing.medium
+      let trailing = SidebarBoxMetrics.contentInset
+      let leading = trailing + SessionFamilyMetrics.folderNoteIndent
       let mark = activity.isHidden ? CGSize.zero : activity.idealSize
       let rtl = userInterfaceLayoutDirection == .rightToLeft
       name.alignment = rtl ? .right : .left

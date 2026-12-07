@@ -50,6 +50,11 @@
       #expect(marker([summary("u", .unread)]) == .unread)
       #expect(marker([idle], unread: ["i"]) == .unread)
       #expect(marker([idle], info: ["i": SessionRowInfo(isDisconnected: true)]) == .disconnected)
+      var stopped = SessionRowInfo(isDisconnected: true)
+      stopped.isSandboxOff = true
+      #expect(marker([idle], info: ["i": stopped]) == .sandboxOff)
+      #expect(marker([failed], info: ["f": stopped]) == .failed)
+      #expect(marker([idle, summary("u", .unread)], info: ["i": stopped]) == .unread)
       #expect(marker([failed, idle]) == .failed)
       #expect(marker([needs, working, failed]) == .needsYou(requests: 1))
       #expect(marker([needs, summary("m", .needsYou)], counts: ["m": 3]) == .needsYou(requests: 4))
@@ -66,7 +71,7 @@
       var pictures: Set<Data> = []
       let markers: [SidebarMarker] = [
         .needsYou(requests: 1), .needsYou(requests: 3), .background, .failed, .disconnected,
-        .unread,
+        .sandboxOff, .unread,
       ]
       for marker in markers {
         let rendered = try RenderSupport.render(
@@ -75,6 +80,9 @@
         pictures.insert(try #require(rendered.image.representation(using: .png, properties: [:])))
       }
       #expect(pictures.count == markers.count)
+      #expect(
+        SidebarMarker.sandboxOff.disconnectedTint(contrast: .increased)
+          == SidebarMarker.disconnected.disconnectedTint(contrast: .increased))
       _ = try RenderSupport.render(
         SidebarMarkerView(marker: .working), width: 120, height: 30, scheme: .light,
         layout: .regular)

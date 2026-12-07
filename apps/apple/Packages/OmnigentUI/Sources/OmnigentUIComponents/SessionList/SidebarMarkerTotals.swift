@@ -1,3 +1,7 @@
+extension SessionRowInfo {
+  nonisolated var disconnectedMarker: SidebarMarker { isSandboxOff ? .sandboxOff : .disconnected }
+}
+
 extension SidebarMarker {
   nonisolated static func hidden(_ row: SidebarRowContent) -> Self? {
     if let marker = activity(
@@ -6,7 +10,7 @@ extension SidebarMarker {
     {
       return marker
     }
-    if row.info.isDisconnected { return .disconnected }
+    if row.info.isDisconnected { return row.info.disconnectedMarker }
     return row.session.attention == .unread || row.isUnread ? .unread : nil
   }
 }
@@ -27,7 +31,8 @@ nonisolated struct SidebarMarkerTotals {
 
   var strongest: SidebarMarker? {
     if requests > 0 { return .needsYou(requests: requests) }
-    return [SidebarMarker.working, .background, .failed, .disconnected, .unread].first {
+    return [SidebarMarker.working, .background, .failed, .disconnected, .unread, .sandboxOff].first
+    {
       counts[$0, default: 0] > 0
     }
   }

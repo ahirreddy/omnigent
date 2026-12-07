@@ -25,7 +25,7 @@
       }
       switch row.quietIndicator {
       case .unread: self.init(marker: .unread, in: values)
-      case .disconnected: self.init(marker: .disconnected, in: values)
+      case .disconnected: self.init(marker: row.info.disconnectedMarker, in: values)
       case .draft: self = .symbol("pencil", tint: nil)
       case .muted: self = .symbol("bell.slash", tint: nil)
       case .age: self = .age(RelativeTime.short(row.session.updatedDate, now: now))
@@ -54,8 +54,11 @@
       case .background: self = .symbol("terminal", tint: nil)
       case .failed: self = .symbol("exclamationmark.circle", tint: resolve(Theme.failure))
       case .unread: self = .unread(resolve(Theme.unread))
-      case .disconnected:
-        self = .symbol("bolt.horizontal.circle", tint: nil)
+      case .disconnected: self = .symbol(SidebarMarker.disconnectedSymbol, tint: nil)
+      case .sandboxOff:
+        self = .symbol(
+          SidebarMarker.disconnectedSymbol,
+          tint: marker.disconnectedTint(contrast: values.colorSchemeContrast).resolve(in: values))
       }
     }
   }

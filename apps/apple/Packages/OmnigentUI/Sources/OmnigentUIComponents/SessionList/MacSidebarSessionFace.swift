@@ -29,10 +29,22 @@
     private var hasAge = false
     private var markKey: AgentHarnessImageKey?
     private var tail: Tail?
-    private var unreadColor: NSColor?
+    private var tailColor: NSColor?
     private enum Tail: Equatable {
       case symbol(String)
       case unread, time, none
+
+      init(_ indicator: SessionQuietIndicator) {
+        self =
+          switch indicator {
+          case .disconnected: .symbol(SidebarMarker.disconnectedSymbol)
+          case .unread: .unread
+          case .draft: .symbol("pencil")
+          case .muted: .symbol("bell.slash")
+          case .age: .time
+          case .none: .none
+          }
+      }
     }
 
     override init(frame: NSRect) {
@@ -74,7 +86,7 @@
         info: row.info, isUnread: row.isUnread, requests: row.attention, details: row.details,
         projectName: row.project?.name, projectIcon: row.project?.icon, family: row.familyDetail,
         harness: row.harnessIcon, dark: environment.colorScheme == .dark,
-        scale: environment.displayScale,
+        scale: environment.displayScale, contrast: environment.colorSchemeContrast,
         unread: Theme.unread.resolve(in: environment), appearance: appearance)
       guard next != display else {
         if updatedAt != row.session.updatedAt || referenceDate != row.now { updateAge(row) }
@@ -151,19 +163,18 @@
     }
 
     private func updateTail(_ row: SessionRow, in environment: EnvironmentValues) {
-      let next: Tail =
+      let next = Tail(row.quietIndicator)
+      let color: NSColor? =
         switch row.quietIndicator {
-        case .disconnected: .symbol("bolt.horizontal.circle")
-        case .unread: .unread
-        case .draft: .symbol("pencil")
-        case .muted: .symbol("bell.slash")
-        case .age: .time
-        case .none: .none
+        case .unread: NSColor(Theme.unread.resolve(in: environment))
+        case .disconnected where row.info.isSandboxOff:
+          NSColor(
+            SidebarMarker.sandboxOff.disconnectedTint(contrast: environment.colorSchemeContrast))
+        default: nil
         }
-      let color: NSColor? = next == .unread ? NSColor(Theme.unread.resolve(in: environment)) : nil
-      guard next != tail || unreadColor != color else { return }
+      guard next != tail || tailColor != color else { return }
       tail = next
-      unreadColor = color
+      tailColor = color
       hasAge = next == .time
       age.isHidden = !hasAge
       switch next {
@@ -189,7 +200,7 @@
       highlight?.draw(in: bounds, box: projectBox, indent: family.indent)
       let turn =
         harness.isHidden ? labels.frame.minY + MacSessionRowTextView.titleHeight / 2 : bounds.midY
-      family.draw(in: bounds, inset: Theme.Spacing.medium, turn: turn)
+      family.draw(in: bounds, inset: SidebarBoxMetrics.contentInset, turn: turn)
       if let dropTarget {
         let outline = NSBezierPath(
           roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75),
@@ -206,7 +217,7 @@
 
     override func layout() {
       super.layout()
-      let inset = Theme.Spacing.medium
+      let inset = SidebarBoxMetrics.contentInset
       family.layout(in: bounds, inset: inset)
       var left = editing.placeCheck(
         at: inset + family.indent + SessionFamilyMetrics.lead, middle: bounds.midY)
@@ -275,6 +286,7 @@
       let harness: HarnessIconStyle
       let dark: Bool
       let scale: CGFloat
+      let contrast: ColorSchemeContrast
       let unread: Color
       let appearance: MacSidebarSessionActivity.Appearance?
     }

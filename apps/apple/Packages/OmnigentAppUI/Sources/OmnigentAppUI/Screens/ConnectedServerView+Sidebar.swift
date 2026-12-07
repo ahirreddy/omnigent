@@ -90,13 +90,17 @@ final class SidebarModel {
   /// The session a chat tab's menu is renaming.
   var renamingFromTab: OmnigentUIComponents.SessionSummary?
   var renameText = ""
-  /// Session families collapsed under their head, for this window's life (the web's tab).
-  var collapsedFamilies: Set<String> = []
+  /// Family disclosures shared by windows showing the same account.
+  let families: SidebarFamilyDisclosures
   /// The open Nests picker's search.
   var nestPicker: NestPickerFlow?
 
-  init(groupSorts: SidebarGroupSortStore = SidebarGroupSortStore()) {
+  init(
+    groupSorts: SidebarGroupSortStore = SidebarGroupSortStore(),
+    families: SidebarFamilyDisclosures = .shared
+  ) {
     self.groupSorts = groupSorts
+    self.families = families
   }
 
   /// Asks for a new title for a chat tab's session, as the session menu does.
@@ -121,6 +125,11 @@ extension ConnectedServerView {
   var searchBinding: Binding<String> {
     let list = connection.sessionList
     return Binding(get: { list.searchText }, set: { list.searchText = $0 })
+  }
+
+  var collapsedFamilies: Set<String> {
+    get { sidebarModel.families[connection.sessionListAccountID] }
+    nonmutating set { sidebarModel.families[connection.sessionListAccountID] = newValue }
   }
 
   var sidebarGroupingEnabled: Bool { connection.pages?.sidebarGroupingEnabled != false }
@@ -178,11 +187,12 @@ extension ConnectedServerView {
     actions.canMoveTogether = { sessions in
       sessionsCanMoveTogether(sessions: sessions.compactMap { list.session($0.id) })
     }
+    let account = connection.sessionListAccountID
     actions.setFamilyCollapsed = { key, collapsed in
       if collapsed {
-        model.collapsedFamilies.insert(key)
+        model.families[account].insert(key)
       } else {
-        model.collapsedFamilies.remove(key)
+        model.families[account].remove(key)
       }
     }
     actions.creatorLookup = SidebarAdapter.creatorLookup(connection)

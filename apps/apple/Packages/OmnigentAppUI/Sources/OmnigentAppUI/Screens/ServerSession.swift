@@ -74,8 +74,12 @@ public final class ServerSession {
       connection?.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
     }
     designOutbox = DesignRequestOutbox(connection: connection, storage: designOutboxStorage)
-    // Before the first connect, so the open folders load beside the list's first page.
-    connection.sessionList.paging.setOpenFolders(SidebarNavigationOrder.expandedProjects())
+    let paging = connection.sessionList.paging
+    paging.savedOpenFolders = { account in
+      SidebarNavigationOrder.adoptLegacyDisclosures(for: account)
+      return SidebarNavigationOrder.expandedProjects(account: account)
+    }
+    paging.restoreOpenFolders(for: connection.sessionListAccountID)
     signIn = SignInController(store: connection, opener: opener)
     // Remote tabs are offered once the server says so, unless a connector or default forces them.
     let forced = remoteBrowser != nil || RemoteBrowserAvailability.forced()

@@ -9,11 +9,37 @@ public enum SidebarNavigationOrder {
   /// Expanded project ids, newline-separated (the sidebar's `@AppStorage`).
   static let expandedProjectsKey = "omnigent:sidebar-expanded-projects"
 
+  nonisolated static func scoped(_ key: String, account: String?) -> String {
+    account.map { "\(key):\($0)" } ?? key
+  }
+
+  /// Adopts the old device-wide choices for the first identified workspace that opens them.
+  /// - Parameters:
+  ///   - account: The server and viewer restoring their sidebar.
+  ///   - defaults: The preference store.
+  @MainActor public static func adoptLegacyDisclosures(
+    for account: String, defaults: UserDefaults = .standard
+  ) {
+    let owner = "omnigent:sidebar-legacy-disclosure-account"
+    guard defaults.string(forKey: owner) == nil else { return }
+    for key in [expandedProjectsKey, collapsedSectionsKey, ProjectShowAll.key] {
+      if let text = defaults.string(forKey: key) {
+        let target = scoped(key, account: account)
+        if defaults.object(forKey: target) == nil { defaults.set(text, forKey: target) }
+      }
+    }
+    defaults.set(account, forKey: owner)
+  }
+
   /// The project folders the sidebar keeps open, as it saved them.
-  /// - Parameter defaults: Where the sidebar keeps them.
+  /// - Parameters:
+  ///   - account: The server and viewer, if supplied.
+  ///   - defaults: Where the sidebar keeps them.
   /// - Returns: Their ids.
-  public static func expandedProjects(defaults: UserDefaults = .standard) -> Set<String> {
-    lines(defaults.string(forKey: expandedProjectsKey))
+  public static func expandedProjects(account: String? = nil, defaults: UserDefaults = .standard)
+    -> Set<String>
+  {
+    lines(defaults.string(forKey: scoped(expandedProjectsKey, account: account)))
   }
 
   /// Session ids top to bottom, open sections and expanded projects only.
@@ -25,8 +51,11 @@ public enum SidebarNavigationOrder {
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
     sessionIDs(
-      state, collapsed: lines(defaults.string(forKey: collapsedSectionsKey)),
-      expandedProjects: lines(defaults.string(forKey: expandedProjectsKey)))
+      state,
+      collapsed: lines(
+        defaults.string(forKey: scoped(collapsedSectionsKey, account: state.disclosureAccount))),
+      expandedProjects: expandedProjects(account: state.disclosureAccount, defaults: defaults),
+      defaults: defaults)
   }
 
   /// The sessions Control-Command-1 to 9 and 0 open: the first ten rows on screen, top to
@@ -55,7 +84,8 @@ public enum SidebarNavigationOrder {
   @MainActor public static func pinnedIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
-    let collapsed = lines(defaults.string(forKey: collapsedSectionsKey))
+    let collapsed = lines(
+      defaults.string(forKey: scoped(collapsedSectionsKey, account: state.disclosureAccount)))
     let pinned = SidebarSections.sections(state).first(where: \.isPinned)
     guard let pinned, !collapsed.contains(pinned.title) else { return [] }
     return state.visibleRows(pinned.sessions, in: .section(pinned.title))
@@ -90,7 +120,7 @@ public enum SidebarNavigationOrder {
 
   static func sessionIDs(
     _ state: SidebarViewState, collapsed: Set<String>, expandedProjects: Set<String>,
-    shownInProject: [String: Int] = [:]
+    shownInProject: [String: Int] = [:], defaults: UserDefaults = .standard
   ) -> [String] {
     let index = SidebarFamilies.Index(state.list.sessions)
     let open = SidebarSections.sections(state, index: index).filter {
@@ -106,7 +136,9 @@ public enum SidebarNavigationOrder {
         let members = SidebarSections.sessions(of: project, in: state, index: index)
         let count = ProjectFolderPaging.visibleCount(
           count: members.count,
-          shown: shownInProject[project.id] ?? ProjectShowAll.shown(project.id), selectedIndex: nil)
+          shown: shownInProject[project.id]
+            ?? ProjectShowAll.shown(project.id, account: state.disclosureAccount, in: defaults),
+          selectedIndex: nil)
         return state.visibleRows(members.prefix(count), in: .project(project.id))
           .map(\.id)
       }

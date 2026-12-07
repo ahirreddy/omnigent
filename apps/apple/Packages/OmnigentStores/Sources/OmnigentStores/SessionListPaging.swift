@@ -29,6 +29,18 @@ public final class SessionListPaging {
   public private(set) var projects: [String: ProjectPages] = [:]
   /// Why a folder's last read failed, by folder id, until it reads again.
   public private(set) var folderFailures: [String: CoreError] = [:]
+  /// Supplies a workspace's saved open folders when its live or cached account becomes known.
+  @ObservationIgnored public var savedOpenFolders: ((String) -> Set<String>)?
+  @ObservationIgnored private var restoredAccount: String?
+
+  /// Restores the folder subscription before the workspace's projects finish loading.
+  /// - Parameter account: The server and viewer, or `nil` when neither list has an owner.
+  public func restoreOpenFolders(for account: String?) {
+    guard let savedOpenFolders, account != restoredAccount else { return }
+    restoredAccount = account
+    setOpenFolders(account.map(savedOpenFolders) ?? [])
+  }
+
   /// The folders the sidebar shows open.
   @ObservationIgnored private var sidebarFolders: Set<String> = []
   /// The folders whose board is shown; they stay loaded as an open folder does.

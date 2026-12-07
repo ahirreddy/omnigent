@@ -139,10 +139,7 @@
       #expect(
         await screen.waitUntil { home.isAccessibilitySelected() && !work.isAccessibilitySelected() }
       )
-      let toggle = try #require(
-        work.subviews.compactMap { $0 as? NSButton }.first {
-          $0.accessibilityIdentifier() == "sidebar-project-toggle-p1"
-        })
+      let toggle = try disclosure(in: work, id: "p1")
       let before = table.numberOfRows
       toggle.performClick(nil)
       #expect(await screen.waitUntil { table.numberOfRows == before + 1 })
@@ -184,16 +181,15 @@
       #expect(reads == 1)
       #expect(cell.accessibilityPerformPress())
       #expect(spy.selection == .project(work.id))
-      let disclosure = try #require(
-        cell.subviews.compactMap { $0 as? NSButton }.first {
-          $0.accessibilityIdentifier() == "sidebar-project-toggle-\(work.id)"
-        })
+      let disclosure = try disclosure(in: cell, id: work.id)
       disclosure.performClick(nil)
       #expect(cell.accessibilityCustomActions()?.first?.handler?() == true)
       var renamed = work
-      renamed.name = "Renamed"
+      renamed.name = "Arbitrary"
+      renamed.icon = "🚀"
       show(renamed, opensBoard: true, revision: 2)
-      #expect(cell.accessibilityLabel() == "Renamed")
+      #expect(cell.accessibilityLabel() == "Arbitrary")
+      try checkProjectLayout(cell, project: renamed, disclosure: disclosure)
       var home = try #require(spy.state.projects.last)
       home.isPlaceholder = true
       show(home, opensBoard: false)
@@ -201,6 +197,39 @@
       #expect(cell.dragWriter() == nil && cell.registeredDraggedTypes.isEmpty)
       #expect(cell.accessibilityCustomActions()?.isEmpty != false)
       #expect(spy.calls == ["toggle p1", "new in p1", "toggle p2"])
+    }
+
+    private func disclosure(in cell: MacSidebarProjectCell, id: String) throws -> NSButton {
+      try #require(
+        cell.subviews.compactMap { $0 as? NSButton }.first {
+          $0.accessibilityIdentifier() == "sidebar-project-toggle-\(id)"
+        })
+    }
+
+    private func checkProjectLayout(
+      _ cell: MacSidebarProjectCell, project: SessionProject, disclosure: NSButton
+    ) throws {
+      let title = try #require(
+        cell.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == project.name
+        })
+      let emoji = try #require(
+        cell.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == project.icon
+        })
+      for width: CGFloat in [143, 320] {
+        cell.setFrameSize(NSSize(width: width, height: 28))
+        cell.layoutSubtreeIfNeeded()
+        #expect(title.frame.width >= ceil(title.intrinsicContentSize.width) + 4)
+        #expect(disclosure.frame.minX == SidebarBoxMetrics.contentInset)
+        let iconLeading = SidebarBoxMetrics.contentInset + SessionFamilyMetrics.lead
+        let text = title.alignmentRect(forFrame: title.frame)
+        let mark = emoji.alignmentRect(forFrame: emoji.frame)
+        #expect(text.minX == iconLeading + SessionFamilyMetrics.markWidth + Theme.Spacing.small)
+        #expect(text.maxX <= width - SidebarBoxMetrics.contentInset)
+        #expect(mark.width >= emoji.intrinsicContentSize.width)
+        #expect(mark.midX == iconLeading + SessionFamilyMetrics.markWidth / 2)
+      }
     }
 
     @Test("Placeholder folders keep disclosure and omit the project menu, drag and create actions")

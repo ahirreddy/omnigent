@@ -87,6 +87,7 @@ struct ServerWindowRoot: View {
       serverSwitching: serverSwitching(session, openSettingsAt: .settingsPage(settings))
     )
     .windowRestoresTabs()
+    .environment(\.windowSidebarVisibility, workspace.sidebarVisibility)
     .modifier(HostManagerPresentation(server: isReady ? id.serverURL : nil))
     .environment(\.useThisMachine, useThisMachine)
     .remoteHostLaunching(

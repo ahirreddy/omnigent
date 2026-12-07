@@ -46,8 +46,9 @@ private struct ProjectBackground: ViewModifier {
   @ViewBuilder func body(content: Content) -> some View {
     #if os(macOS)
       if inTable {
-        content.frame(maxWidth: .infinity, alignment: .leading)
-          .background { SidebarProjectBox(part: part) }
+        content.padding(.horizontal, SidebarBoxMetrics.padding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background { SidebarProjectBox(part: part).padding(.horizontal, -Theme.Spacing.medium) }
       } else {
         content.listRowBackground(SidebarProjectBox(part: part))
       }
