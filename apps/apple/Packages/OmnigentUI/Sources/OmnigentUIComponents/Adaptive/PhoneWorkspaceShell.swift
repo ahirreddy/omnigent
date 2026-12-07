@@ -134,7 +134,6 @@
         .offset(x: detailOffset * leading)
       }
       .frame(width: width, alignment: .leading)
-      .clipped()
       .background(alignment: .leading) {
         if layout == .columns && shown {
           PhoneSidebarStyle.surface.frame(width: sidebarWidth)

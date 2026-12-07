@@ -113,6 +113,7 @@ struct TitlebarTabs: ViewModifier {
   @Environment(\.hasDeviceHinge) private var hasHinge
 
   #if os(iOS)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.usesVerticalSessionToolbar) private var verticalToolbar
     @Environment(\.verticalSizeClass) private var verticalSize
   #endif
@@ -138,8 +139,12 @@ struct TitlebarTabs: ViewModifier {
       #if os(iOS)
         .environment(\.usesPhoneTabMenu, showsPhoneStrip && shown != nil)
         .backgroundPreferenceValue(PhoneTabSessionKey.self) { session in
-          Color.clear.toolbar {
-            if showsPhoneStrip, let shown {
+          if showsPhoneStrip, let shown {
+            Color.clear
+            .toolbarBackgroundVisibility(
+              reduceTransparency ? .visible : .hidden, for: .navigationBar
+            )
+            .toolbar {
               ToolbarItem(placement: .principal) {
                 ObservationScope("phone tab strip") {
                   let tabs = shown()
@@ -148,6 +153,9 @@ struct TitlebarTabs: ViewModifier {
                     includesControls: false
                   )
                   .environment(\.usesPhoneTabMenu, true)
+                  .padding(.horizontal, Theme.Spacing.extraSmall)
+                  .padding(.vertical, Theme.Spacing.extraSmall)
+                  .glassEffect(.regular, in: .capsule)
                   .frame(minWidth: 0, idealWidth: 2 * TabMetrics.maxWidth, maxWidth: .infinity)
                 }
               }

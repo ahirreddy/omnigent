@@ -67,7 +67,6 @@
       select.isPointerInteractionEnabled = true
       select.addTarget(self, action: #selector(openTab), for: .primaryActionTriggered)
       title.lineBreakMode = .byTruncatingTail
-      contentView.layer.cornerRadius = Theme.Radius.small
       for child in [icon, title] as [UIView] {
         child.isUserInteractionEnabled = false
         child.isAccessibilityElement = false
@@ -201,12 +200,14 @@
       }
       decorations?.show(number: display.tab.paneNumber, marks: marks, in: environment)
       showClose(marks.close && !display.compact, tab: display.tab)
-      let surface = UIColor(ThemeColor.surface.resolve(in: environment))
-      let hover = UIColor(ThemeColor.hover.resolve(in: environment))
-      select.backgroundColor = hovered ? hover : .clear
-      select.layer.cornerRadius = Theme.Radius.small
+      let surface =
+        display.compact
+        ? UIColor.secondarySystemFill : UIColor(ThemeColor.surface.resolve(in: environment))
+      select.backgroundColor = hovered ? UIColor(ThemeColor.hover.resolve(in: environment)) : .clear
       contentView.backgroundColor =
         display.selected ? surface : display.shown ? surface.withAlphaComponent(0.5) : .clear
+      select.layer.cornerRadius = display.compact ? TabMetrics.height / 2 : Theme.Radius.small
+      contentView.layer.cornerRadius = select.layer.cornerRadius
       let border = UIColor(ThemeColor.border.resolve(in: environment))
       contentView.layer.borderColor =
         (display.shown ? border.withAlphaComponent(0.6) : border).cgColor
