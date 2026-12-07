@@ -4,9 +4,8 @@ public import Foundation
 /// Opens deep links and notification taps in the right window, one request at a time.
 ///
 /// macOS delivers `omnigent://` URLs to the running instance (LaunchServices keeps one instance
-/// per bundle), including at cold start before any window exists. Requests queue until a window
-/// attaches its `openWindow` action, then run serially so two links cannot race two consent
-/// prompts or two windows onto one server.
+/// per bundle), including before window restoration. Once the application can open a window,
+/// requests run serially so two links cannot race two consent prompts or two windows onto one server.
 public final class DesktopRouter {
   enum Request {
     case link(OmnigentDeepLink)
@@ -37,11 +36,14 @@ public final class DesktopRouter {
   private let acknowledger: any DeepLinkAcknowledging
   private let reportIssue: DesktopIssueReporter
   /// The application’s primary window factory. Scene-backed clients use their mounted opener.
-  public var primaryWindowOpener: ((ServerWindowID) -> Void)?
+  public var primaryWindowOpener: ((ServerWindowID) -> Void)? {
+    didSet { drain() }
+  }
+  /// AppKit may restore a window on the requested server before its content is ready.
+  public private(set) var isRestoringWindows = false
   private var sceneWindowOpener: ((ServerWindowID) -> Void)?
   private var openWindow: ((ServerWindowID) -> Void)? {
-    guard let sceneWindowOpener else { return nil }
-    return primaryWindowOpener ?? sceneWindowOpener
+    primaryWindowOpener ?? sceneWindowOpener
   }
   private var queue: [Request] = []
   private(set) var drainTask: Task<Void, Never>?
@@ -59,6 +61,18 @@ public final class DesktopRouter {
     self.registry = registry
     self.acknowledger = acknowledger
     self.reportIssue = reportIssue
+  }
+
+  /// Holds incoming links until AppKit has restored the open workspaces.
+  public func beginRestoringWindows(openWith factory: @escaping (ServerWindowID) -> Void) {
+    isRestoringWindows = true
+    primaryWindowOpener = factory
+  }
+
+  /// Delivers links to the restored windows or opens the needed workspace.
+  public func finishRestoringWindows() {
+    isRestoringWindows = false
+    drain()
   }
 
   /// Gives the router a way to open and focus windows, and runs queued requests. Called by
@@ -158,7 +172,7 @@ public final class DesktopRouter {
   }
 
   private func drain() {
-    guard drainTask == nil, !queue.isEmpty else { return }
+    guard !isRestoringWindows, drainTask == nil, !queue.isEmpty else { return }
     guard openWindow != nil else {
       reportIssue(.awaitingWindowOpener(pending: queue.count))
       scheduleWindowRequest()
@@ -184,7 +198,7 @@ public final class DesktopRouter {
       }
       guard let self else { return }
       windowRequest = nil
-      guard openWindow == nil, let first = queue.first else { return }
+      guard !isRestoringWindows, openWindow == nil, let first = queue.first else { return }
       requestedServerURL = knownServerURL(for: first)
       requestWindow()
       requestedServerURL = nil

@@ -121,7 +121,6 @@
       let registry = ServerWindowRegistry()
       let router = DesktopRouter(registry: registry)
       let id = ServerWindowID.newWindow(serverURL: nil)
-      registry.update(id, isReady: false, viewedSessionID: nil, unreadCount: 0)
       registry.setSettingsPage(
         for: id.instance, WindowSettingsPage(isShown: { false }, setShown: { _ in }))
       let window = MinimizedWindow(
@@ -129,7 +128,8 @@
         styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
       let attachment = ServerWindowAttachment.Attachment(frame: .zero)
       window.contentView = attachment
-      attachment.bind(id.instance, to: registry)
+      attachment.onWindow = { registry.attach($0, to: id) }
+      #expect(registry.entry(id.instance)?.id == id)
       router.showSettings(in: id.instance)
       router.showSettings(in: id.instance)
       #expect(window.restoreRequests == 1)

@@ -126,6 +126,7 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
   let testHostIsolation: TestHost.Isolation?
 
   private var tabKeyMonitor: Any?
+  private var pendingInitialWorkspace = false
   private var primaryWindows: [UUID: PrimaryWorkspaceWindowController] = [:]
 
   func openPrimaryWindow(_ id: ServerWindowID) {
@@ -237,7 +238,11 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     #endif
     Self.install(Self.appKitGuards, logger: services.logger)
     PrimaryWorkspaceWindowController.restorationDelegate = self
-    desktop.router.primaryWindowOpener = { [weak self] in self?.openPrimaryWindow($0) }
+    desktop.router.beginRestoringWindows { [weak self] in self?.openPrimaryWindow($0) }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(workspaceWindowsRestored),
+      name: NSApplication.didFinishRestoringWindowsNotification,
+      object: NSApp)
     services.bind()
     if !Self.isTestHost, tabKeyMonitor == nil {
       tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -288,6 +293,14 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     }
   }
 
+  @objc private func workspaceWindowsRestored(_ notification: Notification) {
+    desktop.router.finishRestoringWindows()
+    if pendingInitialWorkspace {
+      pendingInitialWorkspace = false
+      openInitialWorkspaceIfNeeded()
+    }
+  }
+
   static func opensWorkspaceOnLaunch(_ notification: Notification, isTestHost: Bool) -> Bool {
     !isTestHost && notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true
   }
@@ -304,6 +317,10 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
   @discardableResult
   private func openInitialWorkspaceIfNeeded() -> Bool {
     guard desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) == nil else { return false }
+    if desktop.router.isRestoringWindows {
+      pendingInitialWorkspace = true
+      return true
+    }
     let server = OmnigentMacApp.newWindowServerURL(demo: Self.demoServerURL, desktop: desktop)
     openPrimaryWindow(.newWindow(serverURL: server))
     return true

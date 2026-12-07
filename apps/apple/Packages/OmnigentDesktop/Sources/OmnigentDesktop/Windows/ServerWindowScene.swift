@@ -82,7 +82,15 @@ extension View {
   /// Associates loading content with its server window before routing becomes available.
   public func serverWindowLifetime(_ instance: UUID, registry: ServerWindowRegistry) -> some View {
     background(
-      ServerWindowAttachment(instance: instance, registry: registry).frame(width: 0, height: 0))
+      ServerWindowAttachment { registry.attach($0, to: instance) }.frame(width: 0, height: 0))
+  }
+
+  /// Makes the restored server available to deep links while its scene is loading.
+  public func serverWindowLifetime(_ id: ServerWindowID, registry: ServerWindowRegistry)
+    -> some View
+  {
+    background(
+      ServerWindowAttachment { registry.attach($0, to: id) }.frame(width: 0, height: 0))
   }
 
   /// Persists the window frame under an `NSWindow` autosave name, so the next window opens where

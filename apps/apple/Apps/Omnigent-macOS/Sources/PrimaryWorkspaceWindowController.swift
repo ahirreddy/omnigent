@@ -31,7 +31,7 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     window.identifier = NSUserInterfaceItemIdentifier(id.instance.uuidString)
     window.restorationClass = Self.self
     window.isRestorable = true
-    registry.attach(window, to: id.instance, restoringSharedFrame: !restoring)
+    registry.attach(window, to: id, restoringSharedFrame: !restoring)
     let host = NSHostingController(rootView: Root(binding: binding, content: root))
     host.sceneBridgingOptions = [.title, .toolbars]
     host.sizingOptions = []

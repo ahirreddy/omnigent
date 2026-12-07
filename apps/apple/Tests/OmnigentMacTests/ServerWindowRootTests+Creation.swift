@@ -30,6 +30,7 @@ extension ServerWindowRootTests {
       owners.append(owner)
       let window = try #require(owner.window)
       #expect(!window.isVisible)
+      #expect(scratch.desktop.registry.entry(id.instance)?.id == id)
       #expect(scratch.desktop.registry.commandWindow(for: window) == id.instance)
       #expect(window.isRestorable)
       #expect(window.restorationClass === PrimaryWorkspaceWindowController.self)

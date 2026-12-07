@@ -92,6 +92,27 @@ struct DesktopRouterTests {
     #expect(harness.registry.pendingRoute(for: opened.instance) == .conversation(sessionID: "c1"))
   }
 
+  @Test("Cold links use the AppKit factory after restoration, before any scene reports ready")
+  func nativeWindowRestoration() async throws {
+    let known = try url("https://team.example.com/workspace")
+    let harness = Harness(known: [known])
+    harness.router.beginRestoringWindows { [weak harness] in harness?.opened.append($0) }
+    try await harness.open("omnigent://team.example.com/c/c1")
+    #expect(harness.router.windowRequest == nil && harness.opened.isEmpty)
+    let restored = ServerWindowID(serverURL: known)
+    harness.registry.update(restored, isReady: false, viewedSessionID: nil, unreadCount: 0)
+    harness.router.finishRestoringWindows()
+    await harness.router.drainTask?.value
+    #expect(harness.opened == [restored])
+    #expect(harness.registry.pendingRoute(for: restored.instance) == .conversation(sessionID: "c1"))
+
+    let second = try url("https://second.example.com/workspace")
+    harness.router.open(.home, onServer: second)
+    await harness.router.drainTask?.value
+    #expect(harness.opened.count == 2 && harness.opened.last?.serverURL == second)
+    #expect(harness.windowRequests == 0 && harness.issues.isEmpty)
+  }
+
   @Test("navigates an open window on the server and brings it to the front")
   func existingWindow() async throws {
     let harness = Harness()

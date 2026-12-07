@@ -53,7 +53,7 @@ struct ServerWindowRoot: View {
         window(session)
       } else {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-          .serverWindowLifetime(id.instance, registry: desktop.registry)
+          .serverWindowLifetime(id, registry: desktop.registry)
       }
     }
     .restoresWorkspaceComposer(workspace.composerFocus) {

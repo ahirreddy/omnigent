@@ -113,6 +113,14 @@ public final class ServerWindowRegistry {
     return front ?? recent ?? attached.first
   }
 
+  /// Registers the restored binding before the workspace content connects to its server.
+  public func attach(_ window: NSWindow, to id: ServerWindowID, restoringSharedFrame: Bool = true) {
+    if entry(id.instance) == nil {
+      update(id, isReady: false, viewedSessionID: nil, unreadCount: 0)
+    }
+    attach(window, to: id.instance, restoringSharedFrame: restoringSharedFrame)
+  }
+
   /// Associates a native primary window with its persisted workspace.
   /// - Parameters:
   ///   - window: The window hosting the workspace.
