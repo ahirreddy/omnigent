@@ -51,7 +51,6 @@
     @ViewBuilder let detail: () -> Detail
 
     @Environment(\.usesVerticalSessionToolbar) private var verticalToolbar
-    @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sidebarToggle) private var sidebarToggle
     @State private var section = PhoneSidebarSection.home
@@ -98,7 +97,6 @@
     private func panes(_ layout: PhoneSidebarLayout, width: CGFloat) -> some View {
       let shown = visibility[layout]
       let sidebarWidth = layout.sidebarWidth(in: width)
-      let leading: CGFloat = direction == .leftToRight ? 1 : -1
       let detailOffset = shown && layout != .drawer ? sidebarWidth : 0
       let detailWidth = layout == .columns ? width - detailOffset : width
       let obscured = shown && layout != .columns
@@ -109,7 +107,7 @@
           .overlay(alignment: .trailing) {
             Rectangle().fill(PhoneSidebarStyle.divider).frame(width: 1).allowsHitTesting(false)
           }
-          .offset(x: layout == .drawer && !shown ? -sidebarWidth * leading : 0)
+          .offset(x: layout == .drawer && !shown ? -sidebarWidth : 0)
           .allowsHitTesting(shown)
           .accessibilityHidden(!shown)
           .zIndex(layout == .drawer ? 1 : 0)
@@ -118,20 +116,13 @@
           detail()
             .allowsHitTesting(!obscured)
             .accessibilityHidden(obscured)
-          if obscured {
-            dismissalOverlay(layout)
-          }
+          PhoneSidebarBackdrop(layout: layout, shown: obscured) { setShown(false, in: layout) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(obscured)
         }
         .frame(width: detailWidth)
         .background(.background)
-        .overlay(alignment: .leading) {
-          if layout == .folded && shown {
-            Rectangle().fill(.black.opacity(0.12)).frame(width: 1)
-              .shadow(color: .black.opacity(0.25), radius: 3)
-              .allowsHitTesting(false)
-          }
-        }
-        .offset(x: detailOffset * leading)
+        .offset(x: detailOffset)
       }
       .frame(width: width, alignment: .leading)
       .background(alignment: .leading) {
@@ -141,18 +132,6 @@
         }
       }
       .accessibilityAction(.escape) { if obscured { setShown(false, in: layout) } }
-    }
-
-    private func dismissalOverlay(_ layout: PhoneSidebarLayout) -> some View {
-      Button {
-        setShown(false, in: layout)
-      } label: {
-        Color.black.opacity(layout == .drawer ? 0.24 : 0.06)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Close sidebar")
-      .accessibilityIdentifier("phone-sidebar-dismiss")
     }
 
     private func sidebarPane(_ layout: PhoneSidebarLayout) -> some View {

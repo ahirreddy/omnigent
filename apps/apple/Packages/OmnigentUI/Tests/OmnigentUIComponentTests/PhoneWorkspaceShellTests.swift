@@ -98,10 +98,14 @@
       }
     }
 
-    @Test("The native draft survives folded, portrait, and landscape workspace layouts")
-    func draftSurvivesLayoutChanges() async throws {
+    @Test(
+      "The native draft survives folded, portrait, and landscape workspace layouts",
+      arguments: [LayoutDirection.leftToRight, .rightToLeft])
+    func draftSurvivesLayoutChanges(direction: LayoutDirection) async throws {
       let display = Display()
-      let window = try InProcessWindow(Workspace(display: display), width: 960, height: 960)
+      let window = try InProcessWindow(
+        Workspace(display: display).environment(\.layoutDirection, direction),
+        width: 960, height: 960)
       defer { window.close() }
       window.window.windowScene = try #require(
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -109,14 +113,23 @@
       await window.settle()
       let draft = try #require(
         window.views(UITextField.self).first { $0.accessibilityIdentifier == "workspace-draft" })
+      let backdrop = try #require(window.views(PhoneSidebarBackdrop.Button.self).first)
+      #expect(!backdrop.isEnabled && !backdrop.isAccessibilityElement)
+      #expect(draft.becomeFirstResponder())
+      await window.settle(.milliseconds(350))
       draft.text = "Unsent draft"
       let foldedWidth = draft.bounds.width
       let foldedOrigin = draft.convert(draft.bounds, to: window.window).minX
       display.toggle()
       await window.settle(.milliseconds(350))
       let revealedOrigin = draft.convert(draft.bounds, to: window.window).minX
-      #expect(abs(revealedOrigin - foldedOrigin) > foldedWidth / 2)
-      display.toggle()
+      let travel = revealedOrigin - foldedOrigin
+      #expect((direction == .leftToRight ? travel : -travel) > foldedWidth / 2)
+      #expect(
+        backdrop.effectiveUserInterfaceLayoutDirection
+          == (direction == .leftToRight ? UIUserInterfaceLayoutDirection.leftToRight : .rightToLeft)
+      )
+      #expect(backdrop.isAccessibilityElement && backdrop.accessibilityActivate())
       await window.settle(.milliseconds(350))
 
       display.posture = .fullyOpen
@@ -127,6 +140,7 @@
       display.toggle()
       await window.settle(.milliseconds(350))
       #expect(abs(draft.bounds.width - portraitWidth) < 1)
+      #expect(backdrop.isEnabled)
 
       display.size = CGSize(width: 951, height: 669)
       await window.settle(.milliseconds(350))
@@ -134,7 +148,9 @@
       display.toggle()
       await window.settle(.milliseconds(350))
       #expect(draft.bounds.width - columnsWidth > 200)
-      #expect(window.views(UITextField.self).contains { $0 === draft })
+      #expect(window.views(PhoneSidebarBackdrop.Button.self).first === backdrop)
+      #expect(!backdrop.isAccessibilityElement && !backdrop.accessibilityActivate())
+      #expect(window.views(UITextField.self).contains { $0 === draft } && draft.isFirstResponder)
       #expect(draft.text == "Unsent draft")
     }
   }
