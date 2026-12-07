@@ -315,7 +315,10 @@ let project = Project(
     unitTests(
       name: "OmnigentMacTests", host: "OmnigentMac", destinations: [.mac],
       deployment: .macOS(Omnigent.deploymentVersion),
-      extraDependencies: macTestDependencies, settings: developerIDTestSettings),
+      extraDependencies: macTestDependencies + [
+        .package(product: "OmnigentBrowserChromium"), .package(product: "OmnigentWebLayer"),
+      ],
+      settings: developerIDTestSettings),
     uiTests(
       name: "OmnigentMacUITests", host: "OmnigentMac", destinations: [.mac],
       deployment: .macOS(Omnigent.deploymentVersion),

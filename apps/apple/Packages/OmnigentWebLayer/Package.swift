@@ -1,7 +1,6 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
-/// Mirrors `Omnigent.strictBase` in Tuist/ProjectDescriptionHelpers.
 let strictSwiftSettings: [SwiftSetting] = [
   .treatAllWarnings(as: .error),
   .strictMemorySafety(),
@@ -25,8 +24,6 @@ let package = Package(
   dependencies: [
     // NSEvent translation and IME composition, shared with the remote browser.
     .package(path: "../OmnigentInput"),
-    // The shared loading caption.
-    .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentViewTesting"),
   ],
   targets: [
@@ -40,7 +37,6 @@ let package = Package(
       name: "OmnigentWebLayer",
       dependencies: [
         "OWLProtocol", .product(name: "OmnigentInput", package: "OmnigentInput"),
-        .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
       ],
       swiftSettings: mainActorSwiftSettings,
       linkerSettings: [.linkedLibrary("bsm")]
