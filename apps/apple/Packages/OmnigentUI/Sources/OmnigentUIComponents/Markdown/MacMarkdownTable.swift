@@ -111,6 +111,9 @@
       private var headerFill = NSColor.clear
       private var border = NSColor.separatorColor
 
+      /// Keep only small grids without controls that may own a selection.
+      var canRecycle: Bool { entries.count <= 200 && subviews.isEmpty }
+
       var naturalWidth: CGFloat {
         MessageTableColumns.totalWidth(for: naturalWidths) + 2 * MessageTextMetrics.large
       }
@@ -126,8 +129,8 @@
         }
       }
 
-      func show(_ table: MarkdownTable, style: MessageTextStyle, scrolling: Bool = false) {
-        if !scrolling { mountFields() }
+      func show(_ table: MarkdownTable, style: MessageTextStyle, deferFields: Bool = false) {
+        if !deferFields { mountFields() }
         guard self.table != table || self.style != style else { return }
         let restyle = self.style != style
         self.table = table
@@ -150,7 +153,7 @@
               value, header: rowIndex == 0, alignment: alignment, builder: builder, restyle: restyle
             )
             if entry.field == nil {
-              if scrolling && !value.runs.contains(where: { $0.link != nil }) {
+              if deferFields && !value.runs.contains(where: { $0.link != nil }) {
                 deferred.append(entry)
               } else {
                 entry.mount(in: self)

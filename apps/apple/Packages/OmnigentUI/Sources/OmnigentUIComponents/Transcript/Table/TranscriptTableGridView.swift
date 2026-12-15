@@ -44,7 +44,7 @@ import OmnigentPlatform
 
   /// A plain transcript table keeps its selectable grid when the measured row enters the window.
   final class TranscriptTableGridView: TranscriptTablePanel, TranscriptTableBlockSurface {
-    private let style: TranscriptTableTextStyle
+    private weak var style: TranscriptTableTextStyle?
     let gridContainer = TranscriptTablePanel(.grid)
     let grid = MacMarkdownTable.Scroll(measurement: nil)
     private let controls: MessageTableControlsView
@@ -73,8 +73,21 @@ import OmnigentPlatform
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ block: MarkdownBlock, rowID: String?, piece: Int, width: CGFloat) {
-      guard case .table(let table) = block, let textStyle = style.style else { return }
+    static func take(style: TranscriptTableTextStyle) -> TranscriptTableGridView {
+      guard let grid = style.spareGrid else { return TranscriptTableGridView(style: style) }
+      style.spareGrid = nil
+      return grid
+    }
+
+    func recycle() {
+      guard let style, style.spareGrid == nil, grid.cells.canRecycle else { return }
+      style.spareGrid = self
+    }
+
+    func show(
+      _ block: MarkdownBlock, rowID: String?, piece: Int, width: CGFloat, deferFields: Bool = false
+    ) {
+      guard case .table(let table) = block, let textStyle = style?.style else { return }
       if self.rowID != rowID || self.piece != piece {
         self.rowID = rowID
         if grid.contentView.bounds.minX != 0 {
@@ -86,7 +99,7 @@ import OmnigentPlatform
       self.width = width
       apply(textStyle.tableColors)
       gridContainer.apply(textStyle.tableColors)
-      grid.cells.show(table, style: textStyle, scrolling: style.defersTableFields)
+      grid.cells.show(table, style: textStyle, deferFields: deferFields)
       controls.table = table
     }
 
@@ -97,7 +110,7 @@ import OmnigentPlatform
       let target = Theme.Control.target
       let controlsWidth = min(
         innerWidth, MarkdownTableControl.expand.frame(in: .zero, rightToLeft: false).maxX)
-      let rtl = style.environment.values?.layoutDirection == .rightToLeft
+      let rtl = style?.environment.values?.layoutDirection == .rightToLeft
       let controlsFrame = NSRect(
         x: rtl ? inset : width - inset - controlsWidth, y: inset, width: controlsWidth,
         height: target)

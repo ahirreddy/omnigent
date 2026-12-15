@@ -16,6 +16,8 @@
     private(set) var layoutWidth = LayoutWidth.regular
     private(set) var usesNativeTableGrid = false
     var defersTableFields = false
+    /// One detached grid for the next measured table in this transcript.
+    var spareGrid: TranscriptTableGridView?
     private(set) var canOpenAttachments = false
     private(set) var increasedContrast = false
     private var previews: AttachmentPreviews?
@@ -258,7 +260,9 @@
         if view.alphaValue != 1 { view.alphaValue = 1 }
         if !view.isStreaming { MessageTextViews.shared.checkIn(view) }
       case .raster(let view): view.deactivate()
-      case .block(let view): view.sizeChanged = nil
+      case .block(let view):
+        view.sizeChanged = nil
+        (view as? TranscriptTableGridView)?.recycle()
       }
     }
   }

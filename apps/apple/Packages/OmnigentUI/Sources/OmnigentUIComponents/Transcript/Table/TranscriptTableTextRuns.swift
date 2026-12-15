@@ -2,7 +2,7 @@
   import AppKit
 
   extension TranscriptTableTextCell {
-    /// A grid measured mid-gesture can return from the pool after scrolling has stopped.
+    /// Measurements and scrolling use drawn cells until the row is visible at rest.
     func settle() {
       guard !style.defersTableFields else { return }
       for run in runs {
@@ -120,8 +120,9 @@
       } else if case .table(let table) = block, style.usesNativeTableGrid,
         MacMarkdownTable.supports(table)
       {
-        let grid = kept as? TranscriptTableGridView ?? TranscriptTableGridView(style: style)
-        grid.show(block, rowID: shown?.id, piece: piece, width: width)
+        let grid = kept as? TranscriptTableGridView ?? TranscriptTableGridView.take(style: style)
+        let deferFields = unsafe window == nil || style.defersTableFields
+        grid.show(block, rowID: shown?.id, piece: piece, width: width, deferFields: deferFields)
         view = grid
       } else {
         let host =

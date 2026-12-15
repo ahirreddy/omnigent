@@ -34,25 +34,6 @@
         .segment(SegmentEntry(segment: .item(.message(message)), decorations: [:], duration: nil)))
     }
 
-    @Test("Reusing a table for a different answer starts at its leading column")
-    func reusedTablePosition() throws {
-      let cell = TranscriptTableTextCell(style: textStyle())
-      let value = String(repeating: "description ", count: 8)
-      let source = "| Summary | Notes |\n| --- | --- |\n| \(value) | \(value) |"
-      let first = row(TranscriptFixture.answer("first", source))
-      cell.show(first, version: 0, width: 340)
-      let block = try #require(cell.runs.first?.view as? TranscriptTableGridView)
-      let scroll = block.grid
-      scroll.contentView.scroll(to: CGPoint(x: 85, y: 0))
-      scroll.reflectScrolledClipView(scroll.contentView)
-      #expect(scroll.contentView.bounds.minX > 0)
-      cell.show(first, version: 1, width: 350)
-      #expect(scroll.contentView.bounds.minX > 0)
-      cell.show(row(TranscriptFixture.answer("second", source)), version: 1, width: 350)
-      let next = try #require(cell.runs.first?.view as? TranscriptTableGridView)
-      #expect(next.grid.contentView.bounds.minX == 0)
-    }
-
     @Test("An answer's height is its text's TextKit measurement plus the row's spacing")
     func answerSizing() throws {
       let style = textStyle()
@@ -288,6 +269,45 @@
   }
 
   extension TranscriptTableTextCellTests {
+    @Test("Reusing a table for a different answer starts at its leading column")
+    func reusedTablePosition() throws {
+      let cell = TranscriptTableTextCell(style: textStyle())
+      let value = String(repeating: "description ", count: 8)
+      let source = "| Summary | Notes |\n| --- | --- |\n| \(value) | \(value) |"
+      let first = row(TranscriptFixture.answer("first", source))
+      cell.show(first, version: 0, width: 340)
+      let block = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      let scroll = block.grid
+      scroll.contentView.scroll(to: CGPoint(x: 85, y: 0))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      #expect(scroll.contentView.bounds.minX > 0)
+      cell.show(first, version: 1, width: 350)
+      #expect(scroll.contentView.bounds.minX > 0)
+      cell.show(row(TranscriptFixture.answer("second", source)), version: 1, width: 350)
+      let next = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      #expect(next.grid.contentView.bounds.minX == 0)
+    }
+
+    @Test("A measured table can lend its grid to a different row until its fields mount")
+    func recycledTable() throws {
+      let style = textStyle()
+      let cell = TranscriptTableTextCell(style: style)
+      let source = "| Name | Value |\n| --- | --- |\n| Before | 1 |"
+      cell.show(row(TranscriptFixture.answer("first", source)), version: 0, width: 340)
+      let grid = try #require(cell.runs.first?.view as? TranscriptTableGridView)
+      cell.releaseContent()
+      #expect(style.spareGrid === grid)
+      let other = TranscriptTableTextCell(style: style)
+      let changed = source.replacingOccurrences(of: "Before", with: "After")
+      other.show(row(TranscriptFixture.answer("second", changed)), version: 0, width: 340)
+      #expect(other.runs.first?.view === grid)
+      grid.grid.cells.mountFields()
+      let values = grid.grid.cells.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+      #expect(values.contains("After") && !values.contains("Before"))
+      other.releaseContent()
+      #expect(style.spareGrid == nil)
+    }
+
     @Test("A recycled code row keeps its horizontal scrolling mode")
     func recycledCodeRemainsLive() throws {
       let style = textStyle()

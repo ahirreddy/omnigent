@@ -16,7 +16,7 @@
         header: ["Trailing numeric value"], rows: [["144"]], alignments: [.trailing])
       let cells = MacMarkdownTable.Cells()
       let style = MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont())
-      cells.show(table, style: style, scrolling: true)
+      cells.show(table, style: style, deferFields: true)
       let window = OffscreenWindow(
         cells, width: cells.frame.width, height: cells.frame.height, appearance: .aqua)
       defer { window.close() }

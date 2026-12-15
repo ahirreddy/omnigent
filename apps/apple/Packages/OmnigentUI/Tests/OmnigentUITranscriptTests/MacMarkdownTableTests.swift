@@ -284,7 +284,7 @@
 
   extension TranscriptTableScrollingTests {
     enum PrefetchSource: CaseIterable {
-      case scrolling, idle
+      case scrolling, idle, revealAtRest
     }
 
     @Test(
@@ -300,42 +300,40 @@
       let index = try #require(controller.model.index(of: "grid"))
       #expect(controller.realizedCell(at: index) == nil)
       let scroller = try #require(driver.scrollView)
-      switch source {
-      case .scrolling:
-        driver.screen.liveScroll(scroller, began: true)
-        _ = controller.measureAhead(index)
-      case .idle: _ = controller.measureAway(index)
-      }
+      if source == .scrolling { driver.screen.liveScroll(scroller, began: true) }
+      _ = source == .scrolling ? controller.measureAhead(index) : controller.measureAway(index)
       let cell = try #require(controller.keptCell(at: index) as? TranscriptTableTextCell)
       #expect(cell.shown?.id == "grid")
       #expect(cell.idealHeight == controller.model.height(at: index))
       let block = try #require(cell.runs.compactMap { $0.view as? TranscriptTableGridView }.first)
-      let original = try #require(
+      let field = try #require(
         block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
           $0.stringValue == "Cold grid"
         })
       controller.pool.park(cell)
       if source == .idle { driver.screen.liveScroll(scroller, began: true) }
-      let origin = NSPoint(x: 0, y: controller.tableView.rect(ofRow: index).minY)
-      scroller.contentView.scroll(to: origin)
-      scroller.reflectScrolledClipView(scroller.contentView)
+      if source == .revealAtRest {
+        controller.show("grid", at: .top)
+      } else {
+        let origin = NSPoint(x: 0, y: controller.tableView.rect(ofRow: index).minY)
+        scroller.contentView.scroll(to: origin)
+        scroller.reflectScrolledClipView(scroller.contentView)
+      }
       driver.screen.window.layoutIfNeeded()
       driver.screen.window.displayIfNeeded()
       let mounted = try #require(controller.realizedCell(at: index) as? TranscriptTableTextCell)
       #expect(mounted === cell)
-      let field = try #require(
-        driver.screen.allViews.compactMap { $0 as? NSTextField }.first {
-          $0.stringValue == "Cold grid" && $0.isDescendant(of: mounted)
-        })
-      #expect(field === original && field.isSelectable && !field.visibleRect.isEmpty)
+      #expect(field.isDescendant(of: mounted) && field.isSelectable && !field.visibleRect.isEmpty)
       var value: NSTextField? {
         block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
           $0.stringValue == "120"
         }
       }
-      if source == .scrolling { #expect(value == nil) }
       let size = block.grid.cells.frame.size
-      driver.screen.liveScroll(scroller, began: false)
+      if source != .revealAtRest {
+        #expect(value == nil)
+        driver.screen.liveScroll(scroller, began: false)
+      }
       #expect(value?.isSelectable == true)
       #expect(block.grid.cells.frame.size == size)
       try driver.screen.click(field)
