@@ -3,12 +3,13 @@
   import UIKit
 
   extension TranscriptTableTextMessage {
-    /// Only a single settled drawing can be measured without mounting any of the row's views.
-    var usesDrawingHeight: Bool {
-      !decoration.showsActions && !usesProseEditor && row.awaitingAgentSince == nil
-        && messageStatus == nil
+    /// The action bar needs live layout, but the drawing above it can be prepared ahead.
+    var canPrewarmDrawing: Bool {
+      !usesProseEditor && row.awaitingAgentSince == nil && messageStatus == nil
         && (entries.count == 1 || messageAccessory != nil) && collectionImage == nil
     }
+
+    var usesDrawingHeight: Bool { !decoration.showsActions && canPrewarmDrawing }
 
     /// Prose followed by figures. Other arrangements keep their full Markdown renderer.
     var hasTrailingFigures: Bool {

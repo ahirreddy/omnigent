@@ -8,6 +8,21 @@
   @testable import OmnigentUITestSupport
 
   extension TranscriptCollectionTextTests {
+    @Test("The latest answer prewarms rich text even when the action bar needs live layout")
+    func prewarmLatestAnswer() throws {
+      let style = textRowStyle()
+      let actions = MessageDecoration(showsActions: true)
+      let code = textRow(
+        TranscriptFixture.answer("code", "```swift\nlet size = 5\n```"), decoration: actions)
+      let prose = textRow(TranscriptFixture.answer("prose", "Ready"), decoration: actions)
+      let block = try #require(style.message(for: code, version: 1))
+      let editable = try #require(style.message(for: prose, version: 1))
+      #expect(!block.usesDrawingHeight)
+      #expect(style.canPrewarm(block, width: textRowWidth))
+      #expect(editable.usesProseEditor)
+      #expect(!style.canPrewarm(editable, width: textRowWidth))
+    }
+
     @Test("Files arriving as an answer settles stay below the selection and above the status")
     func answerFileCards() throws {
       var opened: [String] = []

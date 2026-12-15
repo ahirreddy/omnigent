@@ -6,7 +6,7 @@
   extension TranscriptCollectionTextStyle {
     /// Prompts prewarm at a single width. An avatar can narrow the bubble on smaller screens.
     func canPrewarm(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
-      guard message.usesDrawingHeight else { return false }
+      guard message.canPrewarmDrawing else { return false }
       guard message.avatar != nil else { return true }
       let metrics = metrics(width: width)
       return metrics.promptWidth(layoutWidth)
