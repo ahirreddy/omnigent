@@ -279,7 +279,12 @@
           details: [.init(id: "step", title: "Review", text: "Check the changes")])
       ]
       await screen.settle()
-      #expect(controller.visibleHeight < plainHeight)
+      let card = try #require(screen.window.views(MobilePlanCardView.self).first)
+      let viewport = try #require(list.superview)
+      let frame = card.convert(card.bounds, to: viewport)
+      #expect(frame.minY >= viewport.safeAreaInsets.top)
+      #expect(abs(frame.maxY - list.frame.minY) < 1)
+      #expect(plainHeight - controller.visibleHeight >= frame.height)
       #expect(controller.visibleHeight > plainHeight / 2)
       conversation.state.sections.removeAll()
       await screen.settle()

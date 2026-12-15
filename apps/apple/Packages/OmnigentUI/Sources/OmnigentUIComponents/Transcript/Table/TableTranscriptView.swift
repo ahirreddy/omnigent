@@ -240,7 +240,8 @@ import OmnigentPlatform
         maxWidth: context.transcriptAppearance.contentWidth.maxWidth,
         hasHinge: context.hasDeviceHinge, isRightToLeft: context.isRightToLeft)
       let height = plan.contentSizeThatFits(width: metrics.columnWidth).height
-      let top = height > 0 ? Theme.Spacing.small : 0
+      let edges = safeAreaInsets
+      let top = height > 0 ? edges.top + Theme.Spacing.small : 0
       plan.place(in: CGRect(x: metrics.columnX, y: top, width: metrics.columnWidth, height: height))
       let area = rect.insetBy(dx: 0, dy: 0)
       let remaining = CGRect(
@@ -251,7 +252,6 @@ import OmnigentPlatform
       #if os(macOS)
         selection.place(in: remaining)
       #endif
-      let edges = safeAreaInsets
       let rtl = context.isRightToLeft
       let left = context.hasDeviceHinge ? 0 : edges.left
       let right = context.hasDeviceHinge ? 0 : edges.right
