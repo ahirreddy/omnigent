@@ -25,7 +25,7 @@ final class AnswerSessionField: NativeSlot {
     _text = text
     _tags = tags
     self.directory = directory
-    editor = ContentField("Other answer", text: text, lines: 1...6, in: context)
+    editor = ContentField("Other answer", text: text, lines: 1...6, in: context).navigatingWithTab()
     super.init(frame: .zero)
     content = NativeStack(spacing: Theme.Spacing.tiny, views: [editor, results])
     results.isHidden = true

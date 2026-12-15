@@ -304,7 +304,9 @@ struct ApprovalControls {
     let stack = NativeStack(spacing: Theme.Spacing.small)
     let editor = ContentField(
       isPlan ? "What should change about the plan?" : "What should the agent do instead?",
-      text: $draft.feedback, lines: 1...5, in: context.setting(\.isEnabled, canRespond))
+      text: $draft.feedback, lines: 1...5, in: context.setting(\.isEnabled, canRespond)
+    )
+    .navigatingWithTab()
     editor.onSubmit = send
     editor.attachmentDidChange = { [weak editor] attached in
       guard attached, canRespond else { return }

@@ -239,7 +239,8 @@ struct DecisionFormFields {
       } else {
         custom = ContentField(
           "Other answer", text: customBinding(field), secure: field.isSecret, lines: 1...6,
-          in: context)
+          in: context
+        ).navigatingWithTab()
       }
       custom.describeContent("Other answer for \(field.title)")
       column.append(custom)
@@ -260,7 +261,8 @@ struct DecisionFormFields {
         "Notes (optional)",
         text: NativeValue(
           get: { draft.notes[field.key, default: ""] }, set: { draft.notes[field.key] = $0 }),
-        lines: 1...4, in: context)
+        lines: 1...4, in: context
+      ).navigatingWithTab()
       notes.describeContent("Notes for \(field.title)")
       column.append(notes.named("\(prefix)request-field-notes-\(cardID)-\(field.key)"))
     }
@@ -279,7 +281,9 @@ struct DecisionFormFields {
       editor.textEntry(for: format)
     } else if field.kind == .text {
       editor = ContentField(
-        field.title, text: binding, lines: field.exactText ? 4...12 : 1...6, in: context)
+        field.title, text: binding, lines: field.exactText ? 4...12 : 1...6, in: context
+      )
+      .navigatingWithTab()
     } else {
       editor = ContentField(
         field.kind == .integer ? "Whole number" : "Number", text: binding, in: context)

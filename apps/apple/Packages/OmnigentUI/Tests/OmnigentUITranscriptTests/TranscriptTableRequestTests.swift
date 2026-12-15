@@ -120,8 +120,12 @@
       return window.activeWindow.firstResponder as? NSView
     }
 
-    @Test("Tab goes through each row the table shows, on to the request card in the last one")
-    func tabReachesTheRequestCard() async throws {
+    @Test(
+      "Tab reaches and leaves the request without editing its answer", arguments: [true, false])
+    func tabReachesTheRequestCard(fullKeyboardAccess: Bool) async throws {
+      let assistive = TranscriptTableTextCell.assistive
+      defer { TranscriptTableTextCell.assistive = assistive }
+      TranscriptTableTextCell.assistive.keyboardNavigates = { fullKeyboardAccess }
       var actions = ConversationActions()
       actions.respond = { _, _ in }
       let (driver, controller) = try await screen(
@@ -131,31 +135,37 @@
       let last = controller.model.rows.count - 1
       let card = try #require(controller.realizedCell(at: last))
       let answer = try #require(controller.realizedCell(at: last - 1))
-      window.activeWindow.makeFirstResponder(nil)
-      var reached: [NSView] = []
-      for _ in 0..<40 where !(reached.last?.isDescendant(of: card) ?? false) {
-        if let view = try tab(window) { reached.append(view) }
+      // Give the isolated transcript a field to tab from and return to, like the composer.
+      let outside = NSTextField(frame: NSRect(x: 2, y: Self.height - 32, width: 70, height: 26))
+      window.host.addSubview(outside)
+      window.activeWindow.recalculateKeyViewLoop()
+      window.settle()
+      try #require(window.activeWindow.makeFirstResponder(outside))
+
+      if fullKeyboardAccess {
+        let first = try tab(window)
+        #expect(first?.isDescendant(of: answer) == true)
       }
-      // The answer's row has the keyboard first, then the card's field in the row under it.
-      let inAnswer = reached.firstIndex { $0.isDescendant(of: answer) }
-      let inCard = reached.firstIndex { $0.isDescendant(of: card) }
-      let order = reached.map { String(describing: type(of: $0)) }
-      if let inAnswer, let inCard {
-        #expect(inAnswer < inCard, "\(order)")
-      } else {
-        Issue.record(
-          "Tab reached the answer at \(String(describing: inAnswer)), the card at \(String(describing: inCard)): \(order)"
-        )
-      }
-      // Shift-Tab from the field goes back up to the answer, not around the card.
+      let editor = try #require(try tab(window) as? NSTextView)
+      try #require(editor.isDescendant(of: card))
+      try window.type("draft")
       let back = try tab(window, backward: true)
-      #expect(back?.isDescendant(of: answer) == true, "\(String(describing: back))")
-      // Past the card's controls, Tab leaves the transcript for the window's other controls.
+      if fullKeyboardAccess {
+        #expect(back?.isDescendant(of: answer) == true)
+      } else {
+        #expect(back === outside.currentEditor())
+      }
+      let again = try tab(window)
+      #expect(again === editor)
       var left = false
       for _ in 0..<8 where !left {
-        left = try tab(window).map { !$0.isDescendant(of: controller.tableView) } ?? false
+        let next = try tab(window)
+        left = next != nil && next === outside.currentEditor()
       }
       #expect(left)
+      let reverse = try tab(window, backward: true)
+      #expect(reverse?.isDescendant(of: card) == true)
+      #expect(editor.string == "draft")
     }
   }
 #endif

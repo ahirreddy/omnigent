@@ -30,6 +30,7 @@ public import OmnigentPlatform
     private typealias NativeTextView = NSTextView
     private let editor: NativeTextView?
     private let scroll = NSScrollView()
+    var multilineCommand: (@MainActor (NSTextView, Selector) -> Bool)?
   #else
     /// The UIKit text field used for single-line and secure input.
     public let field = UITextField()
@@ -334,7 +335,8 @@ extension ContentField {
     }
     /// Routes multiline editor commands to the form's key handler.
     public func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-      handle(selector)
+      if !textView.hasMarkedText(), multilineCommand?(textView, selector) == true { return true }
+      return handle(selector)
     }
 
     private func handle(_ selector: Selector) -> Bool {

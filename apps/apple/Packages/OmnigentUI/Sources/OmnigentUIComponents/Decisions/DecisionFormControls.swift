@@ -184,6 +184,22 @@ final class FormDateEntry: NativeSlot {
 }
 
 extension ContentField {
+  /// Let multiline answers participate in the same Tab order as single-line fields.
+  func navigatingWithTab() -> Self {
+    #if os(macOS)
+      multilineCommand = { editor, command in
+        guard let window = unsafe editor.window else { return false }
+        switch command {
+        case #selector(NSResponder.insertTab(_:)): window.selectKeyView(following: editor)
+        case #selector(NSResponder.insertBacktab(_:)): window.selectKeyView(preceding: editor)
+        default: return false
+        }
+        return true
+      }
+    #endif
+    return self
+  }
+
   func textEntry(for format: TextFormat) {
     #if os(iOS)
       field.autocapitalizationType = .none

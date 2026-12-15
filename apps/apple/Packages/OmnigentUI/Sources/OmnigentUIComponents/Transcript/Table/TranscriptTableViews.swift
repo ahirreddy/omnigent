@@ -134,8 +134,7 @@
       defersPrependViewport ? .zero : super.visibleRect
     }
 
-    /// The table takes the keyboard only to keep it when the row view that has it leaves, so
-    /// the keys go on scrolling; a click goes to the rows' text and controls.
+    /// Keep scrolling by keyboard after the focused row leaves the viewport.
     private var holdsKeyboard = false
 
     /// Selectable text and controls in a row take a click at once, not only once a row is
@@ -146,7 +145,35 @@
       true
     }
 
-    override var acceptsFirstResponder: Bool { holdsKeyboard }
+    override var acceptsFirstResponder: Bool {
+      if holdsKeyboard { return true }
+      guard let window = unsafe window, window.keyViewSelectionDirection != .directSelection else {
+        return false
+      }
+      return shownRowViews.contains { $0.containsKeyView }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+      guard super.becomeFirstResponder() else { return false }
+      guard !holdsKeyboard, let window = unsafe window else { return true }
+      let direction = window.keyViewSelectionDirection
+      // AppKit puts the table in the window's key loop and keeps a separate loop per row.
+      MainRunLoop.perform { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self, let window = unsafe self.window, window.firstResponder === self else {
+            return
+          }
+          // A form may have appeared since a manually ordered window built its last loop.
+          if !window.autorecalculatesKeyViewLoop { window.recalculateKeyViewLoop() }
+          if direction == .selectingPrevious {
+            if let last = self.shownRowViews.last { window.selectKeyView(preceding: last.loopEnd) }
+          } else if let first = self.shownRowViews.first {
+            window.selectKeyView(following: first)
+          }
+        }
+      }
+      return true
+    }
 
     override func resignFirstResponder() -> Bool {
       let resigned = super.resignFirstResponder()

@@ -38,6 +38,15 @@
       if loopEnd.frame != end { loopEnd.frame = end }
     }
 
+    /// A new editor can be focusable before AppKit links it into the row's key loop.
+    var containsKeyView: Bool {
+      func acceptsTab(_ view: NSView) -> Bool {
+        guard !view.isHidden, !(view is TranscriptTableKeyLoopEdge) else { return false }
+        return view.canBecomeKeyView || view.subviews.contains(where: acceptsTab)
+      }
+      return !isHidden && subviews.contains(where: acceptsTab)
+    }
+
     /// The row's first view the keyboard can go to, in its key view loop.
     var firstKeyView: NSView? { keyViews.first }
 
