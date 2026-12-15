@@ -65,9 +65,7 @@
     /// The style the text rows draw in.
     lazy var textStyle = TranscriptCollectionTextStyle(
       environment: environment, disclosures: disclosures)
-    /// Requests stay current while the rows remain in the scroll lookahead.
-    var prewarmWindow = 0..<0
-    var prewarmed: [String: Int] = [:]
+    var prewarmed = TranscriptPrewarmWindow()
     /// A cell is being given its row's view.
     var isConfiguring = false
     /// The rows idle measuring passed for the prewarm to build or draw, by id, and since when.

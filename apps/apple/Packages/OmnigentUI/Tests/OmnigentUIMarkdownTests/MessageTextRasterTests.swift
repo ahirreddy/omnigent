@@ -157,7 +157,8 @@
 
     @Test("The prewarm draws the answers asked for ahead, and only lays the others out")
     func drawsWhatIsAskedFor() async throws {
-      let rasters = MessageTextRasters(byteLimit: 64 << 20)
+      // Keep only the latest drawing, like a long scroll through large code blocks.
+      let rasters = MessageTextRasters(byteLimit: 1)
       let prewarm = MessageTextPrewarm(limit: 8, rasters: rasters)
       let palette = MessageTextPalette(MessageTextFixture.style)
       prewarm.note(palette: palette, width: 500, scale: 1, raster: style)
@@ -176,8 +177,18 @@
       let drawnKey = { (text: String) -> MessageTextRasterKey? in
         document(text).map { MessageTextRasterKey(document: $0.serial, width: 500, scale: 1) }
       }
-      #expect(try rasters.contains(#require(drawnKey(asked))))
-      #expect(try !rasters.contains(#require(drawnKey(offered))))
+      let first = try #require(drawnKey(asked))
+      let second = try #require(drawnKey(offered))
+      #expect(rasters.contains(first))
+      #expect(!rasters.contains(second))
+      for (text, key, evicted) in [(offered, second, first), (asked, first, second)] {
+        prewarm.prioritize([text], at: [0])
+        for _ in 0..<200 where !rasters.contains(key) {
+          try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(rasters.contains(key))
+        #expect(!rasters.contains(evicted))
+      }
     }
 
     /// The bytes of `raster`'s bitmap inside `rect` (in the run's text coordinates).

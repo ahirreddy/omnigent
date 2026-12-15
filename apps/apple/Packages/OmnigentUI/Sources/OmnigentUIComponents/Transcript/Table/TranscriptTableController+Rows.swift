@@ -319,14 +319,12 @@
         focusPrewarms(at: Double(edge), direction: upward ? -1 : 1)
         prewarmAnswers(
           in: NSRect(x: 0, y: upward ? edge - reach : edge, width: model.width, height: reach),
-          upward: upward)
+          upward: upward, scrolling: true)
       }
     }
 
-    /// Hands the settled answers in `rect` that a text cell draws to the prewarm, each once per
-    /// version, at its place, so they lay out off the main thread before they scroll in, nearest
-    /// the reader first.
-    func prewarmAnswers(in rect: NSRect, upward: Bool = false) {
+    /// Request drawings nearest the reader first. Idle measurement can extend the window.
+    func prewarmAnswers(in rect: NSRect, upward: Bool = false, scrolling: Bool = false) {
       if isCLI {
         prewarmCLI(in: rect, upward: upward)
         return
@@ -335,8 +333,9 @@
         return
       }
       let range = tableView.rows(in: rect)
-      guard range.length > 0 else { return }
-      var indexes = Array(range.location..<(range.location + range.length))
+      let rows = range.location..<(range.location + range.length)
+      if scrolling { prewarmed.move(to: rows, in: model) }
+      var indexes = Array(rows)
       if upward { indexes.reverse() }
       var answers: (texts: [String], positions: [Double]) = ([], [])
       var prompts: (texts: [String], positions: [Double]) = ([], [])

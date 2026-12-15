@@ -125,7 +125,7 @@
     /// Asks for answers about to show, at their places in the transcript: they lay out and draw
     /// before the rest, the one nearest the reader first.
     func prioritize(_ texts: [String], at positions: [Double]) {
-      queue.prioritize(texts, at: positions)
+      queue.prioritize(texts, at: positions, recheck: true)
     }
 
     /// Asks for answers about to show, the first nearest the reader.

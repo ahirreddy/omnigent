@@ -1,5 +1,26 @@
 import Foundation
 
+/// Deduplicate requests while a row stays within reach. A drawing can leave the cache
+/// by the time the reader scrolls back.
+nonisolated struct TranscriptPrewarmWindow {
+  private var range = 0..<0
+  private var versions: [String: Int] = [:]
+
+  subscript(id: String) -> Int? {
+    get { versions[id] }
+    set { versions[id] = newValue }
+  }
+
+  mutating func move(to next: Range<Int>, in model: TranscriptTableModel) {
+    guard next != range else { return }
+    range = next
+    versions = versions.filter { id, _ in
+      guard let index = model.index(of: id) else { return false }
+      return next.contains(index)
+    }
+  }
+}
+
 /// One row's content: what its cell renders.
 nonisolated enum TranscriptTableContent: Hashable, Sendable {
   case header(TranscriptTableHeader)

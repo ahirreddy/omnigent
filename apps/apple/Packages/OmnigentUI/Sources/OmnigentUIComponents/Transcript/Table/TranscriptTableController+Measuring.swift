@@ -367,7 +367,7 @@
     func textStyleChanged(_ changed: Bool) {
       guard changed else { return }
       textMessages = [:]
-      prewarmed = [:]
+      prewarmed = TranscriptPrewarmWindow()
       prewarmTop = nil
       cli.forget()
       guard tableView.numberOfRows == model.rows.count, model.width > 0 else { return }

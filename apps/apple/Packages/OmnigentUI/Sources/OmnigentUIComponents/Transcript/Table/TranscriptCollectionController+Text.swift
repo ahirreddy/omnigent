@@ -161,7 +161,7 @@
       let previews = textStyle.images.previews
       let wasWrapped = textStyle.wrapsCode
       guard textStyle.refresh(from: values, wrapsCode: wrapsCode) else { return }
-      prewarmed = [:]
+      prewarmed = TranscriptPrewarmWindow()
       textStyle.notePrewarms(width: model.width)
       if textStyle.isEnabled != wasEnabled || textStyle.wrapsCode != wasWrapped
         || previousCLI != textStyle.cli || imageGeneration != textStyle.images.generation
@@ -219,13 +219,7 @@
     ) {
       guard textStyle.isEnabled, offsets.count == model.rows.count, minY < maxY else { return }
       let range = offsets.rows(from: minY, to: maxY)
-      if scrolling, range != prewarmWindow {
-        prewarmWindow = range
-        prewarmed = prewarmed.filter { id, _ in
-          guard let index = model.index(of: id) else { return false }
-          return range.contains(index)
-        }
-      }
+      if scrolling { prewarmed.move(to: range, in: model) }
       var indexes = Array(range)
       if upward { indexes.reverse() }
       var answers: (texts: [String], positions: [Double]) = ([], [])

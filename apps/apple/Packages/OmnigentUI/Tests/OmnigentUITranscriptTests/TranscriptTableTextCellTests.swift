@@ -208,6 +208,12 @@
       for index in answers {
         #expect(controller.prewarmed[controller.model.rows[index].id] != nil, "row \(index)")
       }
+      let returning = controller.model.rows[try #require(answers.last)].id
+      driver.move(to: max(0, top - reach * 2))
+      #expect(controller.prewarmed[returning] == nil)
+      driver.move(to: top)
+      driver.move(to: top - 200)
+      #expect(controller.prewarmed[returning] != nil)
     }
 
     @Test("Idle measuring leaves answers to the prewarm, then measures every row in reach")

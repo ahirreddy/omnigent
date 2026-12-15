@@ -105,7 +105,7 @@ import OmnigentPlatform
       let width = collectionView.bounds.width - insets.left - insets.right
       guard width > 0, model.setWidth(width) else { return false }
       prefetchCursor = nil
-      prewarmed = [:]
+      prewarmed = TranscriptPrewarmWindow()
       textStyle.notePrewarms(width: width)
       return true
     }
