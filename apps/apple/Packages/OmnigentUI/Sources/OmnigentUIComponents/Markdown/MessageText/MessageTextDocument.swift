@@ -267,9 +267,11 @@ final class MessageTextDocuments {
   /// Build outside the lock. If a row and a worker race, both must use the same serial
   /// for their measurements and drawings.
   nonisolated func prepare(
-    for key: MessageTextDocumentKey, make: () -> MessageTextDocument
+    for key: MessageTextDocumentKey, forDisplay: Bool = false, make: () -> MessageTextDocument
   ) -> MessageTextDocument {
-    if let existing = cached(key) { return existing }
+    // A queued drawing depends on this serial while background layout fills the cache.
+    let existing = entries.withLock { forDisplay ? $0.renew(key) : $0.cached(key) }
+    if let existing { return existing }
     let built = make()
     return entries.withLock { $0.value(for: key) { built } }
   }

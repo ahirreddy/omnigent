@@ -326,6 +326,15 @@ nonisolated struct BoundedCache<Key: Hashable, Value> {
 
   func cached(_ key: Key) -> Value? { entries[key] }
 
+  /// Move an imminent display request past speculative entries without growing the cache.
+  mutating func renew(_ key: Key) -> Value? {
+    guard let value = entries[key] else { return nil }
+    if order.last != key, let index = order[head...].firstIndex(of: key) {
+      order.append(order.remove(at: index))
+    }
+    return value
+  }
+
   mutating func value(for key: Key, make: () -> Value) -> Value {
     if let cached = entries[key] { return cached }
     let value = make()

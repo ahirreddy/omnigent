@@ -267,6 +267,28 @@
       #expect(built == 1)
     }
 
+    @Test("A returning row keeps its drawing while distant messages fill the document cache")
+    func returningRow() {
+      let cache = MessageTextDocuments(limit: 2)
+      func key(_ text: String) -> MessageTextDocumentKey {
+        MessageTextDocumentKey(text: text, piece: 0, style: MessageTextFixture.style, linked: [])
+      }
+      func prepare(_ text: String, forDisplay: Bool = false) -> MessageTextDocument {
+        cache.prepare(for: key(text), forDisplay: forDisplay) { MessageTextFixture.document(text) }
+      }
+
+      let original = prepare("Visible", forDisplay: true)
+      _ = prepare("Distant")
+      #expect(prepare("Visible", forDisplay: true) === original)
+      _ = prepare("Distant")
+      _ = prepare("New")
+      #expect(cache.cached(key("Visible")) === original)
+      #expect(cache.cached(key("Distant")) == nil)
+      #expect(cache.count == 2)
+      _ = prepare("Another")
+      #expect(cache.cached(key("Visible")) == nil)
+    }
+
     @Test("A row keeps the worker's document if it arrives during the row's build")
     func preparedDuringBuild() {
       let cache = MessageTextDocuments(limit: 4)

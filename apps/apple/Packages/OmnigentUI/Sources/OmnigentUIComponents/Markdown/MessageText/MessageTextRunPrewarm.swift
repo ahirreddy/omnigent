@@ -104,7 +104,7 @@
         let key = MessageTextDocumentKey(
           text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted(),
           separatesTable: split.separatesTable)
-        let document = store.documents.prepare(for: key) {
+        let document = store.documents.prepare(for: key, forDisplay: draws) {
           var builder = MessageTextBuilder(palette: context.palette)
           builder.typesetMath = math
           return builder.document(blocks)
