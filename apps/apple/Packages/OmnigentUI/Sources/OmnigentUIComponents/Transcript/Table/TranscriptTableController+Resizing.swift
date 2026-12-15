@@ -55,7 +55,7 @@
         moveToTop()
       case .middle(let middle):
         probe("transcript restore", middle.id)
-        measureAround(middle.id)
+        measureAround(middle.id, centeredAt: middle.fraction)
         for _ in 0..<6 {
           guard let index = model.index(of: middle.id) else { return }
           let rect = tableView.rect(ofRow: index)
@@ -70,22 +70,30 @@
       }
     }
 
-    /// Measures the rows a viewport above and below row `id`, where a restore to it lands.
-    func measureAround(_ id: String) {
+    /// Measure the landing viewport. A tall answer can already cover either side of the anchor.
+    func measureAround(_ id: String, centeredAt fraction: CGFloat? = nil) {
       guard let index = model.index(of: id) else { return }
       var noted = IndexSet()
-      var covered: CGFloat = 0
-      var row = index
-      while row >= 0, covered < visibleHeight {
+      if model.needsMeasure(at: index), measureKeeping(index) { noted.insert(index) }
+      let height = model.height(at: index)
+      let above =
+        fraction.map { visibleHeight / 2 + insets.top - $0 * height }
+        ?? (visibleHeight - height)
+      let below =
+        fraction.map { visibleHeight / 2 + insets.bottom - (1 - $0) * height }
+        ?? visibleHeight
+      var remaining = above
+      var row = index - 1
+      while row >= 0, remaining > 0 {
         if model.needsMeasure(at: row), measureKeeping(row) { noted.insert(row) }
-        covered += model.height(at: row)
+        remaining -= model.height(at: row)
         row -= 1
       }
-      covered = 0
+      remaining = below
       row = index + 1
-      while row < model.rows.count, covered < visibleHeight {
+      while row < model.rows.count, remaining > 0 {
         if model.needsMeasure(at: row), measureKeeping(row) { noted.insert(row) }
-        covered += model.height(at: row)
+        remaining -= model.height(at: row)
         row += 1
       }
       noteHeightsInPlace(noted)
@@ -166,18 +174,17 @@
       if follow.layoutGrew() { pinBottom() } else { restore(anchor) }
     }
 
-    /// The rows took a new width: those on screen are measured at it now, and the reader is
-    /// kept at the end or on their row. The others keep their old heights, or estimates for
-    /// it, until they come into view.
+    /// While reading history keep offscreen estimates stable. A follower needs the new total
+    /// height immediately so the end stays pinned in the very first frame.
     func takeWidth(keeping anchor: WidthAnchor?) {
       var measured = IndexSet()
       tableView.enumerateAvailableRowViews { _, row in
         if let cell = realizedCell(at: row), measure(row, with: cell) { measured.insert(row) }
       }
       probeRowHeights(measured)
-      // Every row's height may differ at the new width: the table asks for all of them again.
-      withoutAnimation {
-        tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<model.rows.count))
+      let changed = follow.follows ? IndexSet(integersIn: 0..<model.rows.count) : measured
+      if !changed.isEmpty {
+        withoutAnimation { tableView.noteHeightOfRows(withIndexesChanged: changed) }
       }
       schedulePrefetch()
       defer { reportFooterViewport() }

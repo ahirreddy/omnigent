@@ -98,6 +98,21 @@
       #expect(controller.follow.follows)
     }
 
+    @Test("A tall answer covering the new viewport needs no neighboring rows measured")
+    func tallAnswerCoversViewport() async throws {
+      let (driver, controller) = try await open(PaneWidth(Self.narrow))
+      defer { driver.screen.close() }
+      let index = try #require(controller.model.index(of: "a14"))
+      let next = controller.model.rows[index + 1].id
+      controller.model.markStale(["a14", next])
+      controller.measureAround("a14", centeredAt: 0.5)
+      #expect(controller.model.height(at: index) > controller.clipView.bounds.height)
+      #expect(!controller.model.needsMeasure(at: index))
+      #expect(controller.model.needsMeasure(at: index + 1))
+      controller.measureAround("a14", centeredAt: 0.99)
+      #expect(!controller.model.needsMeasure(at: index + 1))
+    }
+
     @Test("A hidden tab takes no width and measures nothing; shown, it keeps the reader's place")
     func hiddenTabHoldsItsWidth() async throws {
       let width = PaneWidth(Self.wide)
