@@ -332,15 +332,22 @@
       let range = tableView.rows(in: rect)
       let rows = range.location..<(range.location + range.length)
       if scrolling { prewarmed.move(to: rows, in: model) }
-      var indexes = Array(rows)
-      if upward { indexes.reverse() }
+      let indexes = upward ? Array(rows.reversed()) : Array(rows)
       var answers: (texts: [String], positions: [Double]) = ([], [])
       var prompts: (texts: [String], positions: [Double]) = ([], [])
+      var prepareGrid =
+        scrolling && textStyle.defersTableFields && textStyle.usesNativeTableGrid
+        && !textStyle.isLiveResizing
       for index in indexes where model.rows.indices.contains(index) {
         let id = model.rows[index].id
         let version = model.version(at: index)
         guard prewarmed[id] != version, let message = textMessage(at: index) else { continue }
         prewarmed[id] = version
+        if prepareGrid, pool.parkedCell(for: id) == nil, realizedCell(at: index) == nil,
+          TranscriptTableGridView.prepare(message, style: textStyle, width: model.width)
+        {
+          prepareGrid = false
+        }
         // A prompt of attachments alone has no text to lay out.
         guard !message.runs.isEmpty else { continue }
         let position = Double(tableView.rect(ofRow: index).midY)

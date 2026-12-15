@@ -314,6 +314,23 @@
       #expect(style.spareGrid == nil)
     }
 
+    @Test("A large table does not displace a prepared grid during a scroll")
+    func prepareSmallGrid() throws {
+      let style = textStyle()
+      func prepare(_ rows: String) throws -> Bool {
+        let answer = row(TranscriptFixture.answer("a", "| Name | Value |\n| --- | --- |\n" + rows))
+        let message = try #require(TranscriptTableTextMessage.make(answer, ramp: style.ramp))
+        return TranscriptTableGridView.prepare(message, style: style, width: Self.width)
+      }
+      #expect(try prepare("| [Guide](https://example.com/guide) | 1 |"))
+      let grid = try #require(style.spareGrid)
+      let first = grid.markdownTable
+      #expect(try !prepare(String(repeating: "| Label | 2 |\n", count: 30)))
+      #expect(try !prepare("| Label | " + String(repeating: "word ", count: 2000) + " |"))
+      #expect(style.spareGrid === grid)
+      #expect(grid.markdownTable == first)
+    }
+
     @Test("A recycled code row keeps its horizontal scrolling mode")
     func recycledCodeRemainsLive() throws {
       let style = textStyle()
@@ -357,6 +374,26 @@
         return
       }
       #expect(MessageTextRasters.shared.raster(for: key) === drawn)
+    }
+  }
+
+  extension TranscriptTableScrollingTests {
+    @Test("An approaching table uses the grid prepared before its row becomes visible")
+    func approachingGrid() async throws {
+      let conversation = session(turns: 40)
+      let text = "| Name | Value |\n| --- | --- |\n| [Guide](https://example.com/guide) | 1 |"
+      conversation.state.rows.insert(TranscriptFixture.answer("grid", text), at: 20)
+      let (driver, controller) = try await screen(conversation)
+      defer { driver.screen.close() }
+      let index = try #require(controller.model.index(of: "grid"))
+      let scroller = try #require(driver.scrollView)
+      driver.screen.liveScroll(scroller, began: true)
+      controller.prewarmAnswers(in: controller.tableView.rect(ofRow: index), scrolling: true)
+      let grid = try #require(controller.textStyle.spareGrid)
+      _ = controller.measureAhead(index)
+      let cell = try #require(controller.pool.parkedCell(for: "grid") as? TranscriptTableTextCell)
+      #expect(cell.runs.first?.view === grid)
+      driver.screen.liveScroll(scroller, began: false)
     }
   }
 #endif

@@ -80,6 +80,31 @@ import OmnigentPlatform
       return grid
     }
 
+    /// Fit one small table before AppKit adds its selectable links to the window.
+    static func prepare(
+      _ message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat
+    ) -> Bool {
+      guard message.role == .answer, message.markdown.utf8.count <= 8 * 1024 else { return false }
+      let cellLimit = 48
+      for piece in message.split.pieces {
+        guard case .block(.table(let table)) = piece.content else { continue }
+        guard table.rows.count <= cellLimit,
+          table.rows.reduce(table.header.count, { $0 + $1.count }) <= cellLimit,
+          MacMarkdownTable.supports(table)
+        else { return false }
+        let grid = take(style: style)
+        let textWidth = message.textWidth(
+          style.metrics(width: width), layoutWidth: style.layoutWidth)
+        grid.show(
+          .table(table), rowID: message.row.id, piece: piece.id, width: textWidth, deferFields: true
+        )
+        _ = grid.idealHeight
+        style.spareGrid = grid
+        return true
+      }
+      return false
+    }
+
     func recycle() {
       guard let style, style.spareGrid == nil, grid.cells.canRecycle else { return }
       style.spareGrid = self
