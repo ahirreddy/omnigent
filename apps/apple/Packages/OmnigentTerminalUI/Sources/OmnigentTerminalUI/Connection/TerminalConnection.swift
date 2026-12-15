@@ -83,6 +83,35 @@ public enum TerminalOutput: Hashable, Sendable {
   /// The remote program copied text (tmux copy mode). Offer it to the local clipboard; never
   /// write it without the user's consent.
   case clipboardWrite(String)
+
+  static let deliveryLimit = 512 * 1024
+
+  /// Give input and display callbacks a turn during large replays. Keep one consumer
+  /// for the entire stream so later output and resets cannot overtake a split frame.
+  @MainActor static func deliver(
+    _ output: AsyncStream<Self>, pause: () async -> Void, render: (Self) -> Void
+  ) async {
+    var remaining = deliveryLimit
+    for await item in output {
+      guard !Task.isCancelled else { return }
+      guard case .bytes(let bytes) = item else {
+        render(item)
+        continue
+      }
+      var unread = bytes[...]
+      repeat {
+        let count = min(deliveryLimit, unread.count)
+        if count > remaining {
+          await pause()
+          guard !Task.isCancelled else { return }
+          remaining = deliveryLimit
+        }
+        render(count == bytes.count ? item : .bytes(Array(unread.prefix(count))))
+        remaining -= count
+        unread = unread.dropFirst(count)
+      } while !unread.isEmpty
+    }
+  }
 }
 
 /// The I/O surface of one attached terminal: either a session shell or the session's harness TUI.

@@ -37,6 +37,31 @@ private let escape = "\u{1B}"
 @MainActor
 @Suite("Terminal output waits for the frame in flight to reach the layer")
 struct TerminalOutputPacerTests {
+  @Test("Large replays yield between chunks and keep later resets and bytes in order")
+  func orderedReplay() async {
+    let (output, continuation) = AsyncStream.makeStream(of: TerminalOutput.self)
+    let full = [UInt8](repeating: 0x61, count: TerminalOutput.deliveryLimit)
+    let suffix = Array("end".utf8)
+    continuation.yield(.bytes([1]))
+    continuation.yield(.bytes(full + suffix))
+    continuation.yield(.resetScreen)
+    continuation.yield(.bytes([2]))
+    continuation.finish()
+
+    var delivered: [TerminalOutput] = []
+    var pauses: [Int] = []
+    await TerminalOutput.deliver(output) {
+      pauses.append(delivered.count)
+    } render: {
+      delivered.append($0)
+    }
+    #expect(pauses == [1, 2])
+    let expected: [TerminalOutput] = [
+      .bytes([1]), .bytes(full), .bytes(suffix), .resetScreen, .bytes([2]),
+    ]
+    #expect(delivered == expected)
+  }
+
   @Test("out of a window, output is parsed as it comes")
   func outOfAWindow() {
     let frames = FakeFrames()
@@ -70,11 +95,14 @@ struct TerminalOutputPacerTests {
     pacer.submit(Array("c".utf8))
     #expect(frames.fed == ["a"])
     #expect(pacer.pending == Array("bc".utf8))
+    let pendingFrame = try #require(pacer.pendingFrame)
     try await Task.sleep(for: .milliseconds(10))
     #expect(frames.fed == ["a"], "held while the frame is not on the layer")
 
     frames.showTheFrame()
-    #expect(await eventually { frames.fed == ["a", "bc"] })
+    await pendingFrame.value
+    #expect(pacer.pendingFrame == nil)
+    #expect(frames.fed == ["a", "bc"])
     // The shown frame is committed before the next output can start another frame.
     #expect(frames.events == ["feed", "commit", "feed"])
   }

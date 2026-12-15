@@ -228,17 +228,19 @@ public final class TerminalSurfaceController {
   }
 
   private func startPumps(input: AsyncStream<[UInt8]>, connection: any TerminalConnection) {
-    let output = connection.output
-    let states = connection.states
     tasks.append(
-      Task { [weak self] in
-        for await item in output {
-          guard let self else { return }
-          self.render(item)
+      Task { [weak self, output = connection.output] in
+        await TerminalOutput.deliver(output) {
+          #if os(macOS)
+            if let waiter = self?.pacer?.pendingFrame { return await waiter.value }
+          #endif
+          await Task.yield()
+        } render: {
+          self?.render($0)
         }
       })
     tasks.append(
-      Task { [weak self] in
+      Task { [weak self, states = connection.states] in
         for await state in states {
           guard let self else { return }
           if case .attached = state { self.wasAttached = true }
@@ -259,17 +261,14 @@ public final class TerminalSurfaceController {
     case .bytes(let bytes):
       show(bytes)
     case .resetScreen:
-      // RIS: drop the old screen, scrollback and modes. The next bytes are the server's seed of
-      // the current screen.
+      // RIS clears the screen, scrollback and modes before the server's seed.
       show([0x1B, UInt8(ascii: "c")])
     case .clipboardWrite(let text):
       remoteCopied(text)
     }
   }
 
-  /// Parses remote output once the surface has a size. The server's seed of the screen can
-  /// arrive before the view is laid out, and a screen parsed then stays blank after the first
-  /// size. Later output queues behind what is still held, so the order is kept.
+  /// A seed parsed before the first size stays blank. Queue later output behind it.
   private func show(_ bytes: [UInt8]) {
     guard gridSize != nil || queueGrid != nil, outputBeforeFirstSize.isEmpty else {
       outputBeforeFirstSize.append(contentsOf: bytes)

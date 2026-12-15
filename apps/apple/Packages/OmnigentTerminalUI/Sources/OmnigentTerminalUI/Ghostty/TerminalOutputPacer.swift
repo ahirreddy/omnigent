@@ -66,7 +66,11 @@ final class TerminalOutputPacer {
   /// Parses `bytes` now, or once the frame in flight is on the layer. Order is kept.
   func submit(_ bytes: [UInt8]) {
     guard !bytes.isEmpty else { return }
-    pending.append(contentsOf: bytes)
+    if pending.isEmpty {
+      pending = bytes
+    } else {
+      pending.append(contentsOf: bytes)
+    }
     if waiter == nil, canFeed {
       flush()
     } else {
@@ -87,6 +91,9 @@ final class TerminalOutputPacer {
     isSynchronizing = Self.leavesSynchronizedOutputOn(bytes, from: isSynchronizing)
     feed(bytes)
   }
+
+  /// Wait for held output at a batch boundary so replay chunks do not accumulate again.
+  var pendingFrame: Task<Void, Never>? { pending.isEmpty ? nil : waiter }
 
   /// Whether synchronized output (DEC mode 2026) is on after `bytes`, given that it was
   /// `isOn` before them. A reset (RIS) turns it off. A mode change split across two outputs,
