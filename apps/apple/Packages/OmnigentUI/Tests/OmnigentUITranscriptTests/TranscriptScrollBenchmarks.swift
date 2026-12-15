@@ -1,3 +1,4 @@
+import Darwin
 import OmnigentPlatform
 import OmnigentViewTesting
 import Testing
@@ -7,7 +8,6 @@ import Testing
 
 #if os(macOS)
   import AppKit
-  import Darwin
 
   /// Main-thread time of scroll steps over a long, seeded-like conversation, offscreen. Run with
   /// `OMNIGENT_BENCH=1 swift test --package-path apps/apple/Packages/OmnigentUI --filter
@@ -259,7 +259,7 @@ import Testing
         conversation,
         size: layout == .regular
           ? CGSize(width: 980, height: 830) : CGSize(width: 393, height: 852),
-        layoutWidth: layout)
+        layoutWidth: layout, displayScale: layout == .regular ? 2 : 3)
       defer { screen.window.close() }
       // Begin from a settled viewport so idle measuring never races the first scroll step.
       await screen.restUntilMeasured()
@@ -287,6 +287,7 @@ import Testing
   private var warmup = 24
   private var previous: (timestamp: TimeInterval, expected: TimeInterval)?
   private var stats = FrameStats()
+  private var moveCPU = RunLoopPassStats()
   private var movingFrames = 0
 
   init(move: @escaping (CGFloat) -> CGFloat) {
@@ -308,8 +309,15 @@ import Testing
       try await Task.sleep(for: .milliseconds(20))
     }
     try #require(stats.frames == frameCount)
+    #expect(moveCPU.passes == frameCount)
     #expect(movingFrames >= frameCount * 9 / 10)
     print("benchmark: \(label) scroll callbacks \(stats.summary) moving=\(movingFrames)")
+    let milliseconds = { (seconds: Double) in (seconds * 100_000).rounded() / 100 }
+    print(
+      "benchmark: \(label) synchronous scroll CPU"
+        + " p95=\(milliseconds(moveCPU.percentile(0.95)))ms"
+        + " p99=\(milliseconds(moveCPU.percentile(0.99)))ms"
+        + " worst=\(milliseconds(moveCPU.worst))ms over120Hz=\(moveCPU.over8ms)/\(moveCPU.passes)")
   }
 
   @objc private func step(_ link: CADisplayLink) {
@@ -325,6 +333,8 @@ import Testing
       return
     }
     previous = (link.timestamp, link.targetTimestamp - link.timestamp)
+    let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
     if move(speeds[stats.frames / framesPerSpeed]) != 0 { movingFrames += 1 }
+    moveCPU.record(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e9)
   }
 }

@@ -127,20 +127,20 @@
     _ conversation: LiveConversation, actions: ConversationActions = ConversationActions(),
     size: CGSize = CGSize(width: 393, height: 852), layoutWidth: LayoutWidth = .compact,
     rendering: OutputRendering = .rich, readingPlace: TranscriptReadingPlace? = nil,
-    imageLinks: WorkspaceFileLinks? = nil
+    imageLinks: WorkspaceFileLinks? = nil, displayScale: CGFloat = 1
   ) async throws -> CollectionScreen {
     let surroundings = CollectionSurroundings()
     surroundings.layoutWidth = layoutWidth
     surroundings.appearance.outputRendering = rendering
     var context = NativeViewContext()
+    context.displayScale = displayScale
     context.transcriptReadingPlace = readingPlace
     context.workspaceFileLinks = imageLinks
     context.workspaceImageLinks = imageLinks
     let host = CollectionHost(
       conversation: conversation, surroundings: surroundings, actions: actions, context: context)
     let window = try InProcessWindow(
-      controller: host,
-      width: size.width, height: size.height,
+      controller: host, width: size.width, height: size.height,
       horizontalSizeClass: layoutWidth == .regular ? .regular : .compact)
     await window.settle(.milliseconds(300))
     let list = try #require(
