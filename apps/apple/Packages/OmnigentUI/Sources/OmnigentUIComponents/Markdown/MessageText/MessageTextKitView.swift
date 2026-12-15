@@ -258,7 +258,8 @@
       usesFindPanel = false
       isIncrementalSearchingEnabled = false
       displaysLinkToolTips = false
-      isAutomaticLinkDetectionEnabled = false
+      // Markdown supplies the links. Automatic checks start the spell checker during scrolling.
+      enabledTextCheckingTypes = 0
       linkTextAttributes = [
         .foregroundColor: palette.link,
         .underlineStyle: NSUnderlineStyle.single.rawValue,

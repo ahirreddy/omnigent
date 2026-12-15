@@ -159,6 +159,8 @@ import Testing
       let link = try #require(content.linkRects.first)
       #expect(link.url.absoluteString == address)
       let text = content.textView
+      #expect(text.isSelectable && !text.isEditable)
+      #expect(text.enabledTextCheckingTypes == 0)
       let center = text.convert(
         CGPoint(x: link.rect.midX, y: link.rect.midY), to: hosted.screen.host)
       #expect(try hosted.openedByClicking(center) == [address])
