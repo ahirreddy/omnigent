@@ -60,7 +60,8 @@
         backing: .buffered, defer: true)
       window.isReleasedWhenClosed = false
       window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-      let container = NSView(frame: CGRect(origin: .zero, size: size))
+      // AppKit aligns pop-up button images differently outside a table.
+      let container = NSTableCellView(frame: CGRect(origin: .zero, size: size))
       window.contentView = container
       view.frame = container.bounds
       container.addSubview(view)
