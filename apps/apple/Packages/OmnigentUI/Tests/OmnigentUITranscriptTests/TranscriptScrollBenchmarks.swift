@@ -280,14 +280,22 @@ import Testing
 
 /// Measures callback intervals through the last scroll step. The offscreen window can't measure presentation.
 @MainActor private final class TranscriptDisplaySteps: NSObject {
+  private struct Callback {
+    let timestamp: TimeInterval
+    let expected: TimeInterval
+    let cpu: UInt64
+  }
+
   private let move: (CGFloat) -> CGFloat
   private let speeds: [CGFloat] = [-30, -60, -180, -270, 270, 180, 60, 30]
   private let framesPerSpeed = 75
   private var frameCount: Int { framesPerSpeed * speeds.count }
   private var warmup = 24
-  private var previous: (timestamp: TimeInterval, expected: TimeInterval)?
+  private var previous: Callback?
   private var stats = FrameStats()
   private var moveCPU = RunLoopPassStats()
+  private var callbackCPU = RunLoopPassStats()
+  private var firstInterval: TimeInterval = 0
   private var movingFrames = 0
 
   init(move: @escaping (CGFloat) -> CGFloat) {
@@ -310,14 +318,19 @@ import Testing
     }
     try #require(stats.frames == frameCount)
     #expect(moveCPU.passes == frameCount)
+    #expect(callbackCPU.passes == frameCount)
     #expect(movingFrames >= frameCount * 9 / 10)
     print("benchmark: \(label) scroll callbacks \(stats.summary) moving=\(movingFrames)")
+    print("benchmark: \(label) synchronous scroll CPU \(summary(moveCPU))")
+    let first = (firstInterval * 100_000).rounded() / 100
+    print("benchmark: \(label) main CPU between callbacks \(summary(callbackCPU)) first=\(first)ms")
+  }
+
+  private func summary(_ samples: RunLoopPassStats) -> String {
     let milliseconds = { (seconds: Double) in (seconds * 100_000).rounded() / 100 }
-    print(
-      "benchmark: \(label) synchronous scroll CPU"
-        + " p95=\(milliseconds(moveCPU.percentile(0.95)))ms"
-        + " p99=\(milliseconds(moveCPU.percentile(0.99)))ms"
-        + " worst=\(milliseconds(moveCPU.worst))ms over120Hz=\(moveCPU.over8ms)/\(moveCPU.passes)")
+    return "p95=\(milliseconds(samples.percentile(0.95)))ms"
+      + " p99=\(milliseconds(samples.percentile(0.99)))ms"
+      + " worst=\(milliseconds(samples.worst))ms over120Hz=\(samples.over8ms)/\(samples.passes)"
   }
 
   @objc private func step(_ link: CADisplayLink) {
@@ -325,14 +338,20 @@ import Testing
       warmup -= 1
       return
     }
+    // Include deferred work such as revealing the jump controls on the first upward scroll.
+    let arrival = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
     if let previous {
       stats.record(interval: link.timestamp - previous.timestamp, expected: previous.expected)
+      let cpu = Double(arrival - previous.cpu) / 1e9
+      if callbackCPU.passes == 0 { firstInterval = cpu }
+      callbackCPU.record(cpu)
     }
     guard stats.frames < frameCount else {
       link.invalidate()
       return
     }
-    previous = (link.timestamp, link.targetTimestamp - link.timestamp)
+    previous = Callback(
+      timestamp: link.timestamp, expected: link.targetTimestamp - link.timestamp, cpu: arrival)
     let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
     if move(speeds[stats.frames / framesPerSpeed]) != 0 { movingFrames += 1 }
     moveCPU.record(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e9)
