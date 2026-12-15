@@ -119,6 +119,29 @@
       #expect(tally.done.count == 4)
     }
 
+    @Test(
+      "A row requested while measuring or resizing still draws once at the current width",
+      arguments: [false, true])
+    func requestedDuringWork(resize: Bool) async throws {
+      let tally = Tally()
+      let onStart = Mutex<(@Sendable () -> Void)?>(nil)
+      let queue = MessageTextPrewarmQueue<Int>(limit: 8, workers: 1) { text, draws, width in
+        if text == "row" { onStart.withLock { $0 }?() }
+        tally.run("\(text) \(draws) \(width)")
+      }
+      let width = resize ? 600 : 300
+      queue.setContext(300) { _ in false }
+      onStart.withLock { callback in
+        callback = { [weak queue] in
+          if resize { queue?.setContext(width) { $0 == width } }
+          queue?.prioritize(["row", "next"], at: [1, 2])
+        }
+      }
+      if resize { queue.prioritize(["row"], at: [0]) } else { queue.offer("row") }
+      for _ in 0..<200 where tally.done.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+      #expect(tally.done == ["row \(resize) 300", "row true \(width)", "next true \(width)"])
+    }
+
     @Test("The prewarm is on unless a launch argument or default turns it off")
     func switchedOff() {
       let suite = "message-text-prewarm-\(UUID().uuidString)"

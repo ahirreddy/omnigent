@@ -23,6 +23,8 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     var wanted: [Wanted] = []
     /// Texts being laid out now.
     var running: Set<String> = []
+    /// Latest position requested while a worker owns the text.
+    var requestedWhileRunning: [String: Double] = [:]
     /// Texts laid out in this context, and whether they were asked for ahead.
     var done: [String: Bool] = [:]
     /// Where the reader is, and which way they move: +1 down the list, -1 up it, 0 still.
@@ -33,6 +35,17 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     var offeredWorkers = 0
     /// Raised with each new context, so a text laid out in an old one isn't counted done.
     var generation = 0
+
+    mutating func request(_ text: String, at position: Double, limit: Int) {
+      if running.contains(text) {
+        requestedWhileRunning[text] = position
+      } else if let index = wanted.firstIndex(where: { $0.text == text }) {
+        wanted[index].position = position
+      } else {
+        wanted.append(Wanted(text: text, position: position))
+        if wanted.count > limit { wanted.removeFirst() }
+      }
+    }
   }
 
   /// One text for a worker: whether it was asked for ahead, and the context it lays out in.
@@ -106,17 +119,9 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
   func prioritize(_ texts: [String], at positions: [Double]) {
     guard !texts.isEmpty else { return }
     let start = state.withLock { state -> Int in
-      for (text, position) in zip(texts, positions) {
-        guard state.done[text] != true, !state.running.contains(text) else { continue }
-        if let index = state.wanted.firstIndex(where: { $0.text == text }) {
-          state.wanted[index].position = position
-        } else {
-          state.wanted.append(Wanted(text: text, position: position))
-        }
+      for (text, position) in zip(texts, positions) where state.done[text] != true {
+        state.request(text, at: position, limit: limit)
       }
-      // The oldest asks go first: the reader has moved on from them. Asks outlast a new
-      // context.
-      if state.wanted.count > limit { state.wanted.removeFirst(state.wanted.count - limit) }
       guard state.context != nil else { return 0 }
       return claimWorkers(&state)
     }
@@ -208,6 +213,12 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     state.withLock { state in
       state.running.remove(text)
       if !wanted { state.offeredWorkers -= 1 }
+      // An offer measured only, and a drawing at the old width cannot serve the new viewport.
+      if let position = state.requestedWhileRunning.removeValue(forKey: text),
+        !wanted || generation != state.generation
+      {
+        state.request(text, at: position, limit: limit)
+      }
       guard generation == state.generation else { return }
       if state.done.count >= limit * 4 { state.done = [:] }
       state.done[text] = wanted || state.done[text] == true
