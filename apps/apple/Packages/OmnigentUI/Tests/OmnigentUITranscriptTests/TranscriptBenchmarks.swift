@@ -13,9 +13,12 @@ import Testing
 struct TranscriptBenchmarks {
   nonisolated static let isEnabled = ProcessInfo.processInfo.environment["OMNIGENT_BENCH"] != nil
 
+  /// Display timing isolates native scrolling from the separate math and diagram renderers.
+  enum Content { case mixed, nativeScroll }
+
   /// A seeded-like answer: a heading, prose and a list, with code, a table, a task list, math
   /// and a Mermaid diagram on some turns.
-  static func answer(_ turn: Int) -> String {
+  static func answer(_ turn: Int, content: Content = .mixed) -> String {
     var parts = [
       "## Step \(turn)",
       "The handler calls `process(batch:)` once per item, which is quadratic; batching fixes it. "
@@ -27,21 +30,28 @@ struct TranscriptBenchmarks {
       parts.append("```swift\nstruct Model\(turn) {\n\(lines.joined(separator: "\n"))\n}\n```")
     }
     if turn.isMultiple(of: 3) {
-      let rows = (0..<8).map { "| \($0) | team-\($0 % 4) | done | \($0 * 37) | `item_\($0)` |" }
+      let rows = (0..<8).map { index in
+        let team = "team-\(index % 4)"
+        let owner =
+          content == .nativeScroll ? "[\(team)](https://example.test/item/\(index))" : team
+        return "| \(index) | \(owner) | done | \(index * 37) | `item_\(index)` |"
+      }
       parts.append(
         "| Step | Owner | Status | ms | Notes |\n| --- | :---: | --- | ---: | --- |\n"
           + rows.joined(separator: "\n"))
     }
     if turn.isMultiple(of: 4) { parts.append("- [x] reproduce\n- [ ] ship") }
-    if turn.isMultiple(of: 5) {
+    if content == .mixed && turn.isMultiple(of: 5) {
       parts.append("Cost \\(O(n \\log n)\\):\n\n$$\nT(n) = 2T(n/2) + n\n$$")
     }
-    if turn.isMultiple(of: 7) { parts.append("```mermaid\ngraph TD\n  A --> B\n```") }
+    if content == .mixed && turn.isMultiple(of: 7) {
+      parts.append("```mermaid\ngraph TD\n  A --> B\n```")
+    }
     return parts.joined(separator: "\n\n")
   }
 
   /// `turns` turns of a user message, two tool calls with results and an answer.
-  static func rows(turns: Int, startingAt first: Int = 1) -> [Row] {
+  static func rows(turns: Int, startingAt first: Int = 1, content: Content = .mixed) -> [Row] {
     (first..<(first + turns)).flatMap { turn -> [Row] in
       let response = "r\(turn)"
       return [
@@ -53,7 +63,9 @@ struct TranscriptBenchmarks {
           id: "o\(turn)", role: .tool,
           activity: Activity(kind: .toolResult, title: "bash", summary: "ok"),
           callId: "call\(turn)", responseId: response),
-        Row(id: "a\(turn)", role: .assistant, text: answer(turn), responseId: response),
+        Row(
+          id: "a\(turn)", role: .assistant, text: answer(turn, content: content),
+          responseId: response),
       ]
     }
   }
@@ -145,7 +157,7 @@ struct TranscriptBenchmarks {
 
   @Test("benchmark: markdown parse per answer, uncached", .enabled(if: isEnabled))
   func markdownParse() {
-    let answers = (1...200).map(Self.answer)
+    let answers = (1...200).map { Self.answer($0) }
     let perAnswer = Self.perCall(answers.count) { _ = MarkdownParser.parse(answers[$0]) }
     let bytes = answers.map(\.utf8.count).reduce(0, +) / answers.count
     print("benchmark: markdown parse, \(bytes) B per answer: \(Self.format(perAnswer)) ms")

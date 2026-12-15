@@ -1,12 +1,13 @@
+import OmnigentPlatform
+import OmnigentViewTesting
+import Testing
+
+@testable import OmnigentUIComponents
+@testable import OmnigentUITestSupport
+
 #if os(macOS)
   import AppKit
   import Darwin
-  import OmnigentViewTesting
-  import OmnigentPlatform
-  import Testing
-
-  @testable import OmnigentUIComponents
-  @testable import OmnigentUITestSupport
 
   /// Main-thread time of scroll steps over a long, seeded-like conversation, offscreen. Run with
   /// `OMNIGENT_BENCH=1 swift test --package-path apps/apple/Packages/OmnigentUI --filter
@@ -32,13 +33,13 @@
 
     private func open(
       turns: Int = 150, startingAt first: Int = 1, list: TranscriptListKind = .table,
-      streaming: Bool = false
+      streaming: Bool = false, content: TranscriptBenchmarks.Content = .mixed
     )
       async throws -> Mounted
     {
       Theme.Timing.scale = 0.1
       defer { Theme.Timing.scale = 1 }
-      var rows = TranscriptBenchmarks.rows(turns: turns, startingAt: first)
+      var rows = TranscriptBenchmarks.rows(turns: turns, startingAt: first, content: content)
       if streaming { rows[rows.count - 1].isStreaming = true }
       let conversation = LiveConversation(
         TranscriptBenchmarks.conversation(rows, running: streaming))
@@ -59,13 +60,24 @@
       return Mounted(window: window, scroll: scrollView, conversation: conversation, pane: pane)
     }
 
-    /// Moves the clip view by `step`, then runs a frame of the main run loop, as a scroll event
-    /// a frame does.
-    private func move(_ scrollView: NSScrollView, by step: CGFloat) {
+    @Test(
+      "benchmark: display-paced scrolling over code and linked tables",
+      .enabled(if: TranscriptBenchmarks.isEnabled))
+    func displayPacing() async throws {
+      let mounted = try await open(turns: 500, content: .nativeScroll)
+      defer { mounted.window.close() }
+      mounted.window.liveScroll(mounted.scroll, began: true)
+      defer { mounted.window.liveScroll(mounted.scroll, began: false) }
+      let steps = TranscriptDisplaySteps { move(mounted.scroll, by: $0) }
+      try await steps.run("Mac")
+    }
+
+    @discardableResult private func move(_ scrollView: NSScrollView, by step: CGFloat) -> CGFloat {
       let clip = scrollView.contentView
-      clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + step))
+      let origin = clip.bounds.minY
+      clip.scroll(to: NSPoint(x: 0, y: origin + step))
       scrollView.reflectScrolledClipView(clip)
-      runFrame()
+      return clip.bounds.minY - origin
     }
 
     private func runFrame() {
@@ -81,6 +93,7 @@
       for _ in 0..<steps {
         let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         move(scrollView, by: step)
+        runFrame()
         await Task.yield()
         times.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
       }
@@ -230,4 +243,86 @@
       }
     }
   }
+#elseif os(iOS)
+  import UIKit
+
+  @Suite("Transcript scroll benchmarks", .serialized)
+  @MainActor
+  struct TranscriptScrollBenchmarks {
+    @Test(
+      "benchmark: display-paced scrolling over code and linked tables",
+      .enabled(if: TranscriptBenchmarks.isEnabled), arguments: [LayoutWidth.compact, .regular])
+    func displayPacing(layout: LayoutWidth) async throws {
+      let rows = TranscriptBenchmarks.rows(turns: 500, content: .nativeScroll)
+      let conversation = LiveConversation(TranscriptBenchmarks.conversation(rows, running: false))
+      let screen = try await collectionScreen(
+        conversation,
+        size: layout == .regular
+          ? CGSize(width: 980, height: 830) : CGSize(width: 393, height: 852),
+        layoutWidth: layout)
+      defer { screen.window.close() }
+      let list = screen.list
+      let controller = screen.controller
+      controller.scrollViewWillBeginDragging(list)
+      defer { controller.scrollViewDidEndDragging(list, willDecelerate: false) }
+      let steps = TranscriptDisplaySteps { distance in
+        let origin = list.contentOffset.y
+        list.contentOffset.y = min(controller.maximumOffset, max(0, origin + distance))
+        list.layoutIfNeeded()
+        return list.contentOffset.y - origin
+      }
+      try await steps.run("UIKit \(layout)")
+    }
+  }
 #endif
+
+/// Measures callback intervals through the last scroll step. The offscreen window can't measure presentation.
+@MainActor private final class TranscriptDisplaySteps: NSObject {
+  private let move: (CGFloat) -> CGFloat
+  private let speeds: [CGFloat] = [-30, -60, -180, -270, 270, 180, 60, 30]
+  private let framesPerSpeed = 75
+  private var frameCount: Int { framesPerSpeed * speeds.count }
+  private var warmup = 24
+  private var previous: (timestamp: TimeInterval, expected: TimeInterval)?
+  private var stats = FrameStats()
+  private var movingFrames = 0
+
+  init(move: @escaping (CGFloat) -> CGFloat) {
+    self.move = move
+  }
+
+  func run(_ label: String) async throws {
+    #if os(macOS)
+      let screen = try #require(NSScreen.main)
+      let link = screen.displayLink(target: self, selector: #selector(step(_:)))
+    #else
+      let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+    #endif
+    link.preferredFrameRateRange = DisplayCadence.interactive
+    link.add(to: .main, forMode: .common)
+    defer { link.invalidate() }
+    let deadline = ContinuousClock.now + .seconds(45)
+    while stats.frames < frameCount && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(stats.frames == frameCount)
+    #expect(movingFrames >= frameCount * 9 / 10)
+    print("benchmark: \(label) scroll callbacks \(stats.summary) moving=\(movingFrames)")
+  }
+
+  @objc private func step(_ link: CADisplayLink) {
+    if warmup > 0 {
+      warmup -= 1
+      return
+    }
+    if let previous {
+      stats.record(interval: link.timestamp - previous.timestamp, expected: previous.expected)
+    }
+    guard stats.frames < frameCount else {
+      link.invalidate()
+      return
+    }
+    previous = (link.timestamp, link.targetTimestamp - link.timestamp)
+    if move(speeds[stats.frames / framesPerSpeed]) != 0 { movingFrames += 1 }
+  }
+}
