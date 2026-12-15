@@ -139,6 +139,7 @@ import OmnigentPlatform
       let isScrolling = isLiveScrolling || isWheeling
       textStyle.defersTableFields =
         isScrolling && !isReadByAssistiveClient && !NSWorkspace.shared.isVoiceOverEnabled
+      checkGridAtScrollStart = textStyle.defersTableFields
       pauseCursorRects(isScrolling)
       scrollFeed.phaseChanged(isScrolling)
       if follow.scrollPhaseChanged(isUserScrolling: isScrolling) { pinBottom() }

@@ -339,17 +339,9 @@
         scrolling && textStyle.defersTableFields && textStyle.usesNativeTableGrid
         && !textStyle.isLiveResizing
       for index in indexes where model.rows.indices.contains(index) {
-        let id = model.rows[index].id
-        let version = model.version(at: index)
-        guard prewarmed[id] != version, let message = textMessage(at: index) else { continue }
-        prewarmed[id] = version
-        if prepareGrid, pool.parkedCell(for: id) == nil, realizedCell(at: index) == nil,
-          TranscriptTableGridView.prepare(message, style: textStyle, width: model.width)
-        {
-          prepareGrid = false
-        }
-        // A prompt of attachments alone has no text to lay out.
-        guard !message.runs.isEmpty else { continue }
+        guard let message = prewarmMessage(at: index, prepareGrid: &prepareGrid),
+          !message.runs.isEmpty
+        else { continue }
         let position = Double(tableView.rect(ofRow: index).midY)
         switch message.role {
         case .answer:
@@ -362,8 +354,30 @@
           prompts.positions.append(position)
         }
       }
+      if scrolling { checkGridAtScrollStart = false }
       MessageTextPrewarm.shared.prioritize(answers.texts, at: answers.positions)
       MessageTextPrewarm.prompts.prioritize(prompts.texts, at: prompts.positions)
+    }
+
+    /// Opening can request text before scrolling enables detached table layout. Revisit
+    /// those rows once for the first grid without asking the workers to redraw their text.
+    private func prewarmMessage(at index: Int, prepareGrid: inout Bool)
+      -> TranscriptTableTextMessage?
+    {
+      let id = model.rows[index].id
+      let version = model.version(at: index)
+      let needsText = prewarmed[id] != version
+      guard needsText || (checkGridAtScrollStart && prepareGrid),
+        let message = textMessage(at: index)
+      else { return nil }
+      if prepareGrid, pool.parkedCell(for: id) == nil, realizedCell(at: index) == nil,
+        TranscriptTableGridView.prepare(message, style: textStyle, width: model.width)
+      {
+        prepareGrid = false
+      }
+      guard needsText else { return nil }
+      prewarmed[id] = version
+      return message
     }
 
     func startingCursor() -> (above: Int, below: Int) {

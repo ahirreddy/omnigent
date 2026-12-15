@@ -56,6 +56,7 @@
     /// Each content version records a message or nil when it needs another cell type.
     var textMessages: [String: (version: Int, message: TranscriptTableTextMessage?)] = [:]
     var prewarmed = TranscriptPrewarmWindow()
+    var checkGridAtScrollStart = false
     var prewarmTop: CGFloat?
     /// The CLI rows drawn as text cells.
     lazy var cli = TranscriptTableCLIState(environment: environment, textStyle: textStyle)

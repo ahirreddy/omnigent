@@ -378,8 +378,8 @@
   }
 
   extension TranscriptTableScrollingTests {
-    @Test("An approaching table uses the grid prepared before its row becomes visible")
-    func approachingGrid() async throws {
+    @Test("Scrolling prepares the next grid even with cached text", arguments: [false, true])
+    func approachingGrid(warmed: Bool) async throws {
       let conversation = session(turns: 40)
       let text = "| Name | Value |\n| --- | --- |\n| [Guide](https://example.com/guide) | 1 |"
       conversation.state.rows.insert(TranscriptFixture.answer("grid", text), at: 20)
@@ -387,6 +387,7 @@
       defer { driver.screen.close() }
       let index = try #require(controller.model.index(of: "grid"))
       let scroller = try #require(driver.scrollView)
+      if warmed { controller.prewarmAnswers(in: controller.tableView.rect(ofRow: index)) }
       driver.screen.liveScroll(scroller, began: true)
       controller.prewarmAnswers(in: controller.tableView.rect(ofRow: index), scrolling: true)
       let grid = try #require(controller.textStyle.spareGrid)
