@@ -234,6 +234,9 @@
       #expect(images[0] != images[1])
     }
 
+  }
+
+  extension SessionListRowTests {
     @Test("Return saves an in-place rename, trimmed; empty, unchanged or long titles don't")
     func inlineEditFinish() {
       let session = SessionSummary(id: "s", title: "Old")
@@ -256,10 +259,11 @@
       #expect(idle.finish() == nil)
     }
 
-    @Test("typing in the in-place field and pressing Return renames; Escape cancels")
-    func inlineField() throws {
+    @Test(
+      "Focusing the title before deferred focus preserves Return and Escape",
+      arguments: [true, false])
+    func inlineField(cancel: Bool) async throws {
       let spy = spy
-      let session = session
       let edit = NativeValue.local(SidebarInlineEdit())
       edit.value.begin(session)
       let row = SessionRowTestHost(
@@ -267,15 +271,17 @@
         rename: SidebarInlineEdit.field(edit, rename: { spy.calls.append("rename \($1)") }))
       let screen = OffscreenWindow(row.makeView(), width: 280, height: 32)
       defer { screen.close() }
-      let field = try #require(screen.allViews.first { $0 is NSTextField })
-      try screen.click(field)
-      screen.settle(0.2)
-      try screen.type("!")
-      try screen.press(keyCode: 36, characters: "\r")
-      #expect(spy.calls.count == 1)
-      #expect(spy.calls.first?.hasPrefix("rename ") == true)
+      let field = try #require(screen.sidebarTitleField)
+      if field.currentEditor() == nil { screen.window.makeFirstResponder(field) }
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      await screen.settleTasks()
+      #expect(edit.value.session?.id == session.id)
+      editor.selectAll(nil)
+      try screen.type("New name")
+      try screen.press(keyCode: cancel ? 53 : 36, characters: cancel ? "\u{1B}" : "\r")
+      #expect(spy.calls == (cancel ? [] : ["rename New name"]))
+      #expect(edit.value.session == nil)
     }
-
   }
 
   extension SessionListRowTests {

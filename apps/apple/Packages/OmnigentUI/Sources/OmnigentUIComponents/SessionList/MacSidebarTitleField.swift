@@ -41,7 +41,10 @@ import OmnigentPlatform
       // Finish the table's double-click tracking before transferring keyboard focus.
       RunLoop.main.perform(inModes: [.default]) { [weak self] in
         MainActor.assumeIsolated {
-          guard let self, self.rename != nil, let window = unsafe self.window else { return }
+          // Refocusing an active field editor ends the rename before the user can save.
+          guard let self, self.rename != nil, self.currentEditor() == nil,
+            let window = unsafe self.window
+          else { return }
           window.makeFirstResponder(self)
         }
       }

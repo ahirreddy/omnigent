@@ -7,49 +7,47 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
+  extension OffscreenWindow {
+    var sidebarTitleField: MacSidebarTitleField? {
+      allViews.compactMap { $0 as? MacSidebarTitleField }.first
+    }
+
+    func beginSidebarRename(at index: Int) async throws -> MacSidebarTitleField {
+      let point = try center(ofRow: index)
+      try click(point, clickCount: 1)
+      try click(point, clickCount: 2)
+      #expect(await waitUntil { sidebarTitleField?.currentEditor() != nil })
+      return try #require(sidebarTitleField)
+    }
+  }
+
   /// What a pointer, the keyboard and VoiceOver do to the rows of the whole sidebar.
   @Suite("Sidebar: rows driven by events", .serialized)
   @MainActor
   struct SidebarRowEventTests {
-    /// The title field of the row being renamed in place; the search field is not it.
-    private func renameField(_ screen: OffscreenWindow<NSView>) -> NSTextField? {
-      screen.allViews.compactMap { $0 as? NSTextField }
-        .first { $0.isEditable && !($0 is NSSearchField) }
-    }
-
-    private func beginRename(_ screen: OffscreenWindow<NSView>) throws -> NSTextField {
-      let point = try screen.center(ofRow: SidebarFixture.betaRow)
-      try screen.click(point, clickCount: 1)
-      try screen.click(point, clickCount: 2)
-      screen.settle(0.2)
-      let field = try #require(renameField(screen))
-      try screen.click(field)
-      return field
-    }
-
     @Test("An in-place rename saves when a click on another row takes the focus from its field")
-    func renameCommitsOnFocusLoss() throws {
+    func renameCommitsOnFocusLoss() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      let field = try beginRename(screen)
+      let field = try await screen.beginSidebarRename(at: SidebarFixture.betaRow)
       field.currentEditor()?.moveToEndOfDocument(nil)
       try screen.type(" two")
       #expect(spy.calls.isEmpty, "nothing is saved while the field has the focus")
       try screen.clickRow(SidebarFixture.gammaRow)
       #expect(spy.calls == ["rename beta Beta two"])
-      #expect(renameField(screen) == nil)
+      #expect(await screen.waitUntil { screen.sidebarTitleField == nil })
     }
 
     @Test("Escape in the in-place field abandons the rename")
-    func renameCancelsOnEscape() throws {
+    func renameCancelsOnEscape() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(SidebarHarness(spy: spy), width: 300, height: 800)
       defer { screen.close() }
-      _ = try beginRename(screen)
+      _ = try await screen.beginSidebarRename(at: SidebarFixture.betaRow)
       try screen.type(" two")
       try screen.press(keyCode: 53, characters: "\u{1B}")
-      #expect(renameField(screen) == nil)
+      #expect(await screen.waitUntil { screen.sidebarTitleField == nil })
       #expect(spy.calls.isEmpty)
     }
 

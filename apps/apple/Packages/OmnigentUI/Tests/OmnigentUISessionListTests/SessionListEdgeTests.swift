@@ -231,22 +231,18 @@
     }
 
     @Test("A real double click on a row starts renaming it")
-    func doubleClickRenames() throws {
+    func doubleClickRenames() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let screen = OffscreenWindow(
         SidebarHarness(spy: spy), width: 300,
         height: 800)
       defer { screen.close() }
-      let point = try screen.center(ofRow: SidebarFixture.betaRow)
-      try screen.click(point, clickCount: 1)
-      try screen.click(point, clickCount: 2)
-      _ = MainLoop.settle(until: { screen.firstTextField != nil })
-      let field = try #require(screen.firstTextField)
+      let field = try await screen.beginSidebarRename(at: SidebarFixture.betaRow)
       #expect(field.stringValue == "Beta")
-      try screen.click(field)
+      field.currentEditor()?.moveToEndOfDocument(nil)
       try screen.type(" two")
       try screen.press(keyCode: 36, characters: "\r")
-      #expect(spy.calls.contains { $0.hasPrefix("rename beta Beta") })
+      #expect(spy.calls == ["rename beta Beta two"])
     }
 
     @Test("A row outside selection mode has no check mark, and hides its hover buttons at rest")

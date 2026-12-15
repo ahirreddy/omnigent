@@ -159,7 +159,7 @@ struct SidebarArrangementTests {
     @Test(
       "The open session's row keeps its time; another row's draft takes the time's place",
       arguments: [true, false])
-    func openRowHidesItsDraft(isLive: Bool) throws {
+    func openRowHidesItsDraft(isLive: Bool) async throws {
       var state = Self.state
       let drafted = SessionRowInfo(hasDraft: true)
       state.rowInfo = ["beta": drafted, "gamma": drafted]
@@ -176,7 +176,7 @@ struct SidebarArrangementTests {
       if isLive { #expect(source.draftReads == ["beta": false, "gamma": true]) }
 
       spy.selection = .session("gamma")
-      screen.settle()
+      await screen.settleTasks()
       shown = try screen.shownText()
       #expect(!shown.contains("3m") && shown.contains("5m"))
       if isLive { #expect(source.draftReads == ["beta": true, "gamma": false]) }
@@ -288,7 +288,7 @@ struct SidebarArrangementTests {
     }
 
     @Test("A double click renames from the title the session has now")
-    func doubleClickReadsTheLiveSession() throws {
+    func doubleClickReadsTheLiveSession() async throws {
       let spy = SidebarSpy(SidebarFixture.state)
       let source = SidebarLiveSource()
       var beta = SidebarFixture.beta
@@ -296,11 +296,8 @@ struct SidebarArrangementTests {
       source.rows["beta"] = SidebarRowContent(session: beta)
       let screen = sidebar(spy, source)
       defer { screen.close() }
-      let point = try screen.center(ofRow: SidebarFixture.betaRow)
-      try screen.click(point, clickCount: 1)
-      try screen.click(point, clickCount: 2)
-      screen.settle(0.2)
-      #expect(try #require(screen.firstTextField).stringValue == "Renamed")
+      let field = try await screen.beginSidebarRename(at: SidebarFixture.betaRow)
+      #expect(field.stringValue == "Renamed")
     }
 
     @Test("The selection bar reads and deletes by what the selected sessions are now")
