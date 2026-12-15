@@ -299,8 +299,11 @@
       defer { driver.screen.close() }
       let index = try #require(controller.model.index(of: "grid"))
       #expect(controller.realizedCell(at: index) == nil)
+      let scroller = try #require(driver.scrollView)
       switch source {
-      case .scrolling: _ = controller.measureAhead(index)
+      case .scrolling:
+        driver.screen.liveScroll(scroller, began: true)
+        _ = controller.measureAhead(index)
       case .idle: _ = controller.measureAway(index)
       }
       let cell = try #require(controller.keptCell(at: index) as? TranscriptTableTextCell)
@@ -312,9 +315,7 @@
           $0.stringValue == "Cold grid"
         })
       controller.pool.park(cell)
-      let scroller = try #require(driver.scrollView)
-      driver.screen.liveScroll(scroller, began: true)
-      defer { driver.screen.liveScroll(scroller, began: false) }
+      if source == .idle { driver.screen.liveScroll(scroller, began: true) }
       let origin = NSPoint(x: 0, y: controller.tableView.rect(ofRow: index).minY)
       scroller.contentView.scroll(to: origin)
       scroller.reflectScrolledClipView(scroller.contentView)
@@ -327,6 +328,16 @@
           $0.stringValue == "Cold grid" && $0.isDescendant(of: mounted)
         })
       #expect(field === original && field.isSelectable && !field.visibleRect.isEmpty)
+      var value: NSTextField? {
+        block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
+          $0.stringValue == "120"
+        }
+      }
+      if source == .scrolling { #expect(value == nil) }
+      let size = block.grid.cells.frame.size
+      driver.screen.liveScroll(scroller, began: false)
+      #expect(value?.isSelectable == true)
+      #expect(block.grid.cells.frame.size == size)
       try driver.screen.click(field)
       #expect(field.currentEditor() != nil)
       try await exerciseControls(in: block, on: driver.screen)

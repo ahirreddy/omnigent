@@ -301,9 +301,6 @@
           }
         }
     }
-
-    /// Its height is the text's, known at show: nothing reports later.
-    func settle() {}
   }
 
   extension TranscriptTableTextCell {

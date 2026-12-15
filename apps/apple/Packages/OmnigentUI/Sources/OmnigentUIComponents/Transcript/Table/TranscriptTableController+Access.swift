@@ -103,6 +103,7 @@
       isReadByAssistiveClient = isRead
       probe("transcript assistive client", "\(isRead)")
       if isRead {
+        textStyle.defersTableFields = false
         AssistiveClientNotice.write(usesTable: true)
         // Cells made before a client read the window have no elements: the rows on screen
         // take new ones, made with the client there.

@@ -10,6 +10,38 @@
   @Suite("Linked Mac table cells")
   @MainActor
   struct MacMarkdownTableLinkTests {
+    @Test("A number drawn during a scroll stays in place and can be selected on the first click")
+    func scrollingNumber() throws {
+      let table = MarkdownTable(
+        header: ["Trailing numeric value"], rows: [["144"]], alignments: [.trailing])
+      let cells = MacMarkdownTable.Cells()
+      let style = MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont())
+      cells.show(table, style: style, scrolling: true)
+      let window = OffscreenWindow(
+        cells, width: cells.frame.width, height: cells.frame.height, appearance: .aqua)
+      defer { window.close() }
+      #expect(cells.subviews.isEmpty)
+      window.host.wantsLayer = true
+      window.host.layer?.backgroundColor = NSColor.white.cgColor
+      let scrolling = try Snapshot(window)
+      let point = CGPoint(
+        x: cells.bounds.maxX - MessageTextMetrics.large - 12,
+        y: cells.bounds.maxY - cells.headerHeight / 2)
+      try window.click(point)
+      let number = try #require(cells.subviews.compactMap { $0 as? NSTextField }.last)
+      #expect(number.currentEditor()?.string == "144")
+      window.window.makeFirstResponder(nil)
+      let frame = number.frame
+      func leadingInk(_ image: Snapshot) throws -> CGFloat {
+        let runs = image.inkRuns(
+          from: frame.minX, to: frame.maxX, bands: [frame.minY...frame.maxY])
+        return try #require(runs.first?.lowerBound)
+      }
+      let start = try leadingInk(scrolling)
+      #expect(start > frame.midX)
+      #expect(try abs(leadingInk(Snapshot(window)) - start) < 2)
+    }
+
     @Test("Edited cells keep the geometry and link destinations of a fresh table")
     func editedLayout() throws {
       let cells = MacMarkdownTable.Cells()

@@ -102,7 +102,8 @@
       var openURL: ((URL) -> Void)?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
-      private var fields: [Field] = []
+      private var entries: [Entry] = []
+      private var deferred: [Entry] = []
       private var rules: [NSRect] = []
       private var naturalWidths: [CGFloat] = []
       private var laidOutWidth: CGFloat?
@@ -118,11 +119,15 @@
 
       /// The expanded grid scrolls the header sideways with the columns and pins it vertically.
       func installPinnedHeader(_ header: NSView) {
+        mountFields()
         addSubview(header)
-        for field in fields.prefix(table?.header.count ?? 0) { header.addSubview(field) }
+        for entry in entries.prefix(table?.header.count ?? 0) {
+          if let field = entry.field { header.addSubview(field) }
+        }
       }
 
-      func show(_ table: MarkdownTable, style: MessageTextStyle) {
+      func show(_ table: MarkdownTable, style: MessageTextStyle, scrolling: Bool = false) {
+        if !scrolling { mountFields() }
         guard self.table != table || self.style != style else { return }
         let restyle = self.style != style
         self.table = table
@@ -135,13 +140,22 @@
         var widths = Array(
           repeating: MessageTableColumns.minimum, count: rows.map(\.count).max() ?? 0)
         var index = 0
+        deferred.removeAll(keepingCapacity: true)
         for (rowIndex, row) in rows.enumerated() {
           for (column, value) in row.enumerated() {
-            let field = field(at: index)
+            if index == entries.count { entries.append(Entry()) }
+            let entry = entries[index]
             let alignment = column < table.alignments.count ? table.alignments[column] : .leading
-            let natural = field.format(
+            let natural = entry.format(
               value, header: rowIndex == 0, alignment: alignment, builder: builder, restyle: restyle
             )
+            if entry.field == nil {
+              if scrolling && !value.runs.contains(where: { $0.link != nil }) {
+                deferred.append(entry)
+              } else {
+                entry.mount(in: self)
+              }
+            }
             widths[column] = max(widths[column], natural)
             index += 1
           }
@@ -173,14 +187,14 @@
           var columnLeft = MessageTextMetrics.large
           var rowHeight = lineHeight
           for column in row.indices {
-            rowHeight = max(rowHeight, fields[next + column].height(for: widths[column]))
+            rowHeight = max(rowHeight, entries[next + column].height(for: widths[column]))
           }
           for column in row.indices {
-            let field = fields[next]
-            let height = field.measuredHeight
+            let entry = entries[next]
+            let height = entry.measuredHeight
             let origin = rowTop + padding + ((rowHeight - height) / 2).rounded(.down)
             let frame = NSRect(x: columnLeft, y: origin, width: widths[column], height: height)
-            if field.frame != frame { field.frame = frame }
+            entry.frame = frame
             columnLeft += widths[column] + MessageTableColumns.spacing
             next += 1
           }
@@ -191,20 +205,26 @@
             rowTop += 1
           }
         }
-        while fields.count > next { fields.removeLast().removeFromSuperview() }
+        while entries.count > next { entries.removeLast().field?.removeFromSuperview() }
         setFrameSize(NSSize(width: width, height: rowTop))
         needsDisplay = true
       }
 
-      private func field(at index: Int) -> Field {
-        if index < fields.count { return fields[index] }
-        let field = Field(wrappingLabelWithString: "")
-        field.linkOwner = self
-        field.isSelectable = true
-        field.allowsEditingTextAttributes = true
-        addSubview(field)
-        fields.append(field)
-        return field
+      func mountFields() {
+        guard !deferred.isEmpty else { return }
+        for entry in deferred { entry.mount(in: self) }
+        deferred.removeAll(keepingCapacity: true)
+        needsDisplay = true
+      }
+
+      override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let entry = deferred.first(where: { $0.frame.contains(point) }) else {
+          super.mouseDown(with: event)
+          return
+        }
+        mountFields()
+        entry.field?.mouseDown(with: event)
       }
 
       override func draw(_ dirtyRect: NSRect) {
@@ -214,6 +234,7 @@
         for rule in rules where dirtyRect.intersects(rule) {
           rule.fill()
         }
+        for entry in deferred where dirtyRect.intersects(entry.frame) { entry.draw(in: self) }
       }
     }
   }

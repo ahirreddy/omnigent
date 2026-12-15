@@ -2,12 +2,45 @@
   import AppKit
 
   extension MacMarkdownTable {
-    /// A selectable table cell keeps its text and size as the surrounding rows stream in.
-    final class Field: MacMarkdownLinkField {
+    final class Field: MacMarkdownLinkField {}
+
+    /// The same text cell measures, draws and edits a value, including while its row scrolls in.
+    final class Entry {
+      private static let prototype = {
+        let field = Field(wrappingLabelWithString: "")
+        field.isSelectable = true
+        field.allowsEditingTextAttributes = true
+        return field
+      }()
+      private let text: NSTextFieldCell
+      private(set) var field: Field?
+      var frame = NSRect.zero {
+        didSet { if frame != oldValue { field?.frame = frame } }
+      }
       private var source: AttributedString?
       private var naturalWidth: CGFloat = 0
       private var measuredWidth: CGFloat?
       private(set) var measuredHeight: CGFloat = 0
+
+      init() {
+        guard let cell = Self.prototype.cell?.copy() as? NSTextFieldCell else {
+          preconditionFailure("A wrapping label needs a text cell")
+        }
+        text = cell
+      }
+
+      func mount(in owner: Cells) {
+        guard field == nil else { return }
+        let label = Field(frame: frame)
+        label.cell = text
+        label.linkOwner = owner
+        field = label
+        owner.addSubview(label)
+      }
+
+      func draw(in owner: Cells) {
+        text.draw(withFrame: frame, in: owner)
+      }
 
       func format(
         _ value: AttributedString, header: Bool, alignment column: MarkdownAlignment,
@@ -16,19 +49,23 @@
         let alignment: NSTextAlignment =
           column == .center ? .center : (column == .trailing ? .right : .left)
         guard
-          restyle || source != value || usesSingleLineMode != header || self.alignment != alignment
+          restyle || source != value || text.usesSingleLineMode != header
+            || text.alignment != alignment
         else { return naturalWidth }
 
         source = value
-        usesSingleLineMode = header
-        lineBreakMode = header ? .byClipping : .byWordWrapping
-        self.alignment = alignment
+        text.usesSingleLineMode = header
+        text.lineBreakMode = header ? .byClipping : .byWordWrapping
+        text.alignment = alignment
         let styled = builder.inline(
           value, size: builder.ramp.body, weight: header ? .semibold : .regular,
           color: builder.palette.text)
         let displayed = aligned(styled, to: alignment)
-        if attributedStringValue != displayed { attributedStringValue = displayed }
-        let measured = (cell?.cellSize.width ?? fittingSize.width).rounded(.up)
+        if text.attributedStringValue != displayed {
+          text.attributedStringValue = displayed
+          field?.needsDisplay = true
+        }
+        let measured = text.cellSize.width.rounded(.up)
         naturalWidth = header ? measured : min(MessageTableColumns.maximum, measured)
         measuredWidth = nil
         return naturalWidth
@@ -37,7 +74,7 @@
       func height(for width: CGFloat) -> CGFloat {
         if measuredWidth != width {
           let proposal = NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
-          measuredHeight = cell?.cellSize(forBounds: proposal).height.rounded(.up) ?? 0
+          measuredHeight = text.cellSize(forBounds: proposal).height.rounded(.up)
           measuredWidth = width
         }
         return measuredHeight

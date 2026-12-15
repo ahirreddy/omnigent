@@ -137,6 +137,8 @@ import OmnigentPlatform
     /// The reader started or stopped scrolling: idle measuring waits until they stop.
     func scrollPhaseChanged() {
       let isScrolling = isLiveScrolling || isWheeling
+      textStyle.defersTableFields =
+        isScrolling && !isReadByAssistiveClient && !NSWorkspace.shared.isVoiceOverEnabled
       pauseCursorRects(isScrolling)
       scrollFeed.phaseChanged(isScrolling)
       if follow.scrollPhaseChanged(isUserScrolling: isScrolling) { pinBottom() }
@@ -144,6 +146,10 @@ import OmnigentPlatform
         prefetchGeneration += 1
         prefetchCursor = nil
       } else {
+        tableView.enumerateAvailableRowViews { row, _ in
+          guard row.numberOfColumns > 0 else { return }
+          (row.view(atColumn: 0) as? TranscriptTableTextCell)?.settle()
+        }
         schedulePrefetch()
       }
     }

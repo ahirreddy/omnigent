@@ -2,6 +2,16 @@
   import AppKit
 
   extension TranscriptTableTextCell {
+    /// A grid measured mid-gesture can return from the pool after scrolling has stopped.
+    func settle() {
+      guard !style.defersTableFields else { return }
+      for run in runs {
+        if case .block(let block) = run {
+          (block as? TranscriptTableGridView)?.grid.cells.mountFields()
+        }
+      }
+    }
+
     /// Runs this short draw now when none was drawn ahead: a prompt or a short answer costs
     /// less drawn once than as a live view.
     static let drawsNowBelow = 1_200

@@ -78,7 +78,7 @@ import OmnigentPlatform
       self.width = width
       apply(textStyle.tableColors)
       gridContainer.apply(textStyle.tableColors)
-      grid.cells.show(table, style: textStyle)
+      grid.cells.show(table, style: textStyle, scrolling: style.defersTableFields)
       controls.table = table
     }
 

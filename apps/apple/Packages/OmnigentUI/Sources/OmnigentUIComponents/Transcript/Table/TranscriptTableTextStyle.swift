@@ -15,6 +15,7 @@
     private(set) var palette: MessageTextPalette?
     private(set) var layoutWidth = LayoutWidth.regular
     private(set) var usesNativeTableGrid = false
+    var defersTableFields = false
     private(set) var canOpenAttachments = false
     private(set) var increasedContrast = false
     private var previews: AttachmentPreviews?
