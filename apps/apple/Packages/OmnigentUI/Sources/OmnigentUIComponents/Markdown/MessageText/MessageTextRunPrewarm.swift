@@ -63,7 +63,7 @@
     /// Asks for messages about to show, at their places in the transcript: they build and draw
     /// before the rest, the one nearest the reader first.
     func prioritize(_ texts: [String], at positions: [Double]) {
-      queue.prioritize(texts, at: positions)
+      queue.prioritize(texts, at: positions, recheck: true)
     }
 
     /// Where the reader is in the transcript and which way they scroll (+1 down, -1 up, 0 still).
@@ -102,7 +102,7 @@
         if draws {
           let rasterKey = MessageTextRasterKey(
             document: document.serial, width: width, scale: context.scale)
-          guard !store.rasters.contains(rasterKey) else { continue }
+          guard store.rasters.raster(for: rasterKey) == nil else { continue }
           let raster = MessageTextRaster.make(
             document.run, width: width, scale: context.scale, style: context.raster)
           store.rasters.store(raster, for: rasterKey)

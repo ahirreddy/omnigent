@@ -121,7 +121,8 @@
 
     @Test("Messages asked for ahead build and draw off the main actor; offered ones only lay out")
     func prewarm() async throws {
-      let rasters = MessageTextRasters(byteLimit: 64 << 20)
+      // Only the most recent drawing fits.
+      let rasters = MessageTextRasters(byteLimit: 1)
       let sizes = MessageTextSizes(limit: 64)
       let documents = MessageTextDocuments(limit: 8)
       let prewarm = MessageTextRunPrewarm(
@@ -140,11 +141,11 @@
         var builder = MessageTextBuilder(palette: palette)
         return builder.document(MarkdownCache.shared.blocks(for: wanted))
       }
+      let drawnKey = MessageTextRasterKey(document: fromRow.serial, width: 300, scale: 2)
       prewarm.prioritize([wanted], at: [0])
       prewarm.offer(offered)
       for _ in 0..<200 {
-        if let laid = documents.cached(key(offered)),
-          rasters.contains(MessageTextRasterKey(document: fromRow.serial, width: 300, scale: 2)),
+        if let laid = documents.cached(key(offered)), rasters.contains(drawnKey),
           sizes.size(document: laid.serial, width: 300) != nil
         {
           break
@@ -152,11 +153,19 @@
         try await Task.sleep(for: .milliseconds(20))
       }
       let laid = try #require(documents.cached(key(offered)))
-      #expect(
-        rasters.contains(MessageTextRasterKey(document: fromRow.serial, width: 300, scale: 2)))
+      let offeredKey = MessageTextRasterKey(document: laid.serial, width: 300, scale: 2)
+      #expect(rasters.contains(drawnKey))
       #expect(sizes.size(document: fromRow.serial, width: 300) != nil)
-      #expect(!rasters.contains(MessageTextRasterKey(document: laid.serial, width: 300, scale: 2)))
+      #expect(!rasters.contains(offeredKey))
       #expect(sizes.size(document: laid.serial, width: 300) != nil)
+      for (text, drawing) in [(offered, offeredKey), (wanted, drawnKey)] {
+        try #require(!rasters.contains(drawing))
+        prewarm.prioritize([text], at: [1])
+        for _ in 0..<200 where !rasters.contains(drawing) {
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(rasters.contains(drawing))
+      }
     }
 
     // MARK: In the collection

@@ -213,11 +213,20 @@
     static let prewarmReach: CGFloat = 2
 
     /// Hands the settled messages from `minY` to `maxY` that text rows draw to the prewarms,
-    /// each once per version, at its place, so they build and draw off the main thread before
-    /// they scroll in, nearest the reader first.
-    func prewarmTexts(from minY: CGFloat, to maxY: CGFloat, upward: Bool = false) {
+    /// nearest the reader first. When a row comes back, its drawing may have been evicted.
+    func prewarmTexts(
+      from minY: CGFloat, to maxY: CGFloat, upward: Bool = false, scrolling: Bool = false
+    ) {
       guard textStyle.isEnabled, offsets.count == model.rows.count, minY < maxY else { return }
-      var indexes = Array(offsets.rows(from: minY, to: maxY))
+      let range = offsets.rows(from: minY, to: maxY)
+      if scrolling, range != prewarmWindow {
+        prewarmWindow = range
+        prewarmed = prewarmed.filter { id, _ in
+          guard let index = model.index(of: id) else { return false }
+          return range.contains(index)
+        }
+      }
+      var indexes = Array(range)
       if upward { indexes.reverse() }
       var answers: (texts: [String], positions: [Double]) = ([], [])
       var prompts: (texts: [String], positions: [Double]) = ([], [])
@@ -267,9 +276,9 @@
       let reach = height * (Self.lookahead + Self.prewarmReach)
       focusPrewarms(at: upward ? top : top + height, direction: upward ? -1 : 1)
       if upward {
-        prewarmTexts(from: top - reach, to: top, upward: true)
+        prewarmTexts(from: top - reach, to: top, upward: true, scrolling: true)
       } else {
-        prewarmTexts(from: top + height, to: top + height + reach)
+        prewarmTexts(from: top + height, to: top + height + reach, scrolling: true)
       }
     }
 

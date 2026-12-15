@@ -116,10 +116,11 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
 
   /// Asks for `texts` ahead of the offered ones, at their `positions` in the list (points from
   /// its top, say): the one nearest the reader goes first. A text asked for again moves.
-  func prioritize(_ texts: [String], at positions: [Double]) {
+  /// Pass `recheck` for a returning row whose drawing may have left the cache.
+  func prioritize(_ texts: [String], at positions: [Double], recheck: Bool = false) {
     guard !texts.isEmpty else { return }
     let start = state.withLock { state -> Int in
-      for (text, position) in zip(texts, positions) where state.done[text] != true {
+      for (text, position) in zip(texts, positions) where recheck || state.done[text] != true {
         state.request(text, at: position, limit: limit)
       }
       guard state.context != nil else { return 0 }
