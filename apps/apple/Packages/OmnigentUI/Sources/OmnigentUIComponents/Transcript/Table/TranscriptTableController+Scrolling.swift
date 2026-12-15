@@ -288,9 +288,7 @@ import OmnigentPlatform
     /// a turn that fits keeps following the end. A session waiting on a request opens at the end,
     /// where its card's actions are, as the stack does once its rows arrive after it shows.
     func frameLatestTurn() {
-      let awaitsReader = model.rows.last?.showsPendingRequest == true
-      guard !isCLI, !awaitsReader, let latest = model.rows.lastIndex(where: \.isUserMessage)
-      else {
+      guard let latest = model.rows.openingPrompt(isCLI: isCLI) else {
         pinBottom()
         return
       }

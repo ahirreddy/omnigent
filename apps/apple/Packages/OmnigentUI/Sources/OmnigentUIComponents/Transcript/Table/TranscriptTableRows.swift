@@ -44,6 +44,12 @@ nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
   let startIndex = 0
   var endIndex: Int { (header == nil ? 0 : 1) + (history?.rows.count ?? 0) + tail.count }
 
+  /// Open at the newest prompt unless the reader needs the actions at the end of the chat.
+  func openingPrompt(isCLI: Bool) -> Int? {
+    guard !isCLI, last?.showsPendingRequest != true else { return nil }
+    return lastIndex(where: \.isUserMessage)
+  }
+
   func userMessage(_ direction: TranscriptNavigation.Direction, from visible: Range<Int>) -> String?
   {
     TranscriptNavigation.target(

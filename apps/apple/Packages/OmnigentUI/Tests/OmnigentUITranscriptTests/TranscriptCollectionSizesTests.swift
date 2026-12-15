@@ -124,8 +124,9 @@
 
     @Test("The first populated layout and rotation put the latest row above the decision dock")
     func firstLayoutClearsDock() async throws {
-      var state = collectionSession().state
-      state.decisions = [PreviewData.codexCommand]
+      let state = ConversationViewState(
+        header: TranscriptFixture.header, rows: TranscriptFixture.turns(3, startingAt: 10),
+        decisions: [PreviewData.codexCommand])
       let chat = ConversationScreen(
         state: state, composer: ComposerViewState(), draft: ComposerDraft(.constant("")),
         showsInspector: .constant(false), mode: .constant(.chat), actions: ConversationActions(),

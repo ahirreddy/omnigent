@@ -262,7 +262,7 @@ import OmnigentPlatform
     /// Opening frames the latest user message at the top, as the stack does, so a long answer
     /// reads from its start; a turn that fits keeps following the end.
     func frameLatestTurn() {
-      guard !isCLI, let latest = model.rows.lastIndex(where: \.isUserMessage) else {
+      guard let latest = model.rows.openingPrompt(isCLI: isCLI) else {
         pinBottom()
         return
       }
