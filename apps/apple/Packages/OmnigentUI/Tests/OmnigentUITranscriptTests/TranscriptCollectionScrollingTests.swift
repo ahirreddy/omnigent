@@ -164,6 +164,19 @@
       return actions
     }
 
+    @Test("A pending insert does not advertise rows beyond UIKit's current item count")
+    func pendingInsert() {
+      let controller = TranscriptCollectionController()
+      controller.itemCount = 1
+      #expect(controller.collectionView.numberOfItems(inSection: 0) == 1)
+      controller.offsets.rebuild(count: 3) { _ in 44 }
+      let layout = controller.layout
+      let visible = layout.layoutAttributesForElements(
+        in: CGRect(x: 0, y: 0, width: 320, height: 400))
+      #expect(visible.map(\.indexPath.item) == [0])
+      #expect(layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)) == nil)
+    }
+
     @Test("Opening at a turn that fits follows the end, and a streamed reply keeps it in view")
     func followsStreaming() async throws {
       let conversation = collectionSession()

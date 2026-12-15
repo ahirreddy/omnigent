@@ -143,17 +143,26 @@
       return CGSize(width: collectionView.bounds.width, height: owner.offsets.contentHeight)
     }
 
+    // During a batch update UIKit can query the new heights before committing the new row count.
+    private var currentItems: Range<Int> {
+      guard let collectionView, collectionView.numberOfSections > 0 else { return 0..<0 }
+      return 0..<collectionView.numberOfItems(inSection: 0)
+    }
+
     override func layoutAttributesForElements(in rect: CGRect)
       -> [UICollectionViewLayoutAttributes]
     {
       guard let owner else { return [] }
-      return owner.offsets.rows(from: rect.minY, to: rect.maxY).map { attributes(at: $0, owner) }
+      let rows = owner.offsets.rows(from: rect.minY, to: rect.maxY)
+      return rows.clamped(to: currentItems).map { attributes(at: $0, owner) }
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath)
       -> UICollectionViewLayoutAttributes?
     {
-      guard let owner, indexPath.section == 0, indexPath.item < owner.offsets.count else {
+      guard let owner, indexPath.section == 0, indexPath.item < owner.offsets.count,
+        currentItems.contains(indexPath.item)
+      else {
         return nil
       }
       return attributes(at: indexPath.item, owner)
