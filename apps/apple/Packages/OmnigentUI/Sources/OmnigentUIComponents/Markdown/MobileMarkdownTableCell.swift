@@ -5,7 +5,8 @@
     final class Cell: UILabel {
       private var selection: MessageTextSelectionView?
       private var link: URL?
-      weak var scroll: Scroll?
+      private var richText: NSAttributedString?
+      weak var scroll: SelectionScroll?
 
       override init(frame: CGRect) {
         super.init(frame: frame)
@@ -54,7 +55,19 @@
         if let selection { configure(selection, replacingLink: wasLinked) }
       }
 
+      func showRichText(_ text: NSAttributedString, heading: Bool) {
+        numberOfLines = 0
+        if richText != text {
+          richText = text
+          attributedText = text
+        }
+        accessibilityLabel = text.string
+        accessibilityTraits = heading ? [.header, .staticText] : .staticText
+        if let selection { configure(selection) }
+      }
+
       private var textFrame: CGRect {
+        if richText != nil { return bounds }
         let height = ceil(font.lineHeight)
         return CGRect(
           x: MessageTextMetrics.large, y: (bounds.height - height) / 2,
@@ -158,8 +171,8 @@
       }
 
       private func configure(_ field: UITextView, replacingLink: Bool = false) {
-        if link != nil || replacingLink {
-          let displayed = attributedText ?? NSAttributedString(string: text ?? "")
+        if richText != nil || link != nil || replacingLink {
+          let displayed = richText ?? attributedText ?? NSAttributedString(string: text ?? "")
           if field.attributedText != displayed {
             let range = field.selectedRange
             field.attributedText = displayed
@@ -168,9 +181,11 @@
         } else if field.text != text {
           field.text = text
         }
-        if field.font != font { field.font = font }
-        field.textAlignment = textAlignment
-        field.textColor = textColor
+        if richText == nil {
+          if field.font != font { field.font = font }
+          field.textAlignment = textAlignment
+          field.textColor = textColor
+        }
         field.accessibilityLabel = text
         field.accessibilityTraits = accessibilityTraits.subtracting(.link).union(.staticText)
       }

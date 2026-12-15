@@ -2,16 +2,24 @@
   import OmnigentPlatform
   import UIKit
 
-  /// Mixed formatting, multiple links, and long cells need their own wrapping text containers.
-  final class MobileRichTable: UIScrollView, NativeMeasuring, UITextViewDelegate {
-    private var rows: [[NSAttributedString]] = []
+  /// Rich cells share the grid's selection handling. Embedded links retain native text actions.
+  final class MobileRichTable: MobileMarkdownTable.SelectionScroll, NativeMeasuring,
+    UITextViewDelegate
+  {
+    private struct Value {
+      let text: NSAttributedString
+      let naturalSize: CGSize
+      let hasLinks: Bool
+    }
+
+    private var rows: [[Value]] = []
     private var naturalWidths: [CGFloat] = []
     private var context: NativeViewContext
     private var table: MarkdownTable?
     private var style: MessageTextStyle?
     private var colors: MessageTableColors
     private let expanded: Bool
-    private let measuringField = MobileRichTable.makeField()
+    private lazy var measuringField = MobileRichTable.makeField()
     private var measuredWidth: CGFloat?
     private var layoutRows: [Row] = []
     private var measuredSize = CGSize.zero
@@ -28,9 +36,7 @@
       self.expanded = expanded
       colors = MessageTableColors(environment: context)
       super.init(frame: .zero)
-      contentInsetAdjustmentBehavior = .never
       showsVerticalScrollIndicator = expanded
-      isDirectionalLockEnabled = true
       update(table: table, context: context)
     }
 
@@ -60,9 +66,12 @@
           let result = NSMutableAttributedString(attributedString: text)
           result.addAttribute(
             .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+          let size = result.size()
           widths[column] = max(
-            widths[column], min(MessageTableColumns.maximum, ceil(result.size().width)))
-          return result
+            widths[column], min(MessageTableColumns.maximum, ceil(size.width)))
+          return Value(
+            text: result, naturalSize: size,
+            hasLinks: !MessageTextDocument.links(in: result).isEmpty)
         }
       }
       naturalWidths = widths
@@ -107,13 +116,9 @@
         layoutRows = rows.map { row in
           var offset = margin
           var height = ceil(context.typeRamp.bodyLineHeight)
-          let fields = row.enumerated().map { column, text -> CGRect in
+          let fields = row.enumerated().map { column, value -> CGRect in
             let cellWidth = widths[column]
-            measuringField.attributedText = text
-            let cellHeight = ceil(
-              measuringField.sizeThatFits(
-                CGSize(width: cellWidth, height: .greatestFiniteMagnitude)
-              ).height)
+            let cellHeight = fieldHeight(value, width: cellWidth)
             height = max(height, cellHeight)
             defer { offset += cellWidth + MessageTableColumns.spacing }
             return CGRect(
@@ -129,6 +134,17 @@
       return CGSize(width: limit.width ?? width, height: measuredSize.height)
     }
 
+    private func fieldHeight(_ value: Value, width: CGFloat) -> CGFloat {
+      if !value.hasLinks, value.naturalSize.width <= width {
+        return ceil(value.naturalSize.height)
+      }
+      measuringField.attributedText = value.text
+      return ceil(
+        measuringField.sizeThatFits(
+          CGSize(width: width, height: .greatestFiniteMagnitude)
+        ).height)
+    }
+
     override func layoutSubviews() {
       super.layoutSubviews()
       _ = preferredSize(in: .init(width: bounds.width))
@@ -137,6 +153,7 @@
       for (index, row) in visibleRows
       where index > 0 && !layoutRows[index].frame.intersects(viewport) {
         visibleRows[index] = nil
+        for case let cell as MobileMarkdownTable.Cell in row.subviews { cell.endSelection() }
         row.removeFromSuperview()
         recycled.append(row)
       }
@@ -160,18 +177,29 @@
     }
 
     private func configure(_ view: UIView, at index: Int) {
-      let texts = rows[index]
-      while view.subviews.count > texts.count { view.subviews.last?.removeFromSuperview() }
-      while view.subviews.count < texts.count {
-        let field = Self.makeField()
-        field.delegate = self
-        view.addSubview(field)
-      }
-      for (child, text) in zip(view.subviews, texts) {
-        guard let field = child as? UITextView else { continue }
-        if field.attributedText != text { field.attributedText = text }
-        field.accessibilityTraits = index == 0 ? [.header, .staticText] : .staticText
-        field.isUserInteractionEnabled = context.isEnabled
+      let values = rows[index]
+      let previous = view.subviews
+      for child in previous.dropFirst(values.count) { child.removeFromSuperview() }
+      for (column, value) in values.enumerated() {
+        let old = previous.indices.contains(column) ? previous[column] : nil
+        let child: UIView
+        if value.hasLinks {
+          let field = old as? UITextView ?? Self.makeField()
+          field.delegate = self
+          if field.attributedText != value.text { field.attributedText = value.text }
+          field.accessibilityTraits = index == 0 ? [.header, .staticText] : .staticText
+          child = field
+        } else {
+          let cell = old as? MobileMarkdownTable.Cell ?? MobileMarkdownTable.Cell()
+          cell.scroll = self
+          cell.showRichText(value.text, heading: index == 0)
+          child = cell
+        }
+        child.isUserInteractionEnabled = context.isEnabled
+        if child !== old {
+          old?.removeFromSuperview()
+          view.insertSubview(child, at: column)
+        }
       }
       view.backgroundColor = index == 0 ? colors.header : colors.grid
     }

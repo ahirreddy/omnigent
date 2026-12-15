@@ -119,7 +119,15 @@
       defer { window.close() }
       await window.settle()
       let grid = try #require(window.views(MobileRichTable.self).first)
+      #expect(window.views(UITextView.self).isEmpty)
+      let cell = try #require(
+        window.views(MobileMarkdownTable.Cell.self).first {
+          $0.text == "First row"
+        })
+      #expect(cell.accessibilityActivate())
       let field = try #require(window.views(UITextView.self).first { $0.text == "First row" })
+      #expect(field.isFirstResponder)
+      #expect(field.attributedText == cell.attributedText)
       let selected = NSRange(location: 0, length: 5)
       field.selectedRange = selected
       grid.setContentOffset(CGPoint(x: 64, y: 0), animated: false)
@@ -129,10 +137,34 @@
       #expect(window.views(UITextView.self).contains { $0 === field })
       #expect(field.selectedRange == selected)
       #expect(abs(grid.contentOffset.x - 64) < 1)
-      #expect(window.views(UITextView.self).contains { $0.text == "New row" })
+      #expect(window.views(UILabel.self).contains { $0.text == "New row" })
       report.table.rows.removeLast()
       await window.settle()
-      #expect(!window.views(UITextView.self).contains { $0.text == "New row" })
+      #expect(!window.views(UILabel.self).contains { $0.text == "New row" })
+    }
+
+    @Test func richCellsOnlyMountEditorsForEmbeddedLinksOrSelection() async throws {
+      let report = Report()
+      let first = try #require(URL(string: "https://example.test/one"))
+      let second = try #require(URL(string: "https://example.test/two"))
+      let links =
+        MarkdownAutolink.link("One", to: first) + " and "
+        + MarkdownAutolink.link("Two", to: second)
+      report.table = MarkdownTable(
+        header: ["Title", "References"], rows: [["Short", links]], alignments: [.leading])
+      let window = try InProcessWindow(view: Screen(report: report), width: 390, height: 560)
+      defer { window.close() }
+      await window.settle()
+      let fields = window.views(UITextView.self)
+      #expect(fields.count == 1)
+      let field = try #require(fields.first)
+      #expect(MessageTextDocument.links(in: field.attributedText).map(\.url) == [first, second])
+      report.table.rows[0] = [links, "Text"]
+      await window.settle()
+      let next = try #require(window.views(UITextView.self).first)
+      #expect(next !== field)
+      #expect(next.frame.minX < field.frame.minX)
+      #expect(window.views(MobileMarkdownTable.Cell.self).contains { $0.text == "Text" })
     }
 
     @Test func wideTableRetainsSelectionOffsetAndToolbar() async throws {

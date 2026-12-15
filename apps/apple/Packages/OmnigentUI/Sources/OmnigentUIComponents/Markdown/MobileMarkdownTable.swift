@@ -72,11 +72,57 @@
       return CGSize(width: width, height: view.gridHeight)
     }
 
-    final class Scroll: UIScrollView, UIGestureRecognizerDelegate {
+    /// Both grids use a single gesture recognizer and only focus one selection editor at a time.
+    class SelectionScroll: UIScrollView, UIGestureRecognizerDelegate {
+      private weak var activeCell: Cell?
+      final var openURL: (@MainActor (URL) -> Void)?
+
+      override init(frame: CGRect) {
+        super.init(frame: frame)
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(selectWord(_:)))
+        press.delegate = self
+        addGestureRecognizer(press)
+        contentInsetAdjustmentBehavior = .never
+        showsVerticalScrollIndicator = false
+        isDirectionalLockEnabled = true
+        isAccessibilityElement = false
+      }
+
+      @available(*, unavailable)
+      required init?(coder: NSCoder) { nil }
+
+      override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard gesture is UILongPressGestureRecognizer else {
+          return super.gestureRecognizerShouldBegin(gesture)
+        }
+        return hitTest(gesture.location(in: self), with: nil) is Cell
+      }
+
+      func gestureRecognizer(
+        _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+      ) -> Bool {
+        guard gesture is UILongPressGestureRecognizer, !(other is UIPanGestureRecognizer),
+          let ancestor = other.view, ancestor !== self, isDescendant(of: ancestor)
+        else { return false }
+        return ancestor.interactions.contains { $0 is UIContextMenuInteraction }
+      }
+
+      @objc private func selectWord(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began,
+          let cell = hitTest(gesture.location(in: self), with: nil) as? Cell
+        else { return }
+        cell.selectWord(at: gesture.location(in: cell))
+      }
+
+      func selecting(_ cell: Cell) {
+        if activeCell !== cell { activeCell?.endSelection() }
+        activeCell = cell
+      }
+    }
+
+    final class Scroll: SelectionScroll {
       private let header = CALayer()
       private let rules = CAShapeLayer()
-      private weak var activeCell: Cell?
-      var openURL: (@MainActor (URL) -> Void)?
       private var linkTap: UITapGestureRecognizer?
       private var table: MarkdownTable?
       private var style: MessageTextStyle?
@@ -93,13 +139,6 @@
 
       init() {
         super.init(frame: .zero)
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(selectWord(_:)))
-        press.delegate = self
-        addGestureRecognizer(press)
-        contentInsetAdjustmentBehavior = .never
-        showsVerticalScrollIndicator = false
-        isDirectionalLockEnabled = true
-        isAccessibilityElement = false
         layer.insertSublayer(header, at: 0)
         layer.insertSublayer(rules, above: header)
         rules.fillColor = nil
@@ -231,31 +270,7 @@
 
       override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         if gesture === linkTap { return linkCell(at: gesture.location(in: self)) != nil }
-        guard gesture is UILongPressGestureRecognizer else {
-          return super.gestureRecognizerShouldBegin(gesture)
-        }
-        return hitTest(gesture.location(in: self), with: nil) is Cell
-      }
-
-      func gestureRecognizer(
-        _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
-      ) -> Bool {
-        guard gesture is UILongPressGestureRecognizer, !(other is UIPanGestureRecognizer),
-          let ancestor = other.view, ancestor !== self, isDescendant(of: ancestor)
-        else { return false }
-        return ancestor.interactions.contains { $0 is UIContextMenuInteraction }
-      }
-
-      @objc private func selectWord(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-          let cell = hitTest(gesture.location(in: self), with: nil) as? Cell
-        else { return }
-        cell.selectWord(at: gesture.location(in: cell))
-      }
-
-      func selecting(_ cell: Cell) {
-        if activeCell !== cell { activeCell?.endSelection() }
-        activeCell = cell
+        return super.gestureRecognizerShouldBegin(gesture)
       }
     }
   }
