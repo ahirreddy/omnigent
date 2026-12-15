@@ -274,7 +274,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   }
 
   /// Draws `image` into `rect` of the flipped context, the right way up.
-  private static func drawImage(_ image: CGImage, in rect: CGRect, context: CGContext) {
+  static func drawImage(_ image: CGImage, in rect: CGRect, context: CGContext) {
     context.saveGState()
     context.translateBy(x: rect.minX, y: rect.maxY)
     context.scaleBy(x: 1, y: -1)

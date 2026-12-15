@@ -14,10 +14,31 @@ import OmnigentPlatform
       didSet { if showsExpand != oldValue { subviews.last?.isHidden = !showsExpand } }
     }
     private let environment: TranscriptTableEnvironment?
+    private var stamp: MessageTextChromeStamp?
 
-    init(environment: TranscriptTableEnvironment?) {
+    init(environment: TranscriptTableEnvironment?, stamp: MessageTextChromeStamp? = nil) {
       self.environment = environment
+      self.stamp = stamp
       super.init(frame: .zero)
+      if stamp == nil { mountButtons() }
+    }
+
+    /// Keep the drawn controls current until the row settles or receives a click.
+    func updateStamp(_ image: MessageTextChromeStamp?) {
+      guard stamp != nil else { return }
+      guard let image else {
+        mountButtons()
+        return
+      }
+      if stamp?.image !== image.image {
+        stamp = image
+        needsDisplay = true
+      }
+    }
+
+    func mountButtons() {
+      guard subviews.isEmpty else { return }
+      stamp = nil
       for control in MarkdownTableControl.allCases {
         let button: NSButton
         if control == .expand {
@@ -28,8 +49,29 @@ import OmnigentPlatform
           button = menuButton(actions: control.actions)
         }
         configure(button, for: control)
+        if control == .expand { button.isHidden = !showsExpand }
         addSubview(button)
       }
+      needsLayout = true
+      needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      guard let stamp, let context = NSGraphicsContext.current?.cgContext else { return }
+      MessageTextRaster.drawImage(stamp.image, in: stamp.frame(in: bounds), context: context)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+      if stamp != nil {
+        mountButtons()
+        layoutSubtreeIfNeeded()
+        let point = convert(event.locationInWindow, from: nil)
+        if let button = subviews.first(where: { !$0.isHidden && $0.frame.contains(point) }) {
+          button.mouseDown(with: event)
+          return
+        }
+      }
+      super.mouseDown(with: event)
     }
 
     convenience init(table: MarkdownTable, palette: MessageTextPalette) {

@@ -306,10 +306,7 @@
       #expect(cell.shown?.id == "grid")
       #expect(cell.idealHeight == controller.model.height(at: index))
       let block = try #require(cell.runs.compactMap { $0.view as? TranscriptTableGridView }.first)
-      let field = try #require(
-        block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
-          $0.stringValue == "Cold grid"
-        })
+      let field = try #require(cellField("Cold grid", in: block))
       controller.pool.park(cell)
       if source == .idle { driver.screen.liveScroll(scroller, began: true) }
       if source == .revealAtRest {
@@ -324,21 +321,29 @@
       let mounted = try #require(controller.realizedCell(at: index) as? TranscriptTableTextCell)
       #expect(mounted === cell)
       #expect(field.isDescendant(of: mounted) && field.isSelectable && !field.visibleRect.isEmpty)
-      var value: NSTextField? {
-        block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first {
-          $0.stringValue == "120"
-        }
-      }
       let size = block.grid.cells.frame.size
       if source != .revealAtRest {
-        #expect(value == nil)
+        #expect(cellField("120", in: block) == nil)
+        let controls = try #require(
+          block.subviews.compactMap { $0 as? MessageTableControlsView }.first)
+        #expect(controls.subviews.isEmpty == (controller.textStyle.rasterStyle?.tableChrome != nil))
+        if source == .scrolling {
+          let frame = MarkdownTableControl.copy.frame(in: controls.bounds, rightToLeft: false)
+          let root = try #require(driver.screen.window.contentView)
+          let point = controls.convert(CGPoint(x: frame.midX, y: frame.midY), to: root)
+          _ = try driver.screen.openMenu(point)
+        }
         driver.screen.liveScroll(scroller, began: false)
       }
-      #expect(value?.isSelectable == true)
+      #expect(cellField("120", in: block)?.isSelectable == true)
       #expect(block.grid.cells.frame.size == size)
       try driver.screen.click(field)
       #expect(field.currentEditor() != nil)
       try await exerciseControls(in: block, on: driver.screen)
+    }
+
+    private func cellField(_ text: String, in block: TranscriptTableGridView) -> NSTextField? {
+      block.grid.cells.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == text }
     }
 
     private func exerciseControls(

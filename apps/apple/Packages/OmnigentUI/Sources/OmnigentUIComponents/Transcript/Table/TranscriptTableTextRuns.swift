@@ -7,7 +7,7 @@
       guard !style.defersTableFields else { return }
       for run in runs {
         if case .block(let block) = run {
-          (block as? TranscriptTableGridView)?.grid.cells.mountFields()
+          (block as? TranscriptTableGridView)?.settle()
         }
       }
     }

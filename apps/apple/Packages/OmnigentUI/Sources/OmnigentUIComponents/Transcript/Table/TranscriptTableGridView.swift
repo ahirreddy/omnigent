@@ -58,7 +58,8 @@ import OmnigentPlatform
 
     init(style: TranscriptTableTextStyle) {
       self.style = style
-      controls = MessageTableControlsView(environment: style.environment)
+      controls = MessageTableControlsView(
+        environment: style.environment, stamp: style.rasterStyle?.tableChrome)
       super.init(.card)
       addSubview(gridContainer)
       gridContainer.addSubview(grid)
@@ -101,6 +102,12 @@ import OmnigentPlatform
       gridContainer.apply(textStyle.tableColors)
       grid.cells.show(table, style: textStyle, deferFields: deferFields)
       controls.table = table
+      controls.updateStamp(deferFields ? style?.rasterStyle?.tableChrome : nil)
+    }
+
+    func settle() {
+      grid.cells.mountFields()
+      controls.mountButtons()
     }
 
     var idealHeight: CGFloat {
